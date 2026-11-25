@@ -435,13 +435,36 @@ class TelemetryStorage:
                     instruments: dict | None = None):
         today_date = date.today()
         today = today_date.isoformat()
+        payload_to_store = payload_json
+        payload_obj: dict | None = None
+        payload_sid = ""
+        try:
+            parsed = json.loads(payload_json)
+            if isinstance(parsed, dict):
+                payload_obj = parsed
+                payload_sid = normalize_steam_id(parsed.get("steam_user_id"))
+        except (TypeError, ValueError):
+            payload_obj = None
         with self._transaction() as conn:
-            # Denylist consolidation: deleted Steam64 IDs must never reenter devices through reports.
+            # Denylist consolidation: deleted Steam64 IDs must never reenter devices or events.payload.
             # Check within serialized write transactions so committed denylists are visible, replacing IDs with ''.
-            if steam_user_id and conn.execute(
-                "SELECT 1 FROM steam_id_denylist WHERE steam_user_id = ?", (steam_user_id,)
-            ).fetchone():
+            check_ids = [sid for sid in dict.fromkeys((steam_user_id, payload_sid)) if sid]
+            denylisted = any(
+                conn.execute(
+                    "SELECT 1 FROM steam_id_denylist WHERE steam_user_id = ?",
+                    (sid,),
+                ).fetchone()
+                is not None
+                for sid in check_ids
+            )
+            if denylisted:
                 steam_user_id = ""
+                if payload_obj is not None and "steam_user_id" in payload_obj:
+                    redacted_obj = dict(payload_obj)
+                    redacted_obj["steam_user_id"] = ""
+                    payload_to_store = json.dumps(
+                        redacted_obj, ensure_ascii=False, sort_keys=True
+                    )
             if batch_id:
                 cur = conn.execute(
                     "INSERT OR IGNORE INTO seen_batches (batch_id) VALUES (?)",
@@ -456,7 +479,7 @@ class TelemetryStorage:
                     return
             conn.execute(
                 "INSERT INTO events (device_id, app_version, payload, event_date) VALUES (?, ?, ?, ?)",
-                (device_id, app_version, payload_json, today),
+                (device_id, app_version, payload_to_store, today),
             )
             if isinstance(daily_stats, dict):
                 day_counter_keys = (

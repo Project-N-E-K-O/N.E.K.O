@@ -1,14 +1,21 @@
 from __future__ import annotations
 
+import asyncio
 import hashlib
 import json
+import os
+import stat
 import time
 import wave
 from pathlib import Path
 
+import pytest
+
 from main_logic.asr_client.endpointing.smart_turn_audio_evidence import (
     SMART_TURN_AUDIO_EVIDENCE_DIR_ENV,
     SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV,
+    SMART_TURN_AUDIO_EVIDENCE_MAX_AGE_SECONDS_ENV,
+    SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV,
     create_smart_turn_audio_evidence_recorder,
 )
 
@@ -174,3 +181,110 @@ async def test_audio_evidence_discards_uncompleted_audio(tmp_path: Path) -> None
     await recorder.close()
 
     assert not target.exists()
+
+
+@pytest.mark.skipif(os.name == "nt", reason="POSIX mode bits are not enforced on Windows")
+async def test_audio_evidence_enforces_private_posix_permissions(tmp_path: Path) -> None:
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+        },
+        repo_root=tmp_path,
+    )
+
+    recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+    recorder.complete(
+        identity=(1, 0, 1),
+        reason="candidate_pause",
+        probability=0.9,
+        threshold=0.5,
+    )
+    await recorder.close()
+
+    run_dirs = _wait_for_written_run_dir(target)
+    run_dir = run_dirs[0]
+    wav_path = run_dir / "turn-0001.wav"
+    index_path = run_dir / "index.jsonl"
+    assert stat.S_IMODE(target.stat().st_mode) == 0o700
+    assert stat.S_IMODE(run_dir.stat().st_mode) == 0o700
+    assert stat.S_IMODE(wav_path.stat().st_mode) == 0o600
+    assert stat.S_IMODE(index_path.stat().st_mode) == 0o600
+
+
+async def test_audio_evidence_prunes_expired_runs_by_max_age(tmp_path: Path) -> None:
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    old_run = target / "expired-run"
+    old_run.mkdir(parents=True)
+    (old_run / "turn-0001.wav").write_bytes(b"old-audio")
+    (old_run / "index.jsonl").write_text("{}\n", encoding="utf-8")
+    old_ts = time.time() - 3600
+    os.utime(old_run, (old_ts, old_ts))
+
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_AGE_SECONDS_ENV: "60",
+        },
+        repo_root=tmp_path,
+    )
+    recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+    recorder.complete(
+        identity=(1, 0, 1),
+        reason="candidate_pause",
+        probability=0.9,
+        threshold=0.5,
+    )
+    await recorder.close()
+
+    run_dirs = _wait_for_written_run_dir(target)
+    assert not old_run.exists()
+    assert len(run_dirs) == 1
+    assert run_dirs[0].name != "expired-run"
+
+
+async def test_audio_evidence_prunes_oldest_runs_and_turns_within_byte_budget(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    older_run = target / "older-run"
+    older_run.mkdir(parents=True)
+    (older_run / "turn-0001.wav").write_bytes(b"x" * 600)
+    (older_run / "index.jsonl").write_text('{"event":"turn_audio"}\n', encoding="utf-8")
+    old_ts = time.time() - 10
+    os.utime(older_run, (old_ts, old_ts))
+
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "900",
+        },
+        repo_root=tmp_path,
+    )
+    for seq in (1, 2):
+        recorder.accepted_audio(identity=(1, 0, seq), pcm16=b"\x01\x00" * 160)
+        recorder.complete(
+            identity=(1, 0, seq),
+            reason="candidate_pause",
+            probability=0.9,
+            threshold=0.5,
+        )
+    await recorder.close()
+
+    # Wait until the current run's index records both completed turns.
+    deadline = time.monotonic() + 10.0
+    while time.monotonic() < deadline:
+        current_runs = [d for d in target.iterdir() if d.is_dir() and d != older_run]
+        if current_runs and _complete_record_count(current_runs[0] / "index.jsonl") >= 2:
+            break
+        await asyncio.sleep(0.01)
+
+    assert not older_run.exists()
+    current_runs = [d for d in target.iterdir() if d.is_dir()]
+    assert len(current_runs) == 1
+    wav_files = sorted(p.name for p in current_runs[0].glob("turn-*.wav"))
+    assert "turn-0001.wav" not in wav_files
+    assert "turn-0002.wav" in wav_files

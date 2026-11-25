@@ -437,9 +437,10 @@ class MemoryRefineEngine:
         try:
             actions = json.loads(raw)
         except json.JSONDecodeError as e:
+            raw_digest = hashlib.sha1(raw.encode("utf-8", errors="replace")).hexdigest()[:12]
             logger.warning(
                 f"[Refine] LLM JSON 解析失败 (cluster_hash={cluster_hash}): "
-                f"{e}; raw[:200]={raw[:200]}"
+                f"{type(e).__name__}; len={len(raw)}; sha1={raw_digest}"
             )
             return False
         if not isinstance(actions, list):

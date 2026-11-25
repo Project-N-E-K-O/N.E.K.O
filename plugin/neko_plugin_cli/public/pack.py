@@ -86,7 +86,7 @@ class PluginPacker:
             self.write_metadata(
                 payload_hash=payload.payload_hash,
                 source_kind="local",
-                source_paths=[source.plugin_dir],
+                source_paths=[Path(source.plugin_id)],
                 paths=paths,
             )
 
@@ -149,7 +149,7 @@ class PluginPacker:
             self.write_metadata(
                 payload_hash=payload.payload_hash,
                 source_kind="local_bundle",
-                source_paths=[source.plugin_dir for source in sources],
+                source_paths=[Path(source.plugin_id) for source in sources],
                 paths=paths,
             )
 
@@ -307,7 +307,14 @@ class PluginPacker:
         source_paths: list[Path],
         paths: PackPaths,
     ) -> None:
-        source_values = ", ".join(f'"{escape_string(str(item))}"' for item in source_paths)
+        safe_sources = []
+        for item in source_paths:
+            item_path = Path(item)
+            if item_path.is_absolute():
+                safe_sources.append(item_path.name)
+            else:
+                safe_sources.append(item_path.as_posix())
+        source_values = ", ".join(f'"{escape_string(item)}"' for item in safe_sources)
         content = "\n".join(
             [
                 "[payload]",
@@ -320,7 +327,7 @@ class PluginPacker:
                 "",
             ]
         )
-        paths.metadata_path.write_text(content, encoding="utf-8")
+        paths.metadata_path.write_text(content, encoding="utf-8", newline="\n")
 
     def export_package(self, staging_root: Path, package_path: Path) -> None:
         package_path.parent.mkdir(parents=True, exist_ok=True)

@@ -9,6 +9,7 @@ import math
 import os
 import queue
 import secrets
+import shutil
 import threading
 import time
 import wave
@@ -22,6 +23,10 @@ from .smart_turn_reasons import COMPLETE_REASONS
 
 SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV = "NEKO_SMART_TURN_AUDIO_EVIDENCE"
 SMART_TURN_AUDIO_EVIDENCE_DIR_ENV = "NEKO_SMART_TURN_AUDIO_EVIDENCE_DIR"
+SMART_TURN_AUDIO_EVIDENCE_MAX_AGE_SECONDS_ENV = (
+    "NEKO_SMART_TURN_AUDIO_EVIDENCE_MAX_AGE_SECONDS"
+)
+SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV = "NEKO_SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES"
 
 _DEFAULT_RELATIVE_DIR = Path("data/smart_turn/audio-evidence")
 _SCHEMA = "neko.smart_turn.audio_evidence.v1"
@@ -30,6 +35,10 @@ _SAMPLE_RATE_HZ = 16_000
 _SAMPLE_WIDTH_BYTES = 2
 _MAX_CAPTURE_SECONDS = 30
 _MAX_CAPTURE_BYTES = _SAMPLE_RATE_HZ * _SAMPLE_WIDTH_BYTES * _MAX_CAPTURE_SECONDS
+_DEFAULT_MAX_AGE_SECONDS = 7 * 24 * 3600
+_DEFAULT_MAX_TOTAL_BYTES = 64 * 1024 * 1024
+_POSIX_DIR_MODE = 0o700
+_POSIX_FILE_MODE = 0o600
 _ACK_TIMEOUT_SECONDS = 0.05
 _Identity: TypeAlias = tuple[int, int, int]
 
@@ -100,7 +109,16 @@ _DISABLED_RECORDER = _DisabledSmartTurnAudioEvidenceRecorder()
 
 
 class _WavSmartTurnAudioEvidenceRecorder:
-    def __init__(self, target_root: Path) -> None:
+    def __init__(
+        self,
+        target_root: Path,
+        *,
+        max_age_seconds: int = _DEFAULT_MAX_AGE_SECONDS,
+        max_total_bytes: int = _DEFAULT_MAX_TOTAL_BYTES,
+    ) -> None:
+        self._target_root = target_root
+        self._max_age_seconds = max_age_seconds
+        self._max_total_bytes = max_total_bytes
         self._run_id = secrets.token_hex(16)
         self._run_dir = target_root / self._run_id
         self._started_ns = time.monotonic_ns()
@@ -231,23 +249,37 @@ class _WavSmartTurnAudioEvidenceRecorder:
     def _writer_loop(self) -> None:
         index_stream = None
         broken = False
+        initial_prune_done = False
         while True:
             command = self._commands.get()
             if isinstance(command, _WriteTurnCommand):
                 if broken:
                     continue
                 try:
-                    self._run_dir.mkdir(parents=True, exist_ok=True)
+                    if not initial_prune_done:
+                        initial_prune_done = True
+                        if self._target_root.exists():
+                            _prune_expired_runs(
+                                self._target_root,
+                                exclude=self._run_dir,
+                                max_age_seconds=self._max_age_seconds,
+                            )
+                    _ensure_private_dir(self._target_root)
+                    _ensure_private_dir(self._run_dir)
                     _write_pcm16_wav(command.wav_path, command.pcm16)
                     if index_stream is None:
-                        index_stream = (self._run_dir / "index.jsonl").open(
-                            "a",
-                            encoding="utf-8",
-                            newline="\n",
+                        index_stream = _open_private_append_text(
+                            self._run_dir / "index.jsonl"
                         )
                     index_stream.write(command.index_line)
                     index_stream.write("\n")
                     index_stream.flush()
+                    _enforce_total_bytes_budget(
+                        self._target_root,
+                        current_run_dir=self._run_dir,
+                        current_wav_path=command.wav_path,
+                        max_total_bytes=self._max_total_bytes,
+                    )
                 except Exception:
                     broken = True
                     _close_stream(index_stream)
@@ -293,17 +325,179 @@ def create_smart_turn_audio_evidence_recorder(
             target_root.relative_to(data_root)
         except ValueError:
             return _DISABLED_RECORDER
-        return _WavSmartTurnAudioEvidenceRecorder(target_root)
+        return _WavSmartTurnAudioEvidenceRecorder(
+            target_root,
+            max_age_seconds=_parse_non_negative_int(
+                environment.get(SMART_TURN_AUDIO_EVIDENCE_MAX_AGE_SECONDS_ENV),
+                _DEFAULT_MAX_AGE_SECONDS,
+            ),
+            max_total_bytes=_parse_positive_int(
+                environment.get(SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV),
+                _DEFAULT_MAX_TOTAL_BYTES,
+            ),
+        )
     except Exception:
         return _DISABLED_RECORDER
 
 
+def _parse_non_negative_int(value: str | None, default: int) -> int:
+    if value is None:
+        return default
+    try:
+        parsed = int(value.strip())
+    except (ValueError, TypeError):
+        return default
+    return parsed if parsed >= 0 else default
+
+
+def _parse_positive_int(value: str | None, default: int) -> int:
+    if value is None:
+        return default
+    try:
+        parsed = int(value.strip())
+    except (ValueError, TypeError):
+        return default
+    return parsed if parsed > 0 else default
+
+
+def _ensure_private_dir(path: Path) -> None:
+    path.mkdir(parents=True, exist_ok=True)
+    if os.name != "nt":
+        os.chmod(path, _POSIX_DIR_MODE)
+
+
+def _open_private_append_text(path: Path):
+    if os.name != "nt":
+        flags = os.O_WRONLY | os.O_CREAT | os.O_APPEND
+        fd = os.open(path, flags, _POSIX_FILE_MODE)
+        try:
+            os.chmod(path, _POSIX_FILE_MODE)
+            return os.fdopen(fd, "a", encoding="utf-8", newline="\n")
+        except Exception:
+            os.close(fd)
+            raise
+    return path.open("a", encoding="utf-8", newline="\n")
+
+
 def _write_pcm16_wav(path: Path, pcm16: bytes) -> None:
+    if os.name != "nt":
+        flags = os.O_WRONLY | os.O_CREAT | os.O_TRUNC
+        fd = os.open(path, flags, _POSIX_FILE_MODE)
+        try:
+            os.chmod(path, _POSIX_FILE_MODE)
+            fh = os.fdopen(fd, "wb")
+        except Exception:
+            os.close(fd)
+            raise
+        with fh:
+            with wave.open(fh, "wb") as wav_file:
+                wav_file.setnchannels(1)
+                wav_file.setsampwidth(_SAMPLE_WIDTH_BYTES)
+                wav_file.setframerate(_SAMPLE_RATE_HZ)
+                wav_file.writeframes(pcm16)
+        return
     with wave.open(str(path), "wb") as wav_file:
         wav_file.setnchannels(1)
         wav_file.setsampwidth(_SAMPLE_WIDTH_BYTES)
         wav_file.setframerate(_SAMPLE_RATE_HZ)
         wav_file.writeframes(pcm16)
+
+
+def _dir_size_bytes(path: Path) -> int:
+    total = 0
+    try:
+        for entry in path.rglob("*"):
+            try:
+                if entry.is_file():
+                    total += entry.stat().st_size
+            except OSError:
+                continue
+    except OSError:
+        return total
+    return total
+
+
+def _prune_expired_runs(
+    target_root: Path,
+    *,
+    exclude: Path,
+    max_age_seconds: int,
+) -> None:
+    now = time.time()
+    try:
+        children = list(target_root.iterdir())
+    except OSError:
+        return
+    for entry in children:
+        if entry == exclude or not entry.is_dir():
+            continue
+        try:
+            mtime = entry.stat().st_mtime
+        except OSError:
+            continue
+        if (now - mtime) > max_age_seconds:
+            shutil.rmtree(entry, ignore_errors=True)
+
+
+def _enforce_total_bytes_budget(
+    target_root: Path,
+    *,
+    current_run_dir: Path,
+    current_wav_path: Path,
+    max_total_bytes: int,
+) -> None:
+    total_bytes = _dir_size_bytes(target_root)
+    if total_bytes <= max_total_bytes:
+        return
+
+    try:
+        other_runs = [
+            entry
+            for entry in target_root.iterdir()
+            if entry.is_dir() and entry != current_run_dir
+        ]
+    except OSError:
+        other_runs = []
+
+    run_entries: list[tuple[float, str, Path]] = []
+    for run_dir in other_runs:
+        try:
+            run_entries.append((run_dir.stat().st_mtime, run_dir.name, run_dir))
+        except OSError:
+            continue
+    run_entries.sort()
+
+    for _, _, run_dir in run_entries:
+        if total_bytes <= max_total_bytes:
+            return
+        removed_bytes = _dir_size_bytes(run_dir)
+        shutil.rmtree(run_dir, ignore_errors=True)
+        total_bytes = max(0, total_bytes - removed_bytes)
+
+    if total_bytes <= max_total_bytes:
+        return
+
+    try:
+        wav_entries: list[tuple[float, str, Path, int]] = []
+        for wav_file in current_run_dir.glob("turn-*.wav"):
+            if wav_file == current_wav_path:
+                continue
+            try:
+                stat = wav_file.stat()
+                wav_entries.append((stat.st_mtime, wav_file.name, wav_file, stat.st_size))
+            except OSError:
+                continue
+        wav_entries.sort()
+        for _, _, wav_file, size in wav_entries:
+            if total_bytes <= max_total_bytes:
+                return
+            try:
+                wav_file.unlink()
+                total_bytes = max(0, total_bytes - size)
+            except OSError:
+                continue
+    except OSError:
+        return
 
 
 def _allowed_value(value: str, allowed: frozenset[str]) -> str:

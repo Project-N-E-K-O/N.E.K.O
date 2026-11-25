@@ -97,14 +97,52 @@ def get_plugin_format_file(plugin_id: str) -> str:
 REDACT_PATTERNS = [
     re.compile(r'(password|passwd|pwd)["\']?\s*[:=]\s*["\']?[^"\'\s]+', re.I),
     re.compile(r'(token|api_key|apikey|secret)["\']?\s*[:=]\s*["\']?[^"\'\s]+', re.I),
-    re.compile(r'(authorization|auth)["\']?\s*[:=]\s*["\']?[^"\'\s]+', re.I),
+    re.compile(r'(authorization|auth)["\']?\s*[:=]\s*["\']?(?:(?:bearer|basic)\s+)?[^"\'\s]+', re.I),
 ]
+_SENSITIVE_EXTRA_KEY_RE = re.compile(
+    r"(?:^|_)(?:password|passwd|pwd|token|api_key|apikey|secret|authorization|auth)$",
+    re.I,
+)
 
 
 def _redact_sensitive(message: str) -> str:
     for pattern in REDACT_PATTERNS:
         message = pattern.sub(r'\1=***REDACTED***', message)
     return message
+
+
+def _redact_extra_mapping(extra: dict[str, Any]) -> dict[str, Any]:
+    redacted: dict[str, Any] = {}
+    for key, value in extra.items():
+        if isinstance(key, str) and _SENSITIVE_EXTRA_KEY_RE.search(key):
+            if value is not None and value != "":
+                redacted[key] = "***REDACTED***"
+            else:
+                redacted[key] = value
+        elif isinstance(value, str):
+            redacted[key] = _redact_sensitive(value)
+        else:
+            redacted[key] = value
+    return redacted
+
+
+class _RedactingLogFormatter(logging.Formatter):
+    """Wrap a formatter so rendered log messages and tracebacks are redacted."""
+
+    def __init__(self, inner: logging.Formatter) -> None:
+        super().__init__()
+        self._inner = inner
+
+    def format(self, record: logging.LogRecord) -> str:
+        return _redact_sensitive(self._inner.format(record))
+
+
+def _wrap_handler_formatter(handler: logging.Handler) -> None:
+    from utils.logger_config import create_log_formatter
+
+    formatter = handler.formatter or create_log_formatter()
+    if not isinstance(formatter, _RedactingLogFormatter):
+        handler.setFormatter(_RedactingLogFormatter(formatter))
 
 
 # Runtime ownership is process-local. SDK lookup stays pure; legacy SDK users
@@ -209,6 +247,8 @@ def setup_plugin_logging(service_name: str = "PluginServer", *, own_root: bool |
                                         log_subdir="plugin" if service_name.startswith("Plugin_") else None)
             base_logger = logging.getLogger(f"{APP_NAME}.{service_name}")
             handlers = list(config.iter_handlers(delay=True))
+            for handler in handlers:
+                _wrap_handler_formatter(handler)
             install_namespace_handlers(base_logger, handlers, log_level)
             if _active_log_file(service_name) != config.log_file.absolute():
                 # The backend tolerates file-open failures itself. A console-only
@@ -218,7 +258,7 @@ def setup_plugin_logging(service_name: str = "PluginServer", *, own_root: bool |
             config = None
             base_logger = logging.getLogger(f"{APP_NAME}.{service_name}")
             handler = logging.StreamHandler()
-            handler.setFormatter(create_log_formatter())
+            handler.setFormatter(_RedactingLogFormatter(create_log_formatter()))
             mark_project_handler(handler)
             install_namespace_handlers(base_logger, [handler], log_level)
             base_logger.warning("Plugin file logging unavailable (%s); using stderr", type(error).__name__)
@@ -376,6 +416,9 @@ class PluginLoggerAdapter:
                 except Exception:
                     pass  # Standard handlers own formatting failures.
 
+        if not args and isinstance(msg, str):
+            msg = _redact_sensitive(msg)
+
         std_kwargs: dict[str, Any] = {}
         for key in list(kwargs):
             if key in _LOGGER_KWARGS:
@@ -398,7 +441,7 @@ class PluginLoggerAdapter:
             merged_extra.update(kwargs)
 
         if merged_extra:
-            std_kwargs["extra"] = merged_extra
+            std_kwargs["extra"] = _redact_extra_mapping(merged_extra)
 
         # Skip adapter frames for caller filename/lineno.
         std_kwargs.setdefault("stacklevel", 2)

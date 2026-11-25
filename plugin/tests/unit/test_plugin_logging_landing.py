@@ -435,3 +435,48 @@ def test_degraded_plugin_logging_escapes_controls(isolated_log_dir, capsys, temp
     assert r"external=response\x07\x1b[2J" in output
     assert "\x07" not in output
     assert "\x1b" not in output
+
+
+def test_plugin_logging_redacts_credentials_across_formats_and_extra(isolated_log_dir, capsys):
+    assert "sk-secret-123" not in plogging._redact_sensitive("Authorization: Bearer sk-secret-123")
+    assert "dXNlcjpwYXNz" not in plogging._redact_sensitive("Authorization: Basic dXNlcjpwYXNz")
+
+    plogging.setup_plugin_logging("PluginServer", own_root=True)
+    adapter = plogging.get_logger("secret-test").bind(api_key="sk-bound-secret", token_count=42)
+    adapter.info("bearer: Authorization: Bearer sk-msg-secret")
+    adapter.info("percent: password=%s", "pw-percent-secret")
+    adapter.info("brace: token={}", "tok-brace-secret")
+    adapter.info("extra-call", token="tok-kw-secret")
+    try:
+        raise RuntimeError("boom Authorization: Bearer sk-trace-secret")
+    except RuntimeError:
+        adapter.exception("failed call")
+
+    console = capsys.readouterr().out
+    file_output = _read(isolated_log_dir, "PluginServer")
+    for text in (console, file_output):
+        for secret in (
+            "sk-bound-secret",
+            "sk-msg-secret",
+            "pw-percent-secret",
+            "tok-brace-secret",
+            "tok-kw-secret",
+            "sk-trace-secret",
+        ):
+            assert secret not in text
+        assert "***REDACTED***" in text
+
+    # Numeric metric keys must not be redacted by _redact_extra_mapping.
+    sanitized = plogging._redact_extra_mapping({"api_key": "sk-x", "token_count": 42})
+    assert sanitized == {"api_key": "***REDACTED***", "token_count": 42}
+
+
+def test_degraded_plugin_logging_redacts_credentials(isolated_log_dir, capsys):
+    isolated_log_dir.mkdir(parents=True, exist_ok=True)
+    (isolated_log_dir / "plugin").write_text("blocked")
+    _, config = plogging.setup_plugin_logging("Plugin_demo", own_root=True)
+    assert config is None
+    plogging.get_logger("secret-degraded").error("Authorization: Bearer sk-degraded-secret")
+    output = capsys.readouterr().err
+    assert "sk-degraded-secret" not in output
+    assert "***REDACTED***" in output

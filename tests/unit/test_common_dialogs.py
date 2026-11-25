@@ -1016,3 +1016,29 @@ def test_open_or_focus_window_delegates_navigation_to_active_shared_window_when_
         "stored": payload,
     }
     assert result["legacyOpened"] == [{"url": payload["url"], "name": "neko_avatar_tool_editor_singleton"}]
+
+
+@pytest.mark.unit
+def test_show_confirm_does_not_emit_console_log():
+    result = _run_common_dialogs_node_scenario(
+        """
+    const logged = [];
+    console.log = (...args) => {
+      logged.push(args);
+    };
+    let resolved = null;
+    const promise = window.showConfirm('Sensitive delete message', 'Secret title', { okText: 'Yes' });
+    promise.then((val) => {
+      resolved = val;
+    });
+    await wait(10);
+    const overlays = document.querySelectorAll('.modal-overlay');
+    assert.strictEqual(overlays.length, 1);
+    overlays[0].querySelectorAll('.modal-btn')[1].onclick();
+    await wait(250);
+    return { logged, resolved };
+        """
+    )
+
+    assert result["logged"] == []
+    assert result["resolved"] is True

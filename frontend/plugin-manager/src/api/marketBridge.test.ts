@@ -1,7 +1,7 @@
 // @vitest-environment happy-dom
 import { afterEach, describe, expect, it, vi } from 'vitest'
 
-import { fetchBridge } from './marketBridge'
+import { ensureBridgeToken, fetchBridge } from './marketBridge'
 
 function stubFetch(): void {
   vi.stubGlobal('fetch', vi.fn(async (input: RequestInfo | URL) => {
@@ -13,6 +13,7 @@ function stubFetch(): void {
 }
 
 afterEach(() => {
+  localStorage.clear()
   vi.unstubAllGlobals()
 })
 
@@ -29,5 +30,43 @@ describe('fetchBridge transport failures', () => {
     await expect(
       fetchBridge('/market/install', { method: 'POST' }, { throwOnTransportError: true }),
     ).rejects.toThrow('Failed to fetch')
+  })
+})
+
+describe('fetchBridge token privacy', () => {
+  it('sends Authorization Bearer header without ?token= or localStorage persistence', async () => {
+    const calls: Array<{ url: string; auth: string | null }> = []
+    let tokenSeq = 0
+    vi.stubGlobal(
+      'fetch',
+      vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+        const url = String(input)
+        if (url === '/market/bridge-token') {
+          tokenSeq += 1
+          return new Response(JSON.stringify({ bridge_token: `tok-${tokenSeq}` }), {
+            status: 200,
+          })
+        }
+        const headers = new Headers(init?.headers)
+        calls.push({ url, auth: headers.get('Authorization') })
+        if (calls.length === 1) {
+          return new Response(JSON.stringify({ detail: 'expired' }), { status: 403 })
+        }
+        return new Response(JSON.stringify({ ok: true }), { status: 200 })
+      }),
+    )
+
+    localStorage.setItem('neko_bridge_token', 'stale-local-storage-token')
+    const token = await ensureBridgeToken(true)
+    expect(token).toBe('tok-1')
+    expect(localStorage.getItem('neko_bridge_token')).toBe('stale-local-storage-token')
+
+    const res = await fetchBridge('/market/installed', undefined, { authorizationHeader: false })
+    expect(res?.status).toBe(200)
+    expect(calls).toEqual([
+      { url: '/market/installed', auth: 'Bearer tok-1' },
+      { url: '/market/installed', auth: 'Bearer tok-2' },
+    ])
+    expect(localStorage.getItem('neko_bridge_token')).toBe('stale-local-storage-token')
   })
 })

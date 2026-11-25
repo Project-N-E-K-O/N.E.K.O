@@ -51,7 +51,6 @@ const accountSummary: MarketAccountSummary = {
 describe('useMarketAuth', () => {
   beforeEach(() => {
     localStorage.clear()
-    localStorage.setItem('neko_bridge_token', 'bridge-token')
     vi.clearAllMocks()
     vi.unstubAllGlobals()
   })
@@ -668,15 +667,18 @@ describe('useMarketAuth', () => {
   it('reconciles an explicitly expired account summary with the auth state', async () => {
     vi.stubGlobal(
       'fetch',
-      vi.fn(async () =>
-        jsonResponse({
+      vi.fn(async (input: RequestInfo | URL) => {
+        if (String(input) === '/market/bridge-token') {
+          return jsonResponse({ bridge_token: 'bridge-token' })
+        }
+        return jsonResponse({
           authenticated: false,
           sources: {
             auth: { status: 'unavailable' },
             market: { status: 'unavailable' },
           },
         })
-      )
+      })
     )
     const auth = useMarketAuth()
     auth.marketAuth.value = { authenticated: true }
@@ -691,6 +693,9 @@ describe('useMarketAuth', () => {
   it('does not restore an old account summary after logout', async () => {
     const pendingSummary = deferred<Response>()
     const fetchMock = vi.fn((input: RequestInfo | URL) => {
+      if (String(input) === '/market/bridge-token') {
+        return Promise.resolve(jsonResponse({ bridge_token: 'bridge-token' }))
+      }
       if (String(input).endsWith('/account-summary')) return pendingSummary.promise
       if (String(input).endsWith('/logout')) return Promise.resolve(jsonResponse({ message: 'ok' }))
       return Promise.reject(new Error(`Unexpected request: ${String(input)}`))

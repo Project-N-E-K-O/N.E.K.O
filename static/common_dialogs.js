@@ -1454,12 +1454,10 @@
      * @returns {Promise<boolean>}
      */
     window.showConfirm = function(message, title = null, options = {}) {
-        console.log('[showConfirm] 被调用，参数:', { message, title, options });
         if (title === null) {
             title = safeT('common.confirm', '确认');
         }
-        console.log('[showConfirm] 创建对话框，title:', title, 'message:', message);
-        const promise = createModal({
+        return createModal({
             type: 'confirm',
             title: title,
             ariaLabel: options.ariaLabel,
@@ -1470,8 +1468,6 @@
             skin: options.skin,
             onResolve: options.onResolve,
         });
-        console.log('[showConfirm] 返回 Promise:', promise);
-        return promise;
     };
 
     /**

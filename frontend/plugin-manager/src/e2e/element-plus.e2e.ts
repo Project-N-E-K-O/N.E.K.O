@@ -60,7 +60,7 @@ async function stubPluginManagerApis(page: Page) {
   await page.route('**/plugin/*/config', (route) =>
     route.fulfill({ json: { schema: {}, config: {} } })
   )
-  await page.route('**/market/installed?*', (route) => route.fulfill({ json: { items: [] } }))
+  await page.route('**/market/installed*', (route) => route.fulfill({ json: { items: [] } }))
   await page.routeWebSocket('**/ws/**', () => {})
 }
 

@@ -593,6 +593,18 @@ async def _vision_consent_declined(vision_consent_check: Any) -> bool:
     return False
 
 
+async def _privacy_mode_active_for_round(mgr: Any) -> bool:
+    """Fail-closed check whether privacy mode is active for the current round."""
+    if getattr(mgr, "_proactive_vision_enabled", None) is False:
+        return True
+    from utils.preferences import ais_privacy_mode_enabled
+
+    try:
+        return bool(await ais_privacy_mode_enabled())
+    except Exception:
+        return True
+
+
 async def _withhold_revoked_vision_sources(
     sources: dict[str, dict], vision_consent_check: Any, *, lanlan_name: str, stage: str,
 ) -> bool:
@@ -2506,6 +2518,18 @@ async def handle_proactive_chat(
         # Falls back to the entry snapshot if the refresh fails / is unavailable.
         # (The idle Focus decision no longer consumes a snapshot — it is a pure
         # charge cooldown — so this block only feeds the prompt now.)
+        if activity_snapshot is not None and await _privacy_mode_active_for_round(mgr):
+            activity_snapshot = None
+            display_snap = None
+            state_section = ""
+            return await _end_proactive(
+                ProactiveChatResult(
+                    body=_proactive_pass_body(
+                        PROACTIVE_REASON_PASS_PRIVACY,
+                        message="privacy mode enabled mid-round",
+                    )
+                )
+            )
         if activity_snapshot is not None:
             from dataclasses import replace as _dc_replace
 
@@ -2648,6 +2672,16 @@ async def handle_proactive_chat(
         # exact episode/turn (race guard: a no-op if inline moved it since).
         lifecycle.mark_phase2(mgr.state.snapshot())
 
+        if activity_snapshot is not None and await _privacy_mode_active_for_round(mgr):
+            return await _end_proactive(
+                ProactiveChatResult(
+                    body=_proactive_pass_body(
+                        PROACTIVE_REASON_PASS_PRIVACY,
+                        message="privacy mode enabled before phase2 generation",
+                    )
+                )
+            )
+
         # Recorded as offered once the model answered, whatever the answer: a
         # [PASS] must not bring the same promise (and another Phase 2 call)
         # back next round. The reply only sets a flag; the record goes out
@@ -2693,6 +2727,14 @@ async def handle_proactive_chat(
                 body=_proactive_pass_body(
                     PROACTIVE_REASON_PASS_PRIVACY,
                     message="vision consent revoked before delivery",
+                ),
+            ))
+        if activity_snapshot is not None and await _privacy_mode_active_for_round(mgr):
+            logger.info("[%s] 隐私模式在生成期间开启，放弃本轮投递", lanlan_name)
+            return await _end_proactive(ProactiveChatResult(
+                body=_proactive_pass_body(
+                    PROACTIVE_REASON_PASS_PRIVACY,
+                    message="privacy mode enabled before delivery",
                 ),
             ))
         if guarded_output.result is not None:

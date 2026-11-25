@@ -79,6 +79,7 @@ from typing import TYPE_CHECKING
 
 from memory.facts import (
     _fact_scoped_identity,
+    _readable_fact_id,
     _speaker_trust_fact_id,
     safe_importance,
     safe_int_field,
@@ -224,10 +225,14 @@ def _pair_can_share_dedup(first: dict, second: dict) -> bool:
 
 
 def _find_queued_fact(
-    rows_by_id: dict[object, list[dict]], item: dict, side: str,
+    rows_by_id: dict[str, list[dict]], item: dict, side: str,
 ) -> dict | None:
     """Resolve a queued id to exactly one row in the queued scope."""
-    rows = rows_by_id.get(item.get(f'{side}_id'), [])
+    fid = _readable_fact_id({'id': item.get(f'{side}_id')})
+    if fid is None:
+        return None
+    typed_id = _speaker_trust_fact_id(fid)
+    rows = rows_by_id.get(typed_id, [])
     identity_fields = (
         item.get(f'{side}_subject_kind'),
         item.get(f'{side}_subject_id'),
@@ -235,7 +240,7 @@ def _find_queued_fact(
     )
     if all(value is not None for value in identity_fields):
         expected = (
-            _speaker_trust_fact_id(item.get(f'{side}_id')),
+            typed_id,
             *identity_fields,
         )
         rows = [row for row in rows if _fact_scoped_identity(row) == expected]
@@ -444,12 +449,12 @@ class FactDedupResolver:
                 p.get('subject_key') is not None or p.get('scope') is not None
                 for p in pairs
             )
-            live_facts_by_id: dict[object, list[dict]] = {}
+            live_facts_by_id: dict[str, list[dict]] = {}
             if has_scoped_pairs or on_persisted is not None:
                 live_facts = await self._fact_store.aload_facts(name)
                 for row in live_facts:
-                    if isinstance(row, dict) and row.get('id') is not None:
-                        live_facts_by_id.setdefault(row.get('id'), []).append(row)
+                    if isinstance(row, dict) and (fid := _readable_fact_id(row)) is not None:
+                        live_facts_by_id.setdefault(_speaker_trust_fact_id(fid), []).append(row)
             existing = await self.aload_pending(name)
             # Scrub plaintext residue from old-schema entries. Even with no new pairs due to
             # complete deduplication, rewrite queues whenever scrub changes content;
@@ -597,11 +602,11 @@ class FactDedupResolver:
                     )
                 facts = facts_data
             subject_fact_ids = {
-                row.get('id')
+                _speaker_trust_fact_id(fid)
                 for row in facts
                 if (
                     isinstance(row, dict)
-                    and row.get('id')
+                    and (fid := _readable_fact_id(row)) is not None
                     and entry_matches_subject(row, memory_subject)
                 )
             }
@@ -618,11 +623,11 @@ class FactDedupResolver:
                         "facts_archive is not a list during dedup forget"
                     )
                 subject_fact_ids.update(
-                    row.get('id')
+                    _speaker_trust_fact_id(fid)
                     for row in archive_data
                     if (
                         isinstance(row, dict)
-                        and row.get('id')
+                        and (fid := _readable_fact_id(row)) is not None
                         and entry_matches_subject(row, memory_subject)
                     )
                 )
@@ -636,8 +641,13 @@ class FactDedupResolver:
                     f"cold facts unreadable during dedup forget: {exc}"
                 ) from exc
             subject_fact_ids.update(
-                row.get('id') for row in cold_stubs
-                if row.get('id') and entry_matches_subject(row, memory_subject)
+                _speaker_trust_fact_id(fid)
+                for row in cold_stubs
+                if (
+                    isinstance(row, dict)
+                    and (fid := _readable_fact_id(row)) is not None
+                    and entry_matches_subject(row, memory_subject)
+                )
             )
 
             def _matches(item: object) -> bool:
@@ -648,9 +658,11 @@ class FactDedupResolver:
                     and item.get('scope') == memory_subject.scope
                 ):
                     return True
-                return bool(subject_fact_ids.intersection({
-                    item.get('candidate_id'), item.get('existing_id'),
-                }))
+                for raw_id in (item.get('candidate_id'), item.get('existing_id')):
+                    fid = _readable_fact_id({'id': raw_id})
+                    if fid is not None and _speaker_trust_fact_id(fid) in subject_fact_ids:
+                        return True
+                return False
 
             kept: list = []
             scrubbed = False
@@ -933,10 +945,10 @@ class FactDedupResolver:
         from memory.scopes import subject_from_entry
 
         rows = await self._fact_store.aload_facts(name)
-        facts_by_id: dict[object, list[dict]] = {}
+        facts_by_id: dict[str, list[dict]] = {}
         for row in rows:
-            if isinstance(row, dict) and row.get('id') is not None:
-                facts_by_id.setdefault(row.get('id'), []).append(row)
+            if isinstance(row, dict) and (fid := _readable_fact_id(row)) is not None:
+                facts_by_id.setdefault(_speaker_trust_fact_id(fid), []).append(row)
 
         def _classify_domain(it: dict) -> tuple | None:
             if 'subject_key' in it:
@@ -1286,10 +1298,10 @@ class FactDedupResolver:
         # archive transaction validates the original survivor snapshots and
         # publishes these copies only after it owns the persistence lock.
         facts = [dict(f) if isinstance(f, dict) else f for f in live_facts]
-        rows_by_id: dict[object, list[dict]] = {}
+        rows_by_id: dict[str, list[dict]] = {}
         for fact in facts:
-            if isinstance(fact, dict) and fact.get('id') is not None:
-                rows_by_id.setdefault(fact.get('id'), []).append(fact)
+            if isinstance(fact, dict) and (fid := _readable_fact_id(fact)) is not None:
+                rows_by_id.setdefault(_speaker_trust_fact_id(fid), []).append(fact)
         originals_by_identity = {
             identity: dict(fact)
             for fact in live_facts

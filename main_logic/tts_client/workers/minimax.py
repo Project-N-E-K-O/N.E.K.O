@@ -155,9 +155,8 @@ async def _minimax_sse_synthesize(
                                     flush_audio(force=True)
                                     return
                             except json.JSONDecodeError:
-                                # Upstream responses may contain raw TTS text; do not write them through logger.
+                                # Upstream responses may contain raw TTS text; do not write them through logger or stdout.
                                 logger.warning("MiniMax TTS SSE JSON 解析失败 (len=%d)", len(json_str))
-                                print(f"[MiniMax TTS] SSE JSON 解析失败 raw: {json_str[:200]}")
                                 continue
 
                 # Process the final line remaining in buffer after stream end if the server omitted a trailing newline.
@@ -171,7 +170,6 @@ async def _minimax_sse_synthesize(
                                 process_event(event)
                             except json.JSONDecodeError:
                                 logger.warning("MiniMax TTS SSE JSON 解析失败 (残留, len=%d)", len(json_str))
-                                print(f"[MiniMax TTS] SSE JSON 解析失败 (残留) raw: {json_str[:200]}")
 
             # JSON stream format: application/json (one JSON object per line).
             else:
@@ -201,9 +199,8 @@ async def _minimax_sse_synthesize(
                                 flush_audio(force=True)
                                 return
                         except json.JSONDecodeError:
-                            # Warn and skip incomplete or malformed JSON, without writing raw text through logger.
+                            # Warn and skip incomplete or malformed JSON, without writing raw text through logger or stdout.
                             logger.warning("MiniMax TTS JSON 解析失败 (len=%d)", len(line))
-                            print(f"[MiniMax TTS] JSON 解析失败 raw: {line[:200]}")
                             continue
 
                 # Process any final line remaining in buffer after stream end.
@@ -219,7 +216,6 @@ async def _minimax_sse_synthesize(
                             process_event(event)
                         except json.JSONDecodeError:
                             logger.warning("MiniMax TTS JSON 解析失败 (残留, len=%d)", len(residual))
-                            print(f"[MiniMax TTS] JSON 解析失败 (残留) raw: {residual[:200]}")
 
             flush_audio(force=True)
 
