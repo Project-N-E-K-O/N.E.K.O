@@ -965,7 +965,7 @@ async def market_download_preferences(
     token: Annotated[str | None, Query(description="Bridge token")] = None,
     authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    _verify_token(token, authorization=authorization)
+    _verify_request_token(token, authorization)
     preferences, configured = await asyncio.to_thread(load_preferences)
     return {**dataclasses.asdict(preferences), "configured": configured}
 
@@ -976,7 +976,7 @@ async def update_market_download_preferences(
     token: Annotated[str | None, Query(description="Bridge token")] = None,
     authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, Any]:
-    _verify_token(token, authorization=authorization)
+    _verify_request_token(token, authorization)
     async with _DOWNLOAD_PREFERENCES_LOCK:
         # A first write (initialize_only) writes nothing over an unreadable
         # file, which still counts as configured, so it needs no refusal.
@@ -1010,7 +1010,7 @@ async def reset_market_download_history(
     token: Annotated[str | None, Query(description="Bridge token")] = None,
     authorization: Annotated[str | None, Header()] = None,
 ) -> dict[str, bool]:
-    _verify_token(token, authorization=authorization)
+    _verify_request_token(token, authorization)
     await reset_transfer_history()
     return {"ok": True}
 
@@ -1026,7 +1026,7 @@ async def market_override_confirmation(
 ) -> MarketOverrideConfirmationResponse:
     """Issue confirmation evidence before a builtin override is dispatched."""
 
-    _verify_token(token, authorization=authorization)
+    _verify_request_token(token, authorization)
     return await _build_market_override_confirmation(payload)
 
 
@@ -1041,7 +1041,7 @@ async def market_manual_takeover_confirmation(
 ) -> MarketManualTakeoverConfirmationResponse:
     """Issue confirmation evidence before Market replaces a manual plugin."""
 
-    _verify_token(token, authorization=authorization)
+    _verify_request_token(token, authorization)
     return await _build_market_manual_takeover_confirmation(payload)
 
 
@@ -1060,7 +1060,7 @@ async def market_install(
     For upgrade/reinstall, the bridge coordinates stop, rename old directory, unpack,
     record, and start, reversing rollback steps on failure.
     """
-    _verify_token(token, authorization=authorization)
+    _verify_request_token(token, authorization)
     request_error = _market_release_request_error(payload)
     if request_error is not None:
         raise HTTPException(
@@ -1198,7 +1198,7 @@ async def market_task_status(
     authorization: Annotated[str | None, Header()] = None,
 ):
     """Query install-task progress."""
-    _verify_token(token, authorization=authorization)
+    _verify_request_token(token, authorization)
     _cleanup_tasks()
 
     task = _tasks.get(task_id)
@@ -1221,7 +1221,7 @@ async def cancel_market_install_task(
     shared replacement transaction that owns stop/backup/deploy/restart —
     cancelling is rejected so no half-written plugin is left behind.
     """
-    _verify_token(token, authorization=authorization)
+    _verify_request_token(token, authorization)
     _cleanup_tasks()
 
     task = _tasks.get(task_id)
@@ -1248,7 +1248,7 @@ async def market_installed(
     latest_install_source, exposing version/channel/sha256/payload_hash without
     extra requests for upgrade/yank decisions.
     """
-    _verify_token(token, authorization=authorization)
+    _verify_request_token(token, authorization)
 
     try:
         # Fetch the complete lock index once.
@@ -1886,6 +1886,17 @@ async def market_oauth_logout(
     if token_data:
         await _revoke_oauth_token_best_effort(token_data)
     return MarketOAuthLogoutResponse(message="已退出 Auth 登录")
+
+
+def _verify_request_token(
+    token: str | None,
+    authorization: str | None,
+) -> None:
+    """Preserve single-arg _verify_token calls when no Authorization header is sent."""
+    if authorization is not None:
+        _verify_token(token, authorization=authorization)
+    else:
+        _verify_token(token)
 
 
 _download_count_tasks: set[asyncio.Task[None]] = set()
