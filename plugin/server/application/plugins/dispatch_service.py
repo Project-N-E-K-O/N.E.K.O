@@ -6,6 +6,7 @@ import math
 from collections.abc import Mapping
 from typing import Protocol, runtime_checkable
 
+from plugin._types.events import INTERNAL_EVENT_TYPES
 from plugin._types.exceptions import PluginError
 from plugin.core.rpc import RpcClosedError, RpcRemoteError, remote_error_details
 from plugin.core.state import state
@@ -114,6 +115,8 @@ def _find_custom_event_handlers(
             if isinstance(meta_event_id, str) and meta_event_id
             else key_event_id
         )
+        if candidate_event_type in INTERNAL_EVENT_TYPES:
+            continue
         if candidate_event_type != event_type:
             continue
         if target_event_id and candidate_event_id != target_event_id:
@@ -145,6 +148,13 @@ class PluginDispatchService:
                 message="event_type is required",
                 status_code=400,
                 details={},
+            )
+        if event_type in INTERNAL_EVENT_TYPES:
+            raise ServerDomainError(
+                code="INVALID_ARGUMENT",
+                message="Internal event types cannot be dispatched directly",
+                status_code=400,
+                details={"event_type": event_type},
             )
         if not event_id:
             raise ServerDomainError(
@@ -235,6 +245,13 @@ class PluginDispatchService:
                 message="event_type is required",
                 status_code=400,
                 details={},
+            )
+        if event_type in INTERNAL_EVENT_TYPES:
+            raise ServerDomainError(
+                code="INVALID_ARGUMENT",
+                message="Internal event types cannot be dispatched directly",
+                status_code=400,
+                details={"event_type": event_type},
             )
         if (
             isinstance(timeout, bool)

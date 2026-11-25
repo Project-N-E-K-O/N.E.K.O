@@ -64,6 +64,7 @@ def test_protocol_handler_main_loads_project_dotenv_and_signs_market_install(tmp
     monkeypatch.setattr(market_protocol_handler, "_project_dotenv_path", lambda: dotenv_path)
     monkeypatch.setattr(market_protocol_handler, "_BRIDGE_FILE", bridge_path)
     monkeypatch.setattr(market_protocol_handler, "_INSTALL_POLL_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(market_protocol_handler, "_confirm_install", lambda **_kw: True)
     monkeypatch.setattr(market_protocol_handler, "_show_notification", lambda *_args: None)
 
     captured: list[tuple[str, dict[str, str], object]] = []
@@ -157,6 +158,7 @@ async def test_protocol_handler_signs_live_bridge_fallback_port_without_broadeni
     monkeypatch.setattr(market_protocol_handler, "_project_dotenv_path", lambda: dotenv_path)
     monkeypatch.setattr(market_protocol_handler, "_BRIDGE_FILE", bridge_path)
     monkeypatch.setattr(market_protocol_handler, "_INSTALL_POLL_INTERVAL_SECONDS", 0.0)
+    monkeypatch.setattr(market_protocol_handler, "_confirm_install", lambda **_kw: True)
     monkeypatch.setattr(market_protocol_handler, "_show_notification", lambda *_args: None)
 
     captured: list[tuple[str, dict[str, str], object]] = []
@@ -244,6 +246,7 @@ def test_protocol_handler_malformed_dotenv_allows_open_but_fails_closed_for_inst
     notices: list[str] = []
     monkeypatch.setattr(market_protocol_handler, "_project_dotenv_path", lambda: bad_dotenv)
     monkeypatch.setattr(market_protocol_handler, "_BRIDGE_FILE", bridge_path)
+    monkeypatch.setattr(market_protocol_handler, "_confirm_install", lambda **_kw: True)
     monkeypatch.setattr(market_protocol_handler, "_show_notification", lambda msg, _title: notices.append(msg))
 
     assert market_protocol_handler.main(["neko://open?plugin=demo"]) == 0
@@ -260,3 +263,157 @@ def test_protocol_handler_malformed_dotenv_allows_open_but_fails_closed_for_inst
     assert market_protocol_handler.main([install_uri]) == 1
     assert http_client_calls == 0
     assert any(".env" in msg for msg in notices)
+
+
+def test_protocol_install_requires_user_confirmation(monkeypatch) -> None:
+    called: list[dict[str, object]] = []
+
+    async def fake_install(**kwargs):
+        called.append(kwargs)
+        return 0
+
+    monkeypatch.setattr(market_protocol_handler, "_call_local_install", fake_install)
+    params = {
+        "url": "https://example.test/p.neko-plugin",
+        "sha256": "a" * 64,
+        "id": "demo",
+        "version": "1.0.0",
+    }
+
+    monkeypatch.setattr(market_protocol_handler, "_confirm_install", lambda **_kw: False)
+    assert market_protocol_handler._handle_install(params) == 1
+    assert called == []
+
+    monkeypatch.setattr(market_protocol_handler, "_confirm_install", lambda **_kw: True)
+    assert market_protocol_handler._handle_install(params) == 0
+    assert len(called) == 1
+    assert called[0]["plugin_id"] == "demo"
+
+
+def test_protocol_install_rejects_malformed_params_and_non_http_urls(monkeypatch) -> None:
+    async def forbidden(**kwargs):
+        raise AssertionError("invalid URI reached _call_local_install")
+
+    monkeypatch.setattr(market_protocol_handler, "_call_local_install", forbidden)
+    monkeypatch.setattr(market_protocol_handler, "_show_notification", lambda *_args: None)
+    monkeypatch.setattr(
+        market_protocol_handler,
+        "_confirm_install",
+        lambda **_kw: (_ for _ in ()).throw(AssertionError("invalid URI reached confirmation")),
+    )
+
+    # Repeated query params rejected at handle_uri.
+    assert (
+        market_protocol_handler.handle_uri(
+            "neko://install?url=https://a.test/p&url=https://b.test/p&sha256="
+            + "a" * 64
+            + "&id=demo&version=1.0.0"
+        )
+        == 1
+    )
+    # Non-http(s) URL scheme rejected.
+    assert (
+        market_protocol_handler.handle_uri(
+            "neko://install?url=file:///tmp/evil.neko-plugin&sha256="
+            + "a" * 64
+            + "&id=demo&version=1.0.0"
+        )
+        == 1
+    )
+    # Malformed sha256 rejected.
+    assert (
+        market_protocol_handler.handle_uri(
+            "neko://install?url=https://example.test/p&sha256=not-hex&id=demo&version=1.0.0"
+        )
+        == 1
+    )
+
+
+def test_confirm_install_fails_closed_on_headless_error_or_timeout(monkeypatch) -> None:
+    import platform
+    import subprocess
+    import sys
+
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: (_ for _ in ()).throw(subprocess.TimeoutExpired("osascript", 60)),
+    )
+    assert (
+        market_protocol_handler._confirm_install(
+            plugin_id="demo",
+            version="1.0.0",
+            package_url="https://example.test/p.neko-plugin",
+        )
+        is False
+    )
+
+    monkeypatch.setattr(platform, "system", lambda: "Linux")
+    monkeypatch.delenv("DISPLAY", raising=False)
+    monkeypatch.delenv("WAYLAND_DISPLAY", raising=False)
+    monkeypatch.setattr(sys, "stdin", type("_FakeStdin", (), {"isatty": staticmethod(lambda: False)})())
+    assert (
+        market_protocol_handler._confirm_install(
+            plugin_id="demo",
+            version="1.0.0",
+            package_url="https://example.test/p.neko-plugin",
+        )
+        is False
+    )
+
+
+def test_protocol_handler_fails_closed_on_malformed_ipv6_and_invalid_port_urls(monkeypatch) -> None:
+    async def forbidden(**kwargs):
+        raise AssertionError("malformed URI reached _call_local_install")
+
+    monkeypatch.setattr(market_protocol_handler, "_call_local_install", forbidden)
+    monkeypatch.setattr(market_protocol_handler, "_show_notification", lambda *_args: None)
+    monkeypatch.setattr(
+        market_protocol_handler,
+        "_confirm_install",
+        lambda **_kw: (_ for _ in ()).throw(AssertionError("malformed URI reached confirmation")),
+    )
+
+    assert market_protocol_handler.handle_uri("neko://[bad") == 1
+    for bad_url in (
+        "https://[bad/p.neko-plugin",
+        "https://example.test:99999/p.neko-plugin",
+        "https://example.test:abc/p.neko-plugin",
+    ):
+        assert (
+            market_protocol_handler.handle_uri(
+                f"neko://install?url={bad_url}&sha256={'a' * 64}&id=demo&version=1.0.0"
+            )
+            == 1
+        )
+
+
+def test_confirm_install_fails_closed_on_malformed_url_and_log_redacts_userinfo() -> None:
+    from urllib.parse import urlparse
+
+    assert (
+        market_protocol_handler._confirm_install(
+            plugin_id="demo",
+            version="1.0.0",
+            package_url="https://[bad/p.neko-plugin",
+        )
+        is False
+    )
+    assert (
+        market_protocol_handler._confirm_install(
+            plugin_id="demo",
+            version="1.0.0",
+            package_url="https://example.test:99999/p.neko-plugin",
+        )
+        is False
+    )
+
+    redacted = market_protocol_handler._safe_uri_for_log(
+        urlparse(
+            "neko://install?url=https://user:secret@example.test/p.neko-plugin&token=tok-secret-val"
+        )
+    )
+    assert "secret" not in redacted
+    assert "user" not in redacted
+    assert "tok-secret-val" not in redacted

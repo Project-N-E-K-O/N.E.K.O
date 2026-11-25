@@ -1,7 +1,9 @@
 from __future__ import annotations
 
 from pathlib import Path
+import re
 import shutil
+import stat
 import zipfile
 
 from .models import UnpackedPlugin, UnpackResult
@@ -21,6 +23,33 @@ from .archive_utils import (
 _REPO_ROOT = Path(__file__).resolve().parents[3]
 _DEFAULT_PLUGINS_ROOT = _REPO_ROOT / "plugin" / "plugins"
 _DEFAULT_PROFILES_ROOT = _REPO_ROOT / "plugin" / ".neko-package-profiles"
+_SAFE_PACKAGE_ID_RE = re.compile(r"^[A-Za-z0-9._-]+$")
+
+
+def _ensure_within_root(root: Path, target: Path) -> Path:
+    resolved_root = root.resolve()
+    candidate = target
+    # Reject any existing symlink segments between root and target before resolving.
+    try:
+        rel_raw = candidate.relative_to(root)
+    except ValueError:
+        rel_raw = None
+    if rel_raw is not None:
+        cursor = root
+        for part in rel_raw.parts:
+            cursor = cursor / part
+            if cursor.is_symlink():
+                raise ValueError(f"symlink path is not allowed under {resolved_root}: {cursor}")
+    if candidate.is_symlink():
+        raise ValueError(f"symlink path is not allowed: {candidate}")
+    resolved_target = candidate.resolve()
+    if resolved_target == resolved_root:
+        raise ValueError(f"target path must be inside {resolved_root}, got {resolved_target}")
+    try:
+        resolved_target.relative_to(resolved_root)
+    except ValueError as exc:
+        raise ValueError(f"target path escapes root {resolved_root}: {resolved_target}") from exc
+    return resolved_target
 
 
 class PackageUnpacker:
@@ -45,7 +74,7 @@ class PackageUnpacker:
             validate_archive_structure(archive)
             manifest = read_manifest(archive)
             package_type = self.require_string(manifest, "package_type")
-            package_id = self.require_string(manifest, "id")
+            package_id = self.validate_package_id(self.require_string(manifest, "id"))
             metadata = read_metadata(archive)
             plugin_folders = collect_plugin_folders(archive)
             validate_package_type(package_type, plugin_folders)
@@ -106,15 +135,18 @@ class PackageUnpacker:
     ) -> dict[str, Path]:
         mapping: dict[str, Path] = {}
         for folder in plugin_folders:
-            target_dir = self.resolve_plugin_target_dir(plugins_root / folder)
+            self.validate_package_id(folder)
+            target_dir = self.resolve_plugin_target_dir(plugins_root / folder, root=plugins_root)
             mapping[folder] = target_dir
         return mapping
 
     @staticmethod
-    def resolve_plugin_target_dir(target_dir: Path) -> Path:
-        if target_dir.exists():
-            raise FileExistsError(f"plugin target already exists: {target_dir.name}")
-        return target_dir.resolve()
+    def resolve_plugin_target_dir(target_dir: Path, *, root: Path | None = None) -> Path:
+        base_root = root if root is not None else target_dir.parent
+        resolved = _ensure_within_root(base_root, target_dir)
+        if resolved.exists():
+            raise FileExistsError(f"plugin target already exists: {resolved.name}")
+        return resolved
 
     def extract_plugins(self, archive: zipfile.ZipFile, folder_mapping: dict[str, Path]) -> None:
         for name in archive.namelist():
@@ -129,7 +161,7 @@ class PackageUnpacker:
             if not relative_parts:
                 continue
             target_path = target_root.joinpath(*relative_parts)
-            self.extract_member(archive, name, target_path)
+            self.extract_member(archive, name, target_path, root=target_root)
 
     def preflight_profile_target(
         self,
@@ -147,7 +179,8 @@ class PackageUnpacker:
         ]
         if not profile_names:
             return None
-        return self.resolve_target_dir(profiles_root / package_id, on_conflict=on_conflict)
+        self.validate_package_id(package_id)
+        return self.resolve_target_dir(profiles_root / package_id, on_conflict=on_conflict, root=profiles_root)
 
     def extract_profiles(
         self,
@@ -165,46 +198,91 @@ class PackageUnpacker:
         if not profile_names:
             return None
 
+        self.validate_package_id(package_id)
         target_dir = preflighted_target or self.resolve_target_dir(
             profiles_root / package_id,
             on_conflict=on_conflict,
+            root=profiles_root,
         )
+        _ensure_within_root(profiles_root, target_dir)
         for name in profile_names:
             path = safe_archive_path(name)
             relative_parts = path.parts[2:]
             if not relative_parts:
                 continue
             target_path = target_dir.joinpath(*relative_parts)
-            self.extract_member(archive, name, target_path)
+            self.extract_member(archive, name, target_path, root=target_dir)
         return target_dir
 
-    def extract_member(self, archive: zipfile.ZipFile, member_name: str, target_path: Path) -> None:
+    def extract_member(
+        self,
+        archive: zipfile.ZipFile,
+        member_name: str,
+        target_path: Path,
+        *,
+        root: Path | None = None,
+    ) -> None:
         info = archive.getinfo(member_name)
+        if stat.S_ISLNK(info.external_attr >> 16):
+            raise ValueError(f"refusing to extract symlink archive member: {member_name}")
+        if root is not None:
+            _ensure_within_root(root, target_path)
+        elif target_path.is_symlink():
+            raise ValueError(f"refusing to write through symlink target: {target_path}")
         if info.is_dir():
             target_path.mkdir(parents=True, exist_ok=True)
             return
         target_path.parent.mkdir(parents=True, exist_ok=True)
+        if target_path.is_symlink():
+            raise ValueError(f"refusing to write through symlink target: {target_path}")
         with archive.open(info) as src, target_path.open("wb") as dst:
             shutil.copyfileobj(src, dst, length=1024 * 1024)
 
-    def resolve_target_dir(self, desired: Path, *, on_conflict: str) -> Path:
+    def resolve_target_dir(
+        self,
+        desired: Path,
+        *,
+        on_conflict: str,
+        root: Path | None = None,
+    ) -> Path:
+        base_root = root if root is not None else desired.parent
+        _ensure_within_root(base_root, desired)
         if on_conflict == "fail":
             if desired.exists():
                 raise FileExistsError(f"target already exists: {desired}")
             return desired.resolve()
         if on_conflict == "rename":
-            return self.resolve_unique_dir(desired)
+            return self.resolve_unique_dir(desired, root=base_root)
         raise ValueError(f"unsupported conflict strategy: {on_conflict}")
 
-    def resolve_unique_dir(self, desired: Path) -> Path:
-        if not desired.exists():
-            return desired.resolve()
+    def resolve_unique_dir(self, desired: Path, *, root: Path | None = None) -> Path:
+        base_root = root if root is not None else desired.parent
+        resolved = _ensure_within_root(base_root, desired)
+        if not resolved.exists():
+            return resolved
         counter = 1
         while True:
             candidate = desired.with_name(f"{desired.name}_{counter}")
-            if not candidate.exists():
-                return candidate.resolve()
+            resolved_candidate = _ensure_within_root(base_root, candidate)
+            if not resolved_candidate.exists():
+                return resolved_candidate
             counter += 1
+
+    @staticmethod
+    def validate_package_id(package_id: str) -> str:
+        if (
+            package_id in {".", ".."}
+            or "/" in package_id
+            or "\\" in package_id
+            or package_id.endswith(".")
+            or not _SAFE_PACKAGE_ID_RE.fullmatch(package_id)
+        ):
+            raise ValueError(
+                "manifest.toml field 'id' must be a safe package id containing only "
+                "A-Z, a-z, 0-9, '.', '_' or '-'. Path separators and traversal segments "
+                f"are not allowed, got {package_id!r}."
+            )
+        return package_id
 
     def require_string(self, data: dict[str, object], key: str) -> str:
         value = data.get(key)

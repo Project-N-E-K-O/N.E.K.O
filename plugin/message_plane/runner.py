@@ -10,6 +10,7 @@ from dataclasses import dataclass
 from typing import Any, Callable
 
 from plugin.logging_config import logger
+from plugin.message_plane.rpc_auth import mint_rpc_token, rpc_auth_secret as _default_rpc_auth_secret
 
 
 @dataclass(frozen=True)
@@ -129,14 +130,25 @@ async def _wait_tcp_ready_async(endpoint: str, *, timeout_s: float = 2.0) -> boo
     return False
 
 
-def _rpc_health_check(endpoint: str, *, timeout_s: float = 1.0) -> bool:
+def _rpc_health_check(
+    endpoint: str,
+    *,
+    timeout_s: float = 1.0,
+    auth_token: str | None = None,
+) -> bool:
     try:
         from plugin.core.message_plane_transport import MessagePlaneRpcClient
     except Exception:
         return False
 
+    resolved_auth_token = auth_token or mint_rpc_token("server")
+
     def _check_once() -> bool:
-        rpc = MessagePlaneRpcClient(plugin_id="server", endpoint=str(endpoint))
+        rpc = MessagePlaneRpcClient(
+            plugin_id="server",
+            endpoint=str(endpoint),
+            auth_token=resolved_auth_token,
+        )
         resp = rpc.request(op="health", args={}, timeout=float(timeout_s))
         # request() should be sync here; if a coroutine leaks out, treat as unhealthy.
         if asyncio.iscoroutine(resp):
@@ -171,6 +183,7 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         endpoints: MessagePlaneEndpoints,
         auth_token: str,
         on_record_accepted: Callable[[dict[str, Any]], None] | None = None,
+        rpc_auth_secret: str | None = None,
     ) -> None:
         self._endpoints = endpoints
         self._on_record_accepted = on_record_accepted
@@ -179,6 +192,11 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         self._auth_token = str(auth_token or "").strip()
         if not self._auth_token:
             raise ValueError("message-plane runner requires an ingest auth token")
+        self._rpc_auth_secret = (
+            str(rpc_auth_secret).strip()
+            if rpc_auth_secret is not None and str(rpc_auth_secret).strip()
+            else _default_rpc_auth_secret()
+        )
 
         self._thread: threading.Thread | None = None
         self._ingest_thread: threading.Thread | None = None
@@ -300,7 +318,12 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                 auth_token=self._auth_token,
                 on_record_accepted=self._on_record_accepted,
             )
-            rpc_srv = MessagePlaneRpcServer(endpoint=str(self._endpoints.rpc), pub_server=pub_srv, stores=stores)
+            rpc_srv = MessagePlaneRpcServer(
+                endpoint=str(self._endpoints.rpc),
+                pub_server=pub_srv,
+                stores=stores,
+                auth_secret=self._rpc_auth_secret,
+            )
 
             ingest_thread = threading.Thread(target=ingest_srv.serve_forever, daemon=True, name="message-plane-ingest")
             ingest_thread.start()
@@ -376,14 +399,23 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
     def health_check(self, *, timeout_s: float = 1.0) -> bool:
         if not _wait_tcp_ready(str(self._endpoints.rpc), timeout_s=float(timeout_s)):
             return False
-        return _rpc_health_check(str(self._endpoints.rpc), timeout_s=float(timeout_s))
+        token = mint_rpc_token("server", secret=self._rpc_auth_secret) if self._rpc_auth_secret else None
+        return _rpc_health_check(
+            str(self._endpoints.rpc),
+            timeout_s=float(timeout_s),
+            auth_token=token,
+        )
 
     async def health_check_async(self, *, timeout_s: float = 1.0) -> bool:
         # Async-safe variant of ``health_check`` — never blocks the event loop thread.
         if not await _wait_tcp_ready_async(str(self._endpoints.rpc), timeout_s=float(timeout_s)):
             return False
+        token = mint_rpc_token("server", secret=self._rpc_auth_secret) if self._rpc_auth_secret else None
         return await asyncio.to_thread(
-            _rpc_health_check, str(self._endpoints.rpc), timeout_s=float(timeout_s)
+            _rpc_health_check,
+            str(self._endpoints.rpc),
+            timeout_s=float(timeout_s),
+            auth_token=token,
         )
 
 
@@ -447,6 +479,7 @@ def build_message_plane_runner(
     *,
     auth_token: str,
     on_record_accepted: Callable[[dict[str, Any]], None] | None = None,
+    rpc_auth_secret: str | None = None,
 ) -> MessagePlaneRunner:
     from plugin.settings import (
         MESSAGE_PLANE_ZMQ_INGEST_ENDPOINT,
@@ -477,4 +510,5 @@ def build_message_plane_runner(
         endpoints=endpoints,
         auth_token=auth_token,
         on_record_accepted=on_record_accepted,
+        rpc_auth_secret=rpc_auth_secret,
     )

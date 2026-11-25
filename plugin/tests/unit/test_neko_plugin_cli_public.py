@@ -1275,3 +1275,63 @@ def test_locked_package_with_vendor_still_checks_the_vendor(tmp_path: Path) -> N
 
     with pytest.raises(ValueError, match="does not satisfy"):
         inspect_package(package_path)
+
+
+@pytest.mark.parametrize(
+    "unsafe_id",
+    ["../escape", "/tmp/escape", "a/b", "a\\b", "..", ".", "bad."],
+)
+@pytest.mark.parametrize("on_conflict", ["fail", "rename"])
+def test_unpack_package_rejects_traversal_package_id(
+    tmp_path: Path,
+    unsafe_id: str,
+    on_conflict: str,
+) -> None:
+    plugin_dir = _make_plugin_dir(tmp_path)
+    package_path = tmp_path / "demo_plugin.neko-plugin"
+    build_plugin(plugin_dir, package_path)
+    _rewrite_package_member(
+        package_path,
+        "manifest.toml",
+        "\n".join([
+            'schema_version = "1.0"',
+            'package_type = "plugin"',
+            f'id = {json.dumps(unsafe_id)}',
+            'package_name = "Bad Package"',
+            'version = "1.0.0"',
+        ]) + "\n",
+    )
+
+    plugins_root = tmp_path / "plugins"
+    profiles_root = tmp_path / "profiles"
+    with pytest.raises(ValueError, match="manifest.toml field 'id'"):
+        unpack_package(
+            package_path,
+            plugins_root=plugins_root,
+            profiles_root=profiles_root,
+            on_conflict=on_conflict,
+        )
+    assert not (tmp_path / "escape").exists()
+    assert not (plugins_root / "demo_plugin").exists()
+
+
+def test_unpack_package_rejects_symlink_archive_member(tmp_path: Path) -> None:
+    import stat
+
+    plugin_dir = _make_plugin_dir(tmp_path)
+    package_path = tmp_path / "symlink.neko-plugin"
+    build_plugin(plugin_dir, package_path)
+    _rewrite_package_without_member(package_path, "metadata.toml")
+
+    info = zipfile.ZipInfo("payload/plugins/demo_plugin/escape_link")
+    info.create_system = 3
+    info.external_attr = (stat.S_IFLNK | 0o777) << 16
+    with zipfile.ZipFile(package_path, "a") as archive:
+        archive.writestr(info, b"/etc/passwd")
+
+    with pytest.raises(ValueError, match="symlink"):
+        unpack_package(
+            package_path,
+            plugins_root=tmp_path / "plugins",
+            profiles_root=tmp_path / "profiles",
+        )

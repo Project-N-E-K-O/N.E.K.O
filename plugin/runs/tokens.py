@@ -4,14 +4,28 @@ import base64
 import hashlib
 import hmac
 import json
+import os
 import secrets
 import time
 
-from plugin.settings import RUN_TOKEN_SECRET, RUN_TOKEN_TTL_SECONDS
+import plugin.settings as _plugin_settings
+from plugin.settings import RUN_TOKEN_TTL_SECONDS
+
+_FORK_HOOK_REGISTERED = False
+
+
+def _remint_run_token_secret_in_child() -> None:
+    """Re-mint the run token secret after fork so child processes cannot forge parent tokens."""
+    _plugin_settings.RUN_TOKEN_SECRET = secrets.token_urlsafe(32)
+
+
+if hasattr(os, "register_at_fork"):
+    os.register_at_fork(after_in_child=_remint_run_token_secret_in_child)
+    _FORK_HOOK_REGISTERED = True
 
 
 def _get_run_token_key() -> bytes:
-    secret = RUN_TOKEN_SECRET
+    secret = _plugin_settings.RUN_TOKEN_SECRET
     if not isinstance(secret, str) or not secret.strip():
         raise RuntimeError("RUN_TOKEN_SECRET is not configured")
     return secret.encode("utf-8")

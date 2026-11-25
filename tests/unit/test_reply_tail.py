@@ -408,7 +408,7 @@ async def test_registration_transport_preserves_explicit_opt_in(monkeypatch, opt
     bridge._plugin_tools.pop("tail_transport_test", None)
 
 
-@pytest.mark.parametrize("mode", ["original", "spoofed", "wrong_plugin", "legacy"])
+@pytest.mark.parametrize("mode", ["original", "spoofed", "wrong_plugin", "legacy", "non_dict_ctx"])
 async def test_callback_reserved_context_and_old_arguments(chain, monkeypatch, mode):
     from plugin.server.routes import llm_tools as callback
     from contextlib import nullcontext
@@ -422,10 +422,13 @@ async def test_callback_reserved_context_and_old_arguments(chain, monkeypatch, m
     monkeypatch.setattr(callback, "get_plugin_tool_timeout", lambda *_: 20)
     arguments = {"sticker": "wave"}
     body = {"arguments": arguments, "call_id": "call-A"}
-    if mode != "legacy":
+    if mode == "non_dict_ctx":
+        arguments["_ctx"] = "forged-string"
+    elif mode != "legacy":
         arguments["_ctx"] = {
             "host_reply": {"token": "model-spoof"},
             "lanlan_name": "new-role",
+            "run_id": "forged-run",
             "channel": "ui",
         }
     if mode == "original":
@@ -443,8 +446,10 @@ async def test_callback_reserved_context_and_old_arguments(chain, monkeypatch, m
         }
         assert arguments["_ctx"]["host_reply"] == {"token": "model-spoof"}
     elif mode != "legacy":
+        assert actual["_ctx"] == {"channel": "chat_tool"}
         assert "host_reply" not in actual["_ctx"]
-        assert actual["_ctx"]["channel"] == "chat_tool"
+        assert "lanlan_name" not in actual["_ctx"]
+        assert "run_id" not in actual["_ctx"]
     else:
         assert actual == {"sticker": "wave"}
 

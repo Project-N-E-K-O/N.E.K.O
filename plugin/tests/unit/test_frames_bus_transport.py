@@ -291,8 +291,10 @@ def live_plane(monkeypatch: pytest.MonkeyPatch) -> Iterator[Dict[str, Any]]:
     builds its own thread-local context, which inproc cannot cross.
     """
     from plugin.core.message_plane_transport import MessagePlaneRpcClient
+    from plugin.message_plane.rpc_auth import mint_rpc_token
 
     token = "e2e-token"
+    rpc_secret = "test-rpc-secret"
     ingest_ep = "inproc://neko-frames-e2e-" + uuid.uuid4().hex
     rpc_ep = "tcp://127.0.0.1:" + str(_free_tcp_port())
 
@@ -300,7 +302,12 @@ def live_plane(monkeypatch: pytest.MonkeyPatch) -> Iterator[Dict[str, Any]]:
     ingest = MessagePlaneIngestServer(
         endpoint=ingest_ep, stores=registry, pub_server=None, auth_token=token
     )
-    rpc = MessagePlaneRpcServer(endpoint=rpc_ep, pub_server=None, stores=registry)
+    rpc = MessagePlaneRpcServer(
+        endpoint=rpc_ep,
+        pub_server=None,
+        stores=registry,
+        auth_secret=rpc_secret,
+    )
 
     ingest_thread = threading.Thread(target=ingest.serve_forever, daemon=True)
     rpc_thread = threading.Thread(target=rpc.serve_forever, daemon=True)
@@ -316,7 +323,11 @@ def live_plane(monkeypatch: pytest.MonkeyPatch) -> Iterator[Dict[str, Any]]:
     monkeypatch.setattr(plane_bridge, "_bridge", bridge)
     bridge.start()
 
-    client = MessagePlaneRpcClient(plugin_id="frame_reader", endpoint=rpc_ep)
+    client = MessagePlaneRpcClient(
+        plugin_id="frame_reader",
+        endpoint=rpc_ep,
+        auth_token=mint_rpc_token("frame_reader", secret=rpc_secret),
+    )
     try:
         yield {"ctx": _ReaderCtx(client), "registry": registry}
     finally:

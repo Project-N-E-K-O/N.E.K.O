@@ -115,6 +115,8 @@ def test_every_judged_operation_uses_the_same_wrapper_and_nothing_else():
 
 @pytest.mark.parametrize("broken", ["lookup", "consent"])
 async def test_observe_failures_never_change_the_call(gate, monkeypatch, broken):
+    monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", True)
+
     def boom(*args, **kwargs):
         raise RuntimeError("SECRET")
 
@@ -138,6 +140,39 @@ async def test_observe_failures_never_change_the_call(gate, monkeypatch, broken)
     if broken == "lookup":  # a failed link keeps the caller instead of looking host-initiated
         link = capability_gate.link_for_plugin_call("b", "r1")
         assert (link.caller, link.origin.kind) == ("b", "plugin_self")
+
+
+async def test_enforce_mode_refuses_denied_and_failed_checks(gate, monkeypatch):
+    from plugin.server.messaging.request_router import _domain_error
+
+    monkeypatch.setattr(settings, "PLUGIN_PERMISSION_CHECKS_DISABLED", False)
+
+    called = False
+
+    async def inner(ctx, request):
+        nonlocal called
+        called = True
+        return "ok"
+
+    dispatcher = RpcDispatcher(
+        {"MEMORY_SEARCH": capability_gate.capability_checked(MEMORY, inner)},
+        error_mapper=_domain_error,
+    )
+
+    # 1. Ungranted enforced capability ("b") is refused with PLUGIN_PERMISSION_DENIED.
+    reply = await dispatcher.dispatch({"type": "MEMORY_SEARCH", "from_plugin": "b", "request_id": "q1"})
+    assert called is False
+    assert reply["result"] is None
+    assert reply["error"]["code"] == "PLUGIN_PERMISSION_DENIED"
+    assert reply["error"]["details"]["permission"] == MEMORY
+
+    # 2. Failed check (returning None) fails closed in enforce mode even for granted "a".
+    monkeypatch.setattr(capability_gate, "check", lambda *_a, **_kw: None)
+    reply_fail = await dispatcher.dispatch({"type": "MEMORY_SEARCH", "from_plugin": "a", "request_id": "q2"})
+    assert called is False
+    assert reply_fail["error"]["code"] == "PLUGIN_PERMISSION_DENIED"
+    assert reply_fail["error"]["details"]["permission"] == MEMORY
+    assert reply_fail["error"]["details"]["reason"] == "check_failed"
 
 
 @pytest.mark.parametrize("switch", [("host", None), ("env", "off"), ("env", "observe")])

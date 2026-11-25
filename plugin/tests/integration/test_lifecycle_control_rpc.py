@@ -29,7 +29,19 @@ async def lifecycle_router(monkeypatch):
 
 @pytest.fixture
 async def lifecycle_host(lifecycle_router, monkeypatch, tmp_path):
+    from plugin.server.application.plugins import capability_gate
+
     monkeypatch.setattr(host_module, "_refresh_child_storage_layout_env", lambda _: None)
+    monkeypatch.setattr(
+        capability_gate,
+        "granted_capabilities",
+        lambda pid: (
+            frozenset({capability_gate.MEMORY_READ})
+            if pid == "lifecycle_rpc"
+            else frozenset(),
+            True,
+        ),
+    )
     hosts = []
 
     async def start(phase):

@@ -347,20 +347,36 @@ def test_unknown_record_keys_survive_writes(env):
 # ---------------------------------------------------------------------------
 
 
-def test_every_audit_record_says_nothing_was_refused(env):
+def test_every_audit_record_tracks_enforcing_per_capability(env, monkeypatch):
     env.store.decide("a", MEMORY, "granted")
-    record = capability_gate.begin_call("a", "r1", "plugin_entry", "x", CallLink(Origin("run")))
+    record_a = capability_gate.begin_call("a", "r1", "plugin_entry", "x", CallLink(Origin("run")))
     capability_gate.check("a", "r1", MEMORY, "MEMORY_SEARCH")  # allowed, counted
     capability_gate.check("a", "r1", PUSH, "MESSAGE_PUSH")  # would deny, disclosure only
-    capability_gate.check("b", None, MEMORY, "MEMORY_SEARCH")  # would deny, enforced
-    capability_gate.end_call(record, "ok", 0)
+    record_b = capability_gate.begin_call("b", "r2", "plugin_entry", "y", CallLink(Origin("run")))
+    capability_gate.check("b", "r2", MEMORY, "MEMORY_SEARCH")  # denied, enforced
+    capability_gate.end_call(record_a, "ok", 0)
+    capability_gate.end_call(record_b, "PLUGIN_PERMISSION_DENIED", 0)
     entries = call_audit.entries()
     assert {entry["kind"] for entry in entries} == {"decision", "forward", "allow_summary"}
-    assert ("b", MEMORY, "would_deny") in {
-        (entry.get("plugin"), entry.get("capability"), entry.get("verdict")) for entry in entries
-    }
-    assert all(entry["enforcing"] is False for entry in entries)
+    decisions = {(entry.get("plugin"), entry.get("capability")): entry for entry in entries if entry["kind"] == "decision"}
+    assert decisions[("b", MEMORY)]["verdict"] == "would_deny"
+    assert decisions[("b", MEMORY)]["enforcing"] is True
+    assert decisions[("a", PUSH)]["verdict"] == "would_deny"
+    assert decisions[("a", PUSH)]["enforcing"] is False
+    forwards = {entry["target"]: entry for entry in entries if entry["kind"] == "forward"}
+    assert forwards["a"]["enforcing"] is False
+    assert forwards["b"]["enforcing"] is True
     assert all(entry["mode"] == "enforce" for entry in entries)
+
+    # With REFUSES_CALLS=False, no audit record reports enforcing=True.
+    call_audit._ring.clear()
+    call_audit._decision_ring.clear()
+    capability_gate._last_written.clear()
+    monkeypatch.setattr(capability_gate, "REFUSES_CALLS", False)
+    rec = capability_gate.begin_call("c", "r3", "plugin_entry", "z", CallLink(Origin("run")))
+    capability_gate.check("c", "r3", MEMORY, "MEMORY_SEARCH")
+    capability_gate.end_call(rec, "ok", 0)
+    assert all(entry["enforcing"] is False for entry in call_audit.entries())
 
 
 @pytest.mark.parametrize(

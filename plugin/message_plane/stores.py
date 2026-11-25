@@ -21,6 +21,7 @@ class TopicStore:
         self._seq: int = 0
         self._conversation_revision = 0
         self._conversation_revisions: Dict[int, int] = {}
+        self._conversation_by_id: Dict[str, Dict[str, Any]] = {}
         self._lock = threading.RLock()
 
     def _next_seq(self) -> int:
@@ -54,9 +55,20 @@ class TopicStore:
             if self.name == CONVERSATIONS_STORE_NAME and t == CONVERSATIONS_TOPIC:
                 records = self.items[t]
                 if records.maxlen and len(records) == records.maxlen:
-                    self._conversation_revisions.pop(records[0]["seq"], None)
+                    evicted_event = records[0]
+                    self._conversation_revisions.pop(evicted_event["seq"], None)
+                    evicted_id = evicted_event.get("index", {}).get("id")
+                    if (
+                        isinstance(evicted_id, str)
+                        and evicted_id
+                        and self._conversation_by_id.get(evicted_id) is evicted_event
+                    ):
+                        self._conversation_by_id.pop(evicted_id, None)
                 self._conversation_revision += 1
                 self._conversation_revisions[seq] = self._conversation_revision
+                msg_id = idx.get("id")
+                if isinstance(msg_id, str) and msg_id:
+                    self._conversation_by_id[msg_id] = event
             self.items[t].append(event)
             m = self.meta.get(t)
             if m is None:
@@ -343,6 +355,7 @@ class TopicStore:
                 event["payload"] = replacement
                 event["index"] = self._extract_index(replacement, previous["ts"])
                 records[position] = event
+                self._conversation_by_id[message_id] = event
                 self._conversation_revision += 1
                 self._conversation_revisions[event["seq"]] = self._conversation_revision
                 return {**event, "conversation_op": "message.updated", "_revision": self._conversation_revision}
@@ -351,26 +364,29 @@ class TopicStore:
     def conversation_messages(self, *, filters: Dict[str, Any], limit: int, order: str) -> tuple[list[Dict[str, Any]], int]:
         from plugin.sdk.shared.contracts.conversations import message_from_event
 
-        result = []
         with self._lock:
-            for event in reversed(self.items.get("all", ())):
-                try:
-                    message = message_from_event(event)
-                except (TypeError, ValueError):
-                    continue
-                if any(message[key] != filters[key] for key in ("character", "role", "kind", "input_source") if filters.get(key) is not None):
-                    continue
-                origin_kind = filters.get("origin_kind")
-                if origin_kind is not None and (message["origin"] or {}).get("kind") != origin_kind:
-                    continue
-                since_ts = filters.get("since_ts")
-                if since_ts is not None and message["observed_at"] < since_ts:
-                    continue
-                message["_revision"] = self._conversation_revisions[event["seq"]]
-                result.append(message)
-                if len(result) >= limit:
-                    break
+            snapshot = list(reversed(self.items.get(CONVERSATIONS_TOPIC, ())))
+            revisions = dict(self._conversation_revisions)
             snapshot_seq = self._conversation_revision
+
+        result = []
+        for event in snapshot:
+            try:
+                message = message_from_event(event)
+            except (TypeError, ValueError):
+                continue
+            if any(message[key] != filters[key] for key in ("character", "role", "kind", "input_source") if filters.get(key) is not None):
+                continue
+            origin_kind = filters.get("origin_kind")
+            if origin_kind is not None and (message["origin"] or {}).get("kind") != origin_kind:
+                continue
+            since_ts = filters.get("since_ts")
+            if since_ts is not None and message["observed_at"] < since_ts:
+                continue
+            message["_revision"] = revisions.get(event["seq"], 0)
+            result.append(message)
+            if len(result) >= limit:
+                break
         if order == "asc":
             result.reverse()
         return result, snapshot_seq
@@ -379,13 +395,13 @@ class TopicStore:
         from plugin.sdk.shared.contracts.conversations import message_from_event
 
         with self._lock:
-            for event in reversed(self.items.get("all", ())):
-                if event.get("index", {}).get("id") == message_id:
-                    try:
-                        return message_from_event(event)
-                    except (TypeError, ValueError):
-                        return None
-        return None
+            event = self._conversation_by_id.get(message_id)
+        if event is None:
+            return None
+        try:
+            return message_from_event(event)
+        except (TypeError, ValueError):
+            return None
 
     def replace_topic(self, topic: str, records: list[Dict[str, Any]]) -> list[Dict[str, Any]]:
         t = str(topic)
@@ -398,6 +414,7 @@ class TopicStore:
             self.items[t] = dq
             if self.name == CONVERSATIONS_STORE_NAME and t == CONVERSATIONS_TOPIC:
                 self._conversation_revisions.clear()
+                self._conversation_by_id.clear()
             self.meta[t] = {"created_at": now, "last_ts": now, "count_total": 0}
 
             out: list[Dict[str, Any]] = []
@@ -447,6 +464,19 @@ class TopicStore:
                             matched = True
                 if matched:
                     removed += 1
+                    if (
+                        self.name == CONVERSATIONS_STORE_NAME
+                        and t == CONVERSATIONS_TOPIC
+                        and isinstance(event, dict)
+                    ):
+                        self._conversation_revisions.pop(event.get("seq"), None)
+                        ev_id = (event.get("index") or {}).get("id")
+                        if (
+                            isinstance(ev_id, str)
+                            and ev_id
+                            and self._conversation_by_id.get(ev_id) is event
+                        ):
+                            self._conversation_by_id.pop(ev_id, None)
                 else:
                     kept.append(event)
             if removed:

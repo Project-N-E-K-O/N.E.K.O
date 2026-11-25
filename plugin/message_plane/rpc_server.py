@@ -1,8 +1,13 @@
 from __future__ import annotations
 
+from collections import deque
+import concurrent.futures
 import json
+import queue
+import threading
 import time
-from typing import Any, Dict, Optional, Tuple
+import uuid
+from typing import Any, Deque, Dict, Optional, Tuple
 
 import zmq
 import ormsgpack
@@ -12,6 +17,8 @@ from plugin.settings import (
     MESSAGE_PLANE_FRAMES_STORE_MAXLEN,
     MESSAGE_PLANE_GET_RECENT_MAX_LIMIT,
     MESSAGE_PLANE_PAYLOAD_MAX_BYTES,
+    MESSAGE_PLANE_RPC_MAX_RPS,
+    MESSAGE_PLANE_RPC_WORKERS,
     MESSAGE_PLANE_STORE_MAXLEN,
     MESSAGE_PLANE_TOPIC_MAX,
     MESSAGE_PLANE_TOPIC_NAME_MAX_LEN,
@@ -31,6 +38,7 @@ from .protocol import (
 )
 
 from .pub_server import MessagePlanePubServer
+from .rpc_auth import rpc_auth_secret, verify_rpc_token
 from .stores import (
     HOST_OWNED_STORE_NAMES,
     CONVERSATIONS_STORE_NAME,
@@ -66,6 +74,9 @@ class MessagePlaneRpcServer:
         pub_server: Optional[MessagePlanePubServer] = None,
         store_maxlen: int = MESSAGE_PLANE_STORE_MAXLEN,
         stores: Optional[StoreRegistry] = None,
+        auth_secret: Optional[str] = None,
+        max_rps: Optional[int] = None,
+        max_workers: Optional[int] = None,
     ) -> None:
         self.endpoint = endpoint
         self._ctx = zmq.Context.instance()
@@ -83,6 +94,22 @@ class MessagePlaneRpcServer:
                 frames_maxlen=MESSAGE_PLANE_FRAMES_STORE_MAXLEN,
             )
         self._pub = pub_server
+        self._auth_secret = rpc_auth_secret() if auth_secret is None else str(auth_secret)
+        self._max_rps = max(1, int(max_rps if max_rps is not None else MESSAGE_PLANE_RPC_MAX_RPS))
+        self._max_workers = max(1, int(max_workers if max_workers is not None else MESSAGE_PLANE_RPC_WORKERS))
+        self._rate_lock = threading.Lock()
+        self._rate_windows: Dict[str, Deque[float]] = {}
+        self._resp_queue: queue.Queue[tuple[list[bytes], Dict[str, Any], str]] = queue.Queue()
+        self._wakeup_ep = f"inproc://mp-rpc-wake-{uuid.uuid4().hex}"
+        self._wakeup_lock = threading.Lock()
+        self._wakeup_recv = self._ctx.socket(zmq.PAIR)
+        self._wakeup_recv.linger = 0
+        self._wakeup_recv.bind(self._wakeup_ep)
+        self._wakeup_send = self._ctx.socket(zmq.PAIR)
+        self._wakeup_send.linger = 0
+        self._wakeup_send.connect(self._wakeup_ep)
+        self._executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
+        self._closed = False
         self._running = False
 
     def _resolve_store(self, args: Dict[str, Any]) -> Optional[TopicStore]:
@@ -92,11 +119,63 @@ class MessagePlaneRpcServer:
         st = self._stores.get(store)
         return st
 
+    def _signal_wakeup(self) -> None:
+        lock = getattr(self, "_wakeup_lock", None)
+        sock = getattr(self, "_wakeup_send", None)
+        if lock is None or sock is None:
+            return
+        with lock:
+            if getattr(self, "_closed", False):
+                return
+            try:
+                sock.send(b"\x01", flags=zmq.DONTWAIT)
+            except Exception:
+                pass
+
+    def _check_rate_limit(self, caller_id: str) -> bool:
+        lock = getattr(self, "_rate_lock", None)
+        windows = getattr(self, "_rate_windows", None)
+        if lock is None or windows is None:
+            return True
+        limit = max(1, int(getattr(self, "_max_rps", MESSAGE_PLANE_RPC_MAX_RPS)))
+        now = time.monotonic()
+        cutoff = now - 1.0
+        with lock:
+            dq = windows.get(caller_id)
+            if dq is None:
+                if len(windows) >= 2048:
+                    stale = [k for k, w in windows.items() if not w or w[-1] <= cutoff]
+                    for k in stale:
+                        windows.pop(k, None)
+                dq = deque()
+                windows[caller_id] = dq
+            while dq and dq[0] <= cutoff:
+                dq.popleft()
+            if len(dq) >= limit:
+                return False
+            dq.append(now)
+            return True
+
     def close(self) -> None:
-        try:
-            self._sock.close(linger=0)
-        except Exception:
-            pass
+        self._closed = True
+        self._running = False
+        lock = getattr(self, "_wakeup_lock", None)
+        send_sock = getattr(self, "_wakeup_send", None)
+        if lock is not None and send_sock is not None:
+            with lock:
+                try:
+                    send_sock.close(linger=0)
+                except Exception:
+                    pass
+                self._wakeup_send = None
+        for attr in ("_wakeup_recv", "_sock"):
+            sock = getattr(self, attr, None)
+            if sock is not None:
+                try:
+                    sock.close(linger=0)
+                except Exception:
+                    pass
+                setattr(self, attr, None)
 
     def _recv(self) -> Optional[Tuple[list[bytes], Dict[str, Any], str]]:
         try:
@@ -139,22 +218,46 @@ class MessagePlaneRpcServer:
         if not isinstance(req, dict):
             return err_response("", "invalid rpc envelope")
         req_id = str(req.get("req_id") or "")
-        env, err = validate_rpc_envelope(req, mode=MESSAGE_PLANE_VALIDATE_MODE)
+        req_clean = dict(req)
+        auth_token = req_clean.pop("_auth", None)
+        verified_plugin = verify_rpc_token(
+            auth_token,
+            secret=getattr(self, "_auth_secret", ""),
+        )
+        if not verified_plugin:
+            return err_response(req_id, "unauthorized", code="UNAUTHORIZED")
+
+        env, err = validate_rpc_envelope(req_clean, mode=MESSAGE_PLANE_VALIDATE_MODE)
         if err is not None:
             return err_response(req_id, err)
 
         if env is not None:
             op = env.op
             args = env.args
+            claimed_from = env.from_plugin
         else:
-            op = str(req.get("op") or "")
-            v = req.get("v")
+            op = str(req_clean.get("op") or "")
+            v = req_clean.get("v")
             if v not in (None, PROTOCOL_VERSION):
                 return err_response(req_id, f"unsupported protocol version: {v!r}")
 
-            args = req.get("args")
+            args = req_clean.get("args")
             if not isinstance(args, dict):
                 args = {}
+            claimed_from = req_clean.get("from_plugin")
+
+        if claimed_from is not None and (
+            not isinstance(claimed_from, str) or claimed_from != verified_plugin
+        ):
+            return err_response(req_id, "from_plugin mismatch", code="UNAUTHORIZED")
+
+        if not self._check_rate_limit(verified_plugin):
+            return err_response(
+                req_id,
+                "rate limit exceeded",
+                code="RATE_LIMITED",
+                details={"plugin_id": verified_plugin},
+            )
 
         validate_mode = str(MESSAGE_PLANE_VALIDATE_MODE or "off")
 
@@ -328,36 +431,107 @@ class MessagePlaneRpcServer:
 
         return err_response(req_id, f"unknown op: {op}")
 
+    def _drain_wakeup_and_send(self) -> None:
+        wakeup_recv = getattr(self, "_wakeup_recv", None)
+        if wakeup_recv is not None:
+            while True:
+                try:
+                    wakeup_recv.recv(flags=zmq.DONTWAIT)
+                except zmq.Again:
+                    break
+                except Exception:
+                    break
+        resp_queue = getattr(self, "_resp_queue", None)
+        if resp_queue is None:
+            return
+        while True:
+            try:
+                envelope, resp, enc = resp_queue.get_nowait()
+            except queue.Empty:
+                break
+            try:
+                self._send(envelope, resp, enc=enc)
+            except Exception:
+                logger.warning("failed to send response")
+
     def serve_forever(self) -> None:
         self._running = True
         poller = zmq.Poller()
         poller.register(self._sock, zmq.POLLIN)
+        wakeup_recv = getattr(self, "_wakeup_recv", None)
+        if wakeup_recv is not None:
+            poller.register(wakeup_recv, zmq.POLLIN)
+        max_workers = max(1, int(getattr(self, "_max_workers", MESSAGE_PLANE_RPC_WORKERS)))
+        max_in_flight = max_workers * 16
+        executor = concurrent.futures.ThreadPoolExecutor(
+            max_workers=max_workers,
+            thread_name_prefix="mp-rpc-worker",
+        )
+        self._executor = executor
+        in_flight: set[concurrent.futures.Future[Any]] = set()
         logger.info("rpc server bound: {}", self.endpoint)
-        while self._running:
-            try:
-                events = dict(poller.poll(timeout=250))
-            except (KeyboardInterrupt, SystemExit):
-                raise
-            except Exception:
-                if not self._running:
-                    break
-                continue
-            if self._sock not in events:
-                continue
-            recvd = self._recv()
-            if recvd is None:
-                continue
-            envelope, req, enc = recvd
+
+        def _dispatch(envelope: list[bytes], req: Dict[str, Any], enc: str) -> None:
             try:
                 resp = self._handle(req)
             except Exception:
                 req_id = str(req.get("req_id") or "") if isinstance(req, dict) else ""
                 logger.exception("rpc handler error for req_id={}", req_id)
                 resp = err_response(req_id, "internal error")
-            try:
-                self._send(envelope, resp, enc=enc)
-            except Exception:
-                logger.warning("failed to send response")
+            self._resp_queue.put((envelope, resp, enc))
+            self._signal_wakeup()
+
+        try:
+            while self._running:
+                if in_flight:
+                    in_flight = {fut for fut in in_flight if not fut.done()}
+                try:
+                    events = dict(poller.poll(timeout=250))
+                except (KeyboardInterrupt, SystemExit):
+                    raise
+                except Exception:
+                    if not self._running:
+                        break
+                    continue
+                if wakeup_recv is not None and wakeup_recv in events:
+                    self._drain_wakeup_and_send()
+                if self._sock in events:
+                    recvd = self._recv()
+                    if recvd is None:
+                        continue
+                    envelope, req, enc = recvd
+                    if not self._running:
+                        break
+                    if isinstance(req, dict) and req.get("op") in ("ping", "health"):
+                        try:
+                            resp = self._handle(req)
+                        except Exception:
+                            req_id = str(req.get("req_id") or "")
+                            logger.exception("rpc handler error for req_id={}", req_id)
+                            resp = err_response(req_id, "internal error")
+                        try:
+                            self._send(envelope, resp, enc=enc)
+                        except Exception:
+                            logger.warning("failed to send response")
+                        continue
+                    if len(in_flight) >= max_in_flight:
+                        req_id = str(req.get("req_id") or "") if isinstance(req, dict) else ""
+                        try:
+                            self._send(
+                                envelope,
+                                err_response(req_id, "server busy", code="BUSY"),
+                                enc=enc,
+                            )
+                        except Exception:
+                            logger.warning("failed to send response")
+                        continue
+                    fut = executor.submit(_dispatch, envelope, req, enc)
+                    in_flight.add(fut)
+            self._drain_wakeup_and_send()
+        finally:
+            self._executor = None
+            executor.shutdown(wait=True, cancel_futures=True)
 
     def stop(self) -> None:
         self._running = False
+        self._signal_wakeup()

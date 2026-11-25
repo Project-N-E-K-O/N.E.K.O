@@ -1461,6 +1461,7 @@ def _plugin_process_runner(
     message_uplink_endpoint: str,
     image_uplink_endpoint: str | None = None,
     model_gateway_options: dict[str, str] | None = None,
+    mp_rpc_options: dict[str, str] | None = None,
 ) -> None:
     """Separate-process runner communicating with hosts through ZMQ."""
     uplink_token = str(uplink_token or "").strip()
@@ -1554,10 +1555,13 @@ def _plugin_process_runner(
             _instance=None,
             _model_gateway_base_url=(model_gateway_options or {}).get("base_url", ""),
             _model_gateway_token=(model_gateway_options or {}).get("token", ""),
+            _mp_rpc_token=(mp_rpc_options or {}).get("token", ""),
         )
         # The context owns this instance's credential from now on.
         if model_gateway_options is not None:
             model_gateway_options.clear()
+        if mp_rpc_options is not None:
+            mp_rpc_options.clear()
         ctx._permissions = launch_permissions
         if initial_permissions is None:
             logger.warning(
@@ -2482,6 +2486,7 @@ class PluginHost:
         self._model_gateway_starting = False
         # Mutated only for launch; no credentials enter environment/config/logs.
         self._model_gateway_options: dict[str, str] = {}
+        self._mp_rpc_options: dict[str, str] = {}
         if source_only:
             self._startup_options["source_only"] = True
 
@@ -2507,6 +2512,7 @@ class PluginHost:
                     None,
                 ),
                 "model_gateway_options": self._model_gateway_options,
+                "mp_rpc_options": self._mp_rpc_options,
             },
             # Plugin code may spawn subprocesses/Managers; daemon process would forbid that.
             daemon=False,
@@ -2524,6 +2530,9 @@ class PluginHost:
         options = getattr(self, "_model_gateway_options", None)
         if not keep_launch_options and options is not None:
             options.clear()
+        rpc_options = getattr(self, "_mp_rpc_options", None)
+        if not keep_launch_options and rpc_options is not None:
+            rpc_options.clear()
 
     def _start_process(
         self, *, deadline: float | None = None, cancel_event: threading.Event | None = None,
@@ -2567,6 +2576,7 @@ class PluginHost:
         creation_deadline: float | None = None
         try:
             from config.network import resolve_user_plugin_base
+            from plugin.message_plane.rpc_auth import mint_rpc_token
 
             self._model_gateway_starting = True
             self._model_gateway_token = model_gateway_access.issue(
@@ -2576,6 +2586,7 @@ class PluginHost:
                 "base_url": f"{resolve_user_plugin_base()}/api/models/v1",
                 "token": self._model_gateway_token,
             })
+            self._mp_rpc_options["token"] = mint_rpc_token(self.plugin_id)
             _refresh_child_storage_layout_env(self.logger)
             if should_wait_for_startup:
                 creation_deadline = time.monotonic() + float(startup_timeout)
@@ -2620,6 +2631,7 @@ class PluginHost:
             # multiprocessing has copied these arguments into the child. Do not
             # leave launch credentials for future forked sibling plugins.
             self._model_gateway_options.clear()
+            self._mp_rpc_options.clear()
         self.logger.info("Plugin {} process started (pid: {})", self.plugin_id, self.process.pid)
 
         # Validate process state.

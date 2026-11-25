@@ -17,6 +17,7 @@ from plugin.settings import (
 
 from .ingest_server import MessagePlaneIngestServer
 from .pub_server import MessagePlanePubServer
+from .rpc_auth import rpc_auth_secret as _default_rpc_auth_secret
 from .rpc_server import MessagePlaneRpcServer
 from .stores import build_default_store_registry
 
@@ -27,6 +28,7 @@ def run_message_plane(
     pub_endpoint: Optional[str] = None,
     ingest_endpoint: Optional[str] = None,
     auth_token: Optional[str] = None,
+    rpc_auth_secret: Optional[str] = None,
 ) -> None:
     endpoint = rpc_endpoint or MESSAGE_PLANE_ZMQ_RPC_ENDPOINT
     pub_ep = pub_endpoint or MESSAGE_PLANE_ZMQ_PUB_ENDPOINT
@@ -48,7 +50,17 @@ def run_message_plane(
         pub_server=pub_srv,
         auth_token=resolved_token,
     )
-    srv = MessagePlaneRpcServer(endpoint=endpoint, pub_server=pub_srv, stores=stores)
+    resolved_rpc_secret = (
+        str(rpc_auth_secret).strip()
+        if rpc_auth_secret is not None and str(rpc_auth_secret).strip()
+        else _default_rpc_auth_secret()
+    )
+    srv = MessagePlaneRpcServer(
+        endpoint=endpoint,
+        pub_server=pub_srv,
+        stores=stores,
+        auth_secret=resolved_rpc_secret,
+    )
 
     ingest_thread = threading.Thread(target=ingest_srv.serve_forever, daemon=True)
     ingest_thread.start()

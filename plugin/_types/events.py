@@ -20,6 +20,9 @@ StandardEventType = Literal[
 # Standard event-type set, automatically synchronized with StandardEventType.
 STANDARD_EVENT_TYPES: tuple[str, ...] = get_args(StandardEventType)
 
+# Internal event types invoked only by host lifecycle/message/timer loops, never via external/RPC entry triggers.
+INTERNAL_EVENT_TYPES: frozenset[str] = frozenset(STANDARD_EVENT_TYPES) - {"plugin_entry"}
+
 # Event type: standard type or custom string.
 EventType = str
 
@@ -55,6 +58,8 @@ class EventHandler:
 
 __all__ = [
     "EVENT_META_ATTR",
+    "INTERNAL_EVENT_TYPES",
+    "STANDARD_EVENT_TYPES",
     "StandardEventType",
     "EventType",
     "EventMeta",

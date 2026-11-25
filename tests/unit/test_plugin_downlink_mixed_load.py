@@ -66,22 +66,28 @@ async def test_slow_receiver_bulk_rpc_and_stop_have_bounded_backlog():
 
 @pytest.mark.asyncio
 async def test_connected_slow_receiver_and_independent_host():
-    import pickle
     import zmq
     import zmq.asyncio
 
+    from plugin.core.zmq_transport import _decode_downlink, _derive_downlink_curve_keys
+
     slow, fast = HostTransport(), HostTransport()
-    addresses = [host.downlink_endpoint for host in (slow, fast)]
-    all_endpoints = [getattr(host, attr) for host in (slow, fast) for attr in (
+    hosts = (slow, fast)
+    addresses = [host.downlink_endpoint for host in hosts]
+    all_endpoints = [getattr(host, attr) for host in hosts for attr in (
         'downlink_endpoint', 'uplink_endpoint', 'message_uplink_endpoint', 'image_uplink_endpoint')]
     ports = [int(endpoint.rsplit(':', 1)[1]) for endpoint in all_endpoints]
     context = zmq.asyncio.Context()
     sockets = [context.socket(zmq.PULL) for _ in addresses]
     tasks = []
     try:
-        for sock, address in zip(sockets, addresses):
+        for sock, host, address in zip(sockets, hosts, addresses):
+            server_pub, _server_sec, client_pub, client_sec = _derive_downlink_curve_keys(host.uplink_token)
             sock.setsockopt(zmq.LINGER, 0)
             sock.setsockopt(zmq.RCVHWM, 1)
+            sock.setsockopt(zmq.CURVE_SERVERKEY, server_pub)
+            sock.setsockopt(zmq.CURVE_PUBLICKEY, client_pub)
+            sock.setsockopt(zmq.CURVE_SECRETKEY, client_sec)
             sock.connect(address)
         await asyncio.wait_for(asyncio.gather(
             slow.send_command({'type': 'READY'}), fast.send_command({'type': 'READY'})), 3)
@@ -106,12 +112,18 @@ async def test_connected_slow_receiver_and_independent_host():
         stop = asyncio.create_task(slow.send_command({'type': 'STOP'}))
         fast_started = time.monotonic()
         await asyncio.wait_for(fast.send_command({'type': 'STOP'}), 2)
-        fast_frame = pickle.loads(await asyncio.wait_for(sockets[1].recv(), 2))
+        fast_frame = _decode_downlink(
+            await asyncio.wait_for(sockets[1].recv(), 2),
+            expected_token=fast.uplink_token,
+        )
         fast_latency = time.monotonic() - fast_started
         assert fast_frame[1]['type'] == 'STOP'
         ahead = 0
         while True:
-            frame = pickle.loads(await asyncio.wait_for(sockets[0].recv(), 3))
+            frame = _decode_downlink(
+                await asyncio.wait_for(sockets[0].recv(), 3),
+                expected_token=slow.uplink_token,
+            )
             if frame[1].get('type') == 'STOP':
                 break
             ahead += 1

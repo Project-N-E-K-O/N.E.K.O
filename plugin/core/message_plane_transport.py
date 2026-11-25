@@ -19,11 +19,18 @@ except Exception:  # pragma: no cover
 
 
 class MessagePlaneRpcClient:
-    def __init__(self, *, plugin_id: str, endpoint: str) -> None:
+    def __init__(
+        self,
+        *,
+        plugin_id: str,
+        endpoint: str,
+        auth_token: Optional[str] = None,
+    ) -> None:
         if zmq is None:
             raise RuntimeError("pyzmq is not available")
         self._plugin_id = str(plugin_id)
         self._endpoint = str(endpoint)
+        self._auth_token = str(auth_token) if auth_token else ""
         try:
             import threading
 
@@ -208,6 +215,8 @@ class MessagePlaneRpcClient:
             "args": args,
             "from_plugin": self._plugin_id
         }
+        if self._auth_token:
+            req["_auth"] = self._auth_token
         
         try:
             # Zero-copy optimization: serialize directly to bytes, avoiding intermediate copies.
@@ -276,6 +285,8 @@ class MessagePlaneRpcClient:
             "args": args,
             "from_plugin": self._plugin_id
         }
+        if self._auth_token:
+            req["_auth"] = self._auth_token
         try:
             # Zero-copy optimization: serialize directly.
             raw = ormsgpack.packb(req)
@@ -359,6 +370,8 @@ class MessagePlaneRpcClient:
                 "args": req_data.get("args", {}),
                 "from_plugin": self._plugin_id
             }
+            if self._auth_token:
+                req["_auth"] = self._auth_token
             
             try:
                 # Zero-copy serialization.

@@ -103,6 +103,18 @@ async def observation_runtime(monkeypatch, tmp_path):
         config.write_text(
             f"[plugin]\nid='conversation_probe'\nname='conversation_probe'\nentry='{entry}'\n"
         )
+        from plugin.server.application.plugins import capability_gate
+
+        monkeypatch.setattr(
+            capability_gate,
+            "granted_capabilities",
+            lambda pid: (
+                frozenset({capability_gate.CONVERSATIONS_READ})
+                if pid == "conversation_probe"
+                else frozenset(),
+                True,
+            ),
+        )
         host = PluginHost("conversation_probe", entry, config, source_only=True)
         hosts["conversation_probe"] = host
         await host.start(startup_timeout=10, startup_failure="abort")

@@ -23,10 +23,10 @@ Security
 --------
 ``main_server``'s tool_router refuses to register a non-loopback
 ``callback_url`` (see ``_validate_local_callback_url`` there), and
-``user_plugin_server`` itself only binds 127.0.0.1. Together that means
-any request reaching this route originated from ``main_server`` running
-on the same machine. We do not double-check loopback origin here; if
-that boundary were ever loosened we would need to.
+``user_plugin_server`` itself only binds 127.0.0.1. In addition, the router
+uses ``PluginMutationGuardedRoute`` to reject browser-originated CSRF /
+DNS-rebinding requests pre-body, and strips any model-supplied ``_ctx``
+before attaching host-issued ``host_reply`` context.
 """
 from __future__ import annotations
 
@@ -38,6 +38,7 @@ from fastapi import APIRouter, Body, HTTPException
 from plugin.core.call_registry import CallLink, Origin, delivery_link
 from plugin.core.state import state
 from plugin.logging_config import get_logger
+from plugin.server.infrastructure.mutation_auth import PluginMutationGuardedRoute
 from plugin.server.messaging.llm_tool_registry import (
     get_plugin_tool_timeout,
     has_plugin_tool,
@@ -45,7 +46,11 @@ from plugin.server.messaging.llm_tool_registry import (
 
 logger = get_logger("server.routes.llm_tools")
 
-router = APIRouter(prefix="/api/llm-tools", tags=["llm-tools"])
+router = APIRouter(
+    prefix="/api/llm-tools",
+    tags=["llm-tools"],
+    route_class=PluginMutationGuardedRoute,
+)
 
 # Fallback when the per-tool timeout isn't tracked (shouldn't happen
 # normally because ``has_plugin_tool`` guards entry, but kept as a safety
@@ -151,21 +156,21 @@ async def llm_tool_callback(
         # JSON array or string; coerce or reject explicitly so the
         # plugin never receives a non-dict.
         arguments = {}
+    arguments = dict(arguments)
+    had_ctx = "_ctx" in arguments
+    # Unconditionally strip model-supplied _ctx so reserved host keys
+    # (lanlan_name, run_id, host_reply, channel, etc.) can never be forged by tool args.
+    arguments.pop("_ctx", None)
     host_reply = body.get("host_reply")
     if isinstance(host_reply, dict) and host_reply.get("source") == "plugin:" + plugin_id:
-        arguments = dict(arguments)
         # This reserved context comes from the host, never from model arguments.
         arguments["_ctx"] = {
             "host_reply": dict(host_reply),
             "lanlan_name": host_reply.get("role"),
             "channel": "chat_tool",
         }
-    elif "_ctx" in arguments:
-        raw_ctx = arguments.get("_ctx")
-        arguments = dict(arguments)
-        arguments["_ctx"] = dict(raw_ctx) if isinstance(raw_ctx, dict) else {}
-        arguments["_ctx"].pop("host_reply", None)
-        arguments["_ctx"]["channel"] = "chat_tool"
+    elif had_ctx:
+        arguments["_ctx"] = {"channel": "chat_tool"}
     call_id = body.get("call_id") or ""
 
     # First sanity check: do we even know about this tool? Without this,

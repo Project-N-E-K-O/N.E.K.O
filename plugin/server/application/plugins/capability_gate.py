@@ -1,12 +1,12 @@
-"""The one host entry point for call-chain permission decisions (observe only).
+"""The one host entry point for call-chain permission decisions and enforcement.
 
 Judged uses (the RPC operations in ``CAPABILITY_BY_OPERATION`` and the
 MESSAGE_PUSH route) all go through ``check``. It reads only the host's call
 registry and the permission store (the same resolved states the plugin
 process is sent, see ``permission_service.resolved_states``), never
-plugin-supplied ``_ctx`` or views. It runs whatever the master switch says,
-and never refuses a call yet (``REFUSES_CALLS``); a failure in here is logged
-by type and ignored, so the caller sees exactly what it saw before.
+plugin-supplied ``_ctx`` or views. When ``REFUSES_CALLS`` is True and a
+capability is enforced under ``current_mode()``, ungranted or failed checks
+raise ``ServerDomainError(PLUGIN_PERMISSION_DENIED, status_code=403)``.
 Permission ids come from ``plugin.sdk.shared.permissions``.
 
 ``record_system_uses`` writes what a plugin process reports about its own
@@ -29,6 +29,7 @@ from plugin.sdk.shared.permissions import (
 )
 from plugin.logging_config import get_logger
 from plugin.server.application.plugins import call_audit
+from plugin.server.domain.errors import ServerDomainError
 
 logger = get_logger("server.plugins.capability_gate")
 
@@ -64,10 +65,8 @@ _last_written: dict[tuple, float] = {}
 _CONSENT_RETRY_SECONDS = 5.0
 _consent_failed_at = -_CONSENT_RETRY_SECONDS
 
-# Whether the gate refuses the uses it judges denied. Observe only for now:
-# every audit record says ``enforcing: False``. ``mode`` keeps its meaning
-# (what the master switch says), so it is not proof that a call was refused.
-REFUSES_CALLS = False
+# Whether the gate refuses the uses it judges denied when enforced.
+REFUSES_CALLS = True
 
 
 def _enforcing(refused: bool) -> bool:
@@ -188,9 +187,7 @@ def end_call(record: CallRecord | None, code: str, started: float) -> None:
         return
     try:
         uses = registry.remove(record)
-        # No use is refused while REFUSES_CALLS is False; once refusals are
-        # carried out, pass whether this call had one.
-        base = {"mode": current_mode(), "enforcing": _enforcing(False), "trace_id": record.trace_id, "call_id": record.call_id,
+        base = {"mode": current_mode(), "enforcing": _enforcing(record.refused), "trace_id": record.trace_id, "call_id": record.call_id,
                 "parent_call_id": record.parent_call_id, "depth": record.depth, "target": record.target}
         call_audit.record({
             "kind": "forward", **base, "caller": record.caller, "event_type": _identifier(record.event_type),
@@ -252,6 +249,8 @@ def check(plugin_id: str, parent_request_id: object, capability: str, operation:
                 "trace_id": record.trace_id if record else None, "call_id": record.call_id if record else None,
                 "origin_kind": record.origin.kind if record else "plugin_self",
             })
+        if record is not None and _enforcing(not decision.allowed and is_enforced(capability)):
+            record.refused = True
         return decision
     except Exception as exc:
         logger.warning("call-chain check failed: error_type={}", type(exc).__name__)
@@ -263,7 +262,34 @@ def capability_checked(capability: str, handler):
 
     @functools.wraps(handler)  # keeps the name and markers such as owns_deadline
     async def checked(ctx, request):
-        check(ctx.from_plugin, ctx.parent_request_id, capability, str(request.get("type") or ""))
+        decision = check(
+            ctx.from_plugin,
+            ctx.parent_request_id,
+            capability,
+            str(request.get("type") or ""),
+        )
+        if REFUSES_CALLS and is_enforced(capability) and (
+            decision is None or (decision.judged and not decision.allowed)
+        ):
+            if decision is None:
+                record = registry.lookup(ctx.from_plugin, ctx.parent_request_id)
+                if record is not None:
+                    record.refused = True
+                reason = "check_failed"
+                blocked_by = [ctx.from_plugin]
+            else:
+                reason = decision.reason
+                blocked_by = list(decision.blocked_by)
+            raise ServerDomainError(
+                code=PLUGIN_PERMISSION_DENIED,
+                message=f"Permission denied: {capability} ({reason})",
+                status_code=403,
+                details={
+                    "permission": capability,
+                    "reason": reason,
+                    "blocked_by": blocked_by,
+                },
+            )
         return await handler(ctx, request)
 
     checked.__capability__ = capability

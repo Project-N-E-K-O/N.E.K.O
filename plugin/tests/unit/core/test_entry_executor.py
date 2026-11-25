@@ -296,3 +296,72 @@ async def test_custom_event_drops_unsupported_host_ctx_for_strict_handlers():
     )
     assert res_ctx == {"value": "ok", "ctx": {"channel": "plugin_to_plugin"}}
     assert seen_ctx == [{"channel": "plugin_to_plugin"}]
+
+
+@pytest.mark.parametrize("internal_type", ["lifecycle", "timer", "message"])
+@pytest.mark.parametrize("trigger_type", ["TRIGGER", "TRIGGER_CUSTOM"])
+async def test_execute_entry_command_rejects_internal_event_types(
+    internal_type: str,
+    trigger_type: str,
+) -> None:
+    called = False
+
+    async def internal_handler():
+        nonlocal called
+        called = True
+        return "should_not_run"
+
+    runtime = executor({})
+    runtime._events = {internal_type: {"startup": internal_handler}}
+    reply = await execute_entry_command(
+        runtime,
+        {
+            "type": trigger_type,
+            "req_id": "1",
+            "event_type": internal_type,
+            "event_id": "startup",
+            "args": {},
+        },
+    )
+    assert reply["success"] is False
+    assert called is False
+    assert reply["error"]["code"] == "PLUGIN_EXECUTION_FAILED"
+    assert reply["error"]["details"]["error_type"] == "PluginEntryNotFoundError"
+
+
+async def test_execute_entry_command_allows_custom_event_and_plugin_entry() -> None:
+    async def custom_handler():
+        return "custom_ok"
+
+    async def entry_handler():
+        return "entry_ok"
+
+    runtime = executor({"public": entry_handler})
+    runtime._events = {
+        "plugin_entry": {"public": entry_handler},
+        "voice_transcript": {"handle": custom_handler},
+    }
+    r1 = await execute_entry_command(
+        runtime,
+        {
+            "type": "TRIGGER_CUSTOM",
+            "req_id": "1",
+            "event_type": "voice_transcript",
+            "event_id": "handle",
+            "args": {},
+        },
+    )
+    r2 = await execute_entry_command(
+        runtime,
+        {
+            "type": "TRIGGER_CUSTOM",
+            "req_id": "2",
+            "event_type": "plugin_entry",
+            "event_id": "public",
+            "args": {},
+        },
+    )
+    assert r1["success"] is True
+    assert r1["data"] == "custom_ok"
+    assert r2["success"] is True
+    assert r2["data"] == "entry_ok"

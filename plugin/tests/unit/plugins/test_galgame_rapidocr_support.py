@@ -564,3 +564,106 @@ async def test_download_rapidocr_models_reports_modelscope_failure(
     assert "ModelScope" in str(exc_info.value)
     assert "Baidu" not in str(exc_info.value)
     assert requested_urls == [expected_files[0]["url"]]
+
+
+def test_verify_model_sha256_rejects_empty_and_malformed_checksums(tmp_path: Path) -> None:
+    from plugin.plugins._shared.rapidocr import _inspect_download
+
+    model_path = tmp_path / "model.onnx"
+    model_path.write_bytes(b"fake-onnx-weights")
+
+    with pytest.raises(RuntimeError, match=r"(?i)expected sha256"):
+        _inspect_download._verify_model_sha256(model_path, "")
+    assert not model_path.exists()
+
+    model_path.write_bytes(b"fake-onnx-weights")
+    with pytest.raises(RuntimeError, match=r"(?i)expected sha256"):
+        _inspect_download._verify_model_sha256(model_path, "not-a-valid-sha256")
+    assert not model_path.exists()
+
+
+def test_server_model_download_fails_closed_while_cached_paths_resolve(tmp_path: Path) -> None:
+    from plugin.plugins._shared.rapidocr import _model_registry
+
+    with pytest.raises(ValueError, match=r"(?i)sha-?256|checksum|server"):
+        _model_registry.required_rapidocr_model_files(
+            lang_type="ch",
+            model_type="server",
+            ocr_version="PP-OCRv5",
+            install_target_dir_raw="",
+            plugin_id="galgame",
+        )
+
+    cache_dir = tmp_path / "models"
+    server_det = _touch(cache_dir / "ch_PP-OCRv4_det_server_infer.onnx")
+    cls_path = _touch(cache_dir / "ch_ppocr_mobile_v2.0_cls_infer.onnx")
+    server_rec = _touch(cache_dir / "ch_PP-OCRv4_rec_server_infer.onnx")
+
+    resolved = _model_registry._resolve_rapidocr_model_paths(
+        lang_type="ch",
+        model_type="server",
+        ocr_version="PP-OCRv4",
+        model_cache_dir=cache_dir,
+        package_models_dir=tmp_path / "pkg",
+    )
+    assert resolved == (str(server_det), str(cls_path), str(server_rec))
+
+
+def test_inspect_rapidocr_installation_handles_server_model_type_cached_and_missing(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    install_target = tmp_path / "RapidOCR"
+    monkeypatch.setattr(
+        rapidocr_support.importlib.util,
+        "find_spec",
+        lambda _name: SimpleNamespace(origin=str(tmp_path / "rapidocr_onnxruntime" / "__init__.py")),
+    )
+
+    missing_status = rapidocr_support.inspect_rapidocr_installation(
+        install_target_dir_raw=str(install_target),
+        lang_type="ch",
+        model_type="server",
+        ocr_version="PP-OCRv5",
+        plugin_id="galgame_plugin",
+        platform_fn=lambda: True,
+    )
+    assert missing_status["detail"] == "missing_model_files"
+    assert missing_status["installed"] is False
+    assert missing_status["can_download_models"] is False
+    assert len(missing_status["missing_model_files"]) == 3
+
+    cache_dir = install_target / "models"
+    _touch(cache_dir / "ch_PP-OCRv5_det_server.onnx")
+    _touch(cache_dir / "ch_PP-OCRv5_rec_server.onnx")
+    _touch(cache_dir / "ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx")
+
+    installed_status = rapidocr_support.inspect_rapidocr_installation(
+        install_target_dir_raw=str(install_target),
+        lang_type="ch",
+        model_type="server",
+        ocr_version="PP-OCRv5",
+        plugin_id="galgame_plugin",
+        platform_fn=lambda: True,
+    )
+    assert installed_status["detail"] == "installed"
+    assert installed_status["installed"] is True
+    assert installed_status["can_download_models"] is False
+    assert installed_status["missing_model_files"] == []
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("ocr_version", ["PP-OCRv4", "PP-OCRv5"])
+async def test_download_rapidocr_models_refuses_server_model_type(
+    tmp_path: Path,
+    ocr_version: str,
+) -> None:
+    with pytest.raises(ValueError, match=r"(?i)server|sha-?256"):
+        await rapidocr_support.download_rapidocr_models(
+            logger=SimpleNamespace(warning=lambda *args, **kwargs: None),
+            install_target_dir_raw=str(tmp_path / "RapidOCR"),
+            lang_type="ch",
+            model_type="server",
+            ocr_version=ocr_version,
+            plugin_id="galgame_plugin",
+        )

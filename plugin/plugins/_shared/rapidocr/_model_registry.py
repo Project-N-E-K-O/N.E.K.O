@@ -224,22 +224,23 @@ def _registry_spec_for_model_type(
     *,
     kind: str,
     model_type: str,
+    allow_unverified_server: bool = False,
 ) -> dict[str, Any]:
     model_kind = (str(model_type or DEFAULT_RAPIDOCR_MODEL_TYPE).strip() or DEFAULT_RAPIDOCR_MODEL_TYPE).lower()
     if model_kind != "server" or kind == "cls":
         return dict(spec)
-    name = str(spec.get("name") or "")
-    url = str(spec.get("url") or "")
-    if name.endswith("_mobile.onnx"):
-        name = name[: -len("_mobile.onnx")] + "_server.onnx"
-    if url.endswith("_mobile.onnx"):
-        url = url[: -len("_mobile.onnx")] + "_server.onnx"
-    return {
-        **spec,
-        "name": name,
-        "url": url,
-        "sha256": "",
-    }
+    if not allow_unverified_server:
+        raise ValueError(
+            f"Unverified RapidOCR server model download is not supported for '{kind}': "
+            "no verified SHA256 is catalogued"
+        )
+    updated = dict(spec)
+    name = str(updated.get("name") or "")
+    if "_mobile.onnx" in name:
+        updated["name"] = name.replace("_mobile.onnx", "_server.onnx")
+    updated["url"] = ""
+    updated["sha256"] = ""
+    return updated
 
 
 def required_rapidocr_model_files(
@@ -249,10 +250,12 @@ def required_rapidocr_model_files(
     lang_type: str,
     model_type: str = DEFAULT_RAPIDOCR_MODEL_TYPE,
     plugin_id: str,
+    allow_unverified_server: bool = False,
 ) -> list[dict[str, Any]]:
     """Files that must exist on disk for a given selection. Empty for the bundled combo."""
     key = _normalize_model_key(ocr_version, lang_type)
-    if key == _BUNDLED_KEY:
+    model_kind = (str(model_type or DEFAULT_RAPIDOCR_MODEL_TYPE).strip() or DEFAULT_RAPIDOCR_MODEL_TYPE).lower()
+    if key == _BUNDLED_KEY and model_kind != "server":
         return []
     registry = _RAPIDOCR_MODEL_REGISTRY.get(key)
     if not registry:
@@ -266,7 +269,12 @@ def required_rapidocr_model_files(
         spec = registry.get(kind)
         if not spec:
             continue
-        spec = _registry_spec_for_model_type(spec, kind=kind, model_type=model_type)
+        spec = _registry_spec_for_model_type(
+            spec,
+            kind=kind,
+            model_type=model_type,
+            allow_unverified_server=allow_unverified_server,
+        )
         files.append({
             "kind": kind,
             "name": str(spec["name"]),
@@ -305,6 +313,7 @@ def missing_rapidocr_model_files(
         lang_type=lang_type,
         model_type=model_type,
         plugin_id=plugin_id,
+        allow_unverified_server=True,
     )
     if not required:
         return []
