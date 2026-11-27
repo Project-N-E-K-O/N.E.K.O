@@ -65,17 +65,32 @@ INDEXTTS_DEFAULT_SAMPLE_RATE = 24000
 # 3-5 character fragments ~0.55-0.70, 10+ characters ~0.85, a whole reply ~0.89.
 # 实测：3~5 字的碎句和参考的音色相似度只有 0.55~0.70，十字以上约 0.85，整段约 0.89。
 INDEXTTS_MIN_SENTENCE_CHARS = 18
+# The opening segment only needs to be long enough to carry the voice (~8 chars);
+# waiting for 18 delayed the first word by ~10 s.
+# 第一段只要够撑起音色（约 8 字）就先合成；等满 18 字会让她晚约 10 秒开口。
+INDEXTTS_FIRST_SENTENCE_CHARS = 8
 _OUTPUT_RATE = 48000
 _RATE_RE = re.compile(r"rate\s*=\s*(\d+)", re.IGNORECASE)
 
 
-def _min_sentence_chars() -> int:
-    raw = os.environ.get("NEKO_INDEXTTS_MIN_SENTENCE_CHARS", "").strip()
+def _env_chars(name: str, default: int) -> int:
+    raw = os.environ.get(name, "").strip()
     try:
-        value = int(raw) if raw else INDEXTTS_MIN_SENTENCE_CHARS
+        value = int(raw) if raw else default
     except ValueError:
-        value = INDEXTTS_MIN_SENTENCE_CHARS
+        value = default
     return max(2, value)
+
+
+def _min_sentence_chars() -> int:
+    return _env_chars("NEKO_INDEXTTS_MIN_SENTENCE_CHARS", INDEXTTS_MIN_SENTENCE_CHARS)
+
+
+def _first_sentence_chars() -> int:
+    return min(
+        _env_chars("NEKO_INDEXTTS_FIRST_SENTENCE_CHARS", INDEXTTS_FIRST_SENTENCE_CHARS),
+        _min_sentence_chars(),
+    )
 
 
 def _declared_sample_rate(content_type: str) -> int:
@@ -169,6 +184,7 @@ def indextts_tts_worker(
         safe_error_provider=INDEXTTS_PROVIDER_KEY,
         max_concurrent=1,
         min_sentence_chars=_min_sentence_chars(),
+        first_sentence_min_chars=_first_sentence_chars(),
     )
 
 

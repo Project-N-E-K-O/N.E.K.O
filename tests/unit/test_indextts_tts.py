@@ -152,8 +152,41 @@ def test_worker_resamples_declared_rate_and_synthesizes_serially(monkeypatch):
 
     assert calls, "no synthesis request was made"
     assert all(c["voice"] == "default" for c in calls)
-    assert all(len(c["input"]) >= 18 for c in calls[:-1])
+    assert 8 <= len(calls[0]["input"]) < 18  # opening segment goes out early
+    assert all(len(c["input"]) >= 18 for c in calls[1:-1])
     assert active["max"] == 1
     # 0.1 s of 22.05 kHz input per request → 0.1 s at 48 kHz, 16-bit
     expected = len(calls) * 4800 * 2
     assert abs(len(audio) - expected) <= len(calls) * 200
+
+
+def test_first_segment_starts_early_then_merges():
+    buf = SentenceBuffer(18, 8)
+    # LLM streams token by token; the opening clause should go out at the first
+    # comma once it reaches 8 chars, not wait for 18.
+    out = []
+    for ch in "还没睡呀都这么晚了，别熬夜了对身体不好。明天还要早起呢，我会叫你的。":
+        out += buf.append(ch)
+    assert out[0] == "还没睡呀都这么晚了，"
+    assert all(len(s) >= 18 for s in out[1:])
+    # flush resets: the next reply gets an early opening again
+    buf.flush()
+    assert buf.append("好的好的我知道啦，") == ["好的好的我知道啦，"]
+
+
+def test_first_segment_waits_when_too_short():
+    buf = SentenceBuffer(18, 8)
+    assert buf.append("嗯，") == []
+    assert buf.append("好的。") == []
+    assert buf.append("我马上就去睡，") == ["嗯，好的。我马上就去睡，"]
+
+
+def test_default_buffer_unchanged_without_first_threshold():
+    buf = SentenceBuffer()
+    assert buf.append("还没睡呀，都这么晚了。") == ["还没睡呀，都这么晚了。"]
+
+
+def test_first_sentence_chars_never_exceeds_min(monkeypatch):
+    monkeypatch.setenv("NEKO_INDEXTTS_MIN_SENTENCE_CHARS", "6")
+    monkeypatch.setenv("NEKO_INDEXTTS_FIRST_SENTENCE_CHARS", "12")
+    assert indextts_module._first_sentence_chars() == 6

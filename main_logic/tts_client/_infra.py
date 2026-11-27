@@ -386,25 +386,44 @@ class SentenceBuffer:
     """
 
     _SENTENCE_END_RE = re.compile(r'[。！？；…\.\!\?\;]+')
+    _FIRST_BREAK_RE = re.compile(r'[，,、：:。！？；…\.\!\?\;]+')
     _MIN_CHARS = 2  # Avoid synthesizing very short fragments (such as a standalone punctuation mark)
 
-    def __init__(self, min_chars: int | None = None):
+    def __init__(self, min_chars: int | None = None, first_min_chars: int | None = None):
         self._buf = ""
         # Zero-shot cloning models (IndexTTS etc.) re-derive prosody per request, so
         # tiny fragments drift in timbre; such providers merge sentences up to min_chars.
         # 零样本克隆模型每次请求重新起调，句子太碎音色会飘；这类 provider 把短句合并到 min_chars。
         self._min_chars = int(min_chars) if min_chars else self._MIN_CHARS
+        # The first segment of a reply may use a lower threshold so speech starts sooner.
+        # 每轮回复的第一段可以用更低的门槛，让她更快开口。
+        self._first_min_chars = int(first_min_chars) if first_min_chars else self._min_chars
+        self._emitted = False
 
     def append(self, text: str) -> list[str]:
         """Append text; returns the list of completed sentences (possibly empty)."""
         self._buf += text
         sentences: list[str] = []
         last = 0
-        for m in self._SENTENCE_END_RE.finditer(self._buf):
+        if not self._emitted and self._first_min_chars < self._min_chars:
+            # Opening segment: also break at a comma once it is long enough.
+            # 开头一段：够长时逗号也可以断，不必等到句号。
+            m = self._FIRST_BREAK_RE.search(self._buf)
+            while m is not None:
+                seg = self._buf[:m.end()]
+                if len(seg.strip()) >= self._first_min_chars:
+                    sentences.append(seg)
+                    last = m.end()
+                    self._emitted = True
+                    break
+                m = self._FIRST_BREAK_RE.search(self._buf, m.end())
+        for m in self._SENTENCE_END_RE.finditer(self._buf, last):
             seg = self._buf[last:m.end()]
-            if len(seg.strip()) >= self._min_chars:
+            need = self._min_chars if self._emitted else self._first_min_chars
+            if len(seg.strip()) >= need:
                 sentences.append(seg)
                 last = m.end()
+                self._emitted = True
         if last:
             self._buf = self._buf[last:]
         return sentences
@@ -413,11 +432,13 @@ class SentenceBuffer:
         """Return the remaining text and clear the buffer. Returns None when there is no valid text."""
         text = self._buf
         self._buf = ""
+        self._emitted = False
         return text if text.strip() else None
 
     def clear(self):
         """Discard all buffered text."""
         self._buf = ""
+        self._emitted = False
 
 class _AudioQueueProxy:
     """Proxy for response_queue, routing synthesize_fn's put calls to the correct slot buffer.
@@ -470,6 +491,7 @@ async def _non_bistream_tts_main_loop(
     sentence_trace_fn=None,
     safe_error_provider: str | None = None,
     min_sentence_chars: int | None = None,
+    first_sentence_min_chars: int | None = None,
 ):
     """Generic main loop for non-bistream-input TTS (sentence splitting + parallel synthesis + in-order delivery).
 
@@ -509,7 +531,7 @@ async def _non_bistream_tts_main_loop(
         label: log prefix
         max_concurrent: maximum parallel syntheses
     """
-    sentence_buf = SentenceBuffer(min_sentence_chars)
+    sentence_buf = SentenceBuffer(min_sentence_chars, first_sentence_min_chars)
     current_speech_id = None
 
     # ── Proxy detection ──
@@ -812,6 +834,7 @@ def _run_sentence_tts_worker(
     safe_error_provider: str | None = None,
     max_concurrent: int = 3,
     min_sentence_chars: int | None = None,
+    first_sentence_min_chars: int | None = None,
 ):
     """Generic skeleton for HTTP per-sentence synthesis TTS workers.
 
@@ -868,6 +891,7 @@ def _run_sentence_tts_worker(
                 sentence_trace_fn=sentence_trace_fn,
                 safe_error_provider=safe_error_provider,
                 min_sentence_chars=min_sentence_chars,
+                first_sentence_min_chars=first_sentence_min_chars,
             )
         except Exception as exc:
             if safe_error_provider:
