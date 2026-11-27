@@ -1616,6 +1616,7 @@
             "martllm": "MartLLM（モデルゲートウェイ）",
             "worldrouter": "WorldRouter（マルチモデルゲートウェイ）",
             "vllm_omni": "vLLM-Omni（TTS）",
+            "indextts": "IndexTTS（ローカルクローン）",
             "gptsovits": "GPT-SoVITS（セルフホスト）"
         },
         "coreApiAutoFillHint": "API管理簿からキーが自動入力されます。直接入力も可能です",
@@ -1761,8 +1762,7 @@
         "ttsVoiceId": "ボイスID",
         "ttsProtocolHintOpenAI": "OpenAI互換：HTTP(S) POST /v1/audio/speech。テキストを一括送信し、音声レスポンスをストリーミングします。",
         "ttsProtocolHintVllmOmni": "vLLM-Omni：WS(S) /v1/audio/speech/stream。テキストと音声を双方向ストリーミングします。",
-        "ttsProtocolHintQwenTokenPlan": "Alibaba百炼 Token Plan：HTTPS POST /api/v1/services/audio/tts/SpeechSynthesizer。音声はストリーミングで返されます。sk-sp- で始まる Token Plan 専用キーが必要です。",
-        "ttsVoiceIdHint": "（任意、キャラクター音声がない場合のフォールバック）",
+        "ttsProtocolHintQwenTokenPlan": "Alibaba百炼 Token Plan：HTTPS POST /api/v1/services/audio/tts/SpeechSynthesizer。音声はストリーミングで返されます。sk-sp- で始まる Token Plan 専用キーが必要です。",        "ttsProtocolHintIndexTts": "IndexTTS（ローカルクローン）：IndexTTS プラグインの /v1/audio/speech に接続し、短い句をまとめて合成して声を安定させます。",        "ttsVoiceIdHint": "（任意、キャラクター音声がない場合のフォールバック）",
         "ttsCustomVoiceFallbackHint": "Voice ID が空の場合、音声を設定していないキャラクターは音声モデル標準の声を使います。",
         "agentModelUrlPlaceholder": "空欄の場合、汎用モデルのプロバイダーの URL を使用します",
         "agentModelIdPlaceholder": "空欄の場合、汎用モデルのプロバイダーの既定の使い魔モデルを使用します",

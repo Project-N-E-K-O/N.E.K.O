@@ -216,6 +216,16 @@ TTS_PROVIDER_REGISTRY: dict[str, TTSProviderMeta] = {
         audio_format="PCM 24kHz → resample 48kHz",
         notes="speech-2.8-turbo；hex 编码音频；聚合缓冲 4KB",
     ),
+    "indextts": TTSProviderMeta(
+        name="indextts",
+        category="http_sentence",
+        protocol="HTTP POST /v1/audio/speech (本地 IndexTTS 插件，流式 PCM)",
+        input_streaming=False,
+        output_streaming=True,
+        client_sentence_split=True,
+        audio_format="PCM（按 Content-Type 声明的 rate）→ resample 48kHz",
+        notes="零样本克隆：短句合并到 ≥18 字再合成、串行请求，减轻碎句音色漂移",
+    ),
     "gptsovits": TTSProviderMeta(
         name="gptsovits",
         category="local",

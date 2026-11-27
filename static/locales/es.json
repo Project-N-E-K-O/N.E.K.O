@@ -1616,6 +1616,7 @@
             "martllm": "MartLLM (pasarela de modelos)",
             "worldrouter": "WorldRouter (pasarela multimodelo)",
             "vllm_omni": "vLLM-Omni (TTS)",
+            "indextts": "IndexTTS (clon local)",
             "gptsovits": "GPT-SoVITS (autoalojado)"
         },
         "coreApiAutoFillHint": "Clave autocompletada desde el Libro de claves API, o ingrésela directamente",
@@ -1761,8 +1762,7 @@
         "ttsVoiceId": "Identificación de voz",
         "ttsProtocolHintOpenAI": "Compatible con OpenAI: HTTP(S) POST /v1/audio/speech con texto completo y respuesta de audio en streaming.",
         "ttsProtocolHintVllmOmni": "vLLM-Omni: WS(S) /v1/audio/speech/stream con transmisión bidireccional de texto y audio.",
-        "ttsProtocolHintQwenTokenPlan": "Alibaba Bailian Token Plan: HTTPS POST /api/v1/services/audio/tts/SpeechSynthesizer con respuesta de audio en streaming. Requiere una clave de Token Plan que empiece por sk-sp-.",
-        "ttsVoiceIdHint": "(Opcional, voz alternativa cuando el personaje no tiene ninguna)",
+        "ttsProtocolHintQwenTokenPlan": "Alibaba Bailian Token Plan: HTTPS POST /api/v1/services/audio/tts/SpeechSynthesizer con respuesta de audio en streaming. Requiere una clave de Token Plan que empiece por sk-sp-.",        "ttsProtocolHintIndexTts": "IndexTTS (clon local): conecta con /v1/audio/speech del plugin IndexTTS; une frases cortas para una voz más estable.",        "ttsVoiceIdHint": "(Opcional, voz alternativa cuando el personaje no tiene ninguna)",
         "ttsCustomVoiceFallbackHint": "Si Voice ID está vacío, los personajes sin voz asignada usan la voz integrada del modelo de voz.",
         "agentModelUrlPlaceholder": "Déjelo en blanco para usar la URL del Proveedor de modelo general",
         "agentModelIdPlaceholder": "Déjelo en blanco para usar el modelo del familiar predefinido del Proveedor de modelo general",

@@ -101,6 +101,14 @@ from .workers.openai import (
     _custom_openai_tts_resolve,
 )
 from .workers.openai_realtime import openai_realtime_tts_worker
+from .workers.indextts import (
+    indextts_tts_worker,
+    INDEXTTS_DEFAULT_BASE_URL,
+    INDEXTTS_DEFAULT_MODEL,
+    INDEXTTS_DEFAULT_VOICE,
+    _indextts_is_selected,
+    _indextts_resolve,
+)
 from .workers.vllm_omni import (
     vllm_omni_tts_worker,
     VLLM_OMNI_DEFAULT_BASE_URL,
@@ -561,6 +569,27 @@ _tts_providers.register(_tts_providers.TTSProvider(
     # The generic "custom" option is already inserted into every model dropdown.
     # Keep this registry entry available as metadata without adding a duplicate.
     tts_config_visible=False,
+))
+
+# IndexTTS: local zero-shot cloning via the IndexTTS plugin's OpenAI-compatible service.
+# Selected explicitly from the TTS dropdown; ahead of generic custom (25) so a user who
+# picks IndexTTS gets the merged-sentence / serial / rate-aware worker.
+# 本地零样本克隆（IndexTTS 插件）：下拉显式选择；排在通用自定义(25)之前。
+_tts_providers.register(_tts_providers.TTSProvider(
+    key='indextts',
+    kind='local',
+    priority=22,
+    capabilities=frozenset({'preset'}),
+    is_selected=_indextts_is_selected,
+    resolve=_indextts_resolve,
+    default_url=INDEXTTS_DEFAULT_BASE_URL,
+    default_model=INDEXTTS_DEFAULT_MODEL,
+    default_voice=INDEXTTS_DEFAULT_VOICE,
+    editable_endpoint=True,
+    probe_kind='http_tts',
+    probe_sub_type='openai_tts',
+    configured_preset_voice=True,
+    fallback_on_failure=True,
 ))
 
 

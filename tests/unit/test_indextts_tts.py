@@ -1,0 +1,159 @@
+import asyncio
+import queue
+import threading
+import time
+
+import numpy as np
+
+from main_logic import tts_client
+from main_logic.tts_client._infra import TTS_SHUTDOWN_SENTINEL, SentenceBuffer
+from main_logic.tts_client.workers import indextts as indextts_module
+from utils.tts import provider_registry
+
+
+class _Cm:
+    def __init__(self, raw):
+        self.raw = raw
+
+    def load_json_config(self, name, default=None):
+        return dict(self.raw)
+
+
+def _ctx(raw):
+    return provider_registry.DispatchContext(
+        core_config={**raw, "ENABLE_CUSTOM_API": raw.get("enableCustomApi")},
+        cm=_Cm(raw),
+        voice_id="",
+        has_custom_voice=False,
+    )
+
+
+def test_indextts_selected_only_when_custom_api_enabled_and_chosen():
+    assert indextts_module._indextts_is_selected(
+        _ctx({"enableCustomApi": True, "ttsModelProvider": "indextts"})
+    )
+    assert not indextts_module._indextts_is_selected(
+        _ctx({"enableCustomApi": False, "ttsModelProvider": "indextts"})
+    )
+    assert not indextts_module._indextts_is_selected(
+        _ctx({"enableCustomApi": True, "ttsModelProvider": "custom"})
+    )
+
+
+def test_indextts_wins_over_generic_custom_in_dispatch():
+    raw = {
+        "enableCustomApi": True,
+        "ttsModelProvider": "indextts",
+        "ttsModelUrl": "http://127.0.0.1:9884/v1",
+        "ttsModelId": "indextts25",
+        "ttsVoiceId": "default",
+    }
+    provider = provider_registry.selected_provider(_ctx(raw))
+    assert provider is not None and provider.key == "indextts"
+    worker, api_key, key = provider.resolve(_ctx(raw))
+    assert key == "indextts"
+    assert worker.func is indextts_module.indextts_tts_worker
+    assert worker.keywords["base_url"] == "http://127.0.0.1:9884/v1"
+    assert worker.keywords["voice"] == "default"
+
+
+def test_indextts_resolve_fills_defaults():
+    worker, _, key = indextts_module._indextts_resolve(
+        _ctx({"enableCustomApi": True, "ttsModelProvider": "indextts"})
+    )
+    assert key == "indextts"
+    assert worker.keywords["base_url"] == indextts_module.INDEXTTS_DEFAULT_BASE_URL
+    assert worker.keywords["model"] == indextts_module.INDEXTTS_DEFAULT_MODEL
+
+
+def test_indextts_appears_in_tts_dropdown_metadata():
+    meta = {m["key"]: m for m in provider_registry.ui_metadata()}
+    assert meta["indextts"]["tts_config_visible"] is True
+    assert meta["indextts"]["editable_endpoint"] is True
+    assert meta["indextts"]["default_url"] == "http://127.0.0.1:9884/v1"
+    assert "indextts" in tts_client.TTS_PROVIDER_REGISTRY
+
+
+def test_declared_sample_rate_parsing():
+    assert indextts_module._declared_sample_rate("audio/pcm; rate=22050; channels=1") == 22050
+    assert indextts_module._declared_sample_rate("audio/pcm") == 24000
+    assert indextts_module._declared_sample_rate("audio/pcm; rate=7") == 24000
+
+
+def test_sentence_buffer_merges_short_clauses_for_cloning_models():
+    reply = "还没睡呀？都这么晚了。别熬夜了，对身体不好。嗯，今天能陪你聊这么久，我挺开心的。"
+    default = SentenceBuffer()
+    merged = SentenceBuffer(18)
+    d_out = default.append(reply)
+    m_out = merged.append(reply)
+    assert d_out[0] == "还没睡呀？"
+    assert all(len(s) >= 18 for s in m_out)
+    assert "".join(m_out) + (merged.flush() or "") == reply
+    assert "".join(d_out) + (default.flush() or "") == reply
+
+
+def test_min_sentence_chars_env_override(monkeypatch):
+    monkeypatch.setenv("NEKO_INDEXTTS_MIN_SENTENCE_CHARS", "30")
+    assert indextts_module._min_sentence_chars() == 30
+    monkeypatch.setenv("NEKO_INDEXTTS_MIN_SENTENCE_CHARS", "x")
+    assert indextts_module._min_sentence_chars() == indextts_module.INDEXTTS_MIN_SENTENCE_CHARS
+
+
+def test_worker_resamples_declared_rate_and_synthesizes_serially(monkeypatch):
+    calls = []
+    active = {"now": 0, "max": 0}
+    tone = (np.sin(np.arange(2205) * 2 * np.pi * 440 / 22050) * 8000).astype("<i2").tobytes()
+
+    async def handler(request):
+        import json as _json
+        body = _json.loads(request.content)
+        calls.append(body)
+        active["now"] += 1
+        active["max"] = max(active["max"], active["now"])
+        await asyncio.sleep(0.05)
+        active["now"] -= 1
+        import httpx
+        return httpx.Response(
+            200,
+            headers={"content-type": "audio/pcm; rate=22050; channels=1"},
+            content=tone,
+        )
+
+    import httpx
+    real_client = httpx.AsyncClient
+
+    def fake_client(*args, **kwargs):
+        kwargs.pop("trust_env", None)
+        return real_client(transport=httpx.MockTransport(handler), **kwargs)
+
+    monkeypatch.setattr(indextts_module.httpx, "AsyncClient", fake_client)
+    req_q, resp_q = queue.Queue(), queue.Queue()
+    t = threading.Thread(
+        target=indextts_module.indextts_tts_worker,
+        args=(req_q, resp_q, "", "some-other-provider-voice"),
+        kwargs={"base_url": "http://127.0.0.1:9884/v1", "voice": "default"},
+        daemon=True,
+    )
+    t.start()
+    assert resp_q.get(timeout=5) == ("__ready__", True)
+    req_q.put(("s1", "还没睡呀？都这么晚了。别熬夜了，对身体不好。明天还要早起呢，我会叫你的。"))
+    req_q.put((None, None))
+
+    audio = b""
+    deadline = time.time() + 10
+    while time.time() < deadline:
+        item = resp_q.get(timeout=5)
+        if isinstance(item, (bytes, bytearray)):
+            audio += item
+        elif isinstance(item, tuple) and item and item[0] == "__audio_done__":
+            break
+    req_q.put((TTS_SHUTDOWN_SENTINEL, None))
+    t.join(timeout=5)
+
+    assert calls, "no synthesis request was made"
+    assert all(c["voice"] == "default" for c in calls)
+    assert all(len(c["input"]) >= 18 for c in calls[:-1])
+    assert active["max"] == 1
+    # 0.1 s of 22.05 kHz input per request → 0.1 s at 48 kHz, 16-bit
+    expected = len(calls) * 4800 * 2
+    assert abs(len(audio) - expected) <= len(calls) * 200

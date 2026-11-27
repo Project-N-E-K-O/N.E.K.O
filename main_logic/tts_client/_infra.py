@@ -388,8 +388,12 @@ class SentenceBuffer:
     _SENTENCE_END_RE = re.compile(r'[。！？；…\.\!\?\;]+')
     _MIN_CHARS = 2  # Avoid synthesizing very short fragments (such as a standalone punctuation mark)
 
-    def __init__(self):
+    def __init__(self, min_chars: int | None = None):
         self._buf = ""
+        # Zero-shot cloning models (IndexTTS etc.) re-derive prosody per request, so
+        # tiny fragments drift in timbre; such providers merge sentences up to min_chars.
+        # 零样本克隆模型每次请求重新起调，句子太碎音色会飘；这类 provider 把短句合并到 min_chars。
+        self._min_chars = int(min_chars) if min_chars else self._MIN_CHARS
 
     def append(self, text: str) -> list[str]:
         """Append text; returns the list of completed sentences (possibly empty)."""
@@ -398,7 +402,7 @@ class SentenceBuffer:
         last = 0
         for m in self._SENTENCE_END_RE.finditer(self._buf):
             seg = self._buf[last:m.end()]
-            if len(seg.strip()) >= self._MIN_CHARS:
+            if len(seg.strip()) >= self._min_chars:
                 sentences.append(seg)
                 last = m.end()
         if last:
@@ -465,6 +469,7 @@ async def _non_bistream_tts_main_loop(
     max_concurrent: int = 3,
     sentence_trace_fn=None,
     safe_error_provider: str | None = None,
+    min_sentence_chars: int | None = None,
 ):
     """Generic main loop for non-bistream-input TTS (sentence splitting + parallel synthesis + in-order delivery).
 
@@ -504,7 +509,7 @@ async def _non_bistream_tts_main_loop(
         label: log prefix
         max_concurrent: maximum parallel syntheses
     """
-    sentence_buf = SentenceBuffer()
+    sentence_buf = SentenceBuffer(min_sentence_chars)
     current_speech_id = None
 
     # ── Proxy detection ──
@@ -805,6 +810,8 @@ def _run_sentence_tts_worker(
     label: str,
     sentence_trace_fn=None,
     safe_error_provider: str | None = None,
+    max_concurrent: int = 3,
+    min_sentence_chars: int | None = None,
 ):
     """Generic skeleton for HTTP per-sentence synthesis TTS workers.
 
@@ -857,8 +864,10 @@ def _run_sentence_tts_worker(
             await _non_bistream_tts_main_loop(
                 request_queue, proxy, synthesize_fn,
                 label=label,
+                max_concurrent=max_concurrent,
                 sentence_trace_fn=sentence_trace_fn,
                 safe_error_provider=safe_error_provider,
+                min_sentence_chars=min_sentence_chars,
             )
         except Exception as exc:
             if safe_error_provider:
