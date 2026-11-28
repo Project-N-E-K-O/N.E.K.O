@@ -209,9 +209,11 @@ router.beforeResolve(async (to) => {
   componentAttempt = null
   if (CONSENT_PAGE_ROUTES.has(to.name as string)) await (attempt ?? loadConsentPageMessages())
 })
-router.afterEach((to) => {
+// From the committed route: a cancelled or failed navigation still runs
+// afterEach with its target, which is not what is shown.
+router.afterEach(() => {
   componentAttempt = null
-  setPluginConsentPageShown(CONSENT_PAGE_ROUTES.has(to.name as string))
+  setPluginConsentPageShown(CONSENT_PAGE_ROUTES.has(router.currentRoute.value.name as string))
 })
 
 watch(i18n.global.locale, () => {
