@@ -5119,6 +5119,7 @@ async def test_round27_copy_limits_child_tx_and_eio_hardening(
         "d"
     ]["merge_id"]
     a_sha = _copy_trees._hash_file(_copy_trees.fs_path(wt_cc.path / "d" / "a.txt"))
+    a_st = os.lstat(_copy_trees.fs_path(wt_cc.path / "d" / "a.txt"))
     # 4a. Uncommitted crash with edited child stays fail-closed (preserves user edit).
     (wt_cc.path / "d" / "a.txt").write_text("user-edited-after-crash\n", encoding="utf-8")
     tx_cc = meta_cc / "pending" / "resolve-bak-childcrash"
@@ -5134,7 +5135,9 @@ async def test_round27_copy_limits_child_tx_and_eio_hardening(
                 "target_backup": None,
                 "sidecar_backups": [],
                 "temp_files": [],
-                "created_children": [{"rel": "d/a.txt", "kind": "file", "sha256": a_sha}],
+                "created_children": [
+                    {"rel": "d/a.txt", "kind": "file", "sha256": a_sha, "dev": a_st.st_dev, "ino": a_st.st_ino}
+                ],
             }
         ),
         encoding="utf-8",
@@ -5142,13 +5145,15 @@ async def test_round27_copy_limits_child_tx_and_eio_hardening(
     _copy_trees.recover_copy_conflict_resolutions(wt_cc.path)
     assert (wt_cc.path / "d" / "a.txt").read_text(encoding="utf-8") == "user-edited-after-crash\n"
     assert _copy_trees._has_incomplete_rollback(meta_cc) is True
-    # 4b. Uncommitted crash with exact matching materialized child removes it and clears marker.
-    _write(wt_cc.path / "d" / "a.txt", "proj-a\n")
+    # 4b. Uncommitted crash with exact matching materialized child (same inode + hash) removes it and clears marker.
+    with open(_copy_trees.fs_path(wt_cc.path / "d" / "a.txt"), "wb") as fh_a:
+        fh_a.write(b"proj-a\n")
     _copy_trees.recover_copy_conflict_resolutions(wt_cc.path)
     assert not (wt_cc.path / "d" / "a.txt").exists()
     assert not tx_cc.exists()
     # 4c. Committed crash keeps materialized child intact while clearing the marker.
     _write(wt_cc.path / "d" / "a.txt", "proj-a\n")
+    a_st_done = os.lstat(_copy_trees.fs_path(wt_cc.path / "d" / "a.txt"))
     (meta_cc / "conflicts" / "unresolved.json").unlink()
     tx_cc_done = meta_cc / "pending" / "resolve-bak-childcommitted"
     tx_cc_done.mkdir(parents=True, exist_ok=True)
@@ -5163,7 +5168,15 @@ async def test_round27_copy_limits_child_tx_and_eio_hardening(
                 "target_backup": None,
                 "sidecar_backups": [],
                 "temp_files": [],
-                "created_children": [{"rel": "d/a.txt", "kind": "file", "sha256": a_sha}],
+                "created_children": [
+                    {
+                        "rel": "d/a.txt",
+                        "kind": "file",
+                        "sha256": a_sha,
+                        "dev": a_st_done.st_dev,
+                        "ino": a_st_done.st_ino,
+                    }
+                ],
             }
         ),
         encoding="utf-8",
@@ -5511,6 +5524,7 @@ async def test_round29_greptile_prep_created_dirs_and_unused_pending_branch(
     proj_sha = _copy_trees.hashlib.sha256(b"\x00proj").hexdigest()
     orig_link = os.link
     captured_journal: dict[str, Any] = {}
+    saved_inode_link = tmp_path / "r29_saved_inode.bin"
 
     class _SimulatedHardCrash(BaseException):
         pass
@@ -5523,6 +5537,8 @@ async def test_round29_greptile_prep_created_dirs_and_unused_pending_branch(
             captured_journal["bytes"] = markers_now[0].read_bytes()
             captured_journal["data"] = json.loads(captured_journal["bytes"].decode("utf-8"))
         orig_link(src, dst, *args, **kwargs)
+        if os.fspath(dst).endswith("img.bin"):
+            orig_link(dst, _copy_trees.fs_path(saved_inode_link))
 
     orig_rename = os.rename
 
@@ -5537,32 +5553,38 @@ async def test_round29_greptile_prep_created_dirs_and_unused_pending_branch(
         with pytest.raises(_SimulatedHardCrash):
             _copy_trees.resolve_copy_conflict_sync(wt_ct.path, "img.bin", choose="project")
 
-    # Verify the resolver persisted created_target BEFORE os.link published img.bin.
+    # Verify the resolver persisted created_target (including dev/ino + sha256 + POSIX mode) BEFORE os.link.
     assert "data" in captured_journal
     ct_rec = captured_journal["data"]["created_target"]
     assert ct_rec["rel"] == "img.bin" and ct_rec["kind"] == "file" and ct_rec["sha256"] == proj_sha
+    assert isinstance(ct_rec.get("dev"), int) and isinstance(ct_rec.get("ino"), int) and ct_rec["ino"] > 0
     if sys.platform != "win32":
         assert isinstance(ct_rec.get("mode"), int)
-    # Restore the exact resolver-written journal + published file to simulate hard SIGKILL recovery.
+    # Restore the exact resolver-written journal to simulate hard SIGKILL recovery.
     tx_ct = meta_ct / "pending" / captured_journal["tx_name"]
     tx_ct.mkdir(parents=True, exist_ok=True)
     (tx_ct / "rollback_incomplete.json").write_bytes(captured_journal["bytes"])
+    # 2a. User-created file with IDENTICAL content & mode but DIFFERENT inode stays untouched & fail-closed!
+    (wt_ct.path / "img.bin").write_bytes(b"\x00proj")
+    if sys.platform != "win32":
+        os.chmod(wt_ct.path / "img.bin", ct_rec["mode"])
+    _copy_trees.recover_copy_conflict_resolutions(wt_ct.path)
+    assert (wt_ct.path / "img.bin").read_bytes() == b"\x00proj"
+    assert _copy_trees._has_incomplete_rollback(meta_ct) is True
+    # 2b. User-edited uncommitted target stays untouched & fail-closed.
     (wt_ct.path / "img.bin").write_bytes(b"\x00user-edited")
-    # 2a. User-edited uncommitted target stays untouched & fail-closed.
     _copy_trees.recover_copy_conflict_resolutions(wt_ct.path)
     assert (wt_ct.path / "img.bin").read_bytes() == b"\x00user-edited"
     assert _copy_trees._has_incomplete_rollback(meta_ct) is True
-    # 2b. Exact transaction-owned uncommitted target (matching mode on POSIX) is removed and marker cleared.
-    (wt_ct.path / "img.bin").write_bytes(b"\x00proj")
-    if sys.platform != "win32":
-        os.chmod(wt_ct.path / "img.bin", ct_rec["mode"])
+    # 2c. Exact transaction-created inode (matching dev/ino + sha256 + mode) is removed and marker cleared.
+    (wt_ct.path / "img.bin").unlink()
+    orig_link(_copy_trees.fs_path(saved_inode_link), _copy_trees.fs_path(wt_ct.path / "img.bin"))
     _copy_trees.recover_copy_conflict_resolutions(wt_ct.path)
     assert not (wt_ct.path / "img.bin").exists()
     assert not tx_ct.exists()
-    # 2c. Committed resolution preserves the selected created_target and clears marker.
-    (wt_ct.path / "img.bin").write_bytes(b"\x00proj")
-    if sys.platform != "win32":
-        os.chmod(wt_ct.path / "img.bin", ct_rec["mode"])
+    # 2d. Committed resolution preserves the selected created_target and clears marker.
+    orig_link(_copy_trees.fs_path(saved_inode_link), _copy_trees.fs_path(wt_ct.path / "img.bin"))
+    saved_inode_link.unlink()
     (meta_ct / "conflicts" / "unresolved.json").unlink()
     tx_ct_done = meta_ct / "pending" / f"{captured_journal['tx_name']}-done"
     tx_ct_done.mkdir(parents=True, exist_ok=True)
@@ -5754,7 +5776,7 @@ async def test_round30_coderabbit_exclusive_target_raw_oexcl_and_ambiguous_remot
     (wt_pw.path / "d" / "b.txt").unlink()
     orig_write = os.write
     orig_link2 = os.link
-    wrote_once = {"done": False}
+    write_state: dict[str, Any] = {"calls": 0, "payload": b""}
 
     def no_hardlinks(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
         if os.fspath(dst).endswith("a.txt"):
@@ -5762,11 +5784,13 @@ async def test_round30_coderabbit_exclusive_target_raw_oexcl_and_ambiguous_remot
         orig_link2(src, dst, *args, **kwargs)
 
     def partial_enospc_write(fd: int, data: Any) -> int:
-        if not wrote_once["done"]:
-            wrote_once["done"] = True
-            buf = bytes(data)
-            # Write only the first 4 bytes to disk, then raise ENOSPC on the remainder.
-            orig_write(fd, buf[:4])
+        buf = bytes(data)
+        write_state["calls"] += 1
+        if write_state["calls"] == 1:
+            write_state["payload"] = buf
+            return orig_write(fd, buf[:4])
+        if write_state["calls"] == 2:
+            assert buf == write_state["payload"][4:]
             raise OSError(errno.ENOSPC, "simulated disk full mid-write")
         return orig_write(fd, data)
 
@@ -5775,7 +5799,7 @@ async def test_round30_coderabbit_exclusive_target_raw_oexcl_and_ambiguous_remot
         mp.setattr(os, "write", partial_enospc_write)
         with pytest.raises(WorktreeError, match="simulated disk full mid-write"):
             await mgr.resolve_conflict(wt_pw, "d", choose="project")
-    assert wrote_once["done"] is True
+    assert write_state["calls"] == 2
     assert not (wt_pw.path / "d" / "a.txt").exists()
     assert not _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_pw.path))
     await mgr.remove(wt_pw)
@@ -5816,3 +5840,32 @@ async def test_round30_coderabbit_exclusive_target_raw_oexcl_and_ambiguous_remot
         assert await mgr.has_pending_delivery(wt_amb) is True
         assert await mgr.remove_if_untouched(wt_amb) == "pending_delivery"
         await mgr.remove(wt_amb)
+
+        # 3b. When branch A was already delivered to remote and a follow-up commit C is cancelled
+        #     before update-ref, undoing edits and retrying confirms both local & remote are still
+        #     at A, clears unused pending C, returns unchanged, and unblocks remove_if_untouched().
+        wt_cont = await mgr.create(local, tmp_path / "r30_wts" / "wt_cont", RemoteDefaultBranch(fetch=False))
+        _write(wt_cont.path / "a.txt", "commit-a\nline2\nline3\nline4\nline5\n")
+        res_a = await mgr.merge_back(wt_cont, BranchCommit(branch="feat/r30-cont", remote="origin", message="commit A"))
+        assert res_a.status == "landed" and res_a.commit
+        _write(wt_cont.path / "a.txt", "commit-c-cancelled\nline2\nline3\nline4\nline5\n")
+        hit_cont = {"done": False}
+
+        async def cancel_cont_update(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not hit_cont["done"] and args and args[0] == "update-ref" and "refs/heads/feat/r30-cont" in args:
+                hit_cont["done"] = True
+                raise asyncio.CancelledError()
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", cancel_cont_update)
+            with pytest.raises(asyncio.CancelledError):
+                await mgr.merge_back(wt_cont, BranchCommit(branch="feat/r30-cont", remote="origin", message="commit C"))
+        assert hit_cont["done"] is True
+        assert await mgr.has_pending_delivery(wt_cont) is True
+        _write(wt_cont.path / "a.txt", "commit-a\nline2\nline3\nline4\nline5\n")
+        cont_retry = await mgr.merge_back(wt_cont, BranchCommit(branch="feat/r30-cont", remote="origin", message="retry"))
+        assert cont_retry.status == "unchanged", cont_retry.detail
+        assert await mgr.has_pending_delivery(wt_cont) is False
+        assert await mgr.remove_if_untouched(wt_cont) == "removed"
+        assert not wt_cont.path.exists()

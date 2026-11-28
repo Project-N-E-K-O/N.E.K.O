@@ -2782,8 +2782,9 @@ def _matches_journaled_entry(path: Path, expected: Mapping[str, Any]) -> bool:
             st = os.lstat(raw)
             if not stat.S_ISREG(st.st_mode):
                 return False
-            if "dev" in expected and "ino" in expected and expected["ino"]:
-                if st.st_dev != expected["dev"] or st.st_ino != expected["ino"]:
+            if "dev" in expected or "ino" in expected:
+                exp_ino = expected.get("ino")
+                if not exp_ino or st.st_dev != expected.get("dev") or st.st_ino != exp_ino:
                     return False
             if sys.platform != "win32" and "mode" in expected and stat.S_IMODE(st.st_mode) != expected["mode"]:
                 return False
@@ -2951,7 +2952,17 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                 c_sha = crec.get("sha256")
                 if not isinstance(c_sha, str) or not c_sha:
                     return None
-                spec: dict[str, Any] = {"kind": "file", "sha256": c_sha}
+                c_dev = crec.get("dev")
+                c_ino = crec.get("ino")
+                if (
+                    not isinstance(c_dev, int)
+                    or isinstance(c_dev, bool)
+                    or not isinstance(c_ino, int)
+                    or isinstance(c_ino, bool)
+                    or c_ino <= 0
+                ):
+                    return None
+                spec: dict[str, Any] = {"kind": "file", "sha256": c_sha, "dev": c_dev, "ino": c_ino}
                 if "mode" in crec:
                     c_mode_val = crec["mode"]
                     if not isinstance(c_mode_val, int) or isinstance(c_mode_val, bool):
@@ -3348,23 +3359,27 @@ def resolve_copy_conflict_sync(
         c_mode: int | None,
         live_spec: dict[str, Any],
         on_created: Any,
+        on_identified: Any = None,
     ) -> None:
         """Create ``dst_fs`` with O_CREAT|O_EXCL and stream unbuffered bytes from ``src_tmp_fs``.
 
         Calls ``on_created()`` immediately after exclusive creation so rollback tracks ownership.
         On any partial-write failure, verifies the path still refers to the same inode and holds
-        only an exact prefix of ``src_tmp_fs`` before updating ``live_spec`` with the actual on-disk
-        digest (failing closed if the path was externally replaced or edited).
+        only the exact confirmed prefix of ``src_tmp_fs`` before updating ``live_spec`` with the
+        actual on-disk digest (failing closed if the path was externally replaced, truncated, or edited).
         """
         open_flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
         dst_fd = os.open(dst_fs, open_flags, 0o600)
-        created_st = os.fstat(dst_fd)
-        if created_st.st_ino:
+        created_st: os.stat_result | None = None
+        chmod_applied = False
+        confirmed = 0
+        try:
+            on_created()
+            created_st = os.fstat(dst_fd)
             live_spec["dev"] = created_st.st_dev
             live_spec["ino"] = created_st.st_ino
-        on_created()
-        chmod_applied = False
-        try:
+            if on_identified is not None:
+                on_identified(created_st.st_dev, created_st.st_ino)
             with open(src_tmp_fs, "rb") as src_handle:
                 while chunk := src_handle.read(65536):
                     view = memoryview(chunk)
@@ -3374,39 +3389,41 @@ def resolve_copy_conflict_sync(
                         if n <= 0:
                             raise OSError("short write while materializing exclusive conflict file")
                         sent += n
+                        confirmed += n
             if sys.platform != "win32" and c_mode is not None:
-                os.chmod(dst_fs, c_mode)
+                os.fchmod(dst_fd, c_mode)
                 chmod_applied = True
         except BaseException:
             try:
-                live_st = os.lstat(dst_fs)
-                same_inode = (
-                    created_st.st_ino != 0
-                    and live_st.st_dev == created_st.st_dev
-                    and live_st.st_ino == created_st.st_ino
-                )
-                if same_inode and stat.S_ISREG(live_st.st_mode):
-                    os.lseek(dst_fd, 0, os.SEEK_SET)
-                    disk_hasher = hashlib.sha256()
-                    is_prefix = True
-                    with open(src_tmp_fs, "rb") as src_verify:
-                        while True:
-                            disk_chunk = os.read(dst_fd, 65536)
-                            if not disk_chunk:
-                                break
-                            expected_chunk = src_verify.read(len(disk_chunk))
-                            if disk_chunk != expected_chunk:
-                                is_prefix = False
-                                break
-                            disk_hasher.update(disk_chunk)
-                    if is_prefix:
-                        live_spec["sha256"] = disk_hasher.hexdigest()
-                        if sys.platform != "win32" and not chmod_applied:
-                            live_spec["mode"] = 0o600
+                if created_st is None or created_st.st_ino == 0:
+                    live_spec["sha256"] = ""
+                else:
+                    live_st = os.lstat(dst_fs)
+                    same_inode = live_st.st_dev == created_st.st_dev and live_st.st_ino == created_st.st_ino
+                    if same_inode and stat.S_ISREG(live_st.st_mode):
+                        os.lseek(dst_fd, 0, os.SEEK_SET)
+                        disk_hasher = hashlib.sha256()
+                        is_prefix = True
+                        disk_len = 0
+                        with open(src_tmp_fs, "rb") as src_verify:
+                            while True:
+                                disk_chunk = os.read(dst_fd, 65536)
+                                if not disk_chunk:
+                                    break
+                                expected_chunk = src_verify.read(len(disk_chunk))
+                                if disk_chunk != expected_chunk:
+                                    is_prefix = False
+                                    break
+                                disk_hasher.update(disk_chunk)
+                                disk_len += len(disk_chunk)
+                        if is_prefix and disk_len == confirmed:
+                            live_spec["sha256"] = disk_hasher.hexdigest()
+                            if sys.platform != "win32" and not chmod_applied:
+                                live_spec["mode"] = 0o600
+                        else:
+                            live_spec["sha256"] = ""
                     else:
                         live_spec["sha256"] = ""
-                else:
-                    live_spec["sha256"] = ""
             except OSError:
                 live_spec["sha256"] = ""
             raise
@@ -3432,8 +3449,15 @@ def resolve_copy_conflict_sync(
             created_flag = True
             created_out.append((child_path, live_spec))
 
+        def _on_identified(dev: int, ino: int) -> None:
+            child_rec["dev"] = dev
+            child_rec["ino"] = ino
+            _persist_tx_state()
+
         try:
-            _write_file_exclusive_raw(src_tmp_fs, child_fs, c_mode, live_spec, _on_created)
+            _write_file_exclusive_raw(
+                src_tmp_fs, child_fs, c_mode, live_spec, _on_created, on_identified=_on_identified
+            )
         except OSError as open_exc:
             if not created_flag and (isinstance(open_exc, FileExistsError) or not _is_definitely_absent(child_fs)):
                 tx_state["created_children"].remove(child_rec)
@@ -3512,7 +3536,14 @@ def resolve_copy_conflict_sync(
                     shutil.copyfile(fs_path(c_blob), tmp_fs)
                     if sys.platform != "win32" and c_mode is not None:
                         os.chmod(tmp_fs, c_mode)
-                    child_rec = {"rel": child_rel, "kind": "file", "sha256": c_sha}
+                    tmp_st = os.lstat(tmp_fs)
+                    child_rec = {
+                        "rel": child_rel,
+                        "kind": "file",
+                        "sha256": c_sha,
+                        "dev": tmp_st.st_dev,
+                        "ino": tmp_st.st_ino,
+                    }
                     if sys.platform != "win32":
                         child_rec["mode"] = stat.S_IMODE(c_mode) if c_mode is not None else 0o600
                     tx_state["created_children"].append(child_rec)
@@ -3534,6 +3565,10 @@ def resolve_copy_conflict_sync(
                                     shutil.copyfile(tmp_fs, sib_fs)
                                     if sys.platform != "win32" and c_mode is not None:
                                         os.chmod(sib_fs, c_mode)
+                                    sib_st = os.lstat(sib_fs)
+                                    child_rec["dev"] = sib_st.st_dev
+                                    child_rec["ino"] = sib_st.st_ino
+                                    _persist_tx_state()
                                     try:
                                         os.link(sib_fs, child_fs)
                                         created_out.append((child_path, child_rec))
@@ -3675,6 +3710,9 @@ def resolve_copy_conflict_sync(
                         if moved is not None:
                             staged_backup, staged_backup_in_copy = moved
                     if staged_backup is None:
+                        tmp_st = os.lstat(tmp_fs)
+                        target_spec["dev"] = tmp_st.st_dev
+                        target_spec["ino"] = tmp_st.st_ino
                         tx_state["created_target"] = target_spec
                         _persist_tx_state()
                         live_target_spec = dict(target_spec)
@@ -3684,6 +3722,11 @@ def resolve_copy_conflict_sync(
                             written_target_spec = live_target_spec
                             replaced_target = True
 
+                        def _on_target_identified(dev: int, ino: int) -> None:
+                            target_spec["dev"] = dev
+                            target_spec["ino"] = ino
+                            _persist_tx_state()
+
                         def _create_target_exclusive() -> None:
                             try:
                                 _write_file_exclusive_raw(
@@ -3692,6 +3735,7 @@ def resolve_copy_conflict_sync(
                                     int(chosen["mode"]) if "mode" in chosen else None,
                                     live_target_spec,
                                     _mark_target_created,
+                                    on_identified=_on_target_identified,
                                 )
                             except OSError as open_exc:
                                 if not replaced_target and (
@@ -3717,6 +3761,12 @@ def resolve_copy_conflict_sync(
                                         shutil.copyfile(tmp_fs, sib_fs)
                                         if sys.platform != "win32" and "mode" in chosen:
                                             os.chmod(sib_fs, int(chosen["mode"]))
+                                        sib_st = os.lstat(sib_fs)
+                                        target_spec["dev"] = sib_st.st_dev
+                                        target_spec["ino"] = sib_st.st_ino
+                                        live_target_spec["dev"] = sib_st.st_dev
+                                        live_target_spec["ino"] = sib_st.st_ino
+                                        _persist_tx_state()
                                         try:
                                             os.link(sib_fs, target)
                                             _mark_target_created()
