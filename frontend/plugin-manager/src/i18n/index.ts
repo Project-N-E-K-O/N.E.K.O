@@ -121,14 +121,20 @@ export function setPluginConsentPageShown(shown: boolean) {
  * and keeps them loaded across language switches. Route loaders await it. */
 export async function ensurePluginConsentPageMessages(): Promise<void> {
   consentPagesWanted = true
-  const locale = getLocale()
-  const pages = await consentPagesFor(locale)
-  // A switch committed meanwhile carries its own copy (it saw the flag set).
-  if (getLocale() !== locale || i18n.global.te(CONSENT_PAGE_PROBE, locale)) return
-  i18n.global.setLocaleMessage(
-    locale,
-    withConsentPages(i18n.global.getLocaleMessage(locale), pages) as typeof zhCN
-  )
+  // Until the applied language has them: a switch committed meanwhile may
+  // carry its own copy (it saw the flag set) or, after a failed load, none.
+  for (;;) {
+    const locale = getLocale()
+    if (i18n.global.te(CONSENT_PAGE_PROBE, locale)) return
+    const pages = await consentPagesFor(locale)
+    if (getLocale() !== locale) continue
+    if (!i18n.global.te(CONSENT_PAGE_PROBE, locale))
+      i18n.global.setLocaleMessage(
+        locale,
+        withConsentPages(i18n.global.getLocaleMessage(locale), pages) as typeof zhCN
+      )
+    return
+  }
 }
 
 async function applySetting(setting: LocaleSetting, persist: boolean): Promise<boolean> {

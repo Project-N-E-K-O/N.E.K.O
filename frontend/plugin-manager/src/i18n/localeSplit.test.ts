@@ -181,6 +181,37 @@ describe('permission tab and privacy page words', () => {
     expect(t('pluginConsent.privacy.title')).toBe(title(locale))
   })
 
+  it('a switch whose words failed while an earlier ask was loading still gets them', async () => {
+    vi.resetModules()
+    let releaseEn!: () => void
+    const enGate = new Promise<void>((resolve) => (releaseEn = resolve))
+    let koFails = true
+    vi.doMock('./pluginConsentPages', async (importOriginal) => {
+      const actual = await importOriginal<typeof import('./pluginConsentPages')>()
+      return {
+        loadPluginConsentPageMessages: async (locale: AppLocale) => {
+          if (locale === 'en-US') await enGate
+          if (locale === 'ko' && koFails) {
+            koFails = false
+            throw new Error('chunk failed')
+          }
+          return actual.loadPluginConsentPageMessages(locale)
+        },
+      }
+    })
+    const fresh = await import('@/i18n')
+    await expect(fresh.setLocale('en-US')).resolves.toBe(true)
+    const asking = fresh.ensurePluginConsentPageMessages()
+    // The switch fails to load ko's words and commits ko without them.
+    await expect(fresh.setLocale('ko')).resolves.toBe(true)
+    expect(fresh.i18n.global.te('pluginConsent.tab.loading', 'ko')).toBe(false)
+    releaseEn()
+    await asking
+    const t = fresh.i18n.global.t as (key: string) => string
+    expect(fresh.i18n.global.locale.value).toBe('ko')
+    expect(t('pluginConsent.tab.loading')).toBe(pages('ko').tab.loading)
+  })
+
   it('a failed load on a shown page keeps the language and reports a recoverable error', async () => {
     const fresh = await freshI18n(true)
     fresh.failing!.fail = false
