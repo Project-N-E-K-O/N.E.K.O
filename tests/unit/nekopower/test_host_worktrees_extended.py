@@ -5294,3 +5294,129 @@ async def test_round27_copy_limits_child_tx_and_eio_hardening(
     assert (wt_exdev.path / "img.bin").read_bytes() == b"\x00proj"
     assert not _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_exdev.path))
     await mgr.remove(wt_exdev)
+
+
+async def test_round28_codex_prep_rollback_ownership_and_pending_branch_push(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-28 Codex fixes: prepare_conflicts rollback preserves concurrent edits and keeps backup, and pending branch pushes block remove_if_untouched/reconcile/WorkingFiles."""
+    mgr = WorktreeManager()
+
+    # 1. Saving new contents to a conflicting file while prepare_conflicts is running before a
+    #    baseline-publication failure preserves the newer save and retains the recovery backup.
+    proj_prep = tmp_path / "r28_prep_ownership"
+    _write(proj_prep / "a.txt", "base-a\n")
+    _write(proj_prep / "b.txt", "base-b\n")
+    wt_prep = await mgr.create(proj_prep, tmp_path / "copies" / "r28_prep")
+    _write(proj_prep / "a.txt", "proj-a\n")
+    _write(proj_prep / "b.txt", "proj-b\n")
+    _write(wt_prep.path / "a.txt", "agent-a\n")
+    _write(wt_prep.path / "b.txt", "agent-b\n")
+    cf_prep = await mgr.merge_back(wt_prep)
+    assert cf_prep.status == "conflict" and {"a.txt", "b.txt"} <= set(cf_prep.conflicts)
+
+    orig_atomic_json = _copy_trees._atomic_write_json
+
+    def edit_a_and_fail_base_publish(path: Path, payload: Any) -> None:
+        if path.name == _copy_trees._BASE_MANIFEST_FILE:
+            _write(wt_prep.path / "a.txt", "concurrent-user-save-a\n")
+            raise OSError("simulated base publish failure")
+        orig_atomic_json(path, payload)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "_atomic_write_json", edit_a_and_fail_base_publish)
+        with pytest.raises(OSError, match="simulated base publish failure"):
+            await mgr.prepare_conflicts(wt_prep, cf_prep)
+
+    # Newer edit to a.txt MUST survive while untouched preparation-owned b.txt rolls back cleanly,
+    # and the pre-preparation backup + rollback_incomplete.json remain on disk.
+    assert (wt_prep.path / "a.txt").read_text(encoding="utf-8") == "concurrent-user-save-a\n"
+    assert (wt_prep.path / "b.txt").read_text(encoding="utf-8") == "agent-b\n"
+    meta_prep = _copy_trees.copy_meta_dir(wt_prep.path)
+    assert _copy_trees._has_incomplete_rollback(meta_prep) is True
+    prep_markers = list((meta_prep / "pending").glob("prep-bak-*/rollback_incomplete.json"))
+    assert len(prep_markers) == 1
+    prep_marker_data = json.loads(prep_markers[0].read_text(encoding="utf-8"))
+    assert prep_marker_data["status"] == "rollback_failed"
+    assert "a.txt" in prep_marker_data.get("preserved_paths", [])
+    a_entry = next(e for e in prep_marker_data["entries"] if e["rel"] == "a.txt")
+    assert (prep_markers[0].parent / a_entry["payload"]).read_text(encoding="utf-8") == "agent-a\n"
+    await mgr.remove(wt_prep)
+
+    # 1b. If preparation fails BEFORE reaching a later file in to_write that the user concurrently
+    #     edited, rollback skips that untouched path instead of clobbering it with pre-scan backup.
+    proj_prep2 = tmp_path / "r28_prep_unreached"
+    _write(proj_prep2 / "a.txt", "base-a\n")
+    _write(proj_prep2 / "b.txt", "base-b\n")
+    wt_prep2 = await mgr.create(proj_prep2, tmp_path / "copies" / "r28_prep2")
+    _write(proj_prep2 / "a.txt", "proj-a\n")
+    _write(proj_prep2 / "b.txt", "proj-b\n")
+    _write(wt_prep2.path / "a.txt", "agent-a\n")
+    _write(wt_prep2.path / "b.txt", "agent-b\n")
+    cf_prep2 = await mgr.merge_back(wt_prep2)
+    orig_atomic_copy = _copy_trees._atomic_copy_file
+    hit_b = {"done": False}
+
+    def edit_b_and_fail_before_writing_b(src_fs: str, dst_path: Path, **kw: Any) -> None:
+        if not hit_b["done"] and dst_path.name == "b.txt":
+            hit_b["done"] = True
+            _write(wt_prep2.path / "b.txt", "concurrent-before-prep-b\n")
+            raise OSError("simulated failure before writing b")
+        orig_atomic_copy(src_fs, dst_path, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "_atomic_copy_file", edit_b_and_fail_before_writing_b)
+        with pytest.raises(OSError, match="simulated failure before writing b"):
+            await mgr.prepare_conflicts(wt_prep2, cf_prep2)
+    assert hit_b["done"] is True
+    assert (wt_prep2.path / "a.txt").read_text(encoding="utf-8") == "agent-a\n"
+    assert (wt_prep2.path / "b.txt").read_text(encoding="utf-8") == "concurrent-before-prep-b\n"
+    assert not _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_prep2.path))
+    await mgr.remove(wt_prep2)
+
+    # 2. After a local-only BranchCommit, cancelling/timing out a follow-up remote push leaves
+    #    pending_branch/pending_commit/pending_push_target; has_pending_delivery(),
+    #    remove_if_untouched(), reconcile(), and WorkingFiles landing must all recognize it.
+    if not REAL_GIT_TOO_OLD:
+        local, bare, _other = _make_repo_with_remote(tmp_path / "r28_pending_push")
+        wt_base = tmp_path / "r28_wts"
+        wt = await mgr.create(local, wt_base / "wt_push", RemoteDefaultBranch(fetch=False))
+        _write(wt.path / "a.txt", "branch-v1\nline2\nline3\nline4\nline5\n")
+        local_res = await mgr.merge_back(wt, BranchCommit(branch="feat/r28-push", message="local commit"))
+        assert local_res.status == "landed" and local_res.commit
+        assert await mgr.has_changes(wt) is False
+        assert await mgr.has_pending_delivery(wt) is False
+
+        orig_git = mgr._git
+        push_started = {"done": False}
+
+        async def cancel_during_push(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if args and args[0] == "push":
+                push_started["done"] = True
+                # Simulate push completing on remote just as caller cancels/times out.
+                await orig_git(cwd, *args, **kwargs)
+                raise asyncio.CancelledError()
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", cancel_during_push)
+            with pytest.raises(asyncio.CancelledError):
+                await mgr.merge_back(wt, BranchCommit(branch="feat/r28-push", remote="origin", message="push commit"))
+
+        assert push_started["done"] is True
+        assert await mgr.has_changes(wt) is False
+        assert await mgr.has_pending_delivery(wt) is True
+        assert await mgr.remove_if_untouched(wt) == "pending_delivery"
+        assert wt.path.is_dir()
+        rec = await mgr.reconcile(local, wt_base, known=())
+        assert wt.path in rec.kept and wt.id not in rec.removed
+        wf_refused = await mgr.merge_back(wt)
+        assert wf_refused.status == "failed" and "pending branch push" in wf_refused.detail
+
+        # Retrying the remote BranchCommit recovers ownership from pending_push_target and clears pending state.
+        retry_res = await mgr.merge_back(wt, BranchCommit(branch="feat/r28-push", remote="origin", message="retry push"))
+        assert retry_res.status == "landed", retry_res.detail
+        assert await mgr.has_pending_delivery(wt) is False
+        assert _git(bare, "rev-parse", "refs/heads/feat/r28-push").strip() == local_res.commit
+        assert await mgr.remove_if_untouched(wt) == "removed"
+        assert not wt.path.exists()

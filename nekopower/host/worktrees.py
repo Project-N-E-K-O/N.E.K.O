@@ -1151,7 +1151,7 @@ class WorktreeManager:
             return _describe_pending_delivery(delivery)
 
     async def has_pending_delivery(self, worktree: Worktree) -> bool:
-        """Return whether a git worktree has a pending PR delivery or prepared explicit-delivery conflict.
+        """Return whether a git worktree has a pending branch/PR delivery or prepared explicit-delivery conflict.
 
         Propagates git or filesystem read errors so cleanup paths stay fail-closed and keep the worktree.
         """
@@ -2532,10 +2532,19 @@ class WorktreeManager:
                     remote=remote_name,
                 )
             keep_pr_pending_for_verify = pending_after_push and (bool(remote_name) or mark_pr_pending)
+            pending_branch_matches = (
+                delivery.get("pending_branch") == target_branch
+                and delivery.get("pending_commit") == existing_tip
+                and (
+                    not delivery.get("pending_push_target")
+                    or (already_pushed_here and delivery.get("pending_push_target") == push_target)
+                )
+            )
             if same_owned and existing_tip is not None and (
                 not same_branch
                 or (keep_pr_pending_for_verify and not delivery.get("pr_pending"))
                 or bool(delivery.get("pending_conflict_target"))
+                or pending_branch_matches
             ):
                 finalized_delivery: dict[str, Any] = {
                     "branch": target_branch,
@@ -5186,6 +5195,19 @@ def _describe_pending_delivery(delivery: Mapping[str, Any]) -> str | None:
         return (
             "a pushed branch in this worktree still has a pending pull request delivery; "
             "retry PullRequest delivery or discard this worktree"
+        )
+    pending_branch = str(delivery.get("pending_branch") or "").strip()
+    pending_commit = str(delivery.get("pending_commit") or "").strip()
+    pending_push_target = str(delivery.get("pending_push_target") or "").strip()
+    if pending_branch and pending_commit:
+        if pending_push_target:
+            return (
+                f"a pending branch push for {pending_branch!r} in this worktree has not finished; "
+                "retry BranchCommit delivery or discard this worktree"
+            )
+        return (
+            f"a pending branch delivery for {pending_branch!r} in this worktree has not finished; "
+            "retry BranchCommit delivery or discard this worktree"
         )
     pending_conflict = _pending_conflict_target(delivery)
     if pending_conflict is not None:

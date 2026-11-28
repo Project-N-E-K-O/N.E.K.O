@@ -2067,7 +2067,27 @@ def prepare_copy_conflicts_sync(
     to_delete = sorted(held - set(merged_files))
     merged_keys = set(merged_files)
     merged_parents = {up for other in merged_keys for up in _parents(other)}
-    to_write = [(rel, entry) for rel, entry in sorted(merged_files.items()) if rel not in merged_parents]
+    def _entry_matches_live(live: Mapping[str, Any] | None, target_entry: Mapping[str, Any]) -> bool:
+        if not isinstance(live, Mapping):
+            return False
+        kind = target_entry.get("kind")
+        if live.get("kind") != kind:
+            return False
+        if kind == "symlink":
+            return live.get("target") == target_entry.get("target")
+        if kind == "file":
+            if live.get("sha256") != target_entry.get("sha256"):
+                return False
+            if sys.platform != "win32" and "mode" in target_entry:
+                return live.get("mode") == stat.S_IMODE(int(target_entry["mode"]))
+            return True
+        return False
+
+    to_write = [
+        (rel, entry)
+        for rel, entry in sorted(merged_files.items())
+        if rel not in merged_parents and not _entry_matches_live(now.files.get(rel), entry)
+    ]
     skipped_set = {name.rstrip("/") for name in now.skipped}
     # If the copy holds a regular file or symlink at a path that must become a directory for merged
     # descendants (e.g. copy replaced dir `d/` with file `d` while project edited `d/a`), relocate the
@@ -2204,6 +2224,37 @@ def prepare_copy_conflicts_sync(
     mutated_meta = False
     mutated_unresolved = False
     rollback_failed = False
+    prep_owned: dict[str, dict[str, Any]] = {}
+    preserved_paths: list[str] = []
+
+    def _record_owned_file(rel: str, sha: str, mode: int | None) -> None:
+        rec: dict[str, Any] = {"kind": "file", "sha256": sha}
+        if sys.platform != "win32":
+            rec["mode"] = stat.S_IMODE(mode) if mode is not None else 0o600
+        prep_owned[rel] = rec
+
+    def _matches_prep_owned(dst_path: Path, expected: Mapping[str, Any]) -> bool:
+        dst = fs_path(dst_path)
+        exp_kind = expected.get("kind")
+        if exp_kind == "absent":
+            return _is_definitely_absent(dst)
+        if exp_kind == "symlink":
+            try:
+                return os.path.islink(dst) and os.readlink(dst) == expected["target"]
+            except OSError:
+                return False
+        if exp_kind == "file":
+            try:
+                st = os.lstat(dst)
+                if not stat.S_ISREG(st.st_mode):
+                    return False
+                if sys.platform != "win32" and "mode" in expected and stat.S_IMODE(st.st_mode) != expected["mode"]:
+                    return False
+                return _hash_file(dst) == expected["sha256"]
+            except OSError:
+                return False
+        return False
+
     # (rel, kind: 'absent' | 'dir' | 'file' | 'symlink', payload: backup filename or link target)
     try:
         _atomic_write_bytes(prep_backup_dir / "old_base_manifest.json", old_base_bytes)
@@ -2242,15 +2293,8 @@ def prepare_copy_conflicts_sync(
             target = fs_path(target_path)
             if os.path.islink(target) or os.path.isfile(target):
                 os.remove(target)
-            parent = target_path.parent
-            while parent != copy_path and relative_posix(parent, copy_path):
-                if is_dir_link(parent):
-                    break
-                try:
-                    os.rmdir(fs_path(parent))
-                except OSError:
-                    break
-                parent = parent.parent
+                prep_owned[rel] = {"kind": "absent"}
+            _prune_empty_parents(target_path.parent, stop_at=copy_path)
 
         # Relocate colliding ancestor files/symlinks before writing merged descendants underneath them.
         for src_rel, dst_rel in colliding_relocations:
@@ -2262,10 +2306,17 @@ def prepare_copy_conflicts_sync(
             dst_fs = fs_path(dst_path)
             os.makedirs(fs_path(dst_path.parent), exist_ok=True)
             if os.path.islink(src_fs):
-                os.symlink(os.readlink(src_fs), dst_fs)
+                link_target = os.readlink(src_fs)
+                os.symlink(link_target, dst_fs)
+                prep_owned[dst_rel] = {"kind": "symlink", "target": link_target}
                 os.remove(src_fs)
+                prep_owned[src_rel] = {"kind": "absent"}
             elif os.path.isfile(src_fs):
+                moved_sha = _hash_file(src_fs)
+                moved_mode = stat.S_IMODE(os.lstat(src_fs).st_mode) if sys.platform != "win32" else None
                 os.replace(src_fs, dst_fs)
+                _record_owned_file(dst_rel, moved_sha, moved_mode)
+                prep_owned[src_rel] = {"kind": "absent"}
 
         # Write merged / conflict-marked files into the copy.
         for rel, entry in to_write:
@@ -2283,7 +2334,10 @@ def prepare_copy_conflicts_sync(
                         remove_dir_link(target_path)
                     else:
                         os.remove(target)
-                os.symlink(str(entry["target"]), target)
+                    prep_owned[rel] = {"kind": "absent"}
+                sym_target = str(entry["target"])
+                os.symlink(sym_target, target)
+                prep_owned[rel] = {"kind": "symlink", "target": sym_target}
                 continue
             sha = str(entry["sha256"])
             blob = pending_blobs / sha
@@ -2299,11 +2353,14 @@ def prepare_copy_conflicts_sync(
                     remove_dir_link(target_path)
                 else:
                     os.remove(target)
+                prep_owned[rel] = {"kind": "absent"}
+            write_mode = int(entry["mode"]) if "mode" in entry else None
             _atomic_copy_file(
                 fs_path(blob),
                 target_path,
-                mode=int(entry["mode"]) if "mode" in entry else None,
+                mode=write_mode,
             )
+            _record_owned_file(rel, sha, write_mode)
 
         # Write competing-side or deletion-note sidecars for structural and non-text conflicts.
         for _rel, dst_rel, side_entry, note_text in sidecar_writes:
@@ -2314,19 +2371,22 @@ def prepare_copy_conflicts_sync(
             dst = fs_path(dst_path)
             os.makedirs(fs_path(dst_path.parent), exist_ok=True)
             if side_entry is None:
-                _atomic_write_file_bytes(dst_path, note_text.encode("utf-8", errors="backslashreplace"))
+                note_bytes = note_text.encode("utf-8", errors="backslashreplace")
+                _atomic_write_file_bytes(dst_path, note_bytes)
+                _record_owned_file(dst_rel, hashlib.sha256(note_bytes).hexdigest(), None)
                 continue
             if side_entry.get("kind") == "symlink":
                 link_target = str(side_entry["target"])
                 try:
                     os.symlink(link_target, dst)
                 except OSError:
-                    _atomic_write_file_bytes(
-                        dst_path,
-                        f"nekopower conflict symlink target: {link_target}\n".encode(
-                            "utf-8", errors="backslashreplace"
-                        ),
+                    fallback_bytes = f"nekopower conflict symlink target: {link_target}\n".encode(
+                        "utf-8", errors="backslashreplace"
                     )
+                    _atomic_write_file_bytes(dst_path, fallback_bytes)
+                    _record_owned_file(dst_rel, hashlib.sha256(fallback_bytes).hexdigest(), None)
+                else:
+                    prep_owned[dst_rel] = {"kind": "symlink", "target": link_target}
                 continue
             sha = str(side_entry["sha256"])
             blob = pending_blobs / sha
@@ -2334,11 +2394,13 @@ def prepare_copy_conflicts_sync(
                 blob = meta_dir / _BLOBS_DIR / sha
             if not os.path.isfile(fs_path(blob)):
                 continue
+            side_mode = int(side_entry["mode"]) if "mode" in side_entry else None
             _atomic_copy_file(
                 fs_path(blob),
                 dst_path,
-                mode=int(side_entry["mode"]) if "mode" in side_entry else None,
+                mode=side_mode,
             )
+            _record_owned_file(dst_rel, sha, side_mode)
 
         # Advance baseline to current project snapshot and preserve both sides of binary/symlink conflicts.
         blobs_dir = meta_dir / _BLOBS_DIR
@@ -2399,6 +2461,8 @@ def prepare_copy_conflicts_sync(
         _atomic_write_json(meta_dir / _META_FILE, meta)
     except BaseException as exc:
         # Roll back partial copy mutations AND baseline metadata so copy files and baseline stay in sync.
+        # Only revert paths preparation actually mutated whose current on-disk content still matches
+        # what preparation wrote; preserve concurrent newer edits and retain the recovery backup.
         # Three-phase order:
         # 1) undo newly added ('absent') paths deepest-first (removing child files and empty replacement dirs),
         # 2) restore original directories ('dir') shallowest-first (removing only a replacement file/link
@@ -2419,25 +2483,31 @@ def prepare_copy_conflicts_sync(
             else []
         )
         for rel, orig_kind, payload in rollback_order:
+            if rel not in prep_owned:
+                continue
             dst_path = copy_path / rel
             dst = fs_path(dst_path)
             try:
                 if has_link_ancestor(copy_path, rel):
                     raise OSError(f"refusing to roll back through directory link: {rel}")
+                if not _matches_prep_owned(dst_path, prep_owned[rel]):
+                    preserved_paths.append(rel)
+                    rollback_failed = True
+                    exc.add_note(
+                        f"rollback preserved concurrent change at {rel}; pre-preparation backup kept in {prep_backup_dir}"
+                    )
+                    continue
                 if orig_kind == "absent":
-                    if os.path.islink(dst) or os.path.isfile(dst):
-                        os.remove(dst)
-                    parent = dst_path.parent
-                    while parent != copy_path and relative_posix(parent, copy_path):
-                        if is_dir_link(parent):
-                            break
-                        try:
-                            os.rmdir(fs_path(parent))
-                        except OSError:
-                            break
-                        parent = parent.parent
+                    if not _is_definitely_absent(dst):
+                        if os.path.islink(dst) or os.path.isfile(dst):
+                            os.remove(dst)
+                        else:
+                            raise OSError(f"unexpected entry type while removing prepared path {rel}")
+                    if not _is_definitely_absent(dst):
+                        raise OSError(f"failed to confirm removal of prepared path {rel}")
+                    _prune_empty_parents(dst_path.parent, stop_at=copy_path)
                 elif orig_kind == "dir":
-                    if os.path.lexists(dst):
+                    if not _is_definitely_absent(dst):
                         if is_dir_link(dst_path):
                             remove_dir_link(dst_path)
                         elif os.path.islink(dst) or os.path.isfile(dst):
@@ -2445,7 +2515,7 @@ def prepare_copy_conflicts_sync(
                     os.makedirs(dst, exist_ok=True)
                 elif orig_kind == "symlink" and payload is not None:
                     os.makedirs(fs_path(dst_path.parent), exist_ok=True)
-                    if os.path.lexists(dst):
+                    if not _is_definitely_absent(dst):
                         if is_dir_link(dst_path):
                             remove_dir_link(dst_path)
                         elif os.path.isdir(dst):
@@ -2455,7 +2525,7 @@ def prepare_copy_conflicts_sync(
                     os.symlink(payload, dst)
                 elif orig_kind == "file" and payload is not None:
                     os.makedirs(fs_path(dst_path.parent), exist_ok=True)
-                    if os.path.lexists(dst) and (os.path.islink(dst) or os.path.isdir(dst)):
+                    if not _is_definitely_absent(dst) and (os.path.islink(dst) or os.path.isdir(dst)):
                         if is_dir_link(dst_path):
                             remove_dir_link(dst_path)
                         elif os.path.isdir(dst):
@@ -2499,6 +2569,7 @@ def prepare_copy_conflicts_sync(
                         "entries": [
                             {"rel": rel, "kind": kind, "payload": payload} for rel, kind, payload in saved_entries
                         ],
+                        **({"preserved_paths": sorted(preserved_paths)} if preserved_paths else {}),
                     },
                 )
         raise
@@ -2506,11 +2577,11 @@ def prepare_copy_conflicts_sync(
         if not rollback_failed:
             marker = prep_backup_dir / _ROLLBACK_INCOMPLETE_FILE
             with contextlib.suppress(OSError):
-                if os.path.lexists(fs_path(marker)):
-                    os.unlink(fs_path(marker))
-            with contextlib.suppress(OSError):
-                if prep_backup_dir.exists():
-                    remove_tree_safe(prep_backup_dir)
+                os.unlink(fs_path(marker))
+            if _is_definitely_absent(fs_path(marker)):
+                with contextlib.suppress(OSError):
+                    if prep_backup_dir.exists():
+                        remove_tree_safe(prep_backup_dir)
     # Post-commit cleanup: never roll back committed copy files/baseline if temp cleanup fails.
     with contextlib.suppress(OSError):
         _gc_blobs(blobs_dir, keep)
