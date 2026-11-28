@@ -146,11 +146,35 @@ describe('ensurePluginConsentMessages', () => {
     }
     expect(mod.i18n.global.locale.value).toBe('ru')
     expect(loaded(mod, 'ru')).toBe(false)
-    // The same load arrives later; a shown word takes it in.
+    // The same load arrives later and is merged by itself.
     release()
-    t(mod)(PROBE)
     await vi.waitFor(() => expect(loaded(mod, 'ru')).toBe(true))
     expect(t(mod)(PROBE)).toBe(words('ru'))
+  })
+
+  it('does not merge late words into a language switched away from', async () => {
+    const mod = await freshI18n()
+    await mod.ensurePluginConsentMessages()
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const real = bundles.loadPluginConsentMessages
+    let release!: () => void
+    const stalled = new Promise<void>((resolve) => { release = resolve })
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockImplementation((locale) =>
+      locale === 'ru' ? stalled.then(() => real(locale)) : real(locale)
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const switched = mod.setLocale('ru')
+      await vi.advanceTimersByTimeAsync(3100)
+      await expect(switched).resolves.toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+    await expect(mod.setLocale('ja')).resolves.toBe(true)
+    release()
+    await flushPromises()
+    expect(loaded(mod, 'ru')).toBe(false)
+    expect(loaded(mod, 'ja')).toBe(true)
   })
 
   it('keeps the words a dictionary already has when a switch back to it cannot load them', async () => {

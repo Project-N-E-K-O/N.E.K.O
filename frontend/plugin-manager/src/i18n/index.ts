@@ -203,9 +203,21 @@ async function applySetting(setting: LocaleSetting, persist: boolean): Promise<b
   localeLoadState.reloadRequired = false
   try {
     // A failed or slow consent load does not hold the language back: the
-    // dictionary is committed without those words and the missing handler
-    // loads them (the same load, still on its way) afterwards.
-    const consentFor = () => withinConsentGate(loadPluginConsentMessages(target).catch(() => null), null)
+    // dictionary is committed without those words, which a slow load merges
+    // when it ends; after a failure the missing handler retries them.
+    const consentFor = () => {
+      const load = loadPluginConsentMessages(target)
+      // Words that come after the gate are merged when they come, if the
+      // switch committed and they are still missing (no render or retry needed).
+      load.then(
+        (messages) => {
+          if (i18n.global.locale.value === target && !hasConsentMessages(target))
+            i18n.global.mergeLocaleMessage(target, { pluginConsent: messages })
+        },
+        () => {}
+      )
+      return withinConsentGate(load.catch(() => null), null)
+    }
     const triedConsent = consentWanted
     const [bundle, firstConsent] = await Promise.all([
       target === DEFAULT_LOCALE
