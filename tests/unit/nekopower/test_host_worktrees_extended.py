@@ -1989,7 +1989,7 @@ async def test_coderabbit_and_greptile_copy_followup_fixes(tmp_path: Path, monke
         _write(proj_df_keep / "clash.txt", "proj-clash\n")
         clash_df_keep = await manager.merge_back(cp_df_keep)
         assert clash_df_keep.status == "conflict"
-        with pytest.raises((OSError, WorktreeError)):
+        with pytest.raises(WorktreeError, match="preparing would overwrite skipped path in the working copy: docs"):
             await manager.prepare_conflicts(cp_df_keep, clash_df_keep)
     assert (cp_df_keep.path / "docs" / "sub" / "unmerged.bin").read_text(encoding="utf-8") == "Z" * 200
     assert (cp_df_keep.path / "docs" / "sub" / "a.txt").read_text(encoding="utf-8") == "nested-keep\n"
@@ -6980,6 +6980,7 @@ async def test_round37_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         "sha256": proj_sha5,
         "dev": pst.st_dev,
         "ino": pst.st_ino,
+        "streaming": True,
     }
     if sys.platform != "win32":
         created_target_rec["mode"] = 0o644
@@ -7041,3 +7042,252 @@ async def test_round37_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert (tx5b / "target").read_bytes() == b"\x00\x01worktree-orig"
     assert _copy_trees._has_incomplete_rollback(meta5) is True
     await mgr.remove(wt5)
+
+
+async def test_round38_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression coverage for round-38 Greptile and CodeRabbit findings."""
+    mgr = WorktreeManager()
+
+    # 1. `_publish_temp_exclusively` O_EXCL fallback mid-write failure removes untouched partial file
+    #    cleanly, and preserves a concurrently modified partial file while retaining rollback state.
+    proj1 = tmp_path / "r38_proj1"
+    _write(proj1 / "keep.txt", "keep\n")
+    wt1 = await mgr.create(proj1, tmp_path / "r38_wts" / "wt1")
+    _write(wt1.path / "new.txt", "first-part\nsecond-part\n")
+
+    orig_link = os.link
+    orig_write = os.write
+    new_fs = _copy_trees.fs_path(proj1 / "new.txt")
+    failed_write = {"done": False}
+
+    def eperm_link(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if os.fspath(dst) == new_fs:
+            raise OSError(errno.EPERM, "hard links unsupported")
+        orig_link(src, dst, *args, **kwargs)
+
+    def fail_mid_write(fd: int, data: Any) -> int:
+        if not failed_write["done"] and bytes(data).startswith(b"first-part"):
+            failed_write["done"] = True
+            orig_write(fd, b"first-")
+            raise OSError(errno.ENOSPC, "simulated disk full")
+        return orig_write(fd, data)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "link", eperm_link)
+        mp.setattr(os, "write", fail_mid_write)
+        res1 = await mgr.merge_back(wt1)
+    assert failed_write["done"] is True
+    assert res1.status == "failed" and not res1.left_changed
+    assert not (proj1 / "new.txt").exists(), "untouched partial file must be cleaned up on write failure"
+    assert not _copy_trees._has_unfinalized_landing_intent(_copy_trees.copy_meta_dir(wt1.path), wt1.path)
+    await mgr.remove(wt1)
+
+    # 1b. If a concurrent user edits the partial file before cleanup, preserve it and keep landing intent.
+    proj1b = tmp_path / "r38_proj1b"
+    _write(proj1b / "keep.txt", "keep\n")
+    wt1b = await mgr.create(proj1b, tmp_path / "r38_wts" / "wt1b")
+    _write(wt1b.path / "new.txt", "first-part\nsecond-part\n")
+    new1b_fs = _copy_trees.fs_path(proj1b / "new.txt")
+    hit1b = {"done": False}
+
+    def eperm_link1b(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if os.fspath(dst) == new1b_fs:
+            raise OSError(errno.EPERM, "hard links unsupported")
+        orig_link(src, dst, *args, **kwargs)
+
+    def user_mutated_mid_write(fd: int, data: Any) -> int:
+        if not hit1b["done"] and bytes(data).startswith(b"first-part"):
+            hit1b["done"] = True
+            orig_write(fd, b"user-concurrent-edit")
+            raise OSError(errno.ENOSPC, "simulated disk full")
+        return orig_write(fd, data)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "link", eperm_link1b)
+        mp.setattr(os, "write", user_mutated_mid_write)
+        res1b = await mgr.merge_back(wt1b)
+    assert hit1b["done"] is True
+    assert res1b.status == "failed" and "new.txt" in res1b.left_changed
+    assert (proj1b / "new.txt").read_bytes() == b"user-concurrent-edit"
+    assert _copy_trees._has_unfinalized_landing_intent(_copy_trees.copy_meta_dir(wt1b.path), wt1b.path)
+    await mgr.remove(wt1b)
+
+    # 2. Failed `os.unlink(tmp_fs)` after `os.link` succeeds during `prepare_conflicts` must NOT report
+    #    success, must roll back the published target, and must retain the rollback marker if tmp remains.
+    proj2 = tmp_path / "r38_proj2"
+    _write(proj2 / "clash.txt", "base\n")
+    wt2 = await mgr.create(proj2, tmp_path / "r38_wts" / "wt2")
+    _write(proj2 / "clash.txt", "proj-clash\n")
+    _write(proj2 / "added.txt", "proj-added\n")
+    _write(wt2.path / "clash.txt", "wt-clash\n")
+    conf2 = await mgr.merge_back(wt2)
+    assert conf2.status == "conflict"
+
+    orig_unlink = os.unlink
+    wt2_prefix = os.path.normcase(_copy_trees.fs_path(wt2.path))
+    blocked_tmp = {"path": ""}
+
+    def block_tmp_unlink(path: Any, *args: Any, **kwargs: Any) -> None:
+        norm = os.path.normcase(os.fspath(path))
+        if norm.startswith(wt2_prefix) and ".nekopower-" in os.path.basename(norm) and norm.endswith(".tmp"):
+            blocked_tmp["path"] = os.fspath(path)
+            raise OSError(errno.EIO, "simulated temp unlink failure")
+        return orig_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", block_tmp_unlink)
+        with pytest.raises(OSError, match="simulated temp unlink failure"):
+            await mgr.prepare_conflicts(wt2, conf2)
+    assert blocked_tmp["path"]
+    assert not (wt2.path / "added.txt").exists(), "published target must be rolled back when temp cleanup fails"
+    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt2.path)) is True
+    orig_unlink(blocked_tmp["path"])
+    await mgr.remove(wt2)
+
+    # 3. `_collect_empty_subdirs` propagates `os.walk` / `scandir` errors via `onerror`.
+    err_dir = tmp_path / "r38_err_dir"
+    (err_dir / "sub").mkdir(parents=True)
+    orig_scandir = os.scandir
+
+    def fail_scandir(path: Any = ".") -> Any:
+        if os.path.normcase(os.fspath(path)).endswith(os.sep + "sub"):
+            raise OSError(errno.EIO, "simulated scandir failure")
+        return orig_scandir(path)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "scandir", fail_scandir)
+        with pytest.raises(OSError, match="simulated scandir failure"):
+            _copy_trees._collect_empty_subdirs(err_dir)
+
+    # 4. Partial `_rmdir_empty_tree` failure during `prepare_conflicts` (nested removed, root fails EACCES)
+    #    must restore `deep/nested/` cleanly and clear the rollback marker so retries work.
+    proj4 = tmp_path / "r38_proj4"
+    (proj4 / "deep" / "nested").mkdir(parents=True)
+    _write(proj4 / "clash.txt", "base\n")
+    wt4 = await mgr.create(proj4, tmp_path / "r38_wts" / "wt4")
+    (proj4 / "deep" / "nested").rmdir()
+    (proj4 / "deep").rmdir()
+    _write(proj4 / "deep", "proj deep file\n")
+    _write(proj4 / "clash.txt", "proj clash\n")
+    _write(wt4.path / "clash.txt", "wt clash\n")
+    conf4 = await mgr.merge_back(wt4)
+    assert conf4.status == "conflict"
+
+    orig_rmdir = os.rmdir
+    deep4_fs = _copy_trees.fs_path(wt4.path / "deep")
+    hit_deep4 = {"done": False}
+
+    def fail_deep4_rmdir(path: Any, *args: Any, **kwargs: Any) -> None:
+        if not hit_deep4["done"] and os.fspath(path) == deep4_fs:
+            hit_deep4["done"] = True
+            raise PermissionError("simulated deep rmdir EACCES")
+        return orig_rmdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rmdir", fail_deep4_rmdir)
+        with pytest.raises(PermissionError, match="simulated deep rmdir EACCES"):
+            await mgr.prepare_conflicts(wt4, conf4)
+    assert hit_deep4["done"] is True
+    assert (wt4.path / "deep" / "nested").is_dir()
+    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt4.path)) is False
+    # Retry succeeds once transient EACCES clears.
+    await mgr.prepare_conflicts(wt4, conf4)
+    assert (wt4.path / "deep").is_file() and (wt4.path / "deep").read_text(encoding="utf-8") == "proj deep file\n"
+    await mgr.remove(wt4)
+
+    # 5. Atomic (non-streaming) publish truncated in-place by user to a blob prefix must NOT be deleted
+    #    by crash recovery; and temporary `os.unlink(marker)` failure after restoring backup must finish on retry.
+    proj5 = tmp_path / "r38_proj5"
+    proj5.mkdir(parents=True)
+    (proj5 / "img.bin").write_bytes(b"\x00\x01base")
+    wt5 = await mgr.create(proj5, tmp_path / "r38_wts" / "wt5")
+    (proj5 / "img.bin").write_bytes(b"\x00\x01project-full-payload")
+    (wt5.path / "img.bin").write_bytes(b"\x00\x01worktree-orig")
+    conf5 = await mgr.merge_back(wt5)
+    assert conf5.status == "conflict"
+    await mgr.prepare_conflicts(wt5, conf5)
+
+    meta5 = _copy_trees.copy_meta_dir(wt5.path)
+    unresolved5 = json.loads((meta5 / "conflicts" / "unresolved.json").read_text(encoding="utf-8"))
+    merge_id5 = unresolved5["entries"]["img.bin"]["merge_id"]
+    versions5 = json.loads((meta5 / "conflicts" / merge_id5 / "versions.json").read_text(encoding="utf-8"))
+    proj_sha5 = versions5["img.bin"]["project"]["sha256"]
+
+    # 5a. Atomic publish (streaming absent/False) truncated in-place to a prefix must stay fail-closed.
+    tx5a = meta5 / "pending" / "resolve-bak-atomictrunc"
+    tx5a.mkdir(parents=True, exist_ok=True)
+    os.rename(_copy_trees.fs_path(wt5.path / "img.bin"), _copy_trees.fs_path(tx5a / "target"))
+    img5 = wt5.path / "img.bin"
+    img5.write_bytes(b"\x00\x01project-")
+    st5a = os.lstat(_copy_trees.fs_path(img5))
+    _write(
+        tx5a / "rollback_incomplete.json",
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "merge_id": merge_id5,
+                "choose": "project",
+                "copy_path": str(wt5.path),
+                "target_backup": {"rel": "img.bin", "backup": str(tx5a / "target"), "in_copy": False},
+                "created_target": {
+                    "rel": "img.bin",
+                    "kind": "file",
+                    "sha256": proj_sha5,
+                    "dev": st5a.st_dev,
+                    "ino": st5a.st_ino,
+                },
+                "sidecar_backups": [],
+                "temp_files": [],
+                "created_children": [],
+                "created_dirs": [],
+            }
+        ),
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt5.path)
+    assert img5.read_bytes() == b"\x00\x01project-", "in-place truncated atomic target must be preserved"
+    assert (tx5a / "target").read_bytes() == b"\x00\x01worktree-orig"
+    assert _copy_trees._has_incomplete_rollback(meta5) is True
+
+    # 5b. With full matching atomic target + temporary marker unlink failure, retry must finish cleanly.
+    img5.write_bytes(b"\x00\x01project-full-payload")
+    st5b = os.lstat(_copy_trees.fs_path(img5))
+    marker5_rec = json.loads((tx5a / "rollback_incomplete.json").read_text(encoding="utf-8"))
+    marker5_rec["created_target"]["dev"] = st5b.st_dev
+    marker5_rec["created_target"]["ino"] = st5b.st_ino
+    if sys.platform != "win32":
+        marker5_rec["created_target"]["mode"] = stat.S_IMODE(st5b.st_mode)
+    _write(tx5a / "rollback_incomplete.json", json.dumps(marker5_rec))
+
+    marker5_fs = _copy_trees.fs_path(tx5a / "rollback_incomplete.json")
+    blocked_marker = {"done": False}
+
+    def fail_marker_unlink_once(path: Any, *args: Any, **kwargs: Any) -> None:
+        if not blocked_marker["done"] and os.fspath(path) == marker5_fs:
+            blocked_marker["done"] = True
+            raise OSError(errno.EIO, "transient marker unlink error")
+        return orig_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", fail_marker_unlink_once)
+        _copy_trees.recover_copy_conflict_resolutions(wt5.path)
+    assert blocked_marker["done"] is True
+    assert img5.read_bytes() == b"\x00\x01worktree-orig"
+    assert _copy_trees._has_incomplete_rollback(meta5) is True
+    # Retry once transient unlink error clears: must succeed instead of stalling on stale created_target!
+    _copy_trees.recover_copy_conflict_resolutions(wt5.path)
+    assert img5.read_bytes() == b"\x00\x01worktree-orig"
+    assert _copy_trees._has_incomplete_rollback(meta5) is False
+    await mgr.remove(wt5)
+
+    # 6. `_restore` continues restoring unrelated sibling empty subdir `deep/z` when `deep/a` is a dir link.
+    proj6 = tmp_path / "r38_proj6"
+    ext6 = tmp_path / "r38_ext6"
+    (proj6 / "deep").mkdir(parents=True)
+    ext6.mkdir(parents=True)
+    _copy_trees.make_dir_link(ext6, proj6 / "deep" / "a")
+    saved6 = [worktrees._Saved("deep", None, was_directory=True, empty_subdirs=("a", "z"))]
+    left6 = worktrees._restore(proj6, saved6, preserve_nonempty_dirs=True)
+    assert "deep" in left6
+    assert (proj6 / "deep" / "z").is_dir()
+    assert _copy_trees.is_dir_link(proj6 / "deep" / "a")

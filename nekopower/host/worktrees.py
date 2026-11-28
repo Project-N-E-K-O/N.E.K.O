@@ -3916,6 +3916,7 @@ class WorktreeManager:
             mutated_paths: list[str] = []
             completed_paths: list[str] = []
             applied_modes: dict[str, int] = {}
+            lingering_temps: list[str] = []
             change_by_path = {rel: (rel, kind, added, deleted) for rel, kind, added, deleted in raw_changes}
 
             def _restore_owned_mutations() -> list[str]:
@@ -4002,6 +4003,17 @@ class WorktreeManager:
                         continue
                     to_restore.append(entry)
                 failed_restore = _restore(project_dir, to_restore, preserve_nonempty_dirs=True)
+                for tmp_fs in reversed(lingering_temps):
+                    if _copy_trees._is_definitely_absent(tmp_fs):
+                        continue
+                    tmp_rel = _copy_trees.relative_posix(Path(tmp_fs), project_dir)
+                    if tmp_rel and _copy_trees.has_link_ancestor(project_dir, tmp_rel):
+                        failed_restore.append(tmp_rel)
+                        continue
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_fs)
+                    if not _copy_trees._is_definitely_absent(tmp_fs):
+                        failed_restore.append(tmp_rel or tmp_fs)
                 return [*skipped_user_edited, *failed_restore]
 
             try:
@@ -4016,6 +4028,7 @@ class WorktreeManager:
                     mutated_paths=mutated_paths,
                     completed_paths=completed_paths,
                     applied_modes=applied_modes,
+                    lingering_temps=lingering_temps,
                     cancel_event=stop,
                 )
                 ok = await self._run_copy_worker(
@@ -5701,16 +5714,20 @@ def _restore(root: Path, saved: list[_Saved], *, preserve_nonempty_dirs: bool = 
                 continue
             try:
                 os.makedirs(_fs(root / entry.name), exist_ok=True)
-                for sub in entry.empty_subdirs:
-                    sub_rel = f"{entry.name}/{sub}"
-                    if preserve_nonempty_dirs and (
-                        _copy_trees.has_link_ancestor(root, sub_rel) or _copy_trees.is_dir_link(root / sub_rel)
-                    ):
-                        left.append(entry.name)
-                        break
-                    os.makedirs(_fs(root / sub_rel), exist_ok=True)
             except OSError:
                 left.append(entry.name)
+                continue
+            for sub in entry.empty_subdirs:
+                sub_rel = f"{entry.name}/{sub}"
+                if preserve_nonempty_dirs and (
+                    _copy_trees.has_link_ancestor(root, sub_rel) or _copy_trees.is_dir_link(root / sub_rel)
+                ):
+                    left.append(entry.name)
+                    continue
+                try:
+                    os.makedirs(_fs(root / sub_rel), exist_ok=True)
+                except OSError:
+                    left.append(entry.name)
     return sorted(set(left))
 
 
