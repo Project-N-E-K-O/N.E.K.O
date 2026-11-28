@@ -626,7 +626,16 @@ def _schema(entry: dict[str, Any]) -> dict[str, Any]:
         if required:
             flattened["required"] = required
         # Preserve referenced sub-schema definitions and other non-combinator root metadata.
-        for extra_key in ("$defs", "definitions", "additionalProperties", "patternProperties", "description", "title"):
+        for extra_key in (
+            "$defs",
+            "definitions",
+            "additionalProperties",
+            "patternProperties",
+            "minProperties",
+            "maxProperties",
+            "description",
+            "title",
+        ):
             if extra_key in schema:
                 flattened[extra_key] = schema[extra_key]
         if not _within_serialized_node_limit(flattened) or _references_dropped_combinator(flattened):

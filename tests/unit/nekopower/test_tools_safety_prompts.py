@@ -1618,9 +1618,22 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
     #    GNU env optional signal flags (--ignore-signal) do not consume the command, and env -S expands its operand.
     assert is_destructive_command('sudo -u root rm -rf "$HOME"', shell="bash") is not None
     assert is_destructive_command('env --ignore-signal rm -rf "$HOME"', shell="bash") is not None
+    assert is_destructive_command('env -uSHELL rm -rf "$HOME"', shell="bash") is not None
     assert is_destructive_command("env -S 'rm -rf \"${HOME}\"'", shell="bash") is not None
     assert is_destructive_command("env --split-string='rm -rf \"${HOME}\"'", shell="bash") is not None
     assert is_destructive_command("command -v rm -rf /", shell="bash") is None
+    minmax_schema = _schema(
+        {
+            "input_schema": {
+                "type": "object",
+                "properties": {"path": {"type": "string"}},
+                "minProperties": 1,
+                "maxProperties": 3,
+                "allOf": [{}],
+            }
+        }
+    )
+    assert minmax_schema["minProperties"] == 1 and minmax_schema["maxProperties"] == 3
 
     # 9) Direction-2 edit_file preserves JSON control/quote/backslash \\uXXXX escapes and decodes UTF-16 surrogate pairs.
     jfile = tmp_path / "ctrl.json"

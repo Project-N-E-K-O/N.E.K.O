@@ -259,15 +259,22 @@ def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None, *, 
                     elif next_tok.startswith("--split-string="):
                         split_arg = next_tok.split("=", 1)[1]
                         consume = 1
-                    elif next_tok.startswith("-") and not next_tok.startswith("--") and "S" in next_tok[1:]:
-                        s_pos = next_tok.index("S", 1)
-                        tail = next_tok[s_pos + 1 :]
-                        if tail:
-                            split_arg = tail
-                            consume = 1
-                        elif idx + 1 < len(tokens):
-                            split_arg = tokens[idx + 1]
-                            consume = 2
+                    elif next_tok.startswith("-") and not next_tok.startswith("--"):
+                        # Scan short flags left-to-right; stop if a value-taking flag (-u / -C)
+                        # consumes the rest of the token as its value (e.g. ``env -uSHELL``).
+                        for pos in range(1, len(next_tok)):
+                            ch = next_tok[pos]
+                            if ch in ("u", "C"):
+                                break
+                            if ch == "S":
+                                tail = next_tok[pos + 1 :]
+                                if tail:
+                                    split_arg = tail
+                                    consume = 1
+                                elif idx + 1 < len(tokens):
+                                    split_arg = tokens[idx + 1]
+                                    consume = 2
+                                break
                     if split_arg is not None:
                         split_budget -= 1
                         expanded = _split_segment_tokens(split_arg, posix=posix)
