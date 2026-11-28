@@ -160,6 +160,16 @@ for(const status of [{installed:false},{installed:true}])test(`usable same-folde
  assert.equal(f.select.value,'yui-chibi');assert.equal(local.dataset.optionalUnavailable,undefined);assert.equal(local.dataset.optionalId,undefined);assert.equal(f.select.options.length,2);assert.equal(f.select.options[1].dataset.optionalUnavailable,'true');
  f.controller.setModels([{id:'yui-chibi',folder:'yui-chibi',name:'YUI',installed_folder:'yui-chibi-version',download_size:100,state:'idle',...status}]);assert.equal(f.select.options.length,2);
 });
+test('valid builtin fallback in the model list is ready rather than stuck verifying',()=>{
+ const f=selectorFixture(['yui-chibi']);
+ f.controller.setModels([{id:'yui-chibi',folder:'yui-chibi',name:'YUI',installed_folder:'yui-chibi',installed_location:'builtin',download_size:100,state:'idle',installed:true}]);
+ const option=f.select.options[0],button=f.nodes['pngtuber-resource-action'];
+ assert.equal(option.dataset.optionalReady,'true');assert.equal(option.dataset.optionalUnavailable,'false');
+ assert.equal(button.dataset.mode,'installed');assert.equal(button.getAttribute('aria-busy'),'false');
+ assert.doesNotMatch(f.nodes['live2d-model-select-text'].textContent,/校验中/);
+ assert.equal(f.select.value,'yui-chibi');
+});
+
 test('completed install replaces only placeholder and preserves local package',()=>{
  const f=selectorFixture(['yui-chibi']);const model={id:'yui-chibi',folder:'yui-chibi',name:'YUI',installed_folder:'yui-chibi-version',download_size:100,state:'idle',installed:false};f.controller.setModels([model]);f.select.value='optional:yui-chibi';f.add('yui-chibi-version');f.controller.setModels([{...model,state:'complete',installed:true}]);
  assert.equal(f.select.value,'yui-chibi-version');assert.equal(f.select.options.length,2);assert.ok(f.select.options.some(o=>o.value==='yui-chibi'&&!o.dataset.optionalId));assert.equal(f.select.options.find(o=>o.value==='yui-chibi-version').dataset.optionalUnavailable,'false');

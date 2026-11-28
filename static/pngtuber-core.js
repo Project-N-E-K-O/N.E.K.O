@@ -423,14 +423,16 @@
         }
 
         freezeReviewedBodyClock() {
-            if (this.hasReviewedActions() && this._reviewedBodyFrozenAt == null) {
+            if (this.hasReviewedActions() && this.layeredAnimationStart && this._reviewedBodyFrozenAt == null) {
                 this._reviewedBodyFrozenAt = performance.now();
             }
         }
 
         thawReviewedBodyClock() {
             if (this._reviewedBodyFrozenAt == null || this._renderingPaused || this._reviewedHidden) return;
-            this.layeredAnimationStart += Math.max(0, performance.now() - this._reviewedBodyFrozenAt);
+            if (this.layeredAnimationStart) {
+                this.layeredAnimationStart += Math.max(0, performance.now() - this._reviewedBodyFrozenAt);
+            }
             this._reviewedBodyFrozenAt = null;
         }
 
@@ -639,7 +641,10 @@
             if (this._trackedPlayback && previousIndex !== nextIndex) {
                 this.initializeTrackedPlayback(this.layeredMetadata, this._trackedPlayback.baseUrl);
             }
-            if (options.reviewedCommit) this.seedReviewedEntry(options.reviewedEntries);
+            if (options.reviewedCommit) {
+                this.seedReviewedEntry(options.reviewedEntries);
+                if (this._trackedPlayback) this._trackedPlayback.entryPending = false;
+            }
             // 显式的状态切换（情绪、快捷键、外部 API）重定义"家"，并作废旧的瞬时槽：
             // 槽里的动作此刻已被盖掉，留着它只会在结束时把用户刚选中的状态抢走。
             // 槽自己发起的切换（source 以 slot 开头）不参与这个判断。
@@ -1011,6 +1016,8 @@
                 if (this.hasReviewedActions()) {
                     const initialIndex = this.layeredStateIndex;
                     const initialRequest = this._reviewedRequest;
+                    const initialPlayback = this._trackedPlayback;
+                    initialPlayback.entryPending = true;
                     try { await this.prepareReviewedEntry(initialIndex); }
                     catch (error) {
                         if (isCurrentLoad() && this.layeredMetadata === metadata && this._reviewedRequest === initialRequest) {
@@ -1021,6 +1028,7 @@
                         console.warn('[PNGTuber] reviewed idle entry deferred; continuing layered playback', error);
                     }
                     if (!isCurrentLoad()) return false;
+                    initialPlayback.entryPending = false;
                 }
                 this.initializeLayeredToggleState(layers);
                 this.ensureContainer();
@@ -2435,7 +2443,7 @@
         }
 
         startLayeredAnimationLoop(options = {}) {
-            if (this._renderingPaused) return;
+            if (this._renderingPaused || this._reviewedHidden || this._trackedPlayback?.entryPending) return;
             this.startLayeredBreathingLoop();
             if (this.layeredAnimationFrame) {
                 // 已在低频定时器驱动中且此刻需要满帧：立即升频，不等下一拍

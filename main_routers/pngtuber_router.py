@@ -331,10 +331,12 @@ async def get_pngtuber_models():
         config_mgr.ensure_pngtuber_directory()
         models = []
         try:
-            optional_folders = {row["package"]["folder"]: PNGTuberDownloads.installation_folder(row) for row in _optional_manager().entries()}
+            manager = _optional_manager()
+            optional_folders = {row["package"]["folder"] for row in manager.entries()
+                                if manager.has_valid_user_installation(row)}
         except (ValueError, OSError, KeyError, TypeError) as error:
             logger.warning("Optional PNGTuber catalog unavailable: %s", error)
-            optional_folders = {}
+            optional_folders = set()
         roots = (
             (config_mgr.project_root / "static" / "pngtuber", "builtin", PNGTUBER_STATIC_PATH),
             (config_mgr.pngtuber_dir, "user", PNGTUBER_USER_PATH),
@@ -345,9 +347,7 @@ async def get_pngtuber_models():
             for package_dir in sorted(root.iterdir(), key=lambda p: p.name.lower()):
                 if package_dir.name.startswith(".") or not package_dir.is_dir() or not (package_dir / "model.json").exists():
                     continue
-                if location == "builtin" and package_dir.name in optional_folders and (
-                    config_mgr.pngtuber_dir / optional_folders[package_dir.name] / ".builtin-pack-sha256"
-                ).is_file():
+                if location == "builtin" and package_dir.name in optional_folders:
                     continue
                 try:
                     model_json = await asyncio.to_thread(_read_model_json, package_dir)

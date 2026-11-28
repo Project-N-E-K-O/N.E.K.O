@@ -90,30 +90,37 @@ class PNGTuberDownloads:
         # New versions never replace paths still being read by the current renderer.
         return folder + "-" + checksum.lower()[:16]
 
+    @staticmethod
+    def _installation_hash(directory, expected_hash):
+        try:
+            installed_hash = (directory / ".builtin-pack-sha256").read_text(encoding="utf-8").strip().lower()
+        except FileNotFoundError:
+            return None
+        if installed_hash == expected_hash.lower() and (directory / "model.json").is_file():
+            return installed_hash
+        return None
+
+    def has_valid_user_installation(self, row):
+        return self._installation_hash(
+            self.output_root / self.installation_folder(row), row["package"]["archive_sha256"]
+        ) is not None
+
     def status(self, model_id):
         row = self.entry(model_id)
         with self._lock:
             job = dict(self._jobs.get(model_id, {}))
         installed_folder = self.installation_folder(row)
-        installed = self.output_root / installed_folder / ".builtin-pack-sha256"
-        try:
-            installed_hash = installed.read_text(encoding="utf-8").strip().lower()
-        except FileNotFoundError:
-            installed_hash = None
-        if (installed_hash != row["package"]["archive_sha256"].lower()
-                or not (installed.parent / "model.json").is_file()):
-            installed_hash = None
+        installed_hash = self._installation_hash(
+            self.output_root / installed_folder, row["package"]["archive_sha256"]
+        )
         # A completed user download is invalid even if a builtin fallback exists.
         if job.get("state") == "complete" and installed_hash is None:
             job = {}
         location = "user"
         if installed_hash is None and self.builtin_root is not None:
             legacy = self.builtin_root / row["package"]["folder"]
-            try:
-                legacy_hash = (legacy / ".builtin-pack-sha256").read_text(encoding="utf-8").strip().lower()
-            except FileNotFoundError:
-                legacy_hash = None
-            if legacy_hash == row["package"]["archive_sha256"].lower() and (legacy / "model.json").is_file():
+            legacy_hash = self._installation_hash(legacy, row["package"]["archive_sha256"])
+            if legacy_hash is not None:
                 installed_hash = legacy_hash
                 installed_folder = row["package"]["folder"]
                 location = "builtin"

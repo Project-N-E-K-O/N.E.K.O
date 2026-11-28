@@ -319,6 +319,40 @@ async def test_downloaded_optional_model_takes_precedence_over_old_local_builtin
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("marker,has_config", [("matching", True), ("matching", False), ("wrong", True), ("wrong", False), ("missing", True), ("missing", False), ("uppercase", True)])
+async def test_model_list_agrees_with_status_before_hiding_builtin(monkeypatch, tmp_path, marker, has_config):
+    from types import SimpleNamespace
+    from main_routers import pngtuber_router as router
+
+    manager, row, _, _ = make_manager(tmp_path)
+    project = tmp_path / "project"
+    manager.builtin_root = project / "static/pngtuber"
+    builtin = manager.builtin_root / row["package"]["folder"]
+    user = manager.output_root / manager.installation_folder(row)
+    data = {"model_type": "pngtuber", "name": "Test", "pngtuber": {"idle_image": "idle.png"}}
+    for directory in (builtin, user):
+        directory.mkdir(parents=True)
+    checksum = row["package"]["archive_sha256"]
+    (builtin / "model.json").write_text(json.dumps(data))
+    (builtin / ".builtin-pack-sha256").write_text(checksum)
+    if marker != "missing":
+        (user / ".builtin-pack-sha256").write_text(checksum.upper() if marker == "uppercase" else checksum if marker == "matching" else "0" * 64)
+    if has_config:
+        (user / "model.json").write_text(json.dumps(data))
+    monkeypatch.setattr(router, "_optional_manager", lambda: manager)
+    monkeypatch.setattr(router, "get_config_manager", lambda: SimpleNamespace(
+        project_root=project, pngtuber_dir=manager.output_root, ensure_pngtuber_directory=lambda: None))
+    status = manager.status("test")
+    models = json.loads((await router.get_pngtuber_models()).body)["models"]
+    valid_user = marker in {"matching", "uppercase"} and has_config
+    assert status["installed"] is True
+    selected = [model for model in models if model["folder"] == status["installed_folder"]]
+    assert len(selected) == 1 and selected[0]["location"] == status["installed_location"]
+    assert (any(model["location"] == "builtin" for model in models)) is (not valid_user)
+    assert user.is_dir(), "listing must not delete or repair user files"
+
+
+@pytest.mark.asyncio
 @pytest.mark.parametrize(
     "endpoint", ["download_optional_pngtuber", "cancel_optional_pngtuber"]
 )

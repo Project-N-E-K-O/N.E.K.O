@@ -41,6 +41,45 @@ for(const completion of ['setup','load','load-show'])test(`new model ${completio
  if(completion==='load-show'){f.advance(6200);m.show();assert.equal(m.layeredAnimationStart,6150);}
 });
 
+async function pendingInitialEntryFixture() {
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;
+ const md=JSON.parse(JSON.stringify(m.layeredMetadata));md.runtime='layered_canvas';md.layers=[{image:'first.webp'}];md.canvas={width:720,height:960};
+ f.setFetch(async()=>({ok:true,json:async()=>md}));m.config={...m.config,adapter:'layered_canvas_v1',layered_metadata:'/pending/meta.json'};
+ m.canvasElement={style:{},getContext:()=>f.context};m.initializeLayeredToggleState=()=>{};m.startLayeredBlinkLoop=()=>{};
+ m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ m.stopTalkingHopAnimation=m.stopSpeakingBounceAnimation=()=>{};
+ m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};
+ f.advance(2000);let finish,calls=0;m.prepareReviewedEntry=()=>++calls===1?new Promise(resolve=>finish=resolve):Promise.resolve([{image:{}}]);
+ const loading=m.setupLayeredAdapter();await flushReviewed();f.images.at(-1).onload();await flushReviewed();
+ return {...f,loading,finish:()=>finish([{image:{}}])};
+}
+
+for(const lifecycle of ['pause','hide'])for(const readyWhileStopped of [false,true])test(`pending initial clock remains unstarted through ${lifecycle}, readyWhileStopped=${readyWhileStopped}`,async t=>{
+ const f=await pendingInitialEntryFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ f.advance(2100);lifecycle==='pause'?m.pauseRendering():m.hide();
+ assert.equal(m.layeredAnimationStart,0);
+ if(readyWhileStopped){f.advance(2600);f.finish();assert.equal(await f.loading,true);assert.equal(m.layeredAnimationStart,0);f.advance(3000);}
+ else f.advance(2200);
+ lifecycle==='pause'?m.resumeRendering():m.show();
+ if(readyWhileStopped)assert.equal(m.layeredAnimationStart,3000);
+ else{
+  assert.equal(m.layeredAnimationStart,0,'resume must not count time spent decoding');
+  assert.equal(m.layeredAnimationFrame,null);
+  f.advance(2600);f.finish();assert.equal(await f.loading,true);assert.equal(m.layeredAnimationStart,2600);
+ }
+});
+
+for(const index of [0,2])test(`action ${index} committed during initial preparation keeps its paused clock and deadline`,async t=>{
+ const f=await pendingInitialEntryFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ f.advance(2100);m.requestReviewedState(index,{force:true,reviewedIdleEntry:true,returnToDefaultAfterMs:2500});await flushReviewed();
+ assert.equal(m.layeredAnimationStart,2100);assert.notEqual(m._trackedPlayback.entryPending,true);
+ const deadline=m._reviewedReturnDeadline;
+ f.advance(2200);m.pauseRendering();f.advance(2300);m.resumeRendering();
+ assert.equal(m.layeredAnimationStart,2200);assert.equal(m._reviewedReturnDeadline,deadline);
+ f.advance(2600);f.finish();assert.equal(await f.loading,true);
+ assert.equal(m.layeredAnimationStart,2200);assert.equal(m._reviewedReturnDeadline,deadline);
+});
+
 test('loop emotion defaults to a finite return while explicit zero holds it',async t=>{
  const f=timedReviewedFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());
  m.layeredMetadata.tracked_animations[2].playback='loop';m.reviewedPick=()=>2;
