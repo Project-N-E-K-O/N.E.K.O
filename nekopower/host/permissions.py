@@ -816,9 +816,8 @@ class PermissionGate:
         # starting a new session for a commission that is over. The same
         # holds for a "once" answer and the run it is asked in.
         owner = sharing_root if commission_scoped else commission_id
-        session = self._session_grants.setdefault(owner, set())
-        owner_life = self._lives.setdefault(owner, object())
-        actor_life = self._lives.setdefault(commission_id, object())
+        live_actors = lineage if commission_scoped else (commission_id,)
+        lives = [(actor, self._lives.setdefault(actor, object())) for actor in live_actors]
         run = self._run_grants.setdefault(commission_id, set()) if run_scoped else None
         try:
             choice = await self._asker(commission_id, ask)
@@ -846,8 +845,8 @@ class PermissionGate:
                 if not saved:
                     return await self._decide_again(category, key)
         if choice == "session" or (choice == "once" and commission_scoped):
-            if self._lives.get(owner) is owner_life and self._lives.get(commission_id) is actor_life:
-                session.add(slot)
+            if all(self._lives.get(actor) is life for actor, life in lives):
+                self._session_grants.setdefault(owner, set()).add(slot)
                 self._session_grant_revisions[(owner, slot)] = self._store.revision(*slot)
         elif choice == "once" and run is not None:
             run.add(slot)

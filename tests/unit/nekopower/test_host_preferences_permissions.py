@@ -1557,6 +1557,37 @@ async def test_unscoped_browser_session_grant_is_revoked_when_settings_tighten_t
     assert [ask.options for _cid, ask in asker.asked] == [("always", "once", "deny"), ("once", "deny")]
 
 
+async def test_unscoped_browser_approval_is_not_shared_if_intermediate_ancestor_gets_external_input(store):
+    parents = {"grandchild": "child", "child": "lead", "sibling": "lead"}
+
+    async def parent_of(commission_id: str) -> Any:
+        return parents.get(commission_id)
+
+    asked: list[str] = []
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        asked.append(commission_id)
+        if commission_id == "grandchild":
+            gate.received_external_input("child")
+        return "once"
+
+    gate = PermissionGate(store, asker, parent_of=parent_of)
+
+    # While grandchild awaits the user's answer, child receives external input.
+    # The stale answer must not be written onto lead's shared session grants.
+    first = await gate.check("grandchild", "browser")
+    assert first.allow and first.asked
+    assert gate.session_grants("lead") == frozenset()
+
+    # Lead and sibling therefore still have to ask on their own; once lead approves,
+    # sibling shares that clean team approval.
+    lead_decision = await gate.check("lead", "browser")
+    sibling_decision = await gate.check("sibling", "browser")
+    assert lead_decision.allow and lead_decision.asked
+    assert sibling_decision.allow and not sibling_decision.asked
+    assert asked == ["grandchild", "lead"]
+
+
 async def test_the_end_of_the_commission_drops_what_was_allowed_for_its_run(store):
     asker = Asker("once")
     gate = PermissionGate(store, asker)
