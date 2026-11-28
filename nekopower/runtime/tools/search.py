@@ -1148,7 +1148,7 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
                             near_left = pos > 0 and abs(nums[pos - 1] - m.line_number) <= context_lines
                             if near_right or near_left:
                                 effective_matches.append(
-                                    GrepMatch(m.path, m.line_number, m.line, m.column, is_context=True)
+                                    GrepMatch(m.path, m.line_number, m.line, m.match_start, is_context=True)
                                 )
                 elif context_lines > 0:
                     nums = retained_lines_by_path.get(m.path)

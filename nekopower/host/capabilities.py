@@ -354,18 +354,53 @@ def _resolve_local_ref(ref: str, root: dict[str, Any]) -> dict[str, Any] | None:
     return target if isinstance(target, dict) else None
 
 
+_SCHEMA_FLATTEN_MAX_STEPS = 256
+
+
+def _references_dropped_combinator(value: Any, *, max_nodes: int = 2048) -> bool:
+    """Return True if any ``$ref`` inside ``value`` targets root combinator subtrees."""
+    stack: list[Any] = [value]
+    visited = 0
+    while stack:
+        visited += 1
+        if visited > max_nodes:
+            return True
+        cur = stack.pop()
+        if isinstance(cur, dict):
+            ref = cur.get("$ref")
+            if isinstance(ref, str) and (
+                ref in ("#/allOf", "#/anyOf", "#/oneOf")
+                or ref.startswith(("#/allOf/", "#/anyOf/", "#/oneOf/"))
+            ):
+                return True
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return False
+
+
 def _flatten_object_schema(
     node: Any,
     root: dict[str, Any],
     seen_refs: frozenset[str] = frozenset(),
+    ref_cache: dict[str, tuple[dict[str, Any], list[str]]] | None = None,
+    budget: list[int] | None = None,
 ) -> tuple[dict[str, Any], list[str]] | None:
     """Recursively flatten an object schema branch, resolving local ``$ref`` and nested combinators.
 
     Handles JSON Schema boolean subschemas (``True`` as permissive empty schema,
-    ``False`` as unsatisfiable). Returns ``None`` if a branch contains an
-    unresolvable/cyclic ``$ref``, an unsatisfiable ``False`` schema, or a
-    non-object subschema so callers can bail out without dropping arguments.
+    ``False`` as unsatisfiable), memoizes resolved ``$ref`` targets per conversion,
+    and bounds total traversal steps so DAG-shaped references cannot stall the event
+    loop. Returns ``None`` if a branch cannot be flattened safely so callers can
+    fall back to the original object schema intact.
     """
+    if ref_cache is None:
+        ref_cache = {}
+    if budget is None:
+        budget = [_SCHEMA_FLATTEN_MAX_STEPS]
+    budget[0] -= 1
+    if budget[0] < 0:
+        return None
     if isinstance(node, bool):
         return ({}, []) if node else None
     if not isinstance(node, dict):
@@ -377,13 +412,18 @@ def _flatten_object_schema(
     if isinstance(ref, str):
         if ref in seen_refs:
             return None
-        resolved = _resolve_local_ref(ref, root)
-        if resolved is None:
-            return None
-        nested = _flatten_object_schema(resolved, root, seen_refs | {ref})
-        if nested is None:
-            return None
-        ref_props, ref_req = nested
+        cached = ref_cache.get(ref)
+        if cached is not None:
+            ref_props, ref_req = cached
+        else:
+            resolved = _resolve_local_ref(ref, root)
+            if resolved is None:
+                return None
+            nested = _flatten_object_schema(resolved, root, seen_refs | {ref}, ref_cache, budget)
+            if nested is None:
+                return None
+            ref_cache[ref] = nested
+            ref_props, ref_req = nested
         merged_props.update(ref_props)
         required.extend(ref_req)
 
@@ -409,7 +449,7 @@ def _flatten_object_schema(
     all_of = node.get("allOf")
     if isinstance(all_of, list):
         for branch in all_of:
-            flattened_branch = _flatten_object_schema(branch, root, seen_refs)
+            flattened_branch = _flatten_object_schema(branch, root, seen_refs, ref_cache, budget)
             if flattened_branch is None:
                 return None
             bprops, breq = flattened_branch
@@ -429,21 +469,31 @@ def _flatten_object_schema(
         group_props: dict[str, Any] = {}
         prop_branch_counts: dict[str, int] = {}
         satisfiable_branches = 0
+        has_true_branch = False
+        branch_required: list[list[str]] = []
         for branch in branches:
             if branch is False:
                 # An unsatisfiable alternative contributes no valid values to anyOf/oneOf.
                 continue
-            flattened_branch = _flatten_object_schema(branch, root, seen_refs)
+            if branch is True:
+                has_true_branch = True
+            flattened_branch = _flatten_object_schema(branch, root, seen_refs, ref_cache, budget)
             if flattened_branch is None:
                 return None
             satisfiable_branches += 1
-            bprops, _breq = flattened_branch
+            bprops, breq = flattened_branch
+            branch_required.append(breq)
             for pname, pdef in bprops.items():
                 prop_branch_counts[pname] = prop_branch_counts.get(pname, 0) + 1
                 if pname not in group_props:
                     group_props[pname] = pdef
                 else:
                     group_props[pname] = _merge_union_property(group_props[pname], pdef)
+        if satisfiable_branches == 0:
+            return None
+        if key == "oneOf" and has_true_branch and satisfiable_branches > 1:
+            # ``oneOf: [true, S]`` means "not S", which cannot be flattened into a union.
+            return None
         for pname, pdef in group_props.items():
             if pname not in merged_props:
                 merged_props[pname] = pdef
@@ -452,6 +502,13 @@ def _flatten_object_schema(
                 # when EVERY satisfiable alternative constrains this property; if
                 # any alternative omits it, the root definition stays unrestricted.
                 merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
+        if branch_required:
+            common_required = set(branch_required[0])
+            for reqs in branch_required[1:]:
+                common_required.intersection_update(reqs)
+            for req in branch_required[0]:
+                if req in common_required and req not in required:
+                    required.append(req)
 
     return merged_props, required
 
@@ -484,6 +541,10 @@ def _schema(entry: dict[str, Any]) -> dict[str, Any]:
         for extra_key in ("$defs", "definitions", "additionalProperties", "patternProperties", "description", "title"):
             if extra_key in schema:
                 flattened[extra_key] = schema[extra_key]
+        if _references_dropped_combinator(flattened):
+            if schema.get("type") == "object":
+                return schema
+            return {"type": "object", "properties": {}}
         return flattened
     if schema.get("type") == "object":
         return schema

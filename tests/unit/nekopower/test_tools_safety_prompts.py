@@ -1514,3 +1514,59 @@ def test_round6_regressions_omitting_anyof_bool_subschemas_json_equal_and_dir2_p
         }
     )
     assert pat_schema["patternProperties"] == {"^x_": {"type": "string"}}
+
+
+@pytest.mark.asyncio
+async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_path: Path) -> None:
+    import copy
+
+    from nekopower.host.capabilities import _schema
+
+    # 1) Consecutive grep matches with context=1 and offset=1 emit skipped match as context without AttributeError.
+    adj = tmp_path / "adjacent.txt"
+    adj.write_text("HIT1\nHIT2\ntail\n", encoding="utf-8")
+    gctx = _make_ctx(tmp_path)
+    grep_tool = {t.name: t for t in build_search_tools(gctx, tool_texts.DSH_TOOL_SCHEMAS)}["grep"]
+    res = await grep_tool.execute("g2", {"pattern": "HIT", "path": str(adj), "context": 1, "offset": 1}, None, None)
+    lines = res.text.splitlines()
+    assert "Line 1 (context): HIT1" in lines
+    assert "Line 2: HIT2" in lines
+    assert "Line 3 (context): tail" in lines
+
+    # 2) oneOf containing True alongside another satisfiable branch preserves original schema instead of dropping exclusivity.
+    oneof_true = {
+        "type": "object",
+        "properties": {"n": {"type": "integer"}},
+        "oneOf": [True, {"properties": {"n": {"minimum": 1}}}],
+    }
+    assert _schema({"input_schema": oneof_true}) == copy.deepcopy(oneof_true)
+
+    # 3) Deep DAG $ref graph expands linearly via memoization instead of exponentially.
+    defs: dict[str, Any] = {"B0": {"type": "object", "properties": {"leaf": {"type": "string"}}}}
+    for i in range(1, 26):
+        defs[f"B{i}"] = {"allOf": [{"$ref": f"#/$defs/B{i - 1}"}, {"$ref": f"#/$defs/B{i - 1}"}]}
+    dag_res = _schema({"input_schema": {"$defs": defs, "allOf": [{"$ref": "#/$defs/B25"}]}})
+    assert dag_res["properties"]["leaf"] == {"type": "string"}
+
+    # 4) Surviving branch required fields are intersected (skipping False keeps remaining required).
+    req_res = _schema(
+        {
+            "input_schema": {
+                "type": "object",
+                "anyOf": [False, {"properties": {"path": {"type": "string"}}, "required": ["path"]}],
+            }
+        }
+    )
+    assert req_res["required"] == ["path"]
+
+    # 5) $ref targeting a dropped combinator path falls back to the original object schema.
+    dangling = {
+        "type": "object",
+        "allOf": [
+            {
+                "$defs": {"V": {"type": "string"}},
+                "properties": {"p": {"$ref": "#/allOf/0/$defs/V"}},
+            }
+        ],
+    }
+    assert _schema({"input_schema": dangling}) == copy.deepcopy(dangling)
