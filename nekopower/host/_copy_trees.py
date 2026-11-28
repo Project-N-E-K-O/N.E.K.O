@@ -2821,29 +2821,61 @@ def _prune_empty_parents(start_parent: Path, *, stop_at: Path) -> None:
         parent = parent.parent
 
 
+def _dir_is_confirmed_nonempty(d_fs: str) -> bool:
+    """Return True only when ``os.scandir(d_fs)`` confirms the directory still holds entries."""
+    try:
+        with os.scandir(d_fs) as it:
+            return any(True for _ in it)
+    except OSError:
+        return False
+
+
 def _prune_tracked_dirs(copy_path: Path, dir_rels: Iterable[str]) -> list[str]:
-    """Remove only empty directories recorded in ``dir_rels`` (deepest first); return any still-present entries."""
-    remaining: list[str] = []
+    """Remove empty directories recorded in ``dir_rels`` (deepest first); return entries that failed due to errors.
+
+    Directories confirmed non-empty (holding user content) or replaced by a regular file are preserved
+    without being reported as errors, unless they are only non-empty because a tracked child directory
+    underneath them failed to be removed due to an I/O error.
+    """
+    failed: list[str] = []
     ordered = sorted({d for d in dir_rels if isinstance(d, str) and d}, key=lambda p: (p.count("/"), p), reverse=True)
     for d_rel in ordered:
+        if any(child.startswith(f"{d_rel}/") for child in failed):
+            failed.append(d_rel)
+            continue
         d_path = copy_path / d_rel
         if relative_posix(d_path, copy_path) != d_rel or has_link_ancestor(copy_path, d_rel):
-            remaining.append(d_rel)
+            failed.append(d_rel)
             continue
         d_fs = fs_path(d_path)
         if _is_definitely_absent(d_fs):
             continue
         if is_dir_link(d_path) or os.path.islink(d_fs):
-            remaining.append(d_rel)
+            failed.append(d_rel)
             continue
         try:
             os.rmdir(d_fs)
-        except OSError:
-            pass
+        except OSError as exc:
+            if _is_definitely_absent(d_fs):
+                continue
+            if (
+                exc.errno in (errno.ENOTEMPTY, errno.EEXIST)
+                or getattr(exc, "winerror", None) == 145
+            ) and _dir_is_confirmed_nonempty(d_fs):
+                continue
+            if isinstance(exc, NotADirectoryError):
+                try:
+                    st = os.lstat(d_fs)
+                    if stat.S_ISREG(st.st_mode):
+                        continue
+                except OSError:
+                    pass
+            failed.append(d_rel)
+            continue
         if not _is_definitely_absent(d_fs):
-            remaining.append(d_rel)
-    remaining.reverse()
-    return remaining
+            failed.append(d_rel)
+    failed.reverse()
+    return failed
 
 
 def recover_copy_conflict_resolutions(copy_path: Path) -> None:
@@ -3126,8 +3158,12 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                 and all(_is_definitely_absent(fs_path(c_p)) for _cr, c_p, _cs in validated_created)
                 and all(_is_definitely_absent(fs_path(b)) for _r, _d, b, _ic, _br in validated)
             ):
-                if validated_created_dirs:
-                    _prune_tracked_dirs(copy_path, validated_created_dirs)
+                failed_dirs = _prune_tracked_dirs(copy_path, validated_created_dirs) if validated_created_dirs else []
+                if failed_dirs:
+                    data["created_dirs"] = failed_dirs
+                    with contextlib.suppress(OSError):
+                        _atomic_write_json(marker, data)
+                    continue
                 with contextlib.suppress(OSError):
                     os.unlink(fs_path(marker))
                 if _is_definitely_absent(fs_path(marker)):
@@ -3999,7 +4035,13 @@ def resolve_copy_conflict_sync(
                 rollback_failed = True
                 exc.add_note(f"conflict resolution failed; original target backup kept at {staged_backup}")
         if tx_state["created_dirs"]:
-            tx_state["created_dirs"] = _prune_tracked_dirs(copy_path, tx_state["created_dirs"])
+            failed_dirs = _prune_tracked_dirs(copy_path, tx_state["created_dirs"])
+            tx_state["created_dirs"] = failed_dirs
+            if failed_dirs:
+                rollback_failed = True
+                exc.add_note(
+                    f"conflict resolution rollback failed to remove newly created directories: {', '.join(failed_dirs)}"
+                )
         if resolve_tx_dir is not None:
             if rollback_failed:
                 with contextlib.suppress(OSError):

@@ -6118,3 +6118,193 @@ async def test_round32_coderabbit_fixes(tmp_path: Path, monkeypatch: pytest.Monk
         assert await mgr.has_pending_delivery(wt_rw) is False
         assert await mgr.remove_if_untouched(wt_rw) == "removed"
         assert not wt_rw.path.exists()
+
+
+async def test_round33_coderabbit_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Round-33 CodeRabbit fixes: tracked dir EIO keeps rollback marker while nonempty user dirs clear cleanly, cross-remote delivery refuses overwriting unverified pending push intent, and porcelain [remote failure] preserves delivery intent."""
+    mgr = WorktreeManager()
+
+    # 1. Directory rollback I/O failure keeps rollback_incomplete.json on both live rollback and
+    #    crash recovery until rmdir succeeds, while user-added files inside the directory are
+    #    preserved without recursive deletion and still allow clearing the marker.
+    proj = tmp_path / "r33_proj"
+    _write(proj / "keep.txt", "base\n")
+    wt = await mgr.create(proj, tmp_path / "r33_wts" / "wt1")
+    _write(proj / "d" / "sub" / "a.txt", "project-nested\n")
+    _write(wt.path / "d", "worktree-file\n")
+    conf = await mgr.merge_back(wt)
+    assert conf.status == "conflict"
+    await mgr.prepare_conflicts(wt, conf)
+    shutil.rmtree(wt.path / "d")
+    assert not (wt.path / "d").exists()
+
+    meta = _copy_trees.copy_meta_dir(wt.path)
+    orig_unlink = os.unlink
+    orig_rmdir = os.rmdir
+
+    def fail_commit_unlink(target_path: Any, *args: Any, **kwargs: Any) -> None:
+        if os.fspath(target_path).endswith("unresolved.json"):
+            raise OSError(errno.EIO, "simulated commit failure")
+        orig_unlink(target_path, *args, **kwargs)
+
+    def eio_on_sub_rmdir(target_path: Any, *args: Any, **kwargs: Any) -> None:
+        norm = os.fspath(target_path).replace("\\", "/")
+        if norm.endswith("/d/sub"):
+            raise OSError(errno.EIO, "simulated rmdir EIO")
+        orig_rmdir(target_path, *args, **kwargs)
+
+    # 1a. Live rollback hits EIO removing d/sub -> keeps rollback marker with both d and d/sub.
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", fail_commit_unlink)
+        mp.setattr(os, "rmdir", eio_on_sub_rmdir)
+        with pytest.raises(WorktreeError, match="simulated commit failure"):
+            await mgr.resolve_conflict(wt, "d", choose="project")
+    assert not (wt.path / "d" / "sub" / "a.txt").exists()
+    assert (wt.path / "d" / "sub").is_dir()
+    assert _copy_trees._has_incomplete_rollback(meta) is True
+
+    # 1b. Restart recovery while EIO persists -> keeps rollback marker intact.
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rmdir", eio_on_sub_rmdir)
+        _copy_trees.recover_copy_conflict_resolutions(wt.path)
+    assert _copy_trees._has_incomplete_rollback(meta) is True
+    assert (wt.path / "d" / "sub").is_dir()
+
+    # Once storage recovers -> recovery removes both d/sub and d and clears the marker.
+    _copy_trees.recover_copy_conflict_resolutions(wt.path)
+    assert _copy_trees._has_incomplete_rollback(meta) is False
+    assert not (wt.path / "d").exists()
+
+    # 1c. User adds a file inside newly created d/sub before commit fails -> user file & dir
+    #     survive without recursive deletion and rollback marker clears cleanly.
+    def add_user_file_and_fail_commit(target_path: Any, *args: Any, **kwargs: Any) -> None:
+        if os.fspath(target_path).endswith("unresolved.json"):
+            _write(wt.path / "d" / "sub" / "user_keep.txt", "user-content\n")
+            raise OSError(errno.EIO, "simulated commit failure with user file")
+        orig_unlink(target_path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", add_user_file_and_fail_commit)
+        with pytest.raises(WorktreeError, match="simulated commit failure with user file"):
+            await mgr.resolve_conflict(wt, "d", choose="project")
+    assert not (wt.path / "d" / "sub" / "a.txt").exists()
+    assert (wt.path / "d" / "sub" / "user_keep.txt").read_text(encoding="utf-8") == "user-content\n"
+    assert _copy_trees._has_incomplete_rollback(meta) is False
+    await mgr.remove(wt)
+
+    # 3 (unit). _push_porcelain_definitely_rejected only treats [rejected] / [remote rejected] as definite rejections.
+    ref = "refs/heads/feat/test"
+    assert worktrees._push_porcelain_definitely_rejected(
+        f"To origin\n!\tdeadbeef:{ref}\t[rejected] (non-fast-forward)\nDone\n".encode(), ref
+    ) is True
+    assert worktrees._push_porcelain_definitely_rejected(
+        f"To origin\n!\tdeadbeef:{ref}\t[rejected] (stale info)\nDone\n".encode(), ref
+    ) is True
+    assert worktrees._push_porcelain_definitely_rejected(
+        f"To origin\n!\tdeadbeef:{ref}\t[remote rejected] (pre-receive hook declined)\nDone\n".encode(), ref
+    ) is True
+    assert worktrees._push_porcelain_definitely_rejected(
+        f"To origin\n!\tdeadbeef:{ref}\t[remote failure] (remote failed to report status)\nDone\n".encode(), ref
+    ) is False
+    assert worktrees._push_porcelain_definitely_rejected(
+        f"To origin\n!\tdeadbeef:{ref}\t[remote failure]\nDone\n".encode(), ref
+    ) is False
+    assert worktrees._push_porcelain_definitely_rejected(b"", ref) is False
+
+    # 2 & 3 (integration). Cross-remote pending intent protection + [remote failure] preservation.
+    if not REAL_GIT_TOO_OLD:
+        local, bare_x, other = _make_repo_with_remote(tmp_path / "r33_git")
+        bare_y = tmp_path / "r33_bare_y.git"
+        _git(tmp_path, "init", "--bare", "-b", "main", str(bare_y))
+        _git(local, "remote", "add", "mirror", str(bare_y))
+        _git(local, "push", "-q", "mirror", "main")
+        orig_git = mgr._git
+
+        # 2. Branch delivered A to origin (X); follow-up C to origin cancelled before update-ref;
+        #    origin rewound to ancestor D; user undoes C and attempts delivering to empty mirror (Y).
+        #    Must refuse overwriting origin's unverified pending intent, then reject origin retry too.
+        wt_x = await mgr.create(local, tmp_path / "r33_wts" / "wt_x", RemoteDefaultBranch(fetch=False))
+        base_d = _git(bare_x, "rev-parse", "refs/heads/main").strip()
+        _write(wt_x.path / "a.txt", "commit-a\nline2\nline3\nline4\nline5\n")
+        res_a = await mgr.merge_back(wt_x, BranchCommit(branch="feat/r33-cross", remote="origin", message="A"))
+        assert res_a.status == "landed" and res_a.commit
+        commit_a = res_a.commit
+
+        _write(wt_x.path / "a.txt", "commit-c\nline2\nline3\nline4\nline5\n")
+        hit_c = {"done": False}
+
+        async def cancel_c_update(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not hit_c["done"] and args and args[0] == "update-ref" and "refs/heads/feat/r33-cross" in args:
+                hit_c["done"] = True
+                raise asyncio.CancelledError()
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", cancel_c_update)
+            with pytest.raises(asyncio.CancelledError):
+                await mgr.merge_back(wt_x, BranchCommit(branch="feat/r33-cross", remote="origin", message="C"))
+        assert hit_c["done"] is True
+
+        _git(other, "fetch", "-q", "origin")
+        _git(other, "push", "-q", "--force", "origin", f"{base_d}:refs/heads/feat/r33-cross")
+        _write(wt_x.path / "a.txt", "commit-a\nline2\nline3\nline4\nline5\n")
+
+        # Trying mirror (Y) must be refused and must NOT clear origin's pending C intent.
+        y_res = await mgr.merge_back(wt_x, BranchCommit(branch="feat/r33-cross", remote="mirror", message="to Y"))
+        assert y_res.status == "failed" and "pending branch push" in y_res.detail
+        assert _git(bare_y, "show-ref", "--verify", "refs/heads/feat/r33-cross", check=False).strip() == ""
+        assert await mgr.has_pending_delivery(wt_x) is True
+
+        # Retrying origin (X) still sees unverified C while X is at D -> still fails, X stays at D.
+        x_retry = await mgr.merge_back(wt_x, BranchCommit(branch="feat/r33-cross", remote="origin", message="retry X"))
+        assert x_retry.status == "failed" and "pending commit" in x_retry.detail
+        assert _git(bare_x, "rev-parse", "refs/heads/feat/r33-cross").strip() == base_d
+
+        # Restore X to A -> same-target retry clears C and returns unchanged, unblocking mirror (Y).
+        _git(local, "push", "-q", "origin", f"{commit_a}:refs/heads/feat/r33-cross")
+        x_ok = await mgr.merge_back(wt_x, BranchCommit(branch="feat/r33-cross", remote="origin", message="retry X ok"))
+        assert x_ok.status == "unchanged", x_ok.detail
+        assert await mgr.has_pending_delivery(wt_x) is False
+        y_ok = await mgr.merge_back(wt_x, BranchCommit(branch="feat/r33-cross", remote="mirror", message="to Y ok"))
+        assert y_ok.status == "landed" and y_ok.commit == commit_a, y_ok.detail
+        assert _git(bare_y, "rev-parse", "refs/heads/feat/r33-cross").strip() == commit_a
+        await mgr.remove(wt_x)
+
+        # 3. Integration: [remote failure] porcelain status after remote accepted first push
+        #    must preserve local branch and pending delivery intent so retry finishes cleanly.
+        wt_rf = await mgr.create(local, tmp_path / "r33_wts" / "wt_rf", RemoteDefaultBranch(fetch=False))
+        _write(wt_rf.path / "a.txt", "remote-failure-payload\nline2\nline3\nline4\nline5\n")
+        rf_once = {"done": False}
+
+        async def remote_failure_after_accept(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not rf_once["done"] and args and args[0] == "push":
+                rf_once["done"] = True
+                real_res = await orig_git(cwd, *args, **kwargs)
+                assert real_res.ok, real_res.stderr
+                oid = _git(bare_x, "rev-parse", "refs/heads/feat/r33-rfail").strip()
+                return dataclasses.replace(
+                    real_res,
+                    returncode=1,
+                    stdout=f"To origin\n!\t{oid}:refs/heads/feat/r33-rfail\t[remote failure] (remote failed to report status)\nDone\n".encode(),
+                    stderr=b"error: failed to push some refs to 'origin'\n",
+                )
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", remote_failure_after_accept)
+            rf_res = await mgr.merge_back(
+                wt_rf, BranchCommit(branch="feat/r33-rfail", remote="origin", message="remote failure")
+            )
+        assert rf_once["done"] is True
+        assert rf_res.status == "failed" and "remote outcome unconfirmed" in rf_res.detail
+        remote_rf = _git(bare_x, "rev-parse", "refs/heads/feat/r33-rfail").strip()
+        local_rf = _git(local, "rev-parse", "refs/heads/feat/r33-rfail").strip()
+        assert remote_rf and local_rf == remote_rf
+        assert await mgr.has_pending_delivery(wt_rf) is True
+
+        rf_recovered = await mgr.merge_back(
+            wt_rf, BranchCommit(branch="feat/r33-rfail", remote="origin", message="retry rfail")
+        )
+        assert rf_recovered.status == "landed" and rf_recovered.commit == remote_rf, rf_recovered.detail
+        assert await mgr.has_pending_delivery(wt_rf) is False
+        await mgr.remove(wt_rf)

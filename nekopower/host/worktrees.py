@@ -2308,6 +2308,36 @@ class WorktreeManager:
                     push_target=push_target,
                     base_branch=base_branch or "",
                 )
+        pending_branch_saved = str(delivery.get("pending_branch") or "").strip()
+        pending_commit_saved = str(delivery.get("pending_commit") or "").strip()
+        pending_push_target_saved = str(delivery.get("pending_push_target") or "").strip()
+        if pending_branch_saved and pending_commit_saved:
+            branch_mismatch = pending_branch_saved != target_branch
+            remote_mismatch = bool(pending_push_target_saved) and (
+                not remote_name or pending_push_target_saved != push_target
+            )
+            if branch_mismatch or remote_mismatch:
+                pending_desc = (
+                    f"pending branch push for {pending_branch_saved!r} to {pending_push_target_saved!r}"
+                    if pending_push_target_saved
+                    else f"pending branch delivery for {pending_branch_saved!r}"
+                )
+                return MergeResult(
+                    "failed",
+                    detail=(
+                        f"refusing to overwrite {pending_desc} with a different target; "
+                        "retry the pending target first or discard this worktree"
+                    ),
+                    skipped=result.skipped,
+                    result=result.commit,
+                    result_tree=result.tree,
+                    base=base,
+                    branch=target_branch,
+                    remote=remote_name,
+                    delivery_kind=delivery_kind,
+                    push_target=push_target,
+                    base_branch=base_branch or "",
+                )
         ref_name = f"refs/heads/{target_branch}"
         existing_tip = await self._try_resolve(root, ref_name)
         owns_existing = existing_tip is not None and (
@@ -5369,18 +5399,30 @@ def _has_pending_delivery_state(delivery: Mapping[str, Any]) -> bool:
 
 
 def _push_porcelain_definitely_rejected(stdout: bytes, ref_name: str) -> bool:
-    """Return True only when ``git push --porcelain`` explicitly reports ``ref_name`` as rejected."""
+    """Return True only when ``git push --porcelain`` explicitly reports ``[rejected]`` or ``[remote rejected]``.
+
+    Git also emits the ``!`` flag with ``[remote failure]`` when the remote failed to report status
+    after possibly accepting the push; unrecognized or failure statuses must keep delivery intent.
+    """
     saw_rejected = False
     suffix = f":{ref_name}"
     for line in stdout.decode("utf-8", errors="replace").splitlines():
         parts = line.split("\t")
-        if len(parts) < 2:
+        if len(parts) < 3:
             continue
-        flag, mapping = parts[0], parts[1]
+        flag, mapping, summary = parts[0], parts[1], parts[2].strip()
         if mapping != ref_name and not mapping.endswith(suffix):
             continue
         if flag == "!":
-            saw_rejected = True
+            if (
+                summary == "[rejected]"
+                or summary.startswith("[rejected] ")
+                or summary == "[remote rejected]"
+                or summary.startswith("[remote rejected] ")
+            ):
+                saw_rejected = True
+            else:
+                return False
         elif flag in (" ", "+", "-", "*", "="):
             return False
     return saw_rejected
