@@ -139,6 +139,7 @@ async def _wrong_generation_ready_worker(
 
 def test_public_exports_are_frozen():
     assert asr_client.__all__ == [
+        "AsrConfigRead",
         "AsrCoreCapabilities",
         "AsrSessionConfig",
         "RealtimeAsrSession",
@@ -147,6 +148,7 @@ def test_public_exports_are_frozen():
         "get_asr_core_capabilities",
         "get_asr_slot_override",
         "is_local_asr_available",
+        "read_asr_config",
     ]
     assert not hasattr(asr_client, "get_asr_worker")
     assert not hasattr(asr_client, "AsrWorkerFn")
@@ -762,11 +764,7 @@ def test_phase2_factory_resolves_credentials_and_qwen_region(monkeypatch):
     import utils.config_manager as config_manager
 
     class FakeConfigManager:
-        # The ASR route read checks the raw file first (strict read).
-        def load_json_config(self, filename, default_value=None):
-            return {}
-
-        def get_core_config(self):
+        def get_core_config(self, *, strict=False):
             return {
                 "ASSIST_API_KEY_QWEN": "qwen-cn-key",
                 "ASSIST_API_KEY_QWEN_INTL": "qwen-intl-key",
@@ -820,10 +818,7 @@ def test_phase2_factory_resolves_credentials_and_qwen_region(monkeypatch):
         asr_client._get_asr_worker("openai", "manual")
 
     class MissingOpenAIConfigManager:
-        def load_json_config(self, filename, default_value=None):
-            return {}
-
-        def get_core_config(self):
+        def get_core_config(self, *, strict=False):
             return {"ASSIST_API_KEY_QWEN": "another-provider-key"}
 
     monkeypatch.setattr(
@@ -839,10 +834,7 @@ def test_phase2_factory_resolves_credentials_and_qwen_region(monkeypatch):
         asr_client._get_asr_worker("grok", "provider")
 
     class AudioOnlyConfigManager:
-        def load_json_config(self, filename, default_value=None):
-            return {}
-
-        def get_core_config(self):
+        def get_core_config(self, *, strict=False):
             return {
                 "AUDIO_API_KEY": "audio-key",
                 "TTS_API_KEY": "tts-key",

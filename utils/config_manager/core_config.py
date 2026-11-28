@@ -110,6 +110,23 @@ from utils.http.url import same_endpoint
 _warned_invalid_workspace_fields: set[str] = set()
 
 
+def asr_slot_key_book_provider(core_cfg: dict) -> str:
+    """The Key Book provider whose entry the speech-recognition slot sends, or "".
+
+    A named vendor's slot sends that vendor's raw Key Book entry; ``custom``
+    keeps its own ``asrModelApiKey`` and ``follow_core`` / unset sends none.
+    The one answer to "which Key Book entry does the slot read": the snapshot
+    (``ASR_MODEL_API_KEY``) and the Core-switch save rule in
+    ``main_routers/config_router/core_config.py`` both use it, so the slot
+    the save protects is always the slot that runs. Case-insensitive, like
+    the slot resolver (``main_logic/asr_client/slot.py``).
+    """
+    vendor = str(core_cfg.get('asrModelProvider') or '').strip().lower()
+    if vendor in ('', 'custom', 'follow_core'):
+        return ''
+    return vendor
+
+
 def _warn_invalid_workspace_host_once(field: str) -> None:
     """Warn once per field about an invalid stored workspace host (the config is re-read on every lookup)."""
     if field in _warned_invalid_workspace_fields:
@@ -1054,8 +1071,15 @@ class CoreConfigMixin:
         # (skip URL, model falls back to CORE_MODEL, key comes from CORE_API_KEY).
         return 'follow_core'
 
-    def get_core_config(self):
-        """Read core config dynamically"""
+    def get_core_config(self, *, strict: bool = False):
+        """Read core config dynamically.
+
+        By default a damaged or unreadable file is logged and read as the
+        defaults. ``strict=True`` raises instead (a missing file still means
+        defaults), for a caller that must not mistake "could not read" for
+        "not configured": the speech-recognition slot is off in the defaults,
+        so a configured slot would be bypassed (``main_logic/asr_client``).
+        """
         # Late-bound through the package facade so existing
         # patch("utils.config_manager.<helper>") dotted-path monkeypatches
         # keep intercepting these call sites.
@@ -1179,7 +1203,15 @@ class CoreConfigMixin:
         core_cfg = deepcopy(DEFAULT_CONFIG_DATA['core_config.json'])
 
         try:
-            file_data = self._read_core_config_file()
+            if strict:
+                # Only the file read holds the update lock (not the region
+                # probe below), so an in-process writer's os.replace cannot
+                # fail it spuriously and a save is never kept waiting.
+                from .json_update import json_config_read_lock
+                with json_config_read_lock('core_config.json'):
+                    file_data = self._read_core_config_file()
+            else:
+                file_data = self._read_core_config_file()
             if isinstance(file_data, dict):
                 # Old tier names (emotion / summary) are read under the new ones; startup
                 # persists this, but a file restored or edited later must read the same.
@@ -1192,12 +1224,16 @@ class CoreConfigMixin:
                 # preserve template defaults for other missing-value cases.
                 if 'assistApi' not in file_data and file_data.get('coreApi') == 'free':
                     core_cfg['assistApi'] = 'free'
+            elif strict:
+                raise ValueError("core_config.json top-level value is not a JSON object")
             else:
                 logger.warning("core_config.json 格式异常，使用默认配置。")
 
         except FileNotFoundError:
             logger.info("未找到 core_config.json，使用默认配置。")
         except Exception as e:
+            if strict:
+                raise
             logger.error("Error parsing Core API Key: %s", e)
         finally:
             if not isinstance(core_cfg, dict):
@@ -1488,13 +1524,17 @@ class CoreConfigMixin:
         # accepted when the Core itself is that vendor.
         for _asr_field in ('asrModelProvider', 'asrModelTransport', 'asrModelUrl', 'asrModelId'):
             config[_asr_field] = str(core_cfg.get(_asr_field, '') or '').strip()
-        _asr_vendor = config['asrModelProvider'].lower()
-        if _asr_vendor == 'custom':
+        if config['asrModelProvider'].lower() == 'custom':
             _asr_key = core_cfg.get('asrModelApiKey', '')
         else:
-            _asr_raw_field = assist_api_key_raw_fields.get(_asr_vendor, '')
+            _asr_book_provider = asr_slot_key_book_provider(core_cfg)
+            _asr_raw_field = assist_api_key_raw_fields.get(_asr_book_provider, '') if _asr_book_provider else ''
             _asr_key = core_cfg.get(_asr_raw_field, '') if _asr_raw_field else ''
-            if not str(_asr_key or '').strip() and _asr_vendor == _core_api_provider:
+            if (
+                not str(_asr_key or '').strip()
+                and _asr_book_provider
+                and _asr_book_provider == _core_api_provider
+            ):
                 _asr_key = _core_key_fallback
         config['ASR_MODEL_API_KEY'] = str(_asr_key or '').strip()
 

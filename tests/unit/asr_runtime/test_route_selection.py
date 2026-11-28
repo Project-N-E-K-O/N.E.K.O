@@ -1,6 +1,6 @@
 from unittest.mock import AsyncMock, MagicMock
 import pytest
-from main_logic.asr_client import _AsrSelection
+from main_logic.asr_client import AsrConfigRead, _AsrSelection
 from main_logic.asr_client import runtime as runtime_module
 from main_logic.asr_client._registry_meta import AsrProviderAvailability
 from main_logic.asr_client.runtime import AsrStartResult, AsrStartStatus
@@ -364,7 +364,11 @@ async def test_local_asr_preference_reaches_resolver_and_reports_missing_depende
 
     await runtime._start_independent_asr_if_enabled("audio")
 
-    resolver.assert_called_once_with("gemini", provider_preference="faster_whisper")
+    resolver.assert_called_once_with(
+        "gemini",
+        provider_preference="faster_whisper",
+        asr_config=AsrConfigRead(config={}),
+    )
     builder.assert_not_called()
     assert runtime._asr_route_mode == "blocked"
     statuses = [call.args[0] for call in runtime.send_status.await_args_list]
@@ -390,7 +394,7 @@ async def test_auto_preference_resolves_exactly_like_no_preference(monkeypatch) 
 
     await runtime._start_independent_asr_if_enabled("audio")
 
-    resolver.assert_called_once_with("gemini")
+    resolver.assert_called_once_with("gemini", asr_config=AsrConfigRead(config={}))
 
 
 def _stale_start_mock() -> AsyncMock:
@@ -565,3 +569,6 @@ async def test_unreadable_asr_slot_is_treated_as_active_never_native(
 
     start_mock.assert_awaited_once()
     assert runtime._asr_route_mode != "native"
+    # The resolver gets this same unreadable read, so it cannot read again,
+    # find "no slot" and start a remote provider the handshake turned off.
+    assert start_mock.await_args.kwargs["asr_config"].config is None

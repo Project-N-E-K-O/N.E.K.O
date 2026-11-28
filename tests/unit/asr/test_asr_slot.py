@@ -421,21 +421,165 @@ def test_asr_client_reads_the_core_config_only_through_the_strict_reader() -> No
 
     package = Path(asr_client.__file__).parent
     offenders = []
+    strict_reads = []
     for path in package.rglob("*.py"):
         tree = ast.parse(path.read_text(encoding="utf-8"))
         for func in ast.walk(tree):
             if not isinstance(func, (ast.FunctionDef, ast.AsyncFunctionDef)):
                 continue
             for node in ast.walk(func):
-                if (
+                if not (
                     isinstance(node, ast.Call)
                     and isinstance(node.func, ast.Attribute)
-                    and node.func.attr == "get_core_config"
-                    and func.name != "_read_core_config"
+                    and node.func.attr in {"get_core_config", "aget_core_config"}
                 ):
+                    continue
+                if func.name != "_read_core_config":
                     offenders.append(f"{path.name}:{func.name}")
+                    continue
+                # The reader itself must be the strict, single read: a plain
+                # read (or a check plus a second read) turns a failure into
+                # the defaults, where the slot is off.
+                strict_reads.append(
+                    any(
+                        kw.arg == "strict"
+                        and isinstance(kw.value, ast.Constant)
+                        and kw.value.value is True
+                        for kw in node.keywords
+                    )
+                )
     assert offenders == []
+    assert strict_reads == [True]
     assert not hasattr(asr_client, "_load_core_config")
+
+
+def test_strict_reader_reads_the_file_once(config_manager, monkeypatch) -> None:
+    # A check followed by a second read could pass the check and then come
+    # back with defaults from the second read (Windows sharing violation
+    # during a save): one read is the whole decision.
+    _write_core_config(config_manager, {"enableCustomApi": True})
+    reads = []
+    cls = type(config_manager)
+    original_file_read = cls._read_core_config_file
+    original_json_read = cls.load_json_config
+
+    def counting_file_read(self):
+        reads.append("snapshot")
+        return original_file_read(self)
+
+    def counting_json_read(self, filename, *args, **kwargs):
+        if filename == "core_config.json":
+            reads.append("raw")
+        return original_json_read(self, filename, *args, **kwargs)
+
+    monkeypatch.setattr(cls, "_read_core_config_file", counting_file_read)
+    monkeypatch.setattr(cls, "load_json_config", counting_json_read)
+    asr_client._read_core_config()
+    assert reads == ["snapshot"]
+
+
+def test_strict_reader_raises_when_the_read_itself_fails(config_manager, monkeypatch) -> None:
+    # The failure Codex/CodeRabbit traced: the file is fine, the read fails
+    # (PermissionError from a concurrent os.replace). Strict raises; the plain
+    # read other callers use still logs and returns the defaults.
+    _write_core_config(config_manager, {
+        "enableCustomApi": True, "asrModelProvider": "custom", "asrModelUrl": "http://lan-box:8081",
+    })
+
+    def failing_read(self):
+        raise PermissionError("sharing violation")
+
+    monkeypatch.setattr(type(config_manager), "_read_core_config_file", failing_read)
+    with pytest.raises(asr_client.AsrConfigUnreadable):
+        asr_client._read_core_config()
+    assert config_manager.get_core_config()["ENABLE_CUSTOM_API"] is False
+    with pytest.raises(asr_client.AsrConfigUnreadable):
+        asr_client.get_asr_slot_override()
+
+
+def test_strict_read_holds_the_update_lock_only_for_the_file_read(
+    config_manager, monkeypatch
+) -> None:
+    from utils.config_manager.json_update import json_config_lock
+
+    _write_core_config(config_manager, {"enableCustomApi": True})
+    lock = json_config_lock("core_config.json")
+    held_during_read = []
+    original = type(config_manager)._read_core_config_file
+
+    def observing_read(self):
+        held_during_read.append(lock.locked())
+        return original(self)
+
+    monkeypatch.setattr(type(config_manager), "_read_core_config_file", observing_read)
+    asr_client._read_core_config()
+    assert held_during_read == [True]
+    assert not lock.locked()
+
+
+def test_strict_read_inside_a_core_config_mutator_fails_closed_not_deadlocks(
+    config_manager,
+) -> None:
+    from utils.config_manager.json_update import update_json_config
+
+    _write_core_config(config_manager, {"enableCustomApi": True})
+    outcome = []
+
+    def mutator(_doc):
+        try:
+            asr_client._read_core_config()
+        except asr_client.AsrConfigUnreadable:
+            outcome.append("unreadable")
+
+    update_json_config(config_manager, "core_config.json", mutator)
+    assert outcome == ["unreadable"]
+
+
+def test_resolver_decides_on_the_read_it_is_given(monkeypatch) -> None:
+    # The realtime start reads once (slot decision) and hands that read to
+    # the resolver: a second read that disagrees must not be consulted.
+    for name in ("ASR_PROVIDER", "ASR_USER_REGION", "SONIOX_API_KEY", "SONIOX_REGION"):
+        monkeypatch.delenv(name, raising=False)
+
+    def second_read() -> dict:
+        raise AssertionError("the resolver read the config again")
+
+    monkeypatch.setattr(asr_client, "_read_core_config", second_read)
+    slot_config = _slot_config(asrModelProvider="custom", asrModelUrl="http://lan-box:8081")
+    read = asr_client.AsrConfigRead(
+        config=slot_config, slot=asr_client._resolve_asr_slot(slot_config),
+    )
+    assert asr_client._resolve_asr_selection("free", asr_config=read).provider_key == "custom"
+    # Unreadable at the start stays unreadable: only the local preference.
+    unreadable = asr_client.AsrConfigRead(config=None)
+    with pytest.raises(asr_client.AsrConfigUnreadable):
+        asr_client._resolve_asr_selection("qwen", asr_config=unreadable)
+    local = asr_client._resolve_asr_selection(
+        "qwen", provider_preference="faster_whisper", asr_config=unreadable,
+    )
+    assert local.provider_key == "faster_whisper"
+
+
+def test_offline_route_is_decided_on_one_read(core_config, monkeypatch) -> None:
+    # No slot: the route falls through to the final resolver, which must
+    # reuse the first read instead of reading again.
+    reads = []
+
+    def counting_read() -> dict:
+        reads.append(1)
+        return dict(core_config)
+
+    monkeypatch.setattr(asr_client, "_read_core_config", counting_read)
+    try:
+        offline.resolve_offline_transcriber("qwen")
+    except offline.AsrOfflineError:
+        pass
+    assert len(reads) == 1
+
+
+def test_asr_config_read_never_shows_the_config_in_its_repr() -> None:
+    read = asr_client.AsrConfigRead(config={"ASR_MODEL_API_KEY": "sk-secret"})
+    assert "sk-secret" not in repr(read)
 
 
 @pytest.mark.parametrize(
@@ -517,6 +661,65 @@ def test_offline_uses_the_slot_on_the_free_core(core_config, monkeypatch) -> Non
     # No key configured: no Authorization header at all.
     assert call["headers"] == {}
     assert call["data"] == {"language": "ru"}
+
+
+@pytest.mark.parametrize(
+    "change",
+    [
+        {"asrModelUrl": "http://lan-box:9090"},  # fixed the address
+        {"asrModelId": "gigaam-v3-ctc"},  # picked another model
+    ],
+)
+def test_slot_fingerprint_follows_the_endpoint_not_just_the_key(core_config, change) -> None:
+    # A 401/403 is about the key at that endpoint: fixing the URL or the model
+    # with the same key is a new credential, not the rejected one.
+    base = _slot_config(
+        asrModelProvider="custom", asrModelUrl="http://lan-box:8081",
+        asrModelId="gigaam-v3", ASR_MODEL_API_KEY="same-key",
+    )
+    core_config.update(base)
+    before = offline.resolve_offline_transcriber("free").credential_fingerprint
+    core_config.update(change)
+    after = offline.resolve_offline_transcriber("free").credential_fingerprint
+    assert before and after and before != after
+    # Equivalent spellings of one endpoint are one credential.
+    core_config.update(base, asrModelUrl="http://lan-box:8081/v1/")
+    assert offline.resolve_offline_transcriber("free").credential_fingerprint == before
+
+
+def test_non_slot_fingerprint_is_unchanged(core_config) -> None:
+    # Routes without a slot keep the old digest, so their remembered
+    # rejections mean exactly what they meant before.
+    import hashlib
+
+    core_config.update({"ASSIST_API_KEY_OPENAI": "sk-openai"})
+    transcriber = offline.resolve_offline_transcriber("openai")
+    assert transcriber._selection._slot_endpoint is None
+    expected = hashlib.sha256(
+        f"{transcriber.provider_key}:{transcriber._api_key}".encode()
+    ).hexdigest()[:16]
+    assert transcriber.credential_fingerprint == expected
+
+
+def test_voice_messages_return_once_the_rejected_slot_url_is_fixed(
+    core_config, monkeypatch
+) -> None:
+    from main_routers import audio_message_router
+
+    monkeypatch.setattr(audio_message_router, "_REJECTED_CREDENTIALS", set())
+    core_config.update(_slot_config(
+        asrModelProvider="custom", asrModelUrl="http://proxy/wrong-path",
+        ASR_MODEL_API_KEY="same-key",
+    ))
+    rejected = offline.resolve_offline_transcriber("free").credential_fingerprint
+    audio_message_router._REJECTED_CREDENTIALS.add(rejected)
+    assert audio_message_router._offline_status("free", None)["error_code"] == (
+        "ASR_CREDENTIALS_REJECTED"
+    )
+    core_config.update(asrModelUrl="http://proxy/v1")
+    assert audio_message_router._offline_status("free", None) == {
+        "supported": True, "provider": "custom", "error_code": None,
+    }
 
 
 def test_offline_misconfigured_slot_reports_invalid_config(core_config) -> None:

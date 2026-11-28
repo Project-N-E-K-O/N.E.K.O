@@ -263,18 +263,25 @@ async def get_core_config_api():
             or _core_api_provider
         ).strip().lower()
         from main_logic.asr_client import (
+            AsrConfigRead,
             get_asr_core_capabilities,
             is_local_asr_available,
+            read_asr_config,
         )
-        from main_logic.asr_client.slot import resolve_asr_slot
         _core_asr_capabilities = get_asr_core_capabilities(
             _effective_core_api_provider
         )
         try:
-            _asr_slot = resolve_asr_slot(runtime_core_config)
+            # The sessions' own strict read, so the panel reports what they
+            # do: the plain snapshot above reads an unreadable file as the
+            # defaults, where the slot is off.
+            _asr_config = await asyncio.to_thread(read_asr_config)
         except Exception:
             logger.warning('Unable to resolve the speech-recognition slot', exc_info=True)
-            _asr_slot = None
+            _asr_config = AsrConfigRead(config=None)
+        # Unreadable: unknown (None), never "no slot" -- sessions fail closed then.
+        _asr_slot_known = _asr_config.config is not None
+        _asr_slot = _asr_config.slot
         try:
             # find_spec walks sys.path finders; keep it off the event loop.
             _local_asr_available = await asyncio.to_thread(is_local_asr_available)
@@ -312,7 +319,8 @@ async def get_core_config_api():
             # The speech-recognition slot, when it overrides the Core's ASR
             # (on every Core, the free Core included). The microphone panel
             # shows it instead of the Core route and the local-ASR choice.
-            "asrSlotActive": _asr_slot is not None,
+            # None while the core config cannot be read (unknown).
+            "asrSlotActive": (_asr_slot is not None) if _asr_slot_known else None,
             "asrSlotProvider": _asr_slot.vendor if _asr_slot is not None else None,
             # "implemented", or why the active slot cannot run yet
             # ("missing_credentials", "misconfigured"); sessions fail closed.
@@ -578,34 +586,32 @@ async def update_core_config(request: Request):
                 else {}
             )
 
-            def _key_book_field_used_by_a_model_slot(field):
-                """Whether an active per-feature slot reads ``field``.
+            def _asr_slot_reads_key_book_field(field):
+                """Whether the active speech-recognition slot sends ``field``.
 
-                Every slot type in CORE_CONFIG_MODEL_TYPES counts (the ASR
-                slot, image, conversation...), with this save's values over
-                the stored ones, so a slot type added later is covered too.
+                Asks the snapshot's own rule (``asr_slot_key_book_provider``)
+                with this save's values over the stored ones, so the entry
+                kept here is exactly the one the slot will send.
                 """
+                from utils.config_manager.core_config import asr_slot_key_book_provider
+
                 custom_api_on = (
                     data['enableCustomApi'] if 'enableCustomApi' in data
                     else core_cfg.get('enableCustomApi', False)
                 )
                 if str(custom_api_on).strip().lower() not in {'1', 'true', 'yes', 'on'}:
                     return False
-                for model_type in CORE_CONFIG_MODEL_TYPES:
-                    provider_field = f'{model_type}ModelProvider'
-                    provider = data.get(provider_field, core_cfg.get(provider_field))
-                    if not isinstance(provider, str) or not provider.strip():
-                        continue
-                    if get_core_config_provider_api_key_field(
-                        provider.strip(), api_key_registry,
-                    ) == field:
-                        return True
-                return False
+                asr_provider = asr_slot_key_book_provider({
+                    'asrModelProvider': data.get('asrModelProvider', core_cfg.get('asrModelProvider')),
+                })
+                return bool(asr_provider) and get_core_config_provider_api_key_field(
+                    asr_provider, api_key_registry,
+                ) == field
 
             # Preserve the old core provider's authoritative key in its Key
             # Book slot before coreApiKey is repointed.  A distinct non-empty
             # key remains authoritative while another feature still reads it
-            # (the assist provider, or an active per-feature model slot);
+            # (the assist provider, or the speech-recognition slot);
             # otherwise the old slot is stale and must be replaced.
             if provider_changed and stored_core_api != 'free' and stored_core_api_key:
                 old_provider_field = get_core_config_provider_api_key_field(
@@ -619,7 +625,7 @@ async def update_core_config(request: Request):
                 )
                 old_key_still_read_elsewhere = (
                     effective_assist_api == stored_core_api
-                    or _key_book_field_used_by_a_model_slot(old_provider_field)
+                    or _asr_slot_reads_key_book_field(old_provider_field)
                 )
                 if (
                     old_provider_field
@@ -863,10 +869,10 @@ async def update_core_config(request: Request):
         )
         if any(field in data for field in _asr_fields):
             from main_logic.asr_client.slot import (
-                normalize_custom_asr_url,
+                ASR_SLOT_CUSTOM,
+                saved_custom_asr_key_may_go_to,
                 validate_asr_slot_fields,
             )
-            from utils.http.url import same_endpoint
             if any(not isinstance(data[field], str) for field in _asr_fields if field in data):
                 return {"success": False, "error": "Speech-recognition settings must be strings"}
             asr_candidate = {**core_cfg, **{
@@ -879,23 +885,30 @@ async def update_core_config(request: Request):
             )
             if asr_error:
                 return {"success": False, "error": asr_error}
-            if core_cfg.get("asrModelApiKey"):
-                def _asr_endpoint(raw_url: object) -> str:
-                    raw = str(raw_url or "").strip()
-                    return normalize_custom_asr_url(raw) or raw
-                old_asr_url = _asr_endpoint(core_cfg.get("asrModelUrl"))
-                new_asr_url = _asr_endpoint(asr_candidate.get("asrModelUrl"))
-                asr_key_retained = (
-                    "asrModelApiKey" not in data
-                    or is_core_config_secret_placeholder(data["asrModelApiKey"])
+            # The custom key may only go where it was saved. Only the custom
+            # vendor sends asrModelApiKey, so only a save that leaves the slot
+            # on custom can carry a retained key to another address; a named
+            # vendor or follow_core keeps it unsent, and it is checked again
+            # when the slot returns to custom.
+            asr_key_retained = bool(core_cfg.get("asrModelApiKey")) and (
+                "asrModelApiKey" not in data
+                or is_core_config_secret_placeholder(data["asrModelApiKey"])
+            )
+            new_asr_vendor = str(asr_candidate.get("asrModelProvider") or "").strip().lower()
+            if (
+                asr_key_retained
+                and new_asr_vendor == ASR_SLOT_CUSTOM
+                and not saved_custom_asr_key_may_go_to(
+                    core_cfg.get("asrModelUrl"), asr_candidate.get("asrModelUrl"),
                 )
-                if asr_key_retained and not (
-                    old_asr_url and new_asr_url and same_endpoint(old_asr_url, new_asr_url)
-                ):
-                    return {
-                        "success": False,
-                        "error": "Changing speech-recognition endpoint requires replacing or clearing its API key",
-                    }
+            ):
+                return {
+                    "success": False,
+                    "error": "Changing speech-recognition endpoint requires replacing or clearing its API key",
+                }
+            if "asrModelProvider" in data:
+                # One spelling on disk; every reader also compares case-insensitively.
+                data["asrModelProvider"] = data["asrModelProvider"].strip().lower()
             if "asrModelTransport" in data:
                 core_cfg["asrModelTransport"] = data["asrModelTransport"].strip().lower()
 

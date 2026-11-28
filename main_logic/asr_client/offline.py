@@ -62,7 +62,6 @@ from . import (
     _resolve_slot_selection,
     _resolve_user_selected_provider,
     _runs_locally,
-    AsrConfigUnreadable,
 )
 from ._infra import AsrSessionConfig, RealtimeAsrSession
 from ._registry_meta import AsrOfflineSpec, AsrProviderMeta
@@ -452,15 +451,29 @@ class OfflineAsrTranscriber:
 
     @property
     def credential_fingerprint(self) -> str:
-        """A short one-way digest of provider + credential ("" without one).
+        """A short one-way digest of where a credential goes + the credential.
 
         Lets callers remember that a credential was rejected (and notice when
-        it is replaced) without ever holding the key itself.
+        it is replaced) without ever holding the key itself. A rejection is
+        about the key *at that endpoint*: the speech-recognition slot sends
+        one provider key (``custom``, ``qwen_request``...) to whatever URL and
+        model it is configured with, so its digest includes both, and fixing
+        the URL or model with the same key is a new credential. Other routes
+        have one fixed endpoint per provider and keep the provider + key
+        digest ("" without a key).
         """
 
         if not self._api_key:
             return ""
-        digest = hashlib.sha256(f"{self.provider_key}:{self._api_key}".encode())
+        endpoint = self._selection._slot_endpoint
+        if endpoint is None:
+            identity = f"{self.provider_key}:{self._api_key}"
+        else:
+            identity = (
+                f"{self.provider_key}\x00{endpoint.url}\x00{endpoint.model}"
+                f"\x00{self._api_key}"
+            )
+        digest = hashlib.sha256(identity.encode())
         return digest.hexdigest()[:16]
 
     async def transcribe(
@@ -728,18 +741,19 @@ def resolve_offline_transcriber(
     try:
         # The speech-recognition slot wins over every other route, exactly as
         # in realtime selection, so voice messages and the microphone never
-        # disagree about where audio is sent. Imported here so tests can
-        # replace the package's reader.
-        from . import _read_core_config
+        # disagree about where audio is sent. One read decides the whole
+        # route: the final resolver below reuses it instead of reading again.
+        # Imported here so tests can replace the package's reader.
+        from . import read_asr_config
 
-        try:
-            slot_config: dict | None = _read_core_config()
-        except AsrConfigUnreadable:
-            # The slot is unknown: only a route that keeps the audio on this
-            # machine may run (same rule as realtime selection).
-            slot_config = None
+        asr_config = read_asr_config()
+        # None: the slot is unknown, so only a route that keeps the audio on
+        # this machine may run (same rule as realtime selection).
+        slot_config: dict | None = asr_config.config
         selection = (
-            _resolve_slot_selection(slot_config) if slot_config is not None else None
+            _resolve_slot_selection(slot_config, asr_config.slot)
+            if slot_config is not None
+            else None
         )
         if selection is None:
             selection = _resolve_user_selected_provider(
@@ -770,7 +784,9 @@ def resolve_offline_transcriber(
                     "core config unreadable",
                     provider_key=route.provider_key,
                 )
-            selection = _resolve_asr_selection(core_key, user_region=user_region)
+            selection = _resolve_asr_selection(
+                core_key, user_region=user_region, asr_config=asr_config
+            )
     except AsrOfflineError:
         raise
     except RuntimeError as exc:

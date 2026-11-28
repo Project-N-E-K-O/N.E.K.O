@@ -155,6 +155,7 @@ def _resolve_custom_target(req: ModelListRequest, core_cfg: dict) -> dict[str, A
         from main_logic.asr_client.slot import (
             custom_asr_models_base_url,
             normalize_custom_asr_url,
+            saved_custom_asr_key_may_go_to,
         )
 
         # The slot accepts a base URL or the full transcription URL; compare
@@ -176,10 +177,13 @@ def _resolve_custom_target(req: ModelListRequest, core_cfg: dict) -> dict[str, A
         if model_type in CORE_CONFIG_MODEL_TYPES:
             stored_url = str(saved.get(f"{model_type}ModelUrl") or "").strip()
             stored_key = str(saved.get(f"{model_type}ModelApiKey") or "").strip()
-        if is_asr:
-            stored_url = normalize_custom_asr_url(stored_url)
         # Saved keys belong only to their saved endpoints: reusing one after editing the URL would send credentials elsewhere.
-        if not (stored_url and stored_key and same_endpoint(url, stored_url)):
+        if is_asr:
+            # The slot's own rule, shared with saving and the connectivity test.
+            key_may_be_reused = saved_custom_asr_key_may_go_to(stored_url, url)
+        else:
+            key_may_be_reused = bool(stored_url) and same_endpoint(url, stored_url)
+        if not (stored_key and key_may_be_reused):
             return _failure("key_required", "已保存的 Key 只能用于保存时的地址，请重新填写 API Key")
         api_key = stored_key
     else:

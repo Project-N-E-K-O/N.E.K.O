@@ -226,6 +226,24 @@ def custom_asr_models_base_url(raw_url: object) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, "", ""))
 
 
+def saved_custom_asr_key_may_go_to(saved_url: object, target_url: object) -> bool:
+    """Whether the saved custom-endpoint key may be sent to ``target_url``.
+
+    The custom slot's key belongs only to the endpoint it was saved with: both
+    URLs must be usable and, normalized, address the same endpoint (so
+    ``host:8081``, ``.../v1`` and the full transcription URL are one). The
+    single rule for every place that reuses the saved key without the user
+    re-entering it -- saving the slot, the connectivity test and the model
+    list -- so none of them can drift into a looser or stricter variant.
+    """
+
+    from utils.http.url import same_endpoint
+
+    saved = normalize_custom_asr_url(saved_url)
+    target = normalize_custom_asr_url(target_url)
+    return bool(saved and target and same_endpoint(saved, target))
+
+
 def is_asr_model_candidate(vendor: str, model_id: object) -> bool:
     """Whether a listed model id is one the vendor's slot request can use.
 

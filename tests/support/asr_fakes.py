@@ -109,11 +109,13 @@ class _Runtime(AsrRuntimeMixin):
     # method would read the developer's real core_config.json.
     asr_slot_override = None
 
-    def _read_asr_slot_override(self):
+    def _read_asr_config(self):
         # An exception instance simulates an unreadable core config.
+        from main_logic.asr_client import AsrConfigRead
+
         if isinstance(self.asr_slot_override, BaseException):
-            raise self.asr_slot_override
-        return self.asr_slot_override
+            return AsrConfigRead(config=None)
+        return AsrConfigRead(config={}, slot=self.asr_slot_override)
 
     def __init__(self) -> None:
         self._init_asr_runtime_state()

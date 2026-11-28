@@ -951,6 +951,96 @@ def test_asr_endpoint_change_with_a_new_key_is_saved(config_manager, core_config
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("vendor", ["openai", "follow_core"])
+@pytest.mark.parametrize("key_fields", [
+    {},  # key omitted
+    {"asrModelApiKey": "__NEKO_SECRET_MASKED__"},
+])
+def test_asr_key_stays_saved_when_the_slot_leaves_custom(
+    config_manager, core_config_router, vendor, key_fields
+):
+    # Only the custom vendor sends asrModelApiKey, so moving the slot to a
+    # named vendor or "follow" sends it nowhere: no reason to refuse the save
+    # or to make the user clear a key they may want back later.
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": vendor, "asrModelUrl": "", **key_fields,
+    })))
+    assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelProvider"] == vendor
+    assert saved["asrModelApiKey"] == "private-asr-key"
+
+
+@pytest.mark.unit
+def test_named_vendor_slot_model_change_is_saved(config_manager, core_config_router):
+    # Two empty URLs on a named vendor are not an endpoint change.
+    _write_core_config(config_manager, {
+        **_ASR_SAVED, "asrModelProvider": "qwen", "asrModelUrl": "",
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": "qwen", "asrModelUrl": "", "asrModelId": "qwen3-asr-flash",
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })))
+    assert result["success"] is True, result
+    assert config_manager.load_json_config("core_config.json", {})["asrModelId"] == "qwen3-asr-flash"
+
+
+@pytest.mark.unit
+def test_retained_asr_key_never_reaches_a_new_endpoint_through_a_detour(
+    config_manager, core_config_router
+):
+    # custom A -> named vendor (URL cleared) -> custom B: the key saved for A
+    # must not be carried to B by the masked round trip.
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    detour = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": "openai", "asrModelUrl": "",
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })))
+    assert detour["success"] is True, detour
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": "custom", "asrModelUrl": "http://elsewhere:9000/v1",
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })))
+    assert result["success"] is False
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelProvider"] == "openai"
+    assert saved["asrModelApiKey"] == "private-asr-key"
+
+
+@pytest.mark.unit
+def test_asr_provider_is_saved_in_one_spelling(config_manager, core_config_router):
+    _write_core_config(config_manager, {
+        "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": " Qwen ",
+    })))
+    assert result["success"] is True, result
+    assert config_manager.load_json_config("core_config.json", {})["asrModelProvider"] == "qwen"
+
+
+@pytest.mark.unit
+def test_get_reports_an_unknown_asr_slot_when_the_config_cannot_be_read(
+    config_manager, core_config_router, monkeypatch
+):
+    # The sessions fail closed on an unreadable config; the panel must say
+    # "unknown" (None), not "no slot" (False).
+    import main_logic.asr_client as asr_client
+
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+
+    def _unreadable():
+        raise asr_client.AsrConfigUnreadable("ASR_INVALID_CONFIG: core config unreadable")
+
+    monkeypatch.setattr(asr_client, "_read_core_config", _unreadable)
+    response = asyncio.run(core_config_router.get_core_config_api())
+    assert response["asrSlotActive"] is None
+    assert response["asrSlotProvider"] is None
+    assert response["asrSlotAvailability"] is None
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("fields", [
     {"asrModelProvider": "deepseek"},
     {"asrModelProvider": "custom", "asrModelUrl": "192.168.1.5:8081"},
@@ -1000,26 +1090,21 @@ def test_get_reports_the_asr_slot_and_its_availability(
     assert response["asrSlotAvailability"] == availability
 
 
-def _model_slot_types():
+def _non_asr_model_slot_types():
     from main_routers.config_router.core_config import CORE_CONFIG_MODEL_TYPES
 
-    return list(CORE_CONFIG_MODEL_TYPES)
+    return [model_type for model_type in CORE_CONFIG_MODEL_TYPES if model_type != "asr"]
 
 
-@pytest.mark.unit
-@pytest.mark.parametrize("model_type", _model_slot_types())
-def test_core_switch_keeps_a_key_book_entry_an_active_slot_reads(
-    config_manager, core_config_router, model_type
-):
-    # Core qwen -> gemini while assist is openai. Without the slot, the qwen
-    # entry would be treated as stale and overwritten with the Core key; any
-    # active per-feature slot on qwen (ASR, image, conversation...) still
-    # reads it, so it must survive. Covers slot types added later too.
+def _switch_core_from_qwen_to_gemini(config_manager, core_config_router, slot_fields):
+    # Core qwen -> gemini while assist is openai: the qwen Key Book entry has
+    # no reader left in the assist rule, so the old rule overwrites it with
+    # the Core key unless the speech-recognition slot still sends it.
     _write_core_config(config_manager, {
         "coreApi": "qwen", "assistApi": "openai", "coreApiKey": "sk-core-qwen",
         "assistApiKeyQwen": "sk-slot-qwen", "assistApiKeyGemini": "sk-gemini",
         "assistApiKeyOpenai": "sk-openai",
-        "enableCustomApi": True, f"{model_type}ModelProvider": "qwen",
+        "enableCustomApi": True, **slot_fields,
     })
     result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
         "coreApi": "gemini", "assistApi": "openai",
@@ -1029,7 +1114,60 @@ def test_core_switch_keeps_a_key_book_entry_an_active_slot_reads(
     assert result["success"] is True, result
     saved = config_manager.load_json_config("core_config.json", {})
     assert saved["coreApi"] == "gemini"
+    return saved
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("spelling", ["qwen", "Qwen", " QWEN "])
+def test_core_switch_keeps_the_key_book_entry_the_asr_slot_sends(
+    config_manager, core_config_router, spelling
+):
+    # Any spelling the slot resolver accepts (it compares case-insensitively)
+    # is protected too: the save rule asks the snapshot's own helper.
+    saved = _switch_core_from_qwen_to_gemini(
+        config_manager, core_config_router, {"asrModelProvider": spelling},
+    )
     assert saved["assistApiKeyQwen"] == "sk-slot-qwen"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("model_type", _non_asr_model_slot_types())
+def test_core_switch_leaves_other_slot_types_to_the_existing_rule(
+    config_manager, core_config_router, model_type
+):
+    # Only the speech-recognition slot widens the rule. Every other slot type
+    # (TTS keeps its key outside the Key Book altogether) behaves exactly as
+    # before the slot existed: the stale entry takes the Core key.
+    saved = _switch_core_from_qwen_to_gemini(
+        config_manager, core_config_router, {f"{model_type}ModelProvider": "qwen"},
+    )
+    assert saved["assistApiKeyQwen"] == "sk-core-qwen"
+
+
+@pytest.mark.unit
+def test_core_switch_protects_exactly_the_entry_the_snapshot_sends(config_manager):
+    # Drift guard: for every named vendor, the Key Book field the save rule
+    # protects is the field whose key the snapshot hands the slot.
+    from main_logic.asr_client.slot import ASR_SLOT_CUSTOM, ASR_SLOT_VENDORS
+    from main_routers.config_router.core_config import (
+        get_core_config_provider_api_key_field,
+    )
+    from utils.api_config_loader import get_config
+    from utils.config_manager.core_config import asr_slot_key_book_provider
+
+    registry = get_config().get("api_key_registry", {})
+    for vendor in ASR_SLOT_VENDORS:
+        if vendor == ASR_SLOT_CUSTOM:
+            continue
+        cfg = {"coreApi": "free", "assistApi": "free", "enableCustomApi": True,
+               "asrModelProvider": vendor.upper()}
+        protected_field = get_core_config_provider_api_key_field(
+            asr_slot_key_book_provider(cfg), registry,
+        )
+        assert protected_field, vendor
+        _write_core_config(config_manager, {**cfg, protected_field: f"sk-{vendor}"})
+        snapshot = config_manager.get_core_config()
+        assert snapshot["ASR_MODEL_API_KEY"] == f"sk-{vendor}", vendor
 
 
 @pytest.mark.unit

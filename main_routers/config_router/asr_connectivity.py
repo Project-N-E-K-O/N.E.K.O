@@ -77,8 +77,8 @@ def _resolve_test_endpoint(
         ASR_SLOT_VENDORS,
         AsrSlotEndpoint,
         normalize_custom_asr_url,
+        saved_custom_asr_key_may_go_to,
     )
-    from utils.http.url import same_endpoint
 
     vendor = str(req.provider_key or "").strip().lower()
     spec = ASR_SLOT_VENDORS.get(vendor)
@@ -95,12 +95,10 @@ def _resolve_test_endpoint(
         if not url:
             return _failure("missing_params", "请填写 http(s) 开头的 API URL")
         if masked:
-            stored_url = normalize_custom_asr_url(core_cfg.get("asrModelUrl"))
-            stored_key = str(core_cfg.get("asrModelApiKey") or "").strip()
             # A saved key belongs only to its saved endpoint.
-            if not (stored_url and same_endpoint(url, stored_url)):
+            if not saved_custom_asr_key_may_go_to(core_cfg.get("asrModelUrl"), url):
                 return _failure("key_required", "已保存的 Key 只能用于保存时的地址，请重新填写 API Key")
-            api_key = stored_key
+            api_key = str(core_cfg.get("asrModelApiKey") or "").strip()
         else:
             api_key = submitted_key.strip()
     else:

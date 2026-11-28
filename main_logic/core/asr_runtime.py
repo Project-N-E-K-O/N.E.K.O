@@ -22,9 +22,10 @@ from typing import Any, Awaitable, Callable, ClassVar, Collection, Literal
 from websockets import exceptions as web_exceptions
 
 from main_logic.asr_client import (
+    AsrConfigRead,
     VoiceIdentityActivationResult,
     get_asr_core_capabilities,
-    get_asr_slot_override,
+    read_asr_config,
 )
 from main_logic.asr_client.runtime import (
     ASR_CONNECT_TOTAL_BUDGET_SECONDS,
@@ -2727,10 +2728,14 @@ class AsrRuntimeMixin:
         )
 
     @staticmethod
-    def _read_asr_slot_override():
-        """The active speech-recognition slot, or ``None`` (reads config from disk)."""
+    def _read_asr_config() -> AsrConfigRead:
+        """One read of the core config for this start (reads from disk).
 
-        return get_asr_slot_override()
+        The slot decision below and the provider resolver both use it, so a
+        start never acts on two reads that disagree.
+        """
+
+        return read_asr_config()
 
     async def _start_independent_asr_if_enabled(
         self,
@@ -2832,16 +2837,15 @@ class AsrRuntimeMixin:
         # microphone panel's independent-ASR toggle: configuring it is the
         # user's choice to route the microphone through it.
         try:
-            asr_slot_active = (
-                await asyncio.to_thread(self._read_asr_slot_override)
-            ) is not None
+            asr_config = await asyncio.to_thread(self._read_asr_config)
         except Exception:
-            # Unknown is not "unset": a configured slot may exist, so treat it
-            # as active and never pick the native route. The provider
-            # resolver owns what may run while the config is unreadable (only
-            # a route that keeps the audio on this machine) and fails the
-            # start otherwise.
-            asr_slot_active = True
+            asr_config = AsrConfigRead(config=None)
+        # Unknown is not "unset": while the config cannot be read a configured
+        # slot may exist, so treat it as active and never pick the native
+        # route. The same read goes to the provider resolver, which owns what
+        # may run then (only a route that keeps the audio on this machine)
+        # and fails the start otherwise; it never re-reads and finds "no slot".
+        asr_slot_active = asr_config.slot_may_override
         if not core_start_is_current():
             return
         try:
@@ -3057,6 +3061,8 @@ class AsrRuntimeMixin:
             # above already ran, so a Core without independent-ASR support
             # never reaches this preference.
             "provider_preference": provider_preference,
+            # The read the slot decision above was made on.
+            "asr_config": asr_config,
         }
         if self._speaker_shadow_factory is not None:
             start_kwargs["speaker_shadow_factory"] = self._speaker_shadow_factory

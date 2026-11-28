@@ -70,6 +70,7 @@ from .workers.step import (
 
 
 __all__ = [
+    "AsrConfigRead",
     "AsrCoreCapabilities",
     "AsrSessionConfig",
     "RealtimeAsrSession",
@@ -78,6 +79,7 @@ __all__ = [
     "get_asr_core_capabilities",
     "get_asr_slot_override",
     "is_local_asr_available",
+    "read_asr_config",
 ]
 
 
@@ -201,22 +203,56 @@ def _read_core_config() -> dict:
 
     The only way this package reads the core config, and strict: a missing
     file means defaults, but a damaged, unreadable or non-object file raises
-    :class:`AsrConfigUnreadable`. ``get_core_config()`` cannot tell on its
-    own -- it logs those errors and returns the defaults, in which the
-    speech-recognition slot is off, so a configured slot would be bypassed.
-    The file is checked through the locked snapshot read, so an in-process
-    writer's ``os.replace`` cannot make the check fail spuriously.
+    :class:`AsrConfigUnreadable`. The plain ``get_core_config()`` logs those
+    errors and returns the defaults, in which the speech-recognition slot is
+    off, so a configured slot would be bypassed. One strict read, never a
+    check followed by a second read: the second read could fail on its own
+    (a Windows sharing violation during a save) and come back as defaults.
     """
 
     from utils.config_manager import get_config_manager
-    from utils.config_manager.json_update import load_json_config_snapshot
 
-    manager = get_config_manager()
     try:
-        load_json_config_snapshot(manager, "core_config.json")
-        return manager.get_core_config() or {}
+        return get_config_manager().get_core_config(strict=True) or {}
     except Exception as exc:
         raise AsrConfigUnreadable("ASR_INVALID_CONFIG: core config unreadable") from exc
+
+
+@dataclass(frozen=True, slots=True)
+class AsrConfigRead:
+    """One read of the core config, shared by the decisions of one start.
+
+    A start decides twice -- whether the slot overrides the Core (the core
+    session's route), then which provider runs (the resolver) -- and both
+    must come from the same read: a second read can disagree with the first
+    (it fails, or the file changed), and the start would then act on half of
+    each. ``config`` is ``None`` when the core config could not be read; the
+    slot is unknown then, and only a route that keeps the audio on this
+    machine may run.
+    """
+
+    # Holds API keys: never in a repr (logs, mock call assertions).
+    config: dict | None = field(repr=False)
+    slot: AsrSlotEndpoint | None = None
+
+    @property
+    def slot_may_override(self) -> bool:
+        """Whether a slot overrides the Core's ASR, or might (unreadable)."""
+
+        return self.config is None or self.slot is not None
+
+
+def read_asr_config() -> AsrConfigRead:
+    """Read the core config once for the ASR decisions of one start.
+
+    Reads from disk: call via ``asyncio.to_thread`` from async code.
+    """
+
+    try:
+        config = _read_core_config()
+    except AsrConfigUnreadable:
+        return AsrConfigRead(config=None)
+    return AsrConfigRead(config=config, slot=_resolve_asr_slot(config))
 
 
 def _runs_locally(provider_key: str) -> bool:
@@ -275,14 +311,20 @@ def _mapped_soniox_region(user_region: str) -> Literal["us", "eu", "jp"]:
     return "us"
 
 
-def _resolve_slot_selection(core_config: dict) -> _AsrSelection | None:
+def _resolve_slot_selection(
+    core_config: dict,
+    endpoint: AsrSlotEndpoint | None | Literal[False] = False,
+) -> _AsrSelection | None:
     """The speech-recognition slot's selection, or ``None`` when it is unset.
 
     An active slot overrides every Core route (the free Core included), the
     local faster-whisper preference and the regional Soniox preference.
+    ``endpoint`` is the slot already resolved from ``core_config``
+    (:class:`AsrConfigRead`); it is resolved here when omitted.
     """
 
-    endpoint = _resolve_asr_slot(core_config)
+    if endpoint is False:
+        endpoint = _resolve_asr_slot(core_config)
     if endpoint is None:
         return None
     if endpoint.availability is not _AsrProviderAvailability.IMPLEMENTED:
@@ -310,7 +352,10 @@ def get_asr_slot_override() -> AsrSlotEndpoint | None:
     slot would be bypassed silently.
     """
 
-    return _resolve_asr_slot(_read_core_config())
+    read = read_asr_config()
+    if read.config is None:
+        raise AsrConfigUnreadable("ASR_INVALID_CONFIG: core config unreadable")
+    return read.slot
 
 
 def _optional_dependency_available(module_name: str | None) -> bool:
@@ -400,6 +445,7 @@ def _resolve_asr_selection(
     user_region: str | None = None,
     include_dev_override: bool = True,
     provider_preference: str | None = None,
+    asr_config: AsrConfigRead | None = None,
 ) -> _AsrSelection:
     """Resolve one pre-audio provider choice without opening a session.
 
@@ -409,6 +455,9 @@ def _resolve_asr_selection(
     choice, honored only for ``user_selectable`` providers on Core routes that
     allow independent ASR), then the regional Soniox preference, then the
     Core's own route.
+
+    ``asr_config`` is the caller's read of the core config, so the start
+    decides on one read; the config is read here when omitted.
     """
 
     core_key = str(core_type or "").strip().lower()
@@ -441,11 +490,12 @@ def _resolve_asr_selection(
             _api_key=api_key or "",
         )
 
-    try:
-        core_config = _read_core_config()
-    except AsrConfigUnreadable:
+    if asr_config is None:
+        asr_config = read_asr_config()
+    core_config = asr_config.config
+    if core_config is None:
         return _local_selection_or_raise(route, provider_preference)
-    slot_selection = _resolve_slot_selection(core_config)
+    slot_selection = _resolve_slot_selection(core_config, asr_config.slot)
     if slot_selection is not None:
         return slot_selection
 
