@@ -216,12 +216,18 @@ def test_pr5_split_facade_monkeypatches_and_global_mutations_stay_bound(monkeypa
 
 def test_pr5_split_facade_functions_resolve_runtime_type_hints() -> None:
     """Ensure runtime typing.get_type_hints() succeeds across all split facade exports."""
+    import types
+
+    # market_bridge deliberately keeps httpx under TYPE_CHECKING so plugin.server.http_app
+    # stays lazy-loaded at startup (enforced by test_package_lazy_exports_dir.py).
+    lazy_httpx_stub = types.SimpleNamespace(AsyncClient=object, HTTPError=Exception)
     for facade in (dg_facade, gr_facade, mb_facade, launcher_facade):
         pkg_prefix = facade.__name__.rsplit(".", 1)[0]
+        localns = {"httpx": lazy_httpx_stub} if facade is mb_facade else None
         checked = 0
         for name, obj in vars(facade).items():
             if inspect.isfunction(obj) and getattr(obj, "__module__", "").startswith(pkg_prefix):
                 checked += 1
-                hints = typing.get_type_hints(obj)
+                hints = typing.get_type_hints(obj, localns=localns)
                 assert isinstance(hints, dict), f"{facade.__name__}.{name} returned non-dict hints"
         assert checked > 0

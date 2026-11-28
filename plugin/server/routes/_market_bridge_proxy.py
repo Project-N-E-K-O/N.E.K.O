@@ -13,13 +13,13 @@ from collections.abc import Mapping
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, Literal
 from urllib.parse import quote, urlparse, urlencode
-import httpx
 from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
 from plugin.server.application.install_source import LockEntry, SourceDetailMarket
 from plugin.server.infrastructure.package_sources import DownloadPreferences
 
 if TYPE_CHECKING:
+    import httpx
     from .market_bridge import MarketInstallRequest, MarketManualTakeoverConfirmationResponse, MarketOverrideConfirmationResponse
 
 def _inspect_package_sync(package_path: Path):

@@ -10,10 +10,10 @@ import secrets
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, Iterable, get_args
 from urllib.parse import urlparse
-import httpx
 from fastapi import HTTPException, Request
 
 if TYPE_CHECKING:
+    import httpx
     from .market_bridge import MarketOAuthAccountSummaryResponse, MarketOAuthState, MarketOAuthStatusResponse
 
 def _verify_token(
