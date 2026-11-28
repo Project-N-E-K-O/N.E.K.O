@@ -468,6 +468,7 @@ const messages: PowerMessages = {
       counts: { done: '辦成', failed: '沒辦成', cancelled: '被叫停', blocked: '卡住', under_way: '在辦' },
       projects: '參與過的專案',
       projectDone: '辦成 {done} / {all} 件',
+      none: '它沒有自己的履歷。子使魔和副本辦的事，記在派它的、或被它複製的那隻使魔名下。',
       archived: '已封存',
       noProject: '不歸專案',
       jobs: '做過的事',

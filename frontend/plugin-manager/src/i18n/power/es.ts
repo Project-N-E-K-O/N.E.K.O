@@ -468,6 +468,7 @@ const messages: PowerMessages = {
       counts: { done: 'Hechos', failed: 'Fallidos', cancelled: 'Detenidos', blocked: 'Atascados', under_way: 'En curso' },
       projects: 'Proyectos en los que trabajó',
       projectDone: '{done} de {all} hechos',
+      none: 'No tiene historial propio. Lo que hizo un familiar iniciado por otro, o una copia, queda en el historial del que lo inició o del que copia.',
       archived: 'Archivado',
       noProject: 'Sin proyecto',
       jobs: 'Lo que hizo',

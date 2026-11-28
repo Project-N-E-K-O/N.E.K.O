@@ -106,7 +106,7 @@
 
       <div class="views" role="tablist">
         <button
-          v-for="name in VIEWS"
+          v-for="name in views"
           :key="name"
           type="button"
           role="tab"
@@ -324,6 +324,12 @@ const offBoard = computed(() => Boolean(
   loaded.value && board.value && !error.value && props.settled && props.selectedId && !selected.value,
 ))
 const ask = computed(() => (selected.value?.state === 'waiting_user' ? selected.value.commission?.ask ?? null : null))
+// What it has done is its familiar's record: one another familiar started, and a copy, have none of
+// their own (what they did is part of the thing they were started for, or of the one they copy).
+const views = computed(() => VIEWS.filter(name => name !== 'resume' || Boolean(selected.value?.agent_id)))
+watch(views, allowed => {
+  if (!allowed.includes(view.value)) view.value = 'doing'
+})
 // Only one that works in a project or on its own is dismissed, and not one that was already.
 const dismissable = computed(() =>
   (selected.value?.kind === 'line' || selected.value?.kind === 'single') && selected.value?.shelved !== 'dismissed')

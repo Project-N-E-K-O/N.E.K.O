@@ -468,6 +468,7 @@ const messages: PowerMessages = {
       counts: { done: '完了', failed: '失敗', cancelled: '中止', blocked: '行き詰まり', under_way: '進行中' },
       projects: '関わったプロジェクト',
       projectDone: '{all} 件中 {done} 件完了',
+      none: 'この使い魔には自分の履歴がありません。別の使い魔が起動した使い魔やコピーの仕事は、起動した側・コピー元の使い魔の履歴に記録されます。',
       archived: 'アーカイブ済み',
       noProject: 'プロジェクトなし',
       jobs: 'やった仕事',

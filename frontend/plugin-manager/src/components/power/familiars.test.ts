@@ -8,6 +8,7 @@ import words from '@/i18n/power/en-US'
 import type { Board, BoardCard, FamiliarResume, ShelvedFamiliar } from '@/api/console'
 import NewFamiliarDialog from './home/NewFamiliarDialog.vue'
 import FamiliarsPane from './space/FamiliarsPane.vue'
+import LibraryPane from './space/LibraryPane.vue'
 import ResumePane from './space/ResumePane.vue'
 
 const api = vi.hoisted(() => ({
@@ -899,5 +900,61 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     const past = await show([card()], 's7')
     await click(past.container.querySelector('[data-testid="familiar-past"] [data-view="resume"]'))
     expect(api.getResume).toHaveBeenLastCalledWith('s7')
+  })
+
+  it('offers no record of one another familiar started or of a copy, which have none of their own', async () => {
+    const child = card({ id: 's3', name: 'Look it up', kind: 'child', preset: 'scout', leader: false, parent: 's2', agent_id: null })
+    const { container, state } = await show([card(), member(), child], 's2')
+    await click(container.querySelector('[data-view="resume"]'))
+    expect(byTest('resume-pane')).toBeTruthy()
+    // Another is chosen that has none: its record is not a view of it, and the one open is left.
+    state.props = { ...state.props, selectedId: 's3' }
+    await flush()
+    expect(container.querySelector('[data-detail="s3"] [data-view="resume"]')).toBeNull()
+    expect(container.querySelector('[data-detail="s3"] [data-view="doing"]')).toBeTruthy()
+    expect(byTest('resume-pane')).toBeNull()
+  })
+
+  it('says plainly of one that is off the board and has no record of its own that it has none', async () => {
+    api.getResume.mockRejectedValue(refusal('no_familiar', {}, 404))
+    await mount(ResumePane, { sessionId: 's3' })
+    expect(byTest('resume-none')?.textContent).toContain(words.space.resume.none)
+    expect(byTest('resume-error')).toBeNull()
+  })
+
+  it('reads the older things that were opened again with the first ones, so one that ended since shows as it stands', async () => {
+    const queued = { id: 'c1', title: 'Set up', project: null, status: 'queued', created_at: 1_600_000_000, started_at: null, ended_at: null, result: '', session_id: 's1' }
+    const pages = (old: typeof queued) => (_id: string, before?: number) =>
+      Promise.resolve(before === 12 ? resume({ jobs: [old], next: null, more: false }) : resume())
+    api.getResume.mockImplementation(pages(queued))
+    const { container, state } = await mount(ResumePane, { sessionId: 's2', refresh: 'a' })
+    await click(byTest('resume-more'))
+    expect(container.querySelector('[data-job="c1"]')?.textContent).toContain(words.commissions.statuses.queued)
+
+    api.getResume.mockClear()
+    api.getResume.mockImplementation(pages({ ...queued, status: 'done', result: 'All set up.' }))
+    state.props = { ...state.props, refresh: 'b' }
+    await flush()
+    expect(api.getResume.mock.calls).toEqual([['s2'], ['s2', 12]])
+    expect([...container.querySelectorAll('[data-job]')].map(item => item.getAttribute('data-job'))).toEqual(['c3', 'c2', 'c1'])
+    expect(container.querySelector('[data-job="c1"]')?.textContent).toContain('All set up.')
+    expect(byTest('resume-more')).toBeNull()
+  })
+
+  it('reads a long library anew in pages the host hands over whole, and keeps all that were shown', async () => {
+    const everyone = Array.from({ length: 260 }, (_, index) => shelved({ session_id: `s${index}`, name: `Old ${index}` }))
+    // The host hands over two hundred at once at most, whatever it is asked for.
+    api.getLibrary.mockImplementation((_project: string | null, offset = 0, limit = 50) =>
+      Promise.resolve({ familiars: everyone.slice(offset, offset + Math.min(limit, 200)), total: everyone.length }))
+    const { container, state } = await mount(LibraryPane, { project: 'Ledger tool', refresh: 'a' })
+    for (let turn = 0; turn < 4; turn++) await click(byTest('library-more'))
+    expect(container.querySelectorAll('[data-shelved]').length).toBe(250)
+
+    api.getLibrary.mockClear()
+    state.props = { ...state.props, refresh: 'b' }
+    await flush()
+    expect(api.getLibrary.mock.calls).toEqual([['Ledger tool', 0, 200], ['Ledger tool', 200, 50]])
+    expect(container.querySelectorAll('[data-shelved]').length).toBe(250)
+    expect(byTest('library-more')).toBeTruthy()
   })
 })

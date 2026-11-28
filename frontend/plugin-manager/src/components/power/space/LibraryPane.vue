@@ -83,21 +83,36 @@ function describe(failure: unknown): string {
   return code && te(`power.errors.recall_${code}`) ? t(`power.errors.recall_${code}`) : describeConsoleError(failure, t, te)
 }
 
+const PAGE = 50
+// As many as the host hands over at once at most (`LIBRARY_PAGE_MAX_ROWS`).
+const REFRESH_PAGE = 200
+
 async function load() {
   const mine = ++turn
+  // As many as are shown, read anew: one that was recalled or dismissed meanwhile is among them or
+  // not. In pages the host hands over whole: asked for more than it gives at once, it would give
+  // that many and no more, and the rest that were shown would be gone.
+  const shown = Math.max(shelved.value.length, PAGE)
   try {
-    // As many as are shown, read anew: one that was recalled or dismissed meanwhile is among them or not.
-    const answer = await getLibrary(props.project, 0, Math.max(shelved.value.length, PAGE))
-    if (mine !== turn) return
-    shelved.value = answer.familiars
-    total.value = answer.total
+    const read: ShelvedFamiliar[] = []
+    let all = 0
+    for (;;) {
+      const answer = await getLibrary(props.project, read.length, Math.min(shown - read.length, REFRESH_PAGE))
+      if (mine !== turn) return
+      all = answer.total
+      const known = new Set(read.map(item => item.session_id))
+      const fresh = answer.familiars.filter(item => !known.has(item.session_id))
+      read.push(...fresh)
+      if (!fresh.length || read.length >= shown || read.length >= all) break
+    }
+    shelved.value = read
+    total.value = all
     error.value = ''
   } catch (failure) {
     if (mine !== turn) return
     error.value = describeConsoleError(failure, t, te)
   }
 }
-const PAGE = 50
 
 async function more() {
   const mine = ++turn

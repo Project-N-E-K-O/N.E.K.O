@@ -475,6 +475,7 @@ const messages = {
       counts: { done: 'Done', failed: 'Failed', cancelled: 'Stopped', blocked: 'Stuck', under_way: 'Under way' },
       projects: 'Projects it worked for',
       projectDone: '{done} of {all} done',
+      none: 'It has no record of its own. What a familiar another one started did, and what a copy did, is on the record of the one that started it or that it copies.',
       archived: 'Archived',
       noProject: 'No project',
       jobs: 'What it did',

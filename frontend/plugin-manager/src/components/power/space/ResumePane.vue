@@ -1,6 +1,8 @@
 <template>
   <section class="resume" data-testid="resume-pane">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon data-testid="resume-error" />
+    <!-- One another familiar started, or a copy, that is off the board: it has no record of its own. -->
+    <p v-if="none" class="muted" data-testid="resume-none">{{ t('power.space.resume.none') }}</p>
     <template v-if="resume">
       <dl class="tiles" data-testid="resume-counts">
         <div v-for="name in COUNTS" :key="name" :data-count="name">
@@ -56,7 +58,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getResume } from '@/api/console'
+import { consoleErrorCode, getResume } from '@/api/console'
 import type { FamiliarResume, ResumeEvent, ResumeJob } from '@/api/console'
 import { describeConsoleError, formatTokens } from '../powerFormat'
 
@@ -75,6 +77,8 @@ const more = ref(false)
 const next = ref<number | null>(null)
 const loadingMore = ref(false)
 const error = ref('')
+// It has no record of its own: said so, and not as something that went wrong.
+const none = ref(false)
 let turn = 0
 
 const day = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toLocaleDateString() : '')
@@ -101,22 +105,37 @@ function eventLine(event: ResumeEvent): string {
 
 async function load() {
   const mine = ++turn
+  // As many as are shown are read anew, page by page: a thing of an older page that ended
+  // meanwhile is shown as it stands now, like the counts above it.
+  const shown = jobs.value.length
   try {
-    const answer = await getResume(props.sessionId)
+    const first = await getResume(props.sessionId)
     if (mine !== turn) return
-    resume.value = answer
-    // The first page anew; the older ones that were read stay after it.
-    const fresh = new Set(answer.jobs.map(job => job.id))
-    const kept = jobs.value.filter(job => !fresh.has(job.id))
-    const wasFirstPage = !kept.length
-    jobs.value = [...answer.jobs, ...kept]
-    if (wasFirstPage) {
-      more.value = answer.more
-      next.value = answer.next
+    let page = first
+    const read = [...first.jobs]
+    while (read.length < shown && page.more && page.next !== null) {
+      page = await getResume(props.sessionId, page.next)
+      if (mine !== turn) return
+      const known = new Set(read.map(job => job.id))
+      const fresh = page.jobs.filter(job => !known.has(job.id))
+      if (!fresh.length) break
+      read.push(...fresh)
     }
+    resume.value = first
+    jobs.value = read
+    more.value = page.more
+    next.value = page.next
+    none.value = false
     error.value = ''
   } catch (failure) {
     if (mine !== turn) return
+    if (consoleErrorCode(failure) === 'no_familiar') {
+      resume.value = null
+      jobs.value = []
+      none.value = true
+      error.value = ''
+      return
+    }
     error.value = describeConsoleError(failure, t, te)
   }
 }
@@ -147,6 +166,7 @@ watch(() => [props.sessionId, props.refresh], ([sessionId], before) => {
     more.value = false
     next.value = null
     error.value = ''
+    none.value = false
   }
   void load()
 }, { immediate: true })

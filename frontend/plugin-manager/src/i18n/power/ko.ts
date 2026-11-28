@@ -468,6 +468,7 @@ const messages: PowerMessages = {
       counts: { done: '완료', failed: '실패', cancelled: '중단됨', blocked: '막힘', under_way: '진행 중' },
       projects: '참여한 프로젝트',
       projectDone: '{all}건 중 {done}건 완료',
+      none: '이 사역마에게는 자기 이력이 없어요. 다른 사역마가 시작한 사역마나 사본이 한 일은, 시작한 쪽이나 원본 사역마의 이력에 남아요.',
       archived: '보관됨',
       noProject: '프로젝트 없음',
       jobs: '한 일',
