@@ -3920,6 +3920,18 @@ class WorktreeManager:
             change_by_path = {rel: (rel, kind, added, deleted) for rel, kind, added, deleted in raw_changes}
 
             def _restore_owned_mutations() -> list[str]:
+                failed_temps: list[str] = []
+                for tmp_fs in reversed(lingering_temps):
+                    if _copy_trees._is_definitely_absent(tmp_fs):
+                        continue
+                    tmp_rel = _copy_trees.relative_posix(Path(tmp_fs), project_dir)
+                    if tmp_rel and _copy_trees.has_link_ancestor(project_dir, tmp_rel):
+                        failed_temps.append(tmp_rel)
+                        continue
+                    with contextlib.suppress(OSError):
+                        os.unlink(tmp_fs)
+                    if not _copy_trees._is_definitely_absent(tmp_fs):
+                        failed_temps.append(tmp_rel or tmp_fs)
                 mutated_set = set(mutated_paths)
                 completed_set = set(completed_paths)
                 candidates: list[_Saved] = []
@@ -4002,19 +4014,27 @@ class WorktreeManager:
                         skipped_user_edited.append(entry.name)
                         continue
                     to_restore.append(entry)
-                failed_temps: list[str] = []
-                for tmp_fs in reversed(lingering_temps):
-                    if _copy_trees._is_definitely_absent(tmp_fs):
-                        continue
-                    tmp_rel = _copy_trees.relative_posix(Path(tmp_fs), project_dir)
-                    if tmp_rel and _copy_trees.has_link_ancestor(project_dir, tmp_rel):
-                        failed_temps.append(tmp_rel)
-                        continue
-                    with contextlib.suppress(OSError):
-                        os.unlink(tmp_fs)
-                    if not _copy_trees._is_definitely_absent(tmp_fs):
-                        failed_temps.append(tmp_rel or tmp_fs)
-                failed_restore = [*failed_temps, *_restore(project_dir, to_restore, preserve_nonempty_dirs=True)]
+                def _verify_landed_before_remove(name: str) -> bool:
+                    item = change_by_path.get(name)
+                    if item is None:
+                        return False
+                    return _copy_trees.verify_copy_changes(
+                        project_dir,
+                        [item],
+                        computed["merged_entries"],
+                        computed["merged_contents"],
+                        applied_modes=applied_modes,
+                    )
+
+                failed_restore = [
+                    *failed_temps,
+                    *_restore(
+                        project_dir,
+                        to_restore,
+                        preserve_nonempty_dirs=True,
+                        verify_remove=_verify_landed_before_remove,
+                    ),
+                ]
                 return [*skipped_user_edited, *failed_restore]
 
             try:
@@ -5680,7 +5700,13 @@ def _back_up(root: Path, names: list[str], backup: Path) -> list[_Saved]:
     return saved
 
 
-def _restore(root: Path, saved: list[_Saved], *, preserve_nonempty_dirs: bool = False) -> list[str]:
+def _restore(
+    root: Path,
+    saved: list[_Saved],
+    *,
+    preserve_nonempty_dirs: bool = False,
+    verify_remove: Callable[[str], bool] | None = None,
+) -> list[str]:
     """Put every saved file back as it was; return the ones that could not be."""
     left: list[str] = []
     for entry in saved:
@@ -5691,6 +5717,9 @@ def _restore(root: Path, saved: list[_Saved], *, preserve_nonempty_dirs: bool = 
             target = _fs(root / entry.name)
             try:
                 if _is_file_or_link(target):
+                    if verify_remove is not None and not verify_remove(entry.name):
+                        left.append(entry.name)
+                        continue
                     os.remove(target)
             except OSError:
                 left.append(entry.name)
@@ -5707,7 +5736,7 @@ def _restore(root: Path, saved: list[_Saved], *, preserve_nonempty_dirs: bool = 
             else _restore_one(root, entry)
         ):
             left.append(entry.name)
-        elif entry.was_directory:
+        elif entry.was_directory and entry.name not in left:
             if preserve_nonempty_dirs and (
                 _copy_trees.has_link_ancestor(root, entry.name) or _copy_trees.is_dir_link(root / entry.name)
             ):

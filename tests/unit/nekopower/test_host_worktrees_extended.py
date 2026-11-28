@@ -7484,3 +7484,153 @@ async def test_round39_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert (wt4.path / "img.bin").read_bytes() == b"\x00\x01worktree-orig"
     assert _copy_trees._has_incomplete_rollback(meta4) is False
     await mgr.remove(wt4)
+
+
+async def test_round40_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression coverage for round-40 CodeRabbit findings."""
+    mgr = WorktreeManager()
+
+    # 1. If `deep/` is moved aside and replaced with another directory after `deep/a/` was removed
+    #    during `prepare_conflicts`, rollback detects the directory identity mismatch, does NOT
+    #    recreate `a/` inside the replacement directory, and retains the incomplete-rollback marker.
+    proj1 = tmp_path / "r40_proj1"
+    (proj1 / "deep" / "a").mkdir(parents=True)
+    (proj1 / "deep" / "z").mkdir(parents=True)
+    _write(proj1 / "clash.txt", "base\n")
+    wt1 = await mgr.create(proj1, tmp_path / "r40_wts" / "wt1")
+    (proj1 / "deep" / "a").rmdir()
+    (proj1 / "deep" / "z").rmdir()
+    (proj1 / "deep").rmdir()
+    _write(proj1 / "deep", "proj-deep-file\n")
+    _write(proj1 / "clash.txt", "proj-clash\n")
+    _write(wt1.path / "clash.txt", "wt-clash\n")
+    conf1 = await mgr.merge_back(wt1)
+    assert conf1.status == "conflict"
+
+    orig_rmdir = os.rmdir
+    child_a_fs = os.path.normcase(_copy_trees.fs_path(wt1.path / "deep" / "a"))
+    child_z_fs = os.path.normcase(_copy_trees.fs_path(wt1.path / "deep" / "z"))
+    seen1: list[str] = []
+    swapped1 = {"done": False, "first_removed": ""}
+
+    def swap_deep_on_second_rmdir(path: Any, *args: Any, **kwargs: Any) -> None:
+        norm = os.path.normcase(os.fspath(path))
+        if norm in (child_a_fs, child_z_fs):
+            seen1.append(norm)
+            if len(seen1) == 1:
+                swapped1["first_removed"] = "a" if norm == child_a_fs else "z"
+                return orig_rmdir(path, *args, **kwargs)
+            if len(seen1) == 2 and not swapped1["done"]:
+                swapped1["done"] = True
+                os.rename(_copy_trees.fs_path(wt1.path / "deep"), _copy_trees.fs_path(tmp_path / "r40_moved_deep"))
+                (wt1.path / "deep").mkdir()
+                _write(wt1.path / "deep" / "brand_new.txt", "replacement-dir-file\n")
+                raise OSError(errno.ENOENT, "simulated concurrent directory swap")
+        return orig_rmdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rmdir", swap_deep_on_second_rmdir)
+        with pytest.raises(OSError, match="simulated concurrent directory swap"):
+            await mgr.prepare_conflicts(wt1, conf1)
+    assert swapped1["done"] is True
+    assert not (wt1.path / "deep" / swapped1["first_removed"]).exists(), "must not recreate removed subdir inside replacement dir"
+    assert (wt1.path / "deep" / "brand_new.txt").read_text(encoding="utf-8") == "replacement-dir-file\n"
+    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt1.path)) is True
+    await mgr.remove(wt1)
+
+    # 2. `recover_copy_conflict_resolutions` retries `unremoved_children`:
+    #    (2a) clears verified untouched child once transient EIO clears;
+    #    (2b) stays fail-closed when the child was edited by the user.
+    proj2 = tmp_path / "r40_proj2"
+    _write(proj2 / "d" / "a.txt", "base-a\n")
+    _write(proj2 / "d" / "b.txt", "base-b\n")
+    wt2 = await mgr.create(proj2, tmp_path / "r40_wts" / "wt2")
+    _write(proj2 / "d" / "a.txt", "proj-a\n")
+    shutil.rmtree(wt2.path / "d")
+    _write(wt2.path / "d", "copy-file-d\n")
+    wt2 = await mgr.prepare_conflicts(wt2, await mgr.merge_back(wt2))
+    (wt2.path / "d" / "a.txt").unlink()
+    (wt2.path / "d" / "b.txt").unlink()
+
+    orig_copyfile = shutil.copyfile
+    orig_remove = os.remove
+    copy_calls2 = {"n": 0}
+
+    def fail_second_child_copy2(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+        copy_calls2["n"] += 1
+        if copy_calls2["n"] == 2:
+            raise OSError(errno.EIO, "simulated second child write failure")
+        return orig_copyfile(src, dst, *args, **kwargs)
+
+    def fail_undo_a_remove2(path: Any, *args: Any, **kwargs: Any) -> None:
+        if str(path).endswith("a.txt"):
+            raise OSError(errno.EIO, "transient undo remove EIO")
+        return orig_remove(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "copyfile", fail_second_child_copy2)
+        mp.setattr(os, "remove", fail_undo_a_remove2)
+        with pytest.raises(WorktreeError, match="simulated second child write failure"):
+            await mgr.resolve_conflict(wt2, "d", choose="project")
+    meta2 = _copy_trees.copy_meta_dir(wt2.path)
+    assert _copy_trees._has_incomplete_rollback(meta2) is True
+    assert (wt2.path / "d" / "a.txt").exists()
+    # 2a. Transient EIO cleared and `d/a.txt` still matches journaled identity -> recovery cleans it!
+    _copy_trees.recover_copy_conflict_resolutions(wt2.path)
+    assert not (wt2.path / "d" / "a.txt").exists()
+    assert _copy_trees._has_incomplete_rollback(meta2) is False
+
+    # 2b. Same failure, but user edits `d/a.txt` before recovery -> recovery stays fail-closed!
+    copy_calls2["n"] = 0
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "copyfile", fail_second_child_copy2)
+        mp.setattr(os, "remove", fail_undo_a_remove2)
+        with pytest.raises(WorktreeError, match="simulated second child write failure"):
+            await mgr.resolve_conflict(wt2, "d", choose="project")
+    _write(wt2.path / "d" / "a.txt", "user-edited-a\n")
+    _copy_trees.recover_copy_conflict_resolutions(wt2.path)
+    assert (wt2.path / "d" / "a.txt").read_text(encoding="utf-8") == "user-edited-a\n"
+    assert _copy_trees._has_incomplete_rollback(meta2) is True
+    await mgr.remove(wt2)
+
+    # 3. `_restore` with `verify_remove` preserves an initially-absent file if the user modified it
+    #    between initial candidate selection and `_restore`'s `os.remove`, reporting it in `left`.
+    proj3 = tmp_path / "r40_proj3"
+    _write(proj3 / "keep.txt", "keep\n")
+    wt3 = await mgr.create(proj3, tmp_path / "r40_wts" / "wt3")
+    _write(wt3.path / "added.txt", "wt-added\n")
+    _write(wt3.path / "fail.txt", "wt-fail\n")
+
+    orig_link3 = os.link
+    orig_open3 = os.open
+    orig_restore = worktrees._restore
+    fail_fs = os.path.normcase(_copy_trees.fs_path(proj3 / "fail.txt"))
+    added_fs = os.path.normcase(_copy_trees.fs_path(proj3 / "added.txt"))
+    triggered3 = {"fail": False, "user_edit": False}
+
+    def fail_second_file_link(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
+        if os.path.normcase(os.fspath(dst)) == fail_fs:
+            raise OSError(errno.EPERM, "hard links unsupported")
+        return orig_link3(src, dst, *args, **kwargs)
+
+    def fail_second_file_open(path: Any, *args: Any, **kwargs: Any) -> int:
+        if os.path.normcase(os.fspath(path)) == fail_fs and not triggered3["fail"]:
+            triggered3["fail"] = True
+            raise OSError(errno.EIO, "simulated second file open failure")
+        return orig_open3(path, *args, **kwargs)
+
+    def edit_added_right_before_restore(root: Path, saved: Any, *args: Any, **kwargs: Any) -> list[str]:
+        if not triggered3["user_edit"] and os.path.exists(added_fs):
+            triggered3["user_edit"] = True
+            _write(proj3 / "added.txt", "user-saved-right-before-restore\n")
+        return orig_restore(root, saved, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "link", fail_second_file_link)
+        mp.setattr(os, "open", fail_second_file_open)
+        mp.setattr(worktrees, "_restore", edit_added_right_before_restore)
+        res3 = await mgr.merge_back(wt3)
+    assert triggered3 == {"fail": True, "user_edit": True}
+    assert res3.status == "failed" and "added.txt" in res3.left_changed
+    assert (proj3 / "added.txt").read_text(encoding="utf-8") == "user-saved-right-before-restore\n"
+    await mgr.remove(wt3)

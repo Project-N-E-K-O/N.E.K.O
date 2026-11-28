@@ -2648,6 +2648,15 @@ def prepare_copy_conflicts_sync(
                 _record_owned_file(dst_rel, moved_sha, moved_mode)
                 prep_owned[src_rel] = {"kind": "absent"}
 
+        def _mark_empty_dir_tree(rel_name: str, dir_path: Path) -> None:
+            rec: dict[str, Any] = {"kind": "empty_dir_tree"}
+            with contextlib.suppress(OSError):
+                st = os.lstat(fs_path(dir_path))
+                if st.st_ino > 0:
+                    rec["dev"] = st.st_dev
+                    rec["ino"] = st.st_ino
+            prep_owned[rel_name] = rec
+
         # Write merged / conflict-marked files into the copy.
         for rel, entry in to_write:
             _check_cancelled(cancel_event)
@@ -2662,7 +2671,7 @@ def prepare_copy_conflicts_sync(
                     if os.path.isdir(target) and not is_dir_link(target_path):
                         _rmdir_empty_tree(
                             target_path,
-                            on_before_remove=lambda r=rel: prep_owned.__setitem__(r, {"kind": "empty_dir_tree"}),
+                            on_before_remove=lambda r=rel, p=target_path: _mark_empty_dir_tree(r, p),
                             on_removed=lambda sub, r=rel: prep_removed_dirs.setdefault(r, []).append(sub),
                         )
                         prep_owned[rel] = {"kind": "absent"}
@@ -2705,7 +2714,7 @@ def prepare_copy_conflicts_sync(
                         # Only remove empty directories; never wipe a non-empty user directory.
                         _rmdir_empty_tree(
                             t_path,
-                            on_before_remove=lambda r=rel_name: prep_owned.__setitem__(r, {"kind": "empty_dir_tree"}),
+                            on_before_remove=lambda r=rel_name, p=t_path: _mark_empty_dir_tree(r, p),
                             on_removed=lambda sub, r=rel_name: prep_removed_dirs.setdefault(r, []).append(sub),
                         )
                         prep_owned[rel_name] = {"kind": "absent"}
@@ -2917,13 +2926,25 @@ def prepare_copy_conflicts_sync(
                 if has_link_ancestor(copy_path, rel):
                     raise OSError(f"refusing to roll back through directory link: {rel}")
                 if prep_owned[rel].get("kind") == "empty_dir_tree" and orig_kind == "dir":
-                    if not _is_definitely_absent(dst) and (is_dir_link(dst_path) or not os.path.isdir(dst)):
-                        preserved_paths.append(rel)
-                        rollback_failed = True
-                        exc.add_note(
-                            f"rollback preserved concurrent change at {rel}; pre-preparation backup kept in {prep_backup_dir}"
-                        )
-                        return
+                    if not _is_definitely_absent(dst):
+                        if is_dir_link(dst_path) or not os.path.isdir(dst):
+                            preserved_paths.append(rel)
+                            rollback_failed = True
+                            exc.add_note(
+                                f"rollback preserved concurrent change at {rel}; pre-preparation backup kept in {prep_backup_dir}"
+                            )
+                            return
+                        exp_dev = prep_owned[rel].get("dev")
+                        exp_ino = prep_owned[rel].get("ino")
+                        if isinstance(exp_dev, int) and isinstance(exp_ino, int) and exp_ino > 0:
+                            live_st = os.lstat(dst)
+                            if live_st.st_dev != exp_dev or live_st.st_ino != exp_ino:
+                                preserved_paths.append(rel)
+                                rollback_failed = True
+                                exc.add_note(
+                                    f"rollback preserved replaced directory at {rel}; pre-preparation backup kept in {prep_backup_dir}"
+                                )
+                                return
                     for sub in sorted(set(prep_removed_dirs.get(rel, ())), key=lambda s: s.count("/")):
                         target_rel = rel if not sub else f"{rel}/{sub}"
                         target_sub = copy_path / target_rel
@@ -3485,9 +3506,6 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
         saved_copy = data.get("copy_path")
         if isinstance(saved_copy, str) and saved_copy and not same_path(copy_path, saved_copy):
             continue
-        if data.get("unremoved_children"):
-            # Rollback previously failed to remove newly created children; stay fail-closed.
-            continue
         tx_merge_id = str(data.get("merge_id") or "")
 
         raw_records: list[Any] = []
@@ -3622,6 +3640,16 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
             if not created_ok:
                 continue
 
+        # Any previously recorded `unremoved_children` must still have verified identity entries in
+        # `created_children` so retry only unlinks entries proven to belong to this transaction.
+        raw_unremoved = data.get("unremoved_children")
+        if raw_unremoved is not None:
+            if not isinstance(raw_unremoved, list) or not all(isinstance(item, str) and item for item in raw_unremoved):
+                continue
+            tracked_child_rels = {c_rel for c_rel, _cp, _cs, is_t in validated_created if not is_t}
+            if any(item not in tracked_child_rels for item in raw_unremoved):
+                continue
+
         validated_created_dirs: list[dict[str, Any]] = []
         raw_created_dirs = data.get("created_dirs")
         if raw_created_dirs is not None:
@@ -3726,9 +3754,10 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                     break
             if not children_undone:
                 continue
-            if data.get("created_target") is not None or data.get("created_children"):
+            if data.get("created_target") is not None or data.get("created_children") or data.get("unremoved_children"):
                 data["created_target"] = None
                 data["created_children"] = []
+                data.pop("unremoved_children", None)
                 try:
                     _atomic_write_json(marker, data)
                 except OSError:
@@ -3772,6 +3801,8 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                         remove_tree_safe(tx_dir)
         else:
             # Resolution already committed in unresolved.json: keep created children, delete obsolete backups and temps.
+            if raw_unremoved:
+                continue
             in_copy_ok = True
             for t_path, t_in_copy, t_rel in validated_temps:
                 if not t_in_copy:
