@@ -211,6 +211,19 @@ describe('missing handler', () => {
   })
 })
 
+describe('permission dialog', () => {
+  it('preloads without waiting for the words, so a start never skips the dialog', async () => {
+    await freshI18n()
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const load = vi.spyOn(bundles, 'loadPluginConsentMessages').mockReturnValue(new Promise(() => {}))
+    const { PermissionStartDialog } = await import('@/components/plugin/permissionStartDialog')
+    const module = await PermissionStartDialog.preload()
+    expect(module.default).toBeTruthy()
+    // The words were asked for alongside.
+    expect(load).toHaveBeenCalled()
+  })
+})
+
 describe('messageKeyReady', () => {
   it('resolves a consent key once its words are there, for a one-shot message', async () => {
     const mod = await freshI18n()

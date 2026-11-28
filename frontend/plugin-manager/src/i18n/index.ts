@@ -90,7 +90,11 @@ function retryConsentMessages() {
       const timedOut = error instanceof OptionalModuleError && !error.reloadRequired
       if (timedOut && consentAutoRetries < CONSENT_AUTO_RETRIES) {
         consentAutoRetries++
-        setTimeout(retryConsentMessages, CONSENT_RETRY_MS)
+        // The timer may fire a little before the pause's end by the clock.
+        setTimeout(() => {
+          consentRetryAfter = 0
+          retryConsentMessages()
+        }, CONSENT_RETRY_MS)
       }
     })
     .finally(() => {
