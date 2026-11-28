@@ -91,10 +91,24 @@ function normalizeCustomAsrUrl(rawUrl) {
     return `${parts.protocol}//${userinfo}${parts.host}${path}${parts.search}`;
 }
 
+// What sameAsrEndpoint compares. URL() has already folded the scheme and host
+// case and dropped a default port; like utils/http/url.py endpoint_identity,
+// one trailing dot on a DNS name is the same host (only one: "host.." is not).
+function asrEndpointIdentity(rawUrl) {
+    const normalized = normalizeCustomAsrUrl(rawUrl);
+    if (!normalized) return String(rawUrl || '').trim();
+    const parts = new URL(normalized);
+    const userinfo = parts.username
+        ? `${parts.username}${parts.password ? ':' + parts.password : ''}@`
+        : '';
+    const host = parts.hostname.replace(/\.$/, '');
+    const port = parts.port ? `:${parts.port}` : '';
+    return `${parts.protocol}//${userinfo}${host}${port}${parts.pathname}${parts.search}`;
+}
+
 function sameAsrEndpoint(left, right) {
-    const a = normalizeCustomAsrUrl(left) || String(left || '').trim();
-    const b = normalizeCustomAsrUrl(right) || String(right || '').trim();
-    return Boolean(a) && a === b;
+    const a = asrEndpointIdentity(left);
+    return Boolean(a) && a === asrEndpointIdentity(right);
 }
 
 function isMaskedAsrKey(value) {
@@ -486,6 +500,9 @@ function initAsrSlotSettings() {
         // Bubbling listeners run after the field's own handlers have stored the new key.
         document.addEventListener('input', dropStaleAsrSlotTestResult);
         document.addEventListener('change', dropStaleAsrSlotTestResult);
+        // Keys written into the Key Book from code (the Core key, after its
+        // debounce) fire no input event.
+        document.addEventListener('neko:key-book-synced', dropStaleAsrSlotTestResult);
         _asrSlotStaleResultListening = true;
     }
     updateAsrSlotHint();

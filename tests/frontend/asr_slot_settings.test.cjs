@@ -147,6 +147,24 @@ test('a custom endpoint keeps its masked key only at the saved address', () => {
     assert.match(env.context.validateAsrSlotSettings(), /http/);
 });
 
+test('a masked key follows the same endpoint rule as the server', () => {
+    // utils/http/url.py endpoint_identity: one trailing dot on a DNS name is
+    // the same host, a default port is no port; anything else is another one.
+    const env = setup();
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'custom', asrModelUrl: 'http://asr.example:8081/v1', asrModelId: 'gigaam-v3', asrModelApiKey: MASK });
+    for (const same of ['http://asr.example.:8081/v1', 'http://ASR.Example.:8081/v1/']) {
+        env.elements.asrModelUrl.value = same;
+        assert.equal(env.context.validateAsrSlotSettings(), null, same);
+    }
+    for (const other of ['http://asr.example..:8081/v1', 'http://asr.example.:8082/v1', 'http://asr.example.:8081/v2', 'http://asr.example.:8081/v1?tenant=b']) {
+        env.elements.asrModelUrl.value = other;
+        assert.match(env.context.validateAsrSlotSettings(), /Key/, other);
+    }
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'custom', asrModelUrl: 'https://asr.example/v1', asrModelId: 'gigaam-v3', asrModelApiKey: MASK });
+    env.elements.asrModelUrl.value = 'https://asr.example.:443/v1';
+    assert.equal(env.context.validateAsrSlotSettings(), null);
+});
+
 test('model picker asks the server for ASR-tagged models', () => {
     const env = setup({ book: { openai: 'book-key' } });
     assert.equal(env.context.resolveAsrModelPickerRequest().reason, 'follow');
@@ -256,6 +274,29 @@ test('a test result goes away when the Key Book key it used changes', async () =
 
     book.qwen = 'key-2';
     env.fireOnPage('input');
+    assert.equal(result.textContent, '');
+    assert.equal(result.dataset.state, '');
+});
+
+test('a key written into the Key Book from code clears the result it made stale', async () => {
+    // The Core key reaches the Key Book only after a debounce, through
+    // syncKeyToBook: the input event fires while the book still holds the
+    // old key, and the write itself fires none, only neko:key-book-synced.
+    const book = { qwen: 'key-1', openai: 'key-o' };
+    const env = setup({ book, fetchResult: { success: true } });
+    choose(env, 'qwen');
+    await env.context.testAsrSlotConnectivity();
+    const result = env.elements.asrSlotTestResult;
+    assert.equal(result.dataset.state, 'ok');
+
+    env.fireOnPage('input');  // typing in the Core key field, not synced yet
+    assert.equal(result.dataset.state, 'ok');
+    book.openai = 'key-o2';   // another vendor's key synced: not this result's
+    env.fireOnPage('neko:key-book-synced');
+    assert.equal(result.dataset.state, 'ok');
+
+    book.qwen = 'key-2';
+    env.fireOnPage('neko:key-book-synced');
     assert.equal(result.textContent, '');
     assert.equal(result.dataset.state, '');
 });

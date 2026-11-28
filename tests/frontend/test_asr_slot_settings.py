@@ -174,3 +174,32 @@ def test_asr_test_result_goes_away_when_its_key_book_key_changes(mock_page, runn
     mock_page.locator("#keyBookInput_qwen").fill("sk-qwen-new")
     expect(result).to_have_attribute("data-state", "")
     expect(result).to_have_text("")
+
+
+@pytest.mark.frontend
+def test_asr_test_result_goes_away_when_the_core_key_it_used_changes(mock_page, running_server):
+    # Core and slot on the same vendor: the Core key reaches the Key Book only
+    # after its debounce, written from code with no input event of its own.
+    tests = []
+    mock_page.route(
+        "**/api/config/test_asr_connectivity",
+        lambda route: tests.append(json.loads(route.request.post_data)) or route.fulfill(json={"success": True}),
+    )
+    _open(mock_page, running_server, {
+        **_FOLLOW_SLOT, "coreApi": "qwen", "assistApi": "qwen", "api_key": "sk-qwen-old",
+    })
+    mock_page.wait_for_selector("#keyBookInput_qwen", state="attached", timeout=10000)
+    _choose_asr_vendor(mock_page, "qwen")
+
+    mock_page.evaluate("testAsrSlotConnectivity()")
+    result = mock_page.locator("#asrSlotTestResult")
+    expect(result).to_have_attribute("data-state", "ok")
+    assert tests[-1]["api_key"] == "sk-qwen-old"
+
+    core_key = mock_page.locator("#apiKeyInput")
+    core_key.click()
+    core_key.press("Control+A")
+    core_key.press_sequentially("sk-qwen-new")
+    expect(result).to_have_attribute("data-state", "")
+    expect(result).to_have_text("")
+    assert mock_page.evaluate("getEffectiveAssistKey('qwen', null, {useTokenPlan: false})") == "sk-qwen-new"

@@ -1406,6 +1406,12 @@ function syncKeyToBook(providerKey, keyValue, sourceInput = null) {
             }
         }
         attachMaskBehavior(input);
+        // Written from code, so no input/change event fires (and the Core key
+        // arrives here only after its debounce): tell whoever reads the Key
+        // Book. Its own event, so the many input/change listeners do not run.
+        if (typeof CustomEvent === 'function') {
+            document.dispatchEvent(new CustomEvent('neko:key-book-synced', { detail: { providerKey } }));
+        }
     }
 }
 
