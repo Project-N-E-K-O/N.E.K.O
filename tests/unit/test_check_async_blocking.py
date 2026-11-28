@@ -252,6 +252,119 @@ def test_facade_qualified_atomic_write_is_flagged_directly_and_transitively():
     assert "persist_staged_pack" in transitive_hits[0][2]
 
 
+def test_function_local_atomic_alias_does_not_bleed_to_other_functions():
+    """A function-local ``atomic_write_* as <name>`` import must not flag
+    unrelated calls with the same name in sibling or enclosing functions."""
+    out = _violations("""
+    def persist_sync(path, payload):
+        from utils.file_utils import atomic_write_json as write
+        write(path, payload)
+
+    def unrelated_sync(buf):
+        write(buf)
+
+    async def sibling_handler(buf):
+        write(buf)
+        unrelated_sync(buf)
+
+    async def nested_worker_handler(path, payload, buf):
+        def worker():
+            from utils.file_utils import atomic_write_json as write
+            write(path, payload)
+        await asyncio.to_thread(worker)
+        write(buf)
+    """)
+    assert out == []
+
+
+def test_function_local_atomic_alias_is_flagged_in_same_and_nested_scope():
+    """Local aliases still catch direct calls in the defining coroutine,
+    nested coroutines closing over them, and depth-1 sync helpers."""
+    out = _violations("""
+    def persist_sync(path, payload):
+        from utils.file_utils import atomic_write_json as write
+        write(path, payload)
+
+    async def direct_local(path, payload):
+        from utils.file_utils import atomic_write_json as write
+        write(path, payload)
+
+    async def closure_local(path, payload):
+        from utils.file_utils import atomic_write_json as write
+        async def inner():
+            write(path, payload)
+        await inner()
+
+    async def transitive_local(path, payload):
+        persist_sync(path, payload)
+    """)
+    assert len(out) == 3
+    msgs = [msg for _, _, msg in out]
+    assert sum("atomic_write_json" in m for m in msgs) == 3
+    assert any("persist_sync" in m for m in msgs)
+
+
+def test_function_local_facade_alias_does_not_bleed_to_sibling_functions():
+    """A lazy ``from . import service as _svc`` inside one method must not
+    turn an unrelated ``_svc.atomic_write_bytes`` in another method into a hit."""
+    files = {
+        Path("services/knowledge/service.py"): textwrap.dedent("""
+            from utils.file_utils import atomic_write_bytes
+        """),
+        Path("services/knowledge/_service_jobs.py"): textwrap.dedent("""
+            def persist_staged_pack(path, raw):
+                from . import service as _svc
+                _svc.atomic_write_bytes(path, raw)
+
+            async def sibling(_svc, path, raw):
+                _svc.atomic_write_bytes(path, raw)
+        """),
+    }
+    parsed = [(p, src, ast.parse(src)) for p, src in files.items()]
+    atomic_modules = MOD._collect_atomic_exporting_modules(parsed)
+    jobs_path = Path("services/knowledge/_service_jobs.py")
+    jobs_tree = parsed[1][2]
+    aliases = MOD._collect_atomic_write_aliases(
+        jobs_tree, path=jobs_path, atomic_modules=atomic_modules,
+    )
+    hits = MOD.check_file(
+        jobs_path,
+        files[jobs_path],
+        jobs_tree,
+        atomic_aliases=aliases,
+    )
+    assert hits == []
+
+
+def test_disk_reexport_cycle_does_not_poison_cache(tmp_path, monkeypatch):
+    """When module B imports ``*`` from cyclic sibling A before importing
+    ``atomic_write_json``, probing B first must not permanently cache A as False."""
+    (tmp_path / "mod_b.py").write_text(
+        "from mod_a import *\nfrom utils.file_utils import atomic_write_json\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "mod_a.py").write_text(
+        "from mod_b import *\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "dead_a.py").write_text(
+        "from dead_b import *\n",
+        encoding="utf-8",
+    )
+    (tmp_path / "dead_b.py").write_text(
+        "from dead_a import *\n",
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(MOD, "REPO_ROOT", tmp_path)
+    cache: dict[str, bool] = {}
+
+    assert MOD._module_reexports_atomic_write("mod_b", cache) is True
+    assert MOD._module_reexports_atomic_write("mod_a", cache) is True
+    assert MOD._module_reexports_atomic_write("dead_a", cache) is False
+    assert cache["dead_a"] is False
+    assert cache["dead_b"] is False
+
+
 def test_the_offloaded_form_is_not_flagged():
     out = _violations('''
     def save_storage_policy(policy):

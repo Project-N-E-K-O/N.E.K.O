@@ -2126,7 +2126,7 @@ def get_fact_extraction_group_source_addendum(lang: str = "zh") -> str:
 # Batch extraction for /scoped_history segments: one LLM call processes multiple speakers'
 # message segments, returning one object per segment: {"segment":n,"facts":[...]}.
 # Structured segment ownership, rather than per-fact segment numbers, provides two guarantees
-# enforced by memory/facts.py::extract_facts_batch:
+# enforced by memory/facts/extraction.py::extract_facts_batch:
 #   1. Nonempty facts always have ownership from enclosing segment objects;
 #      omitted per-fact fields cannot silently erase someone's content.
 #   2. Explicit coverage: absent output segments mean failed extraction requiring retry,

@@ -33,7 +33,7 @@ logger = logging.getLogger("neko.facts_sync")
 # ---- tunables ----
 SYNC_INTERVAL_SEC = 5 * 60  # 5 min
 BATCH_SIZE = 50
-# NEKO scores importance as 0-10 integers (memory/facts.py safe_importance defaults to 5);
+# NEKO scores importance as 0-10 integers (memory/facts/_shared.py safe_importance defaults to 5);
 # Servers schema requires [0,1] floats. Use NEKO's threshold 5 (medium or higher),
 # normalizing to [0,1] in _select_unsynced_facts before pushing.
 MIN_IMPORTANCE = 5.0  # NEKO's 0-10 scale; the server also checks importance >=0.3 after normalization.

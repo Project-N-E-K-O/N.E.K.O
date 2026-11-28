@@ -39,7 +39,7 @@ import unicodedata
 
 logger = get_module_logger(__name__, "Memory")
 
-# Two thresholds for ``token_overlap`` (consumed by Stage-2 in memory/facts.py).
+# Two thresholds for ``token_overlap`` (consumed by Stage-2 in memory/facts/write_pipeline.py).
 #
 # 0.25 is the lower bound worth showing an LLM, **not** the duplicate threshold. Measurements
 # cannot separate semantics: '养了一只猫' vs '养了一只狗' scores 0.87 (keep both), whereas
