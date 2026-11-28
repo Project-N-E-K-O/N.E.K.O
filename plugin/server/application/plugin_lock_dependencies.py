@@ -101,8 +101,10 @@ class _Task:
     plugin_dir: Path
     state: TaskState = "planning"
     phase: str | None = None
-    lock_sha256: str | None = None
-    packages: list[LockedPackage] = field(default_factory=list)
+    # The lock digest and the package list it produced, published together
+    # in one assignment: a status read can never pair one plan's list with
+    # another plan's digest (which the user would then confirm).
+    plan: tuple[str | None, tuple[LockedPackage, ...]] = (None, ())
     error_code: ErrorCode | None = None
     error_detail: str | None = None
     download: tuple[int | None, int | None] | None = None
@@ -114,19 +116,27 @@ class _Task:
     # same path without it belongs to a plugin directory that replaced ours.
     staging_token: str | None = None
 
+    @property
+    def lock_sha256(self) -> str | None:
+        return self.plan[0]
+
+    @property
+    def packages(self) -> tuple[LockedPackage, ...]:
+        return self.plan[1]
+
     def as_dict(self) -> dict[str, object]:
-        # State before packages: the worker publishes packages (and the lock
-        # digest) first, then the state, so a state read here never comes
-        # with an older, empty list. Each field is read once.
+        # State before the plan: the worker publishes the plan first, then
+        # the state, so a state read here never comes with an older, empty
+        # list. Each is read once; the plan is one (digest, list) pair.
         state, phase = self.state, self.phase
-        packages = self.packages
+        lock_digest, packages = self.plan
         sizes = [package.size for package in packages]
         known = [size for size in sizes if size is not None]
         return {
             "plugin_id": self.plugin_id,
             "state": state,
             "phase": phase,
-            "lock_sha256": self.lock_sha256,
+            "lock_sha256": lock_digest,
             "packages": [
                 {"name": package.name, "version": package.version, "size": package.size}
                 for package in packages
@@ -348,8 +358,7 @@ def _plan_sync(task: _Task, runtime: ToolRuntime, deadline: float) -> None:
     output = (result.stderr or "") + "\n" + (result.stdout or "")
     if result.returncode:
         raise _Failure(_classify(output), _detail(result))
-    task.packages = locked_wheel_sizes(lock_data, parse_install_plan(output))
-    task.lock_sha256 = digest
+    task.plan = (digest, tuple(locked_wheel_sizes(lock_data, parse_install_plan(output))))
 
 
 def _swap_in(plugin_dir: Path, staging: Path) -> None:
@@ -483,6 +492,11 @@ async def _refresh_registry(plugin_id: str) -> None:
 
 async def _execute(task: _Task, *, install: bool) -> None:
     try:
+        if not await asyncio.to_thread(dependencies_pending, task.plugin_dir):
+            # Another request installed them between this one's check and its
+            # task starting: nothing to plan, download or swap again.
+            task.state, task.phase = "completed", None
+            return
         if install and task.lock_sha256 is not None:
             # The lock may have changed since the user saw the plan (an upgrade): plan it again.
             try:
@@ -592,7 +606,7 @@ async def request_dependency_install(plugin_id: str, *, confirm_lock_sha256: str
             install = False
         task.confirmed_lock_sha256 = confirm_lock_sha256
         if not install:
-            task.lock_sha256 = None
+            task.plan = (None, ())
         _tasks[plugin_id] = task
         task.runner = asyncio.create_task(_execute(task, install=install), name=f"plugin-deps-{plugin_id}")
     return task.as_dict()

@@ -279,6 +279,7 @@ def _developer_uv(cmd, **_kwargs):
 def test_source_returns_current_interpreter_without_preparing(root, monkeypatch):
     monkeypatch.setattr(module, "_is_packaged", lambda: False)
     monkeypatch.setattr(module, "_source_uv", lambda: "/developer/bin/uv")
+    monkeypatch.setattr(module, "_source_uv_candidates", lambda: ["/developer/bin/uv"])
     monkeypatch.setattr(module, "_run_command", _developer_uv)
     result = _prepare(_developer_uv)
     assert result.python == sys.executable
@@ -293,6 +294,7 @@ def test_source_returns_current_interpreter_without_preparing(root, monkeypatch)
 def test_source_environment_keeps_the_developers_uv_settings(root, monkeypatch):
     monkeypatch.setattr(module, "_is_packaged", lambda: False)
     monkeypatch.setattr(module, "_source_uv", lambda: "/developer/bin/uv")
+    monkeypatch.setattr(module, "_source_uv_candidates", lambda: ["/developer/bin/uv"])
     monkeypatch.setattr(module, "_run_command", _developer_uv)
     monkeypatch.setenv("UV_INDEX_URL", "https://mirror.invalid/simple")
     assert _prepare(_developer_uv).env["UV_INDEX_URL"] == "https://mirror.invalid/simple"
@@ -302,6 +304,7 @@ def test_source_without_uv_downloads_the_pinned_uv_and_keeps_its_interpreter(roo
     # pip cannot install from uv.lock, so a source checkout no longer falls back to it.
     monkeypatch.setattr(module, "_is_packaged", lambda: False)
     monkeypatch.setattr(module, "_source_uv", lambda: None)
+    monkeypatch.setattr(module, "_source_uv_candidates", lambda: [])
     pypi = FakeRelease().install(monkeypatch)
     assert module.read_tool_runtime_status().uv is None
 
@@ -329,6 +332,7 @@ def test_source_without_uv_downloads_the_pinned_uv_and_keeps_its_interpreter(roo
 def test_source_downloads_again_when_the_cached_uv_is_damaged(root, monkeypatch):
     monkeypatch.setattr(module, "_is_packaged", lambda: False)
     monkeypatch.setattr(module, "_source_uv", lambda: None)
+    monkeypatch.setattr(module, "_source_uv_candidates", lambda: [])
     pypi = FakeRelease().install(monkeypatch)
     cached = module.cached_uv_path()
     _write_executable(cached, b"garbage")
@@ -349,6 +353,7 @@ def test_source_downloads_again_when_the_cached_uv_is_damaged(root, monkeypatch)
 def test_source_without_uv_falls_back_to_an_installed_uv_when_the_download_fails(root, monkeypatch):
     monkeypatch.setattr(module, "_is_packaged", lambda: False)
     monkeypatch.setattr(module, "_source_uv", lambda: None)
+    monkeypatch.setattr(module, "_source_uv_candidates", lambda: [])
     FakeRelease(fail=True).install(monkeypatch)
     monkeypatch.setattr(module, "_system_uv_candidates", lambda: ["/home/dev/.local/bin/uv"])
 
@@ -361,6 +366,7 @@ def test_source_without_uv_falls_back_to_an_installed_uv_when_the_download_fails
 def test_source_without_any_uv_reports_the_download_failure(root, monkeypatch):
     monkeypatch.setattr(module, "_is_packaged", lambda: False)
     monkeypatch.setattr(module, "_source_uv", lambda: None)
+    monkeypatch.setattr(module, "_source_uv_candidates", lambda: [])
     FakeRelease(fail=True).install(monkeypatch)
 
     with pytest.raises(module.ToolRuntimeError) as caught:
@@ -373,6 +379,7 @@ def test_source_with_an_old_uv_on_path_uses_the_pinned_one(root, monkeypatch):
     # An old uv would reject flags the lock install passes (--no-default-groups...).
     monkeypatch.setattr(module, "_is_packaged", lambda: False)
     monkeypatch.setattr(module, "_source_uv", lambda: "/usr/bin/uv")
+    monkeypatch.setattr(module, "_source_uv_candidates", lambda: ["/usr/bin/uv"])
     pypi = FakeRelease().install(monkeypatch)
 
     result = _prepare(FakeUv(root, versions={"/usr/bin/uv": "0.4.0"}))
@@ -1264,6 +1271,7 @@ def test_tool_env_drops_variables_that_redirect_python_or_its_environment(root):
 def test_source_environment_keeps_python_settings(root, monkeypatch):
     monkeypatch.setattr(module, "_is_packaged", lambda: False)
     monkeypatch.setattr(module, "_source_uv", lambda: "/developer/bin/uv")
+    monkeypatch.setattr(module, "_source_uv_candidates", lambda: ["/developer/bin/uv"])
     monkeypatch.setattr(module, "_run_command", _developer_uv)
     monkeypatch.setenv("VIRTUAL_ENV", "/developer/venv")
     assert module.prepare_tool_runtime(cancel=threading.Event(), deadline=time.monotonic() + 60).env["VIRTUAL_ENV"] == (
@@ -1724,6 +1732,7 @@ def test_digests_of_another_uv_release_download_nothing(root, monkeypatch):
 def test_source_preparation_failure_is_a_tool_runtime_error(root, monkeypatch, tmp_path):
     monkeypatch.setattr(module, "_is_packaged", lambda: False)
     monkeypatch.setattr(module, "_source_uv", lambda: None)
+    monkeypatch.setattr(module, "_source_uv_candidates", lambda: [])
     blocker = tmp_path / "not-a-dir"
     blocker.write_text("", encoding="utf-8")
     monkeypatch.setattr(module, "tools_root", lambda: blocker / "tools")  # mkdir raises OSError
@@ -1732,3 +1741,13 @@ def test_source_preparation_failure_is_a_tool_runtime_error(root, monkeypatch, t
         _prepare(_no_runner)
     assert caught.value.code == "internal_error"
 
+
+
+
+def test_source_tries_uv_then_path_and_skips_an_old_uv(root, monkeypatch):
+    monkeypatch.setattr(module, "_is_packaged", lambda: False)
+    monkeypatch.setattr(module, "_source_uv_candidates", lambda: ["/old/uv", "/path/uv"])
+
+    result = _prepare(FakeUv(root, versions={"/old/uv": "0.4.0", "/path/uv": "0.14.0"}))
+
+    assert result.uv == "/path/uv"  # $UV too old: the one on PATH, not a download

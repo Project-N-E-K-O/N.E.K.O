@@ -127,6 +127,11 @@ function apply(next: PythonDependencyStatus) {
     status.value = retryable()
     return
   }
+  if (next.state === 'completed' && next.pending) {
+    // Installed, but the plugin changed since (an upgrade with a new lock): not ready to start.
+    status.value = retryable('lock_changed')
+    return
+  }
   status.value = next
   if (next.state === 'completed' || (next.state === null && !next.pending)) {
     // Installed (here, or by an earlier task): the caller starts the plugin.

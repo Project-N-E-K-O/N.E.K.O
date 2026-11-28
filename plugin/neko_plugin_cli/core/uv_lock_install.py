@@ -68,10 +68,13 @@ DEFAULT_PYPI_INDEX_URL = "https://pypi.org/simple"
 # one index given to lock_install_env(), so which index uv uses never depends
 # on which of these happened to be set.
 _INDEX_ENV_VARS = frozenset({
-    "UV_INDEX", "UV_INDEX_URL", "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL",
-    "UV_FIND_LINKS", "UV_NO_INDEX", "UV_INDEX_STRATEGY",
+    "UV_DEFAULT_INDEX", "UV_EXTRA_INDEX_URL", "UV_FIND_LINKS", "UV_NO_INDEX",
+    # Routes PyTorch-family packages to another index, past UV_DEFAULT_INDEX.
+    "UV_TORCH_BACKEND",
     "PIP_INDEX_URL", "PIP_EXTRA_INDEX_URL", "PIP_FIND_LINKS", "PIP_NO_INDEX",
 })
+# UV_INDEX, UV_INDEX_URL, UV_INDEX_STRATEGY and the per-index UV_INDEX_<NAME>_* settings.
+_INDEX_ENV_PREFIX = "UV_INDEX"
 
 # uv prints one "+ name==version" line per package it would install / installed.
 _PLAN_LINE_RE = re.compile(r"^\s*\+\s+([A-Za-z0-9][A-Za-z0-9._-]*)==(\S+)\s*$")
@@ -150,7 +153,10 @@ def lock_install_env(base: Mapping[str, str], index_url: str) -> dict[str, str]:
     them in effect, which is how the index reaches uv. Any other index
     setting in ``base`` is dropped (compared case-insensitively, as Windows does).
     """
-    env = {name: value for name, value in base.items() if name.upper() not in _INDEX_ENV_VARS}
+    env = {
+        name: value for name, value in base.items()
+        if name.upper() not in _INDEX_ENV_VARS and not name.upper().startswith(_INDEX_ENV_PREFIX)
+    }
     env["UV_DEFAULT_INDEX"] = index_url
     env["NO_COLOR"] = "1"
     return env

@@ -289,3 +289,12 @@ def test_lock_edited_in_place_marks_the_vendor_stale(tmp_path):
     assert lock_install.lock_vendor_stale(plugin) is False
     (plugin / "uv.lock").write_text("version = 1\n# edited\n", encoding="utf-8")
     assert lock_install.lock_vendor_stale(plugin) is True
+
+
+
+def test_install_env_drops_every_index_routing_variable():
+    env = lock_install.lock_install_env({
+        "UV_TORCH_BACKEND": "cu126", "UV_INDEX_PRIVATE_USERNAME": "u", "UV_INDEX_STRATEGY": "unsafe-best-match",
+        "UV_CACHE_DIR": "/c",
+    }, "https://pypi.org/simple")
+    assert set(env) == {"UV_CACHE_DIR", "UV_DEFAULT_INDEX", "NO_COLOR"}

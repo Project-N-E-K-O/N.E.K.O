@@ -324,13 +324,20 @@ def _source_runtime(uv: str) -> ToolRuntime:
     return ToolRuntime(sys.executable, uv, _with_utf8(git_env()), None, False)
 
 
+def _source_uv_candidates() -> list[str]:
+    """The developer's uv: ``$UV`` (``uv run`` exports its own path), then PATH. No child process."""
+    found: list[str] = []
+    for candidate in (os.environ.get("UV"), "uv"):
+        path = shutil.which(candidate) if candidate else None
+        if path and os.path.abspath(path) not in found:
+            found.append(os.path.abspath(path))
+    return found
+
+
 def _source_uv() -> str | None:
     # Same rules as the CLI's deps command: `uv run` exports its own path as UV.
-    for candidate in (os.environ.get("UV"), "uv"):
-        found = shutil.which(candidate) if candidate else None
-        if found:
-            return os.path.abspath(found)
-    return None
+    candidates = _source_uv_candidates()
+    return candidates[0] if candidates else None
 
 
 def _cached_source_uv() -> str | None:
@@ -1276,11 +1283,11 @@ def prepare_tool_runtime(
     """
     if not _is_packaged():
         runner = run_command or _run_command
-        source_uv = _source_uv()
-        # An older uv on PATH may lack flags tooling relies on (--no-default-groups...):
-        # use it only when it is at least the pinned release, else prepare the pinned one.
-        if source_uv is not None and _uv_version(source_uv, runner, _with_utf8(git_env()), cancel, deadline):
-            return _source_runtime(source_uv)
+        # An older uv may lack flags tooling relies on (--no-default-groups...):
+        # $UV, then PATH, each only when at least the pinned release; else the pinned one.
+        for source_uv in _source_uv_candidates():
+            if _uv_version(source_uv, runner, _with_utf8(git_env()), cancel, deadline):
+                return _source_runtime(source_uv)
         try:
             uv = _prepare_source_uv(runner, _Reporter(progress), cancel, deadline)
         except ToolRuntimeError:

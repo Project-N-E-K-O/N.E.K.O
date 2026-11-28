@@ -491,7 +491,7 @@ def test_registry_refresh_failure_after_the_swap_still_completes(uv, plugin_dir,
 
 def test_status_reads_the_package_list_once():
     task = deps._Task("demo", Path("."))
-    task.packages = [lock_install.LockedPackage("a", "1", 10), lock_install.LockedPackage("b", "1", None)]
+    task.plan = ("a" * 64, (lock_install.LockedPackage("a", "1", 10), lock_install.LockedPackage("b", "1", None)))
 
     status = task.as_dict()
 
@@ -506,10 +506,10 @@ def test_status_never_pairs_awaiting_confirmation_with_an_empty_list():
 
         def __getattribute__(self, name):
             value = object.__getattribute__(self, name)
-            if name == "packages" and not object.__getattribute__(self, "published"):
-                # The worker publishes right after this read returned the old list.
+            if name == "plan" and not object.__getattribute__(self, "published"):
+                # The worker publishes right after this read returned the old plan.
                 object.__setattr__(self, "published", True)
-                object.__setattr__(self, "packages", [lock_install.LockedPackage("a", "1", 10)])
+                object.__setattr__(self, "plan", ("b" * 64, (lock_install.LockedPackage("a", "1", 10),)))
                 object.__setattr__(self, "state", "awaiting_confirmation")
             return value
 
@@ -567,3 +567,38 @@ def test_a_ready_runtime_reports_no_tools_phase(uv, plugin_dir, monkeypatch):
     asyncio.run(_run(planned["lock_sha256"]))
 
     assert len(phases) == 2 and not any(str(phase).startswith("tools") for phase in phases)
+
+
+
+def test_status_pairs_the_digest_with_the_list_it_produced():
+    """A plan recomputed between reads can never show plan A's list with plan B's digest."""
+    task = deps._Task("demo", Path("."))
+    task.plan = ("a" * 64, (lock_install.LockedPackage("old", "1", 1),))
+
+    class Swapping(deps._Task):
+        def __getattribute__(self, name):
+            value = object.__getattribute__(self, name)
+            if name == "plan":
+                object.__setattr__(self, "plan", ("b" * 64, (lock_install.LockedPackage("new", "2", 2),)))
+            return value
+
+    racing = Swapping("demo", Path("."))
+    racing.plan = task.plan
+    status = racing.as_dict()
+
+    assert (status["lock_sha256"], [p["name"] for p in status["packages"]]) in (
+        ("a" * 64, ["old"]), ("b" * 64, ["new"]),
+    )
+
+
+
+def test_a_task_started_after_another_install_finished_does_nothing(uv, plugin_dir):
+    planned = asyncio.run(_run())
+    asyncio.run(_run(planned["lock_sha256"]))
+    commands = len(uv.commands)
+
+    # A request that saw "pending" just before the other install finished.
+    task = deps._Task("demo", plugin_dir)
+    asyncio.run(deps._execute(task, install=False))
+
+    assert task.state == "completed" and len(uv.commands) == commands

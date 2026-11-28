@@ -831,8 +831,13 @@ def _resolve_registered_config_path_sync(plugin_meta: dict[str, object] | None) 
 def _lock_dependencies_pending(plugin_dir: Path, missing: bool) -> bool:
     """Missing dependencies that install from uv.lock, or a lock-installed vendor/
     made for another Python (the host was updated; its compiled wheels may not load)."""
+    from plugin.core.registry import is_builtin_plugin_dir
+
     try:
-        return lock_install_applies(plugin_dir) and (missing or lock_vendor_stale(plugin_dir))
+        return (
+            lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
+            and (missing or lock_vendor_stale(plugin_dir))
+        )
     except OSError:
         return False
 

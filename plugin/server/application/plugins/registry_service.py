@@ -961,7 +961,9 @@ def _validate_plugin_runtime_source_sync(
     module_path, class_name = entry.split(":", 1)
     if dependencies_pending:
         # Its dependencies install from uv.lock on first start; importing it
-        # before that can only fail on them. The manifest and entry are checked.
+        # before that can only fail on them. Only the manifest and the entry
+        # string's form ("module:Class") are checked; the module and class
+        # are first loaded, and checked, when it starts.
         return
     try:
         scan_plugin_metadata_isolated(

@@ -258,4 +258,20 @@ describe('PluginDependencyDialog', () => {
     store.finish(true)
     await expect(result).resolves.toBe(true)
   })
+
+  it('a completed install for a plugin that changed since is not reported as ready', async () => {
+    vi.useFakeTimers()
+    api.requestPythonDependencyInstall.mockResolvedValue({ ...awaiting, state: 'installing' })
+    const { root, store, result } = mount()
+    await flush()
+
+    api.getPythonDependencies.mockResolvedValue({ ...awaiting, state: 'completed', pending: true })
+    await vi.advanceTimersByTimeAsync(1100)
+    await flush()
+
+    expect(store.active).not.toBeNull()
+    expect(root.textContent).toContain('pythonDependencies.errors.lock_changed')
+    store.finish(false)
+    await expect(result).resolves.toBe(false)
+  })
 })

@@ -4560,3 +4560,24 @@ def test_registry_flags_a_stale_lock_installed_vendor_without_missing_dependenci
     (shipped / "vendor" / "dep.py").write_text("", encoding="utf-8")
     (shipped / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     assert lock_dependencies_stale(shipped) is False
+
+
+
+@pytest.mark.plugin_unit
+def test_builtin_plugin_with_a_lock_keeps_the_missing_path(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """The install endpoint refuses built-in plugins, so they are never shown as pending."""
+    import plugin.settings as settings
+    from plugin.core.registry import lock_dependencies_stale, missing_dependencies_error_type
+    from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
+
+    builtin_root = tmp_path / "builtin"
+    plugin_dir = builtin_root / "demo"
+    plugin_dir.mkdir(parents=True)
+    (plugin_dir / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    monkeypatch.setattr(settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+
+    assert missing_dependencies_error_type(plugin_dir) == "MissingPythonDependencies"
+    assert module._lock_dependencies_pending(plugin_dir, True) is False
+    (plugin_dir / "vendor").mkdir()
+    lock_install.write_lock_marker(plugin_dir / "vendor", "f" * 64)
+    assert lock_dependencies_stale(plugin_dir) is False

@@ -206,10 +206,21 @@ def missing_dependencies_error_type(plugin_dir: Path) -> str:
     from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies
 
     try:
-        applies = lock_install_applies(plugin_dir)
+        # Built-in plugins keep the old path: the install endpoint refuses them.
+        applies = lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
     except OSError:
         applies = False
     return PYTHON_DEPENDENCIES_PENDING if applies else "MissingPythonDependencies"
+
+
+def is_builtin_plugin_dir(plugin_dir: Path) -> bool:
+    """Under the built-in plugin root: its dependencies are never installed from a lock here."""
+    from plugin.settings import BUILTIN_PLUGIN_CONFIG_ROOT
+
+    try:
+        return Path(plugin_dir).resolve().is_relative_to(Path(BUILTIN_PLUGIN_CONFIG_ROOT).resolve())
+    except OSError:
+        return False
 
 
 def lock_dependencies_stale(plugin_dir: Path) -> bool:
@@ -222,7 +233,10 @@ def lock_dependencies_stale(plugin_dir: Path) -> bool:
     from plugin.neko_plugin_cli.core.uv_lock_install import lock_install_applies, lock_vendor_stale
 
     try:
-        return lock_install_applies(plugin_dir) and lock_vendor_stale(plugin_dir)
+        return (
+            lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
+            and lock_vendor_stale(plugin_dir)
+        )
     except OSError:
         return False
 
