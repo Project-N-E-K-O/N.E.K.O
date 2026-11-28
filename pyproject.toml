@@ -267,7 +267,11 @@ required-environments = [
 # same lockfile as the host, without the desktop or repository test tooling.
 plugin-tools = [
     "fastapi",
+    # utils.preferences (read lazily by plugin.sdk.plugin.activity) imports it.
+    "filelock",
     "httpx[socks]",
+    # PluginContext.models.get_client() returns an AsyncOpenAI client.
+    "openai",
     "orjson",
     "ormsgpack",
     "packaging",

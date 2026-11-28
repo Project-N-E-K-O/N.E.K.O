@@ -1448,7 +1448,9 @@ galgame = [
 ]
 plugin-tools = [
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "httpx", extra = ["socks"] },
+    { name = "openai" },
     { name = "orjson" },
     { name = "ormsgpack" },
     { name = "packaging" },
@@ -1556,7 +1558,9 @@ dev = [
 galgame = [{ name = "rapidocr-pillow", directory = "deps/rapidocr_pillow" }]
 plugin-tools = [
     { name = "fastapi" },
+    { name = "filelock" },
     { name = "httpx", extras = ["socks"] },
+    { name = "openai" },
     { name = "orjson" },
     { name = "ormsgpack" },
     { name = "packaging" },
