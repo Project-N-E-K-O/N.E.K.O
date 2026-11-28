@@ -867,7 +867,9 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     // 链内合并判定：chainStale = 链世代号 || 调用方 isStale
     const chainStaleIdx = source.indexOf('const chainStale = () => switchGeneration !== modelDisplaySwitchGeneration');
     assert.ok(chainStaleIdx > 0, 'chainStale 定义不存在');
-    const chainStaleBlock = source.slice(chainStaleIdx, source.indexOf('void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});', chainStaleIdx));
+    const chainStaleEndIdx = source.indexOf('void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});', chainStaleIdx);
+    assert.ok(chainStaleEndIdx > chainStaleIdx, 'chainStale 块的结束锚点不存在');
+    const chainStaleBlock = source.slice(chainStaleIdx, chainStaleEndIdx);
     assert.ok(chainStaleBlock.includes('options.isStale'), 'chainStale 必须并入调用方注入的 isStale');
     // 末尾返回值同样计入 isStale
     const tailReturnIdx = source.indexOf('return switchGeneration === modelDisplaySwitchGeneration', chainStaleIdx);
