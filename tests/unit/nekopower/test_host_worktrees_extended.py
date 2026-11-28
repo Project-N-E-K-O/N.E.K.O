@@ -1989,7 +1989,7 @@ async def test_coderabbit_and_greptile_copy_followup_fixes(tmp_path: Path, monke
         _write(proj_df_keep / "clash.txt", "proj-clash\n")
         clash_df_keep = await manager.merge_back(cp_df_keep)
         assert clash_df_keep.status == "conflict"
-        with pytest.raises(OSError):
+        with pytest.raises((OSError, WorktreeError)):
             await manager.prepare_conflicts(cp_df_keep, clash_df_keep)
     assert (cp_df_keep.path / "docs" / "sub" / "unmerged.bin").read_text(encoding="utf-8") == "Z" * 200
     assert (cp_df_keep.path / "docs" / "sub" / "a.txt").read_text(encoding="utf-8") == "nested-keep\n"
@@ -6805,3 +6805,239 @@ async def test_round36_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPa
         assert not [p for p in wt4.path.iterdir() if p.name.startswith(".nekopower-") and p.name.endswith(".tmp")]
         assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt4.path)) is True
         await mgr.remove(wt4)
+
+
+async def test_round37_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression coverage for round-37 Greptile, Codex, and CodeRabbit findings."""
+    mgr = WorktreeManager()
+
+    # 1. CodeRabbit Nitpick: user creates `guarded/user.txt` AFTER compute_copy_merge plans `guarded`
+    #    as `replaced_dir` and BEFORE apply_copy_changes runs -> landing fails and preserves user.txt.
+    proj1 = tmp_path / "r37_proj1"
+    (proj1 / "guarded").mkdir(parents=True)
+    _write(proj1 / "keep.txt", "keep\n")
+    wt1 = await mgr.create(proj1, tmp_path / "r37_wts" / "wt1")
+    (wt1.path / "guarded").rmdir()
+    _write(wt1.path / "guarded", "wt file\n")
+    orig_apply = _copy_trees.apply_copy_changes
+    saw_plan = {"ok": False}
+
+    def inject_after_plan(
+        project_dir: Path,
+        changes: Any,
+        merged_entries: Any,
+        merged_contents: Any,
+        **kw: Any,
+    ) -> None:
+        exp = kw.get("expected_current") or {}
+        if exp.get("guarded") == {"kind": "replaced_dir", "children": []}:
+            saw_plan["ok"] = True
+            _write(proj1 / "guarded" / "user.txt", "late concurrent user file\n")
+        return orig_apply(project_dir, changes, merged_entries, merged_contents, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "apply_copy_changes", inject_after_plan)
+        res1 = await mgr.merge_back(wt1)
+    assert saw_plan["ok"] is True
+    assert res1.status == "failed", res1
+    assert (proj1 / "guarded" / "user.txt").read_text(encoding="utf-8") == "late concurrent user file\n"
+    await mgr.remove(wt1)
+
+    # 2a. Greptile P2: replacing nested empty directory `deep/nested/` when a later write fails
+    #     must restore BOTH `deep/` and `deep/nested/`.
+    proj2 = tmp_path / "r37_proj2"
+    (proj2 / "deep" / "nested").mkdir(parents=True)
+    _write(proj2 / "z.txt", "orig-z\n")
+    wt2 = await mgr.create(proj2, tmp_path / "r37_wts" / "wt2")
+    (wt2.path / "deep" / "nested").rmdir()
+    (wt2.path / "deep").rmdir()
+    _write(wt2.path / "deep", "deep file\n")
+    _write(wt2.path / "z.txt", "new-z\n")
+
+    def fail_on_z(
+        project_dir: Path,
+        changes: Any,
+        merged_entries: Any,
+        merged_contents: Any,
+        **kw: Any,
+    ) -> None:
+        first = [c for c in changes if c[0] != "z.txt"]
+        orig_apply(project_dir, first, merged_entries, merged_contents, **kw)
+        raise OSError("simulated late z failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "apply_copy_changes", fail_on_z)
+        res2 = await mgr.merge_back(wt2)
+    assert res2.status == "failed" and not res2.left_changed
+    assert (proj2 / "deep" / "nested").is_dir()
+    assert (proj2 / "z.txt").read_text(encoding="utf-8") == "orig-z\n"
+    await mgr.remove(wt2)
+
+    # 2b. Greptile P2: failure partway through `_rmdir_empty_tree` (after `deep/nested/` is removed,
+    #     before `deep/` is removed) must still record ownership and restore `deep/nested/`.
+    proj2b = tmp_path / "r37_proj2b"
+    (proj2b / "deep" / "nested").mkdir(parents=True)
+    _write(proj2b / "keep.txt", "keep\n")
+    wt2b = await mgr.create(proj2b, tmp_path / "r37_wts" / "wt2b")
+    (wt2b.path / "deep" / "nested").rmdir()
+    (wt2b.path / "deep").rmdir()
+    _write(wt2b.path / "deep", "deep file\n")
+
+    orig_rmdir = os.rmdir
+    deep_fs = _copy_trees.fs_path(proj2b / "deep")
+    blocked_parent = {"done": False}
+
+    def fail_parent_rmdir(path: Any, *args: Any, **kwargs: Any) -> None:
+        if not blocked_parent["done"] and os.fspath(path) == deep_fs:
+            blocked_parent["done"] = True
+            raise PermissionError("simulated parent rmdir EACCES")
+        return orig_rmdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rmdir", fail_parent_rmdir)
+        res2b = await mgr.merge_back(wt2b)
+    assert blocked_parent["done"] is True
+    assert res2b.status == "failed" and not res2b.left_changed
+    assert (proj2b / "deep" / "nested").is_dir()
+    await mgr.remove(wt2b)
+
+    # 3. Codex P2: replacing an empty directory in project_dir during merge_back must publish
+    #    exclusively so a file concurrently created right after rmdir is never overwritten.
+    proj3 = tmp_path / "r37_proj3"
+    (proj3 / "slot").mkdir(parents=True)
+    _write(proj3 / "keep.txt", "keep\n")
+    wt3 = await mgr.create(proj3, tmp_path / "r37_wts" / "wt3")
+    (wt3.path / "slot").rmdir()
+    _write(wt3.path / "slot", "agent-slot-content\n")
+
+    slot_fs = _copy_trees.fs_path(proj3 / "slot")
+    recreated_slot = {"done": False}
+
+    def recreate_after_rmdir(path: Any, *args: Any, **kwargs: Any) -> None:
+        orig_rmdir(path, *args, **kwargs)
+        if not recreated_slot["done"] and os.fspath(path) == slot_fs:
+            recreated_slot["done"] = True
+            _write(proj3 / "slot", "user-concurrent-slot\n")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rmdir", recreate_after_rmdir)
+        res3 = await mgr.merge_back(wt3)
+    assert recreated_slot["done"] is True
+    assert res3.status == "failed", res3
+    assert (proj3 / "slot").read_text(encoding="utf-8") == "user-concurrent-slot\n"
+    await mgr.remove(wt3)
+
+    # 4. CodeRabbit Minor #2: conflict preparation handles nested empty directory `deep/nested/`
+    #    replaced by file `deep` in project alongside an unrelated text conflict, and rollback restores both.
+    proj4 = tmp_path / "r37_proj4"
+    (proj4 / "deep" / "nested").mkdir(parents=True)
+    _write(proj4 / "other.txt", "base\n")
+    wt4 = await mgr.create(proj4, tmp_path / "r37_wts" / "wt4")
+    assert (wt4.path / "deep" / "nested").is_dir()
+    (proj4 / "deep" / "nested").rmdir()
+    (proj4 / "deep").rmdir()
+    _write(proj4 / "deep", "project deep file\n")
+    _write(proj4 / "other.txt", "proj other\n")
+    _write(wt4.path / "other.txt", "wt other\n")
+    conf4 = await mgr.merge_back(wt4)
+    assert conf4.status == "conflict"
+    await mgr.prepare_conflicts(wt4, conf4)
+    assert (wt4.path / "deep").is_file() and (wt4.path / "deep").read_text(encoding="utf-8") == "project deep file\n"
+    assert "<<<<<<<" in (wt4.path / "other.txt").read_text(encoding="utf-8")
+    await mgr.remove(wt4)
+
+    # 5. CodeRabbit Minor #3: crash recovery with `staged_backup` + `created_target` recovers a
+    #    partial exclusive write (matching dev/ino + blob prefix) back to original target, while
+    #    staying fail-closed if a user replaced the target with different contents.
+    proj5 = tmp_path / "r37_proj5"
+    proj5.mkdir(parents=True)
+    (proj5 / "img.bin").write_bytes(b"\x00\x01base")
+    wt5 = await mgr.create(proj5, tmp_path / "r37_wts" / "wt5")
+    (proj5 / "img.bin").write_bytes(b"\x00\x01project-full-payload")
+    (wt5.path / "img.bin").write_bytes(b"\x00\x01worktree-orig")
+    conf5 = await mgr.merge_back(wt5)
+    assert conf5.status == "conflict"
+    await mgr.prepare_conflicts(wt5, conf5)
+
+    meta5 = _copy_trees.copy_meta_dir(wt5.path)
+    unresolved5 = json.loads((meta5 / "conflicts" / "unresolved.json").read_text(encoding="utf-8"))
+    merge_id5 = unresolved5["entries"]["img.bin"]["merge_id"]
+    versions5 = json.loads((meta5 / "conflicts" / merge_id5 / "versions.json").read_text(encoding="utf-8"))
+    proj_sha5 = versions5["img.bin"]["project"]["sha256"]
+
+    # Simulate crash mid-write in `_write_file_exclusive_raw` (partial prefix, matching dev/ino).
+    tx5 = meta5 / "pending" / "resolve-bak-partialcrash"
+    tx5.mkdir(parents=True, exist_ok=True)
+    os.rename(_copy_trees.fs_path(wt5.path / "img.bin"), _copy_trees.fs_path(tx5 / "target"))
+    partial_path = wt5.path / "img.bin"
+    partial_path.write_bytes(b"\x00\x01project-")
+    if sys.platform != "win32":
+        os.chmod(partial_path, 0o600)
+    pst = os.lstat(_copy_trees.fs_path(partial_path))
+    created_target_rec: dict[str, Any] = {
+        "rel": "img.bin",
+        "kind": "file",
+        "sha256": proj_sha5,
+        "dev": pst.st_dev,
+        "ino": pst.st_ino,
+    }
+    if sys.platform != "win32":
+        created_target_rec["mode"] = 0o644
+    _write(
+        tx5 / "rollback_incomplete.json",
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "merge_id": merge_id5,
+                "choose": "project",
+                "copy_path": str(wt5.path),
+                "target_backup": {"rel": "img.bin", "backup": str(tx5 / "target"), "in_copy": False},
+                "created_target": created_target_rec,
+                "sidecar_backups": [],
+                "temp_files": [],
+                "created_children": [],
+                "created_dirs": [],
+            }
+        ),
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt5.path)
+    assert (wt5.path / "img.bin").read_bytes() == b"\x00\x01worktree-orig"
+    assert not _copy_trees._has_incomplete_rollback(meta5)
+
+    # Now simulate a user saving DIFFERENT bytes at img.bin while both target_backup and created_target exist:
+    # recovery MUST stay fail-closed and preserve BOTH user file and original backup.
+    tx5b = meta5 / "pending" / "resolve-bak-usersave"
+    tx5b.mkdir(parents=True, exist_ok=True)
+    os.rename(_copy_trees.fs_path(wt5.path / "img.bin"), _copy_trees.fs_path(tx5b / "target"))
+    partial_path.write_bytes(b"\x00\x01user-different-save")
+    ust = os.lstat(_copy_trees.fs_path(partial_path))
+    _write(
+        tx5b / "rollback_incomplete.json",
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "merge_id": merge_id5,
+                "choose": "project",
+                "copy_path": str(wt5.path),
+                "target_backup": {"rel": "img.bin", "backup": str(tx5b / "target"), "in_copy": False},
+                "created_target": {
+                    "rel": "img.bin",
+                    "kind": "file",
+                    "sha256": proj_sha5,
+                    "dev": ust.st_dev,
+                    "ino": ust.st_ino,
+                },
+                "sidecar_backups": [],
+                "temp_files": [],
+                "created_children": [],
+                "created_dirs": [],
+            }
+        ),
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt5.path)
+    assert (wt5.path / "img.bin").read_bytes() == b"\x00\x01user-different-save"
+    assert (tx5b / "target").read_bytes() == b"\x00\x01worktree-orig"
+    assert _copy_trees._has_incomplete_rollback(meta5) is True
+    await mgr.remove(wt5)

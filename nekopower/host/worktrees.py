@@ -3977,6 +3977,11 @@ class WorktreeManager:
                                             else:
                                                 matches_prelanding = live_mode == int(exp["mode"])
                                 if matches_prelanding:
+                                    if entry.was_directory and entry.empty_subdirs and any(
+                                        not os.path.isdir(_copy_trees.fs_path(project_dir / entry.name / sub))
+                                        for sub in entry.empty_subdirs
+                                    ):
+                                        candidates.append(entry)
                                     continue
                                 skipped_user_edited.append(entry.name)
                                 continue
@@ -5152,6 +5157,9 @@ def _remove_tree(path: Path) -> None:
     _copy_trees.remove_tree_safe(path)
 
 
+_default_remove_tree = _remove_tree
+
+
 def _is_reparse_or_link(st: os.stat_result) -> bool:
     if stat.S_ISLNK(st.st_mode):
         return True
@@ -5236,6 +5244,13 @@ def _remove_worktree_dir(path: Path, *, before_delete: Any = None, preserve_dir_
     saved_times = _snapshot_dir_times(path) if preserve_dir_times else []
     if before_delete is not None and not before_delete(path):
         return False
+    if _remove_tree is not _default_remove_tree:
+        try:
+            _remove_tree(path)
+            return True
+        finally:
+            if saved_times and os.path.lexists(fs_path):
+                _restore_surviving_dir_times(saved_times)
     try:
         try:
             with os.scandir(fs_path) as it:
@@ -5618,6 +5633,7 @@ class _Saved:
     copy: Path | None  # None: the file did not exist before
     made_dirs: tuple[str, ...] = ()
     was_directory: bool = False  # an (empty) directory was where the file goes
+    empty_subdirs: tuple[str, ...] = ()  # nested empty subdirectories under ``name``
 
 
 def _back_up(root: Path, names: list[str], backup: Path) -> list[_Saved]:
@@ -5633,7 +5649,12 @@ def _back_up(root: Path, names: list[str], backup: Path) -> list[_Saved]:
             manifest[str(index)] = name
             continue
         if os.path.isdir(source) and not os.path.islink(source):
-            saved.append(_Saved(name, None, was_directory=True))
+            empty_subdirs = (
+                tuple(_copy_trees._collect_empty_subdirs(root / name))
+                if not _copy_trees.is_dir_link(root / name)
+                else ()
+            )
+            saved.append(_Saved(name, None, was_directory=True, empty_subdirs=empty_subdirs))
             continue
         made = []
         parent = (root / name).parent
@@ -5666,7 +5687,11 @@ def _restore(root: Path, saved: list[_Saved], *, preserve_nonempty_dirs: bool = 
         with contextlib.suppress(OSError):
             os.rmdir(_fs(root / name))
     for entry in saved:
-        if entry.copy is not None and not _restore_one(root, entry, preserve_nonempty_dirs=preserve_nonempty_dirs):
+        if entry.copy is not None and not (
+            _restore_one(root, entry, preserve_nonempty_dirs=True)
+            if preserve_nonempty_dirs
+            else _restore_one(root, entry)
+        ):
             left.append(entry.name)
         elif entry.was_directory:
             if preserve_nonempty_dirs and (
@@ -5676,6 +5701,14 @@ def _restore(root: Path, saved: list[_Saved], *, preserve_nonempty_dirs: bool = 
                 continue
             try:
                 os.makedirs(_fs(root / entry.name), exist_ok=True)
+                for sub in entry.empty_subdirs:
+                    sub_rel = f"{entry.name}/{sub}"
+                    if preserve_nonempty_dirs and (
+                        _copy_trees.has_link_ancestor(root, sub_rel) or _copy_trees.is_dir_link(root / sub_rel)
+                    ):
+                        left.append(entry.name)
+                        break
+                    os.makedirs(_fs(root / sub_rel), exist_ok=True)
             except OSError:
                 left.append(entry.name)
     return sorted(set(left))

@@ -730,12 +730,40 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     _atomic_write_bytes(path, data)
 
 
+def _publish_temp_exclusively(tmp_fs: str, target: str, *, mode: int | None = None) -> None:
+    """Publish same-directory ``tmp_fs`` to an absent ``target`` without overwriting a concurrent file."""
+    try:
+        os.link(tmp_fs, target)
+    except OSError as exc:
+        if isinstance(exc, FileExistsError) or not _is_definitely_absent(target):
+            raise FileExistsError(f"target {target!r} appeared concurrently; refusing to overwrite") from exc
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        dst_fd = os.open(target, open_flags, 0o600)
+        try:
+            with open(tmp_fs, "rb") as src_handle:
+                while chunk := src_handle.read(65536):
+                    view = memoryview(chunk)
+                    sent = 0
+                    while sent < len(view):
+                        n = os.write(dst_fd, view[sent:])
+                        if n <= 0:
+                            raise OSError("short write while publishing file exclusively")
+                        sent += n
+            if sys.platform != "win32" and mode is not None:
+                os.fchmod(dst_fd, mode)
+        finally:
+            os.close(dst_fd)
+    with contextlib.suppress(OSError):
+        os.unlink(tmp_fs)
+
+
 def _atomic_write_file_bytes(
     dst_path: Path,
     data: bytes,
     *,
     mode: int | None = None,
     before_replace: Callable[[], None] | None = None,
+    exclusive: bool = False,
 ) -> None:
     """Stage ``data`` in a short sibling temp file and atomically replace ``dst_path`` (isolating hard links)."""
     parent_fs = fs_path(dst_path.parent)
@@ -750,7 +778,10 @@ def _atomic_write_file_bytes(
             os.chmod(tmp_fs, mode)
         if before_replace is not None:
             before_replace()
-        os.replace(tmp_fs, fs_path(dst_path))
+        if exclusive:
+            _publish_temp_exclusively(tmp_fs, fs_path(dst_path), mode=mode)
+        else:
+            os.replace(tmp_fs, fs_path(dst_path))
     except BaseException:
         if tmp_fd >= 0:
             with contextlib.suppress(OSError):
@@ -768,6 +799,7 @@ def _atomic_copy_file(
     mode: int | None = None,
     preserve_metadata: bool = False,
     before_replace: Callable[[], None] | None = None,
+    exclusive: bool = False,
 ) -> None:
     """Stage a copy of ``src_fs`` in a short sibling temp file and atomically replace ``dst_path``."""
     parent_fs = fs_path(dst_path.parent)
@@ -783,7 +815,10 @@ def _atomic_copy_file(
             os.chmod(tmp_fs, mode)
         if before_replace is not None:
             before_replace()
-        os.replace(tmp_fs, fs_path(dst_path))
+        if exclusive:
+            _publish_temp_exclusively(tmp_fs, fs_path(dst_path), mode=mode)
+        else:
+            os.replace(tmp_fs, fs_path(dst_path))
     except BaseException:
         with contextlib.suppress(OSError):
             if os.path.lexists(tmp_fs):
@@ -1704,14 +1739,22 @@ def compute_copy_merge(
     } - file_parents - protected_dir_ancestors
     replaceable_dirs = (replaced_dirs | empty_dir_set | empty_dir_ancestors) - protected_dir_ancestors
     remaining_parents = {up for rel in merged_entries for up in _parents(rel)}
+    replaced_dir_children: dict[str, list[str]] = {}
+    if replaced_dirs:
+        for path in current_scan.files:
+            _check_cancelled(cancel_event)
+            for up in _parents(path):
+                if up in replaced_dirs:
+                    replaced_dir_children.setdefault(up, []).append(path)
     expected_current: dict[str, Any] = {}
     for rel, kind, _a, _d in changes:
+        _check_cancelled(cancel_event)
         cur = current_scan.files.get(rel)
         if cur is None and kind == "added" and rel in replaceable_dirs and rel not in remaining_parents:
-            prefix = rel + "/"
+            children = sorted(replaced_dir_children.get(rel, ())) if rel in replaced_dirs else []
             expected_current[rel] = {
                 "kind": "replaced_dir",
-                "children": sorted(p for p in current_scan.files if p.startswith(prefix)),
+                "children": children,
             }
         else:
             expected_current[rel] = cur
@@ -1747,10 +1790,31 @@ def compute_copy_merge(
     }
 
 
-def _rmdir_empty_tree(dir_path: Path) -> None:
+def _collect_empty_subdirs(dir_path: Path) -> list[str]:
+    """Return sorted relative POSIX paths of real subdirectories beneath ``dir_path`` (skipping directory links)."""
+    root_fs = fs_path(dir_path)
+    if is_dir_link(dir_path):
+        return []
+    found: list[str] = []
+    for cur_dir, subdirs, _subfiles in os.walk(root_fs, topdown=True, followlinks=False):
+        for dname in list(subdirs):
+            full = os.path.join(cur_dir, dname)
+            if is_dir_link(full):
+                subdirs.remove(dname)
+                continue
+            rel = os.path.relpath(full, root_fs).replace(os.sep, "/")
+            if rel and rel != ".":
+                found.append(rel)
+    found.sort()
+    return found
+
+
+def _rmdir_empty_tree(dir_path: Path, *, on_before_remove: Callable[[], None] | None = None) -> None:
     """Remove ``dir_path`` and any nested empty subdirectories using only ``os.rmdir``.
 
     Refuses to remove anything if any file, symlink, or directory link exists under ``dir_path``.
+    Calls ``on_before_remove()`` immediately before the first ``os.rmdir`` so callers can record
+    mutation ownership for partial-failure rollback.
     """
     root_fs = fs_path(dir_path)
     if is_dir_link(dir_path):
@@ -1767,6 +1831,8 @@ def _rmdir_empty_tree(dir_path: Path) -> None:
             if is_dir_link(os.path.join(cur_dir, dname)):
                 raise OSError(f"cannot replace directory containing link {dir_path}")
         dirs_bottom_up.append(cur_dir)
+    if dirs_bottom_up and on_before_remove is not None:
+        on_before_remove()
     for cur_dir in reversed(dirs_bottom_up):
         os.rmdir(cur_dir)
 
@@ -1841,20 +1907,28 @@ def apply_copy_changes(
             if os.path.lexists(target):
                 if os.path.isdir(target) and not is_dir_link(target_path):
                     # Only remove empty directories; never wipe a non-empty user directory.
-                    _rmdir_empty_tree(target_path)
+                    _rmdir_empty_tree(target_path, on_before_remove=lambda r=rel: touched.append(r))
                 elif is_dir_link(target_path):
+                    touched.append(rel)
                     remove_dir_link(target_path)
                 else:
+                    touched.append(rel)
                     os.remove(target)
-                touched.append(rel)
-                os.symlink(str(entry["target"]), target)
+                try:
+                    os.symlink(str(entry["target"]), target)
+                except FileExistsError as exc:
+                    raise CopyProjectDrifted([rel], touched) from exc
             else:
-                os.symlink(str(entry["target"]), target)
+                try:
+                    os.symlink(str(entry["target"]), target)
+                except FileExistsError as exc:
+                    raise CopyProjectDrifted([rel], touched) from exc
                 touched.append(rel)
             if done is not None:
                 done.append(rel)
             continue
         existing_mode: int | None = None
+        desired_mode: int | None = None
         if sys.platform != "win32" and os.path.isfile(target) and not os.path.islink(target):
             with contextlib.suppress(OSError):
                 existing_mode = stat.S_IMODE(os.lstat(target).st_mode)
@@ -1891,16 +1965,38 @@ def apply_copy_changes(
                     raise CopyProjectDrifted([rel], touched) from exc
                 if not stat.S_ISREG(live_st.st_mode) or stat.S_IMODE(live_st.st_mode) != existing_mode:
                     raise CopyProjectDrifted([rel], touched)
-            if os.path.lexists(target) and (os.path.islink(target) or os.path.isdir(target)):
+            replaced_nonfile = os.path.lexists(target) and (os.path.islink(target) or os.path.isdir(target))
+            expected_absent = (
+                expected_current is not None
+                and rel in expected_current
+                and (
+                    expected_current[rel] is None
+                    or (
+                        isinstance(expected_current[rel], Mapping)
+                        and expected_current[rel].get("kind") == "replaced_dir"
+                    )
+                )
+            )
+            if replaced_nonfile:
                 if os.path.isdir(target) and not is_dir_link(target_path):
                     # Only remove empty directories; never wipe a non-empty user directory.
-                    _rmdir_empty_tree(target_path)
+                    _rmdir_empty_tree(target_path, on_before_remove=lambda r=rel: touched.append(r))
                 elif is_dir_link(target_path):
+                    touched.append(rel)
                     remove_dir_link(target_path)
                 else:
+                    touched.append(rel)
                     os.remove(target)
+                try:
+                    _publish_temp_exclusively(tmp_fs, target, mode=desired_mode)
+                except FileExistsError as exc:
+                    raise CopyProjectDrifted([rel], touched) from exc
+            elif expected_absent:
+                try:
+                    _publish_temp_exclusively(tmp_fs, target, mode=desired_mode)
+                except FileExistsError as exc:
+                    raise CopyProjectDrifted([rel], touched) from exc
                 touched.append(rel)
-                os.replace(tmp_fs, target)
             else:
                 os.replace(tmp_fs, target)
                 touched.append(rel)
@@ -2180,10 +2276,14 @@ def prepare_copy_conflicts_sync(
         return f"{prefix}{tail}" if prefix else tail.lstrip(".")
 
     def _allocate_conflict_sidecar(base_rel: str) -> str:
-        # Reject skipped or directory-linked ancestors upfront so suffix increments never loop forever.
-        if any(up in skipped_set for up in _parents(base_rel)) or has_link_ancestor(copy_path, base_rel):
+        # Reject directory-linked or skipped ancestors upfront so suffix increments never loop forever.
+        if has_link_ancestor(copy_path, base_rel):
             raise ValueError(
-                f"preparing conflicts would write a conflict sidecar inside a skipped or linked directory: {base_rel}"
+                f"preparing conflicts would traverse a directory link while writing conflict sidecar: {base_rel}"
+            )
+        if any(up in skipped_set for up in _parents(base_rel)):
+            raise ValueError(
+                f"preparing conflicts would write a conflict sidecar inside a skipped directory: {base_rel}"
             )
         if "/" in base_rel:
             parent_dir, leaf = base_rel.rsplit("/", 1)
@@ -2266,9 +2366,11 @@ def prepare_copy_conflicts_sync(
     for rel in touched_set:
         if has_link_ancestor(copy_path, rel):
             raise ValueError(f"preparing conflicts would traverse a directory link in the working copy: {rel}")
-    # Check that writing new files will not clobber skipped files or nested repos in the copy.
+    # Check that writing new files will not clobber skipped files, directories holding skipped items,
+    # or nested repos in the copy.
+    skipped_ancestors = {up for sk in skipped_set for up in _parents(sk)}
     for rel in sorted(set(merged_files) - held):
-        if rel in skipped_set or any(up in skipped_set for up in _parents(rel)):
+        if rel in skipped_set or rel in skipped_ancestors or any(up in skipped_set for up in _parents(rel)):
             raise ValueError(f"preparing would overwrite skipped path in the working copy: {rel}")
 
     # Back up every copy path we are about to delete or overwrite plus the old metadata on disk,
@@ -2280,7 +2382,7 @@ def prepare_copy_conflicts_sync(
     old_unresolved_bytes = unresolved_file.read_bytes() if unresolved_file.is_file() else None
     prep_backup_dir = meta_dir / _PENDING_DIR / f"prep-bak-{uuid.uuid4().hex}"
     prep_backup_dir.mkdir(parents=True, exist_ok=True)
-    saved_entries: list[tuple[str, str, str | None]] = []
+    saved_entries: list[tuple[str, str, Any]] = []
     mutated_copy = False
     mutated_base = False
     mutated_meta = False
@@ -2289,6 +2391,17 @@ def prepare_copy_conflicts_sync(
     prep_owned: dict[str, dict[str, Any]] = {}
     prep_created_dirs: set[str] = set()
     preserved_paths: list[str] = []
+    copy_protected_ancestors = (
+        skipped_set
+        | {up for p in skipped_set for up in _parents(p)}
+        | set(links)
+        | {up for p in links for up in _parents(p)}
+    )
+    copy_file_parents = {up for p in now.files for up in _parents(p)}
+    copy_empty_dirs = set(now.empty_dirs)
+    copy_empty_tree_roots = (
+        copy_empty_dirs | {up for ed in copy_empty_dirs for up in _parents(ed)}
+    ) - copy_file_parents - copy_protected_ancestors
 
     def _makedirs_tracked(parent_dir: Path) -> None:
         parent_rel = relative_posix(parent_dir, copy_path)
@@ -2323,8 +2436,8 @@ def prepare_copy_conflicts_sync(
                 if sys.platform != "win32" and "mode" in scanned:
                     spec["mode"] = stat.S_IMODE(int(scanned["mode"]))
                 return spec
-        if rel in now.empty_dirs:
-            return {"kind": "empty_dir"}
+        if rel in copy_empty_tree_roots:
+            return {"kind": "empty_dir_tree"}
         return {"kind": "absent"}
 
     def _assert_live_matches_scanned(rel: str) -> None:
@@ -2332,20 +2445,36 @@ def prepare_copy_conflicts_sync(
         target_path = copy_path / rel
         target_fs = fs_path(target_path)
         expected = _expected_scanned_spec(rel)
-        if expected["kind"] == "empty_dir":
+        if expected["kind"] == "empty_dir_tree":
             try:
                 st = os.lstat(target_fs)
+                if not stat.S_ISDIR(st.st_mode) or is_dir_link(target_path):
+                    raise ValueError(f"the working copy changed at {rel!r} during conflict preparation; merge again")
+
+                def _raise_walk_err(err: OSError) -> None:
+                    raise err
+
+                for cur_dir, subdirs, subfiles in os.walk(
+                    target_fs, topdown=True, followlinks=False, onerror=_raise_walk_err
+                ):
+                    if subfiles:
+                        raise ValueError(
+                            f"the working copy changed at {rel!r} during conflict preparation; merge again"
+                        )
+                    for dname in subdirs:
+                        if is_dir_link(os.path.join(cur_dir, dname)):
+                            raise ValueError(
+                                f"the working copy changed at {rel!r} during conflict preparation; merge again"
+                            )
             except OSError as exc:
                 raise ValueError(
                     f"the working copy changed at {rel!r} during conflict preparation; merge again"
                 ) from exc
-            if not stat.S_ISDIR(st.st_mode) or is_dir_link(target_path) or _dir_is_confirmed_nonempty(target_fs):
-                raise ValueError(f"the working copy changed at {rel!r} during conflict preparation; merge again")
             return
         if not _matches_journaled_entry(target_path, expected):
             raise ValueError(f"the working copy changed at {rel!r} during conflict preparation; merge again")
 
-    # (rel, kind: 'absent' | 'dir' | 'file' | 'symlink', payload: backup filename or link target)
+    # (rel, kind: 'absent' | 'dir' | 'file' | 'symlink', payload: backup filename, link target, or empty subdirs)
     try:
         _atomic_write_bytes(prep_backup_dir / "old_base_manifest.json", old_base_bytes)
         _atomic_write_bytes(prep_backup_dir / "old_meta.json", old_meta_bytes)
@@ -2361,7 +2490,7 @@ def prepare_copy_conflicts_sync(
                 shutil.copy2(src, fs_path(prep_backup_dir / bak_name), follow_symlinks=False)
                 saved_entries.append((rel, "file", bak_name))
             elif os.path.isdir(src) and not is_dir_link(src_path):
-                saved_entries.append((rel, "dir", None))
+                saved_entries.append((rel, "dir", _collect_empty_subdirs(src_path)))
         _atomic_write_json(
             prep_backup_dir / _ROLLBACK_INCOMPLETE_FILE,
             {
@@ -2423,14 +2552,23 @@ def prepare_copy_conflicts_sync(
                 _makedirs_tracked(target_path.parent)
                 if os.path.lexists(target):
                     if os.path.isdir(target) and not is_dir_link(target_path):
-                        os.rmdir(target)
+                        _rmdir_empty_tree(
+                            target_path,
+                            on_before_remove=lambda r=rel: prep_owned.__setitem__(r, {"kind": "absent"}),
+                        )
                     elif is_dir_link(target_path):
+                        prep_owned[rel] = {"kind": "absent"}
                         remove_dir_link(target_path)
                     else:
+                        prep_owned[rel] = {"kind": "absent"}
                         os.remove(target)
-                    prep_owned[rel] = {"kind": "absent"}
                 sym_target = str(entry["target"])
-                os.symlink(sym_target, target)
+                try:
+                    os.symlink(sym_target, target)
+                except FileExistsError as exc:
+                    raise ValueError(
+                        f"the working copy changed at {rel!r} during conflict preparation; merge again"
+                    ) from exc
                 prep_owned[rel] = {"kind": "symlink", "target": sym_target}
                 continue
             sha = str(entry["sha256"])
@@ -2441,6 +2579,7 @@ def prepare_copy_conflicts_sync(
                 continue
             _makedirs_tracked(target_path.parent)
             write_mode = int(entry["mode"]) if "mode" in entry else None
+            use_exclusive = _expected_scanned_spec(rel)["kind"] != "file"
 
             def _before_replace_write(
                 rel_name: str = rel,
@@ -2453,20 +2592,30 @@ def prepare_copy_conflicts_sync(
                 _assert_live_matches_scanned(rel_name)
                 if os.path.lexists(t_fs) and (os.path.islink(t_fs) or os.path.isdir(t_fs)):
                     if os.path.isdir(t_fs) and not is_dir_link(t_path):
-                        # Only remove an empty directory; never wipe a non-empty user directory.
-                        os.rmdir(t_fs)
+                        # Only remove empty directories; never wipe a non-empty user directory.
+                        _rmdir_empty_tree(
+                            t_path,
+                            on_before_remove=lambda r=rel_name: prep_owned.__setitem__(r, {"kind": "absent"}),
+                        )
                     elif is_dir_link(t_path):
+                        prep_owned[rel_name] = {"kind": "absent"}
                         remove_dir_link(t_path)
                     else:
+                        prep_owned[rel_name] = {"kind": "absent"}
                         os.remove(t_fs)
-                    prep_owned[rel_name] = {"kind": "absent"}
 
-            _atomic_copy_file(
-                fs_path(blob),
-                target_path,
-                mode=write_mode,
-                before_replace=_before_replace_write,
-            )
+            try:
+                _atomic_copy_file(
+                    fs_path(blob),
+                    target_path,
+                    mode=write_mode,
+                    before_replace=_before_replace_write,
+                    exclusive=use_exclusive,
+                )
+            except FileExistsError as exc:
+                raise ValueError(
+                    f"the working copy changed at {rel!r} during conflict preparation; merge again"
+                ) from exc
             _record_owned_file(rel, sha, write_mode)
 
         # Write competing-side or deletion-note sidecars for structural and non-text conflicts.
@@ -2487,7 +2636,14 @@ def prepare_copy_conflicts_sync(
             if side_entry is None:
                 _makedirs_tracked(dst_path.parent)
                 note_bytes = note_text.encode("utf-8", errors="backslashreplace")
-                _atomic_write_file_bytes(dst_path, note_bytes, before_replace=_before_replace_sidecar)
+                try:
+                    _atomic_write_file_bytes(
+                        dst_path, note_bytes, before_replace=_before_replace_sidecar, exclusive=True
+                    )
+                except FileExistsError as exc:
+                    raise ValueError(
+                        f"the working copy changed at {dst_rel!r} during conflict preparation; merge again"
+                    ) from exc
                 _record_owned_file(dst_rel, hashlib.sha256(note_bytes).hexdigest(), None)
                 continue
             if side_entry.get("kind") == "symlink":
@@ -2495,11 +2651,22 @@ def prepare_copy_conflicts_sync(
                 link_target = str(side_entry["target"])
                 try:
                     os.symlink(link_target, dst)
+                except FileExistsError as exc:
+                    raise ValueError(
+                        f"the working copy changed at {dst_rel!r} during conflict preparation; merge again"
+                    ) from exc
                 except OSError:
                     fallback_bytes = f"nekopower conflict symlink target: {link_target}\n".encode(
                         "utf-8", errors="backslashreplace"
                     )
-                    _atomic_write_file_bytes(dst_path, fallback_bytes, before_replace=_before_replace_sidecar)
+                    try:
+                        _atomic_write_file_bytes(
+                            dst_path, fallback_bytes, before_replace=_before_replace_sidecar, exclusive=True
+                        )
+                    except FileExistsError as exc:
+                        raise ValueError(
+                            f"the working copy changed at {dst_rel!r} during conflict preparation; merge again"
+                        ) from exc
                     _record_owned_file(dst_rel, hashlib.sha256(fallback_bytes).hexdigest(), None)
                 else:
                     prep_owned[dst_rel] = {"kind": "symlink", "target": link_target}
@@ -2512,12 +2679,18 @@ def prepare_copy_conflicts_sync(
                 continue
             _makedirs_tracked(dst_path.parent)
             side_mode = int(side_entry["mode"]) if "mode" in side_entry else None
-            _atomic_copy_file(
-                fs_path(blob),
-                dst_path,
-                mode=side_mode,
-                before_replace=_before_replace_sidecar,
-            )
+            try:
+                _atomic_copy_file(
+                    fs_path(blob),
+                    dst_path,
+                    mode=side_mode,
+                    before_replace=_before_replace_sidecar,
+                    exclusive=True,
+                )
+            except FileExistsError as exc:
+                raise ValueError(
+                    f"the working copy changed at {dst_rel!r} during conflict preparation; merge again"
+                ) from exc
             _record_owned_file(dst_rel, sha, side_mode)
 
         # Advance baseline to current project snapshot and preserve both sides of binary/symlink conflicts.
@@ -2606,7 +2779,7 @@ def prepare_copy_conflicts_sync(
             else []
         )
 
-        def _rollback_saved_entry(rel: str, orig_kind: str, payload: str | None) -> None:
+        def _rollback_saved_entry(rel: str, orig_kind: str, payload: Any) -> None:
             nonlocal rollback_failed
             if rel not in prep_owned:
                 return
@@ -2637,6 +2810,15 @@ def prepare_copy_conflicts_sync(
                         elif os.path.islink(dst) or os.path.isfile(dst):
                             os.remove(dst)
                     os.makedirs(dst, exist_ok=True)
+                    if isinstance(payload, list):
+                        for sub in payload:
+                            if (
+                                isinstance(sub, str)
+                                and sub
+                                and not has_link_ancestor(copy_path, f"{rel}/{sub}")
+                                and not is_dir_link(dst_path / sub)
+                            ):
+                                os.makedirs(fs_path(dst_path / sub), exist_ok=True)
                 elif orig_kind == "symlink" and payload is not None:
                     os.makedirs(fs_path(dst_path.parent), exist_ok=True)
                     if not _is_definitely_absent(dst):
@@ -3010,6 +3192,64 @@ def _prune_tracked_dirs(copy_path: Path, dir_records: Iterable[dict[str, Any]]) 
     return failed
 
 
+def _matches_journaled_or_partial_target(path: Path, spec: Mapping[str, Any], blobs_dir: Path) -> bool:
+    """Return True if ``path`` matches ``spec`` exactly or is a verified partial write of its journaled blob."""
+    if _matches_journaled_entry(path, spec):
+        return True
+    if spec.get("kind") != "file":
+        return False
+    exp_dev = spec.get("dev")
+    exp_ino = spec.get("ino")
+    exp_sha = str(spec.get("sha256") or "")
+    if (
+        not exp_sha
+        or not isinstance(exp_dev, int)
+        or isinstance(exp_dev, bool)
+        or not isinstance(exp_ino, int)
+        or isinstance(exp_ino, bool)
+        or exp_ino <= 0
+    ):
+        return False
+    raw = fs_path(path)
+    try:
+        st = os.lstat(raw)
+    except OSError:
+        return False
+    if (
+        not stat.S_ISREG(st.st_mode)
+        or os.path.islink(raw)
+        or st.st_dev != exp_dev
+        or st.st_ino != exp_ino
+    ):
+        return False
+    if sys.platform != "win32":
+        allowed_modes = {0o600}
+        if "mode" in spec and isinstance(spec["mode"], int) and not isinstance(spec["mode"], bool):
+            allowed_modes.add(stat.S_IMODE(spec["mode"]))
+        if stat.S_IMODE(st.st_mode) not in allowed_modes:
+            return False
+    blob_fs = fs_path(blobs_dir / exp_sha)
+    try:
+        blob_st = os.lstat(blob_fs)
+        if not stat.S_ISREG(blob_st.st_mode) or st.st_size > blob_st.st_size:
+            return False
+        with open(raw, "rb") as disk_fh, open(blob_fs, "rb") as blob_fh:
+            remaining = st.st_size
+            while remaining > 0:
+                chunk = disk_fh.read(min(65536, remaining))
+                if not chunk:
+                    return False
+                expected_chunk = blob_fh.read(len(chunk))
+                if chunk != expected_chunk:
+                    return False
+                remaining -= len(chunk)
+            if disk_fh.read(1):
+                return False
+    except OSError:
+        return False
+    return True
+
+
 def recover_copy_conflict_resolutions(copy_path: Path) -> None:
     """Safely recover any unambiguous interrupted ``resolve-bak-*`` transaction journals for ``copy_path``.
 
@@ -3177,13 +3417,15 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                 return None
             return c_rel, c_path, {"kind": "symlink", "target": c_target}
 
-        validated_created: list[tuple[str, Path, dict[str, Any]]] = []
+        validated_created: list[tuple[str, Path, dict[str, Any], bool]] = []
+        created_target_rel: str | None = None
         raw_created_target = data.get("created_target")
         if raw_created_target is not None:
             parsed_ct = _validate_created_record(raw_created_target)
             if parsed_ct is None:
                 continue
-            validated_created.append(parsed_ct)
+            created_target_rel = parsed_ct[0]
+            validated_created.append((*parsed_ct, True))
 
         raw_created = data.get("created_children")
         if raw_created is not None:
@@ -3195,7 +3437,7 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                 if parsed_c is None:
                     created_ok = False
                     break
-                validated_created.append(parsed_c)
+                validated_created.append((*parsed_c, False))
             if not created_ok:
                 continue
 
@@ -3245,20 +3487,29 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
         if still_unresolved:
             if data.get("status") == "cleanup_failed":
                 continue
-            # Refuse to overwrite an existing destination (ambiguous post-replace crash or user edit).
+            # Refuse to overwrite an existing destination unless it is our journaled created_target,
+            # whose inode and content/prefix are verified before removal below.
             if any(
-                not _is_definitely_absent(fs_path(bak_path)) and not _is_definitely_absent(fs_path(dest_path))
-                for _rel, dest_path, bak_path, _in_copy, _bak_rel in validated
+                not _is_definitely_absent(fs_path(bak_path))
+                and not _is_definitely_absent(fs_path(dest_path))
+                and rel != created_target_rel
+                for rel, dest_path, bak_path, _in_copy, _bak_rel in validated
             ):
                 continue
             # Verify any existing journaled created target/child still matches what the transaction wrote
             # before deleting anything (fail-closed if edited or concurrently replaced).
+            blobs_dir = meta_dir / _BLOBS_DIR
             created_ambiguous = False
-            for _c_rel, c_path, c_spec in validated_created:
+            for _c_rel, c_path, c_spec, is_target in validated_created:
                 c_fs = fs_path(c_path)
                 if _is_definitely_absent(c_fs):
                     continue
-                if not _matches_journaled_entry(c_path, c_spec):
+                matched = (
+                    _matches_journaled_or_partial_target(c_path, c_spec, blobs_dir)
+                    if is_target
+                    else _matches_journaled_entry(c_path, c_spec)
+                )
+                if not matched:
                     created_ambiguous = True
                     break
             if created_ambiguous:
@@ -3271,13 +3522,18 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
             if not temps_clean:
                 continue
             children_undone = True
-            for c_rel, c_path, c_spec in reversed(validated_created):
+            for c_rel, c_path, c_spec, is_target in reversed(validated_created):
                 if has_link_ancestor(copy_path, c_rel):
                     children_undone = False
                     break
                 c_fs = fs_path(c_path)
                 if not _is_definitely_absent(c_fs):
-                    if not _matches_journaled_entry(c_path, c_spec):
+                    matched = (
+                        _matches_journaled_or_partial_target(c_path, c_spec, blobs_dir)
+                        if is_target
+                        else _matches_journaled_entry(c_path, c_spec)
+                    )
+                    if not matched:
                         children_undone = False
                         break
                     try:
@@ -3304,9 +3560,14 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                 except OSError:
                     restored_all = False
                     break
+            restored_dests = {rel for rel, _d, _b, _ic, _br in validated}
             if (
                 restored_all
-                and all(_is_definitely_absent(fs_path(c_p)) for _cr, c_p, _cs in validated_created)
+                and all(
+                    _is_definitely_absent(fs_path(c_p))
+                    for c_rel, c_p, _cs, is_target in validated_created
+                    if not (is_target and c_rel in restored_dests)
+                )
                 and all(_is_definitely_absent(fs_path(b)) for _r, _d, b, _ic, _br in validated)
             ):
                 failed_dirs = _prune_tracked_dirs(copy_path, validated_created_dirs) if validated_created_dirs else []
@@ -3973,16 +4234,14 @@ def resolve_copy_conflict_sync(
                 moved = _move_target_aside(allow_nonempty_dir=allow_structural_dir)
                 if moved is not None:
                     staged_backup, staged_backup_in_copy = moved
-                else:
-                    tx_state["created_target"] = target_spec
-                    _persist_tx_state()
+                tx_state["created_target"] = target_spec
+                _persist_tx_state()
                 try:
                     os.symlink(str(chosen["target"]), target)
                 except BaseException:
-                    if staged_backup is None:
-                        tx_state["created_target"] = None
-                        with contextlib.suppress(OSError):
-                            _persist_tx_state()
+                    tx_state["created_target"] = None
+                    with contextlib.suppress(OSError):
+                        _persist_tx_state()
                     raise
                 written_target_spec = target_spec
                 replaced_target = True
@@ -4019,9 +4278,8 @@ def resolve_copy_conflict_sync(
                     tmp_st = os.lstat(tmp_fs)
                     target_spec["dev"] = tmp_st.st_dev
                     target_spec["ino"] = tmp_st.st_ino
-                    if staged_backup is None:
-                        tx_state["created_target"] = target_spec
-                        _persist_tx_state()
+                    tx_state["created_target"] = target_spec
+                    _persist_tx_state()
                     live_target_spec = dict(target_spec)
 
                     def _mark_target_created() -> None:
@@ -4034,8 +4292,7 @@ def resolve_copy_conflict_sync(
                         target_spec["ino"] = ino
                         live_target_spec["dev"] = dev
                         live_target_spec["ino"] = ino
-                        if staged_backup is None:
-                            _persist_tx_state()
+                        _persist_tx_state()
 
                     def _create_target_exclusive() -> None:
                         try:
@@ -4078,8 +4335,7 @@ def resolve_copy_conflict_sync(
                                     target_spec["ino"] = sib_st.st_ino
                                     live_target_spec["dev"] = sib_st.st_dev
                                     live_target_spec["ino"] = sib_st.st_ino
-                                    if staged_backup is None:
-                                        _persist_tx_state()
+                                    _persist_tx_state()
                                     try:
                                         os.link(sib_fs, target)
                                         _mark_target_created()
@@ -4098,7 +4354,7 @@ def resolve_copy_conflict_sync(
                             else:
                                 _create_target_exclusive()
                     except BaseException:
-                        if staged_backup is None and not replaced_target:
+                        if not replaced_target:
                             tx_state["created_target"] = None
                             with contextlib.suppress(OSError):
                                 _persist_tx_state()
@@ -4182,9 +4438,9 @@ def resolve_copy_conflict_sync(
                     else:
                         if not _is_definitely_absent(target):
                             rollback_failed = True
-                        elif staged_backup is None:
+                        else:
                             tx_state["created_target"] = None
-            elif staged_backup is None:
+            else:
                 tx_state["created_target"] = None
         for orig_sc, staged_sc, _sc_in_copy in reversed(staged_sidecars):
             if not _restore_staged_path(orig_sc, staged_sc) and not _is_definitely_absent(fs_path(staged_sc)):
