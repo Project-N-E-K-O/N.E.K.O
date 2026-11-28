@@ -604,12 +604,12 @@ def test_accepts_pose_shape_used_by_bundled_model(tmp_path):
     assert validate_live2d_bundle(make_native_bundle(tmp_path, files=files)).model_format == "live2d"
 
 
-def vrm_bytes(*, version="1.0", change=None):
+def vrm_bytes(*, version="1.0", change=None, binary=b"BIN!"):
     """Minimal GLB dependency graph; this does not certify a renderable humanoid."""
     kind = "VRM" if version == "0.0" else "VRMC_vrm"
     bones = [{"bone": "hips", "node": 0}] if version == "0.0" else {"hips": {"node": 0}}
     data = {
-        "asset": {"version": "2.0"}, "buffers": [{"byteLength": 4}],
+        "asset": {"version": "2.0"}, "buffers": [{"byteLength": len(binary)}],
         "bufferViews": [{"buffer": 0, "byteOffset": 0, "byteLength": 4}],
         "nodes": [{}], "scenes": [{"nodes": [0]}], "scene": 0, "extensionsUsed": [kind],
         "extensions": {kind: {"specVersion": version, "meta": {"name": "Fixture", "authors": ["Fixture"]},
@@ -619,7 +619,7 @@ def vrm_bytes(*, version="1.0", change=None):
         change(data)
     raw = json.dumps(data, separators=(",", ":")).encode()
     raw += b" " * (-len(raw) % 4)
-    return struct.pack("<4s4I", b"glTF", 2, 28 + len(raw) + 4, len(raw), 0x4E4F534A) + raw + struct.pack("<2I", 4, 0x004E4942) + b"BIN!"
+    return struct.pack("<4s4I", b"glTF", 2, 28 + len(raw) + len(binary), len(raw), 0x4E4F534A) + raw + struct.pack("<2I", len(binary), 0x004E4942) + binary
 
 
 @pytest.mark.parametrize("version", ["0.0", "1.0", "1.0-beta"])
@@ -1012,6 +1012,41 @@ def test_vrm_spring_init_counts_ancestor_visits(tmp_path, version, work):
         validate_vrm_bundle(path, format_limits=FormatLimits(vrm_spring_bone_init_work=work - 1))
 
 
+def test_vrm_legacy_spring_init_allows_many_independent_hair_chains(tmp_path):
+    def graph(data):
+        nodes = [{"children": [i + 1]} for i in range(7)] + [{}]
+        roots = []
+        for _ in range(200):
+            roots.append(len(nodes))
+            nodes.extend([{"children": [len(nodes) + i + 1]} for i in range(7)] + [{}])
+        nodes[7]["children"] = roots
+        data["nodes"] = nodes
+        data["extensions"]["VRM"]["secondaryAnimation"] = {
+            "boneGroups": [{"bones": roots, "colliderGroups": list(range(20))}],
+            "colliderGroups": [{"node": 7, "colliders": [{}, {}]} for _ in range(20)],
+        }
+
+    raw = vrm_bytes(version="0.0", change=graph)
+    path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": raw})
+    assert validate_vrm_bundle(path).model_format == "vrm"
+
+
+def test_vrm_constraint_budget_counts_shared_ancestor_walks(tmp_path):
+    def graph(data):
+        data["nodes"] = [{"children": [1]}, {"children": [2]}, {}]
+        data["nodes"].extend([{"extensions": {"VRMC_node_constraint": {
+            "specVersion": "1.0", "constraint": {"rotation": {"source": 2}},
+        }}} for _ in range(3)])
+        data["scenes"][0]["nodes"] = [0, 3, 4, 5]
+        data["extensionsUsed"].append("VRMC_node_constraint")
+
+    raw = vrm_bytes(change=graph)
+    path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": raw})
+    assert validate_vrm_bundle(path, format_limits=FormatLimits(vrm_constraint_work=12)).model_format == "vrm"
+    with pytest.raises(ModelFormatError, match="^model_accessor_budget_exceeded$"):
+        validate_vrm_bundle(path, format_limits=FormatLimits(vrm_constraint_work=11))
+
+
 @pytest.mark.parametrize("interleaved", [False, True])
 def test_vrm_inverse_bind_matrices_must_be_tightly_packed(tmp_path, interleaved):
     def graph(data):
@@ -1278,6 +1313,93 @@ def test_vrm_extra_documentation_is_rejected_instead_of_discarded(tmp_path):
     path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": vrm_bytes(), "LICENSE.txt": b"Read me"})
     with pytest.raises(ModelFormatError, match="unsupported_model_resource"):
         validate_vrm_bundle(path)
+
+
+@pytest.mark.parametrize("layout,joint,accepted", [
+    ("inline", 1, True), ("inline", 2, False),
+    ("interleaved", 1, True), ("interleaved", 2, False),
+    ("sparse", 1, True), ("sparse", 2, False), ("shared_mesh", 1, False),
+])
+def test_vrm_checks_stored_joint_indices_against_each_skin(tmp_path, layout, joint, accepted):
+    binary = bytes((2 if layout == "sparse" else joint, 0, 0, 0, 0, joint, 0, 0, 0, 99, 99, 99))
+
+    def graph(data):
+        data["bufferViews"].extend([
+            {"buffer": 0, "byteOffset": 0, "byteLength": 12},
+            {"buffer": 0, "byteOffset": 4, "byteLength": 1},
+            {"buffer": 0, "byteOffset": 5, "byteLength": 4},
+        ])
+        data["accessors"] = [
+            {"componentType": 5126, "count": 1, "type": "VEC3"},
+            {"componentType": 5121, "count": 1, "type": "VEC4", "bufferView": 1},
+            {"componentType": 5126, "count": 1, "type": "VEC4"},
+        ]
+        if layout == "interleaved":
+            data["bufferViews"][1]["byteStride"] = 12
+            data["accessors"][1]["byteOffset"] = 5
+        if layout == "inline":
+            data["buffers"][0]["uri"] = "data:application/octet-stream;base64," + base64.b64encode(binary).decode()
+        if layout == "sparse":
+            data["accessors"][1]["sparse"] = {"count": 1, "indices": {"bufferView": 2, "componentType": 5121},
+                                              "values": {"bufferView": 3}}
+        data["meshes"] = [{"primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}}]}]
+        data["nodes"] = [{"children": [1], "mesh": 0, "skin": 0}, {}]
+        data["skins"] = [{"joints": [0, 1]}]
+        if layout == "shared_mesh":
+            data["nodes"][1].update(mesh=0, skin=1)
+            data["skins"].append({"joints": [0]})
+
+    raw = vrm_bytes(change=graph, binary=binary)
+    path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": raw})
+    if accepted:
+        assert validate_vrm_bundle(path).model_format == "vrm"
+    else:
+        with pytest.raises(ModelFormatError, match="^invalid_model_structure$"):
+            validate_vrm_bundle(path)
+
+
+@pytest.mark.parametrize("field,value,accepted", [
+    ("matrix", None, False), ("translation", None, False), ("scale", [1, 1], False),
+    ("rotation", [0, 0, 0, 1], True),
+])
+def test_vrm_checks_explicit_local_transforms(tmp_path, field, value, accepted):
+    raw = vrm_bytes(change=lambda data: data["nodes"][0].update({field: value}))
+    path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": raw})
+    if accepted:
+        assert validate_vrm_bundle(path).model_format == "vrm"
+    else:
+        with pytest.raises(ModelFormatError, match="^invalid_model_structure$"):
+            validate_vrm_bundle(path)
+
+
+@pytest.mark.parametrize("morph", [False, True])
+def test_vrm_rejects_null_position_bounds(tmp_path, morph):
+    def graph(data):
+        position = {"componentType": 5126, "count": 1, "type": "VEC3", "min": [0, 0, 0], "max": [0, 0, 0]}
+        data["accessors"] = [position.copy(), position.copy()]
+        data["accessors"][int(morph)]["min"] = None
+        data["meshes"] = [{"primitives": [{"attributes": {"POSITION": 0}, "targets": [{"POSITION": 1}]}]}]
+        data["nodes"][0]["mesh"] = 0
+
+    raw = vrm_bytes(change=graph)
+    path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": raw})
+    with pytest.raises(ModelFormatError, match="^invalid_model_structure$"):
+        validate_vrm_bundle(path)
+
+
+@pytest.mark.parametrize("share_root", [False, True])
+def test_vrm_scenes_keep_separate_root_objects(tmp_path, share_root):
+    def graph(data):
+        data["nodes"].append({})
+        data["scenes"].append({"nodes": [0 if share_root else 1]})
+
+    raw = vrm_bytes(change=graph)
+    path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": raw})
+    if share_root:
+        with pytest.raises(ModelFormatError, match="^invalid_model_structure$"):
+            validate_vrm_bundle(path)
+    else:
+        assert validate_vrm_bundle(path).model_format == "vrm"
 
 
 def pmx_bytes(texture="../Textures/face.png", *, shared=True, version=2.0, broken_weight=False, second_reference=None):
@@ -1611,6 +1733,19 @@ def vrm_animation_output(data, target, shape, component, normalized, count, keys
             'targets': [{'POSITION': 3}, {'POSITION': 3}],
         }]}]
         data['nodes'][0]['mesh'] = 0
+
+
+def test_vrm_weight_track_budget_counts_each_animated_primitive(tmp_path):
+    def graph(data):
+        vrm_animation_output(data, "weights", "SCALAR", 5126, False, 2, 1, "LINEAR")
+        data["meshes"][0]["primitives"] *= 2
+        data["animations"] *= 2
+
+    raw = vrm_bytes(change=graph)
+    path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": raw})
+    assert validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_tracks=4)).model_format == "vrm"
+    with pytest.raises(ModelFormatError, match="^model_accessor_budget_exceeded$"):
+        validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_tracks=3))
 
 
 @pytest.mark.parametrize('options', [
@@ -2102,13 +2237,15 @@ def test_padded_interleaved_matrix_attributes_share_the_conversion_clone(tmp_pat
 
 def mmd_runtime_bytes(kind, *, vertices=3, morph_kinds=(), iterations=(), links=1,
                       parents=None, link=2, morph_records=None, owners=None, materials=0, grants=None, append_flag=256,
-                      effector=1, rigid_bone=None):
+                      effector=1, rigid_bone=None, vertex_weight=None):
     """Small complete layouts with controllable loader work, no external resources."""
     parents = list(parents) if parents is not None else [-1] * max(3, len(iterations))
     grants = grants or {}
     if kind == 'pmd':
         raw = b'Pmd' + struct.pack('<f', 1.0) + bytes(276)
-        raw += struct.pack('<I', vertices) + bytes(vertices * 38) + struct.pack('<2I', 0, materials)
+        weight = bytes(5) if vertex_weight is None else vertex_weight
+        raw += struct.pack('<I', vertices) + (bytes(32) + weight + bytes(1)) * vertices
+        raw += struct.pack('<2I', 0, materials)
         raw += (bytes(44) + struct.pack('<b', -1) + bytes(25)) * materials
         raw += struct.pack('<H', len(parents))
         for index, parent in enumerate(parents):
@@ -2128,7 +2265,8 @@ def mmd_runtime_bytes(kind, *, vertices=3, morph_kinds=(), iterations=(), links=
     bone_width = 2 if max([len(parents), *parents, *grants.values()]) > 127 else 1
     bone_code = 'h' if bone_width == 2 else 'b'
     raw = b'PMX ' + struct.pack('<f', 2.0) + bytes([8, 1, 0, 4, 1, 1, bone_width, 4, 1]) + text('Fixture') + text('') * 3
-    raw += struct.pack('<i', vertices) + (bytes(33 + bone_width) + struct.pack('<f', 1.0)) * vertices
+    weight = bytes(1 + bone_width) if vertex_weight is None else vertex_weight
+    raw += struct.pack('<i', vertices) + (bytes(32) + weight + struct.pack('<f', 1.0)) * vertices
     raw += struct.pack('<3i', 0, 0, materials)
     raw += (text('') * 2 + bytes(65) + struct.pack('<bbBBB', -1, -1, 0, 1, 0) + text('') + struct.pack('<i', 0)) * materials
     raw += struct.pack('<i', len(parents))
@@ -2155,6 +2293,28 @@ def mmd_runtime_bytes(kind, *, vertices=3, morph_kinds=(), iterations=(), links=
     if rigid_bone is None:
         return raw + struct.pack('<2i', 0, 0)
     return raw + struct.pack('<i', 1) + text('') * 2 + struct.pack('<' + bone_code, rigid_bone) + bytes(61) + struct.pack('<i', 0)
+
+
+@pytest.mark.parametrize("kind,weighted,accepted", [
+    ("pmx", (0, 2), True), ("pmx", (0, 3), False),
+    ("pmx", (1, 0, -1, 1.0), True), ("pmx", (1, 0, -1, 0.5), False),
+    ("pmd", (3, 65535, 100), True), ("pmd", (4, 0, 100), False),
+])
+def test_mmd_checks_active_vertex_bones_and_pmd_converted_slots(tmp_path, kind, weighted, accepted):
+    if kind == "pmx":
+        options = {}
+        vertex_weight = struct.pack("<Bb" if len(weighted) == 2 else "<Bbbf", *weighted)
+    else:
+        options = {"iterations": [0, 0], "owners": [0, 0]}
+        vertex_weight = struct.pack("<HHB", *weighted)
+    entry = "Avatar." + kind
+    raw = mmd_runtime_bytes(kind, vertex_weight=vertex_weight, **options)
+    path = make_native_bundle(tmp_path, kind="mmd", entry=entry, files={entry: raw})
+    if accepted:
+        assert validate_mmd_bundle(path).model_format == "mmd"
+    else:
+        with pytest.raises(ModelFormatError, match="^invalid_model_structure$"):
+            validate_mmd_bundle(path)
 
 
 @pytest.mark.parametrize('kind', ['pmx', 'pmd'])
@@ -2659,7 +2819,7 @@ def test_vrm_nodes_allow_only_one_parent_edge(tmp_path, parent_lists):
 def test_vrm_scenes_only_reference_root_nodes(tmp_path, roots, accepted):
     def graph(data):
         data["nodes"] = [{"children": [1], "translation": [1, 0, 0]}, {}]
-        data["scenes"] = [{"nodes": roots}, {"nodes": roots}]
+        data["scenes"] = [{"nodes": roots}]
 
     path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": vrm_bytes(change=graph)})
     if accepted:

@@ -8,13 +8,16 @@ import json
 import base64
 import binascii
 import math
+import mmap
 import posixpath
 import re
 import struct
 import unicodedata
 from collections import Counter
+from contextlib import ExitStack
 from dataclasses import dataclass, replace
 from graphlib import CycleError, TopologicalSorter
+from tempfile import TemporaryFile
 from urllib.parse import quote, unquote, urljoin, urlsplit
 
 from .bundle import BundleError, BundleLimits, CompatibilityWarning, inspect_bundle, _key
@@ -44,10 +47,12 @@ class FormatLimits:
     # Reserve worst-case row padding without rejecting ordinary multi-expression faces.
     vrm_morph_bytes: int = 512 * 1024 * 1024
     vrm_morph_weights: int = 8000000
+    vrm_weight_tracks: int = 100000
     vrm_skin_weight_work: int = 10000000
     vrm_instanced_vertices: int = 5000000
     vrm_spring_bone_work: int = 500000
-    vrm_spring_bone_init_work: int = 500000
+    vrm_spring_bone_init_work: int = 5000000
+    vrm_constraint_work: int = 500000
     live2d_physics_work: int = 3000000
     mmd_morph_bytes: int = 256 * 1024 * 1024
     mmd_tga_bytes: int = 512 * 1024 * 1024
@@ -423,8 +428,14 @@ def _validate_tga_pixels(resources: _Resources, path: str, layout: _TgaLayout) -
             unread_pixels -= count
 
 
-def _require_morph_weights(weights, count: int, entry: str) -> None:
-    _require(isinstance(weights, list) and len(weights) == count and all(_number(value) for value in weights), entry)
+def _require_numeric_vector(values, count: int, entry: str) -> None:
+    _require(isinstance(values, list) and len(values) == count and all(_number(value) for value in values), entry)
+
+
+def _vrm_position_bounds(accessor: dict, entry: str) -> None:
+    for key in ("min", "max"):
+        if key in accessor:
+            _require_numeric_vector(accessor[key], 3, entry)
 
 
 def _live2d(resources: _Resources) -> None:
@@ -560,13 +571,13 @@ def _index(value, items: list, path: str) -> int:
     return value
 
 
-def _data_uri(uri, path: str, mime_types: tuple) -> int:
+def _data_uri(uri, path: str, mime_types: tuple) -> bytes:
     """Only bounded base64 self-contained data is accepted; no network fallback."""
     _require(isinstance(uri, str) and uri.startswith("data:"), path, "external_model_reference")
     prefix, separator, payload = uri.partition(",")
     _require(separator and prefix in tuple("data:" + mime + ";base64" for mime in mime_types), path)
     try:
-        return len(base64.b64decode(payload, validate=True))
+        return base64.b64decode(payload, validate=True)
     except (ValueError, binascii.Error) as exc:
         raise ModelFormatError("invalid_model_structure", path) from exc
 
@@ -770,6 +781,76 @@ def _validate_vrm_legacy_spring_bones(
     _require(work <= limits.vrm_spring_bone_init_work, entry, "model_physics_budget_exceeded")
 
 
+def _validate_vrm_joint_indices(
+    resources: _Resources, data: dict, joint_limits: dict, inline_buffers: dict, binary_start: int, binary_size: int,
+) -> None:
+    """Scan each joint accessor once against the smallest skin that uses it."""
+    entry = resources.bundle.entrypoint
+    views, accessors = data.get("bufferViews", []), data["accessors"]
+    with ExitStack() as stack:
+        binary = None
+
+        def region(part):
+            nonlocal binary
+            view = views[part["bufferView"]]
+            index = view["buffer"]
+            if index in inline_buffers:
+                raw = inline_buffers[index]
+            else:
+                if binary is None:
+                    # Repeated backwards seeks on a compressed ZIP member
+                    # would re-inflate the GLB. Keep one disk-backed copy.
+                    with resources.archive.open("model/" + entry) as handle:
+                        handle.seek(binary_start)
+                        spool = stack.enter_context(TemporaryFile())
+                        remaining = binary_size
+                        while remaining:
+                            chunk = handle.read(min(remaining, 1024 * 1024))
+                            _require(chunk, entry)
+                            spool.write(chunk)
+                            remaining -= len(chunk)
+                        spool.flush()
+                    if binary_size:
+                        binary = stack.enter_context(mmap.mmap(spool.fileno(), binary_size, access=mmap.ACCESS_READ))
+                    else:
+                        binary = b""
+                raw = binary
+            start = view.get("byteOffset", 0) + part.get("byteOffset", 0)
+            return raw, start, view
+
+        for index, limit in joint_limits.items():
+            accessor = accessors[index]
+            component = accessor["componentType"]
+            _require(component in (5121, 5123) and not accessor.get("normalized"), entry)
+            _require(limit > 0, entry)
+            if "bufferView" not in accessor and "sparse" not in accessor:
+                continue  # Implicitly all joint zero.
+            record = struct.Struct("<4B" if component == 5121 else "<4H")
+            base = region(accessor) if "bufferView" in accessor else None
+            next_vertex = 0
+
+            def check_base(stop):
+                if base is not None:
+                    raw, start, view = base
+                    stride = view.get("byteStride", record.size)
+                    for vertex in range(next_vertex, stop):
+                        _require(max(record.unpack_from(raw, start + vertex * stride)) < limit, entry)
+
+            sparse = accessor.get("sparse")
+            if sparse:
+                indices, values = sparse["indices"], sparse["values"]
+                raw_indices, index_start, _ = region(indices)
+                raw_values, value_start, _ = region(values)
+                selector = struct.Struct({5121: "<B", 5123: "<H", 5125: "<I"}[indices["componentType"]])
+                for item in range(sparse["count"]):
+                    vertex, = selector.unpack_from(raw_indices, index_start + item * selector.size)
+                    _require(next_vertex <= vertex < accessor["count"], entry)
+                    check_base(vertex)
+                    _require(max(record.unpack_from(raw_values, value_start + item * record.size)) < limit, entry)
+                    next_vertex = vertex + 1
+            check_base(accessor["count"])
+
+
 def _vrm(resources: _Resources) -> None:
     """Check GLB framing and self-contained glTF/VRM loading dependencies."""
     entry = resources.bundle.entrypoint
@@ -782,7 +863,7 @@ def _vrm(resources: _Resources) -> None:
         _require(magic == b"glTF" and version == 2 and total == size and chunk_type == 0x4E4F534A, entry)
         _require(0 < json_size <= resources.limits.json_bytes and json_size % 4 == 0 and 20 + json_size <= size, entry)
         data = _json_object(handle.read(json_size), entry, resources.limits)
-        binary_size = 0
+        binary_start = binary_size = 0
         offset, chunk_count = 20 + json_size, 1
         while offset < size:
             _require(chunk_count < resources.limits.binary_records, entry, "model_binary_too_complex")
@@ -793,6 +874,7 @@ def _vrm(resources: _Resources) -> None:
             _require(chunk_size % 4 == 0 and offset <= size and chunk_type != 0x4E4F534A, entry)
             if chunk_type == 0x004E4942:
                 _require(chunk_count == 1, entry)
+                binary_start = offset - chunk_size
                 binary_size = chunk_size
             chunk_count += 1
             # The bundle verifier has already read and hashed all chunk payloads.
@@ -824,12 +906,14 @@ def _vrm(resources: _Resources) -> None:
             if isinstance(secondary_animation, dict) and secondary_animation.get("boneGroups") not in (None, False, ""):
                 legacy_spring_bones = secondary_animation
     buffer_sizes = []
+    inline_buffers = {}
     for index, buffer in enumerate(buffers):
         _require(isinstance(buffer, dict) and buffer.get("type", "arraybuffer") == "arraybuffer", entry)
         length = _uint(buffer.get("byteLength"), entry)
         if "uri" in buffer:
-            actual = _data_uri(buffer["uri"], entry, ("application/octet-stream", "application/gltf-buffer"))
-            _require(actual == length, entry)
+            payload = _data_uri(buffer["uri"], entry, ("application/octet-stream", "application/gltf-buffer"))
+            _require(len(payload) == length, entry)
+            inline_buffers[index] = payload
         else:
             _require(index == 0 and binary_size - 3 <= length <= binary_size, entry)
         buffer_sizes.append(length)
@@ -977,6 +1061,7 @@ def _vrm(resources: _Resources) -> None:
                 if value is not None:
                     _require(texture_sources[_index(value, textures, entry)], entry)
     mesh_morph_counts, mesh_draw_counts, mesh_weight_counts = [], [], []
+    mesh_weight_tracks = []
     mesh_supports_instancing = []
     triangle_modes = (4, 5, 6)
     meshes_with_rendered_morphs, meshes_without_node_influences = set(), set()
@@ -985,6 +1070,7 @@ def _vrm(resources: _Resources) -> None:
         _require(isinstance(mesh, dict) and isinstance(mesh.get("primitives"), list), entry)
         _require(isinstance(mesh.get("name"), str) or mesh.get("name") in (None, False, ""), entry)
         counts = []
+        tracks = 0
         draw_count = 0
         supports_instancing = True
         for primitive in mesh["primitives"]:
@@ -994,6 +1080,8 @@ def _vrm(resources: _Resources) -> None:
             supports_instancing = supports_instancing and mode in triangle_modes
             for accessor in primitive["attributes"].values():
                 _index(accessor, accessors, entry)
+            if "POSITION" in primitive["attributes"]:
+                _vrm_position_bounds(accessors[primitive["attributes"]["POSITION"]], entry)
             if "indices" in primitive:
                 _index(primitive["indices"], accessors, entry)
                 primitive_count = accessors[primitive["indices"]]["count"]
@@ -1012,12 +1100,15 @@ def _vrm(resources: _Resources) -> None:
                     _require(isinstance(morph, dict), entry)
                     for index in morph.values():
                         _index(index, accessors, entry)
+                    if "POSITION" in morph:
+                        _vrm_position_bounds(accessors[morph["POSITION"]], entry)
             # WebGLMorphtargets allocates a separate RGBA float texture layer
             # per target, even for shared/fallback accessors. Row padding is less
             # than one row, hence at most twice the logical pixels for any GPU.
             slots = max((slot for semantic, slot in (("POSITION", 1), ("NORMAL", 2), ("COLOR_0", 3))
                          if any(semantic in morph for morph in morphs)), default=0)
             if slots:
+                tracks += 1
                 meshes_with_rendered_morphs.add(mesh_index)
                 _require(any("POSITION" in morph for morph in morphs), entry)
                 _require("POSITION" in primitive["attributes"], entry)
@@ -1066,12 +1157,14 @@ def _vrm(resources: _Resources) -> None:
         _require(len(set(counts)) <= 1, entry)
         target_count = counts[0] if counts else 0
         if "weights" in mesh:
-            _require_morph_weights(mesh["weights"], target_count, entry)
+            _require_numeric_vector(mesh["weights"], target_count, entry)
         mesh_morph_counts.append(target_count)
         mesh_draw_counts.append(draw_count)
         mesh_weight_counts.append(sum(counts))
+        mesh_weight_tracks.append(tracks)
         mesh_supports_instancing.append(supports_instancing)
     weight_animation_nodes = set()
+    weight_tracks = 0
     for animation in animations:
         _require(isinstance(animation, dict), entry)
         samplers, channels = animation.get("samplers"), animation.get("channels")
@@ -1131,13 +1224,16 @@ def _vrm(resources: _Resources) -> None:
                     continue
                 node = nodes[target["node"]]
                 _require(isinstance(node, dict), entry)
-                target_count = mesh_morph_counts[_index(node.get("mesh"), meshes, entry)]
+                mesh_index = _index(node.get("mesh"), meshes, entry)
+                target_count = mesh_morph_counts[mesh_index]
                 _require(target_count > 0, entry)
+                weight_tracks += mesh_weight_tracks[mesh_index]
+                _require(weight_tracks <= resources.limits.vrm_weight_tracks, entry, "model_accessor_budget_exceeded")
                 expected *= target_count
                 weight_animation_nodes.add(target["node"])
             _require(output["count"] == expected, entry)
     instanced_vertices = 0
-    skinned_meshes = set()
+    skinned_meshes: dict[int, set[int]] = {}
     mesh_references: dict[int, int] = {}
     node_parents: dict[int, int] = {}
     node_constraints: dict[int, tuple[str, int]] = {}
@@ -1145,6 +1241,12 @@ def _vrm(resources: _Resources) -> None:
     for node_index, node in enumerate(nodes):
         _require(isinstance(node, dict) and isinstance(node.get("children", []), list), entry)
         _require(isinstance(node.get("name"), str) or node.get("name") in (None, False, ""), entry)
+        if "matrix" in node:
+            _require_numeric_vector(node["matrix"], 16, entry)
+        else:
+            for field, count in (("translation", 3), ("rotation", 4), ("scale", 3)):
+                if field in node:
+                    _require_numeric_vector(node[field], count, entry)
         for child in node.get("children", []):
             _index(child, nodes, entry)
             # Shared children are reparented by GLTFLoader and invalid in glTF.
@@ -1155,7 +1257,7 @@ def _vrm(resources: _Resources) -> None:
                 _index(node[field], table, entry)
         if "weights" in node:
             _require("mesh" in node, entry)
-            _require_morph_weights(node["weights"], mesh_morph_counts[node["mesh"]], entry)
+            _require_numeric_vector(node["weights"], mesh_morph_counts[node["mesh"]], entry)
             _require(not node["weights"] or node["mesh"] not in meshes_without_node_influences,
                      entry, "unsupported_model_structure")
         node_extensions = node.get("extensions", {})
@@ -1211,7 +1313,7 @@ def _vrm(resources: _Resources) -> None:
             mesh_index = node["mesh"]
             mesh_references[mesh_index] = mesh_references.get(mesh_index, 0) + 1
             if "skin" in node:
-                skinned_meshes.add(mesh_index)
+                skinned_meshes.setdefault(mesh_index, set()).add(node["skin"])
             instanced_vertices += instances * mesh_draw_counts[mesh_index]
             _require(instanced_vertices <= resources.limits.vrm_instanced_vertices, entry, "model_accessor_budget_exceeded")
     # Shared meshes keep their weights and clone them for every node reference.
@@ -1220,7 +1322,20 @@ def _vrm(resources: _Resources) -> None:
     _require(morph_weights <= resources.limits.vrm_morph_weights, entry, "model_accessor_budget_exceeded")
     # GLTFLoader constructs a SkinnedMesh only for triangle primitives.
     skin_weight_work = 0
-    for mesh_index in skinned_meshes:
+    for skin in skins:
+        _require(isinstance(skin, dict) and isinstance(skin.get("joints"), list), entry)
+        for joint in skin["joints"]:
+            _index(joint, nodes, entry)
+        if "inverseBindMatrices" in skin:
+            matrix_index = _index(skin["inverseBindMatrices"], accessors, entry)
+            matrices = accessors[matrix_index]
+            _require(matrices["type"] == "MAT4" and matrices["componentType"] == 5126
+                     and matrices["count"] >= len(skin["joints"]), entry)
+            # loadSkin passes the backing array straight to Matrix4.fromArray.
+            _require(accessor_clones[matrix_index][1] is None, entry, "unsupported_model_structure")
+    joint_limits = {}
+    for mesh_index, skin_indices in skinned_meshes.items():
+        limit = min(len(skins[skin]["joints"]) for skin in skin_indices)
         for primitive in meshes[mesh_index]["primitives"]:
             if primitive.get("mode", 4) not in triangle_modes:
                 continue
@@ -1234,9 +1349,11 @@ def _vrm(resources: _Resources) -> None:
             skin_weight_work += weights["count"]
             _require(skin_weight_work <= resources.limits.vrm_skin_weight_work,
                      entry, "model_accessor_budget_exceeded")
+            joint_index = attrs["JOINTS_0"]
+            joint_limits[joint_index] = min(limit, joint_limits.get(joint_index, limit))
     # A cyclic child graph cannot become a scene tree in the current loader.
     colors, heights = [0] * len(nodes), [1] * len(nodes)
-    spring_node_order = []
+    node_order = []
     morph_subtrees = set()
     for start in range(len(nodes)):
         stack = [(start, False)]
@@ -1246,8 +1363,8 @@ def _vrm(resources: _Resources) -> None:
                 children = nodes[node].get("children", [])
                 heights[node] = 1 + max((heights[child] for child in children), default=0)
                 _require(heights[node] <= resources.limits.hierarchy_depth, entry, "model_accessor_budget_exceeded")
-                if spring_bones is not None or legacy_spring_bones is not None:
-                    spring_node_order.append(node)
+                if spring_bones is not None or legacy_spring_bones is not None or node_constraints:
+                    node_order.append(node)
                 if weight_animation_nodes:
                     # The bundled loader binds a weights track to every mesh
                     # with influences in this subtree, including child nodes.
@@ -1264,13 +1381,18 @@ def _vrm(resources: _Resources) -> None:
                 stack.extend((child, False) for child in nodes[node].get("children", []))
     if spring_bones is not None:
         _validate_vrm_spring_bones(
-            spring_bones, nodes, meshes, spring_node_order, node_parents, entry, resources.limits,
+            spring_bones, nodes, meshes, node_order, node_parents, entry, resources.limits,
         )
     elif legacy_spring_bones is not None:
         _validate_vrm_legacy_spring_bones(
-            legacy_spring_bones, nodes, meshes, spring_node_order, node_parents, entry, resources.limits,
+            legacy_spring_bones, nodes, meshes, node_order, node_parents, entry, resources.limits,
         )
     if node_constraints:
+        ancestor_counts = {}
+        for node in reversed(node_order):
+            # A glTF root can be parented to a scene object.
+            ancestor_counts[node] = 1 + ancestor_counts.get(node_parents.get(node), 1)
+        work = 0
         # The plugin visits constraints on each dependency and its ancestors.
         # Separate the inherited node transform from its local constraint so
         # ancestor walks are shared without building all transitive edges.
@@ -1279,8 +1401,14 @@ def _vrm(resources: _Resources) -> None:
             local_constraint = ("constraint", destination)
             dependencies[destination] = (*dependencies.get(destination, ()), local_constraint)
             dependencies[local_constraint] = (source,)
+            work += ancestor_counts[source]
             if kind == "aim" and destination in node_parents:
-                dependencies[local_constraint] += (node_parents[destination],)
+                parent = node_parents[destination]
+                dependencies[local_constraint] += (parent,)
+                if parent != source:
+                    work += ancestor_counts[parent]
+            elif kind == "aim":
+                work += 1
         try:
             depths = {}
             for node in TopologicalSorter(dependencies).static_order():
@@ -1289,24 +1417,18 @@ def _vrm(resources: _Resources) -> None:
                 depths[node] = depth
         except CycleError as exc:
             raise ModelFormatError("invalid_model_structure", entry) from exc
-    for skin in skins:
-        _require(isinstance(skin, dict) and isinstance(skin.get("joints"), list), entry)
-        for joint in skin["joints"]:
-            _index(joint, nodes, entry)
-        if "inverseBindMatrices" in skin:
-            matrix_index = _index(skin["inverseBindMatrices"], accessors, entry)
-            matrices = accessors[matrix_index]
-            _require(matrices["type"] == "MAT4" and matrices["componentType"] == 5126
-                     and matrices["count"] >= len(skin["joints"]), entry)
-            # loadSkin passes the backing array straight to Matrix4.fromArray.
-            _require(accessor_clones[matrix_index][1] is None, entry, "unsupported_model_structure")
+        _require(work <= resources.limits.vrm_constraint_work, entry, "model_accessor_budget_exceeded")
+    scene_roots = set()
     for scene in scenes:
         _require(isinstance(scene, dict) and isinstance(scene.get("nodes", []), list), entry)
         _require(isinstance(scene.get("name"), str) or scene.get("name") in (None, False, ""), entry)
         for node in scene.get("nodes", []):
-            _require(_index(node, nodes, entry) not in node_parents, entry)
+            _require(_index(node, nodes, entry) not in node_parents and node not in scene_roots, entry)
+            scene_roots.add(node)
     if "scene" in data:
         _index(data["scene"], scenes, entry)
+    if joint_limits:
+        _validate_vrm_joint_indices(resources, data, joint_limits, inline_buffers, binary_start, binary_size)
 
 
 def validate_vrm_bundle(path, *, limits: BundleLimits = BundleLimits(),
@@ -1434,12 +1556,32 @@ def _pmx(resources: _Resources, reader: _MmdReader, tga_references: dict[str, st
     for _ in range(4):
         reader.text()
     vertices = reader.count(minimum=33 + additional * 16 + bone + 4)
-    weights = {0: bone, 1: 2 * bone + 4, 2: 4 * bone + 16, 3: 2 * bone + 40, 4: 4 * bone + 16}
+    influences = {0: 1, 1: 2, 2: 4, 3: 2, 4: 4}
+    max_vertex_bone = -1
     for _ in range(vertices):
         reader.skip(32 + additional * 16)
         kind = reader.scalar("B")
-        _require(kind in weights, path)
-        reader.skip(weights[kind] + 4)
+        _require(kind in influences, path)
+        count = influences[kind]
+        if count == 1:
+            index = reader.index(bone)
+            _require(index >= 0, path)
+            max_vertex_bone = max(max_vertex_bone, index)
+        else:
+            joint_indices = [reader.index(bone) for _ in range(count)]
+            if count == 2:
+                weight = reader.scalar("f")
+                weights = (weight, 1 - weight)
+            else:
+                weights = struct.unpack("<4f", reader.read(16))
+            for index, weight in zip(joint_indices, weights):
+                _require(math.isfinite(weight), path)
+                if weight:
+                    _require(index >= 0, path)
+                    max_vertex_bone = max(max_vertex_bone, index)
+            if kind == 3:
+                reader.skip(36)  # SDEF position vectors.
+        reader.skip(4)  # Edge scale.
     indices = reader.count(minimum=vertex)
     _require(indices % 3 == 0, path)
     for _ in range(indices):
@@ -1477,6 +1619,7 @@ def _pmx(resources: _Resources, reader: _MmdReader, tga_references: dict[str, st
     ik_work = 0
     parents, ik_weights, grants = [], {}, {}
     bones = reader.count(minimum=26 + bone)
+    _require(max_vertex_bone < bones, path)
     for _ in range(bones):
         reader.text()
         reader.text()
@@ -1609,7 +1752,16 @@ def _pmd(resources: _Resources, reader: _MmdReader, tga_references: dict[str, st
     reader.text(20)
     reader.text(256)
     vertices = reader.count("I", 38)
-    reader.skip(vertices * 38)
+    max_vertex_bone = -1
+    vertex = struct.Struct("<32xHHBx")
+    # PMD vertices are fixed-size. Batch the scan without holding the model.
+    for start in range(0, vertices, 4096):
+        count = min(vertices - start, 4096)
+        for first, second, weight in vertex.iter_unpack(reader.read(count * vertex.size)):
+            if weight:
+                max_vertex_bone = max(max_vertex_bone, first)
+            if weight != 100:
+                max_vertex_bone = max(max_vertex_bone, second)
     indices = reader.count("I", 2)
     _require(indices % 3 == 0, path)
     for _ in range(indices):
@@ -1682,6 +1834,7 @@ def _pmd(resources: _Resources, reader: _MmdReader, tga_references: dict[str, st
                 grants[len(parents)] = grants[owner]
             parents.append(owner)
     _require(max_ik_target < len(parents), path)
+    _require(max_vertex_bone < len(parents), path)
     _require(all(0 <= parent < len(parents) for parent in grants.values()), path)
     _mmd_ik_budget(resources, parents, ik_weights, strict_parents=True)
     _mmd_grant_depth(resources, grants)
