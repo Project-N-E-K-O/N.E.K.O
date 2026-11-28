@@ -160,9 +160,20 @@ def _unframed_messages(source, path="synthetic.py"):
         # those dictionaries are not new model inputs.
         parent = parents.get(message)
         while parent is not None and not isinstance(parent, (ast.FunctionDef, ast.AsyncFunctionDef)):
-            if (isinstance(message, ast.Dict) and isinstance(parent, ast.Call)
-                    and isinstance(parent.func, ast.Name) and parent.func.id in {"trace_event", "count_tokens"}):
-                break
+            if isinstance(message, ast.Dict) and isinstance(parent, ast.Call):
+                call_name = (
+                    parent.func.id
+                    if isinstance(parent.func, ast.Name)
+                    else (
+                        parent.func.attr
+                        if isinstance(parent.func, ast.Attribute)
+                        and isinstance(parent.func.value, ast.Name)
+                        and parent.func.value.id in {"_ev", "_actor", "_wf"}
+                        else ""
+                    )
+                )
+                if call_name in {"trace_event", "count_tokens"}:
+                    break
             parent = parents.get(parent)
         else:
             parent = None
@@ -170,7 +181,7 @@ def _unframed_messages(source, path="synthetic.py"):
             continue
         # This constructs a temporary message solely to count an already
         # rendered argument; it is not dispatched to a model.
-        if (path == "services/theater/numeric_v2_actor.py" and
+        if (path in {"services/theater/numeric_v2_actor.py", "services/theater/_numeric_v2_actor_prompts.py"} and
                 any(getattr(scope, "name", "") == "_prompt_token_counter" for scope in enclosing(message))):
             continue
         checked += 1
