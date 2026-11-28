@@ -184,14 +184,25 @@ def load_preferences() -> tuple[DownloadPreferences, bool]:
     default one; an unusable PyPI mirror alone does not cost the GitHub one.
     """
     try:
+        return read_preferences()
+    except OSError as exc:
+        logger.warning("ignoring unreadable package download preferences: {}", exc)
+        return DownloadPreferences(), True
+
+
+def read_preferences() -> tuple[DownloadPreferences, bool]:
+    """As ``load_preferences``, but a file that cannot be read raises OSError.
+
+    For a save that keeps part of the saved choice: the defaults must not
+    stand in for a choice that is only temporarily unreadable.
+    """
+    try:
         raw = read_json_tolerating_replace(preferences_path())
         preferences = validate_preferences(raw["mode"], raw["specified_source_id"])
         pypi_source_id = raw.get("specified_pypi_source_id")
     except FileNotFoundError:
         return DownloadPreferences(), False
-    except OSError as exc:
-        logger.warning("ignoring unreadable package download preferences: {}", exc)
-        return DownloadPreferences(), True
+    # Any other OSError propagates.
     except (ValueError, KeyError, TypeError, AttributeError) as exc:
         logger.warning("ignoring invalid package download preferences: {}", exc)
         return DownloadPreferences(), False
@@ -467,6 +478,11 @@ def _record(observation: RouteObservation, now: float) -> None:
     stats.failures *= _decay(now - stats.updated, _FAILURE_HALF_LIFE)
     latency = _sample(observation.latency, _MAX_LATENCY, allow_zero=True)
     throughput = _sample(observation.throughput, _MAX_THROUGHPUT)
+    if observation.failed and stats.measured >= now:
+        # The clock went back past the last success: ``updated`` alone can no
+        # longer tell this failure is the latest observation. A measurement
+        # from the future is not trusted anywhere else either.
+        stats.measured = 0.0
     stats.latency = _blend(stats.latency, latency)
     stats.throughput = _blend(stats.throughput, throughput)
     if not observation.failed and (latency is not None or throughput is not None):

@@ -212,7 +212,14 @@ function save(patch: Partial<DownloadPreferences>): Promise<void> {
       // The server keeps its PyPI mirror when none is sent, so a page that
       // did not change it cannot overwrite one chosen in another window.
       if (!fields.has('specified_pypi_source_id')) delete body.specified_pypi_source_id
-      await putPreferences(body)
+      const saved = await putPreferences(body)
+      // Not sent, so the server kept its own; show that one rather than the
+      // value first loaded, unless the user picked one meanwhile.
+      if (!editedFields.has('specified_pypi_source_id')) {
+        if (loaded) loaded = { ...loaded, specified_pypi_source_id: saved.specified_pypi_source_id }
+        specifiedPypiSourceId.value = saved.specified_pypi_source_id
+        cachePreferences(current())
+      }
       saveFailed.value = false
     } catch (error) {
       log.warn('saving download preferences failed', error)

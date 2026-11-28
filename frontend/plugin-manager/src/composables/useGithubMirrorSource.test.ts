@@ -12,6 +12,13 @@ function reply(value: unknown): Response {
   return { ok: true, json: async () => value } as Response
 }
 
+/** A PUT answered like the server: a PyPI mirror not sent keeps ``stored``. */
+function savedKeeping(stored: string) {
+  return async (_path: unknown, init?: RequestInit) => reply({
+    specified_pypi_source_id: stored, ...JSON.parse(String(init?.body)), configured: true,
+  })
+}
+
 function putBodies() {
   return vi.mocked(fetchBridge).mock.calls
     .filter(([, init]) => init?.method === 'PUT')
@@ -202,7 +209,7 @@ describe('server download preferences', () => {
       .mockImplementationOnce(() => new Promise((resolve) => {
         answer = () => resolve(reply({ ...preferences, specified_pypi_source_id: 'pypi-ustc' }))
       }))
-      .mockImplementation(async (_path, init) => reply({ ...JSON.parse(String(init?.body)), configured: true }))
+      .mockImplementation(savedKeeping('pypi-ustc'))
     const mirror = await loadComposable()
 
     mirror.setMode('direct')
@@ -222,7 +229,7 @@ describe('server download preferences', () => {
     vi.mocked(fetchBridge)
       .mockRejectedValueOnce(new Error('offline'))
       .mockResolvedValueOnce(reply({ ...preferences, specified_pypi_source_id: 'pypi-ustc' }))
-      .mockImplementation(async (_path, init) => reply({ ...JSON.parse(String(init?.body)), configured: true }))
+      .mockImplementation(savedKeeping('pypi-ustc'))
     const mirror = await loadComposable()
 
     mirror.setMode('direct')
@@ -232,6 +239,42 @@ describe('server download preferences', () => {
       { mode: 'direct', specified_source_id: 'gh-proxy-com' },
     ])
     expect(mirror.specifiedPypiSourceId.value).toBe('pypi-ustc')
+  })
+
+  it('shows the PyPI mirror the server kept when another window changed it', async () => {
+    vi.mocked(fetchBridge)
+      .mockResolvedValueOnce(reply({ ...preferences, specified_pypi_source_id: 'pypi-ustc' }))
+      .mockImplementation(savedKeeping('pypi-aliyun'))
+    const mirror = await loadComposable()
+    await mirror.ensureDownloadPreferences()
+    expect(mirror.specifiedPypiSourceId.value).toBe('pypi-ustc')
+
+    mirror.setMode('direct')
+    await mirror.ensureDownloadPreferences()
+
+    expect(putBodies()).toEqual([{ mode: 'direct', specified_source_id: 'gh-proxy-com' }])
+    expect(mirror.specifiedPypiSourceId.value).toBe('pypi-aliyun')
+    expect(JSON.parse(localStorage.getItem(STORAGE_KEY) ?? '{}').specifiedPypiSourceId).toBe('pypi-aliyun')
+  })
+
+  it('keeps a PyPI mirror picked while a save of another field is in flight', async () => {
+    let answer!: () => void
+    vi.mocked(fetchBridge)
+      .mockResolvedValueOnce(reply({ ...preferences, specified_pypi_source_id: 'pypi-ustc' }))
+      .mockImplementationOnce((path, init) => new Promise((resolve) => {
+        answer = () => resolve(savedKeeping('pypi-ustc')(path, init))
+      }))
+      .mockImplementation(savedKeeping('pypi-ustc'))
+    const mirror = await loadComposable()
+    await mirror.ensureDownloadPreferences()
+
+    mirror.setMode('direct')
+    await vi.waitFor(() => expect(answer).toBeTypeOf('function'))
+    mirror.setSpecifiedPypiSourceId('pypi-tencent')
+    answer()
+    await mirror.ensureDownloadPreferences()
+
+    expect(mirror.specifiedPypiSourceId.value).toBe('pypi-tencent')
   })
 
   it('retries initialization after the server was unreachable', async () => {

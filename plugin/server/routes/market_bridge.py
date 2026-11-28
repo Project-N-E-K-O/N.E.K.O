@@ -60,6 +60,7 @@ from plugin.server.infrastructure.package_sources import (
     download_candidates,
     is_github_release,
     load_preferences,
+    read_preferences,
     reset_transfer_history,
     save_preferences,
     validate_preferences,
@@ -1570,7 +1571,20 @@ async def update_market_download_preferences(
 ) -> dict[str, Any]:
     _verify_token(token)
     async with _DOWNLOAD_PREFERENCES_LOCK:
-        preferences, configured = await asyncio.to_thread(load_preferences)
+        if payload.specified_pypi_source_id is None:
+            # The saved PyPI mirror is kept, so it has to be known: an
+            # unreadable file must not have the default written over it.
+            try:
+                preferences, configured = await asyncio.to_thread(read_preferences)
+            except OSError as exc:
+                logger.warning("package download preferences unreadable, not saving: {}", exc)
+                raise HTTPException(
+                    status_code=503,
+                    detail={"code": "download_preferences_unreadable",
+                            "message": "saved download preferences cannot be read"},
+                ) from exc
+        else:
+            preferences, configured = await asyncio.to_thread(load_preferences)
         if not (payload.initialize_only and configured):
             preferences = DownloadPreferences(
                 mode=payload.mode, specified_source_id=payload.specified_source_id,

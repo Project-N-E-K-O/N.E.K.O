@@ -194,6 +194,36 @@ async def test_an_old_page_saving_keeps_the_saved_pypi_mirror_and_a_new_page_set
     assert sources.load_preferences()[0].specified_pypi_source_id == "pypi-aliyun"
 
 
+async def test_a_save_without_a_pypi_mirror_is_refused_while_the_file_is_unreadable(monkeypatch):
+    sources.save_preferences(sources.DownloadPreferences(specified_pypi_source_id="pypi-ustc"))
+    saved = sources.preferences_path().read_bytes()
+    real_read = sources.read_json_tolerating_replace
+
+    def unreadable(path):
+        if path == sources.preferences_path():
+            raise PermissionError(13, "Permission denied", str(path))
+        return real_read(path)
+
+    monkeypatch.setattr(sources, "read_json_tolerating_replace", unreadable)
+    app = FastAPI()
+    app.include_router(bridge.router)
+    params = {"token": bridge.get_bridge_token()}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://local") as client:
+        refused = await client.put("/market/download-preferences", params=params, json={
+            "mode": "direct", "specified_source_id": "gh-proxy-org",
+        })
+        assert refused.status_code == 503
+        assert sources.preferences_path().read_bytes() == saved
+        # A page that sends every field states the whole choice and is saved.
+        complete = await client.put("/market/download-preferences", params=params, json={
+            "mode": "direct", "specified_source_id": "gh-proxy-org", "specified_pypi_source_id": "pypi-aliyun",
+        })
+        assert complete.status_code == 200
+    monkeypatch.setattr(sources, "read_json_tolerating_replace", real_read)
+    assert sources.load_preferences() == (sources.DownloadPreferences(
+        mode="direct", specified_source_id="gh-proxy-org", specified_pypi_source_id="pypi-aliyun"), True)
+
+
 # -- PyPI index selection -----------------------------------------------------------------------
 
 async def test_direct_and_specified_modes_do_not_probe(index):
@@ -443,3 +473,15 @@ async def test_a_probe_that_cannot_start_waits_for_the_retry_interval(monkeypatc
 def test_the_pypi_rewrite_keeps_path_params():
     assert sources.PYPI_FAMILY.mirror_url("pypi-ustc", "https://pypi.org/simple/six/;v=1?x=1") == (
         "https://mirrors.ustc.edu.cn/pypi/simple/six/;v=1?x=1")
+
+
+async def test_a_failure_after_the_clock_went_back_still_counts_as_the_latest(index, monkeypatch):
+    now = [1_000_000.0]
+    patch_module_clock(monkeypatch, sources, time=lambda: now[0])
+    for key in PYPI_IDS:
+        sources._record(sources.RouteObservation(key, latency=0.01 if key == "pypi-tuna" else 1.2), now[0])
+    now[0] -= 3600  # clock set back an hour, process still running
+    sources._record(sources.RouteObservation("pypi-tuna", failed=True), now[0])
+    now[0] += 2 * 3600
+    assert await sources.select_pypi_index_url(sources.DownloadPreferences()) != (
+        "https://pypi.tuna.tsinghua.edu.cn/simple")
