@@ -59,7 +59,7 @@ from nekopower.runtime.tools.fs import (
     read_file,
     write_file,
 )
-from nekopower.runtime.tools.gateway import CALL_READ_TIMEOUT_SECONDS, GatewayClient
+from nekopower.runtime.tools.gateway import GatewayClient
 from nekopower.runtime.tools.goal import GoalState
 from nekopower.runtime.tools.host_tools import build_host_tools
 from nekopower.runtime.tools.image import load_image
@@ -149,13 +149,17 @@ def test_file_state_stale_edit_and_partial_read_overwrite_guards(tmp_path: Path)
     target = tmp_path / "note.txt"
     target.write_text("\n".join(f"line {i}" for i in range(1, 30)) + "\n", encoding="utf-8")
 
-    # Partial read records incomplete read -> write_file refuses blind overwrite.
+    # Partial read records incomplete read (is_partial=True) with full-file SHA-256;
+    # write_file still succeeds when unmodified on disk (no large-file deadlock).
     read_file(target, offset=1, limit=5, explicit_window=True, file_state=tracker)
-    with pytest.raises(ToolError, match="read the full file first"):
-        write_file(target, "overwrite all", file_state=tracker)
+    snap = tracker.get(target)
+    assert snap is not None and snap.is_partial is True
+    write_file(target, "\n".join(f"line {i}" for i in range(1, 30)) + "\n", file_state=tracker)
 
-    # Full read succeeds and unlocks both write_file and edit_file.
+    # Full read records is_partial=False and refreshes tracker.
     read_file(target, offset=1, limit=100, explicit_window=False, file_state=tracker)
+    snap_full = tracker.get(target)
+    assert snap_full is not None and snap_full.is_partial is False
 
     # External modification after read triggers stale-file guard on both edit and write.
     target.write_text("externally changed\n", encoding="utf-8")
@@ -446,7 +450,6 @@ def test_capability_schema_flattens_top_level_combinators_and_gateway_timeout() 
     assert set(flat_all["properties"]) == {"a", "b"}
     assert set(flat_all.get("required", [])) == {"a", "b"}
 
-    assert CALL_READ_TIMEOUT_SECONDS == 900.0
     client = GatewayClient("http://127.0.0.1:9999/mcp", "tok")
     assert hasattr(client, "aclose")
 
@@ -895,14 +898,15 @@ async def test_round1_security_desktop_fs_schema_and_image_regressions(tmp_path:
     with pytest.raises(DesktopActionError, match="protected window"):
         desk.act("click", {"x": 500, "y": 500})
 
-    # 4) Shortened long single-line read is partial; edit preserves partial; same-mtime change detected.
+    # 4) Shortened long single-line read is recorded as partial; edit preserves partial;
+    #    write succeeds after partial read when unmodified, but rejects if modified externally.
     tracker = FileStateTracker()
     long_line = tmp_path / "long.txt"
     long_line.write_text("x" * 2500 + "\n", encoding="utf-8")
     read_file(long_line, offset=1, limit=100, file_state=tracker)
     assert tracker.get(long_line) is not None and tracker.get(long_line).is_partial is True
-    with pytest.raises(ToolError, match="only read part"):
-        write_file(long_line, "replaced", file_state=tracker)
+    write_file(long_line, "replaced", file_state=tracker)
+    assert long_line.read_text(encoding="utf-8") == "replaced"
 
     two_lines = tmp_path / "two.txt"
     two_lines.write_text("first\nsecond\n", encoding="utf-8")
@@ -910,8 +914,8 @@ async def test_round1_security_desktop_fs_schema_and_image_regressions(tmp_path:
     assert tracker.get(two_lines).is_partial is True
     edit_file(two_lines, "first", "FIRST", replace_all=False, file_state=tracker)
     assert tracker.get(two_lines).is_partial is True
-    with pytest.raises(ToolError, match="only read part"):
-        write_file(two_lines, "overwrite all", file_state=tracker)
+    write_file(two_lines, "overwrite all", file_state=tracker)
+    assert two_lines.read_text(encoding="utf-8") == "overwrite all"
 
     # Same size + preserved mtime still detected by check_stale via content digest.
     same_mt = tmp_path / "same_mt.txt"
@@ -1259,3 +1263,144 @@ async def test_round4_regressions_union_intersection_stream_gbk_permissions_and_
         desk_vault.act("key", {"keys": "alt+tab"})
     with pytest.raises(DesktopActionError, match="protected window"):
         desk_vault.act("click", {"x": 200, "y": 200})
+
+
+async def test_round5_regressions_gateway_refcount_partial_write_parent_spill_and_schema_refs(
+    tmp_path: Path,
+) -> None:
+    import httpx
+
+    from nekopower.host.capabilities import _schema
+    from nekopower.runtime.permissions import classify
+
+    # 1) GatewayClient._retire_client must NOT aclose() an in-flight shared client;
+    #    concurrent call finishes cleanly and old client closes only after it completes.
+    gw = GatewayClient("http://127.0.0.1:9999/mcp", "tok")
+    call_entered = asyncio.Event()
+    release_call = asyncio.Event()
+    closed_clients: list[str] = []
+    seen_call_timeouts: list[Any] = []
+
+    class _FakeResp:
+        def __init__(self, payload: dict[str, Any]) -> None:
+            self.status_code = 200
+            self.content = json.dumps(payload).encode("utf-8")
+            self.headers = {"content-type": "application/json"}
+            self._payload = payload
+            self.text = json.dumps(payload)
+
+        def json(self) -> dict[str, Any]:
+            return self._payload
+
+    class _FakeClient:
+        def __init__(self, label: str) -> None:
+            self.label = label
+            self.closed = False
+
+        async def post(self, _url: str, *, headers: Any, content: str, timeout: Any) -> _FakeResp:
+            del headers
+            if self.closed:
+                raise RuntimeError("client was closed while request was in flight")
+            msg = json.loads(content)
+            method = msg["method"]
+            if method == "tools/call":
+                seen_call_timeouts.append(timeout.read)
+                call_entered.set()
+                await release_call.wait()
+                if self.closed:
+                    raise RuntimeError("client closed mid-call")
+                return _FakeResp({"jsonrpc": "2.0", "id": msg["id"], "result": {"content": [{"type": "text", "text": "done"}]}})
+            if method == "tools/list" and self.label == "c1":
+                raise httpx.ReadError("stale keep-alive connection")
+            return _FakeResp({"jsonrpc": "2.0", "id": msg["id"], "result": {"tools": []}})
+
+        async def aclose(self) -> None:
+            self.closed = True
+            closed_clients.append(self.label)
+
+    c1, c2 = _FakeClient("c1"), _FakeClient("c2")
+    created = [c1, c2]
+
+    async def fake_get_client() -> Any:
+        if gw._client is None:
+            gw._client = created.pop(0)
+        return gw._client
+
+    gw._get_client = fake_get_client  # type: ignore[method-assign]
+    call_task = asyncio.create_task(gw.call("slow_tool", {}))
+    await asyncio.wait_for(call_entered.wait(), timeout=2.0)
+    # Concurrent tools/list triggers ReadError -> retires c1, retries on c2.
+    listed = await gw.list_tools()
+    assert listed == []
+    assert gw._client is c2
+    # c1 must STILL be open while slow_tool is in flight!
+    assert c1.closed is False
+    release_call.set()
+    call_result = await asyncio.wait_for(call_task, timeout=2.0)
+    assert call_result.text == "done"
+    assert seen_call_timeouts == [None]
+    # Once slow_tool finishes, retired c1 is automatically closed.
+    assert c1.closed is True
+    assert "c1" in closed_clients
+    await gw.aclose()
+
+    # 2) Large file windowed read followed by write_file succeeds when unmodified,
+    #    and still refuses if externally modified after the windowed read.
+    big = tmp_path / "generated.txt"
+    big.write_text("".join(f"line-{i}\n" for i in range(2500)), encoding="utf-8")
+    tracker = FileStateTracker()
+    read_file(big, offset=1, limit=50, explicit_window=True, file_state=tracker)
+    assert tracker.get(big) is not None and tracker.get(big).is_partial is True
+    write_file(big, "regenerated\n", file_state=tracker)
+    assert big.read_text(encoding="utf-8") == "regenerated\n"
+    # Re-read partially, externally modify, then verify write_file rejects stale write.
+    big.write_text("a\nb\nc\n", encoding="utf-8")
+    read_file(big, offset=1, limit=1, explicit_window=True, file_state=tracker)
+    big.write_text("a\nEXTERNALLY_CHANGED\nc\n", encoding="utf-8")
+    with pytest.raises(ToolError, match="modified externally"):
+        write_file(big, "clobber\n", file_state=tracker)
+
+    # 3) Parent outputs spill path classifies as workdir_files (no outside_read prompt).
+    parent_workdir = tmp_path / "repo"
+    parent_workdir.mkdir()
+    parent_session_dir = tmp_path / "sessions" / "parent-1"
+    parent_outputs = parent_session_dir / "outputs"
+    parent_outputs.mkdir(parents=True)
+    spilled = SpillStore(parent_outputs).save("child-worker", "full child output")
+    assert spilled is not None
+    req = classify("read", {"file_path": str(spilled)}, parent_workdir, readable=(parent_outputs,))
+    assert req.category == "workdir_files"
+
+    # 4) _schema resolves internal $ref branches & nested combinators, and falls back
+    #    to returning explicit type="object" schema intact when a $ref is external/unresolvable.
+    ref_schema = _schema(
+        {
+            "input_schema": {
+                "type": "object",
+                "allOf": [{"$ref": "#/$defs/Base"}],
+                "anyOf": [
+                    {"$ref": "#/$defs/Read"},
+                    {"allOf": [{"properties": {"extra": {"type": "boolean"}}}]},
+                ],
+                "$defs": {
+                    "Base": {
+                        "type": "object",
+                        "properties": {"url": {"type": "string"}},
+                        "required": ["url"],
+                    },
+                    "Read": {
+                        "type": "object",
+                        "properties": {"path": {"type": "string"}},
+                    },
+                },
+            }
+        }
+    )
+    assert set(ref_schema["properties"]) == {"url", "path", "extra"}
+    assert "url" in ref_schema.get("required", [])
+
+    ext_raw = {
+        "type": "object",
+        "allOf": [{"$ref": "https://example.com/external.json"}],
+    }
+    assert _schema({"input_schema": ext_raw}) == ext_raw

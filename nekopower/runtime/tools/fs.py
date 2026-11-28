@@ -550,11 +550,9 @@ def write_file(path: Path, content: str, *, file_state: FileStateTracker | None 
             )
         recorded = file_state.get(path)
         if recorded is not None:
-            if recorded.is_partial:
-                raise ToolError(
-                    f'cannot write "{display}": you only read part of this file; '
-                    "read the full file first or use edit for targeted changes"
-                )
+            # Partial reads still record the full-file SHA-256 so external
+            # modifications are caught, without blocking full-file overwrites
+            # on large files (>50 KB / >2000 lines) that cannot be read in one shot.
             expected_sha256 = recorded.sha256
     # A new file, or one that is not readable as text (binary, unknown
     # encoding, too large), gets plain UTF-8 exactly as the model wrote it.

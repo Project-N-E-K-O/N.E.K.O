@@ -317,64 +317,129 @@ def _merge_intersection_property(existing: Any, incoming: Any) -> Any:
     return {"allOf": [existing, incoming]}
 
 
+def _resolve_local_ref(ref: str, root: dict[str, Any]) -> dict[str, Any] | None:
+    """Resolve an internal JSON Pointer ``$ref`` (e.g. ``#/$defs/Base``) within ``root``."""
+    if not ref.startswith("#/"):
+        return None
+    target: Any = root
+    for raw_part in ref[2:].split("/"):
+        part = raw_part.replace("~1", "/").replace("~0", "~")
+        if isinstance(target, dict) and part in target:
+            target = target[part]
+        else:
+            return None
+    return target if isinstance(target, dict) else None
+
+
+def _flatten_object_schema(
+    node: Any,
+    root: dict[str, Any],
+    seen_refs: frozenset[str] = frozenset(),
+) -> tuple[dict[str, Any], list[str]] | None:
+    """Recursively flatten an object schema branch, resolving local ``$ref`` and nested combinators.
+
+    Returns ``None`` if a branch contains an unresolvable/cyclic ``$ref`` or a
+    non-object subschema so callers can bail out without dropping arguments.
+    """
+    if not isinstance(node, dict):
+        return None
+    merged_props: dict[str, Any] = {}
+    required: list[str] = []
+
+    ref = node.get("$ref")
+    if isinstance(ref, str):
+        if ref in seen_refs:
+            return None
+        resolved = _resolve_local_ref(ref, root)
+        if resolved is None:
+            return None
+        nested = _flatten_object_schema(resolved, root, seen_refs | {ref})
+        if nested is None:
+            return None
+        ref_props, ref_req = nested
+        merged_props.update(ref_props)
+        required.extend(ref_req)
+
+    node_type = node.get("type")
+    combinators = ("allOf", "anyOf", "oneOf")
+    has_combinator = any(key in node for key in combinators)
+    if node_type is not None and node_type != "object" and not has_combinator and "properties" not in node:
+        return None
+
+    own_props = node.get("properties")
+    if isinstance(own_props, dict):
+        for pname, pdef in own_props.items():
+            if pname not in merged_props:
+                merged_props[pname] = pdef
+            else:
+                merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
+    if isinstance(node.get("required"), list):
+        for req in node["required"]:
+            req_str = str(req)
+            if req_str not in required:
+                required.append(req_str)
+
+    all_of = node.get("allOf")
+    if isinstance(all_of, list):
+        for branch in all_of:
+            flattened_branch = _flatten_object_schema(branch, root, seen_refs)
+            if flattened_branch is None:
+                return None
+            bprops, breq = flattened_branch
+            for pname, pdef in bprops.items():
+                if pname not in merged_props:
+                    merged_props[pname] = pdef
+                else:
+                    merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
+            for req in breq:
+                if req not in required:
+                    required.append(req)
+
+    for key in ("anyOf", "oneOf"):
+        branches = node.get(key)
+        if not isinstance(branches, list):
+            continue
+        group_props: dict[str, Any] = {}
+        for branch in branches:
+            flattened_branch = _flatten_object_schema(branch, root, seen_refs)
+            if flattened_branch is None:
+                return None
+            bprops, _breq = flattened_branch
+            for pname, pdef in bprops.items():
+                if pname not in group_props:
+                    group_props[pname] = pdef
+                else:
+                    group_props[pname] = _merge_union_property(group_props[pname], pdef)
+        for pname, pdef in group_props.items():
+            if pname not in merged_props:
+                merged_props[pname] = pdef
+            else:
+                merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
+
+    return merged_props, required
+
+
 def _schema(entry: dict[str, Any]) -> dict[str, Any]:
     """Return an object JSON schema safe for strict OpenAI/Gemini tool validators.
 
     Top-level ``oneOf``/``anyOf``/``allOf`` combinators are rejected by several
-    LLM providers; flatten their object branches into merged ``properties``
-    while preserving ``$defs``/``definitions`` and property-level union vs
-    intersection semantics.
+    LLM providers; flatten their object branches (resolving internal ``$ref``
+    and nested combinators) into merged ``properties`` while preserving
+    ``$defs``/``definitions`` and property-level union vs intersection semantics.
+    If any branch cannot be resolved safely, return an explicit ``type: object``
+    schema intact rather than dropping its parameters.
     """
     schema = entry.get("input_schema")
     if not isinstance(schema, dict):
         return {"type": "object", "properties": {}}
     combinators = ("allOf", "anyOf", "oneOf")
     if any(key in schema for key in combinators):
-        merged_props: dict[str, Any] = (
-            dict(schema.get("properties") or {}) if isinstance(schema.get("properties"), dict) else {}
-        )
-        required: list[str] = []
-        if isinstance(schema.get("required"), list):
-            required.extend(str(r) for r in schema["required"])
-        # Apply allOf (intersection) directly onto root properties, then merge
-        # each anyOf/oneOf alternative group internally via union and intersect
-        # the group result with root + allOf constraints.
-        all_of = schema.get("allOf")
-        if isinstance(all_of, list):
-            for branch in all_of:
-                if not isinstance(branch, dict):
-                    continue
-                bprops = branch.get("properties")
-                if isinstance(bprops, dict):
-                    for pname, pdef in bprops.items():
-                        if pname not in merged_props:
-                            merged_props[pname] = pdef
-                        else:
-                            merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
-                if isinstance(branch.get("required"), list):
-                    for req in branch["required"]:
-                        if str(req) not in required:
-                            required.append(str(req))
-        for key in ("anyOf", "oneOf"):
-            branches = schema.get(key)
-            if not isinstance(branches, list):
-                continue
-            group_props: dict[str, Any] = {}
-            for branch in branches:
-                if not isinstance(branch, dict):
-                    continue
-                bprops = branch.get("properties")
-                if isinstance(bprops, dict):
-                    for pname, pdef in bprops.items():
-                        if pname not in group_props:
-                            group_props[pname] = pdef
-                        else:
-                            group_props[pname] = _merge_union_property(group_props[pname], pdef)
-            for pname, pdef in group_props.items():
-                if pname not in merged_props:
-                    merged_props[pname] = pdef
-                else:
-                    merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
+        flattened_res = _flatten_object_schema(schema, schema)
+        if flattened_res is None:
+            if schema.get("type") == "object":
+                return schema
+            return {"type": "object", "properties": {}}
+        merged_props, required = flattened_res
         flattened: dict[str, Any] = {"type": "object", "properties": merged_props}
         if required:
             flattened["required"] = required

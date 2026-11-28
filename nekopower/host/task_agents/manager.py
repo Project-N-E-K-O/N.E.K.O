@@ -3920,31 +3920,35 @@ class TaskAgentManager(
                 return empty_placeholder
             if count_tokens(body) > TASK_AGENT_CHILD_RESULT_MAX_TOKENS:
                 saved_path: str | None = None
-                if commission.session_id:
-                    try:
-                        kept_child = await self._ledger.get_session(commission.session_id)
-                        cdir = kept_child.session_dir if kept_child is not None else None
-                    except Exception:  # noqa: BLE001 - best-effort spill
-                        cdir = None
-                    if cdir:
-                        def _spill_child() -> str | None:
-                            root = Path(cdir)
-                            if not root.is_dir():
-                                return None
-                            saved = SpillStore(root / "outputs").save(
-                                f"child-{commission.name or commission.id}", body
-                            )
-                            return str(saved) if saved is not None else None
+                # Spill into the PARENT session's outputs/ directory so the parent
+                # can read it without hitting an outside_read permission prompt.
+                pdir: str | None = None
+                try:
+                    parent_commission = await self._ledger.get(parent_id)
+                    if parent_commission is not None and parent_commission.session_id:
+                        kept_parent = await self._ledger.get_session(parent_commission.session_id)
+                        pdir = kept_parent.session_dir if kept_parent is not None else None
+                except Exception:  # noqa: BLE001 - best-effort spill
+                    pdir = None
+                if pdir:
+                    def _spill_child() -> str | None:
+                        root = Path(pdir)
+                        if not root.is_dir():
+                            return None
+                        saved = SpillStore(root / "outputs").save(
+                            f"child-{commission.name or commission.id}", body
+                        )
+                        return str(saved) if saved is not None else None
 
-                        try:
-                            saved_path = await asyncio.to_thread(_spill_child)
-                        except OSError:
-                            logger.warning(
-                                "task agent %s: saving oversized child output failed; delivering truncated text",
-                                commission.id,
-                                exc_info=True,
-                            )
-                            saved_path = None
+                    try:
+                        saved_path = await asyncio.to_thread(_spill_child)
+                    except OSError:
+                        logger.warning(
+                            "task agent %s: saving oversized child output failed; delivering truncated text",
+                            commission.id,
+                            exc_info=True,
+                        )
+                        saved_path = None
                 if saved_path is not None:
                     total_bytes = len(body.encode("utf-8", errors="replace"))
                     sample = runtime_texts.spill_notice(total_bytes, saved_path)
