@@ -626,6 +626,8 @@ class PermissionGate:
         self._parent_of = parent_of
         # commission id -> what the user allowed for that commission's session.
         self._session_grants: dict[str, set[tuple[str, str | None]]] = {}
+        # (owner, slot) -> store tightening revision when an unscoped session grant was recorded.
+        self._session_grant_revisions: dict[tuple[str, tuple[str, str | None]], int] = {}
         # commission id -> what the user allowed "once" for the run under way
         # (``RUN_SCOPED_CATEGORIES`` only).
         self._run_grants: dict[str, set[tuple[str, str | None]]] = {}
@@ -651,6 +653,8 @@ class PermissionGate:
         self._external_input_roots.discard(commission_id)
         self._lives.pop(commission_id, None)
         self._session_grants.pop(commission_id, None)
+        for grant_key in [grant_key for grant_key in self._session_grant_revisions if grant_key[0] == commission_id]:
+            del self._session_grant_revisions[grant_key]
         self._run_grants.pop(commission_id, None)
         self._work.pop(commission_id, None)
         for loan in tuple(self._loans.values()):
@@ -667,6 +671,10 @@ class PermissionGate:
             if actor in received or actor in self._external_input_roots:
                 return lineage[: i + 1]
         return lineage
+
+    def _has_external_input(self, lineage: list[str], received: set[str]) -> bool:
+        """Whether this commission or any ancestor in its lineage received external input."""
+        return any(actor in received or actor in self._external_input_roots for actor in lineage)
 
     def current_rules(self, commission_id: str, *categories: str) -> Callable[[], bool]:
         """Check the same rules again at handoff, including a tightening later undone."""
@@ -759,7 +767,7 @@ class PermissionGate:
         received: set[str] = set()
         lineage = (
             await self._lineage(commission_id, received)
-            if (mode == "first_ask" or commission_scoped)
+            if (mode == "first_ask" or commission_scoped or allow_on_auto is not None)
             else [commission_id]
         )
         configured = await self._store.configured_mode(category, key)
@@ -772,13 +780,26 @@ class PermissionGate:
         slot = _slot(category, key)
         sharing = self._sharing_lineage(lineage, received)
         sharing_root = sharing[-1]
-        if (mode == "first_ask" or commission_scoped) and any(
-            slot in self._session_grants.get(item, ()) for item in sharing
+        if mode == "first_ask" or commission_scoped:
+            current_revision = self._store.revision(*slot)
+            for item in sharing:
+                grants = self._session_grants.get(item)
+                if not grants or slot not in grants:
+                    continue
+                saved_revision = self._session_grant_revisions.get((item, slot))
+                if saved_revision is not None and saved_revision != current_revision:
+                    grants.discard(slot)
+                    self._session_grant_revisions.pop((item, slot), None)
+                    continue
+                # Allowed for this commission, or for the commission that started
+                # this one. Commission-scoped categories honour this in always_ask too.
+                return PermissionDecision(True)
+        if (
+            configured == "auto"
+            and allow_on_auto is not None
+            and not self._has_external_input(lineage, received)
+            and allow_on_auto()
         ):
-            # Allowed for this commission, or for the commission that started
-            # this one. Commission-scoped categories honour this in always_ask too.
-            return PermissionDecision(True)
-        if configured == "auto" and allow_on_auto is not None and allow_on_auto():
             return PermissionDecision(True, reused=True)
         run_scoped = category in RUN_SCOPED_CATEGORIES
         if run_scoped and slot in self._run_grants.get(commission_id, ()):
@@ -827,6 +848,7 @@ class PermissionGate:
         if choice == "session" or (choice == "once" and commission_scoped):
             if self._lives.get(owner) is owner_life and self._lives.get(commission_id) is actor_life:
                 session.add(slot)
+                self._session_grant_revisions[(owner, slot)] = self._store.revision(*slot)
         elif choice == "once" and run is not None:
             run.add(slot)
         return PermissionDecision(True, asked=True)
@@ -1028,7 +1050,13 @@ class PermissionGate:
                     loan.lifetime == "run" and loan.owner == commission_id
                 ):
                     return PermissionDecision(True, grant_id=receipt(loan.id))
-            if configured == "auto" and not delivery and allow_on_auto is not None and allow_on_auto():
+            if (
+                configured == "auto"
+                and not delivery
+                and allow_on_auto is not None
+                and not self._has_external_input(lineage, received)
+                and allow_on_auto()
+            ):
                 grant_id = (
                     self._record_loan(commission_id, root, slot, scope, "once", branch=branch, auto_only=True)
                     if hold_once

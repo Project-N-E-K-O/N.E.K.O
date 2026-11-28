@@ -118,6 +118,8 @@ from typing import Any, Protocol
 
 from nekopower.host import call_audit
 from nekopower.host.capabilities import (
+    BROWSER_CLOSED_BY_USER,
+    BROWSER_NO_LONGER_OPEN,
     BUILTIN_GROUP_BROWSER,
     BUILTIN_GROUP_KEYBOARD_MOUSE,
     KIND_BUILTIN,
@@ -162,14 +164,6 @@ _START_TIMEOUT_SECONDS = 10.0
 # What a plugin's request for confirmation was answered with by a button of a
 # page, as the task agent that called the plugin is told it.
 CONFIRMATION_ANSWERS = {"yes": "Yes, go ahead.", "no": "No, do not do it."}
-_BROWSER_CLOSED_BY_USER = (
-    "The browser was closed by the user. Nothing was done. Call the tool again when you still need the browser: "
-    "the user is then asked whether it may be opened again."
-)
-_BROWSER_NO_LONGER_OPEN = (
-    "The browser is no longer open. Nothing was done. Call the tool again when you still need the browser: "
-    "the user is then asked before it is opened."
-)
 
 _SEARCH_TOOL_DEFINITION = {
     "name": SEARCH_TOOL,
@@ -1939,14 +1933,20 @@ class CapabilityGateway:
             self._permissions.release_grant(permitted.grant_id)
             self._permissions.release_grant(permitted.extra_grant_id)
 
-    def _refuse_if_browser_closed(self, record: call_audit.Call) -> dict[str, Any] | None:
+    async def _refuse_if_browser_closed(
+        self, commission: Commission, capability: Capability, record: call_audit.Call
+    ) -> dict[str, Any] | None:
         if self._registry.browser_open_for_reuse():
             return None
         if self._registry.browser_closed_by_user():
-            record.status, record.reason = "denied", "browser_reopen"
-            return _text(_BROWSER_CLOSED_BY_USER, error=True)
-        record.status, record.reason = "denied", "browser_closed"
-        return _text(_BROWSER_NO_LONGER_OPEN, error=True)
+            reason, message = "browser_reopen", BROWSER_CLOSED_BY_USER
+        else:
+            reason, message = "browser_closed", BROWSER_NO_LONGER_OPEN
+        await self._ledger.append_event(
+            commission.id, "capability_denied", {"capability": capability.id, "reason": reason}
+        )
+        record.status, record.reason = "denied", reason
+        return _text(message, error=True)
 
     async def _run_permitted(
         self, commission: Commission, capability: Capability, arguments: dict[str, Any],
@@ -1972,7 +1972,7 @@ class CapabilityGateway:
             record.status, record.reason = "denied", permitted.reason
             return permitted.refusal
         if permitted.reused_open_browser:
-            closed = self._refuse_if_browser_closed(record)
+            closed = await self._refuse_if_browser_closed(commission, capability, record)
             if closed is not None:
                 return closed
 
@@ -2219,7 +2219,7 @@ class CapabilityGateway:
                 record.status, record.reason = "denied", "settings"
                 return _text(DENIED_BY_SETTINGS, error=True)
             if require_open:
-                closed = self._refuse_if_browser_closed(record)
+                closed = await self._refuse_if_browser_closed(commission, capability, record)
                 if closed is not None:
                     return closed
             keep = True
@@ -2250,9 +2250,18 @@ class CapabilityGateway:
             if not outcome.success and outcome.text == "permission denied":
                 keep = False
                 record.status, record.reason = "denied", "settings"
-            elif not outcome.success and outcome.text == _BROWSER_NO_LONGER_OPEN:
+            elif not outcome.success and outcome.text == BROWSER_NO_LONGER_OPEN:
                 keep = False
                 record.status, record.reason = "denied", "browser_closed"
+                await self._ledger.append_event(
+                    commission.id, "capability_denied", {"capability": capability.id, "reason": "browser_closed"}
+                )
+            elif require_open and not outcome.success and outcome.text == BROWSER_CLOSED_BY_USER:
+                keep = False
+                record.status, record.reason = "denied", "browser_reopen"
+                await self._ledger.append_event(
+                    commission.id, "capability_denied", {"capability": capability.id, "reason": "browser_reopen"}
+                )
         finally:
             if self._leases is not None and group:
                 self._leases.finish_claim(group, commission.id, claim, keep=keep)

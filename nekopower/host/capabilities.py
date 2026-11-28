@@ -81,6 +81,16 @@ KIND_PLUGIN_ENTRY = "plugin_entry"
 KIND_MCP_TOOL = "mcp_tool"
 KIND_BUILTIN = "builtin"
 
+# Shared refusal messages returned by the browser tools and checked by the gateway.
+BROWSER_CLOSED_BY_USER = (
+    "The browser was closed by the user. Nothing was done. Call the tool again when you still need the browser: "
+    "the user is then asked whether it may be opened again."
+)
+BROWSER_NO_LONGER_OPEN = (
+    "The browser is no longer open. Nothing was done. Call the tool again when you still need the browser: "
+    "the user is then asked before it is opened."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Capability:

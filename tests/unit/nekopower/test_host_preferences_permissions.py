@@ -1491,6 +1491,72 @@ async def test_auto_reuses_open_browser_window_and_tightening_revokes_only_auto_
     assert not denied.allow and denied.reason == DENIED_BY_SETTINGS
 
 
+@pytest.mark.parametrize("scoped", [False, True])
+async def test_auto_open_browser_reuse_still_asks_after_external_input(store, scoped):
+    parents = {
+        "child": "lead",
+        "grandchild": "child",
+        "sibling": "lead",
+        "persisted_child": ("persisted_root", True),
+    }
+
+    async def parent_of(commission_id: str) -> Any:
+        return parents.get(commission_id)
+
+    asker = Asker("once")
+    gate = PermissionGate(store, asker, parent_of=parent_of)
+    scope = GrantScope("builtin", "browser") if scoped else None
+
+    # A root commission that received external input cannot reuse an open window silently.
+    gate.received_external_input("isolated_root")
+    first_root = await gate.check(
+        "isolated_root", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True
+    )
+    second_root = await gate.check(
+        "isolated_root", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True
+    )
+    assert first_root.allow and first_root.asked and not first_root.reused
+    assert second_root.allow and not second_root.asked and not second_root.reused
+
+    # External input on a child branch blocks auto reuse for that branch and its descendants,
+    # while leaving clean siblings and the untouched lead able to reuse the open window.
+    gate.received_external_input("child")
+    child_first = await gate.check("child", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True)
+    grandchild_after = await gate.check(
+        "grandchild", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True
+    )
+    sibling_clean = await gate.check("sibling", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True)
+    lead_clean = await gate.check("lead", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True)
+    assert child_first.allow and child_first.asked and not child_first.reused
+    assert grandchild_after.allow and not grandchild_after.asked and not grandchild_after.reused
+    assert sibling_clean.allow and not sibling_clean.asked and sibling_clean.reused
+    assert lead_clean.allow and not lead_clean.asked and lead_clean.reused
+
+    # Persisted external input reported by parent_of also blocks auto reuse.
+    persisted = await gate.check(
+        "persisted_child", "browser", scope=scope, hold_once=scoped, allow_on_auto=lambda: True
+    )
+    assert persisted.allow and persisted.asked and not persisted.reused
+    assert [cid for cid, _ask in asker.asked] == ["isolated_root", "child", "persisted_child"]
+
+
+async def test_unscoped_browser_session_grant_is_revoked_when_settings_tighten_to_always_ask(store):
+    await store.set_mode("browser", "first_ask")
+    asker = Asker("once")
+    gate = PermissionGate(store, asker)
+
+    first = await gate.check("c1", "browser")
+    covered = await gate.check("c1", "browser")
+    assert first.allow and first.asked and covered.allow and not covered.asked
+
+    # Tightening first_ask -> always_ask invalidates the earlier unscoped browser grant.
+    await store.set_mode("browser", "always_ask")
+    reasked = await gate.check("c1", "browser")
+    covered_again = await gate.check("c1", "browser")
+    assert reasked.allow and reasked.asked and covered_again.allow and not covered_again.asked
+    assert [ask.options for _cid, ask in asker.asked] == [("always", "once", "deny"), ("once", "deny")]
+
+
 async def test_the_end_of_the_commission_drops_what_was_allowed_for_its_run(store):
     asker = Asker("once")
     gate = PermissionGate(store, asker)

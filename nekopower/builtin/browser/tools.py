@@ -47,7 +47,12 @@ from typing import Any
 from nekopower.builtin.browser.cdp import CdpClosed, CdpError, CdpTimeout
 from nekopower.builtin.browser.session import BrowserError, BrowserSession, Page, bounded
 from nekopower.builtin.browser.snapshot import Snapshot, format_lines
-from nekopower.host.capabilities import BuiltinImage, BuiltinOutcome
+from nekopower.host.capabilities import (
+    BROWSER_CLOSED_BY_USER,
+    BROWSER_NO_LONGER_OPEN,
+    BuiltinImage,
+    BuiltinOutcome,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -96,14 +101,8 @@ MAX_TIMEOUT_SECONDS = 120.0
 # pointer moved over the element): what stopped it follows in the same
 # answer, the dialog with its text or that the page has closed.
 # What a call is told that would open a browser the user has closed.
-CLOSED_BY_USER = (
-    "The browser was closed by the user. Nothing was done. Call the tool again when you still need the browser: "
-    "the user is then asked whether it may be opened again."
-)
-NO_LONGER_OPEN = (
-    "The browser is no longer open. Nothing was done. Call the tool again when you still need the browser: "
-    "the user is then asked before it is opened."
-)
+CLOSED_BY_USER = BROWSER_CLOSED_BY_USER
+NO_LONGER_OPEN = BROWSER_NO_LONGER_OPEN
 _STOPPED_TAKING_INPUT = "the page stopped taking input (it opened a dialog, or closed)"
 _NOT_PRESSED = f"was NOT pressed: {_STOPPED_TAKING_INPUT} before the key could be sent."
 _NOT_COMPLETED = f"was NOT completed: {_STOPPED_TAKING_INPUT} before the button was pressed and released."

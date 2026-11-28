@@ -2833,6 +2833,95 @@ async def test_auto_reuse_cleared_call_refuses_if_setting_tightens_to_first_ask(
     assert builtin_host.provider.calls == []
 
 
+def test_browser_refusal_constants_are_shared_between_capabilities_and_browser_tools():
+    from nekopower.builtin.browser import tools as browser_tools
+    from nekopower.host.capabilities import BROWSER_CLOSED_BY_USER, BROWSER_NO_LONGER_OPEN
+
+    assert browser_tools.CLOSED_BY_USER is BROWSER_CLOSED_BY_USER
+    assert browser_tools.NO_LONGER_OPEN is BROWSER_NO_LONGER_OPEN
+
+
+async def test_auto_reuse_still_asks_after_commission_receives_external_input(builtin_host):
+    asker = Asker("once")
+    builtin_host.permissions.set_asker(asker)
+    builtin_host.provider.open_for_reuse = True
+    commission = await _commission(builtin_host)
+    grant = _grant(builtin_host, commission, images=True)
+
+    builtin_host.permissions.received_external_input(commission.id)
+    first = await _call(builtin_host, grant, "browser_navigate_page", {"url": "https://example.com"})
+    second = await _call(builtin_host, grant, "browser_take_screenshot")
+
+    assert first.get("isError") is not True and second.get("isError") is not True
+    assert [(cid, ask.category) for cid, ask in asker.asked] == [(commission.id, "browser")]
+    assert len(builtin_host.provider.calls) == 2
+
+
+async def test_auto_reuse_refusal_and_provider_closed_by_user_audit_and_release_lease(builtin_host):
+    from nekopower.host.capabilities import BROWSER_CLOSED_BY_USER, BROWSER_NO_LONGER_OPEN
+
+    asker = Asker("once")
+    builtin_host.permissions.set_asker(asker)
+    builtin_host.provider.open_for_reuse = True
+
+    # 1. Pre-check refusal when browser closes between clear_call and execution records capability_denied.
+    c1 = await _commission(builtin_host, title="closed before run")
+    g1 = _grant(builtin_host, c1, images=True)
+    args = {"url": "https://example.com"}
+    await builtin_host.gateway.clear_call(c1.id, "browser_navigate_page", args)
+    builtin_host.provider.open_for_reuse = False
+    refused_closed = await _call(builtin_host, g1, "browser_navigate_page", args)
+    assert refused_closed["isError"] is True and "no longer open" in _text(refused_closed)
+    denied_c1 = [
+        event.payload for event in await builtin_host.ledger.events(c1.id) if event.type == "capability_denied"
+    ]
+    assert denied_c1 == [{"capability": "builtin:browser:browser_navigate_page", "reason": "browser_closed"}]
+    assert builtin_host.leases.holder(BUILTIN_GROUP_BROWSER) is None
+
+    # 2. Pre-check refusal when user closed the browser between clear_call and execution records browser_reopen.
+    builtin_host.provider.open_for_reuse = True
+    builtin_host.provider.closed_by_user = False
+    c2 = await _commission(builtin_host, title="user closed before run")
+    g2 = _grant(builtin_host, c2, images=True)
+    await builtin_host.gateway.clear_call(c2.id, "browser_navigate_page", args)
+    builtin_host.provider.closed_by_user = True
+    refused_reopen = await _call(builtin_host, g2, "browser_navigate_page", args)
+    assert refused_reopen["isError"] is True and "closed by the user" in _text(refused_reopen)
+    denied_c2 = [
+        event.payload for event in await builtin_host.ledger.events(c2.id) if event.type == "capability_denied"
+    ]
+    assert denied_c2 == [{"capability": "builtin:browser:browser_navigate_page", "reason": "browser_reopen"}]
+    assert builtin_host.leases.holder(BUILTIN_GROUP_BROWSER) is None
+
+    # 3. Mid-call race where provider returns BROWSER_CLOSED_BY_USER on a require_open call releases the lease
+    # and records capability_denied with reason="browser_reopen".
+    builtin_host.provider.open_for_reuse = True
+    builtin_host.provider.closed_by_user = False
+    builtin_host.provider.outcome = BuiltinOutcome(False, BROWSER_CLOSED_BY_USER)
+    c3 = await _commission(builtin_host, title="user closed mid-call")
+    g3 = _grant(builtin_host, c3, images=True)
+    race_result = await _call(builtin_host, g3, "browser_navigate_page", args)
+    assert race_result["isError"] is True and _text(race_result) == BROWSER_CLOSED_BY_USER
+    denied_c3 = [
+        event.payload for event in await builtin_host.ledger.events(c3.id) if event.type == "capability_denied"
+    ]
+    assert denied_c3 == [{"capability": "builtin:browser:browser_navigate_page", "reason": "browser_reopen"}]
+    assert builtin_host.leases.holder(BUILTIN_GROUP_BROWSER) is None
+
+    # 4. Mid-call race where provider returns BROWSER_NO_LONGER_OPEN on a require_open call releases the lease
+    # and records capability_denied with reason="browser_closed".
+    builtin_host.provider.outcome = BuiltinOutcome(False, BROWSER_NO_LONGER_OPEN)
+    c4 = await _commission(builtin_host, title="browser disconnected mid-call")
+    g4 = _grant(builtin_host, c4, images=True)
+    race_closed = await _call(builtin_host, g4, "browser_navigate_page", args)
+    assert race_closed["isError"] is True and _text(race_closed) == BROWSER_NO_LONGER_OPEN
+    denied_c4 = [
+        event.payload for event in await builtin_host.ledger.events(c4.id) if event.type == "capability_denied"
+    ]
+    assert denied_c4 == [{"capability": "builtin:browser:browser_navigate_page", "reason": "browser_closed"}]
+    assert builtin_host.leases.holder(BUILTIN_GROUP_BROWSER) is None
+
+
 async def test_a_builtin_that_fails_is_an_error_result(builtin_host):
     builtin_host.permissions.set_asker(Asker("once"))
     builtin_host.provider.outcome = BuiltinOutcome(False, "the page never loaded")
