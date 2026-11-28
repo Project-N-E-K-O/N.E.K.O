@@ -1580,6 +1580,17 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
     }
     prop_ref_expected = copy.deepcopy(prop_ref)
     assert _schema({"input_schema": prop_ref}) == prop_ref_expected
+    default_prop_ref = {
+        "type": "object",
+        "allOf": [
+            {
+                "$defs": {"Value": {"type": "string"}},
+                "properties": {"default": {"$ref": "#/allOf/0/$defs/Value"}},
+            }
+        ],
+    }
+    default_prop_ref_expected = copy.deepcopy(default_prop_ref)
+    assert _schema({"input_schema": default_prop_ref}) == default_prop_ref_expected
 
     # 6) Large enum (> 2,048 items) without root type does not wipe tool arguments.
     big_enum_schema = _schema(
@@ -1603,8 +1614,10 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
     )
     assert catchall["properties"]["mode"] == {}
 
-    # 8) Wrapper value flags (sudo -u) still detect destructive rm, while command -v query mode does not.
+    # 8) Wrapper value flags (sudo -u) still detect destructive rm, while command -v query mode does not,
+    #    and GNU env optional signal flags (--ignore-signal without =) do not consume the following command.
     assert is_destructive_command('sudo -u root rm -rf "$HOME"', shell="bash") is not None
+    assert is_destructive_command('env --ignore-signal rm -rf "$HOME"', shell="bash") is not None
     assert is_destructive_command("command -v rm -rf /", shell="bash") is None
 
     # 9) Direction-2 edit_file preserves JSON control/quote/backslash \\uXXXX escapes in replacement text.

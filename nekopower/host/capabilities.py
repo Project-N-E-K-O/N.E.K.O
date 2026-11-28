@@ -378,40 +378,49 @@ def _resolve_local_ref(ref: str, root: dict[str, Any]) -> dict[str, Any] | None:
 
 _SCHEMA_FLATTEN_MAX_STEPS = 256
 _SCHEMA_LITERAL_KEYS = frozenset({"enum", "const", "default", "examples"})
+_SCHEMA_MAP_KEYS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
 _UNSAFE_FLATTENED_REF_EXACT = frozenset({"#/allOf", "#/anyOf", "#/oneOf", "#/properties"})
 _UNSAFE_FLATTENED_REF_PREFIXES = ("#/allOf/", "#/anyOf/", "#/oneOf/", "#/properties/")
 
 
 def _references_dropped_combinator(value: Any, *, max_nodes: int = 4096) -> bool:
     """Return True if any confirmed ``$ref`` targets dropped root combinators or rewritten properties."""
-    stack: list[Any] = [value]
-    seen_ids: set[int] = set()
+    stack: list[tuple[Any, bool]] = [(value, False)]
+    seen_ids: set[tuple[int, bool]] = set()
     visited = 0
     while stack:
-        cur = stack.pop()
+        cur, is_schema_map = stack.pop()
         if not isinstance(cur, (dict, list)):
             continue
-        obj_id = id(cur)
-        if obj_id in seen_ids:
+        state_key = (id(cur), is_schema_map)
+        if state_key in seen_ids:
             continue
-        seen_ids.add(obj_id)
+        seen_ids.add(state_key)
         visited += 1
         if visited > max_nodes:
             return False
         if isinstance(cur, dict):
-            ref = cur.get("$ref")
-            if isinstance(ref, str) and (
-                ref in _UNSAFE_FLATTENED_REF_EXACT
-                or ref.startswith(_UNSAFE_FLATTENED_REF_PREFIXES)
-            ):
-                return True
-            for key, child in cur.items():
-                if key not in _SCHEMA_LITERAL_KEYS and isinstance(child, (dict, list)):
-                    stack.append(child)
+            if is_schema_map:
+                # Keys here are user property or definition names (e.g. a property named "default"
+                # or "enum"), not JSON Schema keywords: inspect every nested dict/list subschema.
+                for child in cur.values():
+                    if isinstance(child, (dict, list)):
+                        stack.append((child, False))
+            else:
+                ref = cur.get("$ref")
+                if isinstance(ref, str) and (
+                    ref in _UNSAFE_FLATTENED_REF_EXACT
+                    or ref.startswith(_UNSAFE_FLATTENED_REF_PREFIXES)
+                ):
+                    return True
+                for key, child in cur.items():
+                    if key in _SCHEMA_LITERAL_KEYS or not isinstance(child, (dict, list)):
+                        continue
+                    stack.append((child, key in _SCHEMA_MAP_KEYS))
         else:
             for item in cur:
                 if isinstance(item, (dict, list)):
-                    stack.append(item)
+                    stack.append((item, False))
     return False
 
 

@@ -183,9 +183,6 @@ _WRAPPER_VALUE_FLAGS: dict[str, frozenset[str]] = {
             "--unset",
             "--chdir",
             "--split-string",
-            "--block-signal",
-            "--default-signal",
-            "--ignore-signal",
         }
     ),
 }
