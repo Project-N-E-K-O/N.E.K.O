@@ -49,7 +49,7 @@ from nekopower.runtime.loop.provider_events import (
     ToolCallEndEvent,
     ToolCallStartEvent,
 )
-from nekopower.runtime.loop.tool_history import repair_tool_history
+from nekopower.runtime.loop.tool_history import INTERRUPTED_TOOL_SKIPPED, repair_tool_history
 from nekopower.runtime.loop.tools import AgentTool, AgentToolResult
 from nekopower.runtime.loop.turns import AgentTurnContext, AgentTurnDecision, FinishTurn
 
@@ -82,6 +82,7 @@ async def run_agent_loop(
     before_tool_call: BeforeToolCall | None = None,
     after_tool_call: AfterToolCall | None = None,
     finish_turn: FinishTurn | None = None,
+    started_tool_call_ids: set[str] | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """Run the provider/tool loop and emit Pi-compatible agent events."""
     new_messages = list(prompts)
@@ -203,6 +204,7 @@ async def run_agent_loop(
                         signal,
                         before_tool_call,
                         after_tool_call,
+                        started_tool_call_ids=started_tool_call_ids,
                     )
                 ) as batch_events:
                     async for event in batch_events:
@@ -407,6 +409,8 @@ async def _execute_tool_batch(
     signal: CancellationToken | None,
     before_tool_call: BeforeToolCall | None,
     after_tool_call: AfterToolCall | None,
+    *,
+    started_tool_call_ids: set[str] | None = None,
 ) -> AsyncIterator[AgentEvent]:
     """Run one batch, emitting each call's transcript messages in call order (local change).
 
@@ -416,7 +420,14 @@ async def _execute_tool_batch(
     """
     if len(batch) == 1:
         async with aclosing(
-            _execute_tool_call(batch[0], tools, signal, before_tool_call, after_tool_call)
+            _execute_tool_call(
+                batch[0],
+                tools,
+                signal,
+                before_tool_call,
+                after_tool_call,
+                started_tool_call_ids=started_tool_call_ids,
+            )
         ) as events:
             async for event in events:
                 yield event
@@ -429,7 +440,14 @@ async def _execute_tool_batch(
         try:
             async with limiter:
                 async with aclosing(
-                    _execute_tool_call(call, tools, signal, before_tool_call, after_tool_call)
+                    _execute_tool_call(
+                        call,
+                        tools,
+                        signal,
+                        before_tool_call,
+                        after_tool_call,
+                        started_tool_call_ids=started_tool_call_ids,
+                    )
                 ) as events:
                     async for event in events:
                         merged.put_nowait((index, event, None))
@@ -470,6 +488,8 @@ async def _execute_tool_call(
     signal: CancellationToken | None,
     before_tool_call: BeforeToolCall | None,
     after_tool_call: AfterToolCall | None,
+    *,
+    started_tool_call_ids: set[str] | None = None,
 ) -> AsyncIterator[AgentEvent]:
     yield ToolExecutionStartEvent(
         tool_call_id=call.id,
@@ -486,7 +506,7 @@ async def _execute_tool_call(
         result = _error_result(block_reason or "Tool execution was blocked")
         is_error = True
     elif signal is not None and signal.is_cancelled():
-        result = _error_result("Operation aborted")
+        result = _error_result(INTERRUPTED_TOOL_SKIPPED)
         is_error = True
     else:
         tool = tools.get(call.name)
@@ -494,6 +514,11 @@ async def _execute_tool_call(
             result = _error_result(f"Tool {call.name} not found")
             is_error = True
         else:
+            # Record execution start synchronously before awaiting the tool so
+            # cancellation during parallel batches never mislabels a running
+            # sibling as skipped while its start event is still queued.
+            if started_tool_call_ids is not None:
+                started_tool_call_ids.add(call.id)
             # Local change: progress is forwarded while the tool is still running
             # instead of being collected and emitted after it returns.
             result = _error_result("Tool produced no result")
