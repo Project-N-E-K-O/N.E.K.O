@@ -2769,10 +2769,22 @@ async def test_auto_reuse_refuses_when_browser_closes_while_waiting_for_the_leas
     waiter = await _commission(builtin_host, title="waiting for browser")
     await _call(builtin_host, _grant(builtin_host, holder, images=True), "browser_navigate_page", {"url": "https://example.com"})
 
+    entering_lease = asyncio.Event()
+    original_acquire = builtin_host.leases.acquire
+
+    async def tracked_acquire(group: str, commission_id: str, **kwargs: Any) -> Any:
+        if commission_id == waiter.id:
+            entering_lease.set()
+        return await original_acquire(group, commission_id, **kwargs)
+
+    builtin_host.leases.acquire = tracked_acquire
     waiting = asyncio.ensure_future(
         _call(builtin_host, _grant(builtin_host, waiter, images=True), "browser_navigate_page", {"url": "https://example.com/2"})
     )
-    await asyncio.sleep(0.05)
+    await asyncio.wait_for(entering_lease.wait(), 5)
+    while not builtin_host.leases._waiters:
+        await asyncio.sleep(0)
+    assert asker.asked == []
     builtin_host.provider.open_for_reuse = False
     builtin_host.leases.release(holder.id)
     result = await asyncio.wait_for(waiting, 5)
