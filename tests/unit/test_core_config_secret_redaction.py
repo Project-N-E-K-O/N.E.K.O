@@ -1000,8 +1000,9 @@ def _openai_asr_default_url():
     ("", "http://elsewhere:9000/v1"),
     # The vendor save itself carries the new address (a direct API call).
     ("http://elsewhere:9000/v1", "http://elsewhere:9000/v1"),
-    # The settings page: a named vendor posts its fixed URL, and the user
-    # later types that same URL into custom.
+    # A direct API call that posts the vendor's fixed URL and keeps the key,
+    # then asks custom for that same URL. (The settings page clears the key
+    # on a vendor change, so it never retains one here.)
     (_openai_asr_default_url(), _openai_asr_default_url()),
 ])
 def test_retained_asr_key_never_reaches_a_new_endpoint_through_a_detour(

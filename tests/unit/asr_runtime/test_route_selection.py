@@ -542,6 +542,36 @@ async def test_asr_slot_starts_with_defaults_when_preferences_are_unreadable(
     assert runtime._asr_route_mode != "native"
 
 
+async def test_asr_slot_keeps_the_noise_reduction_it_has_when_preferences_are_unreadable(
+    monkeypatch,
+) -> None:
+    # The fallback must not reset the DSP to its default: a user who turned
+    # noise reduction off would get a pipeline that contradicts the installed
+    # activation contract, and both routes would close.
+    runtime = _Runtime()
+    runtime.core_api_type = "free"
+    runtime.asr_slot_override = object()
+    assert await runtime.apply_voice_input_noise_reduction(False) is True
+    monkeypatch.setattr(
+        core_module,
+        "aload_global_conversation_settings",
+        AsyncMock(side_effect=OSError("preferences unavailable")),
+    )
+    start_mock = AsyncMock(
+        return_value=AsrStartResult(
+            status=AsrStartStatus.FAILED,
+            failure_code="ASR_START_STALE",
+        )
+    )
+    monkeypatch.setattr(runtime._asr_runtime, "start", start_mock)
+
+    await runtime._start_independent_asr_if_enabled("audio")
+
+    start_mock.assert_awaited_once()
+    assert runtime._voice_input_noise_reduction_enabled is False
+    assert runtime._voice_input_audio_pipeline.nr_enabled is False
+
+
 async def test_unreadable_asr_slot_is_treated_as_active_never_native(
     monkeypatch,
 ) -> None:

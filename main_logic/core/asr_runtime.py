@@ -2863,8 +2863,13 @@ class AsrRuntimeMixin:
             if asr_slot_active:
                 # Routing an active slot does not depend on these preferences
                 # (it ignores the panel toggle and the local-ASR choice), so
-                # start it with defaults rather than taking the microphone away.
-                settings = {}
+                # start it rather than taking the microphone away. Noise
+                # reduction still shapes the audio contract, so keep the DSP
+                # as it is: a default here could contradict the installed
+                # activation contract and close both routes.
+                settings = {
+                    "noiseReductionEnabled": self._voice_input_noise_reduction_enabled,
+                }
             else:
                 # Fail-closed is only the safe answer for a user who WANTS
                 # independent ASR: for them the persisted read is the authority and

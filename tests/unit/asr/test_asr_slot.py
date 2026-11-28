@@ -282,11 +282,24 @@ def _write_core_config(cm, data: dict) -> None:
 
 @pytest.fixture
 def config_manager(clean_user_data_dir):
-    from utils.config_manager import get_config_manager
+    # The manager and its config directory are shared by the whole session:
+    # put core_config.json back as it was, so a damaged or missing file one
+    # test leaves behind cannot change what a later test reads.
+    from utils.config_manager import get_config_manager, read_cache
 
     cm = get_config_manager("N.E.K.O")
     cm.config_dir.mkdir(parents=True, exist_ok=True)
-    return cm
+    path = cm.config_dir / "core_config.json"
+    saved = path.read_bytes() if path.exists() else None
+    try:
+        yield cm
+    finally:
+        if saved is None:
+            path.unlink(missing_ok=True)
+        else:
+            path.write_bytes(saved)
+        cm._core_config_cache = None
+        read_cache.invalidate()
 
 
 @pytest.mark.parametrize(
