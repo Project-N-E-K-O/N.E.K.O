@@ -1898,9 +1898,10 @@ class TaskAgentManager(
                 self._handed_said.pop(commission.id, None)
                 copies = ""
 
-            async def worded(*, cleared: bool, back: bool = False, excerpt: str = "") -> str:
+            async def worded(*, cleared: bool, back: bool = False, excerpt: str = "", past: str = "") -> str:
                 return await self._opening(
-                    commission, cleared=cleared, back=back, excerpt=excerpt, documents=documents, copies=copies
+                    commission, cleared=cleared, back=back, excerpt=excerpt, past=past, documents=documents,
+                    copies=copies,
                 )
 
             # A session that holds nothing in the runtime that takes the
@@ -1909,8 +1910,15 @@ class TaskAgentManager(
             # in it has that to tell what the commission refers to.
             excerpt_as_of = self._times_dropped(commission)
             excerpt = self._excerpt(commission)
+            # And, where its task agent did something before, who it is: a session that
+            # holds nothing may be one it was recalled into, or one whose record was removed.
+            past = await self._past_said(commission, kept)
             onward = await worded(cleared=False)
-            anew = await worded(cleared=True, excerpt=excerpt) if commission.continues or excerpt else onward
+            anew = (
+                await worded(cleared=True, excerpt=excerpt, past=past)
+                if commission.continues or excerpt or past
+                else onward
+            )
             back_at_it = await worded(cleared=False, back=True) if opened and not at_it else onward
 
             def first_message(runtime_name: str) -> tuple[list[str], bool]:
@@ -2040,7 +2048,11 @@ class TaskAgentManager(
                         # whether more was dropped, is looked at once more.
                         excerpt_as_of = self._times_dropped(commission)
                         excerpt = self._excerpt(commission)
-                        anew = await worded(cleared=True, excerpt=excerpt) if commission.continues or excerpt else onward
+                        anew = (
+                            await worded(cleared=True, excerpt=excerpt, past=past)
+                            if commission.continues or excerpt or past
+                            else onward
+                        )
                         text, opens = first_message(runtime_name)
                     # Whether a person's words are in it: what she dispatched or the
                     # user said, told to the session for the first time (the message

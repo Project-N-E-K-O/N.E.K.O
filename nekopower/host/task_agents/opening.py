@@ -214,6 +214,65 @@ class OpeningMixin:
             ]
         )
 
+    async def _past_said(self, commission: Commission, session: Session) -> str:
+        """Return what a task agent is told of itself where it starts in a conversation that holds nothing of what it did; "" for none.
+
+        For a member of a project and a task agent of one commission
+        that finished a commission before, in this session or in one it
+        had earlier (``Ledger.past_of``): its card, and the commissions
+        it finished last, between two marker lines under a note of the
+        host's (``AGENT_PAST_NOTICE``). It was recalled into a new
+        session, or what was said in its session was removed, being
+        old: without this it would know nothing of the name it is
+        addressed by. Not for a task agent another one started, a copy,
+        or a leader (which is told where its project stands). Said with
+        the wording for a session that holds nothing (``_opening`` with
+        ``cleared``), and with no other. What it cannot be put together
+        from is left out: the commission starts without it.
+        """
+        import secrets
+
+        from config import nekopower_settings as settings
+        from config.prompts import prompts_nekopower_sessions as words
+        from nekopower.host.ledger import SHELVED_KINDS
+        from utils.tokenize import truncate_to_tokens
+
+        if commission.parent_id is not None or commission.source == "ask" or session.kind not in SHELVED_KINDS:
+            return ""
+        try:
+            jobs = await self._ledger.past_of(session.id, limit=settings.AGENT_PAST_JOBS + 1, skip=commission.id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("reading what the task agent of session %s did before failed", session.id, exc_info=True)
+            return ""
+        # (The one this follows up is told of on its own: ``TASK_AGENT_COMMISSION_CONTINUES_CLEARED``.)
+        jobs = [item for item in jobs if item.id != commission.continues][: settings.AGENT_PAST_JOBS]
+        if not jobs:
+            return ""
+
+        def one_line(text: Any, most: int) -> str:
+            return truncate_to_tokens(" ".join(str(text or "").split()), most)
+
+        lines = [
+            wording.format(**{name: " ".join(value.split())})
+            for name, wording, value in (
+                ("title", words.AGENT_PAST_TITLE, session.title),
+                ("duty", words.AGENT_PAST_DUTY, session.duty),
+                ("summary", words.AGENT_PAST_SUMMARY, session.summary),
+            )
+            if value.strip()
+        ]
+        lines.append(words.AGENT_PAST_JOBS)
+        for item in jobs:
+            title = one_line(item.title, settings.AGENT_PAST_TITLE_MAX_TOKENS)
+            result = one_line(item.result_summary or item.status_reason, settings.AGENT_PAST_RESULT_MAX_TOKENS)
+            wording = words.AGENT_PAST_JOB if result else words.AGENT_PAST_JOB_BARE
+            lines.append(wording.format(title=title, status=item.status, result=result))
+        nonce = secrets.token_hex(8)
+        body = truncate_to_tokens("\n".join(lines), settings.AGENT_PAST_MAX_TOKENS)
+        return words.frame(words.AGENT_PAST_NOTICE.format(nonce=nonce), body, nonce)
+
     async def _opening(
         self,
         commission: Commission,
@@ -221,6 +280,7 @@ class OpeningMixin:
         cleared: bool,
         back: bool = False,
         excerpt: str = "",
+        past: str = "",
         documents: str = "",
         copies: str = "",
     ) -> str:
@@ -241,6 +301,8 @@ class OpeningMixin:
         worked on others since. ``excerpt`` is what was said in the main
         dialogue just before the commission (``_excerpt``), for a session
         that holds nothing to tell what the commission refers to.
+        ``past`` is what its task agent is told of itself there
+        (``_past_said``), empty for one that did nothing before.
         ``documents`` is the list of the files the repository it works in
         keeps for agents (``_repository_documents``), empty for none: said
         with every commission, since what was said in the session before
@@ -317,6 +379,8 @@ class OpeningMixin:
             opening += "\n\n" + copies
         if excerpt:
             opening += "\n\n" + excerpt
+        if past:
+            opening += "\n\n" + past
         picked = await self._picked_entries(commission)
         if picked:
             opening += "\n\n" + picked

@@ -1111,6 +1111,25 @@ SESSION_NOTICE_TEXT_MAX_TOKENS = 300
 """Cap on what the sender of a note is told of how the turn it began ended:
 the last words of that turn."""
 
+AGENT_PAST_JOBS = 3
+"""How many of the commissions a task agent finished last it is told of where it
+starts in a conversation that holds nothing of what it did before
+(``TaskAgentManager._past_said``): recalled into a new session, or in one whose
+record was removed, being old. 0 tells it nothing."""
+
+AGENT_PAST_TITLE_MAX_TOKENS = 24
+"""Cap on the title of each of them there."""
+
+AGENT_PAST_RESULT_MAX_TOKENS = 60
+"""Cap on how each of them ended, there."""
+
+AGENT_PAST_MAX_TOKENS = 285
+"""Cap on all it is told there of itself: its card and those commissions, the
+latest first, so that what is cut off a long one is the oldest of them. The
+note they come with is the host's and is not counted in it; with that and the
+two marker lines it comes to about 400 tokens at most (measured: about 240 for a card of
+ordinary length and three commissions)."""
+
 RESUME_PAGE_ROWS = 30
 """Commissions in a page of what a task agent has done (``NekoPowerHost.resume``)
 when the caller does not say how many."""

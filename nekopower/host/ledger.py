@@ -3751,6 +3751,31 @@ class Ledger:
         "UNION SELECT f.id FROM sessions f JOIN mine ON f.forked_from = mine.id WHERE f.kind = 'fork') "
     )
 
+    async def past_of(self, session_id: str, *, limit: int, skip: str = "") -> list[Commission]:
+        """Return the commissions the task agent of a session finished last, the latest first; none for one that has none.
+
+        Hers, over (``ENDED_STATUSES``), in any of its sessions and the
+        copies made of them: what it is told of itself where it starts
+        in a conversation that holds nothing of them. ``skip`` is a
+        commission left out (the one that starts).
+        """
+        if limit <= 0:
+            return []
+
+        def work(conn: sqlite3.Connection) -> list[Commission]:
+            owner = conn.execute("SELECT agent_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if owner is None or not owner["agent_id"]:
+                return []
+            rows = conn.execute(
+                self._SESSIONS_OF_AGENT + "SELECT c.* FROM commissions c WHERE c.session_id IN (SELECT id FROM mine) "
+                f"AND c.parent_id IS NULL AND c.id != ? AND c.status IN ({_ENDED_MARKS}) "
+                "ORDER BY COALESCE(c.ended_at, c.updated_at) DESC, c.rowid DESC LIMIT ?",
+                (owner["agent_id"], skip, *sorted(ENDED_STATUSES), int(limit)),
+            ).fetchall()
+            return [item for item in (_commission(row) for row in rows) if item is not None]
+
+        return await self.run(work)
+
     async def library(
         self,
         *,

@@ -93,6 +93,8 @@ TIMELINE_KINDS: tuple[str, ...] = (
     "landing_held",  # it waits there for the user's word, the settings saying to ask first
     "tree_discarded",  # the user discarded a worktree with what it held
     "tree_expired",  # an old worktree was automatically removed during upkeep
+    "dismissed",  # the user dismissed a task agent: it takes no work until it is recalled
+    "recalled",  # the user recalled one, where it was or into another project
     "tree_kept",  # the user sees to a worktree personally
     "team_formed",  # the leader of a project started a team for a commission
     "inspected",  # an inspector looked at what a task agent changed before it was merged
@@ -138,6 +140,8 @@ _EVENT_TYPES: tuple[str, ...] = (
     "landing_held",
     "tree_discarded",
     "tree_expired",
+    "dismissed",
+    "recalled",
     "tree_kept",
     "team_formed",
     "inspected",
@@ -477,6 +481,14 @@ def _event_entry(
     elif kind in ("tree_discarded", "tree_kept"):
         text, peer = _text(payload.get("path")), dict(_USER)
         detail = {"tree": _text(payload.get("tree")), "path": text}
+    elif kind == "dismissed":
+        peer = dict(_USER)
+        detail = {"by": _text(payload.get("by"))}
+    elif kind == "recalled":
+        # ``to`` is the session it works in from here on: another than the one this is noted
+        # with where it was given a new one.
+        peer = dict(_USER)
+        detail = {"by": _text(payload.get("by")), "to": _text(payload.get("to")), "project": payload.get("project")}
     elif kind == "tree_expired":
         text = _text(payload.get("path"))
         detail = {

@@ -36,8 +36,16 @@ from fastapi import FastAPI
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from config import nekopower_settings as settings
 from nekopower.host.ledger import AGENT_KINDS, Ledger
-from tests.unit.nekopower.fakes import ScriptedLLM
-from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
+from config.prompts import prompts_nekopower_sessions as words
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+from tests.unit.nekopower.host_fakes import (
+    FakeDecisionLLM,
+    fake_model,
+    let_go,
+    make_host,
+    scripted_runtime,
+    wait_status,
+)
 
 pytestmark = pytest.mark.unit
 
@@ -441,10 +449,15 @@ async def hosts() -> Any:
         await host.shutdown()
 
 
-async def _shop(hosts: list[Any], tmp_path: Path, preset: str = "general") -> Any:
-    """A host with the project "Shop site", the member the user opened it with, and a clock that is set."""
+async def _shop(hosts: list[Any], tmp_path: Path, preset: str = "general", llm: Any = None) -> Any:
+    """A host with the project "Shop site" and the member the user opened it with.
+
+    Its ledger goes by a clock that is set, unless its task agents are
+    to work (``llm``): what else goes by the time is not set with it.
+    """
+    talks_to = llm if llm is not None else ScriptedLLM([])
     host = make_host(
-        tmp_path, None, runtime_factory=scripted_runtime(lambda spec: ScriptedLLM([])), task_agent_model=fake_model,
+        tmp_path, None, runtime_factory=scripted_runtime(lambda spec: talks_to), task_agent_model=fake_model,
         decision_llm=FakeDecisionLLM(),
     )
 
@@ -457,9 +470,33 @@ async def _shop(hosts: list[Any], tmp_path: Path, preset: str = "general") -> An
     workdir.mkdir()
     opened = await host.open_session("Lan", "Shop site", preset=preset, workdir=str(workdir))
     host.member, host.workdir = opened["session_id"], workdir
-    host.clock = Clock((await host.ledger.get_session(host.member)).last_active_at)
-    host.ledger._clock = host.clock
+    if llm is None:
+        host.clock = Clock((await host.ledger.get_session(host.member)).last_active_at)
+        host.ledger._clock = host.clock
     return host
+
+
+async def _age(host: Any, session_id: str, seconds: float) -> None:
+    """Make a session one that was last in use ``seconds`` earlier than it was, for whatever clock asks."""
+    await host.ledger.run(
+        lambda conn: conn.execute("UPDATE sessions SET last_active_at = last_active_at - ? WHERE id = ?", (seconds, session_id))
+    )
+
+
+async def _done(host: Any, text: str) -> Any:
+    receipt = await host.dispatch(text, lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    commission = await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    return commission
+
+
+def _report(summary: str) -> list[Any]:
+    return [call("report", {"status": "ready", "summary": summary}), finish("tool_calls")]
+
+
+def _said(request: list[dict[str, Any]]) -> str:
+    return "\n".join(str(message["content"]) for message in request if message.get("role") == "user")
 
 
 async def _project(host: Any, tmp_path: Path, name: str) -> Path:
@@ -629,3 +666,154 @@ async def test_the_routes_say_why_a_task_agent_is_not_dismissed_or_recalled(host
         assert (await client.get("/console/familiars/nobody/resume", headers=HEADERS)).status_code == 404
         bad = await client.get(f"/console/familiars/{host.member}/resume", headers=HEADERS, params={"limit": 0})
         assert (bad.status_code, bad.json()["detail"]["code"]) == (400, "bad_page")
+
+
+# -- told who it is, where nothing of it is in the conversation ---------------
+
+KNOWN = words.AGENT_PAST_NOTICE.split("{nonce}")[0]
+# What the note may come to, in tokens: measured, and two more.
+NOTICE_MOST = 75
+
+
+async def test_recalled_into_a_new_session_it_is_told_who_it_is_with_its_first_commission_there_and_once(hosts, tmp_path):
+    llm = ScriptedLLM([_report("the cart adds up again"), _report("the footer is fine"), _report("still fine")])
+    host = await _shop(hosts, tmp_path, llm=llm)
+    first = await _done(host, "fix the cart of the Shop site")
+    assert first.session_id == host.member
+    # Its first commission ever: nothing to tell it of.
+    assert KNOWN not in _said(llm.requests[0])
+    await host.ledger.write_card(host.member, by="user", title="Cart keeper", duty="keeps the cart of the shop working")
+    await _age(host, host.member, LIFETIME)
+    assert (await host.board())["projects"][0]["members"][0]["shelved"] == "idle"
+
+    recalled = await host.recall(host.member)
+    assert recalled["anew"]
+    card = (await host.board())["projects"][0]["members"][0]
+    assert (card["id"], card["agent_id"], card["shelved"]) == (recalled["session_id"], host.member, "")
+
+    second = await _done(host, "look at the footer of the Shop site")
+    assert second.session_id == recalled["session_id"]
+    said = _said(llm.requests[1])
+    assert said.count(KNOWN) == 1
+    for line in (
+        "Known as: Cart keeper",
+        "Takes: keeps the cart of the shop working",
+        f'- "{first.title}" (done): the cart adds up again',
+    ):
+        assert line in said, line
+    # After what the commission is, which it is background to.
+    assert said.index("look at the footer") < said.index(KNOWN)
+
+    third = await _done(host, "look at the footer of the Shop site once more")
+    assert third.session_id == recalled["session_id"]
+    # It is in its conversation by now: not said again.
+    assert _said(llm.requests[2]).count(KNOWN) == 1
+
+
+def _opens(ledger: Ledger) -> Any:
+    """What puts the opening message of a commission together, over a ledger alone."""
+    from nekopower.host.task_agents.opening import OpeningMixin
+
+    class Opens(OpeningMixin):
+        def __init__(self) -> None:
+            self._ledger = ledger
+
+    return Opens()
+
+
+async def test_a_task_agent_is_told_of_the_commissions_it_finished_last_and_of_no_others(ledger, tmp_path):
+    member = await _member(ledger, title="Cart keeper")
+    jobs = []
+    for number in range(5):
+        ledger.clock.now += 10
+        jobs.append(await _job(ledger, member, f"job {number}"))
+    under_way = await _job(ledger, member, "at it now", status="working")
+    child = await ledger.create_session(name="helper", lanlan_name="Lan", kind="child", parent_id=member.id)
+    part = await _job(ledger, child, "a part of it", parent_id=jobs[0].id)
+    leader = await ledger.create_session(name="Shop", lanlan_name="Lan", kind="project", project="Shop")
+    led = await _job(ledger, leader, "handed out")
+    later = await _job(ledger, leader, "handed out again", status="working")
+
+    opens = _opens(ledger)
+    told = await opens._past_said(under_way, await ledger.get_session(member.id))
+    assert [line.strip() for line in told.splitlines() if line.strip().startswith("- ")] == [
+        f'- "job {number}" (done): job {number}: done' for number in (4, 3, 2)
+    ]
+    assert "Known as: Cart keeper" in told and "Takes:" not in told and "So far:" not in told
+    # The one a commission follows up is told of on its own, with what came of it.
+    follows = await _job(ledger, member, "more of job 4", status="queued", continues=jobs[4].id)
+    told = await opens._past_said(follows, await ledger.get_session(member.id))
+    assert '"job 4"' not in told and '"job 1"' in told
+    # Not a task agent another one started, nor a leader; and not one that finished nothing.
+    assert await opens._past_said(part, child) == ""
+    assert await opens._past_said(later, leader) == "" and led.status == "done"
+    fresh = await _member(ledger, "Shop/new")
+    assert await opens._past_said(await _job(ledger, fresh, "its first", status="queued"), fresh) == ""
+
+
+async def test_what_a_task_agent_is_told_of_itself_stays_small(ledger, monkeypatch):
+    from utils.tokenize import count_tokens
+
+    # The note is the host's, said once where a conversation begins with nothing of its task
+    # agent's earlier work in it. Measured 73.
+    # (The name of its marker is made up anew each time and counts a few tokens more or less: one that is set.)
+    monkeypatch.setattr("secrets.token_hex", lambda _bytes=8: "0123456789abcdef")
+    measured = count_tokens(words.AGENT_PAST_NOTICE.format(nonce="0123456789abcdef"))
+    assert measured <= NOTICE_MOST, measured
+
+    async def told(name: str, card: dict[str, str], jobs: list[tuple[str, str]]) -> int:
+        member = await _member(ledger, name, **card)
+        for title, result in jobs:
+            done = await _job(ledger, member, title, status="working")
+            await ledger.transition(done.id, "done", result_summary=result)
+        now = await _job(ledger, member, "now", status="queued")
+        return count_tokens(await _opens(ledger)._past_said(now, await ledger.get_session(member.id)))
+
+    # A card of ordinary length and three commissions. Measured 227 (about 240 with a marker made up as usual).
+    ordinary = await told(
+        "Shop/ordinary",
+        {
+            "title": "Cart keeper",
+            "duty": "Keeps the checkout and cart of the shop site working",
+            "summary": "Fixed the cart total twice, moved the coupon logic into its own module, and added tests "
+            "for the tax rounding.",
+        },
+        [
+            ("fix the cart total", "The cart total now includes shipping; cart.js and its tests changed, all 14 tests pass."),
+            ("add coupon codes", "Coupons are applied before tax; coupons.js added, checkout page shows the discount line."),
+            ("round tax to cents", "Tax is rounded half up per line; three tests added."),
+        ],
+    )
+    assert ordinary <= 229, ordinary
+    # Every line as long as it gets: cut to the cap, whatever is on record. Measured 381 (about 396).
+    long = "word " * 400
+    longest = await told("Shop/longest", {"title": "t " * 30, "duty": long, "summary": long}, [(long, long)] * 3)
+    assert ordinary < longest <= 383, longest
+
+
+# -- who a commission goes to -------------------------------------------------
+
+
+async def test_a_dismissed_member_is_given_nothing_and_another_takes_what_would_have_gone_on_in_it(hosts, tmp_path):
+    llm = ScriptedLLM([_report("the cart adds up again"), _report("and the footer")])
+    host = await _shop(hosts, tmp_path, llm=llm)
+    first = await _done(host, "fix the cart of the Shop site")
+    assert first.session_id == host.member
+    await host.dismiss(host.member)
+
+    second = await _done(host, "fix the cart of the Shop site again")
+    assert second.session_id != host.member
+    taker = await host.ledger.get_session(second.session_id)
+    assert (taker.kind, taker.project) == ("line", "Shop site")
+    # It is on the board in the dismissed one's stead, which is in the library.
+    assert [card["id"] for card in (await host.board())["projects"][0]["members"]] == [taker.id]
+    assert [item["session_id"] for item in (await host.library("Shop site"))["familiars"]] == [host.member]
+    # On the timeline of its project, with the commission it worked on last.
+    (entry,) = [item for item in (await host.timeline(project="Shop site"))["entries"] if item["kind"] == "dismissed"]
+    assert (entry["session_id"], entry["commission_id"], entry["peer"]["type"], entry["detail"]) == (
+        host.member, first.id, "user", {"by": "user"},
+    )
+
+    await host.recall(host.member)
+    (entry,) = [item for item in (await host.timeline(project="Shop site"))["entries"] if item["kind"] == "recalled"]
+    assert entry["detail"] == {"by": "user", "to": host.member, "project": "Shop site"}

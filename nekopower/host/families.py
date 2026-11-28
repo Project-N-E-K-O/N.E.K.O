@@ -98,6 +98,21 @@ def family_is_busy(waiting: int) -> bool:
     return waiting >= settings.LEADER_WHEN_UNDER_WAY
 
 
+def _idle_seconds(session: Session, agent: Any, now: float) -> float:
+    """Return for how long a session with nothing under way has been out of use, as what is chosen from goes by it.
+
+    Since its last commission was over, or since the user recalled its
+    task agent if that was later. For ever where the user dismissed
+    its task agent, or that works in another session by now
+    (``ledger.Agent``): it is not chosen until the user recalls it.
+    """
+    if agent is None:
+        return max(0.0, now - session.last_active_at)
+    if agent.session_id != session.id or agent.dismissed_at is not None:
+        return float("inf")
+    return max(0.0, now - max(session.last_active_at, agent.recalled_at or 0.0))
+
+
 class Families:
     """Decides where her commissions go and keeps the projects' members and leaders; one per ``TaskAgentManager``."""
 
@@ -164,6 +179,9 @@ class Families:
         came_up = await self._ledger.came_up([row.session.id for row in rows], skip=commission.id)
         # And whether anything is under way in it, which an early commission that still waits may be.
         busy = await self._ledger.under_way_in([row.session.id for row in rows], skip=commission.id)
+        # And the task agent each is a session of: one the user dismissed, or that works in
+        # another session by now, takes no work however lately its session was in use.
+        lasting = await self._ledger.agents_of([row.session.id for row in rows])
         agents: list[Agent] = []
         for row in rows:
             session = row.session
@@ -204,7 +222,7 @@ class Families:
                     title=session.title,
                     duty=session.duty,
                     summary=session.summary,
-                    idle_seconds=0.0 if under_way else max(0.0, now - session.last_active_at),
+                    idle_seconds=0.0 if under_way else _idle_seconds(session, lasting.get(session.id), now),
                     came_up=came_up.get(session.id, 0),
                     # (Asked of the members of projects that have a leader only: nothing else goes by it.)
                     changes_files=(
