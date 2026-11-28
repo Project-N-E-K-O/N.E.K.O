@@ -828,18 +828,27 @@ def _resolve_registered_config_path_sync(plugin_meta: dict[str, object] | None) 
         return Path(config_path_obj)
 
 
-def _lock_dependencies_pending(plugin_dir: Path, missing: bool) -> bool:
-    """Missing dependencies that install from uv.lock, or a lock-installed vendor/
-    made for another Python (the host was updated; its compiled wheels may not load)."""
+def _lock_dependencies_pending(plugin_dir: Path, missing: bool) -> str | None:
+    """Why a plugin installing from uv.lock is not ready to start; None when it is.
+
+    Missing dependencies, a lock-installed vendor/ made for another Python
+    (the host was updated; its compiled wheels may not load), or a
+    pyproject.toml that cannot be read: the dependency status reads that as
+    not installed too, so the start gate must not let it through.
+    """
     from plugin.core.registry import is_builtin_plugin_dir
+    from plugin.server.application.plugin_lock_dependencies import unreadable_declaration
 
     try:
-        return (
-            lock_install_applies(plugin_dir) and not is_builtin_plugin_dir(plugin_dir)
-            and (missing or lock_vendor_stale(plugin_dir))
-        )
+        if not lock_install_applies(plugin_dir) or is_builtin_plugin_dir(plugin_dir):
+            return None
+        if missing:
+            return "missing"
+        if lock_vendor_stale(plugin_dir):
+            return "stale"
+        return None if unreadable_declaration(plugin_dir) is None else "unreadable"
     except OSError:
-        return False
+        return None
 
 
 def _registered_load_failure_error(plugin_id: str, plugin_meta: dict[str, object] | None) -> ServerDomainError | None:
@@ -1377,9 +1386,10 @@ class PluginLifecycleService:
                 config_path,
                 current_plugin_id,
             )
-            if await asyncio.to_thread(
+            lock_pending = await asyncio.to_thread(
                 _lock_dependencies_pending, config_path.parent, bool(unsatisfied_python_requirements),
-            ):
+            )
+            if lock_pending is not None:
                 # The package ships uv.lock instead of vendor/: the plugin
                 # manager offers to install them (plugin_lock_dependencies.py).
                 raise _to_domain_error(
@@ -1387,8 +1397,10 @@ class PluginLifecycleService:
                     message=(
                         f"Plugin '{current_plugin_id}' needs its Python dependencies installed from its uv.lock "
                         + (
-                            f"first: {unsatisfied_python_requirements}" if unsatisfied_python_requirements
+                            f"first: {unsatisfied_python_requirements}" if lock_pending == "missing"
                             else "again: its vendor/ was installed for another Python or platform"
+                            if lock_pending == "stale"
+                            else "first, and its pyproject.toml cannot be read"
                         )
                     ),
                     status_code=400,

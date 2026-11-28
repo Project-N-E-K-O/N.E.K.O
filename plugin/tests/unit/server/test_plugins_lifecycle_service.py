@@ -4531,14 +4531,28 @@ def test_registry_marks_lock_installable_dependencies_as_pending(
 def test_start_gate_treats_a_vendor_built_for_another_python_as_pending(tmp_path: Path) -> None:
     from plugin.neko_plugin_cli.core import uv_lock_install as lock_install
 
+    (tmp_path / "pyproject.toml").write_text('[project]\nname = "demo"\nversion = "1"\n', encoding="utf-8")
     (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
     (tmp_path / "vendor").mkdir()
     lock_install.write_lock_marker(tmp_path / "vendor", lock_install.lock_sha256(tmp_path))
-    assert module._lock_dependencies_pending(tmp_path, False) is False
-    assert module._lock_dependencies_pending(tmp_path, True) is True
+    assert module._lock_dependencies_pending(tmp_path, False) is None
+    assert module._lock_dependencies_pending(tmp_path, True) == "missing"
 
     lock_install.write_lock_marker(tmp_path / "vendor", lock_install.lock_sha256(tmp_path), python="cp27-plan9")
-    assert module._lock_dependencies_pending(tmp_path, False) is True
+    assert module._lock_dependencies_pending(tmp_path, False) == "stale"
+
+
+@pytest.mark.plugin_unit
+@pytest.mark.parametrize("damage", ["missing", "garbled"])
+def test_start_gate_refuses_a_lock_plugin_whose_pyproject_cannot_be_read(tmp_path: Path, damage: str) -> None:
+    """The dependency status reports it as pending (lock_invalid); the gate must agree."""
+    (tmp_path / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    if damage == "garbled":
+        (tmp_path / "pyproject.toml").write_text("[project\nname = ", encoding="utf-8")
+    assert module._lock_dependencies_pending(tmp_path, False) == "unreadable"
+
+    (tmp_path / "requirements.txt").write_text("", encoding="utf-8")  # the legacy path is untouched
+    assert module._lock_dependencies_pending(tmp_path, False) is None
 
 
 @pytest.mark.plugin_unit
@@ -4577,7 +4591,7 @@ def test_builtin_plugin_with_a_lock_keeps_the_missing_path(tmp_path: Path, monke
     monkeypatch.setattr(settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
 
     assert missing_dependencies_error_type(plugin_dir) == "MissingPythonDependencies"
-    assert module._lock_dependencies_pending(plugin_dir, True) is False
+    assert module._lock_dependencies_pending(plugin_dir, True) is None
     (plugin_dir / "vendor").mkdir()
     lock_install.write_lock_marker(plugin_dir / "vendor", "f" * 64)
     assert lock_dependencies_stale(plugin_dir) is False

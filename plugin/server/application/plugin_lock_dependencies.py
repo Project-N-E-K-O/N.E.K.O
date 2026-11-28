@@ -301,25 +301,32 @@ def _require_declaration(plugin_dir: Path) -> None:
         raise _Failure("lock_invalid", "pyproject.toml is missing")
 
 
-def _declaration_failure(plugin_id: str, plugin_dir: Path) -> dict[str, object] | None:
-    """A lock-installable plugin whose pyproject.toml is missing or unreadable.
+def unreadable_declaration(plugin_dir: Path) -> str | None:
+    """Why a lock-installable plugin's pyproject.toml cannot be read; None when it can.
 
     dependencies_pending() cannot tell what such a plugin needs and reads it
-    as "nothing pending"; reported as lock_invalid instead, so the start gate
-    never takes it for installed.
+    as "nothing pending". The status read, the install request and the
+    server's start gate all treat it as not ready instead (lock_invalid).
     """
     try:
         if not lock_install_applies(plugin_dir):
             return None
         _require_declaration(plugin_dir)
     except _Failure as exc:
-        return {
-            "plugin_id": plugin_id, "state": "failed", "pending": True,
-            "error_code": exc.code, "error_detail": exc.detail,
-        }
+        return exc.detail
     except OSError:
         return None
     return None
+
+
+def _declaration_failure(plugin_id: str, plugin_dir: Path) -> dict[str, object] | None:
+    detail = unreadable_declaration(plugin_dir)
+    if detail is None:
+        return None
+    return {
+        "plugin_id": plugin_id, "state": "failed", "pending": True,
+        "error_code": "lock_invalid", "error_detail": detail,
+    }
 
 
 def _precheck(task: _Task) -> None:
