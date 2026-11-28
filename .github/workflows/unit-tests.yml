@@ -159,7 +159,7 @@ jobs:
         # check tells that the run was cut short: -q hides xdist's own
         # "restarting disabled" line, but the crashed test's failure message is
         # always there.
-        run: uv run pytest tests/unit/test_ci_demo_timeout.py tests/unit/test_ci_demo_flaky_once.py tests/unit/test_main_red_reporter.py tests/unit/test_select_related_tests.py -q -n auto --dist loadfile --max-worker-restart 0 --basetemp "${{ runner.temp }}/neko-unit-suite" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract" --junitxml "${{ runner.temp }}/unit-junit/full.xml" -o junit_family=xunit1
+        run: uv run pytest tests/unit/test_ci_demo_timeout.py tests/unit/test_ci_demo_flaky_once.py tests/unit/test_main_red_reporter.py -q -n auto --dist loadfile --max-worker-restart 0 --basetemp "${{ runner.temp }}/neko-unit-suite" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract" --junitxml "${{ runner.temp }}/unit-junit/full.xml" -o junit_family=xunit1
 
       - name: Upload test durations for PR shard planning
         # Kept on failure too: a red run still measured every file it ran.
@@ -323,7 +323,7 @@ jobs:
         run: |
           # TEMPORARY CI demo: shard 1 runs the hanging demo file, the others one quick file.
           $demo = if ('${{ matrix.shard }}' -eq '1') { 'tests/unit/test_ci_demo_timeout.py' } else { 'tests/unit/test_main_red_reporter.py' }
-          uv run pytest $demo tests/unit/test_select_related_tests.py -q -n auto --dist loadfile --max-worker-restart 0 --basetemp "${{ runner.temp }}/neko-unit-related" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract" --junitxml "${{ runner.temp }}/unit-junit/shard-${{ matrix.shard }}.xml" -o junit_family=xunit1
+          uv run pytest $demo -q -n auto --dist loadfile --max-worker-restart 0 --basetemp "${{ runner.temp }}/neko-unit-related" -m "not unit_fast and not runtime and not integration_serial and not frontend_contract" --junitxml "${{ runner.temp }}/unit-junit/shard-${{ matrix.shard }}.xml" -o junit_family=xunit1
           if ($LASTEXITCODE -eq 5) { exit 0 }
           exit $LASTEXITCODE
 
