@@ -1026,6 +1026,31 @@ def test_run_flags_forbidden_runtime_reads_through_local_alias(
     ) in messages
 
 
+@pytest.mark.unit
+def test_run_flags_asr_layering_violations_in_bridge_owner_submodules(
+    contract_checker,
+    tmp_path,
+) -> None:
+    _write_minimal_core_layout(tmp_path)
+    helper = tmp_path / "main_logic" / "core" / "asr_audio_ingress.py"
+    helper.write_text(
+        '"""bridge helper."""\n\n'
+        "def _bad(self):\n"
+        "    self._asr_route_mode = 'native'\n"
+        "    return self._asr_runtime.lifecycle\n",
+        encoding="utf-8",
+    )
+
+    messages = [
+        violation.message
+        for violation in contract_checker.run(tmp_path)
+        if violation.path == helper and violation.code == "ASR_LAYERING"
+    ]
+
+    assert "Core route changes must go through _set_microphone_route()" in messages
+    assert "Core must not read IndependentAsrRuntime.lifecycle" in messages
+
+
 def _chokepoint_core_dir(tmp_path: Path, probe_source: str) -> Path:
     """A minimal core package: the canonical chokepoint plus one probe module."""
 

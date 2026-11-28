@@ -138,8 +138,15 @@ import sys
 from pathlib import Path
 
 FACADE_MODULE_ALIAS = "_core_facade"
+ASR_BRIDGE_OWNER_SUBMODULES = (
+    "asr_activation",
+    "asr_audio_ingress",
+    "asr_multimodal",
+    "asr_turn_dispatch",
+)
 OWNER_SUBMODULES = {
     "_shared",
+    *ASR_BRIDGE_OWNER_SUBMODULES,
     "callback_render",
     "game_speech_audio_cache",
     "multimodal_turn",
@@ -3156,8 +3163,15 @@ def run(root: Path) -> list[Violation]:
             path.name,
         ))
 
-    if asr_bridge_path.exists():
-        bridge_tree = parse(asr_bridge_path)
+    asr_bridge_paths = [
+        path
+        for path in (
+            asr_bridge_path,
+            *(core_dir / f"{name}.py" for name in ASR_BRIDGE_OWNER_SUBMODULES),
+        )
+        if path.exists()
+    ]
+    if asr_bridge_paths:
         provider_literals = (
             _registry_provider_keys(asr_registry_path)
             if asr_registry_path.exists()
@@ -3165,77 +3179,82 @@ def run(root: Path) -> list[Violation]:
         )
         route_setter_found = False
         forbidden_runtime_reads = {"lifecycle", "route_mode", "required"}
-        for node in ast.walk(bridge_tree):
-            if (
-                isinstance(node, ast.Constant)
-                and isinstance(node.value, str)
-                and node.value.strip().lower() in provider_literals
-            ):
-                violations.append(Violation(
-                    asr_bridge_path,
-                    node.lineno,
-                    node.col_offset,
-                    "ASR_LAYERING",
-                    f"provider literal '{node.value}' must stay below the Core ASR bridge",
-                ))
-            if (
-                isinstance(node, ast.Attribute)
-                and node.attr in forbidden_runtime_reads
-                and isinstance(node.value, ast.Attribute)
-                and isinstance(node.value.value, ast.Name)
-                and node.value.value.id == "self"
-                and node.value.attr == "_asr_runtime"
-            ):
-                violations.append(Violation(
-                    asr_bridge_path,
-                    node.lineno,
-                    node.col_offset,
-                    "ASR_LAYERING",
-                    f"Core must not read IndependentAsrRuntime.{node.attr}",
-                ))
-        alias_read_sites: set[tuple[int, int, str]] = set()
-        for node in ast.walk(bridge_tree):
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                alias_read_sites.update(
-                    _asr_runtime_alias_reads(node, forbidden_runtime_reads)
-                )
-        for line, col, attr in sorted(alias_read_sites):
-            violations.append(Violation(
-                asr_bridge_path,
-                line,
-                col,
-                "ASR_LAYERING",
-                f"Core must not read IndependentAsrRuntime.{attr} "
-                f"(via a local alias of self._asr_runtime)",
-            ))
-        for node in ast.walk(bridge_tree):
-            if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                continue
-            if node.name == "_set_microphone_route":
-                route_setter_found = True
-            if node.name in {"_init_asr_runtime_state", "_set_microphone_route"}:
-                continue
-            for child in ast.walk(node):
-                targets = []
-                if isinstance(child, ast.Assign):
-                    targets = child.targets
-                elif isinstance(child, ast.AnnAssign):
-                    targets = [child.target]
-                if any(
-                    isinstance(target, ast.Attribute)
-                    and isinstance(target.value, ast.Name)
-                    and target.value.id == "self"
-                    and target.attr == "_asr_route_mode"
-                    for target in targets
+        for bridge_path in asr_bridge_paths:
+            bridge_tree = parse(bridge_path)
+            for node in ast.walk(bridge_tree):
+                if (
+                    isinstance(node, ast.Constant)
+                    and isinstance(node.value, str)
+                    and node.value.strip().lower() in provider_literals
                 ):
                     violations.append(Violation(
-                        asr_bridge_path,
-                        child.lineno,
-                        child.col_offset,
+                        bridge_path,
+                        node.lineno,
+                        node.col_offset,
                         "ASR_LAYERING",
-                        "Core route changes must go through _set_microphone_route()",
+                        f"provider literal '{node.value}' must stay below the Core ASR bridge",
                     ))
-        if not route_setter_found:
+                if (
+                    isinstance(node, ast.Attribute)
+                    and node.attr in forbidden_runtime_reads
+                    and isinstance(node.value, ast.Attribute)
+                    and isinstance(node.value.value, ast.Name)
+                    and node.value.value.id == "self"
+                    and node.value.attr == "_asr_runtime"
+                ):
+                    violations.append(Violation(
+                        bridge_path,
+                        node.lineno,
+                        node.col_offset,
+                        "ASR_LAYERING",
+                        f"Core must not read IndependentAsrRuntime.{node.attr}",
+                    ))
+            alias_read_sites: set[tuple[int, int, str]] = set()
+            for node in ast.walk(bridge_tree):
+                if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    alias_read_sites.update(
+                        _asr_runtime_alias_reads(node, forbidden_runtime_reads)
+                    )
+            for line, col, attr in sorted(alias_read_sites):
+                violations.append(Violation(
+                    bridge_path,
+                    line,
+                    col,
+                    "ASR_LAYERING",
+                    f"Core must not read IndependentAsrRuntime.{attr} "
+                    f"(via a local alias of self._asr_runtime)",
+                ))
+            for node in ast.walk(bridge_tree):
+                if not isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    continue
+                if bridge_path == asr_bridge_path and node.name == "_set_microphone_route":
+                    route_setter_found = True
+                if bridge_path == asr_bridge_path and node.name in {
+                    "_init_asr_runtime_state",
+                    "_set_microphone_route",
+                }:
+                    continue
+                for child in ast.walk(node):
+                    targets = []
+                    if isinstance(child, ast.Assign):
+                        targets = child.targets
+                    elif isinstance(child, ast.AnnAssign):
+                        targets = [child.target]
+                    if any(
+                        isinstance(target, ast.Attribute)
+                        and isinstance(target.value, ast.Name)
+                        and target.value.id == "self"
+                        and target.attr == "_asr_route_mode"
+                        for target in targets
+                    ):
+                        violations.append(Violation(
+                            bridge_path,
+                            child.lineno,
+                            child.col_offset,
+                            "ASR_LAYERING",
+                            "Core route changes must go through _set_microphone_route()",
+                        ))
+        if asr_bridge_path.exists() and not route_setter_found:
             violations.append(Violation(
                 asr_bridge_path,
                 1,
@@ -3244,7 +3263,7 @@ def run(root: Path) -> list[Violation]:
                 "core/asr_runtime.py must define _set_microphone_route()",
             ))
 
-    for path in (asr_bridge_path, asr_component_path):
+    for path in (*asr_bridge_paths, asr_component_path):
         if not path.exists():
             continue
         for node in ast.walk(parse(path)):
@@ -3719,7 +3738,13 @@ def run(root: Path) -> list[Violation]:
     # registered ASR mixin must read its real owner modules and must not depend
     # on the core facade.
     routing_files = sorted(
-        set(mixin_files) | {manager_path}
+        set(mixin_files)
+        | {manager_path}
+        | {
+            path
+            for name in ASR_BRIDGE_OWNER_SUBMODULES
+            if (path := core_dir / f"{name}.py").exists()
+        }
     )
     module_info = {}
     for path in routing_files:
