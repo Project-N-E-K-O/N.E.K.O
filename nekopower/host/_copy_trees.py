@@ -2782,6 +2782,9 @@ def _matches_journaled_entry(path: Path, expected: Mapping[str, Any]) -> bool:
             st = os.lstat(raw)
             if not stat.S_ISREG(st.st_mode):
                 return False
+            if "dev" in expected and "ino" in expected and expected["ino"]:
+                if st.st_dev != expected["dev"] or st.st_ino != expected["ino"]:
+                    return False
             if sys.platform != "win32" and "mode" in expected and stat.S_IMODE(st.st_mode) != expected["mode"]:
                 return False
             return _hash_file(raw) == expected["sha256"]
@@ -3339,6 +3342,78 @@ def resolve_copy_conflict_sync(
         else:
             raise ValueError(f"unsupported conflict entry for {child_rel!r}: {child_kind!r}")
 
+    def _write_file_exclusive_raw(
+        src_tmp_fs: str,
+        dst_fs: str,
+        c_mode: int | None,
+        live_spec: dict[str, Any],
+        on_created: Any,
+    ) -> None:
+        """Create ``dst_fs`` with O_CREAT|O_EXCL and stream unbuffered bytes from ``src_tmp_fs``.
+
+        Calls ``on_created()`` immediately after exclusive creation so rollback tracks ownership.
+        On any partial-write failure, verifies the path still refers to the same inode and holds
+        only an exact prefix of ``src_tmp_fs`` before updating ``live_spec`` with the actual on-disk
+        digest (failing closed if the path was externally replaced or edited).
+        """
+        open_flags = os.O_RDWR | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        dst_fd = os.open(dst_fs, open_flags, 0o600)
+        created_st = os.fstat(dst_fd)
+        if created_st.st_ino:
+            live_spec["dev"] = created_st.st_dev
+            live_spec["ino"] = created_st.st_ino
+        on_created()
+        chmod_applied = False
+        try:
+            with open(src_tmp_fs, "rb") as src_handle:
+                while chunk := src_handle.read(65536):
+                    view = memoryview(chunk)
+                    sent = 0
+                    while sent < len(view):
+                        n = os.write(dst_fd, view[sent:])
+                        if n <= 0:
+                            raise OSError("short write while materializing exclusive conflict file")
+                        sent += n
+            if sys.platform != "win32" and c_mode is not None:
+                os.chmod(dst_fs, c_mode)
+                chmod_applied = True
+        except BaseException:
+            try:
+                live_st = os.lstat(dst_fs)
+                same_inode = (
+                    created_st.st_ino != 0
+                    and live_st.st_dev == created_st.st_dev
+                    and live_st.st_ino == created_st.st_ino
+                )
+                if same_inode and stat.S_ISREG(live_st.st_mode):
+                    os.lseek(dst_fd, 0, os.SEEK_SET)
+                    disk_hasher = hashlib.sha256()
+                    is_prefix = True
+                    with open(src_tmp_fs, "rb") as src_verify:
+                        while True:
+                            disk_chunk = os.read(dst_fd, 65536)
+                            if not disk_chunk:
+                                break
+                            expected_chunk = src_verify.read(len(disk_chunk))
+                            if disk_chunk != expected_chunk:
+                                is_prefix = False
+                                break
+                            disk_hasher.update(disk_chunk)
+                    if is_prefix:
+                        live_spec["sha256"] = disk_hasher.hexdigest()
+                        if sys.platform != "win32" and not chmod_applied:
+                            live_spec["mode"] = 0o600
+                    else:
+                        live_spec["sha256"] = ""
+                else:
+                    live_spec["sha256"] = ""
+            except OSError:
+                live_spec["sha256"] = ""
+            raise
+        finally:
+            with contextlib.suppress(OSError):
+                os.close(dst_fd)
+
     def _create_child_file_exclusive(
         src_tmp_fs: str,
         child_path: Path,
@@ -3349,39 +3424,24 @@ def resolve_copy_conflict_sync(
         created_out: list[tuple[Path, dict[str, Any]]],
     ) -> bool:
         """Fallback for filesystems without hard links: create ``child_fs`` with O_CREAT|O_EXCL."""
-        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        live_spec = dict(child_rec)
+        created_flag = False
+
+        def _on_created() -> None:
+            nonlocal created_flag
+            created_flag = True
+            created_out.append((child_path, live_spec))
+
         try:
-            dst_fd = os.open(child_fs, open_flags, 0o600)
+            _write_file_exclusive_raw(src_tmp_fs, child_fs, c_mode, live_spec, _on_created)
         except OSError as open_exc:
-            if isinstance(open_exc, FileExistsError) or not _is_definitely_absent(child_fs):
+            if not created_flag and (isinstance(open_exc, FileExistsError) or not _is_definitely_absent(child_fs)):
                 tx_state["created_children"].remove(child_rec)
                 with contextlib.suppress(OSError):
                     _persist_tx_state()
                 _validate_existing_child_type(child_rel, child_fs, "file")
                 return False
             raise
-        created_out.append((child_path, child_rec))
-        hasher = hashlib.sha256()
-        chmod_applied = False
-        try:
-            dst_handle = os.fdopen(dst_fd, "wb")
-            dst_fd = -1
-            with dst_handle, open(src_tmp_fs, "rb") as src_handle:
-                while chunk := src_handle.read(65536):
-                    dst_handle.write(chunk)
-                    hasher.update(chunk)
-            if sys.platform != "win32" and c_mode is not None:
-                os.chmod(child_fs, c_mode)
-                chmod_applied = True
-        except BaseException:
-            child_rec["sha256"] = hasher.hexdigest()
-            if sys.platform != "win32" and not chmod_applied:
-                child_rec["mode"] = 0o600
-            raise
-        finally:
-            if dst_fd >= 0:
-                with contextlib.suppress(OSError):
-                    os.close(dst_fd)
         return True
 
     def _materialize_missing_children(
@@ -3577,7 +3637,7 @@ def resolve_copy_conflict_sync(
                 try:
                     os.symlink(str(chosen["target"]), target)
                 except BaseException:
-                    if staged_backup is None and _is_definitely_absent(target):
+                    if staged_backup is None:
                         tx_state["created_target"] = None
                         with contextlib.suppress(OSError):
                             _persist_tx_state()
@@ -3617,7 +3677,70 @@ def resolve_copy_conflict_sync(
                     if staged_backup is None:
                         tx_state["created_target"] = target_spec
                         _persist_tx_state()
-                    try:
+                        live_target_spec = dict(target_spec)
+
+                        def _mark_target_created() -> None:
+                            nonlocal replaced_target, written_target_spec
+                            written_target_spec = live_target_spec
+                            replaced_target = True
+
+                        def _create_target_exclusive() -> None:
+                            try:
+                                _write_file_exclusive_raw(
+                                    tmp_fs,
+                                    target,
+                                    int(chosen["mode"]) if "mode" in chosen else None,
+                                    live_target_spec,
+                                    _mark_target_created,
+                                )
+                            except OSError as open_exc:
+                                if not replaced_target and (
+                                    isinstance(open_exc, FileExistsError) or not _is_definitely_absent(target)
+                                ):
+                                    raise FileExistsError(
+                                        f"conflict target {norm_rel!r} appeared concurrently; refusing to overwrite"
+                                    ) from open_exc
+                                raise
+
+                        try:
+                            try:
+                                os.link(tmp_fs, target)
+                                _mark_target_created()
+                            except OSError as link_exc:
+                                if isinstance(link_exc, FileExistsError) or not _is_definitely_absent(target):
+                                    raise FileExistsError(
+                                        f"conflict target {norm_rel!r} appeared concurrently; refusing to overwrite"
+                                    ) from link_exc
+                                if link_exc.errno == errno.EXDEV:
+                                    _sibling_tmp, sib_fs = _allocate_exdev_sibling_tmp(target_path.parent)
+                                    try:
+                                        shutil.copyfile(tmp_fs, sib_fs)
+                                        if sys.platform != "win32" and "mode" in chosen:
+                                            os.chmod(sib_fs, int(chosen["mode"]))
+                                        try:
+                                            os.link(sib_fs, target)
+                                            _mark_target_created()
+                                        except OSError as sib_link_exc:
+                                            if isinstance(sib_link_exc, FileExistsError) or not _is_definitely_absent(
+                                                target
+                                            ):
+                                                raise FileExistsError(
+                                                    f"conflict target {norm_rel!r} appeared concurrently; refusing to overwrite"
+                                                ) from sib_link_exc
+                                            _create_target_exclusive()
+                                    finally:
+                                        with contextlib.suppress(OSError):
+                                            if not _is_definitely_absent(sib_fs):
+                                                os.unlink(sib_fs)
+                                else:
+                                    _create_target_exclusive()
+                        except BaseException:
+                            if not replaced_target:
+                                tx_state["created_target"] = None
+                                with contextlib.suppress(OSError):
+                                    _persist_tx_state()
+                            raise
+                    else:
                         try:
                             os.replace(tmp_fs, target)
                         except OSError as replace_exc:
@@ -3628,14 +3751,8 @@ def resolve_copy_conflict_sync(
                             if sys.platform != "win32" and "mode" in chosen:
                                 os.chmod(sib_fs, int(chosen["mode"]))
                             os.replace(sib_fs, target)
-                    except BaseException:
-                        if staged_backup is None and _is_definitely_absent(target):
-                            tx_state["created_target"] = None
-                            with contextlib.suppress(OSError):
-                                _persist_tx_state()
-                        raise
-                    written_target_spec = target_spec
-                    replaced_target = True
+                        written_target_spec = target_spec
+                        replaced_target = True
                 finally:
                     with contextlib.suppress(OSError):
                         if not _is_definitely_absent(tmp_fs):

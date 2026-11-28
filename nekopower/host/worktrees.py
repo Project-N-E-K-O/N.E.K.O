@@ -2344,10 +2344,12 @@ class WorktreeManager:
         owns_remote_branch = bool(push_target and push_target in pushed_targets)
         ls_remote_target = push_url if differs_from_fetch and push_url else remote_name
 
-        async def _push_owned_branch(commit_to_push: str, *, checked_remote_absent: bool = False) -> tuple[bool, str]:
+        async def _push_owned_branch(
+            commit_to_push: str, *, checked_remote_absent: bool = False, create_only: bool = False
+        ) -> tuple[bool, str]:
             """Push ``ref_name`` to ``remote_name`` without ever clobbering someone else's remote branch."""
-            if not owns_remote_branch:
-                if not checked_remote_absent:
+            if not owns_remote_branch or create_only:
+                if not owns_remote_branch and not checked_remote_absent:
                     try:
                         remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
                     except WorktreeError as exc:
@@ -2404,6 +2406,28 @@ class WorktreeManager:
             same_owned = owns_existing
             same_branch = delivery.get("branch") == target_branch
             already_pushed_here = bool(push_target and pushed_targets.get(push_target) == existing_tip)
+            live_remote_oid: str | None = None
+            checked_live_remote = False
+            if bool(remote_name) and same_owned and existing_tip is not None and already_pushed_here:
+                try:
+                    live_remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                except WorktreeError as exc:
+                    return MergeResult(
+                        "failed",
+                        detail=str(exc),
+                        skipped=result.skipped,
+                        current=existing_tip,
+                        result=result.commit,
+                        result_tree=result.tree,
+                        merged_tree=merged_tree_oid,
+                        base=base,
+                        branch=target_branch,
+                        commit=existing_tip,
+                        remote=remote_name,
+                    )
+                checked_live_remote = True
+                if live_remote_oid != existing_tip:
+                    already_pushed_here = False
             needs_push = bool(remote_name) and same_owned and not already_pushed_here
             if needs_push and existing_tip is not None:
                 already_pushed_by_intent = False
@@ -2474,7 +2498,9 @@ class WorktreeManager:
                             remote=remote_name,
                         )
                     ok_push, push_err = await _push_owned_branch(
-                        existing_tip, checked_remote_absent=not owns_remote_branch
+                        existing_tip,
+                        checked_remote_absent=not owns_remote_branch,
+                        create_only=checked_live_remote and live_remote_oid is None,
                     )
                     if not ok_push:
                         with contextlib.suppress(OSError):
@@ -2565,8 +2591,26 @@ class WorktreeManager:
                             commit=existing_tip or "",
                             remote=remote_name,
                         )
-                    if remote_oid != pending_commit:
+                    if remote_oid is None:
                         unused_pending_branch = True
+                    else:
+                        return MergeResult(
+                            "failed",
+                            detail=(
+                                f"remote branch {target_branch!r} on {remote_name!r} points to {remote_oid[:12]}, "
+                                f"while pending commit {pending_commit[:12]} is not installed locally; "
+                                "verify remote delivery state or discard this worktree"
+                            ),
+                            skipped=result.skipped,
+                            current=current_commit,
+                            result=result.commit,
+                            result_tree=result.tree,
+                            merged_tree=merged_tree_oid,
+                            base=base,
+                            branch=target_branch,
+                            commit=existing_tip or "",
+                            remote=remote_name,
+                        )
             if same_owned and existing_tip is not None and (
                 not same_branch
                 or (keep_pr_pending_for_verify and not delivery.get("pr_pending"))
