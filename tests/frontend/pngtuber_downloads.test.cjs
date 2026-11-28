@@ -301,7 +301,7 @@ for(const scenario of ['superseded-list','changed-selection','list-failure'])tes
  f.box.window.loadPNGTuberAvatar=async config=>fallback.push(config.idle_image);
  vm.runInNewContext(pageBlock('    async function uploadPNGTuberFiles(', '    if (pngtuberModelUpload)'),f.box);
  const uploading=f.box.uploadPNGTuberFiles([{name:'model.json'}]);await flush();const latest=f.box.loadPNGTuberModels();
- f.reply(0,'obsolete');await flush();if(scenario==='changed-selection')f.box.userModelSelectionGeneration++;
+ if(scenario!=='superseded-list')f.reply(0,'obsolete');await flush();if(scenario==='changed-selection')f.box.userModelSelectionGeneration++;
  if(scenario==='list-failure')f.requests[1].reject(Error('offline'));else f.reply(1,'imported');
  await latest;await uploading;
  assert.deepEqual(selected,scenario==='superseded-list'?['imported']:[]);assert.deepEqual(fallback,scenario==='list-failure'?['imported.png']:[]);
@@ -329,4 +329,16 @@ for(const cancelled of ['none','selection','type'])test(`superseded installation
  f.reply(1,'installed-yui');await winner;await install;
  assert.deepEqual(previews,cancelled==='none'?[{value:'installed-yui',dirty:true}]:[]);
  assert.equal(f.requests.length,2);
+});
+
+for(const changed of [false,true])test(`background list failure preserves latest selection (${changed})`,async()=>{
+ const f=concurrentSwitchFixture();f.select.options=[{value:'a',dataset:{}},{value:'b',dataset:{}}];f.select.value='a';
+ const job=f.box.loadPNGTuberModels({preserveSelection:true});if(changed)f.select.value='b';
+ f.requests[0].reject(Error('offline'));assert.equal(await job,null);assert.equal(f.select.value,changed?'b':'a');assert.equal(f.select.options.length,2);
+});
+test('superseded install previews the winner even when original fetch never settles',{timeout:2000},async()=>{
+ const f=concurrentSwitchFixture(),previews=[];f.select.options=[{value:'optional:yui',dataset:{optionalId:'yui',optionalUnavailable:'true'}}];f.select.value='optional:yui';
+ f.box.updateLive2DModelDropdown=()=>{for(const o of f.select.options){o.dataset.optionalId='yui';o.dataset.optionalUnavailable='false';}};
+ f.box.loadSelectedPNGTuberOption=async o=>previews.push(o.value);
+ const install=f.install({detail:{modelId:'yui'}}),winner=f.box.loadPNGTuberModels();f.reply(1,'installed-yui');await winner;await install;assert.deepEqual(previews,['installed-yui']);
 });

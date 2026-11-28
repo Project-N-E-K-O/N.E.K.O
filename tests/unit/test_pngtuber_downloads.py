@@ -651,3 +651,21 @@ async def test_optional_status_filesystem_queries_run_outside_event_loop(monkeyp
     assert (await router.optional_pngtuber_models())["models"] == [{"id":"test"}]
     assert (await router.optional_pngtuber_status("test"))["model"] == {"id":"test"}
     assert calls and all(identity != main_thread for identity in calls)
+
+
+@pytest.mark.asyncio
+async def test_model_list_and_download_validation_run_off_event_loop(tmp_path, monkeypatch):
+    from main_routers import pngtuber_router as router
+    from types import SimpleNamespace
+    main_thread = threading.get_ident(); calls = []
+    def checked(result):
+        def call(*args): calls.append(threading.get_ident()); return result
+        return call
+    row = {"id":"test", "package":{"folder":"test"}}
+    manager = SimpleNamespace(entries=checked([row]),has_valid_user_installation=checked(True),start=checked(True),status=checked({"id":"test"}))
+    monkeypatch.setattr(router,"_optional_manager",lambda:manager)
+    monkeypatch.setattr(router,"get_config_manager",lambda:SimpleNamespace(ensure_pngtuber_directory=lambda:None,project_root=tmp_path,pngtuber_dir=tmp_path/"user"))
+    monkeypatch.setattr(router,"_validate_local_mutation_request",lambda *a,**kw:None)
+    await router.get_pngtuber_models()
+    assert (await router.download_optional_pngtuber("test",None))["model"] == {"id":"test"}
+    assert len(calls) == 4 and all(identity != main_thread for identity in calls)

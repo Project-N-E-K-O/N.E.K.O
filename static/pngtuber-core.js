@@ -1035,14 +1035,12 @@
                 this.initializeTrackedPlayback(metadata, config.layered_metadata);
                 if (this.hasReviewedActions()) {
                     const initialIndex = this.layeredStateIndex;
-                    const initialActionEpoch = this._reviewedActionEpoch || 0;
                     const initialPlayback = this._trackedPlayback;
                     initialPlayback.entryPending = true;
                     let entries;
                     try { entries = await this.prepareReviewedEntry(initialIndex); }
                     catch (error) {
-                        if (isCurrentLoad() && this.layeredMetadata === metadata && this._trackedPlayback === initialPlayback
-                            && (this._reviewedActionEpoch || 0) === initialActionEpoch) {
+                        if (isCurrentLoad() && this.layeredMetadata === metadata && this._trackedPlayback === initialPlayback) {
                             this._reviewedIdleEntryFailures ??= new Map();
                             this._reviewedIdleEntryFailures.set(initialIndex, { metadata, expires: performance.now() + 30000 });
                             this._reviewedRecovery = { at: performance.now() + (this.reviewedIdleChoices(true).length ? 250 : 5000) };
@@ -1528,6 +1526,11 @@
         }
 
         cancelReviewedRequests(release = false) {
+            // A released slot may still own playback while its home entry is decoding.
+            if (!release && this._reviewedPreparing && this._trackedPlayback?.reviewedSlot
+                && !this.layeredSlotStack().includes(this._trackedPlayback.reviewedSlot)) {
+                this._reviewedSlotNeedsSync = this.layeredMetadata;
+            }
             this._reviewedRequest = (this._reviewedRequest || 0) + 1;
             this._reviewedWarmGeneration = (this._reviewedWarmGeneration || 0) + 1;
             this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
@@ -1624,7 +1627,6 @@
                 options = { ...options, dragGesture: options.dragGesture || (this._dragState?.moved ? this._dragState : this._touchZoomState) };
                 if (!this.reviewedDragEligible(options)) return false;
             }
-            this._reviewedActionEpoch = (this._reviewedActionEpoch || 0) + 1;
             const current = this._trackedPlayback;
             if (!options.force && index === this.layeredStateIndex && current?.data === data) {
                 if ((options.reviewedIdleEntry || idleIndices.includes(index) || options.emotion || options.returnToDefaultAfterMs !== undefined)
@@ -5318,15 +5320,14 @@
             if (Boolean(this.emotionImage)) return true;
             return this.isLayeredActive()
                 && Number.isFinite(this.activeLayeredEmotionIndex)
-                && this.layeredStateIndex === this.activeLayeredEmotionIndex
-                && this.activeLayeredEmotionIndex !== 0;
+                && this.layeredStateIndex === this.activeLayeredEmotionIndex;
         }
 
         // 拖动等瞬时动作可以盖住情绪，但不会结束它；说话仲裁还要看被盖住的"家"。
         layeredEmotionHeld() {
             if (!this.isLayeredActive() || this.emotionBlockedBySpeech()) return false;
             const index = this.activeLayeredEmotionIndex;
-            return Number.isFinite(index) && index !== 0
+            return Number.isFinite(index)
                 && (this.layeredStateIndex === index || this.layeredHomeStateIndex() === index);
         }
 

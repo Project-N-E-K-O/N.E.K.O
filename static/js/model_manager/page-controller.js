@@ -3412,7 +3412,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (isStale()) return false;
                 options.onError?.();
                 console.error('加载 PNGTuber 模型列表失败:', error);
-                if (modelSelect) {
+                if (modelSelect && !options.preserveSelection) {
                     modelSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
                 }
                 updateLive2DModelDropdown();
@@ -3422,7 +3422,9 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         })();
         previous?.supersede();
-        return await job.result;
+        // Let supersession release callers even when an obsolete response body hangs.
+        const result = await Promise.race([job.result, job.changed]);
+        return job === pngtuberModelListJob ? result : false;
     }
 
     async function waitForLatestPNGTuberModelList(isStale) {

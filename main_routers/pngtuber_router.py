@@ -332,8 +332,10 @@ async def get_pngtuber_models():
         models = []
         try:
             manager = _optional_manager()
-            optional_folders = {row["package"]["folder"] for row in manager.entries()
-                                if manager.has_valid_user_installation(row)}
+            optional_folders = await asyncio.to_thread(lambda: {
+                row["package"]["folder"] for row in manager.entries()
+                if manager.has_valid_user_installation(row)
+            })
         except (ValueError, OSError, KeyError, TypeError) as error:
             logger.warning("Optional PNGTuber catalog unavailable: %s", error)
             optional_folders = set()
@@ -440,8 +442,8 @@ async def download_optional_pngtuber(model_id: str, request: Request):
         return rejected
     try:
         manager = _optional_manager()
-        manager.start(model_id)
-        return {"success": True, "model": manager.status(model_id)}
+        await asyncio.to_thread(manager.start, model_id)
+        return {"success": True, "model": await asyncio.to_thread(manager.status, model_id)}
     except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
     except DownloadBusy as error:

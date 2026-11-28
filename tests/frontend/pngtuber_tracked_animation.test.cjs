@@ -3188,3 +3188,27 @@ for(const lifecycle of ['pause','hide'])test(`initial idle rejection arriving du
  m.reviewedChooseIdle=()=>1;m.prepareReviewedEntry=async()=>[{image:{}}];lifecycle==='pause'?m.resumeRendering():m.show();
  const recoveryAt=m._reviewedRecovery.at+1;f.advance(recoveryAt);m.reviewedPlaybackTick(recoveryAt);await flushReviewed();assert.equal(m.layeredStateIndex,1);
 });
+
+test('same-track request during initial preparation does not suppress alternate idle recovery',async t=>{
+ const f=await pendingInitialEntryFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.requestReviewedState(m.layeredStateIndex);f.fail();assert.equal(await f.loading,true);assert.ok(m._reviewedRecovery);
+});
+for(const lifecycle of ['pause','hide'])test(`cancelled in-flight speech home preparation resynchronizes after ${lifecycle}`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ m.setLayeredTransientSlot('talking');await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ const prepare=m.prepareReviewedEntry;let complete;m.prepareReviewedEntry=()=>new Promise(r=>complete=r);
+ m.clearLayeredTransientSlot('talking');assert.equal(m._reviewedPreparing,true);
+ lifecycle==='pause'?m.pauseRendering():m.hide();assert.equal(m._reviewedSlotNeedsSync,m.layeredMetadata);
+ complete([{image:{}}]);await flushReviewed();m.prepareReviewedEntry=prepare;
+ lifecycle==='pause'?m.resumeRendering():m.show();await flushReviewed();assert.notEqual(m.layeredStateIndex,4);
+});
+test('emotion-priority speech respects active looping emotion at track zero',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());delete m.syncLayeredSpeechSlot;
+ m.config.state_priority='emotion';m.layeredMetadata.reviewed_actions.groups.idle=[1];m.layeredMetadata.reviewed_actions.groups.happy=[0];
+ m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';m.layeredMetadata.tracked_animations[0].playback='loop';
+ m.layeredStateIndex=1;m.initializeTrackedPlayback(m.layeredMetadata,'/meta.json');m.setEmotion('happy',{durationMs:0});await flushReviewed();
+ assert.equal(m.emotionIsActive(),true);assert.equal(m.layeredEmotionHeld(),true);m.isSpeaking=true;m.syncLayeredSpeechSlot();await flushReviewed();assert.equal(m.layeredStateIndex,0);
+ m.clearEmotion();await flushReviewed();assert.equal(m.layeredEmotionHeld(),false);m.syncLayeredSpeechSlot();await flushReviewed();assert.equal(m.layeredStateIndex,4);
+});
