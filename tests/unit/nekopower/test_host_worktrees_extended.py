@@ -4949,15 +4949,15 @@ async def test_round26_coderabbit_and_codex_final_hardening(
     wt_mat = await mgr.prepare_conflicts(wt_mat, await mgr.merge_back(wt_mat))
     (wt_mat.path / "d" / "a.txt").unlink()
     (wt_mat.path / "d" / "b.txt").unlink()
-    orig_atomic_copy = _copy_trees._atomic_copy_file
+    orig_copyfile = shutil.copyfile
     orig_remove = os.remove
     copy_calls = {"n": 0}
 
-    def fail_second_child_copy(src_fs: str, dst_path: Path, **kw: Any) -> None:
+    def fail_second_child_copy(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
         copy_calls["n"] += 1
         if copy_calls["n"] == 2:
             raise OSError("simulated second child write failure")
-        orig_atomic_copy(src_fs, dst_path, **kw)
+        return orig_copyfile(src, dst, *args, **kwargs)
 
     def fail_undo_a_remove(path: Any, *args: Any, **kwargs: Any) -> None:
         if str(path).endswith("a.txt"):
@@ -4965,7 +4965,7 @@ async def test_round26_coderabbit_and_codex_final_hardening(
         orig_remove(path, *args, **kwargs)
 
     with monkeypatch.context() as mp:
-        mp.setattr(_copy_trees, "_atomic_copy_file", fail_second_child_copy)
+        mp.setattr(shutil, "copyfile", fail_second_child_copy)
         mp.setattr(os, "remove", fail_undo_a_remove)
         with pytest.raises(WorktreeError, match="simulated second child write failure"):
             await mgr.resolve_conflict(wt_mat, "d", choose="project")
@@ -4993,3 +4993,304 @@ async def test_round26_coderabbit_and_codex_final_hardening(
     assert landed_empty.status == "landed", landed_empty.detail
     assert (proj_empty / "data" / "out.txt").read_text(encoding="utf-8") == "generated\n"
     await mgr.remove(wt_empty)
+
+
+async def test_round27_copy_limits_child_tx_and_eio_hardening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-27 fixes: combined file+empty-dir limit, non-UTF8 unresolved.json fail-closed, lstat EIO in _restore_staged_path, crash recovery of created_children, non-overwriting child publish, and EXDEV sibling collision safety."""
+    mgr = WorktreeManager()
+
+    # 1. Combined max_files counts files + empty_dirs symmetrically regardless of traversal order.
+    proj_lim = tmp_path / "r27_limit"
+    (proj_lim / "a_empty").mkdir(parents=True)
+    _write(proj_lim / "z_dir" / "one.txt", "hello\n")
+    with pytest.raises(_copy_trees.CopyTooLarge):
+        _copy_trees.scan_copy_directory(proj_lim, dependency_dirs=(), max_file_bytes=1024 * 1024, max_files=1)
+    scan_ok = _copy_trees.scan_copy_directory(proj_lim, dependency_dirs=(), max_file_bytes=1024 * 1024, max_files=2)
+    assert len(scan_ok.files) == 1 and scan_ok.empty_dirs == ("a_empty",)
+
+    proj_lim_rev = tmp_path / "r27_limit_rev"
+    _write(proj_lim_rev / "a_dir" / "one.txt", "hello\n")
+    (proj_lim_rev / "z_empty").mkdir(parents=True)
+    with pytest.raises(_copy_trees.CopyTooLarge):
+        _copy_trees.scan_copy_directory(proj_lim_rev, dependency_dirs=(), max_file_bytes=1024 * 1024, max_files=1)
+
+    # 2. Invalid UTF-8 in unresolved.json fails closed inside recover_copy_conflict_resolutions
+    #    instead of raising UnicodeDecodeError or deleting uncommitted backups.
+    proj_utf = tmp_path / "r27_utf8"
+    (proj_utf / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_utf / "img.bin").write_bytes(b"\x00base")
+    wt_utf = await mgr.create(proj_utf, tmp_path / "copies" / "r27_utf")
+    (proj_utf / "img.bin").write_bytes(b"\x00proj")
+    (wt_utf.path / "img.bin").write_bytes(b"\x00copy")
+    wt_utf = await mgr.prepare_conflicts(wt_utf, await mgr.merge_back(wt_utf))
+    meta_utf = _copy_trees.copy_meta_dir(wt_utf.path)
+    unresolved_utf = meta_utf / "conflicts" / "unresolved.json"
+    saved_unresolved = unresolved_utf.read_bytes()
+    merge_id_utf = json.loads(saved_unresolved.decode("utf-8"))["entries"]["img.bin"]["merge_id"]
+    tx_utf = meta_utf / "pending" / "resolve-bak-badutf"
+    tx_utf.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(wt_utf.path / "img.bin"), str(tx_utf / "target"))
+    (tx_utf / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "merge_id": merge_id_utf,
+                "choose": "project",
+                "copy_path": str(wt_utf.path),
+                "target_backup": {"rel": "img.bin", "backup": str(tx_utf / "target"), "in_copy": False},
+                "sidecar_backups": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    unresolved_utf.write_bytes(b"\xff\xfe\x80invalid-utf8")
+    _copy_trees.recover_copy_conflict_resolutions(wt_utf.path)
+    assert (tx_utf / "target").read_bytes() == b"\x00copy"
+    assert _copy_trees._has_incomplete_rollback(meta_utf) is True
+    unresolved_utf.write_bytes(saved_unresolved)
+    _copy_trees.recover_copy_conflict_resolutions(wt_utf.path)
+    assert (wt_utf.path / "img.bin").read_bytes() == b"\x00copy"
+    assert not tx_utf.exists()
+    await mgr.remove(wt_utf)
+
+    # 3. Transient EIO on os.lstat(staged_backup) during rollback keeps rollback_incomplete.json
+    #    and preserves the backup rather than treating it as absent.
+    proj_eio = tmp_path / "r27_restore_eio"
+    (proj_eio / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_eio / "img.bin").write_bytes(b"\x00base")
+    wt_eio = await mgr.create(proj_eio, tmp_path / "copies" / "r27_eio")
+    (proj_eio / "img.bin").write_bytes(b"\x00proj")
+    (wt_eio.path / "img.bin").write_bytes(b"\x00copy")
+    wt_eio = await mgr.prepare_conflicts(wt_eio, await mgr.merge_back(wt_eio))
+    orig_replace = os.replace
+    orig_lstat = os.lstat
+    orig_rename = os.rename
+    fail_phase = {"active": False}
+
+    def fail_target_replace(src: Any, dst: Any) -> None:
+        if str(dst).endswith("img.bin"):
+            fail_phase["active"] = True
+            raise OSError("simulated replace boom")
+        orig_replace(src, dst)
+
+    def eio_on_target_backup_lstat(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if fail_phase["active"] and "resolve-bak-" in str(path) and str(path).endswith("target"):
+            raise OSError(errno.EIO, "simulated lstat EIO on backup")
+        return orig_lstat(path, *args, **kwargs)
+
+    def eio_on_target_backup_rename(src: Any, dst: Any) -> None:
+        if fail_phase["active"] and "resolve-bak-" in str(src) and str(src).endswith("target"):
+            raise OSError(errno.EIO, "simulated rename EIO on backup")
+        orig_rename(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "replace", fail_target_replace)
+        mp.setattr(os, "lstat", eio_on_target_backup_lstat)
+        mp.setattr(os, "rename", eio_on_target_backup_rename)
+        with pytest.raises(WorktreeError, match="simulated replace boom"):
+            await mgr.resolve_conflict(wt_eio, "img.bin", choose="project")
+    meta_eio = _copy_trees.copy_meta_dir(wt_eio.path)
+    assert _copy_trees._has_incomplete_rollback(meta_eio) is True
+    eio_markers = list((meta_eio / "pending").glob("resolve-bak-*/rollback_incomplete.json"))
+    assert len(eio_markers) == 1
+    assert json.loads(eio_markers[0].read_text(encoding="utf-8"))["status"] == "rollback_failed"
+    assert (eio_markers[0].parent / "target").read_bytes() == b"\x00copy"
+    # Once transient EIO clears, recovery restores img.bin and cleans the marker.
+    _copy_trees.recover_copy_conflict_resolutions(wt_eio.path)
+    assert (wt_eio.path / "img.bin").read_bytes() == b"\x00copy"
+    assert not _copy_trees._has_incomplete_rollback(meta_eio)
+    await mgr.remove(wt_eio)
+
+    # 4. Crash recovery of journaled created_children: uncommitted removes matching materialized child,
+    #    leaves edited/ambiguous child fail-closed, and committed preserves materialized child.
+    proj_cc = tmp_path / "r27_created_children"
+    _write(proj_cc / "d" / "a.txt", "base-a\n")
+    _write(proj_cc / "d" / "b.txt", "base-b\n")
+    wt_cc = await mgr.create(proj_cc, tmp_path / "copies" / "r27_cc")
+    _write(proj_cc / "d" / "a.txt", "proj-a\n")
+    shutil.rmtree(wt_cc.path / "d")
+    _write(wt_cc.path / "d", "copy-file-d\n")
+    wt_cc = await mgr.prepare_conflicts(wt_cc, await mgr.merge_back(wt_cc))
+    meta_cc = _copy_trees.copy_meta_dir(wt_cc.path)
+    merge_id_cc = json.loads((meta_cc / "conflicts" / "unresolved.json").read_text(encoding="utf-8"))["entries"][
+        "d"
+    ]["merge_id"]
+    a_sha = _copy_trees._hash_file(_copy_trees.fs_path(wt_cc.path / "d" / "a.txt"))
+    # 4a. Uncommitted crash with edited child stays fail-closed (preserves user edit).
+    (wt_cc.path / "d" / "a.txt").write_text("user-edited-after-crash\n", encoding="utf-8")
+    tx_cc = meta_cc / "pending" / "resolve-bak-childcrash"
+    tx_cc.mkdir(parents=True, exist_ok=True)
+    (tx_cc / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "d",
+                "merge_id": merge_id_cc,
+                "choose": "project",
+                "copy_path": str(wt_cc.path),
+                "target_backup": None,
+                "sidecar_backups": [],
+                "temp_files": [],
+                "created_children": [{"rel": "d/a.txt", "kind": "file", "sha256": a_sha}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt_cc.path)
+    assert (wt_cc.path / "d" / "a.txt").read_text(encoding="utf-8") == "user-edited-after-crash\n"
+    assert _copy_trees._has_incomplete_rollback(meta_cc) is True
+    # 4b. Uncommitted crash with exact matching materialized child removes it and clears marker.
+    _write(wt_cc.path / "d" / "a.txt", "proj-a\n")
+    _copy_trees.recover_copy_conflict_resolutions(wt_cc.path)
+    assert not (wt_cc.path / "d" / "a.txt").exists()
+    assert not tx_cc.exists()
+    # 4c. Committed crash keeps materialized child intact while clearing the marker.
+    _write(wt_cc.path / "d" / "a.txt", "proj-a\n")
+    (meta_cc / "conflicts" / "unresolved.json").unlink()
+    tx_cc_done = meta_cc / "pending" / "resolve-bak-childcommitted"
+    tx_cc_done.mkdir(parents=True, exist_ok=True)
+    (tx_cc_done / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "d",
+                "merge_id": merge_id_cc,
+                "choose": "project",
+                "copy_path": str(wt_cc.path),
+                "target_backup": None,
+                "sidecar_backups": [],
+                "temp_files": [],
+                "created_children": [{"rel": "d/a.txt", "kind": "file", "sha256": a_sha}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt_cc.path)
+    assert (wt_cc.path / "d" / "a.txt").read_text(encoding="utf-8") == "proj-a\n"
+    assert not tx_cc_done.exists()
+    await mgr.remove(wt_cc)
+
+    # 5. Concurrent child appearance during _materialize_missing_children never overwrites a
+    #    compatible file and fails cleanly when an incompatible directory appears.
+    orig_copyfile = shutil.copyfile
+    proj_conc = tmp_path / "r27_conc_child"
+    _write(proj_conc / "d" / "a.txt", "base-a\n")
+    _write(proj_conc / "d" / "b.txt", "base-b\n")
+    wt_conc = await mgr.create(proj_conc, tmp_path / "copies" / "r27_conc")
+    _write(proj_conc / "d" / "a.txt", "proj-a\n")
+    shutil.rmtree(wt_conc.path / "d")
+    _write(wt_conc.path / "d", "copy-file-d\n")
+    wt_conc = await mgr.prepare_conflicts(wt_conc, await mgr.merge_back(wt_conc))
+    (wt_conc.path / "d" / "a.txt").unlink()
+    (wt_conc.path / "d" / "b.txt").unlink()
+    injected_b = {"done": False}
+
+    def appear_b_during_a_copy(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+        res = orig_copyfile(src, dst, *args, **kwargs)
+        if not injected_b["done"]:
+            injected_b["done"] = True
+            _write(wt_conc.path / "d" / "b.txt", "concurrent-user-b\n")
+        return res
+
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "copyfile", appear_b_during_a_copy)
+        await mgr.resolve_conflict(wt_conc, "d", choose="project")
+    assert injected_b["done"] is True
+    assert (wt_conc.path / "d" / "a.txt").read_text(encoding="utf-8") == "proj-a\n"
+    assert (wt_conc.path / "d" / "b.txt").read_text(encoding="utf-8") == "concurrent-user-b\n"
+    assert not (wt_conc.path / "d.nekopower-conflict").exists()
+    await mgr.remove(wt_conc)
+
+    # 5b. Incompatible directory appearing concurrently at d/b.txt raises ValueError and rolls back d/a.txt.
+    proj_conc2 = tmp_path / "r27_conc_child_dir"
+    _write(proj_conc2 / "d" / "a.txt", "base-a\n")
+    _write(proj_conc2 / "d" / "b.txt", "base-b\n")
+    wt_conc2 = await mgr.create(proj_conc2, tmp_path / "copies" / "r27_conc2")
+    _write(proj_conc2 / "d" / "a.txt", "proj-a\n")
+    shutil.rmtree(wt_conc2.path / "d")
+    _write(wt_conc2.path / "d", "copy-file-d\n")
+    wt_conc2 = await mgr.prepare_conflicts(wt_conc2, await mgr.merge_back(wt_conc2))
+    (wt_conc2.path / "d" / "a.txt").unlink()
+    (wt_conc2.path / "d" / "b.txt").unlink()
+    injected_dir = {"done": False}
+
+    def appear_b_dir_during_a_copy(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+        res = orig_copyfile(src, dst, *args, **kwargs)
+        if not injected_dir["done"]:
+            injected_dir["done"] = True
+            (wt_conc2.path / "d" / "b.txt").mkdir(parents=True, exist_ok=True)
+        return res
+
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "copyfile", appear_b_dir_during_a_copy)
+        with pytest.raises(WorktreeError, match="incompatible non-file entry"):
+            await mgr.resolve_conflict(wt_conc2, "d", choose="project")
+    assert injected_dir["done"] is True
+    assert not (wt_conc2.path / "d" / "a.txt").exists()
+    assert (wt_conc2.path / "d" / "b.txt").is_dir()
+    assert not _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_conc2.path))
+    await mgr.remove(wt_conc2)
+
+    # 6. EXDEV sibling temp collision retries with a fresh name without deleting a pre-existing file.
+    proj_exdev = tmp_path / "r27_exdev_collision"
+    (proj_exdev / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_exdev / "img.bin").write_bytes(b"\x00base")
+    wt_exdev = await mgr.create(proj_exdev, tmp_path / "copies" / "r27_exdev")
+    (proj_exdev / "img.bin").write_bytes(b"\x00proj")
+    (wt_exdev.path / "img.bin").write_bytes(b"\x00copy")
+    wt_exdev = await mgr.prepare_conflicts(wt_exdev, await mgr.merge_back(wt_exdev))
+    preexisting_tmp = wt_exdev.path / ".nekopower-aaaaaaaaaaaa.tmp"
+    preexisting_tmp.write_bytes(b"precious-user-temp")
+    orig_uuid4 = _copy_trees.uuid.uuid4
+    orig_open_os = os.open
+
+    class _FakeUuid:
+        def __init__(self, hex_val: str) -> None:
+            self.hex = hex_val
+
+    exdev_hit = {"done": False}
+    uuid_seq = iter(
+        [
+            "aaaaaaaaaaaa11111111111111111111",
+            "bbbbbbbbbbbb11111111111111111111",
+        ]
+    )
+
+    def scripted_uuid4() -> Any:
+        if exdev_hit["done"]:
+            try:
+                return _FakeUuid(next(uuid_seq))
+            except StopIteration:
+                pass
+        return orig_uuid4()
+
+    def exdev_on_tx_replace(src: Any, dst: Any) -> None:
+        if "resolve-bak-" in str(src) and str(dst).endswith("img.bin"):
+            exdev_hit["done"] = True
+            raise OSError(errno.EXDEV, "simulated cross-device replace")
+        orig_replace(src, dst)
+
+    # Also test race where FileExistsError happens on O_EXCL even after absence check.
+    raced = {"done": False}
+    preexisting_race = wt_exdev.path / ".nekopower-bbbbbbbbbbbb.tmp"
+
+    def race_oexcl(path: Any, flags: int, mode: int = 0o777) -> int:
+        if not raced["done"] and str(path).endswith(".nekopower-bbbbbbbbbbbb.tmp"):
+            raced["done"] = True
+            preexisting_race.write_bytes(b"raced-user-temp")
+        return orig_open_os(path, flags, mode)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees.uuid, "uuid4", scripted_uuid4)
+        mp.setattr(os, "replace", exdev_on_tx_replace)
+        mp.setattr(os, "open", race_oexcl)
+        await mgr.resolve_conflict(wt_exdev, "img.bin", choose="project")
+    assert raced["done"] is True
+    assert preexisting_tmp.read_bytes() == b"precious-user-temp"
+    assert preexisting_race.read_bytes() == b"raced-user-temp"
+    assert (wt_exdev.path / "img.bin").read_bytes() == b"\x00proj"
+    assert not _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_exdev.path))
+    await mgr.remove(wt_exdev)

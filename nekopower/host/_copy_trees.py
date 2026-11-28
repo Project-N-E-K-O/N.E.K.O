@@ -619,6 +619,10 @@ def scan_copy_directory(
     def _raise_walk_error(err: OSError) -> None:
         raise err
 
+    def _check_entry_limit() -> None:
+        if max_files is not None and len(files) + len(empty_dirs) > max_files:
+            raise CopyTooLarge(f"{root} has more than {max_files} files and empty directories")
+
     for current, dirs, filenames in os.walk(top, topdown=True, followlinks=False, onerror=_raise_walk_error):
         orig_dir_count = len(dirs)
         dirs.sort()
@@ -627,8 +631,7 @@ def scan_copy_directory(
         prefix = "" if rel_dir == "." else rel_dir.replace(os.sep, "/") + "/"
         if rel_dir != "." and orig_dir_count == 0 and not filenames:
             empty_dirs.append(rel_dir.replace(os.sep, "/"))
-            if max_files is not None and len(files) + len(empty_dirs) > max_files:
-                raise CopyTooLarge(f"{root} has more than {max_files} files and empty directories")
+            _check_entry_limit()
 
         for dname in list(dirs):
             rel = f"{prefix}{dname}"
@@ -661,8 +664,7 @@ def scan_copy_directory(
                 dirs.remove(dname)
                 if os.path.islink(full):
                     files[rel] = {"kind": "symlink", "target": os.readlink(full)}
-                    if max_files is not None and len(files) > max_files:
-                        raise CopyTooLarge(f"{root} has more than {max_files} files")
+                    _check_entry_limit()
                 else:
                     skipped.append(rel + "/")
                 continue
@@ -675,8 +677,7 @@ def scan_copy_directory(
             full = os.path.join(current, fname)
             if os.path.islink(full):
                 files[rel] = {"kind": "symlink", "target": os.readlink(full)}
-                if max_files is not None and len(files) > max_files:
-                    raise CopyTooLarge(f"{root} has more than {max_files} files")
+                _check_entry_limit()
                 continue
             try:
                 info = os.lstat(full)
@@ -699,8 +700,7 @@ def scan_copy_directory(
                 "size": info.st_size,
                 "mode": stat.S_IMODE(info.st_mode),
             }
-            if max_files is not None and len(files) > max_files:
-                raise CopyTooLarge(f"{root} has more than {max_files} files")
+            _check_entry_limit()
 
     return CopyScan(
         files=files,
@@ -2677,18 +2677,32 @@ def _cleanup_resolved_backup_path(path: Path) -> bool:
     return _is_definitely_absent(raw)
 
 
+def _prune_empty_parents(start_parent: Path, *, stop_at: Path) -> None:
+    """Remove empty parent directories walking upward from ``start_parent`` until ``stop_at``."""
+    parent = start_parent
+    while parent != stop_at and relative_posix(parent, stop_at):
+        if is_dir_link(parent):
+            break
+        try:
+            os.rmdir(fs_path(parent))
+        except OSError:
+            break
+        parent = parent.parent
+
+
 def recover_copy_conflict_resolutions(copy_path: Path) -> None:
     """Safely recover any unambiguous interrupted ``resolve-bak-*`` transaction journals for ``copy_path``.
 
-    - If ``unresolved.json`` still records the conflict (commit point not reached), restores each
-      staged target/sidecar backup (both out-of-copy and cross-device in-copy ``.bak``) back to its
-      original path ONLY when the destination is currently absent and has no linked ancestor, and
-      cleans any tracked temporary files; leaves ambiguous states untouched so
-      ``_has_incomplete_rollback`` stays fail-closed.
+    - If ``unresolved.json`` still records the conflict (commit point not reached), removes any
+      journaled materialized child entries whose on-disk identity still matches what the
+      transaction wrote, restores each staged target/sidecar backup (both out-of-copy and
+      cross-device in-copy ``.bak``) back to its original path ONLY when the destination is
+      currently absent and has no linked ancestor, and cleans any tracked temporary files; leaves
+      ambiguous states untouched so ``_has_incomplete_rollback`` stays fail-closed.
     - If ``unresolved.json`` is confirmed absent (``FileNotFoundError``) or no longer records the
-      conflict (commit point already reached, including ``cleanup_failed``), deletes obsolete
-      backups and temporary files and clears the journal only once all in-copy artifacts are
-      confirmed absent.
+      conflict (commit point already reached, including ``cleanup_failed``), keeps committed
+      materialized children intact, deletes obsolete backups and temporary files, and clears the
+      journal only once all in-copy artifacts are confirmed absent.
     """
     meta_dir = copy_meta_dir(copy_path)
     pending_root = meta_dir / _PENDING_DIR
@@ -2701,7 +2715,7 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
             raw_text = handle.read()
     except FileNotFoundError:
         unresolved_entries = {}
-    except OSError:
+    except (OSError, UnicodeDecodeError):
         unresolved_entries = None
     else:
         try:
@@ -2807,6 +2821,39 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
             if not temps_ok:
                 continue
 
+        raw_created = data.get("created_children")
+        validated_created: list[tuple[str, Path, str, str]] = []
+        if raw_created is not None:
+            if not isinstance(raw_created, list):
+                continue
+            created_ok = True
+            for crec in raw_created:
+                if not isinstance(crec, dict):
+                    created_ok = False
+                    break
+                c_rel = crec.get("rel")
+                c_kind = crec.get("kind")
+                if not isinstance(c_rel, str) or not c_rel or c_kind not in ("file", "symlink"):
+                    created_ok = False
+                    break
+                c_path = copy_path / c_rel
+                if relative_posix(c_path, copy_path) != c_rel or has_link_ancestor(copy_path, c_rel):
+                    created_ok = False
+                    break
+                if c_kind == "file":
+                    c_expected = crec.get("sha256")
+                    if not isinstance(c_expected, str) or not c_expected:
+                        created_ok = False
+                        break
+                else:
+                    c_expected = crec.get("target")
+                    if not isinstance(c_expected, str):
+                        created_ok = False
+                        break
+                validated_created.append((c_rel, c_path, c_kind, c_expected))
+            if not created_ok:
+                continue
+
         if tx_merge_id:
             u_info = unresolved_entries.get(tx_path)
             still_unresolved = isinstance(u_info, dict) and str(u_info.get("merge_id") or "") == tx_merge_id
@@ -2822,12 +2869,51 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                 for _rel, dest_path, bak_path, _in_copy, _bak_rel in validated
             ):
                 continue
+            # Verify any existing journaled created child still matches what the transaction wrote
+            # before deleting anything (fail-closed if edited or concurrently replaced).
+            created_ambiguous = False
+            for _c_rel, c_path, c_kind, c_expected in validated_created:
+                c_fs = fs_path(c_path)
+                if _is_definitely_absent(c_fs):
+                    continue
+                try:
+                    if c_kind == "file":
+                        c_st = os.lstat(c_fs)
+                        if not stat.S_ISREG(c_st.st_mode) or _hash_file(c_fs) != c_expected:
+                            created_ambiguous = True
+                            break
+                    else:
+                        if not os.path.islink(c_fs) or os.readlink(c_fs) != c_expected:
+                            created_ambiguous = True
+                            break
+                except OSError:
+                    created_ambiguous = True
+                    break
+            if created_ambiguous:
+                continue
             # Clean any tracked in-copy temp files first so they cannot leak into the working copy.
             temps_clean = True
             for t_path, t_in_copy, t_rel in validated_temps:
                 if t_in_copy and (has_link_ancestor(copy_path, t_rel) or not _cleanup_resolved_backup_path(t_path)):
                     temps_clean = False
             if not temps_clean:
+                continue
+            children_undone = True
+            for c_rel, c_path, _c_kind, _c_expected in reversed(validated_created):
+                if has_link_ancestor(copy_path, c_rel):
+                    children_undone = False
+                    break
+                c_fs = fs_path(c_path)
+                if not _is_definitely_absent(c_fs):
+                    try:
+                        os.remove(c_fs)
+                    except OSError:
+                        pass
+                if not _is_definitely_absent(c_fs):
+                    children_undone = False
+                    break
+                _prune_empty_parents(c_path.parent, stop_at=copy_path)
+            if not children_undone:
                 continue
             restored_all = True
             for rel, dest_path, bak_path, _in_copy, _bak_rel in reversed(validated):
@@ -2844,14 +2930,18 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                 except OSError:
                     restored_all = False
                     break
-            if restored_all and all(_is_definitely_absent(fs_path(b)) for _r, _d, b, _ic, _br in validated):
+            if (
+                restored_all
+                and all(_is_definitely_absent(fs_path(c_p)) for _cr, c_p, _ck, _ce in validated_created)
+                and all(_is_definitely_absent(fs_path(b)) for _r, _d, b, _ic, _br in validated)
+            ):
                 with contextlib.suppress(OSError):
                     os.unlink(fs_path(marker))
                 if _is_definitely_absent(fs_path(marker)):
                     with contextlib.suppress(OSError):
                         remove_tree_safe(tx_dir)
         else:
-            # Resolution already committed in unresolved.json: delete obsolete backups and temps safely.
+            # Resolution already committed in unresolved.json: keep created children, delete obsolete backups and temps.
             in_copy_ok = True
             for t_path, t_in_copy, t_rel in validated_temps:
                 if not t_in_copy:
@@ -2939,6 +3029,7 @@ def resolve_copy_conflict_sync(
         "target_backup": None,
         "sidecar_backups": [],
         "temp_files": [],
+        "created_children": [],
     }
 
     def _persist_tx_state(status: str | None = None) -> Path:
@@ -2980,17 +3071,6 @@ def resolve_copy_conflict_sync(
                 tx_state["sidecar_backups"].remove(rec)
                 raise
             return cc_path, sibling, True
-
-    def _prune_empty_parents(start_parent: Path, *, stop_at: Path) -> None:
-        parent = start_parent
-        while parent != stop_at and relative_posix(parent, stop_at):
-            if is_dir_link(parent):
-                break
-            try:
-                os.rmdir(fs_path(parent))
-            except OSError:
-                break
-            parent = parent.parent
 
     is_structural = bool(info.get("structural"))
     structural_parent = str(info.get("structural_parent") or "")
@@ -3038,13 +3118,13 @@ def resolve_copy_conflict_sync(
         if staged is None:
             return True
         staged_fs = fs_path(staged)
-        if not os.path.lexists(staged_fs):
+        if _is_definitely_absent(staged_fs):
             return True
         dest_rel = relative_posix(dest_path, copy_path)
         if dest_rel and has_link_ancestor(copy_path, dest_rel):
             return False
         dest_fs = fs_path(dest_path)
-        if os.path.lexists(dest_fs):
+        if not _is_definitely_absent(dest_fs):
             return False
         try:
             os.makedirs(fs_path(dest_path.parent), exist_ok=True)
@@ -3078,8 +3158,94 @@ def resolve_copy_conflict_sync(
             if not _is_definitely_absent(c_fs):
                 unremoved.append(c_rel)
                 continue
+            tx_state["created_children"] = [
+                rec for rec in tx_state["created_children"] if rec.get("rel") != c_rel
+            ]
             _prune_empty_parents(c_path.parent, stop_at=copy_path)
         return unremoved
+
+    staged_backup: Path | None = None
+    staged_backup_in_copy = False
+    staged_sidecars: list[tuple[Path, Path, bool]] = []
+    in_copy_temps: list[Path] = []
+    created_children: list[Path] = []
+    replaced_target = False
+
+    def _allocate_exdev_sibling_tmp(parent_dir: Path) -> tuple[Path, str]:
+        """Allocate an exclusive sibling temp file inside ``parent_dir`` after journaling it for crash recovery."""
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        for _ in range(16):
+            candidate = parent_dir / f".nekopower-{uuid.uuid4().hex[:12]}.tmp"
+            cand_fs = fs_path(candidate)
+            if not _is_definitely_absent(cand_fs):
+                continue
+            tmp_rec: dict[str, Any] = {"backup": str(candidate), "in_copy": True}
+            tx_state["temp_files"].append(tmp_rec)
+            _persist_tx_state()
+            try:
+                sib_fd = os.open(cand_fs, open_flags, 0o600)
+            except FileExistsError:
+                tx_state["temp_files"].remove(tmp_rec)
+                _persist_tx_state()
+                continue
+            except BaseException:
+                tx_state["temp_files"].remove(tmp_rec)
+                with contextlib.suppress(OSError):
+                    _persist_tx_state()
+                raise
+            os.close(sib_fd)
+            in_copy_temps.append(candidate)
+            return candidate, cand_fs
+        raise OSError(f"could not allocate unique temporary file in {parent_dir}")
+
+    def _validate_existing_child_type(child_rel: str, child_fs: str, child_kind: Any) -> None:
+        if child_kind == "symlink":
+            if not os.path.islink(child_fs):
+                raise ValueError(
+                    f"cannot settle structural conflict: {child_rel!r} exists as an incompatible non-symlink entry"
+                )
+        elif child_kind == "file":
+            if not os.path.isfile(child_fs) or os.path.islink(child_fs):
+                raise ValueError(
+                    f"cannot settle structural conflict: {child_rel!r} exists as an incompatible non-file entry"
+                )
+        else:
+            raise ValueError(f"unsupported conflict entry for {child_rel!r}: {child_kind!r}")
+
+    def _create_child_file_exclusive(
+        src_tmp_fs: str,
+        child_path: Path,
+        child_fs: str,
+        c_mode: int | None,
+        child_rel: str,
+        child_rec: dict[str, Any],
+        created_out: list[Path],
+    ) -> bool:
+        """Fallback for filesystems without hard links: create ``child_fs`` with O_CREAT|O_EXCL."""
+        open_flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0)
+        try:
+            dst_fd = os.open(child_fs, open_flags, 0o600)
+        except OSError as open_exc:
+            if isinstance(open_exc, FileExistsError) or not _is_definitely_absent(child_fs):
+                tx_state["created_children"].remove(child_rec)
+                with contextlib.suppress(OSError):
+                    _persist_tx_state()
+                _validate_existing_child_type(child_rel, child_fs, "file")
+                return False
+            raise
+        created_out.append(child_path)
+        try:
+            dst_handle = os.fdopen(dst_fd, "wb")
+            dst_fd = -1
+            with dst_handle, open(src_tmp_fs, "rb") as src_handle:
+                shutil.copyfileobj(src_handle, dst_handle)
+            if sys.platform != "win32" and c_mode is not None:
+                os.chmod(child_fs, c_mode)
+        finally:
+            if dst_fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(dst_fd)
+        return True
 
     def _materialize_missing_children(children_rels: Iterable[str], created_out: list[Path]) -> None:
         """Restore missing structural-conflict child files/symlinks for ``choose`` and verify existing entry types."""
@@ -3096,19 +3262,8 @@ def resolve_copy_conflict_sync(
             child_path = copy_path / child_rel
             child_fs = fs_path(child_path)
             child_kind = child_chosen.get("kind")
-            if os.path.lexists(child_fs):
-                if child_kind == "symlink":
-                    if not os.path.islink(child_fs):
-                        raise ValueError(
-                            f"cannot settle structural conflict: {child_rel!r} exists as an incompatible non-symlink entry"
-                        )
-                elif child_kind == "file":
-                    if not os.path.isfile(child_fs) or os.path.islink(child_fs):
-                        raise ValueError(
-                            f"cannot settle structural conflict: {child_rel!r} exists as an incompatible non-file entry"
-                        )
-                else:
-                    raise ValueError(f"unsupported conflict entry for {child_rel!r}: {child_chosen!r}")
+            if not _is_definitely_absent(child_fs):
+                _validate_existing_child_type(child_rel, child_fs, child_kind)
                 continue
             if child_kind == "symlink":
                 to_create.append((child_rel, child_path, child_chosen, None))
@@ -3122,30 +3277,96 @@ def resolve_copy_conflict_sync(
                 raise ValueError(f"unsupported conflict entry for {child_rel!r}: {child_chosen!r}")
         if not to_create:
             return
-        # Establish the transaction marker BEFORE the first child write so any partial undo failure
-        # is recorded by the outer rollback handler instead of silently dropped.
-        _persist_tx_state()
-        for _child_rel, child_path, child_chosen, c_blob in to_create:
+        # Establish the transaction marker BEFORE the first child write so any crash or partial
+        # undo failure is recorded and recoverable instead of silently dropped.
+        tx_dir = _persist_tx_state()
+        for child_rel, child_path, child_chosen, c_blob in to_create:
+            if has_link_ancestor(copy_path, child_rel):
+                raise ValueError(f"refusing to restore conflict entry through directory link: {child_rel}")
             child_fs = fs_path(child_path)
             os.makedirs(fs_path(child_path.parent), exist_ok=True)
+            if has_link_ancestor(copy_path, child_rel):
+                raise ValueError(f"refusing to restore conflict entry through directory link: {child_rel}")
             if child_chosen.get("kind") == "symlink":
-                os.symlink(str(child_chosen["target"]), child_fs)
+                c_target = str(child_chosen["target"])
+                child_rec: dict[str, Any] = {"rel": child_rel, "kind": "symlink", "target": c_target}
+                tx_state["created_children"].append(child_rec)
+                _persist_tx_state()
+                try:
+                    os.symlink(c_target, child_fs)
+                except OSError as sym_exc:
+                    tx_state["created_children"].remove(child_rec)
+                    with contextlib.suppress(OSError):
+                        _persist_tx_state()
+                    if isinstance(sym_exc, FileExistsError) or not _is_definitely_absent(child_fs):
+                        _validate_existing_child_type(child_rel, child_fs, "symlink")
+                        continue
+                    raise
                 created_out.append(child_path)
             else:
                 assert c_blob is not None
-                _atomic_copy_file(
-                    fs_path(c_blob),
-                    child_path,
-                    mode=int(child_chosen["mode"]) if "mode" in child_chosen else None,
-                )
-                created_out.append(child_path)
+                c_sha = str(child_chosen["sha256"])
+                c_mode = int(child_chosen["mode"]) if "mode" in child_chosen else None
+                tmp_fd, tmp_fs = tempfile.mkstemp(prefix=".nekopower-", suffix=".tmp", dir=fs_path(tx_dir))
+                os.close(tmp_fd)
+                try:
+                    shutil.copyfile(fs_path(c_blob), tmp_fs)
+                    if sys.platform != "win32" and c_mode is not None:
+                        os.chmod(tmp_fs, c_mode)
+                    child_rec = {"rel": child_rel, "kind": "file", "sha256": c_sha}
+                    tx_state["created_children"].append(child_rec)
+                    _persist_tx_state()
+                    try:
+                        try:
+                            os.link(tmp_fs, child_fs)
+                            created_out.append(child_path)
+                        except OSError as link_exc:
+                            if isinstance(link_exc, FileExistsError) or not _is_definitely_absent(child_fs):
+                                tx_state["created_children"].remove(child_rec)
+                                with contextlib.suppress(OSError):
+                                    _persist_tx_state()
+                                _validate_existing_child_type(child_rel, child_fs, "file")
+                                continue
+                            if link_exc.errno == errno.EXDEV:
+                                _sib_tmp, sib_fs = _allocate_exdev_sibling_tmp(child_path.parent)
+                                try:
+                                    shutil.copyfile(tmp_fs, sib_fs)
+                                    if sys.platform != "win32" and c_mode is not None:
+                                        os.chmod(sib_fs, c_mode)
+                                    try:
+                                        os.link(sib_fs, child_fs)
+                                        created_out.append(child_path)
+                                    except OSError as sib_link_exc:
+                                        if isinstance(sib_link_exc, FileExistsError) or not _is_definitely_absent(
+                                            child_fs
+                                        ):
+                                            tx_state["created_children"].remove(child_rec)
+                                            with contextlib.suppress(OSError):
+                                                _persist_tx_state()
+                                            _validate_existing_child_type(child_rel, child_fs, "file")
+                                            continue
+                                        _create_child_file_exclusive(
+                                            tmp_fs, child_path, child_fs, c_mode, child_rel, child_rec, created_out
+                                        )
+                                finally:
+                                    with contextlib.suppress(OSError):
+                                        if not _is_definitely_absent(sib_fs):
+                                            os.unlink(sib_fs)
+                            else:
+                                _create_child_file_exclusive(
+                                    tmp_fs, child_path, child_fs, c_mode, child_rel, child_rec, created_out
+                                )
+                    except BaseException:
+                        if child_path not in created_out and child_rec in tx_state["created_children"]:
+                            tx_state["created_children"].remove(child_rec)
+                            with contextlib.suppress(OSError):
+                                _persist_tx_state()
+                        raise
+                finally:
+                    with contextlib.suppress(OSError):
+                        if not _is_definitely_absent(tmp_fs):
+                            os.unlink(tmp_fs)
 
-    staged_backup: Path | None = None
-    staged_backup_in_copy = False
-    staged_sidecars: list[tuple[Path, Path, bool]] = []
-    in_copy_temps: list[Path] = []
-    created_children: list[Path] = []
-    replaced_target = False
     try:
         if is_structural and info.get("conflict_copy") and chosen is None:
             # Choosing the directory side of a structural file-vs-dir clash keeps the directory and any
@@ -3234,26 +3455,16 @@ def resolve_copy_conflict_sync(
                     except OSError as replace_exc:
                         if replace_exc.errno != errno.EXDEV:
                             raise
-                        sibling_tmp = target_path.parent / f".nekopower-{uuid.uuid4().hex[:12]}.tmp"
-                        tx_state["temp_files"].append({"backup": str(sibling_tmp), "in_copy": True})
-                        _persist_tx_state()
-                        in_copy_temps.append(sibling_tmp)
-                        sib_fs = fs_path(sibling_tmp)
-                        sib_fd = os.open(sib_fs, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o600)
-                        os.close(sib_fd)
+                        _sibling_tmp, sib_fs = _allocate_exdev_sibling_tmp(target_path.parent)
                         shutil.copyfile(tmp_fs, sib_fs)
                         if sys.platform != "win32" and "mode" in chosen:
                             os.chmod(sib_fs, int(chosen["mode"]))
                         os.replace(sib_fs, target)
-                        with contextlib.suppress(OSError):
-                            if os.path.lexists(tmp_fs):
-                                os.unlink(tmp_fs)
                     replaced_target = True
-                except BaseException:
+                finally:
                     with contextlib.suppress(OSError):
-                        if os.path.lexists(tmp_fs):
+                        if not _is_definitely_absent(tmp_fs):
                             os.unlink(tmp_fs)
-                    raise
             to_pop.update(removable_children)
             sidecars_to_stage: list[Any] = [info.get("conflict_copy")]
             if structural_parent:
@@ -3309,7 +3520,7 @@ def resolve_copy_conflict_sync(
                 exc.add_note(
                     f"conflict resolution rollback refused to remove target through directory link: {norm_rel}"
                 )
-            elif os.path.lexists(target):
+            elif not _is_definitely_absent(target):
                 try:
                     if is_dir_link(target_path):
                         remove_dir_link(target_path)
@@ -3340,8 +3551,7 @@ def resolve_copy_conflict_sync(
             else:
                 marker = resolve_tx_dir / _ROLLBACK_INCOMPLETE_FILE
                 with contextlib.suppress(OSError):
-                    if os.path.lexists(fs_path(marker)):
-                        os.unlink(fs_path(marker))
+                    os.unlink(fs_path(marker))
                 if _is_definitely_absent(fs_path(marker)):
                     with contextlib.suppress(OSError):
                         if resolve_tx_dir.exists():
@@ -3370,14 +3580,13 @@ def resolve_copy_conflict_sync(
     if resolve_tx_dir is not None:
         marker = resolve_tx_dir / _ROLLBACK_INCOMPLETE_FILE
         with contextlib.suppress(OSError):
-            if os.path.lexists(fs_path(marker)):
-                os.unlink(fs_path(marker))
+            os.unlink(fs_path(marker))
     if staged_backup is not None and not staged_backup_in_copy:
         _cleanup_staged(staged_backup)
     for _orig_sc, staged_sc, sc_in_copy in staged_sidecars:
         if not sc_in_copy:
             _cleanup_staged(staged_sc)
-    if resolve_tx_dir is not None:
+    if resolve_tx_dir is not None and _is_definitely_absent(fs_path(resolve_tx_dir / _ROLLBACK_INCOMPLETE_FILE)):
         with contextlib.suppress(OSError):
             if resolve_tx_dir.exists():
                 remove_tree_safe(resolve_tx_dir)
