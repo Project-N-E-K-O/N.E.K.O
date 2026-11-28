@@ -2,14 +2,10 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
-import socket
 import itertools
-from multiprocessing import Process, Event
-
-if TYPE_CHECKING:
-    import threading
-    from typing import Dict
+import socket
+import threading
+from typing import Dict
 
 def check_port(port: int, timeout: float = 0.5) -> bool:
     """Check whether the port is open"""
@@ -412,14 +408,14 @@ def start_server(server: Dict) -> bool:
             return False
 
         # Create interprocess synchronization event.
-        server['ready_event'] = Event()
-        server['import_event'] = Event()
-        server['shutdown_event'] = Event()
-        server['shutdown_complete_event'] = Event()
+        server['ready_event'] = _lr.Event()
+        server['import_event'] = _lr.Event()
+        server['shutdown_event'] = _lr.Event()
+        server['shutdown_complete_event'] = _lr.Event()
 
         # Start servers with multiprocessing.
         # Do not set daemon=True: main_server creates children itself.
-        server['process'] = Process(
+        server['process'] = _lr.Process(
             target=target_func,
             args=(
                 server['ready_event'],

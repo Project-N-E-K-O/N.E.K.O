@@ -2,12 +2,9 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 import signal
 from datetime import datetime
-
-if TYPE_CHECKING:
-    from multiprocessing import Event
+from multiprocessing.synchronize import Event
 
 MERGED_SERVER_READY_TIMEOUT = 30.0
 MERGED_SERVER_READY_POLL_INTERVAL = 0.25

@@ -2,27 +2,24 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
 import hashlib
 import hmac
 import ipaddress
 import json
 import secrets
 import tomllib
+from collections.abc import Mapping
 from pathlib import Path
+from typing import TYPE_CHECKING, Any, Iterable, Literal
 from urllib.parse import quote, urlparse, urlencode
-from fastapi import HTTPException
+import httpx
+from fastapi import HTTPException, Request
 from fastapi.responses import JSONResponse, Response
-from plugin.server.application.install_source import SourceDetailMarket
-from plugin.server.application.install_source.scanner import PluginDirectoryScanner
+from plugin.server.application.install_source import LockEntry, SourceDetailMarket
+from plugin.server.infrastructure.package_sources import DownloadPreferences
 
 if TYPE_CHECKING:
-    from collections.abc import Mapping
-    import asyncio
-    from typing import Any, Iterable, Literal
-    from fastapi import Request
-    from plugin.server.infrastructure.package_sources import DownloadPreferences
-    from plugin.server.application.install_source import LockEntry
     from .market_bridge import MarketInstallRequest, MarketManualTakeoverConfirmationResponse, MarketOverrideConfirmationResponse
 
 def _inspect_package_sync(package_path: Path):
@@ -1151,7 +1148,7 @@ async def _build_market_manual_takeover_confirmation(
     assert entry is not None
     policy = _mb.PluginCliPathPolicy.from_settings()
     target_dir = (policy.user_plugins_root / entry.directory_name).resolve()
-    if PluginDirectoryScanner._load_plugin_id(target_dir) != entry.plugin_id:
+    if _mb.PluginDirectoryScanner._load_plugin_id(target_dir) != entry.plugin_id:
         raise HTTPException(
             status_code=409,
             detail={

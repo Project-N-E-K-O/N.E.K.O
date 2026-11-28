@@ -859,7 +859,7 @@ def register_shutdown_hooks():
     try:
         signal.signal(signal.SIGTERM, _lr._handle_termination_signal)
     except Exception as exc:
-        logging.getLogger(__name__).debug(
+        logging.getLogger(_lr.__name__).debug(
             "Failed to register SIGTERM shutdown hook: %s",
             exc,
         )
@@ -867,7 +867,7 @@ def register_shutdown_hooks():
         try:
             signal.signal(signal.SIGBREAK, _lr._handle_termination_signal)
         except Exception as exc:
-            logging.getLogger(__name__).debug(
+            logging.getLogger(_lr.__name__).debug(
                 "Failed to register SIGBREAK shutdown hook: %s",
                 exc,
             )

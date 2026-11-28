@@ -2,21 +2,16 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 import json
 import math
 import re
 from html.parser import HTMLParser
+from typing import TYPE_CHECKING, Any, Iterable
 from urllib.parse import quote
 from xml.etree import ElementTree as ET
 from xml.sax.saxutils import quoteattr
-from config.prompts.prompts_drawing_guess import (
-    get_drawing_guess_event_roles,
-    get_drawing_guess_scene_premise,
-)
 
 if TYPE_CHECKING:
-    from typing import Any, Iterable
     from .drawing_guess import DrawingGuessWord
 
 def _wrap_svg(inner: str) -> str:
@@ -411,11 +406,13 @@ def _recent_game_chat_payload(session: dict[str, Any]) -> list[dict[str, str]]:
 
 
 def _drawing_guess_scene_premise(event: str) -> str:
-    return get_drawing_guess_scene_premise(event)
+    from . import drawing_guess as _dg
+    return _dg.get_drawing_guess_scene_premise(event)
 
 
 def _drawing_guess_event_roles(event: str) -> dict[str, Any]:
-    return get_drawing_guess_event_roles(event)
+    from . import drawing_guess as _dg
+    return _dg.get_drawing_guess_event_roles(event)
 
 
 def _drawing_guess_chat_public_details(session: dict[str, Any], locale: str, event: str) -> dict[str, Any]:

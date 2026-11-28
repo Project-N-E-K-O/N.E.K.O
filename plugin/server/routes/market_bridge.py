@@ -167,6 +167,11 @@ class _DownloadRoute:
 
 
 # Re-export extracted Market Bridge helpers on the facade module for caller and monkeypatch compatibility.
+from . import (
+    _market_bridge_install as _market_bridge_install_mod,
+    _market_bridge_oauth as _market_bridge_oauth_mod,
+    _market_bridge_proxy as _market_bridge_proxy_mod,
+)
 from ._market_bridge_proxy import (
     _inspect_package_sync,
     _warm_package_routes,
@@ -583,6 +588,16 @@ class MarketOAuthAccountSummaryResponse(BaseModel):
     market: MarketOAuthAccountMarket | None = None
     sources: dict[str, MarketOAuthAccountSource]
     expires_at: float | None = None
+
+
+# Expose facade schema types to sibling modules for runtime typing.get_type_hints() without circular imports.
+_market_bridge_proxy_mod.MarketInstallRequest = MarketInstallRequest
+_market_bridge_proxy_mod.MarketManualTakeoverConfirmationResponse = MarketManualTakeoverConfirmationResponse
+_market_bridge_proxy_mod.MarketOverrideConfirmationResponse = MarketOverrideConfirmationResponse
+_market_bridge_oauth_mod.MarketOAuthAccountSummaryResponse = MarketOAuthAccountSummaryResponse
+_market_bridge_oauth_mod.MarketOAuthState = MarketOAuthState
+_market_bridge_oauth_mod.MarketOAuthStatusResponse = MarketOAuthStatusResponse
+_market_bridge_install_mod.MarketInstallRequest = MarketInstallRequest
 
 
 @router.get("/catalog/api/v1/plugins")

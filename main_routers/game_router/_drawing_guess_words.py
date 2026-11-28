@@ -2,15 +2,14 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
 import re
 import unicodedata
+from typing import TYPE_CHECKING, Any, Iterable
+from fastapi import Request
 from fastapi.responses import JSONResponse
 
 if TYPE_CHECKING:
-    import asyncio
-    from typing import Any, Iterable
-    from fastapi import Request
     from .drawing_guess import DrawingGuessWord
 
 _WORD_EXTRA_ALIASES: dict[str, tuple[str, ...]] = {

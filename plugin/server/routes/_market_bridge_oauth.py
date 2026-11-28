@@ -2,20 +2,18 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 import base64
 import dataclasses
 import hashlib
 import json
 import secrets
-from typing import get_args
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Iterable, get_args
 from urllib.parse import urlparse
-from fastapi import HTTPException
+import httpx
+from fastapi import HTTPException, Request
 
 if TYPE_CHECKING:
-    from pathlib import Path
-    from typing import Any, Iterable
-    from fastapi import Request
     from .market_bridge import MarketOAuthAccountSummaryResponse, MarketOAuthState, MarketOAuthStatusResponse
 
 def _verify_token(

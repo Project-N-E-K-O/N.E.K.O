@@ -2,35 +2,39 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
+import asyncio
 import dataclasses
 import errno
 import hashlib
 import secrets
+from collections.abc import Awaitable, Callable
 from datetime import UTC, datetime
+from pathlib import Path
+from typing import TYPE_CHECKING, Any, Literal
 from urllib.parse import quote
 from uuid import NAMESPACE_URL, uuid5
 from fastapi import HTTPException
+from plugin.core.plugin_layout import PluginLayout
 from plugin.server.infrastructure.package_download import (
     PackageDownloadDeadline,
     PackageDownloadWriteError,
     PackageSizeExceeded,
 )
 from plugin.server.infrastructure.package_sources import DownloadPreferences
-from plugin.server.application.install_source import InstallSourceError
+from plugin.server.application.install_source import (
+    InstallSourceError,
+    InstallSourceManager,
+    LockEntry,
+)
 from plugin.server.application.plugins.operation_lock import serialized_plugin_operation
-from plugin.server.application.plugins.installation_transactions import ReplacePluginError
+from plugin.server.application.plugins.installation_transactions import (
+    ReplacePluginError,
+    ReplacePluginResult,
+)
 from plugin.server.application.plugins.source_switch import SourceSwitchError
 from plugin.server.domain.errors import ServerDomainError
 
 if TYPE_CHECKING:
-    import asyncio
-    from collections.abc import Awaitable, Callable
-    from pathlib import Path
-    from typing import Any, Literal
-    from plugin.core.plugin_layout import PluginLayout
-    from plugin.server.application.install_source import InstallSourceManager, LockEntry
-    from plugin.server.application.plugins.installation_transactions import ReplacePluginResult
     from .market_bridge import MarketInstallRequest
 
 def _market_numeric_plugin_id(plugin_id: str | None) -> str | None:

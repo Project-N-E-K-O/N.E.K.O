@@ -316,7 +316,7 @@ def test_merged_mode_takes_the_snapshot_before_its_ordered_shutdown():
 
     source = inspect.getsource(runtime.run_merged_servers)
     assert source.index("_take_teardown_snapshot_once()") < source.index(
-        "_shutdown_merged_servers_in_order(servers_by_name, tasks)"
+        "await _lr._shutdown_merged_servers_in_order(servers_by_name, tasks)"
     )
 
 

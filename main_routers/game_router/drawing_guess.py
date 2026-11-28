@@ -218,6 +218,11 @@ _session_cleanup_task: asyncio.Task[None] | None = None
 
 
 # Re-export extracted Drawing Guess helpers on the facade module for caller and monkeypatch compatibility.
+from . import (
+    _drawing_guess_models as _drawing_guess_models_mod,
+    _drawing_guess_svg as _drawing_guess_svg_mod,
+    _drawing_guess_words as _drawing_guess_words_mod,
+)
 from ._drawing_guess_words import (
     _WORD_EXTRA_ALIASES,
     _normalize_locale,
@@ -390,6 +395,11 @@ from ._drawing_guess_models import (
     _adopt_pending_ai_drawing_review,
     _ai_drawing_review_response,
 )
+
+# Expose facade dataclass to sibling modules for runtime typing.get_type_hints() without circular imports.
+_drawing_guess_words_mod.DrawingGuessWord = DrawingGuessWord
+_drawing_guess_svg_mod.DrawingGuessWord = DrawingGuessWord
+_drawing_guess_models_mod.DrawingGuessWord = DrawingGuessWord
 
 
 @router.on_event("startup")

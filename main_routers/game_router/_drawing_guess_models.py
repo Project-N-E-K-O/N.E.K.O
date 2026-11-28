@@ -2,28 +2,11 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 import json
 import re
-from config.prompts.prompts_drawing_guess import (
-    DRAWING_GUESS_CHAT_EXTRA_RULES,
-    DRAWING_GUESS_CONTEXT_BEGIN,
-    DRAWING_GUESS_CONTEXT_END,
-    DRAWING_GUESS_GAME_LINE_EXTRA_RULES,
-    DRAWING_GUESS_PLAN_RETRY_RULES,
-    DRAWING_GUESS_SVG_RETRY_RULES,
-    build_drawing_guess_character_profile_section,
-    build_drawing_guess_character_system_prompt,
-    build_drawing_guess_drawing_review_system_prompt,
-    build_drawing_guess_input_intent_system_prompt,
-    build_drawing_guess_plan_system_prompt,
-    build_drawing_guess_svg_system_prompt,
-    build_drawing_guess_vision_system_prompt,
-)
-from main_routers.game_router.route_lifecycle import _TAKEOVER_CALLBACK_INBOX_KEY
+from typing import TYPE_CHECKING, Any
 
 if TYPE_CHECKING:
-    from typing import Any
     from .drawing_guess import DrawingGuessWord
 
 def _build_drawing_guess_plan_prompts(
@@ -35,7 +18,7 @@ def _build_drawing_guess_plan_prompts(
     lanlan_prompt: str,
 ) -> tuple[str, str]:
     from . import drawing_guess as _dg
-    system_prompt = build_drawing_guess_plan_system_prompt(
+    system_prompt = _dg.build_drawing_guess_plan_system_prompt(
         lanlan_name=lanlan_name,
         master_name=master_name,
         lanlan_prompt=lanlan_prompt,
@@ -76,7 +59,7 @@ def _build_drawing_guess_plan_retry_prompt(
         "task": "retry_draw_the_answer_as_a_safe_drawing_plan",
         "attempt": attempt,
         "previous_rejection_reason": _dg._truncate_text(rejection_reason, 180),
-        "retry_rules": list(DRAWING_GUESS_PLAN_RETRY_RULES),
+        "retry_rules": list(_dg.DRAWING_GUESS_PLAN_RETRY_RULES),
     })
     return json.dumps(payload, ensure_ascii=False)
 
@@ -101,7 +84,7 @@ def _build_drawing_guess_plan_revision_retry_prompt(
         "retry_rules": [
             "Return strict JSON only with exactly one top-level plan field.",
             "The plan field must contain the complete replacement plan, not a patch.",
-            *DRAWING_GUESS_PLAN_RETRY_RULES,
+            *_dg.DRAWING_GUESS_PLAN_RETRY_RULES,
         ],
     })
     return json.dumps(payload, ensure_ascii=False, separators=(",", ":"))
@@ -118,7 +101,7 @@ def _build_drawing_guess_plan_revision_prompts(
     review: dict[str, Any],
 ) -> tuple[str, str]:
     from . import drawing_guess as _dg
-    system_prompt = build_drawing_guess_plan_system_prompt(
+    system_prompt = _dg.build_drawing_guess_plan_system_prompt(
         lanlan_name=lanlan_name,
         master_name=master_name,
         lanlan_prompt=lanlan_prompt,
@@ -146,7 +129,7 @@ def _build_drawing_guess_plan_revision_prompts(
                 "Return the complete replacement inside exactly one top-level plan field; do not return a patch or a bare plan object.",
                 "Make the intended answer more recognizable by clarifying confusing regions and adding distinguishing context or detail.",
                 "Revise any shapes that caused visual confusion without flattening the whole drawing into a minimal icon.",
-                *DRAWING_GUESS_PLAN_RETRY_RULES,
+                *_dg.DRAWING_GUESS_PLAN_RETRY_RULES,
             ],
         },
         ensure_ascii=False,
@@ -166,7 +149,7 @@ def _build_drawing_guess_svg_prompts(
     from . import drawing_guess as _dg
     answer_label = _dg._word_label(word, locale)
     forbidden_words = sorted({str(term) for term in _dg._word_aliases(word) if str(term or "").strip()})
-    system_prompt = build_drawing_guess_svg_system_prompt(
+    system_prompt = _dg.build_drawing_guess_svg_system_prompt(
         lanlan_name=lanlan_name,
         master_name=master_name,
         lanlan_prompt=lanlan_prompt,
@@ -192,6 +175,7 @@ def _build_drawing_guess_svg_retry_prompt(
     rejection_reason: str,
     attempt: int,
 ) -> str:
+    from . import drawing_guess as _dg
     try:
         payload = json.loads(original_user_prompt)
     except Exception:
@@ -202,7 +186,7 @@ def _build_drawing_guess_svg_retry_prompt(
         "task": "retry_draw_the_answer_as_safe_svg",
         "attempt": attempt,
         "previous_rejection_reason": rejection_reason,
-        "retry_rules": list(DRAWING_GUESS_SVG_RETRY_RULES),
+        "retry_rules": list(_dg.DRAWING_GUESS_SVG_RETRY_RULES),
     })
     return json.dumps(payload, ensure_ascii=False)
 
@@ -428,14 +412,15 @@ def _sanitize_persona_line(value: Any, *, max_chars: int = 220) -> str:
 def _drawing_guess_character_profile_section(character_profile_prompt: str) -> str:
     from . import drawing_guess as _dg
     profile = _dg._truncate_text(character_profile_prompt, 3600).strip()
-    return build_drawing_guess_character_profile_section(profile)
+    return _dg.build_drawing_guess_character_profile_section(profile)
 
 
 def _drawing_guess_context_payload(payload: dict[str, Any]) -> str:
+    from . import drawing_guess as _dg
     return (
-        f"{DRAWING_GUESS_CONTEXT_BEGIN}\n"
+        f"{_dg.DRAWING_GUESS_CONTEXT_BEGIN}\n"
         f"{json.dumps(payload, ensure_ascii=False)}\n"
-        f"{DRAWING_GUESS_CONTEXT_END}"
+        f"{_dg.DRAWING_GUESS_CONTEXT_END}"
     )
 
 
@@ -451,7 +436,7 @@ def _drawing_guess_character_system_prompt(
     from . import drawing_guess as _dg
     character_setting = _dg._truncate_text(lanlan_prompt, 3600).strip()
     profile_section = _dg._drawing_guess_character_profile_section(character_profile_prompt)
-    return build_drawing_guess_character_system_prompt(
+    return _dg.build_drawing_guess_character_system_prompt(
         character_setting=character_setting,
         lanlan_name=lanlan_name,
         master_name=master_name,
@@ -479,7 +464,7 @@ def _build_drawing_guess_chat_prompts(
         lanlan_prompt=lanlan_prompt,
         character_profile_prompt=character_profile_prompt,
         locale=locale,
-        extra_rules=DRAWING_GUESS_CHAT_EXTRA_RULES,
+        extra_rules=_dg.DRAWING_GUESS_CHAT_EXTRA_RULES,
     )
     public_details = _dg._drawing_guess_chat_public_details(session, locale, event)
     user_payload = {
@@ -603,7 +588,7 @@ def _build_drawing_guess_game_line_prompts(
         lanlan_prompt=lanlan_prompt,
         character_profile_prompt=character_profile_prompt,
         locale=locale,
-        extra_rules=DRAWING_GUESS_GAME_LINE_EXTRA_RULES,
+        extra_rules=_dg.DRAWING_GUESS_GAME_LINE_EXTRA_RULES,
     )
     user_payload = {
         "task": "free_in_character_game_reply",
@@ -675,7 +660,7 @@ def _drawing_guess_live_inbox(
         actual_sdk_route_instance_id=session.get("_sdk_route_instance_id"),
     ):
         return None, None
-    return state, state.get(_TAKEOVER_CALLBACK_INBOX_KEY)
+    return state, state.get(_dg._TAKEOVER_CALLBACK_INBOX_KEY)
 
 
 def _live_prompt_snapshot(session: dict[str, Any]) -> tuple[str, str, list[dict[str, str]]]:
@@ -877,7 +862,7 @@ def _build_game_input_intent_prompts(
     phase: str,
 ) -> tuple[str, str]:
     from . import drawing_guess as _dg
-    system_prompt = build_drawing_guess_input_intent_system_prompt(
+    system_prompt = _dg.build_drawing_guess_input_intent_system_prompt(
         lanlan_name=lanlan_name,
         master_name=master_name,
         lanlan_prompt=lanlan_prompt,
@@ -1064,7 +1049,7 @@ def _build_vision_guess_prompt_parts(
     from . import drawing_guess as _dg
     profile_section = _dg._drawing_guess_character_profile_section(character_profile_prompt)
     character_setting = _dg._truncate_text(lanlan_prompt, 3600).strip()
-    system_prompt = build_drawing_guess_vision_system_prompt(
+    system_prompt = _dg.build_drawing_guess_vision_system_prompt(
         character_setting=character_setting,
         lanlan_name=lanlan_name,
         master_name=master_name,
@@ -1130,7 +1115,7 @@ def _build_text_context_guess_prompts(
     from . import drawing_guess as _dg
     profile_section = _dg._drawing_guess_character_profile_section(character_profile_prompt)
     character_setting = _dg._truncate_text(lanlan_prompt, 3600).strip()
-    system_prompt = build_drawing_guess_vision_system_prompt(
+    system_prompt = _dg.build_drawing_guess_vision_system_prompt(
         character_setting=character_setting,
         lanlan_name=lanlan_name,
         master_name=master_name,
@@ -1381,7 +1366,7 @@ def _build_ai_drawing_review_messages(
         separators=(",", ":"),
     )
     return [
-        SystemMessage(content=build_drawing_guess_drawing_review_system_prompt()),
+        SystemMessage(content=_dg.build_drawing_guess_drawing_review_system_prompt()),
         HumanMessage(content=[
             {"type": "image_url", "image_url": {"url": data_url}},
             {"type": "text", "text": user_payload},
