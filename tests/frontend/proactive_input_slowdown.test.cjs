@@ -442,20 +442,45 @@ test('reviewed typing broadcasts at most once a second with a trailing peer noti
     } finally {FakeBroadcastChannel.prototype.postMessage=original;}
 });
 
-test('isolated Electron full chat relays throttled typing through native IPC without feedback or proactive requests', () => {
+test('isolated Electron full chat relays throttled typing without a tutorial bridge or leader participation', () => {
     channels.length=0;queue.length=0;clock.now=4_000_000;
     const pet=createWindow('/');pet.appState.proactiveChatEnabled=false;
     const manager={hasReviewedActions:()=>true,_reviewedIdleSince:1};pet.window.pngtuberManager=manager;
-    let sends=0;const chat=createWindow('/chat_full',{electronFull:true,relayToPet:message=>{sends++;for(const fn of pet.listeners.window['neko:tutorial-overlay-relay']||[])fn({detail:message});}});
+    let sends=0;const chat=createWindow('/chat_full',{electronFull:true});
+    pet.window.lanlan_config=chat.window.lanlan_config={lanlan_name:'Lan'};
+    chat.appState.socket={readyState:1,send:raw=>{sends++;const message=JSON.parse(raw);pet.window.appProactive.receiveReviewedInputActivity({...message,type:'reviewed_input_activity'});}};
     chat.appState.proactiveChatEnabled=false;assert.equal(channels.length,1,'full chat must not join leader BroadcastChannel');
     chat.emit('input',chat.input);assert.equal(sends,1);assert.equal(manager._reviewedIdleSince,null);assert.equal(pet.window.getReviewedPNGTuberActivity().inputAt,clock.now);
     clock.now+=100;chat.emit('input',chat.input);assert.equal(sends,1);
     const trailing=[...chat.timers.values()].find(timer=>timer.due===4_001_000);assert.ok(trailing);clock.now=4_001_000;trailing.fn();assert.equal(sends,2);
-    assert.equal(pet.window.getReviewedPNGTuberActivity().inputAt,clock.now);assert.equal(pet.appState.proactiveChatTimer,null);assert.equal(chat.appState.proactiveChatTimer,null);
+    assert.equal(pet.window.getReviewedPNGTuberActivity().inputAt,4_000_100,'trailing signal retains actual last input time');assert.equal(pet.appState.proactiveChatTimer,null);assert.equal(chat.appState.proactiveChatTimer,null);
     const before=pet.window.getReviewedPNGTuberActivity().inputAt;clock.now+=1;
-    for(const fn of pet.listeners.window.message||[])fn({origin:'https://evil.test',data:{__nekoTutorialOverlayRelay:true,payload:{action:'reviewed_input_activity'}}});
-    for(const fn of pet.listeners.window['neko:tutorial-overlay-relay']||[])fn({detail:{action:'reviewed_input_activity',lanlan_name:'other'}});
+    for(const payload of [
+        {lanlan_name:'other',timestamp:clock.now},
+        {lanlan_name:'Lan',timestamp:clock.now-6000},
+        {lanlan_name:'Lan',timestamp:clock.now+1},
+        {lanlan_name:'Lan',timestamp:NaN},
+        {lanlan_name:'Lan',timestamp:before},
+    ])pet.window.appProactive.receiveReviewedInputActivity({type:'reviewed_input_activity',...payload});
     assert.equal(pet.window.getReviewedPNGTuberActivity().inputAt,before);
-    for(const fn of pet.listeners.window.message||[])fn({origin:pet.window.location.origin,data:{__nekoTutorialOverlayRelay:true,payload:{action:'reviewed_input_activity'}}});
+    pet.window.appProactive.receiveReviewedInputActivity({type:'reviewed_input_activity',lanlan_name:'Lan',timestamp:clock.now});
     assert.equal(pet.window.getReviewedPNGTuberActivity().inputAt,clock.now);assert.equal(sends,2);
+});
+
+for(const change of ['character','socket','disconnect','unload'])test(`pending input is discarded after ${change}`,()=>{
+    channels.length=0;queue.length=0;clock.now=5_000_000;
+    const chat=createWindow('/chat_full',{electronFull:true});let sends=0;
+    chat.window.lanlan_config={lanlan_name:'Lan'};
+    chat.appState.socket={readyState:1,send:()=>sends++};
+    chat.emit('input',chat.input);assert.equal(sends,1);
+    clock.now+=100;chat.emit('input',chat.input);
+    const pending=[...chat.timers.values()].find(x=>x.due===5_001_000);assert.ok(pending);
+    if(change==='character')chat.window.lanlan_config.lanlan_name='Other';
+    if(change==='socket')chat.appState.socket={readyState:1,send:()=>sends++};
+    if(change==='disconnect')chat.appState.socket.readyState=3;
+    if(change==='unload')for(const fn of chat.listeners.window.beforeunload||[])fn();
+    clock.now=5_001_000;pending.fn();assert.equal(sends,1);
+    clock.now+=1000;chat.window.lanlan_config.lanlan_name='Lan';
+    chat.appState.socket={readyState:1,send:()=>sends++};chat.emit('input',chat.input);
+    assert.equal(sends,2,'new input resumes on the current connection');
 });

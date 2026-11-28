@@ -5,6 +5,34 @@ const path = require('node:path');
 const vm = require('node:vm');
 const source = fs.readFileSync(path.join(__dirname, '../../static/pngtuber-core.js'), 'utf8');
 
+for(const completion of ['setup','load','load-show'])test(`initial idle ${completion} completion preserves a newer committed action clock and return policy`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ const md=JSON.parse(JSON.stringify(m.layeredMetadata));md.runtime='layered_canvas';md.layers=[{image:'first.webp'}];md.canvas={width:720,height:960};md.emotion_mappings={happy:2};
+ f.setFetch(async()=>({ok:true,json:async()=>md}));m.config={...m.config,adapter:'layered_canvas_v1',layered_metadata:'/meta.json',state_priority:'emotion'};
+ m.canvasElement={style:{},getContext:()=>f.context};m.initializeLayeredToggleState=()=>{};m.startLayeredBlinkLoop=()=>{};
+ m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ m.container={classList:{add(){},remove(){}},style:{}};
+ for(const method of ['detachDragListeners','clearEmotion','preloadImages','attachSpeechListeners','attachDragListeners','syncLayeredSpeechSlot','syncGlobalConfig','setupFloatingButtons','setupHTMLLockIcon'])m[method]=()=>{};
+ let finishInitial,calls=0;m.prepareReviewedEntry=()=>++calls===1?new Promise(r=>finishInitial=r):Promise.resolve([{image:{}}]);
+ const loading=completion==='setup'?m.setupLayeredAdapter():m.load(m.config);await flushReviewed();f.images.at(-1).onload();await flushReviewed();
+ f.advance(500);m.requestReviewedState(2,{force:true,emotion:'happy',returnToDefaultAfterMs:2500});await flushReviewed();
+ const start=m.layeredAnimationStart,deadline=m._reviewedReturnDeadline;
+ f.advance(1700);finishInitial([{image:{}}]);assert.equal(await loading,true);
+ if(completion==='load-show'){f.advance(1800);m.show();}
+ assert.equal(start,500);assert.equal(m.layeredAnimationStart,start);assert.equal(m._reviewedReturnDeadline,deadline);
+ f.advance(2999);assert.equal(m.layeredStateIndex,2);
+ f.advance(3000);await flushReviewed();assert.notEqual(m.layeredStateIndex,2);
+});
+
+test('loop emotion defaults to a finite return while explicit zero holds it',async t=>{
+ const f=timedReviewedFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.tracked_animations[2].playback='loop';m.reviewedPick=()=>2;
+ m.setLayeredEmotion('happy');await flushReviewed();assert.ok(m._reviewedReturnDeadline>0);
+ f.advance(10000);m.reviewedPlaybackTick(10000);await flushReviewed();assert.notEqual(m.layeredStateIndex,2);
+ m.setLayeredEmotion('happy',{durationMs:0});await flushReviewed();assert.equal(m._reviewedReturnDeadline,null);
+ f.advance(20000);m.reviewedPlaybackTick(20000);await flushReviewed();assert.equal(m.layeredStateIndex,2);
+});
+
 function fixture({ fakeTimers = false } = {}) {
     let clock = 100, next = 0;
     let fetchImplementation = () => Promise.reject(Error("unexpected fetch"));

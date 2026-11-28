@@ -392,7 +392,7 @@ test('离开 pngtuber：先作废在途预览（世代号+运行时 loadToken）
     // load() 的 isCurrentLoad 检查点必须先于 setState('idle')——作废生效的守卫位置
     const loadStart = coreSource.indexOf('async load(config, options = {}) {');
     const guardIdx = coreSource.indexOf('if (!isCurrentLoad()) return false;', loadStart);
-    const setStateIdx = coreSource.indexOf("this.setState('idle');", loadStart);
+    const setStateIdx = coreSource.indexOf("this.setState('idle'", loadStart);
     assert.ok(loadStart >= 0 && guardIdx > loadStart && setStateIdx > guardIdx);
     // 在途标记的生命周期（wehos 第 5 轮：load 只清自己这一代的标记——A 在途中
     // B 开始加载后，A 结束不得清掉 B 的标记）：进入即登记本代，唯一挂起点返回后

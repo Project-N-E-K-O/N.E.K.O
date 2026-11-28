@@ -1055,7 +1055,10 @@
                 canvas.style.height = 'auto';
                 canvas.style.aspectRatio = `${logicalWidth} / ${logicalHeight}`;
                 this.startLayeredBlinkLoop();
-                this.restartLayeredAnimationLoop();
+                // Entry preloading may have yielded to a newer committed action.
+                // Starting the renderer must not rewind its clock or lose its return timer.
+                this.restartLayeredAnimationLoop({ preserveTimeline: true });
+                this.scheduleReviewedReturn();
                 this.attachLayeredHotkeys();
                 this.attachLayeredPlayEvent();
                 this.attachLayeredPointerTracking();
@@ -2475,9 +2478,9 @@
             this.layeredAnimationFrame = requestAnimationFrame(tick);
         }
 
-        restartLayeredAnimationLoop() {
+        restartLayeredAnimationLoop(options = {}) {
             this.stopLayeredAnimationLoop();
-            this.startLayeredAnimationLoop();
+            this.startLayeredAnimationLoop(options);
         }
 
         layeredBreathingEnabled() {
@@ -5212,7 +5215,7 @@
             this.attachSpeechListeners();
             this.attachDragListeners();
             this.syncLayeredSpeechSlot();
-            this.setState('idle');
+            this.setState('idle', { restartLayeredAnimation: !this.hasReviewedActions() });
             this.applyTransform();
             this.syncGlobalConfig();
             if (typeof this.setupFloatingButtons === 'function') {
@@ -5438,7 +5441,10 @@
                 this.clearPendingEmotion();
                 return this.requestReviewedState(index, {
                     source: 'emotion', emotion: emotionName,
-                    ...(options.durationMs === undefined ? {} : { returnToDefaultAfterMs: Number(options.durationMs) })
+                    ...(options.durationMs === undefined
+                        ? (this.layeredMetadata.tracked_animations[index]?.playback === 'once'
+                            ? {} : { returnToDefaultAfterMs: DEFAULT_EMOTION_DURATION_MS })
+                        : { returnToDefaultAfterMs: Number(options.durationMs) })
                 });
             }
             if (!this.isLayeredActive()) return false;
@@ -6043,7 +6049,7 @@
                 }
                 this.scheduleReviewedReturn();
                 this.drawLayeredState();
-                if (preserveReviewed) this.startLayeredAnimationLoop({ preserveTimeline: true });
+                if (this.hasReviewedActions()) this.startLayeredAnimationLoop({ preserveTimeline: true });
                 else this.restartLayeredAnimationLoop();
                 this.attachLayeredHotkeys();
                 this.attachLayeredPlayEvent();

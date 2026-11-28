@@ -86,6 +86,25 @@ _VOICE_BINARY_HEADER_BYTES = 8
 _VOICE_BINARY_MAX_DURATION_MS = 120
 
 
+async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_name, previous):
+    """Echo bounded UI activity on the existing display socket, never into AI input."""
+    timestamp = message.get("timestamp")
+    now = time.time() * 1000
+    if (message.get("lanlan_name") != lanlan_name
+            or type(timestamp) not in (int, float) or not math.isfinite(timestamp)
+            or not 0 <= now - timestamp <= 5000
+            or timestamp <= previous.get("timestamp", 0)
+            or now - previous.get("sent_at", 0) < 500):
+        return
+    async with manager.websocket_lock:
+        # Currency can change while waiting for the sender lock.
+        if manager.websocket is not websocket:
+            return
+        await websocket.send_json({"type": "reviewed_input_activity",
+                                   "lanlan_name": lanlan_name, "timestamp": timestamp})
+        previous.update(timestamp=timestamp, sent_at=now)
+
+
 def _log_voice_lifecycle_request(message, *, connection_id, is_current):
     """Record control-message provenance without logging arbitrary client data."""
     action = message.get("action")
@@ -942,6 +961,7 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
         # simultaneous second-window openings from new sessions.
         _ws_active_count[lanlan_name] = _ws_active_count.get(lanlan_name, 0) + 1
         malformed_frames = 0
+        reviewed_input_activity = {}
         while True:
             malformed = False
             message = {}
@@ -1058,6 +1078,11 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     break
                 continue
             action = message.get("action")
+
+            if action == "reviewed_input_activity":
+                await _relay_reviewed_input_activity(websocket, session_manager[lanlan_name],
+                    message, lanlan_name, reviewed_input_activity)
+                continue
 
             if action == "reply_tail_capabilities":
                 websocket.state.reply_tail_version = 1 if message.get("version") == 1 else 0

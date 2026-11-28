@@ -189,7 +189,8 @@ def _archive_parts(model: dict) -> list[dict]:
         parts = [
             {
                 key: (model.get(key).lower() if key == "archive_sha256" and isinstance(model.get(key), str) else model.get(key))
-                for key in ("archive", "archive_sha256", "file_count", "unpacked_size")
+                for key in ("archive", "archive_sha256", "archive_size", "file_count", "unpacked_size")
+                if key != "archive_size" or key in model
             }
         ]
     else:

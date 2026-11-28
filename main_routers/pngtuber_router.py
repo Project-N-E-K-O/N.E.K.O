@@ -12,7 +12,7 @@ from urllib.parse import urlsplit
 from fastapi import APIRouter, Body, File, Request, UploadFile
 from fastapi.responses import JSONResponse
 
-from services.pngtuber_downloads import PNGTuberDownloads
+from services.pngtuber_downloads import DownloadBusy, PNGTuberDownloads
 
 from .pngtuber_importers import PNGTuberImportError, import_pngtuber_package
 from .shared_state import get_config_manager
@@ -419,6 +419,8 @@ async def optional_pngtuber_models():
         return {"success": True, "models": [manager.status(row["id"]) for row in manager.entries()]}
     except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
+    except OSError as error:
+        return _optional_storage_error(error)
 
 
 @router.get("/optional/{model_id}")
@@ -427,6 +429,8 @@ async def optional_pngtuber_status(model_id: str):
         return {"success": True, "model": _optional_manager().status(model_id)}
     except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
+    except OSError as error:
+        return _optional_storage_error(error)
 
 
 @router.post("/optional/{model_id}/download")
@@ -440,6 +444,10 @@ async def download_optional_pngtuber(model_id: str, request: Request):
         return {"success": True, "model": manager.status(model_id)}
     except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
+    except DownloadBusy as error:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": "download_busy", "error": str(error)})
+    except OSError as error:
+        return _optional_storage_error(error)
 
 
 @router.post("/optional/{model_id}/cancel")
@@ -453,3 +461,10 @@ async def cancel_optional_pngtuber(model_id: str, request: Request):
         return {"success": True}
     except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
+    except OSError as error:
+        return _optional_storage_error(error)
+
+
+def _optional_storage_error(error):
+    logger.warning("Optional PNGTuber storage unavailable: %s", error, exc_info=True)
+    return JSONResponse(status_code=503, content={"success": False, "error_code": "optional_storage_unavailable", "error": "Optional model storage is unavailable; check permissions and retry"})

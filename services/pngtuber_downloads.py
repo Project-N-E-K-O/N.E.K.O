@@ -8,6 +8,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import logging
 import re
 import shutil
 import tempfile
@@ -18,6 +19,8 @@ from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from scripts.pngtuber_publish import publication_lock
 from scripts.unpack_builtin_pngtuber import _archive_parts, unpack_model
+
+logger = logging.getLogger(__name__)
 
 _ACTIVE = {"downloading", "verifying", "installing", "cancelling"}
 _DOWNLOAD_HOSTS = {
@@ -37,6 +40,17 @@ class _SafeRedirect(HTTPRedirectHandler):
 
 class DownloadCancelled(Exception):
     pass
+
+
+class DownloadBusy(Exception):
+    """A different optional model download already owns this manager."""
+
+
+def _download_parts(package):
+    parts = _archive_parts(package)
+    if any(type(p.get("archive_size")) is not int or p["archive_size"] <= 0 for p in parts):
+        raise ValueError("Optional model archives require a positive archive_size")
+    return parts
 
 
 class PNGTuberDownloads:
@@ -108,7 +122,7 @@ class PNGTuberDownloads:
             "installed_location": location,
             "published": row.get("published") is True,
             "download_size": sum(
-                p["archive_size"] for p in _archive_parts(row["package"])
+                p["archive_size"] for p in _download_parts(row["package"])
             ),
             "installed": installed_hash is not None,
             "state": "idle",
@@ -122,11 +136,13 @@ class PNGTuberDownloads:
             raise ValueError("Optional model release has not been published yet")
         # Validate before starting the thread and before touching the network.
         self._release_url(row)
-        parts = _archive_parts(row["package"])
+        parts = _download_parts(row["package"])
         total = sum(p["archive_size"] for p in parts)
         with self._lock:
             if self._jobs.get(model_id, {}).get("state") in _ACTIVE:
                 return False
+            if any(job.get("state") in _ACTIVE for job in self._jobs.values()):
+                raise DownloadBusy("Another optional model download is active; retry when it finishes")
             event = threading.Event()
             self._cancel[model_id] = event
             self._jobs[model_id] = {
@@ -183,9 +199,14 @@ class PNGTuberDownloads:
                     if stale.resolve() != stale.absolute():
                         continue
                     stale.resolve().relative_to(parent)
-                    shutil.rmtree(stale)
+                    try:
+                        shutil.rmtree(stale)
+                    except OSError:
+                        logger.warning("Unable to remove stale PNGTuber download cache %s", stale, exc_info=True)
                 outcome = self._download(row, event)
             self._update(row["id"], **outcome)
+        except TimeoutError:
+            self._update(row["id"], state="failed", error="Another optional model download is active; retry when it finishes", error_code="download_busy")
         except Exception as error:
             self._update(row["id"], state="failed", error=str(error))
 
@@ -195,7 +216,7 @@ class PNGTuberDownloads:
         temporary = None
         outcome = {"state": "complete"}
         try:
-            parts = _archive_parts(package)
+            parts = _download_parts(package)
             base = self._release_url(row)
             self.output_root.mkdir(parents=True, exist_ok=True)
             required = (

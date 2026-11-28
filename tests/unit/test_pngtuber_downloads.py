@@ -54,6 +54,111 @@ def wait(manager):
     raise AssertionError("download worker did not settle")
 
 
+def test_locked_stale_cache_does_not_block_new_download(tmp_path, monkeypatch, caplog):
+    manager, _, calls, _ = make_manager(tmp_path)
+    stale = tmp_path / ".pngtuber-download-locked"
+    stale.mkdir()
+    original = downloads.shutil.rmtree
+
+    def remove(path, *args, **kwargs):
+        if Path(path) == stale:
+            raise PermissionError("file is in use")
+        return original(path, *args, **kwargs)
+
+    monkeypatch.setattr(downloads.shutil, "rmtree", remove)
+    manager.start("test")
+    assert wait(manager)["state"] == "complete"
+    assert calls and stale.is_dir()
+    assert "Unable to remove stale" in caplog.text
+
+
+def test_second_model_reports_busy_then_can_retry(tmp_path):
+    manager, row, _, healthy = make_manager(tmp_path)
+    second = dict(row, id="second")
+    manager.catalog.write_text(json.dumps({"version": 1, "models": [row, second]}))
+    started, release = threading.Event(), threading.Event()
+
+    def blocked(request, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return healthy(request, **kwargs)
+
+    manager._open_url = blocked
+    manager.start("test")
+    try:
+        assert started.wait(3)
+        with pytest.raises(downloads.DownloadBusy, match="retry"):
+            manager.start("second")
+        assert manager.status("second")["state"] == "idle"
+        assert manager.start("test") is False
+    finally:
+        release.set()
+    assert wait(manager)["state"] == "complete"
+    assert manager.start("second") is True
+    deadline = time.monotonic() + 5
+    while manager.status("second")["state"] in downloads._ACTIVE:
+        assert time.monotonic() < deadline
+        time.sleep(.005)
+    assert manager.status("second")["state"] == "complete"
+
+
+@pytest.mark.parametrize("size", ["valid", None, 0, -1, True, "100"])
+def test_single_archive_preserves_size_and_rejects_missing_or_invalid_size(tmp_path, size):
+    manager, row, calls, _ = make_manager(tmp_path)
+    package = fixture._write_valid_pack(tmp_path / "packs")
+    package["archive_size"] = (tmp_path / "packs" / package["archive"]).stat().st_size if size == "valid" else size
+    row["package"] = package
+    manager.catalog.write_text(json.dumps({"version": 1, "models": [row]}))
+    if size == "valid":
+        assert manager.status("test")["download_size"] == package["archive_size"]
+        manager.start("test")
+        assert wait(manager)["state"] == "complete"
+    else:
+        for method in (manager.status, manager.start):
+            with pytest.raises(ValueError, match="archive_size"):
+                method("test")
+        assert not calls
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("endpoint", ["optional_pngtuber_models", "optional_pngtuber_status", "download_optional_pngtuber", "cancel_optional_pngtuber"])
+@pytest.mark.parametrize("failure", ["manager", "catalog", "marker"])
+async def test_optional_storage_errors_are_structured(monkeypatch, tmp_path, endpoint, failure):
+    from main_routers import pngtuber_router as router
+
+    manager, _, _, _ = make_manager(tmp_path)
+    def broken(*args, **kwargs):
+        raise PermissionError("unreadable storage")
+    monkeypatch.setattr(router, "_optional_manager", broken if failure == "manager" else lambda: manager)
+    if failure == "catalog":
+        monkeypatch.setattr(manager, "entries", broken)
+    elif failure == "marker":
+        monkeypatch.setattr(manager, "status", broken)
+        monkeypatch.setattr(manager, "start", broken)
+        monkeypatch.setattr(manager, "cancel", broken)
+    monkeypatch.setattr(router, "_validate_local_mutation_request", lambda *a, **kw: None)
+    args = [] if endpoint == "optional_pngtuber_models" else ["test"]
+    if endpoint in {"download_optional_pngtuber", "cancel_optional_pngtuber"}:
+        args.append(None)
+    response = await getattr(router, endpoint)(*args)
+    assert response.status_code == 503
+    assert json.loads(response.body)["error_code"] == "optional_storage_unavailable"
+
+
+@pytest.mark.asyncio
+async def test_download_busy_is_a_retryable_conflict(monkeypatch):
+    from main_routers import pngtuber_router as router
+    from types import SimpleNamespace
+
+    def busy(model_id):
+        raise downloads.DownloadBusy("retry later")
+    monkeypatch.setattr(router, "_optional_manager", lambda: SimpleNamespace(start=busy))
+    monkeypatch.setattr(router, "_validate_local_mutation_request", lambda *a, **kw: None)
+    response = await router.download_optional_pngtuber("second", None)
+    assert response.status_code == 409
+    assert json.loads(response.body)["error_code"] == "download_busy"
+
+
 def test_download_installs_exact_bytes_and_removes_download_cache(tmp_path):
     manager, row, calls, _ = make_manager(tmp_path)
     assert manager.start("test")

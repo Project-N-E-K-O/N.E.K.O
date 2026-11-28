@@ -675,34 +675,38 @@
     let reviewedInputAt = 0;
     let reviewedInputBroadcastAt = -Infinity;
     let reviewedInputBroadcastTimer = null;
+    let reviewedInputPending = null;
     function receiveReviewedInputActivity(message) {
-        if (message?.action !== 'reviewed_input_activity') return;
+        if (message?.type !== 'reviewed_input_activity') return;
         const name = window.lanlan_config?.lanlan_name || '';
-        if (message.lanlan_name && message.lanlan_name !== name) return;
-        recordReviewedInputActivity(true);
+        const timestamp = message.timestamp;
+        if (!name || message.lanlan_name !== name || typeof timestamp !== 'number'
+            || !Number.isFinite(timestamp) || timestamp > Date.now()
+            || Date.now() - timestamp > 5000 || timestamp <= reviewedInputAt) return;
+        recordReviewedInputActivity(true, timestamp);
     }
-    window.addEventListener('neko:tutorial-overlay-relay', event => receiveReviewedInputActivity(event.detail));
-    window.addEventListener('message', event => {
-        if (event.origin === window.location.origin && event.data?.__nekoTutorialOverlayRelay === true) {
-            receiveReviewedInputActivity(event.data.payload);
-        }
-    });
-    function recordReviewedInputActivity(fromPeer = false) {
-        reviewedInputAt = Date.now();
+    mod.receiveReviewedInputActivity = receiveReviewedInputActivity;
+    function recordReviewedInputActivity(fromPeer = false, timestamp = Date.now()) {
+        reviewedInputAt = Math.max(reviewedInputAt, timestamp);
         const manager = window.pngtuberManager;
         if (manager?.hasReviewedActions?.()) manager._reviewedIdleSince = null;
         if (fromPeer) return;
+        reviewedInputPending = { name: window.lanlan_config?.lanlan_name || '', socket: S.socket, timestamp };
         const broadcast = () => {
             reviewedInputBroadcastTimer = null;
             reviewedInputBroadcastAt = Date.now();
             _proactiveBroadcast('reviewed_input_activity');
             if (_isElectronFullChatHost(window.location?.pathname)) {
+                const pending = reviewedInputPending;
+                if (!pending?.name || pending.name !== window.lanlan_config?.lanlan_name
+                    || pending.socket !== S.socket || pending.socket?.readyState !== 1
+                    || Date.now() - pending.timestamp > 5000) return;
                 try {
-                    window.nekoTutorialOverlay?.relayToPet?.({
+                    pending.socket.send(JSON.stringify({
                         action: 'reviewed_input_activity',
-                        lanlan_name: window.lanlan_config?.lanlan_name || '',
-                        timestamp: Date.now()
-                    });
+                        lanlan_name: pending.name,
+                        timestamp: pending.timestamp
+                    }));
                 } catch (_) { /* A closed desktop window must not interrupt typing. */ }
             }
         };
@@ -715,6 +719,12 @@
             reviewedInputBroadcastTimer = setTimeout(broadcast, remaining);
         }
     }
+
+    window.addEventListener('beforeunload', () => {
+        if (reviewedInputBroadcastTimer !== null) clearTimeout(reviewedInputBroadcastTimer);
+        reviewedInputBroadcastTimer = null;
+        reviewedInputPending = null;
+    });
 
     document.addEventListener('focusin', function (event) {
         if (!_isChatInputElement(event.target)) return;
