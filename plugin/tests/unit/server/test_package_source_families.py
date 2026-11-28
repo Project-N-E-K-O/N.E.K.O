@@ -393,3 +393,53 @@ async def test_a_saved_measurement_from_before_the_clock_was_set_back_is_probed_
     assert all(sources._routes[key].measured == 0.0 for key in PYPI_IDS)
     await sources.select_pypi_index_url(sources.DownloadPreferences())
     assert len(index.requests) == 10
+
+
+@pytest.mark.parametrize("hours", [2, 3, 5])
+async def test_a_route_whose_last_probe_failed_is_not_selected_as_its_penalty_decays(index, monkeypatch, hours):
+    now = [1_000_000.0]
+    patch_module_clock(monkeypatch, sources, time=lambda: now[0])
+    latencies = {"pypi-direct": 1.5, "pypi-aliyun": 1.2, "pypi-ustc": 1.2, "pypi-tencent": 1.2}
+    for key in PYPI_IDS:
+        observation = (sources.RouteObservation(key, latency=latencies[key]) if key in latencies
+                       else sources.RouteObservation(key, failed=True))
+        sources._record(observation, now[0])
+    now[0] += hours * 3600
+    # Without the filter the failed mirror's estimate drops below the measured
+    # ones within two hours (its latency is the prior and its penalty decays).
+    assert sources.estimate_route("pypi-tuna", now=now[0]).seconds_for(sources.TYPICAL_PACKAGE_BYTES) < (
+        sources.estimate_route("pypi-aliyun", now=now[0]).seconds_for(sources.TYPICAL_PACKAGE_BYTES))
+    url = await sources.select_pypi_index_url(sources.DownloadPreferences())
+    assert url == "https://mirrors.aliyun.com/pypi/simple"
+    assert index.requests == [], "the answered routes are still fresh"
+
+
+async def test_a_route_that_answered_after_failing_is_selectable_again(index):
+    index.fail = {"pypi-direct", "pypi-aliyun", "pypi-ustc", "pypi-tencent"}
+    index.delay = {"pypi-tuna": 0.1}
+    sources._record(sources.RouteObservation("pypi-tuna", failed=True), sources.time.time() - 7 * 3600)
+    assert await sources.select_pypi_index_url(sources.DownloadPreferences()) == (
+        "https://pypi.tuna.tsinghua.edu.cn/simple")
+
+
+async def test_a_probe_that_cannot_start_waits_for_the_retry_interval(monkeypatch):
+    now = [1_000_000.0]
+    patch_module_clock(monkeypatch, sources, time=lambda: now[0])
+    calls = []
+
+    async def no_client():
+        calls.append(now[0])
+        raise RuntimeError("httpx unavailable")
+
+    monkeypatch.setattr(sources, "package_http_client", no_client)
+    await sources.select_pypi_index_url(sources.DownloadPreferences())
+    await sources.select_pypi_index_url(sources.DownloadPreferences())
+    assert len(calls) == 1
+    now[0] += sources.PYPI_PROBE_RETRY_SECONDS + 1
+    await sources.select_pypi_index_url(sources.DownloadPreferences())
+    assert len(calls) == 2
+
+
+def test_the_pypi_rewrite_keeps_path_params():
+    assert sources.PYPI_FAMILY.mirror_url("pypi-ustc", "https://pypi.org/simple/six/;v=1?x=1") == (
+        "https://mirrors.ustc.edu.cn/pypi/simple/six/;v=1?x=1")

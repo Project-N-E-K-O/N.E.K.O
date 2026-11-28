@@ -166,7 +166,7 @@ async function requestPreferences(init?: RequestInit): Promise<ServerDownloadPre
   }
 }
 
-function putPreferences(body: DownloadPreferences & { initialize_only?: boolean }) {
+function putPreferences(body: Partial<DownloadPreferences> & { initialize_only?: boolean }) {
   return requestPreferences({
     method: 'PUT',
     headers: { 'Content-Type': 'application/json' },
@@ -208,7 +208,11 @@ function save(patch: Partial<DownloadPreferences>): Promise<void> {
   writes = writes.then(async () => {
     try {
       await initialize()
-      await putPreferences(overServer(next, fields))
+      const body: Partial<DownloadPreferences> = overServer(next, fields)
+      // The server keeps its PyPI mirror when none is sent, so a page that
+      // did not change it cannot overwrite one chosen in another window.
+      if (!fields.has('specified_pypi_source_id')) delete body.specified_pypi_source_id
+      await putPreferences(body)
       saveFailed.value = false
     } catch (error) {
       log.warn('saving download preferences failed', error)

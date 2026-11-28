@@ -16,7 +16,7 @@ from pathlib import Path
 import threading
 import time
 from typing import Any, Literal
-from urllib.parse import urlparse
+from urllib.parse import urlparse, urlsplit
 
 from plugin.logging_config import get_logger
 from plugin.server.infrastructure.package_download import package_http_client, run_file_operation
@@ -96,8 +96,10 @@ class SourceFamily:
             return base + url
         # Compared as parsed paths, so a URL the matcher accepts with an
         # explicit default port (https://pypi.org:443/...) rewrites too.
-        prefix = urlparse(self.sources[0][1]).path
-        parsed = urlparse(url)
+        # urlsplit, not urlparse: urlparse would split ";params" off the last
+        # path segment and the rewrite would drop them.
+        prefix = urlsplit(self.sources[0][1]).path
+        parsed = urlsplit(url)
         if not (self.matches(url) and parsed.path.startswith(prefix)):
             raise ValueError(f"{url!r} is not under {self.sources[0][1]!r}")
         rewritten = base + parsed.path[len(prefix):]
@@ -596,8 +598,19 @@ async def select_pypi_index_url(preferences: DownloadPreferences | None = None) 
     except Exception as exc:  # CancelledError is not an Exception and still propagates.
         # Choosing a mirror must not fail the install: rank on what is known.
         logger.warning("PyPI index probe could not run: {!r}", exc)
-    best, _ = _rank(list(PYPI_FAMILY.sources))[0]
+    # uv gets this one index and nothing to fall back to, so a route whose
+    # latest probe failed is left out while any route last answered: its
+    # failure penalty decays within hours, well before the next probe.
+    _ensure_loaded()
+    candidates = [source for source in PYPI_FAMILY.sources if _last_answered(source[0])]
+    best, _ = _rank(candidates or list(PYPI_FAMILY.sources))[0]
     return pypi_index_url(best)
+
+
+def _last_answered(source_id: str) -> bool:
+    stats = _routes.get(source_id)
+    # A failure moves ``updated`` past ``measured``; a success sets both.
+    return stats is not None and stats.measured > 0 and stats.measured >= stats.updated
 
 
 def _pypi_probe_due(now: float) -> bool:
@@ -624,16 +637,26 @@ def _probe_lock() -> asyncio.Lock:
 
 async def refresh_pypi_routes() -> None:
     """Probe the PyPI routes if that is due; concurrent callers share one probe."""
-    global _last_pypi_probe
     async with _probe_lock():
         if not _pypi_probe_due(time.time()):
             return
         generation = route_generation()
-        observations = await _probe_pypi_routes()
-        # A reset during the probe drops its observations below; it must not
-        # count as a probe either, or the next caller would skip probing.
-        if generation == route_generation():
-            _last_pypi_probe = time.time()
+
+        def stamp() -> None:
+            # A reset during the probe drops its observations below; it must
+            # not count as a probe either, or the next caller would skip probing.
+            global _last_pypi_probe
+            if generation == route_generation():
+                _last_pypi_probe = time.time()
+
+        try:
+            observations = await _probe_pypi_routes()
+        except Exception:
+            # A probe that could not start (no HTTP client, say) still waits
+            # out the retry interval. A cancelled one does not count.
+            stamp()
+            raise
+        stamp()
         await commit_route_observations(observations, generation)
 
 

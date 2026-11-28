@@ -73,8 +73,8 @@ describe('server download preferences', () => {
     await mirror.ensureDownloadPreferences()
 
     expect(putBodies()).toEqual([
-      { mode: 'specified', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-tuna' },
-      { mode: 'specified', specified_source_id: 'cdn-gh-proxy-org', specified_pypi_source_id: 'pypi-tuna' },
+      { mode: 'specified', specified_source_id: 'gh-proxy-com' },
+      { mode: 'specified', specified_source_id: 'cdn-gh-proxy-org' },
     ])
     expect(mirror.mode.value).toBe('specified')
     expect(mirror.specifiedSourceId.value).toBe('cdn-gh-proxy-org')
@@ -132,8 +132,8 @@ describe('server download preferences', () => {
 
     expect(installed).toBe(true)
     expect(putBodies()).toEqual([
-      { mode: 'direct', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-tuna' },
-      { mode: 'specified', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-tuna' },
+      { mode: 'direct', specified_source_id: 'gh-proxy-com' },
+      { mode: 'specified', specified_source_id: 'gh-proxy-com' },
     ])
   })
 
@@ -160,8 +160,8 @@ describe('server download preferences', () => {
     await expect(mirror.ensureDownloadPreferences()).resolves.toBeUndefined()
 
     expect(putBodies()).toEqual([
-      { mode: 'direct', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-tuna' },
-      { mode: 'direct', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-tuna' },
+      { mode: 'direct', specified_source_id: 'gh-proxy-com' },
+      { mode: 'direct', specified_source_id: 'gh-proxy-com' },
     ])
     expect(mirror.saveFailed.value).toBe(false)
   })
@@ -212,7 +212,7 @@ describe('server download preferences', () => {
     await ready
 
     expect(putBodies()).toEqual([
-      { mode: 'direct', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-ustc' },
+      { mode: 'direct', specified_source_id: 'gh-proxy-com' },
     ])
     expect(mirror.mode.value).toBe('direct')
     expect(mirror.specifiedPypiSourceId.value).toBe('pypi-ustc')
@@ -229,7 +229,7 @@ describe('server download preferences', () => {
     await expect(mirror.ensureDownloadPreferences()).resolves.toBeUndefined()
 
     expect(putBodies()).toEqual([
-      { mode: 'direct', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-ustc' },
+      { mode: 'direct', specified_source_id: 'gh-proxy-com' },
     ])
     expect(mirror.specifiedPypiSourceId.value).toBe('pypi-ustc')
   })
