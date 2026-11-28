@@ -70,4 +70,5 @@ def test_fresh_is_passed_through_to_the_remote_read(monkeypatch, tmp_path):
     # The page shows the server's quoted push command rather than building one.
     assert result["repository"]["push_command"] == "git push -u origin HEAD"
     assert result["repository"]["branch_argument"] == "main"
+    assert result["repository"]["upstream_argument"] is None
     assert isinstance(result["plugin_dir_argument"], str)

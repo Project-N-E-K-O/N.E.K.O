@@ -173,7 +173,7 @@ const messages: AuthoringMessages = {
   publishRepoNotPublic: 'GitHub 仓库必须存在且公开。',
   publishRepoUncommitted: '工作区有未提交的修改，请先提交。',
   publishRepoUnpushed: 'HEAD 尚未推送，请运行 {command}。',
-  publishRepoUpstreamUnsafe: 'HEAD 尚未推送到 {upstream}，而这个分支名无法安全地输入终端；请改为推送到名字普通的 origin 分支。',
+  publishRepoUpstreamUnsafe: 'HEAD 尚未推送到它跟踪的 origin 分支，而这个分支名无法安全地输入终端；请改为推送到名字普通的 origin 分支。',
   publishGuideBranchUnsafe: '当前分支名无法安全地输入终端。请先用 git branch -m 把分支改成普通名字（字母、数字、- 和 /），再运行这些命令。',
   publishGuideDirUnsafe: '插件文件夹的路径无法安全地输入终端。请把文件夹改名或挪到普通路径下，再运行这条命令。',
   publishVerifyPassed: '标准验证工作流已在此提交上通过。',

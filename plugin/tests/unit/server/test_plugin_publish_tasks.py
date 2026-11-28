@@ -516,9 +516,9 @@ def test_the_gate_never_puts_an_unquotable_name_next_to_its_command(monkeypatch,
     with pytest.raises(ServerDomainError) as caught:
         tasks._local_gate("p", "github")
     assert caught.value.message.endswith(
-        "HEAD is not pushed to origin/a%PATH%&calc&; push to an origin branch whose name a terminal can take literally"
+        "HEAD is not pushed to its origin branch; push to an origin branch whose name a terminal can take literally"
     )
-
+    assert "calc" not in caught.value.message
 
 
 @pytest.mark.parametrize(
@@ -560,6 +560,7 @@ def test_the_gate_leaves_an_unquotable_name_out_of_the_push_hint(monkeypatch, tm
     assert caught.value.message.endswith(expected)
     assert "calc" not in caught.value.message
 
+
 @pytest.mark.parametrize(
     ("state", "expected"),
     [
@@ -594,12 +595,17 @@ def test_the_status_never_holds_a_raw_name_a_shell_would_run(monkeypatch, window
         # Nothing keeps these literal in both cmd and PowerShell: no command
         # and no placeholder to fill in by hand.
         assert same["branch_argument"] is None
+        assert same["upstream_argument"] is None
         assert other["push_command"] is None
     else:
         assert same["branch_argument"] == shlex.quote(branch)
+        assert same["upstream_argument"] == shlex.quote(f"origin/{branch}")
         assert other["push_command"] == f"git push origin {shlex.quote(f'HEAD:refs/heads/{branch}')}"
     assert not {"push_fill_in", "branch_fill_in", "set_upstream_command"} & same.keys()
     assert repository_status(RepoState(**{**_READY, "branch": None, "detached": True}))["branch_argument"] is None
+    plain = repository_status(RepoState(**_READY))
+    assert plain["upstream_argument"] == "origin/main"
+    assert repository_status(RepoState(**{**_READY, "upstream": None}))["upstream_argument"] is None
 
 
 @pytest.mark.skipif(shutil.which("git") is None, reason="git is not installed")

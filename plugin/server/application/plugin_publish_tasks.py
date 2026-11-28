@@ -151,8 +151,8 @@ def _push_blockers(state: RepoState) -> list[str]:
             return [f"the current branch does not track a branch on origin; {run}"]
         return [f"branch {branch_arg} tracks {upstream_arg}, which is not on origin; {run}"]
     if command is None:
-        # No command to paste beside the name, which says what to rename.
-        return [f"HEAD is not pushed to {state.upstream}; {run}"]
+        # Other reasons (a setup-repo command) may join this one in a message.
+        return [f"HEAD is not pushed to its origin branch; {run}"]
     if upstream_arg is None:
         return [f"HEAD is not pushed yet; {run}"]
     return [f"HEAD is not pushed to {upstream_arg}; {run}"]

@@ -179,7 +179,7 @@ const messages: AuthoringMessages = {
   publishRepoNotPublic: 'GitHub 저장소가 존재하고 공개되어 있어야 합니다.',
   publishRepoUncommitted: '작업 트리에 커밋되지 않은 변경 사항이 있습니다. 먼저 커밋하세요.',
   publishRepoUnpushed: 'HEAD가 아직 푸시되지 않았습니다. {command}을(를) 실행하세요.',
-  publishRepoUpstreamUnsafe: 'HEAD가 {upstream}에 푸시되지 않았지만, 이 브랜치 이름은 터미널에 안전하게 입력할 수 없습니다. 일반적인 이름의 origin 브랜치로 푸시하세요.',
+  publishRepoUpstreamUnsafe: 'HEAD가 추적 중인 origin 브랜치에 푸시되지 않았지만, 이 브랜치 이름은 터미널에 안전하게 입력할 수 없습니다. 일반적인 이름의 origin 브랜치로 푸시하세요.',
   publishGuideBranchUnsafe: '현재 브랜치 이름은 터미널에 안전하게 입력할 수 없습니다. 이 명령들을 실행하기 전에 git branch -m으로 브랜치 이름을 일반적인 이름(영문자, 숫자, -, /)으로 바꾸세요.',
   publishGuideDirUnsafe: '플러그인 폴더 경로는 터미널에 안전하게 입력할 수 없습니다. 폴더 이름을 바꾸거나 일반적인 경로로 옮긴 뒤 이 명령을 실행하세요.',
   publishVerifyPassed: '표준 검증 워크플로가 이 커밋에서 통과했습니다.',

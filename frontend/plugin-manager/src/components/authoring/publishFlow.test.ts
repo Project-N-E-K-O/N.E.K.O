@@ -343,10 +343,7 @@ describe('publishFlow', () => {
     // The server sends no command rather than a placeholder with the raw name.
     const repository = { upstream: 'origin/a%PATH%&calc&', head_pushed: false, push_command: null }
     const flow = flowOf({ status: status({ repository }), submission: approved(), task: null })
-    expect(step(flow, 'repository').detail).toEqual({
-      key: 'publishRepoUpstreamUnsafe',
-      params: { upstream: 'origin/a%PATH%&calc&' },
-    })
+    expect(step(flow, 'repository').detail).toEqual({ key: 'publishRepoUpstreamUnsafe' })
   })
 
   it('passes the full pushed HEAD to the submission', () => {

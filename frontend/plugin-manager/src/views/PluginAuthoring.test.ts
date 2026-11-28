@@ -1252,7 +1252,7 @@ describe('authoring workbench backed by the server project list', () => {
       publishStatus({
         repository: { upstream: 'origin/a%PATH%&calc&', head_pushed: false, push_command: null },
       }),
-      'HEAD is not pushed to origin/a%PATH%&calc&, and that branch name cannot be typed safely into a terminal; push to an origin branch with a plain name instead.',
+      'HEAD is not pushed to its origin branch, and that branch name cannot be typed safely into a terminal; push to an origin branch with a plain name instead.',
     ],
     [
       'HEAD is detached',

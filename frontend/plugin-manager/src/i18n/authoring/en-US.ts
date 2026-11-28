@@ -184,7 +184,7 @@ const messages = {
   publishRepoNotPublic: 'The GitHub repository must exist and be public.',
   publishRepoUncommitted: 'The working tree has uncommitted changes; commit them first.',
   publishRepoUnpushed: 'HEAD is not pushed yet; run {command}.',
-  publishRepoUpstreamUnsafe: 'HEAD is not pushed to {upstream}, and that branch name cannot be typed safely into a terminal; push to an origin branch with a plain name instead.',
+  publishRepoUpstreamUnsafe: 'HEAD is not pushed to its origin branch, and that branch name cannot be typed safely into a terminal; push to an origin branch with a plain name instead.',
   publishGuideBranchUnsafe: 'The current branch name cannot be typed safely into a terminal. Rename the branch to a plain name (letters, digits, - and /) with git branch -m before running these commands.',
   publishGuideDirUnsafe: 'The path of the plugin folder cannot be typed safely into a terminal. Rename or move the folder to a plain path, then run this command.',
   publishVerifyPassed: 'The standard verify workflow passed on this commit.',

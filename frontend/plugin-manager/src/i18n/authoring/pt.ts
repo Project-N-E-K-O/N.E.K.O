@@ -182,7 +182,7 @@ const messages: AuthoringMessages = {
   publishRepoNotPublic: 'O repositório do GitHub deve existir e ser público.',
   publishRepoUncommitted: 'A árvore de trabalho tem alterações não confirmadas; confirme-as primeiro.',
   publishRepoUnpushed: 'O HEAD ainda não foi enviado; execute {command}.',
-  publishRepoUpstreamUnsafe: 'O HEAD não foi enviado para {upstream}, e esse nome de branch não pode ser digitado com segurança em um terminal; envie-o para uma branch de origin com um nome simples.',
+  publishRepoUpstreamUnsafe: 'O HEAD não foi enviado para a sua branch de origin, e esse nome de branch não pode ser digitado com segurança em um terminal; envie-o para uma branch de origin com um nome simples.',
   publishGuideBranchUnsafe: 'O nome da branch atual não pode ser digitado com segurança em um terminal. Renomeie a branch para um nome simples (letras, dígitos, - e /) com git branch -m antes de executar estes comandos.',
   publishGuideDirUnsafe: 'O caminho da pasta do plugin não pode ser digitado com segurança em um terminal. Renomeie a pasta ou mova-a para um caminho simples e depois execute este comando.',
   publishVerifyPassed: 'O fluxo de verificação padrão passou neste commit.',

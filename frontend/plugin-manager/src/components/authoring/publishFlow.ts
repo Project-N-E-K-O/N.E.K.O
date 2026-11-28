@@ -158,7 +158,7 @@ function localRepositoryProblem(status: PublishStatus): FlowMessage | null {
     // Quoted by the server for the shell; never built here. None for an
     // origin branch no quoting keeps literal: no command to paste then.
     const command = repo.push_command
-    if (!command) return message('publishRepoUpstreamUnsafe', { upstream: repo.upstream ?? '' })
+    if (!command) return message('publishRepoUpstreamUnsafe')
     // Names beside the command are the quoted ones too; a name no quoting
     // keeps literal is left out of the sentence.
     const branch = repo.branch_argument
