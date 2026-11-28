@@ -198,23 +198,30 @@ def read_preferences() -> tuple[DownloadPreferences, bool]:
     """
     try:
         raw = read_json_tolerating_replace(preferences_path())
-        preferences = validate_preferences(raw["mode"], raw["specified_source_id"])
-        pypi_source_id = raw.get("specified_pypi_source_id")
     except FileNotFoundError:
         return DownloadPreferences(), False
     # Any other OSError propagates.
-    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+    except ValueError as exc:
         logger.warning("ignoring invalid package download preferences: {}", exc)
         return DownloadPreferences(), False
+    # Read on its own, so an invalid GitHub choice does not cost a valid
+    # PyPI one (a save that leaves the PyPI mirror out keeps it).
+    pypi = DownloadPreferences().specified_pypi_source_id
+    pypi_source_id = raw.get("specified_pypi_source_id") if isinstance(raw, dict) else None
     if pypi_source_id is not None:
         try:
-            preferences = DownloadPreferences(
-                mode=preferences.mode, specified_source_id=preferences.specified_source_id,
-                specified_pypi_source_id=PYPI_FAMILY.resolve_mirror_id(pypi_source_id),
-            )
+            pypi = PYPI_FAMILY.resolve_mirror_id(pypi_source_id)
         except (ValueError, TypeError) as exc:
             logger.warning("ignoring invalid PyPI index preference: {}", exc)
-    return preferences, True
+    try:
+        preferences = validate_preferences(raw["mode"], raw["specified_source_id"])
+    except (ValueError, KeyError, TypeError, AttributeError) as exc:
+        logger.warning("ignoring invalid package download preferences: {}", exc)
+        return DownloadPreferences(specified_pypi_source_id=pypi), False
+    return DownloadPreferences(
+        mode=preferences.mode, specified_source_id=preferences.specified_source_id,
+        specified_pypi_source_id=pypi,
+    ), True
 
 
 def validate_preferences(
@@ -267,6 +274,10 @@ class RouteStats:
     # When a transfer or probe last measured this route; a failure only
     # moves ``updated``. Files from before this field read it as never.
     measured: float = 0.0
+    # Whether the latest observation was a measurement rather than a failure.
+    # Kept explicitly: comparing ``measured`` with ``updated`` cannot tell
+    # once the clock was set back or a reload capped ``updated``.
+    answered: bool = False
 
 
 @dataclass(frozen=True)
@@ -355,6 +366,10 @@ def _parse_route(source_id: str, values: Any, now: float) -> RouteStats:
     # A stamp past the clock is not capped to "just now" like ``updated``,
     # which would make it look fresh after the clock was set back.
     measured = _sample(values.get("measured"), math.inf, allow_zero=True) or 0.0
+    answered = values.get("answered")
+    if not isinstance(answered, bool):
+        # A file from before the flag: the raw stamps still tell.
+        answered = measured > 0 and measured >= _finite(values.get("updated", 0.0), "updated")
     if measured > now:
         measured = 0.0
     samples = values.get("samples", 0)
@@ -367,6 +382,7 @@ def _parse_route(source_id: str, values: Any, now: float) -> RouteStats:
         samples=min(_MAX_SAMPLES, max(0, int(_finite(samples, "samples")))),
         updated=updated,
         measured=measured,
+        answered=answered,
     )
 
 
@@ -478,15 +494,13 @@ def _record(observation: RouteObservation, now: float) -> None:
     stats.failures *= _decay(now - stats.updated, _FAILURE_HALF_LIFE)
     latency = _sample(observation.latency, _MAX_LATENCY, allow_zero=True)
     throughput = _sample(observation.throughput, _MAX_THROUGHPUT)
-    if observation.failed and stats.measured >= now:
-        # The clock went back past the last success: ``updated`` alone can no
-        # longer tell this failure is the latest observation. A measurement
-        # from the future is not trusted anywhere else either.
-        stats.measured = 0.0
     stats.latency = _blend(stats.latency, latency)
     stats.throughput = _blend(stats.throughput, throughput)
-    if not observation.failed and (latency is not None or throughput is not None):
+    if observation.failed:
+        stats.answered = False
+    elif latency is not None or throughput is not None:
         stats.measured = now
+        stats.answered = True
     stats.failures = min(_MAX_FAILURES, stats.failures + (1.0 if observation.failed else 0.0))
     stats.samples = min(_MAX_SAMPLES, stats.samples + 1)
     stats.updated = now
@@ -625,8 +639,7 @@ async def select_pypi_index_url(preferences: DownloadPreferences | None = None) 
 
 def _last_answered(source_id: str) -> bool:
     stats = _routes.get(source_id)
-    # A failure moves ``updated`` past ``measured``; a success sets both.
-    return stats is not None and stats.measured > 0 and stats.measured >= stats.updated
+    return stats is not None and stats.answered and stats.measured > 0
 
 
 def _pypi_probe_due(now: float) -> bool:
@@ -634,12 +647,12 @@ def _pypi_probe_due(now: float) -> bool:
     if _last_pypi_probe is not None and 0 <= now - _last_pypi_probe < PYPI_PROBE_RETRY_SECONDS:
         return False
     _ensure_loaded()
-    # Only a route that answered counts: a probe that failed everywhere
-    # (offline, say) is retried after the retry interval, even when older
-    # measurements are still kept for ranking.
+    # Only a route whose latest probe answered counts: a probe that failed
+    # everywhere (offline, say) is retried after the retry interval, even
+    # when older measurements are still kept for ranking. As above, one
+    # stamped in the future does not count either.
     measured = max((stats.measured for key, _ in PYPI_FAMILY.sources
-                    if (stats := _routes.get(key)) is not None), default=0.0)
-    # As above: a measurement stamped in the future does not stay fresh.
+                    if _last_answered(key) and (stats := _routes[key]).measured <= now), default=0.0)
     return not 0 <= now - measured < PYPI_PROBE_FRESH_SECONDS
 
 

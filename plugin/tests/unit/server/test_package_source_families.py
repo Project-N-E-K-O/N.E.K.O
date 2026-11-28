@@ -485,3 +485,73 @@ async def test_a_failure_after_the_clock_went_back_still_counts_as_the_latest(in
     now[0] += 2 * 3600
     assert await sources.select_pypi_index_url(sources.DownloadPreferences()) != (
         "https://pypi.tuna.tsinghua.edu.cn/simple")
+
+
+async def test_routes_that_last_failed_do_not_keep_the_family_fresh_after_the_clock_went_back(index, monkeypatch):
+    now = [1_000_000.0]
+    patch_module_clock(monkeypatch, sources, time=lambda: now[0])
+    start = now[0]
+    await sources.select_pypi_index_url(sources.DownloadPreferences())
+    now[0] += sources.PYPI_PROBE_FRESH_SECONDS + 60
+    index.fail = set(PYPI_IDS)
+    await sources.select_pypi_index_url(sources.DownloadPreferences())
+    assert len(index.requests) == 10
+    now[0] = start + 3600  # set back: the retry guard no longer holds
+    index.fail = set()
+    await sources.select_pypi_index_url(sources.DownloadPreferences())
+    assert len(index.requests) == 15
+
+
+def test_whether_a_route_last_answered_survives_a_reload_that_caps_its_stamp(monkeypatch):
+    success = 1_000_000.0
+    sources._record(sources.RouteObservation("pypi-tuna", latency=0.1), success)
+    sources._record(sources.RouteObservation("pypi-tuna", failed=True), success + 50)
+    sources._record(sources.RouteObservation("pypi-ustc", latency=0.1), success + 50)
+    sources.route_stats_path().write_text(json.dumps({"routes": {
+        key: dataclasses.asdict(sources._routes[key]) for key in ("pypi-tuna", "pypi-ustc")} | {
+        # From before the flag: told by the raw stamps.
+        "pypi-aliyun": {"latency": 0.1, "samples": 2, "updated": success + 50, "measured": success},
+        "pypi-tencent": {"latency": 0.1, "samples": 1, "updated": success, "measured": success},
+    }}), encoding="utf-8")
+    # Reloaded with the clock exactly at the success: updated is capped to it.
+    patch_module_clock(monkeypatch, sources, time=lambda: success)
+    sources._routes.clear()
+    monkeypatch.setattr(sources, "_loaded", False)
+    sources._ensure_loaded()
+    assert sources._routes["pypi-tuna"].updated == sources._routes["pypi-tuna"].measured == success
+    assert not sources._last_answered("pypi-tuna")
+    assert not sources._last_answered("pypi-aliyun")
+    assert sources._last_answered("pypi-tencent")
+    assert not sources._last_answered("pypi-ustc"), "a measurement from the future is not trusted"
+
+
+async def test_an_invalid_github_choice_keeps_a_valid_saved_pypi_mirror():
+    sources.preferences_path().write_text(json.dumps({
+        "mode": "sometimes", "specified_source_id": "gh-proxy-com", "specified_pypi_source_id": "pypi-ustc",
+    }), encoding="utf-8")
+    assert sources.load_preferences() == (sources.DownloadPreferences(specified_pypi_source_id="pypi-ustc"), False)
+    app = FastAPI()
+    app.include_router(bridge.router)
+    params = {"token": bridge.get_bridge_token()}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://local") as client:
+        saved = await client.put("/market/download-preferences", params=params, json={
+            "mode": "direct", "specified_source_id": "gh-proxy-com",
+        })
+    assert saved.json()["specified_pypi_source_id"] == "pypi-ustc"
+    assert sources.load_preferences() == (sources.DownloadPreferences(
+        mode="direct", specified_pypi_source_id="pypi-ustc"), True)
+
+
+@pytest.mark.parametrize("content", ["[1, 2]", "not json", '{"specified_pypi_source_id": ["pypi-ustc"]}'])
+def test_unusable_preference_files_read_as_unconfigured_defaults(content):
+    sources.preferences_path().write_text(content, encoding="utf-8")
+    assert sources.load_preferences() == (sources.DownloadPreferences(), False)
+
+
+async def test_a_future_measurement_does_not_hide_a_fresh_one(index, monkeypatch):
+    now = [1_000_000.0]
+    patch_module_clock(monkeypatch, sources, time=lambda: now[0])
+    sources._record(sources.RouteObservation("pypi-tuna", latency=0.1), now[0] + 3600)
+    sources._record(sources.RouteObservation("pypi-ustc", latency=0.1), now[0])
+    await sources.select_pypi_index_url(sources.DownloadPreferences())
+    assert index.requests == [], "the fresh measurement still holds off probing"
