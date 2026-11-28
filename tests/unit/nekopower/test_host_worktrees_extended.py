@@ -4536,6 +4536,9 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
     (wt_crash.path / "img.bin").write_bytes(b"\x00manual-edit")
     meta_crash = _copy_trees.copy_meta_dir(wt_crash.path)
     pending_crash = meta_crash / "pending"
+    actual_merge_id = json.loads(
+        (meta_crash / "conflicts" / "unresolved.json").read_text(encoding="utf-8")
+    )["entries"]["img.bin"]["merge_id"]
     # 1a. Out-of-copy uncommitted crash: backup survives advance_copy_baseline and restores cleanly on retry.
     tx_dir = pending_crash / "resolve-bak-simulatedcrash"
     tx_dir.mkdir(parents=True, exist_ok=True)
@@ -4545,6 +4548,7 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
             {
                 "status": "in_progress",
                 "path": "img.bin",
+                "merge_id": actual_merge_id,
                 "choose": "project",
                 "copy_path": str(wt_crash.path),
                 "target_backup": {"rel": "img.bin", "backup": str(tx_dir / "target"), "in_copy": False},
@@ -4581,6 +4585,7 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
             {
                 "status": "in_progress",
                 "path": "img.bin",
+                "merge_id": actual_merge_id,
                 "choose": "project",
                 "copy_path": str(wt_crash.path),
                 "target_backup": {"rel": "img.bin", "backup": str(target_bak), "in_copy": True},
@@ -4596,7 +4601,30 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
     assert (wt_crash.path / "img.bin.nekopower-conflict").read_bytes() == b"\x00proj"
     assert not target_bak.exists() and not sidecar_bak.exists() and not tx_xdev.exists()
 
-    # 1c. Ambiguous crash (both copy/img.bin AND backup exist) refuses to overwrite and fails closed.
+    # 1c. Stale transaction with the same path but a DIFFERENT merge_id is cleaned as obsolete and
+    #     never restored into the newer conflict round.
+    tx_stale = pending_crash / "resolve-bak-simulatedstale"
+    tx_stale.mkdir(parents=True, exist_ok=True)
+    (tx_stale / "target").write_bytes(b"\x00stale-round-bytes")
+    (tx_stale / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "merge_id": "different-earlier-merge-id",
+                "choose": "project",
+                "copy_path": str(wt_crash.path),
+                "target_backup": {"rel": "img.bin", "backup": str(tx_stale / "target"), "in_copy": False},
+                "sidecar_backups": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt_crash.path)
+    assert (wt_crash.path / "img.bin").read_bytes() == b"\x00manual-edit"
+    assert not tx_stale.exists()
+
+    # 1d. Ambiguous crash (both copy/img.bin AND backup exist for current merge_id) fails closed.
     tx_ambig = pending_crash / "resolve-bak-simulatedambig"
     tx_ambig.mkdir(parents=True, exist_ok=True)
     (tx_ambig / "target").write_bytes(b"\x00older-backup")
@@ -4605,6 +4633,7 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
             {
                 "status": "in_progress",
                 "path": "img.bin",
+                "merge_id": actual_merge_id,
                 "choose": "project",
                 "copy_path": str(wt_crash.path),
                 "target_backup": {"rel": "img.bin", "backup": str(tx_ambig / "target"), "in_copy": False},
@@ -4802,3 +4831,165 @@ async def test_round24_prepare_and_resolve_rollback_reject_linked_ancestors(
     assert _copy_trees._has_incomplete_rollback(meta_dir) is True
     _copy_trees.remove_dir_link(wt.path / "sub")
     await mgr.remove(wt)
+
+
+async def test_round26_coderabbit_and_codex_final_hardening(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-26 fixes: EIO-safe absence/unresolved checks, tracked cross-device temp cleanup, materialization undo-failure journaling, and pre-existing empty project dirs."""
+    mgr = WorktreeManager()
+
+    # 1. Transient I/O error on lstat / unresolved.json read never falsely clears rollback_incomplete.json
+    #    or deletes an uncommitted target backup.
+    proj_io = tmp_path / "r26_io_err"
+    (proj_io / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_io / "img.bin").write_bytes(b"\x00base")
+    wt_io = await mgr.create(proj_io, tmp_path / "copies" / "r26_io")
+    (proj_io / "img.bin").write_bytes(b"\x00proj")
+    (wt_io.path / "img.bin").write_bytes(b"\x00copy")
+    wt_io = await mgr.prepare_conflicts(wt_io, await mgr.merge_back(wt_io))
+    meta_io = _copy_trees.copy_meta_dir(wt_io.path)
+    merge_id_io = json.loads((meta_io / "conflicts" / "unresolved.json").read_text(encoding="utf-8"))["entries"][
+        "img.bin"
+    ]["merge_id"]
+    tx_io = meta_io / "pending" / "resolve-bak-ioerr"
+    tx_io.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(wt_io.path / "img.bin"), str(tx_io / "target"))
+    (tx_io / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "merge_id": merge_id_io,
+                "choose": "project",
+                "copy_path": str(wt_io.path),
+                "target_backup": {"rel": "img.bin", "backup": str(tx_io / "target"), "in_copy": False},
+                "sidecar_backups": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    orig_open = open
+
+    def fail_unresolved_open(file: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(file).endswith("unresolved.json"):
+            raise OSError(errno.EIO, "simulated transient EIO")
+        return orig_open(file, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr("builtins.open", fail_unresolved_open)
+        _copy_trees.recover_copy_conflict_resolutions(wt_io.path)
+    assert (tx_io / "target").read_bytes() == b"\x00copy"
+    assert _copy_trees._has_incomplete_rollback(meta_io) is True
+
+    # Also verify _is_definitely_absent returns False on transient EIO instead of treating as absent.
+    orig_lstat = os.lstat
+
+    def fail_lstat_eio(path: Any, *args: Any, **kwargs: Any) -> Any:
+        if str(path).endswith(".bak"):
+            raise OSError(errno.EIO, "simulated lstat EIO")
+        return orig_lstat(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "lstat", fail_lstat_eio)
+        assert _copy_trees._is_definitely_absent(str(wt_io.path / "fake.bak")) is False
+    # Clean recovery once transient EIO clears.
+    _copy_trees.recover_copy_conflict_resolutions(wt_io.path)
+    assert (wt_io.path / "img.bin").read_bytes() == b"\x00copy"
+    assert not tx_io.exists()
+    await mgr.remove(wt_io)
+
+    # 2. Cross-device fallback `.tmp` tracked in `temp_files` is cleaned on recovery (and blocks
+    #    clearing the marker while unremovable).
+    proj_tmp = tmp_path / "r26_tmp_tx"
+    (proj_tmp / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_tmp / "img.bin").write_bytes(b"\x00base")
+    wt_tmp = await mgr.create(proj_tmp, tmp_path / "copies" / "r26_tmp")
+    (proj_tmp / "img.bin").write_bytes(b"\x00proj")
+    (wt_tmp.path / "img.bin").write_bytes(b"\x00copy")
+    wt_tmp = await mgr.prepare_conflicts(wt_tmp, await mgr.merge_back(wt_tmp))
+    meta_tmp = _copy_trees.copy_meta_dir(wt_tmp.path)
+    merge_id_tmp = json.loads((meta_tmp / "conflicts" / "unresolved.json").read_text(encoding="utf-8"))["entries"][
+        "img.bin"
+    ]["merge_id"]
+    tx_tmp = meta_tmp / "pending" / "resolve-bak-tmpcrash"
+    tx_tmp.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(wt_tmp.path / "img.bin"), str(tx_tmp / "target"))
+    stray_tmp = wt_tmp.path / ".nekopower-straytmp.tmp"
+    stray_tmp.write_bytes(b"\x00partial-tmp")
+    (tx_tmp / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "merge_id": merge_id_tmp,
+                "choose": "project",
+                "copy_path": str(wt_tmp.path),
+                "target_backup": {"rel": "img.bin", "backup": str(tx_tmp / "target"), "in_copy": False},
+                "sidecar_backups": [],
+                "temp_files": [{"backup": str(stray_tmp), "in_copy": True}],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt_tmp.path)
+    assert (wt_tmp.path / "img.bin").read_bytes() == b"\x00copy"
+    assert not stray_tmp.exists() and not tx_tmp.exists()
+    await mgr.remove(wt_tmp)
+
+    # 3. _materialize_missing_children undo failure preserves rollback_incomplete.json with
+    #    unremoved_children instead of silently dropping rollback failure.
+    proj_mat = tmp_path / "r26_mat_undo"
+    _write(proj_mat / "d" / "a.txt", "base-a\n")
+    _write(proj_mat / "d" / "b.txt", "base-b\n")
+    wt_mat = await mgr.create(proj_mat, tmp_path / "copies" / "r26_mat")
+    _write(proj_mat / "d" / "a.txt", "proj-a\n")
+    shutil.rmtree(wt_mat.path / "d")
+    _write(wt_mat.path / "d", "copy-file-d\n")
+    wt_mat = await mgr.prepare_conflicts(wt_mat, await mgr.merge_back(wt_mat))
+    (wt_mat.path / "d" / "a.txt").unlink()
+    (wt_mat.path / "d" / "b.txt").unlink()
+    orig_atomic_copy = _copy_trees._atomic_copy_file
+    orig_remove = os.remove
+    copy_calls = {"n": 0}
+
+    def fail_second_child_copy(src_fs: str, dst_path: Path, **kw: Any) -> None:
+        copy_calls["n"] += 1
+        if copy_calls["n"] == 2:
+            raise OSError("simulated second child write failure")
+        orig_atomic_copy(src_fs, dst_path, **kw)
+
+    def fail_undo_a_remove(path: Any, *args: Any, **kwargs: Any) -> None:
+        if str(path).endswith("a.txt"):
+            raise PermissionError("simulated locked a.txt during undo")
+        orig_remove(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "_atomic_copy_file", fail_second_child_copy)
+        mp.setattr(os, "remove", fail_undo_a_remove)
+        with pytest.raises(WorktreeError, match="simulated second child write failure"):
+            await mgr.resolve_conflict(wt_mat, "d", choose="project")
+    meta_mat = _copy_trees.copy_meta_dir(wt_mat.path)
+    assert _copy_trees._has_incomplete_rollback(meta_mat) is True
+    markers = list((meta_mat / "pending").glob("resolve-bak-*/rollback_incomplete.json"))
+    assert len(markers) == 1
+    marker_data = json.loads(markers[0].read_text(encoding="utf-8"))
+    assert marker_data["status"] == "rollback_failed"
+    assert "d/a.txt" in marker_data.get("unremoved_children", [])
+    await mgr.remove(wt_mat)
+
+    # 4. Pre-existing empty directories in a non-git project are replicated into the working copy
+    #    so scripts writing into them succeed and land back cleanly.
+    proj_empty = tmp_path / "r26_empty_dirs"
+    _write(proj_empty / "run.py", "print('ok')\n")
+    (proj_empty / "data").mkdir(parents=True)
+    (proj_empty / "nested" / "logs").mkdir(parents=True)
+    wt_empty = await mgr.create(proj_empty, tmp_path / "copies" / "r26_empty")
+    assert (wt_empty.path / "data").is_dir()
+    assert (wt_empty.path / "nested" / "logs").is_dir()
+    assert await mgr.has_changes(wt_empty) is False
+    _write(wt_empty.path / "data" / "out.txt", "generated\n")
+    landed_empty = await mgr.merge_back(wt_empty)
+    assert landed_empty.status == "landed", landed_empty.detail
+    assert (proj_empty / "data" / "out.txt").read_text(encoding="utf-8") == "generated\n"
+    await mgr.remove(wt_empty)
