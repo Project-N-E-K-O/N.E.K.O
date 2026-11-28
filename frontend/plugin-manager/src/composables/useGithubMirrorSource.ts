@@ -118,6 +118,9 @@ const mode = ref<GithubMirrorMode>(cached.mode)
 const specifiedSourceId = ref<GithubProxySourceId>(cached.specified_source_id)
 const specifiedPypiSourceId = ref<PypiIndexSourceId>(cached.specified_pypi_source_id)
 const saveFailed = ref(false)
+/** The last save failed only because the server could not read its saved
+ *  setting. Installs still go ahead: the server then uses the defaults. */
+let failedUnreadable = false
 /** Set on the first edit, so a late server answer cannot revert the form. */
 let edited = false
 let initialization: Promise<void> | null = null
@@ -153,7 +156,12 @@ async function requestPreferences(init?: RequestInit): Promise<ServerDownloadPre
   const response = await fetchBridge('/market/download-preferences', init, {
     throwOnTransportError: true,
   })
-  if (!response?.ok) throw new Error('download_preferences_unavailable')
+  if (!response?.ok) {
+    if (response?.status === 503 && (await unreadableDetail(response))) {
+      throw new Error('download_preferences_unreadable')
+    }
+    throw new Error('download_preferences_unavailable')
+  }
   const value = (await response.json()) as Partial<ServerDownloadPreferences>
   if (!isMode(value.mode) || !isProxySourceId(value.specified_source_id)) {
     throw new Error('invalid_download_preferences')
@@ -163,6 +171,15 @@ async function requestPreferences(init?: RequestInit): Promise<ServerDownloadPre
     specified_source_id: value.specified_source_id,
     specified_pypi_source_id: pypiSourceIdOr(value.specified_pypi_source_id),
     configured: value.configured === true,
+  }
+}
+
+async function unreadableDetail(response: Response): Promise<boolean> {
+  try {
+    const body = (await response.json()) as { detail?: { code?: unknown } }
+    return body?.detail?.code === 'download_preferences_unreadable'
+  } catch {
+    return false
   }
 }
 
@@ -221,9 +238,11 @@ function save(patch: Partial<DownloadPreferences>): Promise<void> {
         cachePreferences(current())
       }
       saveFailed.value = false
+      failedUnreadable = false
     } catch (error) {
       log.warn('saving download preferences failed', error)
       saveFailed.value = true
+      failedUnreadable = error instanceof Error && error.message === 'download_preferences_unreadable'
     }
   })
   return writes
@@ -264,7 +283,9 @@ async function ensureDownloadPreferences(): Promise<void> {
     void save(retry)
     await settleWrites()
   }
-  if (saveFailed.value) throw new Error('download_preferences_save_failed')
+  // An unreadable saved setting does not block installs, as before saves
+  // refused to write over it: the server installs with the defaults.
+  if (saveFailed.value && !failedUnreadable) throw new Error('download_preferences_save_failed')
   await initialize()
 }
 

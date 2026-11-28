@@ -213,6 +213,8 @@ async def test_a_save_without_a_pypi_mirror_is_refused_while_the_file_is_unreada
             "mode": "direct", "specified_source_id": "gh-proxy-org",
         })
         assert refused.status_code == 503
+        # The plugin manager tells this apart from other failures by the code.
+        assert refused.json()["detail"]["code"] == "download_preferences_unreadable"
         assert sources.preferences_path().read_bytes() == saved
         # A page that sends every field states the whole choice and is saved.
         complete = await client.put("/market/download-preferences", params=params, json={

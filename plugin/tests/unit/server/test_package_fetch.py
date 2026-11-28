@@ -545,3 +545,29 @@ def test_a_loop_closed_before_the_transfer_starts_is_unavailable(tmp_path):
     loop.close()  # Closed between package_loop() and the submission.
     with pytest.raises(fetch.PackageLoopUnavailable):
         fetch._supervise(loop, lambda: asyncio.sleep(0), lambda: None, lambda: None, 10.0)
+
+
+@pytest.mark.parametrize("damage", ["corrupt", "unreadable"])
+def test_a_damaged_preference_file_downloads_over_the_default_routes(tmp_path, network, monkeypatch, damage):
+    path = tmp_path / "market-download.json"
+    path.write_text('{"mode": "direct", "specified_source_id"' if damage == "corrupt" else json.dumps(
+        {"mode": "direct", "specified_source_id": "gh-proxy-com"}), encoding="utf-8")
+    saved = path.read_bytes()
+    if damage == "unreadable":
+        def unreadable(_path):
+            raise PermissionError(13, "Permission denied", str(_path))
+
+        monkeypatch.setattr(sources, "read_json_tolerating_replace", unreadable)
+    used = []
+    candidates = fetch.download_candidates
+
+    def spy(url, preferences):
+        used.append(preferences)
+        return candidates(url, preferences)
+
+    monkeypatch.setattr(fetch, "download_candidates", spy)
+    for host in ("github.com", *MIRROR_HOSTS.values()):
+        network.handlers[host] = ok()
+    assert get(tmp_path).path.read_bytes() == BODY
+    assert used == [sources.DownloadPreferences()]
+    assert path.read_bytes() == saved, "the damaged file is not written back"

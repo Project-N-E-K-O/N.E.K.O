@@ -156,6 +156,33 @@ describe('server download preferences', () => {
     expect(mirror.saveFailed.value).toBe(true)
   })
 
+  it('lets installation go ahead when the server cannot read its saved setting', async () => {
+    const unreadable = {
+      ok: false,
+      status: 503,
+      json: async () => ({ detail: { code: 'download_preferences_unreadable' } }),
+    } as Response
+    vi.mocked(fetchBridge).mockResolvedValueOnce(reply(preferences)).mockResolvedValue(unreadable)
+    const mirror = await loadComposable()
+
+    mirror.setMode('specified')
+
+    await expect(mirror.ensureDownloadPreferences()).resolves.toBeUndefined()
+    // The setting was not saved, and the panel still says so.
+    expect(mirror.saveFailed.value).toBe(true)
+    expect(putBodies()).toHaveLength(2)
+  })
+
+  it('still blocks installation on any other 503', async () => {
+    const unavailable = { ok: false, status: 503, json: async () => ({ detail: 'busy' }) } as Response
+    vi.mocked(fetchBridge).mockResolvedValueOnce(reply(preferences)).mockResolvedValue(unavailable)
+    const mirror = await loadComposable()
+
+    mirror.setMode('specified')
+
+    await expect(mirror.ensureDownloadPreferences()).rejects.toThrow('download_preferences_save_failed')
+  })
+
   it('retries a failed save before an install proceeds', async () => {
     vi.mocked(fetchBridge)
       .mockResolvedValueOnce(reply(preferences))
