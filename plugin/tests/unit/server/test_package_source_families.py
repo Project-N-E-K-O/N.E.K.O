@@ -221,6 +221,11 @@ async def test_a_save_without_a_pypi_mirror_is_refused_while_the_file_is_unreada
             "mode": "direct", "specified_source_id": "gh-proxy-org", "specified_pypi_source_id": "pypi-aliyun",
         })
         assert complete.status_code == 200
+        # A first write writes nothing over a file that counts as configured.
+        first = await client.put("/market/download-preferences", params=params, json={
+            "mode": "auto", "specified_source_id": "gh-proxy-com", "initialize_only": True,
+        })
+        assert first.status_code == 200
     monkeypatch.setattr(sources, "read_json_tolerating_replace", real_read)
     assert sources.load_preferences() == (sources.DownloadPreferences(
         mode="direct", specified_source_id="gh-proxy-org", specified_pypi_source_id="pypi-aliyun"), True)
@@ -557,3 +562,26 @@ async def test_a_future_measurement_does_not_hide_a_fresh_one(index, monkeypatch
     sources._record(sources.RouteObservation("pypi-ustc", latency=0.1), now[0])
     await sources.select_pypi_index_url(sources.DownloadPreferences())
     assert index.requests == [], "the fresh measurement still holds off probing"
+
+
+def test_an_observation_that_measured_nothing_does_not_count_as_an_answer():
+    sources._record(sources.RouteObservation("pypi-tuna", latency=0.1), 1_000_000.0)
+    sources._record(sources.RouteObservation("pypi-tuna"), 1_000_010.0)
+    assert not sources._last_answered("pypi-tuna")
+
+
+async def test_a_first_write_over_an_invalid_github_choice_keeps_the_valid_pypi_mirror():
+    sources.preferences_path().write_text(json.dumps({
+        "mode": "sometimes", "specified_source_id": "gh-proxy-com", "specified_pypi_source_id": "pypi-ustc",
+    }), encoding="utf-8")
+    app = FastAPI()
+    app.include_router(bridge.router)
+    params = {"token": bridge.get_bridge_token()}
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app), base_url="http://local") as client:
+        # What the plugin manager sends first: no PyPI mirror.
+        seeded = await client.put("/market/download-preferences", params=params, json={
+            "mode": "specified", "specified_source_id": "cdn-gh-proxy-org", "initialize_only": True,
+        })
+    assert seeded.json()["specified_pypi_source_id"] == "pypi-ustc"
+    assert sources.load_preferences() == (sources.DownloadPreferences(
+        mode="specified", specified_source_id="cdn-gh-proxy-org", specified_pypi_source_id="pypi-ustc"), True)

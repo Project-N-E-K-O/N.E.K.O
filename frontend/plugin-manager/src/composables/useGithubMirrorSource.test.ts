@@ -66,7 +66,7 @@ describe('server download preferences', () => {
     await Promise.all([mirror.ensureDownloadPreferences(), mirror.ensureDownloadPreferences()])
 
     expect(putBodies()).toEqual([
-      { mode: 'specified', specified_source_id: 'cdn-gh-proxy-org', specified_pypi_source_id: 'pypi-tuna', initialize_only: true },
+      { mode: 'specified', specified_source_id: 'cdn-gh-proxy-org', initialize_only: true },
     ])
     expect(mirror.specifiedSourceId.value).toBe('cdn-gh-proxy-org')
     expect(fetchBridge).toHaveBeenCalledTimes(2)
@@ -97,7 +97,7 @@ describe('server download preferences', () => {
     await mirror.ensureDownloadPreferences()
 
     expect(putBodies()).toEqual([
-      { mode: 'specified', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-tuna', initialize_only: true },
+      { mode: 'specified', specified_source_id: 'gh-proxy-com', initialize_only: true },
     ])
   })
 
@@ -116,7 +116,7 @@ describe('server download preferences', () => {
     await mirror.ensureDownloadPreferences()
 
     expect(putBodies()).toEqual([
-      { mode: 'specified', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-tuna', initialize_only: true },
+      { mode: 'specified', specified_source_id: 'gh-proxy-com', initialize_only: true },
     ])
   })
 
@@ -156,21 +156,28 @@ describe('server download preferences', () => {
     expect(mirror.saveFailed.value).toBe(true)
   })
 
-  it('lets installation go ahead when the server cannot read its saved setting', async () => {
+  it('states the shown PyPI mirror when the server cannot read the one it would keep', async () => {
     const unreadable = {
       ok: false,
       status: 503,
       json: async () => ({ detail: { code: 'download_preferences_unreadable' } }),
     } as Response
-    vi.mocked(fetchBridge).mockResolvedValueOnce(reply(preferences)).mockResolvedValue(unreadable)
+    vi.mocked(fetchBridge)
+      .mockResolvedValueOnce(reply({ ...preferences, specified_pypi_source_id: 'pypi-ustc' }))
+      .mockResolvedValueOnce(unreadable)
+      .mockImplementation(savedKeeping('pypi-tuna'))
     const mirror = await loadComposable()
+    await mirror.ensureDownloadPreferences()
 
-    mirror.setMode('specified')
+    mirror.setMode('direct')
 
     await expect(mirror.ensureDownloadPreferences()).resolves.toBeUndefined()
-    // The setting was not saved, and the panel still says so.
-    expect(mirror.saveFailed.value).toBe(true)
-    expect(putBodies()).toHaveLength(2)
+    expect(putBodies()).toEqual([
+      { mode: 'direct', specified_source_id: 'gh-proxy-com' },
+      { mode: 'direct', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-ustc' },
+    ])
+    expect(mirror.saveFailed.value).toBe(false)
+    expect(mirror.specifiedPypiSourceId.value).toBe('pypi-ustc')
   })
 
   it('still blocks installation on any other 503', async () => {

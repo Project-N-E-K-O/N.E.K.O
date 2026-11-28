@@ -118,9 +118,6 @@ const mode = ref<GithubMirrorMode>(cached.mode)
 const specifiedSourceId = ref<GithubProxySourceId>(cached.specified_source_id)
 const specifiedPypiSourceId = ref<PypiIndexSourceId>(cached.specified_pypi_source_id)
 const saveFailed = ref(false)
-/** The last save failed only because the server could not read its saved
- *  setting. Installs still go ahead: the server then uses the defaults. */
-let failedUnreadable = false
 /** Set on the first edit, so a late server answer cannot revert the form. */
 let edited = false
 let initialization: Promise<void> | null = null
@@ -195,7 +192,11 @@ async function loadServerPreferences() {
   let preferences = await requestPreferences()
   if (!preferences.configured) {
     // `initialize_only` keeps whatever another window stored in the meantime.
-    preferences = await putPreferences({ ...cached, initialize_only: true })
+    // The PyPI mirror never lived only in the browser: the server keeps its
+    // own (one still valid in a damaged file, else the default).
+    preferences = await putPreferences({
+      mode: cached.mode, specified_source_id: cached.specified_source_id, initialize_only: true,
+    })
   }
   loaded = {
     mode: preferences.mode,
@@ -229,7 +230,16 @@ function save(patch: Partial<DownloadPreferences>): Promise<void> {
       // The server keeps its PyPI mirror when none is sent, so a page that
       // did not change it cannot overwrite one chosen in another window.
       if (!fields.has('specified_pypi_source_id')) delete body.specified_pypi_source_id
-      const saved = await putPreferences(body)
+      let saved: ServerDownloadPreferences
+      try {
+        saved = await putPreferences(body)
+      } catch (error) {
+        if (!(error instanceof Error && error.message === 'download_preferences_unreadable')) throw error
+        // The server cannot read the PyPI mirror it would keep: state the one
+        // this page shows, so the whole setting is written (and the file
+        // repaired) rather than every save failing until it is readable.
+        saved = await putPreferences({ ...body, specified_pypi_source_id: specifiedPypiSourceId.value })
+      }
       // Not sent, so the server kept its own; show that one rather than the
       // value first loaded, unless the user picked one meanwhile.
       if (!editedFields.has('specified_pypi_source_id')) {
@@ -238,11 +248,9 @@ function save(patch: Partial<DownloadPreferences>): Promise<void> {
         cachePreferences(current())
       }
       saveFailed.value = false
-      failedUnreadable = false
     } catch (error) {
       log.warn('saving download preferences failed', error)
       saveFailed.value = true
-      failedUnreadable = error instanceof Error && error.message === 'download_preferences_unreadable'
     }
   })
   return writes
@@ -283,9 +291,7 @@ async function ensureDownloadPreferences(): Promise<void> {
     void save(retry)
     await settleWrites()
   }
-  // An unreadable saved setting does not block installs, as before saves
-  // refused to write over it: the server installs with the defaults.
-  if (saveFailed.value && !failedUnreadable) throw new Error('download_preferences_save_failed')
+  if (saveFailed.value) throw new Error('download_preferences_save_failed')
   await initialize()
 }
 

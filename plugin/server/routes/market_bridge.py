@@ -1571,7 +1571,9 @@ async def update_market_download_preferences(
 ) -> dict[str, Any]:
     _verify_token(token)
     async with _DOWNLOAD_PREFERENCES_LOCK:
-        if payload.specified_pypi_source_id is None:
+        # A first write (initialize_only) writes nothing over an unreadable
+        # file, which still counts as configured, so it needs no refusal.
+        if payload.specified_pypi_source_id is None and not payload.initialize_only:
             # The saved PyPI mirror is kept, so it has to be known: an
             # unreadable file must not have the default written over it.
             try:

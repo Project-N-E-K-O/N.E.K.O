@@ -496,11 +496,11 @@ def _record(observation: RouteObservation, now: float) -> None:
     throughput = _sample(observation.throughput, _MAX_THROUGHPUT)
     stats.latency = _blend(stats.latency, latency)
     stats.throughput = _blend(stats.throughput, throughput)
-    if observation.failed:
-        stats.answered = False
-    elif latency is not None or throughput is not None:
+    # An observation that neither failed nor measured anything does not
+    # count as an answer either.
+    stats.answered = not observation.failed and (latency is not None or throughput is not None)
+    if stats.answered:
         stats.measured = now
-        stats.answered = True
     stats.failures = min(_MAX_FAILURES, stats.failures + (1.0 if observation.failed else 0.0))
     stats.samples = min(_MAX_SAMPLES, stats.samples + 1)
     stats.updated = now
@@ -649,8 +649,9 @@ def _pypi_probe_due(now: float) -> bool:
     _ensure_loaded()
     # Only a route whose latest probe answered counts: a probe that failed
     # everywhere (offline, say) is retried after the retry interval, even
-    # when older measurements are still kept for ranking. As above, one
-    # stamped in the future does not count either.
+    # when older measurements are still kept for ranking. One stamped in the
+    # future (the clock was set back) does not count either: it would look
+    # fresh for longer than the interval.
     measured = max((stats.measured for key, _ in PYPI_FAMILY.sources
                     if _last_answered(key) and (stats := _routes[key]).measured <= now), default=0.0)
     return not 0 <= now - measured < PYPI_PROBE_FRESH_SECONDS
