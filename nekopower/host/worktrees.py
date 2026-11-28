@@ -939,16 +939,18 @@ class WorktreeManager:
                     asyncio.to_thread(_back_up, worktree.path, touched, saved / "files")
                 )
                 had_index = await _to_the_end(asyncio.to_thread(_copy_index, index, saved / "index"))
+                common = Path(
+                    (
+                        await self._git(worktree.repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir")
+                    ).lines()[0]
+                )
+                try:
+                    prior_delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
+                except ValueError as exc:
+                    raise WorktreeError(f"reading delivery state failed: {exc}") from exc
             except BaseException:
                 await _to_the_end(asyncio.to_thread(_remove_tree, saved))
                 raise
-            common = Path(
-                (await self._git(worktree.repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir")).lines()[0]
-            )
-            try:
-                prior_delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
-            except ValueError as exc:
-                raise WorktreeError(f"reading delivery state failed: {exc}") from exc
             keep_saved = False
             wrote_conflict_target = False
             relinked: tuple[str, ...] = active
@@ -997,8 +999,8 @@ class WorktreeManager:
                         }
                     else:
                         next_delivery.pop("pending_conflict_target", None)
-                    await _to_the_end(asyncio.to_thread(_note_delivery, common, worktree.path, next_delivery))
                     wrote_conflict_target = True
+                    await _to_the_end(asyncio.to_thread(_note_delivery, common, worktree.path, next_delivery))
             except BaseException as error:
                 # Its files as they were (the result snapshot holds them) and
                 # its start as it was, so the same conflict can be prepared
@@ -2529,9 +2531,10 @@ class WorktreeManager:
                     commit=existing_tip,
                     remote=remote_name,
                 )
+            keep_pr_pending_for_verify = pending_after_push and (bool(remote_name) or mark_pr_pending)
             if same_owned and existing_tip is not None and (
                 not same_branch
-                or (mark_pr_pending and not delivery.get("pr_pending"))
+                or (keep_pr_pending_for_verify and not delivery.get("pr_pending"))
                 or bool(delivery.get("pending_conflict_target"))
             ):
                 finalized_delivery: dict[str, Any] = {
@@ -2543,7 +2546,11 @@ class WorktreeManager:
                     "pushed_commit": str(delivery.get("pushed_commit") or "") if same_branch else "",
                     "pushed_targets": dict(pushed_targets) if same_branch else {},
                     "base_branch": str(base_branch or (delivery.get("base_branch") if same_branch else "") or ""),
-                    "pr_pending": True if mark_pr_pending else (bool(delivery.get("pr_pending")) if same_branch else False),
+                    "pr_pending": (
+                        True
+                        if keep_pr_pending_for_verify
+                        else (bool(delivery.get("pr_pending")) if same_branch else False)
+                    ),
                     "pr_url": str(delivery.get("pr_url") or "") if same_branch else "",
                     "pr_number": delivery.get("pr_number") if same_branch else None,
                     "prs": dict(delivery.get("prs") or {}) if same_branch and isinstance(delivery.get("prs"), dict) else {},
@@ -2555,7 +2562,7 @@ class WorktreeManager:
                         "failed",
                         detail=(
                             f"recording pending pull request state failed: {exc}"
-                            if mark_pr_pending
+                            if keep_pr_pending_for_verify
                             else f"recording delivery state failed: {exc}"
                         ),
                         skipped=result.skipped,
@@ -3761,6 +3768,22 @@ class WorktreeManager:
             # edited file is never overwritten with stale backup contents.
             restoring = asyncio.ensure_future(asyncio.to_thread(_restore_owned_mutations))
             cancelled = await _settle(restoring)
+            restore_exc = restoring.exception()
+            if restore_exc is not None:
+                keep = True
+                if cancelled:
+                    stopped = asyncio.CancelledError()
+                    stopped.add_note(
+                        f"the landing failed ({detail}) and putting back failed ({restore_exc}); copies are in {backup}"
+                    )
+                    raise stopped
+                return MergeResult(
+                    "failed",
+                    detail=f"{detail}; putting back failed ({restore_exc}); copies are in {backup}",
+                    left_changed=tuple(dict.fromkeys(mutated_paths)),
+                    kept_copies=str(backup),
+                    **counted,
+                )
             left = restoring.result()
             keep = bool(left)
             if not keep:

@@ -3627,13 +3627,33 @@ async def test_round19_greptile_copy_fixes(tmp_path: Path, monkeypatch: pytest.M
         assert "data.bin" in _copy_trees.unresolved_non_marker_conflicts(wt_bin.path)
 
     # 4. resolve_copy_conflict_sync preserves literal backslashes on POSIX (exact match before OS sep).
-    unresolved_path = _copy_trees.copy_meta_dir(wt_bin.path) / "conflicts" / _copy_trees._UNRESOLVED_CONFLICTS_FILE
-    saved_unresolved = json.loads(unresolved_path.read_text(encoding="utf-8"))
-    with monkeypatch.context() as mp:
-        mp.setattr(os, "sep", "/")
-        with pytest.raises(ValueError, match="no unresolved"):
-            _copy_trees.resolve_copy_conflict_sync(wt_bin.path, "sub\\data.bin", choose="worktree")
-    unresolved_path.write_text(json.dumps(saved_unresolved), encoding="utf-8")
+    proj_bs = tmp_path / "backslash_resolve_proj"
+    (proj_bs / "sub").mkdir(parents=True)
+    (proj_bs / "sub" / "data.bin").write_bytes(b"\x00\x01base-slash")
+    if sys.platform != "win32":
+        (proj_bs / "sub\\data.bin").write_bytes(b"\x00\x01base-bs")
+    wt_bs = await mgr.create(proj_bs, tmp_path / "wt" / "bs_res1")
+    (proj_bs / "sub" / "data.bin").write_bytes(b"\x00\x02proj-slash")
+    (wt_bs.path / "sub" / "data.bin").write_bytes(b"\x00\x03wt-slash")
+    if sys.platform != "win32":
+        (proj_bs / "sub\\data.bin").write_bytes(b"\x00\x02proj-bs")
+        (wt_bs.path / "sub\\data.bin").write_bytes(b"\x00\x03wt-bs")
+    wt_bs = await mgr.prepare_conflicts(wt_bs, await mgr.merge_back(wt_bs))
+    if sys.platform != "win32":
+        _copy_trees.resolve_copy_conflict_sync(wt_bs.path, "sub\\data.bin", choose="project")
+        assert (wt_bs.path / "sub\\data.bin").read_bytes() == b"\x00\x02proj-bs"
+        rem = _copy_trees.unresolved_non_marker_conflicts(wt_bs.path)
+        assert "sub\\data.bin" not in rem and "sub/data.bin" in rem
+        assert (wt_bs.path / "sub" / "data.bin").read_bytes() == b"\x00\x03wt-slash"
+    else:
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "sep", "/")
+            with pytest.raises(ValueError, match="no unresolved"):
+                _copy_trees.resolve_copy_conflict_sync(wt_bs.path, "sub\\data.bin", choose="project")
+        _copy_trees.resolve_copy_conflict_sync(wt_bs.path, "sub\\data.bin", choose="project")
+        assert (wt_bs.path / "sub" / "data.bin").read_bytes() == b"\x00\x02proj-slash"
+        assert "sub/data.bin" not in _copy_trees.unresolved_non_marker_conflicts(wt_bs.path)
+    await mgr.remove(wt_bs)
     await mgr.remove(wt_bin)
 
     # 5. External recreation of a pruned replaced_dir right before writing triggers CopyProjectDrifted.
@@ -4077,6 +4097,31 @@ async def test_round20_codex_copy_rollback_hardlink_structural_and_console_resol
     assert os.stat(proj_hl / "a.txt").st_ino != os.stat(proj_hl / "b.txt").st_ino
     await mgr.remove(wt_hl)
 
+    # 2b. Concurrent user save during temp-file write in apply_copy_changes is caught BEFORE
+    #     os.replace so the newer user save is preserved instead of overwritten.
+    proj_race = tmp_path / "r21_tmp_race"
+    _write(proj_race / "a.txt", "v1\n")
+    wt_race = await mgr.create(proj_race, tmp_path / "copies" / "r21_race")
+    _write(wt_race.path / "a.txt", "copy-v2\n")
+    orig_replace = os.replace
+    orig_fdopen = os.fdopen
+    injected_open = {"done": False}
+
+    def save_during_tmp_write(fd: int, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+        fh = orig_fdopen(fd, mode, *args, **kwargs)
+        if not injected_open["done"] and mode == "wb":
+            injected_open["done"] = True
+            _write(proj_race / "a.txt", "user-newer-v3\n")
+        return fh
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "fdopen", save_during_tmp_write)
+        race_res = await mgr.merge_back(wt_race)
+    assert injected_open["done"] is True
+    assert race_res.status == "failed" and "changed" in race_res.detail
+    assert (proj_race / "a.txt").read_text(encoding="utf-8") == "user-newer-v3\n"
+    await mgr.remove(wt_race)
+
     # 3. Structural clash: project adds file `d` while copy adds `d/a`.
     #    prepare_conflicts must preserve project's `d` as `d.nekopower-conflict` and block immediate retry.
     proj_st = tmp_path / "r20_structural"
@@ -4093,12 +4138,26 @@ async def test_round20_codex_copy_rollback_hardlink_structural_and_console_resol
     st_retry = await mgr.merge_back(wt_st)
     assert st_retry.status == "conflict" and "d" in st_retry.conflicts
     assert (proj_st / "d").read_text(encoding="utf-8") == "project-file-d\n"
-    # Choosing project's file `d` refuses if an unowned file exists under `d/`, then succeeds once clean.
+    # Choosing project's file `d` refuses if an unowned file exists under `d/`, then restores manual
+    # edits in `d/a` if os.replace fails mid-resolution, and finally succeeds once clean.
+    _write(wt_st.path / "d" / "a", "manually-edited-da\n")
     _write(wt_st.path / "d" / "unowned.txt", "keep-me\n")
     with pytest.raises(WorktreeError, match="unowned entry"):
         await mgr.resolve_conflict(wt_st, "d", choose="project")
     assert (wt_st.path / "d" / "unowned.txt").is_file() and (wt_st.path / "d" / "a").is_file()
     (wt_st.path / "d" / "unowned.txt").unlink()
+
+    def fail_replace_d(src: Any, dst: Any) -> None:
+        if str(dst).endswith(os.sep + "d") and ".tmp" in str(src):
+            raise OSError("simulated replace failure")
+        orig_replace(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "replace", fail_replace_d)
+        with pytest.raises(WorktreeError, match="simulated replace failure"):
+            await mgr.resolve_conflict(wt_st, "d", choose="project")
+    assert (wt_st.path / "d" / "a").read_text(encoding="utf-8") == "manually-edited-da\n"
+    assert (wt_st.path / "d.nekopower-conflict").read_text(encoding="utf-8") == "project-file-d\n"
     await mgr.resolve_conflict(wt_st, "d", choose="project")
     assert (wt_st.path / "d").read_text(encoding="utf-8") == "project-file-d\n"
     assert not (wt_st.path / "d.nekopower-conflict").exists()
@@ -4119,6 +4178,79 @@ async def test_round20_codex_copy_rollback_hardlink_structural_and_console_resol
     assert (proj_st2 / "d" / "a").read_text(encoding="utf-8") == "copy-file-da\n"
     assert not (proj_st2 / "d.nekopower-conflict").exists()
     await mgr.remove(wt_st2)
+
+    # 3c. Full directory state preserved in structural clash: baseline has d/a.txt + d/b.txt,
+    #     project edits only d/a.txt while copy replaces d/ with file d.
+    #     Choosing project preserves both d/a.txt and untouched d/b.txt (plus unowned user file),
+    #     and choosing worktree replaces d/ cleanly with file d.
+    for chosen_side in ("project", "worktree"):
+        proj_fd_full = tmp_path / f"r21_full_dir_{chosen_side}"
+        _write(proj_fd_full / "d" / "a.txt", "base-a\n")
+        _write(proj_fd_full / "d" / "b.txt", "base-b\n")
+        wt_fd_full = await mgr.create(proj_fd_full, tmp_path / "copies" / f"r21_fd_{chosen_side}")
+        _write(proj_fd_full / "d" / "a.txt", "proj-a-v2\n")
+        shutil.rmtree(wt_fd_full.path / "d")
+        _write(wt_fd_full.path / "d", "copy-file-d\n")
+        cf_full = await mgr.merge_back(wt_fd_full)
+        assert cf_full.status == "conflict" and {"d", "d/a.txt", "d/b.txt"} <= set(cf_full.conflicts)
+        wt_fd_full = await mgr.prepare_conflicts(wt_fd_full, cf_full)
+        assert (wt_fd_full.path / "d" / "a.txt").read_text(encoding="utf-8") == "proj-a-v2\n"
+        assert (wt_fd_full.path / "d" / "b.txt").read_text(encoding="utf-8") == "base-b\n"
+        assert (wt_fd_full.path / "d.nekopower-conflict").read_text(encoding="utf-8") == "copy-file-d\n"
+        if chosen_side == "project":
+            # Even if d/b.txt was removed and an unowned user file exists, choosing project restores
+            # d/b.txt while preserving the unowned file so d/b.txt is never deleted on next landing.
+            (wt_fd_full.path / "d" / "b.txt").unlink()
+            _write(wt_fd_full.path / "d" / "user.txt", "keep-user\n")
+            await mgr.resolve_conflict(wt_fd_full, "d", choose="project")
+            assert (wt_fd_full.path / "d" / "b.txt").read_text(encoding="utf-8") == "base-b\n"
+            assert (wt_fd_full.path / "d" / "user.txt").read_text(encoding="utf-8") == "keep-user\n"
+            landed_full = await mgr.merge_back(wt_fd_full)
+            assert landed_full.status == "landed"
+            assert (proj_fd_full / "d" / "b.txt").read_text(encoding="utf-8") == "base-b\n"
+            assert (proj_fd_full / "d" / "user.txt").read_text(encoding="utf-8") == "keep-user\n"
+        else:
+            await mgr.resolve_conflict(wt_fd_full, "d", choose="worktree")
+            assert (wt_fd_full.path / "d").read_text(encoding="utf-8") == "copy-file-d\n"
+            landed_full = await mgr.merge_back(wt_fd_full)
+            assert landed_full.status == "landed"
+            assert (proj_fd_full / "d").read_text(encoding="utf-8") == "copy-file-d\n"
+        await mgr.remove(wt_fd_full)
+
+    # 3d. Rollback exception in _land_copy preserves kept_copies backup on disk instead of deleting it.
+    proj_rb_exc = tmp_path / "r21_rb_exc"
+    _write(proj_rb_exc / "a.txt", "orig-a\n")
+    wt_rb_exc = await mgr.create(proj_rb_exc, tmp_path / "copies" / "r21_rb_exc")
+    _write(wt_rb_exc.path / "a.txt", "new-a\n")
+
+    def boom_restore(*_a: Any, **_kw: Any) -> list[str]:
+        raise RuntimeError("simulated restore boom")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "verify_copy_changes", lambda *_a, **_kw: False)
+        mp.setattr(worktrees, "_restore", boom_restore)
+        res_boom = await mgr.merge_back(wt_rb_exc)
+    assert res_boom.status == "failed" and res_boom.kept_copies
+    assert Path(res_boom.kept_copies).is_dir()
+    assert "putting back failed" in res_boom.detail
+    shutil.rmtree(res_boom.kept_copies, ignore_errors=True)
+    await mgr.remove(wt_rb_exc)
+
+    # 3e. Sidecar allocation rejects a skipped/linked ancestor directory upfront instead of looping.
+    proj_jl = tmp_path / "r21_junc_loop"
+    ext_target = tmp_path / "r21_ext_target"
+    _write(proj_jl / "d" / "a.txt", "base\n")
+    _write(ext_target / "secret.txt", "outside\n")
+    wt_jl = await mgr.create(proj_jl, tmp_path / "copies" / "r21_jl")
+    _write(proj_jl / "d" / "a.txt", "project-edited\n")
+    shutil.rmtree(wt_jl.path / "d")
+    _copy_trees.make_dir_link(ext_target, wt_jl.path / "d")
+    cf_jl = await mgr.merge_back(wt_jl)
+    assert cf_jl.status == "conflict"
+    with pytest.raises(WorktreeError, match="skipped or linked directory|directory link"):
+        await mgr.prepare_conflicts(wt_jl, cf_jl)
+    _copy_trees.remove_dir_link(wt_jl.path / "d")
+    await mgr.remove(wt_jl)
 
     # 4. Binary conflict resolution via BOTH console endpoint (`POST /console/worktrees/{id}/resolve-conflict`)
     #    AND task-agent sidecar removal (keeping copy's exact binary bytes without modifying them).

@@ -1864,6 +1864,8 @@ class TreeWork:
                     return None
                 if touches_working_files:
                     pending_detail = await self._pending_delivery_detail(row, handle)
+                    if unless is not None and unless():
+                        return None
                     if pending_detail is not None:
                         return MergeResult("failed", detail=pending_detail)
                 try:
