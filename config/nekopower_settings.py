@@ -1111,6 +1111,24 @@ SESSION_NOTICE_TEXT_MAX_TOKENS = 300
 """Cap on what the sender of a note is told of how the turn it began ended:
 the last words of that turn."""
 
+RESUME_PAGE_ROWS = 30
+"""Commissions in a page of what a task agent has done (``NekoPowerHost.resume``)
+when the caller does not say how many."""
+
+RESUME_PAGE_MAX_ROWS = 100
+"""Most commissions in such a page."""
+
+RESUME_RESULT_MAX_TOKENS = 120
+"""Cap on what such a page says of how one commission ended: the beginning of
+its result as it is on record."""
+
+LIBRARY_PAGE_ROWS = 50
+"""Shelved task agents in a page of the library (``NekoPowerHost.library``) when
+the caller does not say how many."""
+
+LIBRARY_PAGE_MAX_ROWS = 200
+"""Most shelved task agents in such a page."""
+
 TIMELINE_PAGE_ROWS = 200
 """Entries of the timeline of sessions (``NekoPowerHost.timeline``) in a page
 when the caller does not say how many."""

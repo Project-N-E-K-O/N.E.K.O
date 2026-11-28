@@ -922,6 +922,63 @@ def build_console_router(
             raise _refuse(400, code if code in ("not_changeable", "bad_preset") else "bad_preset") from None
         return {"success": True, **changed}
 
+    @router.post("/familiars/{session_id}/dismiss")
+    async def dismiss_familiar(session_id: str) -> dict[str, Any]:
+        """Dismiss a task agent, as the user asks: it takes no work until it is recalled. Nothing of it is removed."""
+        host = await get_host()
+        try:
+            dismissed = await host.dismiss(session_id)
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("at_work", "tree_not_landed"):
+                # As it stands it cannot be dismissed; it can once that is seen to.
+                raise _refuse(409, code) from None
+            raise _refuse(400, "not_dismissable") from None
+        return {"success": True, **dismissed}
+
+    @router.post("/familiars/{session_id}/recall")
+    async def recall_familiar(session_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Recall a shelved task agent, as the user asks: where it was, or into the project that is named."""
+        project = text_of(payload or {}, "project")
+        if project is not None:
+            project, _ = scope(project)
+        host = await get_host()
+        try:
+            recalled = await host.recall(session_id, project.strip() if project else None)
+        except LookupError as exc:
+            # (The project that is not there is what the error says; the session otherwise.)
+            raise _refuse(404, "no_project" if project and str(exc.args[0] if exc.args else "") == project.strip() else "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("project_archived", "too_many_members", "tree_not_landed"):
+                raise _refuse(409, code) from None
+            raise _refuse(400, code if code in ("not_recallable", "bad_preset") else "not_recallable") from None
+        return {"success": True, **recalled}
+
+    @router.get("/familiars/{session_id}/resume")
+    async def get_resume(session_id: str, before: int | None = None, limit: int | None = None) -> dict[str, Any]:
+        """Return what a task agent has done so far: its commissions, the projects they were of, what became of it."""
+        if (before is not None and before < 1) or (limit is not None and limit < 1):
+            raise _refuse(400, "bad_page")
+        host = await get_host()
+        found = await host.resume(session_id, limit=limit, before=before)
+        if found is None:
+            raise _refuse(404, "no_familiar")
+        return {"success": True, **found}
+
+    @router.get("/library")
+    async def get_library(
+        project: str | None = None, loose: bool = False, offset: int = 0, limit: int | None = None
+    ) -> dict[str, Any]:
+        """Return the shelved task agents: of one project, those that belong to none (``loose``), or all."""
+        project, _ = scope(project)
+        if offset < 0 or (limit is not None and limit < 1):
+            raise _refuse(400, "bad_page")
+        host = await get_host()
+        return {"success": True, **(await host.library(project, None, loose=loose, limit=limit, offset=offset))}
+
     @router.post("/space/projects/description")
     async def describe_project(payload: dict[str, Any]) -> dict[str, Any]:
         """Write what a project is for, as the user's own words."""
