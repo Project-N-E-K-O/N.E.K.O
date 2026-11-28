@@ -103,7 +103,10 @@ function hasConsentMessages(locale: string) {
 export async function ensurePluginConsentMessages(): Promise<void> {
   consentWanted = true
   const locales = [...new Set([i18n.global.locale.value as AppLocale, DEFAULT_LOCALE])]
-  await Promise.all(
+  // Settle every language before failing: the fallback words may still
+  // arrive after the current language's failed, and a one-shot message
+  // (messageKeyReady) should then show them rather than the key.
+  const results = await Promise.allSettled(
     locales
       .filter((locale) => !hasConsentMessages(locale))
       .map(async (locale) => {
@@ -113,6 +116,8 @@ export async function ensurePluginConsentMessages(): Promise<void> {
           i18n.global.mergeLocaleMessage(locale, { pluginConsent: messages })
       })
   )
+  const failed = results.find((result) => result.status === 'rejected')
+  if (failed) throw failed.reason
 }
 /** Returns the key once its words are there: the consent words load on
  * demand. Await it before a one-shot message (ElMessage, a notification
@@ -133,17 +138,20 @@ async function applySetting(setting: LocaleSetting, persist: boolean): Promise<b
     // A failed consent load does not hold the language back: the dictionary
     // is committed without those words and the missing handler retries them.
     const consentFor = () => loadPluginConsentMessages(target).catch(() => null)
+    const triedConsent = consentWanted
     const [bundle, firstConsent] = await Promise.all([
       target === DEFAULT_LOCALE
         ? { messages: zhCN, element: zhCnElement }
         : loadLocaleBundle(target as Exclude<AppLocale, 'zh-CN'>),
-      consentWanted ? consentFor() : null,
+      triedConsent ? consentFor() : null,
     ])
     if (seq !== generation) return false
     // The consent words may have been asked for while the pack was loading.
-    // No await unless they were: one would let that request slip past.
+    // No await unless they were: one would let that request slip past. A load
+    // that already failed is not repeated here (the missing handler retries),
+    // so a switch waits for at most one consent timeout.
     let consent = firstConsent
-    if (!consent && consentWanted) {
+    if (!triedConsent && consentWanted) {
       consent = await consentFor()
       if (seq !== generation) return false
     }

@@ -101,6 +101,15 @@ describe('ensurePluginConsentMessages', () => {
     expect(t(mod)(PROBE)).toBe(words('ja'))
   })
 
+  it('tries a failed consent load once per language switch', async () => {
+    const mod = await freshI18n()
+    await mod.ensurePluginConsentMessages()
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const load = vi.spyOn(bundles, 'loadPluginConsentMessages').mockRejectedValue(new Error('offline'))
+    await expect(mod.setLocale('ja')).resolves.toBe(true)
+    expect(load.mock.calls.filter(([locale]) => locale === 'ja')).toHaveLength(1)
+  })
+
   it('does not hold a language switch back when its consent words fail to load', async () => {
     const mod = await freshI18n()
     await mod.ensurePluginConsentMessages()
@@ -155,6 +164,27 @@ describe('messageKeyReady', () => {
     const mod = await freshI18n()
     await expect(mod.messageKeyReady('market.installFailed')).resolves.toBe('market.installFailed')
     expect(loaded(mod, 'zh-CN')).toBe(false)
+  })
+
+  it('uses the fallback words when the current language fails before the fallback has loaded', async () => {
+    const mod = await freshI18n()
+    await mod.setLocale('en-US')
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const real = bundles.loadPluginConsentMessages
+    let releaseFallback!: () => void
+    const fallbackGate = new Promise<void>((resolve) => { releaseFallback = resolve })
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockImplementation((locale) =>
+      locale === 'en-US'
+        ? Promise.reject(new Error('offline'))
+        : fallbackGate.then(() => real(locale))
+    )
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const key = 'pluginConsent.errors.writeFailed'
+    const ready = mod.messageKeyReady(key)
+    await flushPromises()
+    releaseFallback()
+    await expect(ready).resolves.toBe(key)
+    expect(t(mod)(key)).toBe(allPluginConsentMessages['zh-CN'].errors.writeFailed)
   })
 
   it('still resolves when the words fail to load', async () => {

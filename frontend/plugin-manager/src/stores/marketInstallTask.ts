@@ -564,7 +564,10 @@ export const useMarketInstallTaskStore = defineStore('marketInstallTask', () => 
           detail: current.error,
         })
         // Shown once by its callers (ElMessage): its words must be there.
-        return { ok: false, errorKey: await messageKeyReady(resolvePluginInstallErrorKey(current.error_code)) }
+        const errorKey = await messageKeyReady(resolvePluginInstallErrorKey(current.error_code))
+        // The dialog may have been closed or a new task started meanwhile.
+        if (myGeneration !== generation) return { ok: false, aborted: true }
+        return { ok: false, errorKey }
       }
       if (current.status === 'canceled') {
         log.info('task canceled', { taskId: id, pluginId: ctx.pluginId })

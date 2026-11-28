@@ -10,7 +10,7 @@ import { ElMessage } from 'element-plus'
 import type { PluginConsent } from '@/api/pluginConsent'
 
 vi.mock('@/i18n', () => ({
-  ensurePluginConsentMessages: vi.fn(async () => {}),
+  messageKeyReady: vi.fn(async (key: string) => key),
   getLocale: () => 'en-US',
   i18n: { global: { t: (key: string) => key } },
 }))
