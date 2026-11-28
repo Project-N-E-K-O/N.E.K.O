@@ -78,11 +78,13 @@ export const i18n = createI18n({
   // Safety net for a consent word asked for before its words have loaded
   // (the plugin pages and actions load them first, see
   // ensurePluginConsentMessages): load them, and the reactive text follows.
-  missing: (_locale, key) => {
-    if (key.startsWith(CONSENT_PREFIX))
+  missing: (locale, key) => {
+    if (key.startsWith(CONSENT_PREFIX) && !hasConsentMessages(locale))
       ensurePluginConsentMessages().catch((error) =>
         console.warn('[i18n] plugin consent words failed to load', error)
       )
+    // A missing handler replaces vue-i18n's own not-found warning.
+    else if (import.meta.env.DEV) console.warn(`[i18n] Not found '${key}' key in '${locale}' locale messages.`)
   },
 })
 let generation = 0
@@ -111,6 +113,13 @@ export async function ensurePluginConsentMessages(): Promise<void> {
           i18n.global.mergeLocaleMessage(locale, { pluginConsent: messages })
       })
   )
+}
+/** Returns the key once its words are there: the consent words load on
+ * demand. Await it before a one-shot message (ElMessage, a notification
+ * title) translates a key that may name a consent word. */
+export async function messageKeyReady(key: string): Promise<string> {
+  if (key.startsWith(CONSENT_PREFIX)) await ensurePluginConsentMessages().catch(() => {})
+  return key
 }
 async function applySetting(setting: LocaleSetting, persist: boolean): Promise<boolean> {
   if (setting !== 'auto' && !SUPPORTED_LOCALES.includes(setting)) return false

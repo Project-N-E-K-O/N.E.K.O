@@ -36,6 +36,20 @@ test('the first screen carries no consent words', async ({ page }) => {
     const carriers = scripts.filter((_, index) => bodies[index]!.includes(sentence))
     expect(carriers.map((response) => response.url()), locale).toEqual([])
   }
+
+  // Control: the same probes are found once a plugin page loads the words, so
+  // the check above cannot pass because the build rewrote the sentences.
+  const before = scripts.length
+  await page.route('**/plugin-permissions/**', (route) =>
+    route.fulfill({ status: 500, json: { detail: 'unavailable' } })
+  )
+  await page.getByRole('button', { name: 'Privacy', exact: true }).click()
+  await expect(
+    page.getByRole('heading', { level: 1, name: allPluginConsentMessages['en-US'].privacy.title })
+  ).toBeVisible()
+  const later = await Promise.all(scripts.slice(before).map((response) => response.text()))
+  for (const locale of ['en-US', 'zh-CN'] as const)
+    expect(later.filter((body) => body.includes(probe(locale))), locale).toHaveLength(1)
 })
 
 async function openPrivacyPage(page: Page, locale: string) {

@@ -26,7 +26,7 @@ vi.mock('@/stores/connection', () => ({
 }))
 
 vi.mock('@/i18n', () => ({
-  ensurePluginConsentMessages: vi.fn(async () => {}),
+  messageKeyReady: vi.fn(async (key: string) => key),
   i18n: {
     global: {
       t: (key: string) => key,

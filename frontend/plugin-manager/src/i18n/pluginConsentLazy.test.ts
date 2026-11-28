@@ -132,12 +132,37 @@ describe('missing handler', () => {
     expect(t(mod)(PROBE)).toBe(words('ru'))
   })
 
-  it('leaves other missing keys alone', async () => {
+  it('leaves other missing keys alone, still warning about them', async () => {
     const mod = await freshI18n()
-    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
     t(mod)('nothing.here')
     await flushPromises()
     expect(loaded(mod, 'zh-CN')).toBe(false)
+    expect(warn).toHaveBeenCalledWith(expect.stringContaining("'nothing.here'"))
+  })
+})
+
+describe('messageKeyReady', () => {
+  it('resolves a consent key once its words are there, for a one-shot message', async () => {
+    const mod = await freshI18n()
+    await mod.setLocale('ko')
+    const key = 'pluginConsent.errors.writeFailed'
+    await expect(mod.messageKeyReady(key)).resolves.toBe(key)
+    expect(t(mod)(key)).toBe(allPluginConsentMessages.ko.errors.writeFailed)
+  })
+
+  it('passes other keys through without loading the consent words', async () => {
+    const mod = await freshI18n()
+    await expect(mod.messageKeyReady('market.installFailed')).resolves.toBe('market.installFailed')
+    expect(loaded(mod, 'zh-CN')).toBe(false)
+  })
+
+  it('still resolves when the words fail to load', async () => {
+    const mod = await freshI18n()
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockRejectedValue(new Error('offline'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await expect(mod.messageKeyReady('pluginConsent.saveFailed')).resolves.toBe('pluginConsent.saveFailed')
   })
 })
 
