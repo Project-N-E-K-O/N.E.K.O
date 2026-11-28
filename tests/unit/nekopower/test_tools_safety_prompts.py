@@ -1492,6 +1492,9 @@ def test_round6_regressions_omitting_anyof_bool_subschemas_json_equal_and_dir2_p
     deleted.unlink()
     with pytest.raises(ToolError, match="deleted externally"):
         write_file(deleted, "recreated\n", file_state=del_tracker)
+    # The one-time notice clears the stale record so retrying write recreates the file cleanly.
+    write_file(deleted, "recreated\n", file_state=del_tracker)
+    assert deleted.read_text(encoding="utf-8") == "recreated\n"
     bool_prop = _schema(
         {
             "input_schema": {
@@ -1631,9 +1634,27 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
     assert is_destructive_command("sudo git -C /repo reset --hard", shell="bash") is not None
     assert is_destructive_command("git -C /repo push --force-with-lease origin main") is None
     assert is_destructive_command("git -C /repo push --force-with-lease --no-force-with-lease --force") is not None
+    assert is_destructive_command("git push --force --force-with-lease=refs/heads/main:abc") is not None
+    assert is_destructive_command("git -C /repo push --force --force-with-lease=refs/heads/main:abc") is not None
+    assert is_destructive_command("git -C /repo push -f --force-with-lease") is not None
     assert is_destructive_command("git -C /repo push -oforce origin main") is None
     assert is_destructive_command("git -C /repo reset --soft HEAD~1") is None
     assert is_destructive_command("git --help reset --hard") is None
+    # dd targeting non-block /dev/ sinks is harmless; real block devices remain high-risk.
+    assert is_destructive_command("dd if=/dev/zero of=/dev/null bs=1M count=10") is None
+    assert is_destructive_command("dd if=a.bin of=/dev/stdout") is None
+    assert is_destructive_command("dd if=a.bin of=/dev/shm/tmp.bin") is None
+    assert is_destructive_command("dd if=/dev/zero of=/dev/sda bs=1M") is not None
+    assert is_destructive_command("dd if=disk.img of=/dev/nvme0n1") is not None
+    # New-file atomic write falls back to O_CREAT|O_EXCL when os.link raises EINVAL (Windows exFAT/FAT32/SMB).
+    import errno as _errno
+    from unittest.mock import patch as _patch
+    from nekopower.runtime.tools import textio as _textio
+
+    exfat_target = tmp_path / "exfat_new.txt"
+    with _patch("os.link", side_effect=OSError(_errno.EINVAL, "Incorrect function")):
+        _textio.write_bytes_atomic(exfat_target, b"hello", display=str(exfat_target), must_not_exist=True)
+    assert exfat_target.read_bytes() == b"hello"
     git_req = classify("bash", {"command": "git -C /path/to/repo reset --hard"}, workdir=tmp_path)
     assert git_req is not None and git_req.high_risk_reason is not None
     # PowerShell unquoted comma array targets split cleanly while quoted commas stay literal.

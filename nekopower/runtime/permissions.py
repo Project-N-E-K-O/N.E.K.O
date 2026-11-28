@@ -87,7 +87,12 @@ NO_APPROVER_REASON = (
 # patterns that should never be silently bypassed by broad allow rules.
 _DESTRUCTIVE_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(r"\b(?:mkfs(?:\.[a-z0-9]+)?|Clear-Disk|Format-Volume)\b|\bdd\b[^\n;|&]*\bof=/dev/|\bformat\s+[a-zA-Z]:", re.IGNORECASE),
+        re.compile(
+            r"\b(?:mkfs(?:\.[a-z0-9]+)?|Clear-Disk|Format-Volume)\b|"
+            r"\bdd\b[^\n;|&]*\bof=/dev/(?!null\b|zero\b|stdout\b|stderr\b|full\b|tty\b|shm/|fd/)|"
+            r"\bformat\s+[a-zA-Z]:",
+            re.IGNORECASE,
+        ),
         "disk or filesystem formatting command",
     ),
     (
@@ -99,7 +104,7 @@ _DESTRUCTIVE_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
         "remote download piped directly into shell execution",
     ),
     (
-        re.compile(r"\bgit\s+push\b(?![^\n;|&]*--force-with-lease)(?=[^\n;|&]*(?:--force\b|\s-f\b))", re.IGNORECASE),
+        re.compile(r"\bgit\s+push\b[^\n;|&]*(?:\s--force(?![-\w])|\s-f\b)", re.IGNORECASE),
         "git force push without --force-with-lease",
     ),
     (
@@ -450,7 +455,6 @@ def _segment_destructive_git_reason(cmd: str, args: list[str]) -> str | None:
         return None
     if subcmd == "push":
         has_force = False
-        has_force_with_lease = False
         skip_next = False
         for arg in sub_args:
             if skip_next:
@@ -461,12 +465,6 @@ def _segment_destructive_git_reason(cmd: str, args: list[str]) -> str | None:
             low = arg.lower()
             if low in _GIT_PUSH_VALUE_FLAGS:
                 skip_next = True
-                continue
-            if low == "--force-with-lease" or low.startswith("--force-with-lease="):
-                has_force_with_lease = True
-                continue
-            if low == "--no-force-with-lease":
-                has_force_with_lease = False
                 continue
             if low == "--no-force":
                 has_force = False
@@ -483,7 +481,10 @@ def _segment_destructive_git_reason(cmd: str, args: list[str]) -> str | None:
                     if ch == "f":
                         has_force = True
                         break
-        if has_force and not has_force_with_lease:
+        # Explicit ``--force`` / ``-f`` overrides ``--force-with-lease`` in Git,
+        # so require approval whenever ``has_force`` is set (while plain
+        # ``--force-with-lease`` leaves ``has_force`` False).
+        if has_force:
             return "git force push without --force-with-lease"
     return None
 

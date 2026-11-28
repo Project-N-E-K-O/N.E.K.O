@@ -1449,3 +1449,39 @@ async def test_mcp_disconnect_server_blocks_queued_list_changed_reregistration()
     assert "srv" not in plugin._clients
     assert registered == set()
     assert plugin._server_states["srv"]["connected"] is False
+
+
+@pytest.mark.asyncio
+async def test_mcp_disconnect_server_closes_detached_client_when_cancelled() -> None:
+    """Cancelling ``disconnect_server`` during tool unregister must still disconnect the popped client."""
+    plugin = MCPAdapterPlugin(_Ctx())
+    unreg_started = asyncio.Event()
+    disconnected = asyncio.Event()
+
+    class _FakeClient:
+        connected = True
+        tools = []
+
+        async def disconnect(self) -> None:
+            self.connected = False
+            disconnected.set()
+
+    class _HangingRouteEngine:
+        async def unregister_server_tools(self, server_name: str) -> int:
+            unreg_started.set()
+            await asyncio.sleep(3600)
+            return 0
+
+    client = _FakeClient()
+    plugin._clients["srv"] = client  # type: ignore[assignment]
+    plugin._route_engine = _HangingRouteEngine()  # type: ignore[assignment]
+
+    task = asyncio.create_task(plugin.disconnect_server("srv"))
+    await unreg_started.wait()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    assert disconnected.is_set()
+    assert client.connected is False
+    assert "srv" not in plugin._clients

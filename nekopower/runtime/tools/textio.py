@@ -268,18 +268,10 @@ def write_bytes_atomic(
                     f'cannot write "{display}": file was created externally before writing; '
                     "read it first before overwriting"
                 ) from exc
-            except OSError as link_exc:
-                # Filesystems without hard-link support (e.g. FAT32/exFAT/network mounts).
-                import errno
-
-                if link_exc.errno not in (
-                    errno.EPERM,
-                    errno.EXDEV,
-                    errno.ENOSYS,
-                    getattr(errno, "EOPNOTSUPP", -1),
-                    getattr(errno, "ENOTSUP", -1),
-                ):
-                    raise
+            except OSError:
+                # Filesystems without hard-link support (e.g. FAT32/exFAT/network mounts,
+                # which report EINVAL/ERROR_INVALID_FUNCTION on Windows or EPERM/EXDEV/
+                # ENOSYS/EOPNOTSUPP on POSIX) fall back to atomic O_CREAT|O_EXCL open.
                 try:
                     fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
                 except FileExistsError as exc:

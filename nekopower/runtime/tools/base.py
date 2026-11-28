@@ -320,6 +320,11 @@ class FileStateTracker:
         with self._lock:
             return self._files.get(self._key(path))
 
+    def forget(self, path: Path) -> None:
+        """Drop any cached read/write snapshot for ``path``."""
+        with self._lock:
+            self._files.pop(self._key(path), None)
+
     def check_stale(self, path: Path) -> bool:
         """Return True if ``path`` was read/written earlier in this session and changed on disk since."""
         recorded = self.get(path)

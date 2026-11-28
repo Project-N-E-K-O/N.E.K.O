@@ -574,9 +574,12 @@ def write_file(path: Path, content: str, *, file_state: FileStateTracker | None 
     if file_state is not None:
         recorded = file_state.get(path)
         if not existed and recorded is not None:
+            # Clear the stale snapshot so a subsequent write can recreate the file
+            # cleanly via ``must_not_exist=True`` after the caller sees this notice.
+            file_state.forget(path)
             raise ToolError(
                 f'cannot write "{display}": file was deleted externally since you last read it; '
-                "verify before recreating"
+                "the stale read record has been cleared — retry write to recreate it"
             )
         if existed:
             if file_state.check_stale(path):
