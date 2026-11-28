@@ -36,6 +36,7 @@ export const pythonDependencyMessages = {
       not_applicable: '此插件不需要在这里安装依赖。',
       canceled: '安装已取消。',
       busy: '插件正在进行其他操作，请稍后重试。',
+      plugin_running: '插件正在运行，请先停止它，再安装依赖。',
       internal_error: '安装时出现意外错误，请重试。'
     }
   },
@@ -74,6 +75,7 @@ export const pythonDependencyMessages = {
       not_applicable: '此外掛不需要在這裡安裝依賴。',
       canceled: '安裝已取消。',
       busy: '外掛正在進行其他操作，請稍後重試。',
+      plugin_running: '外掛正在執行，請先停止它，再安裝依賴。',
       internal_error: '安裝時發生意外錯誤，請重試。'
     }
   },
@@ -112,6 +114,7 @@ export const pythonDependencyMessages = {
       not_applicable: 'This plugin does not need its dependencies installed here.',
       canceled: 'The installation was canceled.',
       busy: 'Another operation on plugins is in progress. Please try again in a moment.',
+      plugin_running: 'The plugin is running. Stop it first, then install its dependencies.',
       internal_error: 'An unexpected error occurred during the installation. Please try again.'
     }
   },
@@ -150,6 +153,7 @@ export const pythonDependencyMessages = {
       not_applicable: 'このプラグインは、ここで依存関係をインストールする必要はありません。',
       canceled: 'インストールはキャンセルされました。',
       busy: 'プラグインで別の操作が進行中です。しばらくしてから再試行してください。',
+      plugin_running: 'プラグインが実行中です。先に停止してから依存関係をインストールしてください。',
       internal_error: 'インストール中に予期しないエラーが発生しました。再試行してください。'
     }
   },
@@ -188,6 +192,7 @@ export const pythonDependencyMessages = {
       not_applicable: '이 플러그인은 여기서 의존성을 설치할 필요가 없습니다.',
       canceled: '설치가 취소되었습니다.',
       busy: '플러그인에서 다른 작업이 진행 중입니다. 잠시 후 다시 시도하세요.',
+      plugin_running: '플러그인이 실행 중입니다. 먼저 중지한 다음 의존성을 설치하세요.',
       internal_error: '설치 중 예기치 않은 오류가 발생했습니다. 다시 시도하세요.'
     }
   },
@@ -226,6 +231,7 @@ export const pythonDependencyMessages = {
       not_applicable: 'Этому плагину не нужно устанавливать зависимости здесь.',
       canceled: 'Установка отменена.',
       busy: 'С плагинами сейчас выполняется другая операция. Повторите попытку чуть позже.',
+      plugin_running: 'Плагин запущен. Сначала остановите его, затем установите зависимости.',
       internal_error: 'Во время установки произошла непредвиденная ошибка. Повторите попытку.'
     }
   },
@@ -264,6 +270,7 @@ export const pythonDependencyMessages = {
       not_applicable: 'Este complemento no necesita instalar sus dependencias aquí.',
       canceled: 'La instalación se canceló.',
       busy: 'Hay otra operación de complementos en curso. Vuelve a intentarlo en un momento.',
+      plugin_running: 'El complemento está en ejecución. Detenlo primero y después instala sus dependencias.',
       internal_error: 'Se produjo un error inesperado durante la instalación. Vuelve a intentarlo.'
     }
   },
@@ -302,6 +309,7 @@ export const pythonDependencyMessages = {
       not_applicable: 'Este plugin não precisa instalar dependências aqui.',
       canceled: 'A instalação foi cancelada.',
       busy: 'Outra operação com plugins está em andamento. Tente novamente em instantes.',
+      plugin_running: 'O plugin está em execução. Pare-o primeiro e depois instale as dependências.',
       internal_error: 'Ocorreu um erro inesperado durante a instalação. Tente novamente.'
     }
   },

@@ -75,7 +75,7 @@ TaskState = Literal["planning", "awaiting_confirmation", "installing", "complete
 ErrorCode = Literal[
     "not_applicable", "tools_failed", "lock_invalid", "network", "not_on_index", "no_wheel",
     "hash_mismatch", "unpinned_source", "lock_changed", "lock_mismatch", "install_failed",
-    "canceled", "busy", "internal_error",
+    "canceled", "busy", "plugin_running", "internal_error",
 ]
 
 # Preparing uv and Python on first use downloads tens of megabytes; installing
@@ -273,7 +273,8 @@ async def _prepare_runtime(task: _Task, timeout: float) -> ToolRuntime:
         task.phase = f"tools_{event.phase}"
         task.download = (event.downloaded_bytes, event.total_bytes)
 
-    task.phase = "tools"
+    # No "tools" phase up front: a runtime already prepared reports no
+    # progress, and the dialog must not claim a first-use download then.
     try:
         return await ensure_tool_runtime(timeout=timeout, progress=progress)
     except ToolRuntimeError as exc:
@@ -457,8 +458,13 @@ async def _commit(task: _Task, staging: Path) -> None:
     except PluginOperationBusy as exc:
         raise _Failure("busy", "Another plugin operation held the lock; try again") from exc
     except OSError as exc:
-        # The swap itself failed (the staging directory moved with an upgrade, a locked file...).
-        raise _Failure("lock_changed", f"vendor/ could not be replaced: {exc}") from exc
+        # The plugin directory or its staging directory went away (an upgrade
+        # or uninstall moved it): the plugin changed. Anything else (a file
+        # held by another program, a full disk) is an install failure to retry.
+        moved = not task.plugin_dir.is_dir() or not staging.is_dir()
+        raise _Failure(
+            "lock_changed" if moved else "install_failed", f"vendor/ could not be replaced: {exc}",
+        ) from exc
     finally:
         await asyncio.to_thread(_discard_staging, task.plugin_dir, staging)
 
@@ -556,11 +562,16 @@ async def request_dependency_install(plugin_id: str, *, confirm_lock_sha256: str
         task = _tasks.get(plugin_id)
         if task is not None and task.runner is not None and not task.runner.done():
             return task.as_dict()
-    if await asyncio.to_thread(_plugin_running, plugin_id) or not await asyncio.to_thread(
-        dependencies_pending, plugin_dir,
-    ):
-        # Nothing to install (or it runs on its vendor/ right now): never swap vendor/ under it.
+    pending = await asyncio.to_thread(dependencies_pending, plugin_dir)
+    if not pending:
         return {"plugin_id": plugin_id, "state": None, "pending": False}
+    if await asyncio.to_thread(_plugin_running, plugin_id):
+        # It runs on its vendor/ right now: never swap it underneath. Said as
+        # such, so the dialog does not take it for installed and start it.
+        return {
+            "plugin_id": plugin_id, "state": "failed", "pending": True,
+            "error_code": "plugin_running", "error_detail": None,
+        }
     with _tasks_lock:
         task = _tasks.get(plugin_id)
         if task is not None and task.runner is not None and not task.runner.done():

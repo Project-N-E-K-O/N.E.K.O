@@ -436,10 +436,12 @@ def test_lock_with_a_url_source_is_refused_before_any_uv_command(uv, plugin_dir,
 def test_running_plugin_is_never_given_a_new_vendor(uv, plugin_dir, monkeypatch):
     monkeypatch.setattr(deps, "_plugin_running", lambda _plugin_id: True)
 
-    assert asyncio.run(deps.request_dependency_install("demo")) == {
-        "plugin_id": "demo", "state": None, "pending": False,
-    }
-    assert uv.commands == []
+    status = asyncio.run(deps.request_dependency_install("demo"))
+
+    # Said as such: the dialog must not take it for installed and start it.
+    assert status["state"] == "failed" and status["pending"] is True
+    assert status["error_code"] == "plugin_running"
+    assert uv.commands == [] and "demo" not in deps._tasks
 
 
 def test_lock_wait_timeout_is_a_retryable_busy(uv, plugin_dir, monkeypatch):
@@ -535,3 +537,33 @@ def test_tools_are_prepared_from_the_event_loop_not_an_executor_worker(uv, plugi
     asyncio.run(_run(planned["lock_sha256"]))
 
     assert len(seen) == 2 and all(thread is threading.main_thread() for thread in seen)
+
+
+
+def test_a_swap_failing_for_a_local_reason_is_an_install_failure(uv, plugin_dir, monkeypatch):
+    """A file held by another program or a full disk is not "the plugin changed"."""
+    planned = asyncio.run(_run())
+
+    def locked(*_args):
+        raise PermissionError("vendor/ is in use by another program")
+
+    monkeypatch.setattr(deps, "_swap_in", locked)
+    status = asyncio.run(_run(planned["lock_sha256"]))
+
+    assert status["error_code"] == "install_failed"
+    assert _leftovers(plugin_dir) == []
+
+
+def test_a_ready_runtime_reports_no_tools_phase(uv, plugin_dir, monkeypatch):
+    """No "preparing tools (downloaded on first use)" when nothing gets prepared."""
+    phases: list[object] = []
+
+    async def ready_runtime(**_kwargs):
+        phases.append(deps._tasks["demo"].phase)  # what the dialog shows meanwhile
+        return ToolRuntime(sys.executable, "uv", {}, None, False)
+
+    monkeypatch.setattr(deps, "ensure_tool_runtime", ready_runtime)
+    planned = asyncio.run(_run())
+    asyncio.run(_run(planned["lock_sha256"]))
+
+    assert len(phases) == 2 and not any(str(phase).startswith("tools") for phase in phases)

@@ -38,7 +38,7 @@ function mount() {
   const root = document.createElement('div')
   document.body.append(root)
   const store = usePluginDependencyInstall()
-  void store.request('demo', 'Demo Plugin')
+  const result = store.request('demo', 'Demo Plugin')
   const app = createApp(PluginDependencyDialog, { request: store.active })
   app.use(pinia)
   const passthrough = (tag: string) =>
@@ -71,7 +71,7 @@ function mount() {
   app.component('el-icon', passthrough('span'))
   app.mount(root)
   apps.push(app)
-  return { root, store }
+  return { root, store, result }
 }
 
 function buttons(root: HTMLElement) {
@@ -116,8 +116,7 @@ describe('PluginDependencyDialog', () => {
     api.requestPythonDependencyInstall
       .mockResolvedValueOnce(awaiting)
       .mockResolvedValueOnce({ ...awaiting, state: 'installing', phase: 'installing' })
-    const { root, store } = mount()
-    const result = store.request('demo', 'Demo Plugin')
+    const { root, store, result } = mount()
     await flush()
 
     buttons(root)[1]!.click()
@@ -153,8 +152,7 @@ describe('PluginDependencyDialog', () => {
 
   it('closing resolves false without stopping anything', async () => {
     api.requestPythonDependencyInstall.mockResolvedValue(awaiting)
-    const { root, store } = mount()
-    const result = store.request('demo', 'Demo Plugin')
+    const { root, store, result } = mount()
     await flush()
 
     buttons(root)[0]!.click()
@@ -222,8 +220,7 @@ describe('PluginDependencyDialog', () => {
   it('closing before the first status read returns never starts a plan', async () => {
     let resolveStatus!: (value: PythonDependencyStatus) => void
     api.getPythonDependencies.mockImplementationOnce(() => new Promise((resolve) => { resolveStatus = resolve }))
-    const { root, store } = mount()
-    const result = store.request('demo', 'Demo Plugin')
+    const { root, store, result } = mount()
     await flush()
 
     buttons(root)[0]!.click()  // Close while the status is still loading
@@ -232,5 +229,33 @@ describe('PluginDependencyDialog', () => {
     await flush()
 
     expect(api.requestPythonDependencyInstall).not.toHaveBeenCalled()
+  })
+
+  it('a size total of zero says 0 KB, not 1 KB', async () => {
+    api.requestPythonDependencyInstall.mockResolvedValue({
+      ...awaiting, packages: [{ name: 'a', version: '1', size: null }], total_size: 0, size_complete: false,
+    })
+    const { root } = mount()
+    await flush()
+
+    expect(root.textContent).toContain('pythonDependencies.totalPartial {"count":1,"size":"0 KB"}')
+  })
+
+  it('a running plugin is reported as such, not as installed', async () => {
+    api.requestPythonDependencyInstall.mockResolvedValue({
+      plugin_id: 'demo', state: 'failed', pending: true, error_code: 'plugin_running', error_detail: null,
+    })
+    const { root, store } = mount()
+    await flush()
+
+    expect(root.textContent).toContain('pythonDependencies.errors.plugin_running')
+    expect(store.active).not.toBeNull()
+  })
+
+  it('a second start while the dialog is open does not get the install result', async () => {
+    const { store, result } = mount()
+    await expect(store.request('demo', 'Demo Plugin')).resolves.toBe(false)
+    store.finish(true)
+    await expect(result).resolves.toBe(true)
   })
 })

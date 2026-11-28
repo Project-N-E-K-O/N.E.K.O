@@ -943,7 +943,8 @@ def _validate_plugin_runtime_source_sync(
         replace(ctx, enabled=True),
         plugin_id=plugin_id,
     )
-    if payload.get("runtime_load_state") == "failed":
+    dependencies_pending = payload.get("runtime_load_error_type") == "PythonDependenciesPending"
+    if payload.get("runtime_load_state") == "failed" and not dependencies_pending:
         error_type = str(payload.get("runtime_load_error_type") or "unknown")
         error_phase = str(payload.get("runtime_load_error_phase") or "unknown")
         raise RuntimeError(
@@ -958,6 +959,10 @@ def _validate_plugin_runtime_source_sync(
             f"(malformed entry point {entry!r} during entry_validation)"
         )
     module_path, class_name = entry.split(":", 1)
+    if dependencies_pending:
+        # Its dependencies install from uv.lock on first start; importing it
+        # before that can only fail on them. The manifest and entry are checked.
+        return
     try:
         scan_plugin_metadata_isolated(
             plugin_id=plugin_id,

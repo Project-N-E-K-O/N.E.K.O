@@ -84,7 +84,7 @@ const POLL_MS = 1000
 const ERROR_CODES = new Set([
   'tools_failed', 'lock_invalid', 'network', 'not_on_index', 'no_wheel', 'hash_mismatch',
   'unpinned_source', 'lock_changed', 'lock_mismatch', 'install_failed', 'not_applicable',
-  'canceled', 'busy', 'internal_error',
+  'canceled', 'busy', 'plugin_running', 'internal_error',
 ])
 
 const packages = computed(() => status.value?.packages ?? [])
@@ -105,6 +105,7 @@ const phaseKey = computed(() => {
 
 function formatSize(bytes: number | null | undefined): string {
   if (bytes == null) return t('pythonDependencies.sizeUnknown')
+  if (bytes === 0) return '0 KB'  // no wheel size known at all: do not round up to 1 KB
   if (bytes < 1024 * 1024) return `${Math.max(1, Math.round(bytes / 1024))} KB`
   return `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 }

@@ -19,8 +19,9 @@ export const usePluginDependencyInstall = defineStore('pluginDependencyInstall',
 
   function request(pluginId: string, name: string): Promise<boolean> {
     if (active.value && activePromise) {
-      // Another plugin's dialog is open: do not stack a second one.
-      return active.value.pluginId === pluginId ? activePromise : Promise.resolve(false)
+      // A dialog is open already (for this plugin or another): its own caller
+      // starts the plugin once installed; a second start must not race it.
+      return Promise.resolve(false)
     }
     active.value = { pluginId, name }
     activePromise = new Promise<boolean>((resolve) => {
