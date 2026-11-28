@@ -3577,6 +3577,15 @@ class WorktreeManager:
         mismatch = await asyncio.to_thread(_verify_copy_handle, worktree)
         if mismatch is not None:
             return MergeResult("failed", detail=mismatch)
+        meta_dir = _copy_trees.copy_meta_dir(worktree.path)
+        if await asyncio.to_thread(_copy_trees._has_incomplete_rollback, meta_dir):
+            return MergeResult(
+                "failed",
+                detail=(
+                    f"working copy {worktree.path} has an incomplete rollback backup under "
+                    f"{meta_dir / _copy_trees._PENDING_DIR}; recover or discard it before landing"
+                ),
+            )
         unresolved = await asyncio.to_thread(_copy_trees.unresolved_non_marker_conflicts, worktree.path)
         if unresolved:
             return MergeResult(
@@ -3671,6 +3680,7 @@ class WorktreeManager:
             landed_ok = False
             mutated_paths: list[str] = []
             completed_paths: list[str] = []
+            applied_modes: dict[str, int] = {}
             change_by_path = {rel: (rel, kind, added, deleted) for rel, kind, added, deleted in raw_changes}
 
             def _restore_owned_mutations() -> list[str]:
@@ -3681,6 +3691,10 @@ class WorktreeManager:
                 for entry in saved:
                     if entry.name not in mutated_set:
                         continue
+                    # Never inspect or write through a directory symlink/junction created after apply started.
+                    if _copy_trees.has_link_ancestor(project_dir, entry.name):
+                        skipped_user_edited.append(entry.name)
+                        continue
                     change_item = change_by_path.get(entry.name)
                     if entry.name in completed_set:
                         if change_item is not None and not _copy_trees.verify_copy_changes(
@@ -3688,6 +3702,7 @@ class WorktreeManager:
                             [change_item],
                             computed["merged_entries"],
                             computed["merged_contents"],
+                            applied_modes=applied_modes,
                         ):
                             # The file no longer matches what this landing wrote: preserve the
                             # user's newer version and report it as not restored.
@@ -3706,6 +3721,7 @@ class WorktreeManager:
                                 [change_item],
                                 computed["merged_entries"],
                                 computed["merged_contents"],
+                                applied_modes=applied_modes,
                             )
                             if not matches_landed:
                                 matches_prelanding = False
@@ -3759,6 +3775,7 @@ class WorktreeManager:
                     expected_current=expected_current,
                     mutated_paths=mutated_paths,
                     completed_paths=completed_paths,
+                    applied_modes=applied_modes,
                     cancel_event=stop,
                 )
                 ok = await self._run_copy_worker(
@@ -3767,6 +3784,7 @@ class WorktreeManager:
                     raw_changes,
                     computed["merged_entries"],
                     computed["merged_contents"],
+                    applied_modes=applied_modes,
                 )
                 if not ok:
                     detail = "the files did not read back as merged"
@@ -5348,6 +5366,9 @@ def _restore(root: Path, saved: list[_Saved], *, preserve_nonempty_dirs: bool = 
     left: list[str] = []
     for entry in saved:
         if entry.copy is None:
+            if preserve_nonempty_dirs and _copy_trees.has_link_ancestor(root, entry.name):
+                left.append(entry.name)
+                continue
             target = _fs(root / entry.name)
             try:
                 if _is_file_or_link(target):
@@ -5356,12 +5377,19 @@ def _restore(root: Path, saved: list[_Saved], *, preserve_nonempty_dirs: bool = 
                 left.append(entry.name)
     made = sorted({name for entry in saved for name in entry.made_dirs}, key=lambda name: name.count("/"), reverse=True)
     for name in made:
+        if preserve_nonempty_dirs and (_copy_trees.has_link_ancestor(root, name) or _copy_trees.is_dir_link(root / name)):
+            continue
         with contextlib.suppress(OSError):
             os.rmdir(_fs(root / name))
     for entry in saved:
         if entry.copy is not None and not _restore_one(root, entry, preserve_nonempty_dirs=preserve_nonempty_dirs):
             left.append(entry.name)
         elif entry.was_directory:
+            if preserve_nonempty_dirs and (
+                _copy_trees.has_link_ancestor(root, entry.name) or _copy_trees.is_dir_link(root / entry.name)
+            ):
+                left.append(entry.name)
+                continue
             try:
                 os.makedirs(_fs(root / entry.name), exist_ok=True)
             except OSError:
@@ -5371,6 +5399,8 @@ def _restore(root: Path, saved: list[_Saved], *, preserve_nonempty_dirs: bool = 
 
 def _restore_one(root: Path, entry: _Saved, *, preserve_nonempty_dirs: bool = False) -> bool:
     assert entry.copy is not None
+    if preserve_nonempty_dirs and _copy_trees.has_link_ancestor(root, entry.name):
+        return False
     target_path = root / entry.name
     target = _fs(target_path)
     copy = _fs(entry.copy)

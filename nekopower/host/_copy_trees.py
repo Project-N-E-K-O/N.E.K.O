@@ -950,7 +950,7 @@ def _has_incomplete_rollback(meta_dir: Path) -> bool:
     if not pending_root.is_dir():
         return False
     for entry in pending_root.iterdir():
-        if entry.name.startswith("prep-bak-") and (entry / _ROLLBACK_INCOMPLETE_FILE).is_file():
+        if entry.name.startswith(("prep-bak-", "resolve-bak-")) and (entry / _ROLLBACK_INCOMPLETE_FILE).is_file():
             return True
     return False
 
@@ -1543,7 +1543,10 @@ def compute_copy_merge(
         # retries never accumulate unbounded copies of project blobs on disk.
         if pending_root.is_dir():
             for old_entry in list(pending_root.iterdir()):
-                if not old_entry.name.startswith("prep-bak-") and old_entry.name != _LANDING_INTENT_FILE:
+                if (
+                    not old_entry.name.startswith(("prep-bak-", "resolve-bak-"))
+                    and old_entry.name != _LANDING_INTENT_FILE
+                ):
                     with contextlib.suppress(OSError):
                         remove_tree_safe(old_entry)
 
@@ -1703,6 +1706,7 @@ def apply_copy_changes(
     expected_current: Mapping[str, Mapping[str, Any] | None] | None = None,
     mutated_paths: list[str] | None = None,
     completed_paths: list[str] | None = None,
+    applied_modes: dict[str, int] | None = None,
     cancel_event: threading.Event | None = None,
 ) -> None:
     """Write merged file changes into ``project_dir``, re-checking each target against ``expected_current`` first."""
@@ -1800,6 +1804,8 @@ def apply_copy_changes(
                     desired_mode = None
                 if desired_mode is not None:
                     os.chmod(tmp_fs, desired_mode)
+                    if applied_modes is not None:
+                        applied_modes[rel] = desired_mode
             _check_cancelled(cancel_event)
             if has_link_ancestor(project_dir, rel):
                 raise OSError(f"refusing to write through directory link: {rel}")
@@ -1841,6 +1847,8 @@ def verify_copy_changes(
     changes: Iterable[tuple[str, Literal["added", "modified", "deleted"], int | None, int | None]],
     merged_entries: Mapping[str, Mapping[str, Any]],
     merged_contents: Mapping[str, bytes],
+    *,
+    applied_modes: Mapping[str, int] | None = None,
 ) -> bool:
     """Verify every changed file in ``project_dir`` reads back as merged."""
     for rel, kind, _a, _d in changes:
@@ -1870,13 +1878,19 @@ def verify_copy_changes(
             return False
         if actual != merged_contents[rel]:
             return False
-        if sys.platform != "win32" and "mode" in entry:
-            try:
-                actual_mode = stat.S_IMODE(os.lstat(target).st_mode)
-            except OSError:
-                return False
-            if actual_mode != int(entry["mode"]):
-                return False
+        if sys.platform != "win32":
+            expected_mode = (
+                applied_modes[rel]
+                if applied_modes is not None and rel in applied_modes
+                else (int(entry["mode"]) if "mode" in entry else None)
+            )
+            if expected_mode is not None:
+                try:
+                    actual_mode = stat.S_IMODE(os.lstat(target).st_mode)
+                except OSError:
+                    return False
+                if actual_mode != expected_mode:
+                    return False
     return True
 
 
@@ -1962,7 +1976,13 @@ def advance_copy_baseline(copy_path: Path, new_scan: CopyScan) -> None:
     _gc_blobs(blobs_dir, keep)
     pending_root = meta_dir / _PENDING_DIR
     if pending_root.is_dir():
-        remove_tree_safe(pending_root)
+        for pending_entry in list(pending_root.iterdir()):
+            if pending_entry.name.startswith(("prep-bak-", "resolve-bak-")):
+                continue
+            with contextlib.suppress(OSError):
+                remove_tree_safe(pending_entry)
+        with contextlib.suppress(OSError):
+            os.rmdir(fs_path(pending_root))
     conflicts_root = meta_dir / _CONFLICTS_DIR
     if conflicts_root.is_dir():
         remove_tree_safe(conflicts_root)
@@ -2042,20 +2062,47 @@ def prepare_copy_conflicts_sync(
     structural_roots: set[str] = set()
     reserved_paths = set(merged_keys) | merged_parents | held
 
+    def _component_fits(name: str, limit: int = 255) -> bool:
+        if len(name.encode("utf-8", errors="surrogateescape")) > limit:
+            return False
+        if sys.platform == "win32":
+            return len(name.encode("utf-16-le", errors="surrogatepass")) // 2 <= limit
+        return True
+
+    def _bounded_sidecar_leaf(leaf: str, tag: str) -> str:
+        direct = f"{leaf}{tag}"
+        if _component_fits(direct):
+            return direct
+        digest = hashlib.sha256(leaf.encode("utf-8", errors="surrogateescape")).hexdigest()[:12]
+        tail = f".{digest}{tag}"
+        if not _component_fits(tail):
+            return tail[-255:]
+        prefix = leaf
+        while prefix and not _component_fits(f"{prefix}{tail}"):
+            prefix = prefix[:-1]
+        if sys.platform == "win32":
+            prefix = prefix.rstrip(" .")
+        return f"{prefix}{tail}" if prefix else tail.lstrip(".")
+
     def _allocate_conflict_sidecar(base_rel: str) -> str:
         # Reject skipped or directory-linked ancestors upfront so suffix increments never loop forever.
         if any(up in skipped_set for up in _parents(base_rel)) or has_link_ancestor(copy_path, base_rel):
             raise ValueError(
                 f"preparing conflicts would write a conflict sidecar inside a skipped or linked directory: {base_rel}"
             )
-        candidate = f"{base_rel}.nekopower-conflict"
+        if "/" in base_rel:
+            parent_dir, leaf = base_rel.rsplit("/", 1)
+            parent_prefix = parent_dir + "/"
+        else:
+            parent_prefix, leaf = "", base_rel
+        candidate = parent_prefix + _bounded_sidecar_leaf(leaf, ".nekopower-conflict")
         suffix = 2
         while (
             candidate in reserved_paths
             or candidate in skipped_set
             or os.path.lexists(fs_path(copy_path / candidate))
         ):
-            candidate = f"{base_rel}.nekopower-conflict.{suffix}"
+            candidate = parent_prefix + _bounded_sidecar_leaf(leaf, f".nekopower-conflict.{suffix}")
             suffix += 1
         reserved_paths.add(candidate)
         return candidate
@@ -2634,8 +2681,28 @@ def resolve_copy_conflict_sync(
     if has_link_ancestor(copy_path, norm_rel):
         raise ValueError(f"refusing to resolve conflict through directory link: {norm_rel}")
 
-    def _stage_sidecar(sidecar_rel: Any) -> tuple[Path, Path] | None:
-        """Move a conflict sidecar aside so it is only deleted once unresolved.json commits."""
+    resolve_tx_dir: Path | None = None
+    tx_state: dict[str, Any] = {
+        "status": "in_progress",
+        "path": norm_rel,
+        "choose": choose,
+        "copy_path": str(copy_path),
+        "target_backup": None,
+        "sidecar_backups": [],
+    }
+
+    def _persist_tx_state(status: str | None = None) -> Path:
+        nonlocal resolve_tx_dir
+        if resolve_tx_dir is None:
+            resolve_tx_dir = meta_dir / _PENDING_DIR / f"resolve-bak-{uuid.uuid4().hex}"
+            resolve_tx_dir.mkdir(parents=True, exist_ok=True)
+        if status is not None:
+            tx_state["status"] = status
+        _atomic_write_json(resolve_tx_dir / _ROLLBACK_INCOMPLETE_FILE, tx_state)
+        return resolve_tx_dir
+
+    def _stage_sidecar(sidecar_rel: Any) -> tuple[Path, Path, bool] | None:
+        """Journal and move a conflict sidecar aside so it is only deleted once unresolved.json commits."""
         if not isinstance(sidecar_rel, str) or not sidecar_rel:
             return None
         if has_link_ancestor(copy_path, sidecar_rel):
@@ -2644,16 +2711,25 @@ def resolve_copy_conflict_sync(
         cc_fs = fs_path(cc_path)
         if not (os.path.islink(cc_fs) or os.path.isfile(cc_fs)):
             return None
-        pending_root = meta_dir / _PENDING_DIR
-        pending_root.mkdir(parents=True, exist_ok=True)
-        staged = pending_root / f"resolve-sidecar-{uuid.uuid4().hex}"
+        tx_dir = _persist_tx_state()
+        staged = tx_dir / f"sidecar-{len(tx_state['sidecar_backups'])}"
+        rec: dict[str, Any] = {"rel": sidecar_rel, "backup": str(staged), "in_copy": False}
+        tx_state["sidecar_backups"].append(rec)
+        _persist_tx_state()
         try:
             os.rename(cc_fs, fs_path(staged))
-            return cc_path, staged
+            return cc_path, staged, False
         except OSError:
             sibling = cc_path.parent / f".nekopower-{uuid.uuid4().hex[:12]}.bak"
-            os.rename(cc_fs, fs_path(sibling))
-            return cc_path, sibling
+            rec["backup"] = str(sibling)
+            rec["in_copy"] = True
+            _persist_tx_state()
+            try:
+                os.rename(cc_fs, fs_path(sibling))
+            except BaseException:
+                tx_state["sidecar_backups"].remove(rec)
+                raise
+            return cc_path, sibling, True
 
     def _prune_empty_parents(start_parent: Path, *, stop_at: Path) -> None:
         parent = start_parent
@@ -2677,8 +2753,8 @@ def resolve_copy_conflict_sync(
     target_path = copy_path / norm_rel
     target = fs_path(target_path)
 
-    def _move_target_aside(*, allow_nonempty_dir: bool) -> Path | None:
-        """Atomically rename an existing directory/link/file at ``target`` aside so failure restores it intact."""
+    def _move_target_aside(*, allow_nonempty_dir: bool) -> tuple[Path, bool] | None:
+        """Journal and atomically rename an existing directory/link/file at ``target`` aside."""
         if not os.path.lexists(target):
             return None
         if (
@@ -2690,16 +2766,23 @@ def resolve_copy_conflict_sync(
             with os.scandir(target) as it:
                 if any(True for _ in it):
                     raise OSError(f"cannot replace non-empty directory {norm_rel!r}")
-        pending_root = meta_dir / _PENDING_DIR
-        pending_root.mkdir(parents=True, exist_ok=True)
-        staged = pending_root / f"resolve-bak-{uuid.uuid4().hex}"
+        tx_dir = _persist_tx_state()
+        staged = tx_dir / "target"
+        tx_state["target_backup"] = {"rel": norm_rel, "backup": str(staged), "in_copy": False}
+        _persist_tx_state()
         try:
             os.rename(target, fs_path(staged))
-            return staged
+            return staged, False
         except OSError:
             sibling = target_path.parent / f".nekopower-{uuid.uuid4().hex[:12]}.bak"
-            os.rename(target, fs_path(sibling))
-            return sibling
+            tx_state["target_backup"] = {"rel": norm_rel, "backup": str(sibling), "in_copy": True}
+            _persist_tx_state()
+            try:
+                os.rename(target, fs_path(sibling))
+            except BaseException:
+                tx_state["target_backup"] = None
+                raise
+            return sibling, True
 
     def _restore_staged_path(dest_path: Path, staged: Path | None) -> bool:
         if staged is None:
@@ -2717,27 +2800,35 @@ def resolve_copy_conflict_sync(
         except OSError:
             return False
 
-    def _cleanup_staged(staged: Path | None) -> None:
+    def _cleanup_staged(staged: Path | None) -> bool:
         if staged is None:
-            return
+            return True
         staged_fs = fs_path(staged)
         if not os.path.lexists(staged_fs):
-            return
-        with contextlib.suppress(OSError):
+            return True
+        try:
             if is_dir_link(staged):
                 remove_dir_link(staged)
             elif os.path.isdir(staged_fs) and not os.path.islink(staged_fs):
                 remove_tree_safe(staged)
             else:
                 os.unlink(staged_fs)
+        except OSError:
+            return not os.path.lexists(staged_fs)
+        return not os.path.lexists(staged_fs)
 
-    def _undo_created_children(created: list[Path]) -> None:
+    def _undo_created_children(created: list[Path]) -> bool:
+        ok = True
         for c_path in reversed(created):
-            with contextlib.suppress(OSError):
-                c_fs = fs_path(c_path)
+            c_fs = fs_path(c_path)
+            try:
                 if os.path.islink(c_fs) or os.path.isfile(c_fs):
                     os.remove(c_fs)
+            except OSError:
+                if os.path.lexists(c_fs):
+                    ok = False
             _prune_empty_parents(c_path.parent, stop_at=copy_path)
+        return ok
 
     def _materialize_missing_children(children_rels: Iterable[str]) -> list[Path]:
         """Restore missing structural-conflict child files/symlinks for ``choose`` and verify existing entry types."""
@@ -2792,7 +2883,8 @@ def resolve_copy_conflict_sync(
         return created
 
     staged_backup: Path | None = None
-    staged_sidecars: list[tuple[Path, Path]] = []
+    staged_backup_in_copy = False
+    staged_sidecars: list[tuple[Path, Path, bool]] = []
     created_children: list[Path] = []
     replaced_target = False
     try:
@@ -2809,7 +2901,9 @@ def resolve_copy_conflict_sync(
             to_pop.update(structural_children)
         elif chosen is None:
             if os.path.islink(target) or os.path.isfile(target):
-                staged_backup = _move_target_aside(allow_nonempty_dir=False)
+                moved = _move_target_aside(allow_nonempty_dir=False)
+                if moved is not None:
+                    staged_backup, staged_backup_in_copy = moved
             _prune_empty_parents(target_path.parent, stop_at=copy_path)
             staged_sc = _stage_sidecar(info.get("conflict_copy"))
             if staged_sc is not None:
@@ -2852,7 +2946,9 @@ def resolve_copy_conflict_sync(
             allow_structural_dir = bool(is_structural and info.get("conflict_copy"))
             if chosen.get("kind") == "symlink":
                 os.makedirs(fs_path(target_path.parent), exist_ok=True)
-                staged_backup = _move_target_aside(allow_nonempty_dir=allow_structural_dir)
+                moved = _move_target_aside(allow_nonempty_dir=allow_structural_dir)
+                if moved is not None:
+                    staged_backup, staged_backup_in_copy = moved
                 os.symlink(str(chosen["target"]), target)
                 replaced_target = True
             else:
@@ -2868,7 +2964,9 @@ def resolve_copy_conflict_sync(
                     if sys.platform != "win32" and "mode" in chosen:
                         os.chmod(tmp_fs, int(chosen["mode"]))
                     if os.path.lexists(target):
-                        staged_backup = _move_target_aside(allow_nonempty_dir=allow_structural_dir)
+                        moved = _move_target_aside(allow_nonempty_dir=allow_structural_dir)
+                        if moved is not None:
+                            staged_backup, staged_backup_in_copy = moved
                     os.replace(tmp_fs, target)
                     replaced_target = True
                 except BaseException:
@@ -2912,23 +3010,73 @@ def resolve_copy_conflict_sync(
             with contextlib.suppress(FileNotFoundError):
                 os.unlink(fs_path(unresolved_file))
     except BaseException as exc:
-        if created_children:
-            _undo_created_children(created_children)
-        for orig_sc, staged_sc in reversed(staged_sidecars):
+        rollback_failed = False
+        if created_children and not _undo_created_children(created_children):
+            rollback_failed = True
+            exc.add_note("conflict resolution rollback failed to remove newly created conflict children")
+        if replaced_target and os.path.lexists(target):
+            try:
+                if is_dir_link(target_path):
+                    remove_dir_link(target_path)
+                elif os.path.islink(target) or os.path.isfile(target):
+                    os.unlink(target)
+                else:
+                    rollback_failed = True
+            except OSError as rb_err:
+                rollback_failed = True
+                exc.add_note(f"conflict resolution rollback failed to remove new target {norm_rel}: {rb_err}")
+            else:
+                if staged_backup is None and not rollback_failed:
+                    _prune_empty_parents(target_path.parent, stop_at=copy_path)
+        for orig_sc, staged_sc, _sc_in_copy in reversed(staged_sidecars):
             if not _restore_staged_path(orig_sc, staged_sc) and os.path.lexists(fs_path(staged_sc)):
+                rollback_failed = True
                 exc.add_note(f"conflict resolution failed; sidecar backup kept at {staged_sc}")
         if staged_backup is not None:
-            if replaced_target and os.path.lexists(target):
-                with contextlib.suppress(OSError):
-                    if is_dir_link(target_path):
-                        remove_dir_link(target_path)
-                    elif os.path.islink(target) or os.path.isfile(target):
-                        os.unlink(target)
             if not _restore_staged_path(target_path, staged_backup) and os.path.lexists(fs_path(staged_backup)):
+                rollback_failed = True
                 exc.add_note(f"conflict resolution failed; original target backup kept at {staged_backup}")
+        if resolve_tx_dir is not None:
+            if rollback_failed:
+                with contextlib.suppress(OSError):
+                    _persist_tx_state("rollback_failed")
+            else:
+                marker = resolve_tx_dir / _ROLLBACK_INCOMPLETE_FILE
+                with contextlib.suppress(OSError):
+                    if os.path.lexists(fs_path(marker)):
+                        os.unlink(fs_path(marker))
+                with contextlib.suppress(OSError):
+                    if resolve_tx_dir.exists():
+                        remove_tree_safe(resolve_tx_dir)
         raise
 
-    # Commit point reached: unresolved.json is durably updated; clean up staged backups now.
-    _cleanup_staged(staged_backup)
-    for _orig_sc, staged_sc in staged_sidecars:
-        _cleanup_staged(staged_sc)
+    # Commit point reached: unresolved.json is durably updated.
+    # Clean up any in-copy fallback backups FIRST and verify they are gone before clearing the
+    # incomplete-rollback guard so an unremovable in-copy `.bak` can never land into the project.
+    leftover_in_copy: list[str] = []
+    if staged_backup is not None and staged_backup_in_copy:
+        if not _cleanup_staged(staged_backup):
+            leftover_in_copy.append(str(staged_backup))
+    for _orig_sc, staged_sc, sc_in_copy in staged_sidecars:
+        if sc_in_copy and not _cleanup_staged(staged_sc):
+            leftover_in_copy.append(str(staged_sc))
+    if leftover_in_copy:
+        tx_state["leftover_in_copy"] = leftover_in_copy
+        _persist_tx_state("cleanup_failed")
+        raise OSError(
+            f"conflict resolved, but failed to clean up temporary backup(s) inside the working copy: {', '.join(leftover_in_copy)}"
+        )
+    if resolve_tx_dir is not None:
+        marker = resolve_tx_dir / _ROLLBACK_INCOMPLETE_FILE
+        with contextlib.suppress(OSError):
+            if os.path.lexists(fs_path(marker)):
+                os.unlink(fs_path(marker))
+    if staged_backup is not None and not staged_backup_in_copy:
+        _cleanup_staged(staged_backup)
+    for _orig_sc, staged_sc, sc_in_copy in staged_sidecars:
+        if not sc_in_copy:
+            _cleanup_staged(staged_sc)
+    if resolve_tx_dir is not None:
+        with contextlib.suppress(OSError):
+            if resolve_tx_dir.exists():
+                remove_tree_safe(resolve_tx_dir)

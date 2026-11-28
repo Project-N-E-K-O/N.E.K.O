@@ -4514,3 +4514,196 @@ async def test_round22_coderabbit_and_codex_copy_and_gh_fixes(
         assert stat.S_IMODE(os.lstat(proj_perm / "secret.txt").st_mode) == 0o600
         assert (proj_perm / "secret.txt").read_text(encoding="utf-8") == "v1\n"
         await mgr.remove(wt_perm)
+
+
+async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-23 fixes: journaled resolve recovery, undo absent target on commit failure, in-copy backup cleanup guard, linked-ancestor rollback block, bounded sidecar filenames, and consistent applied POSIX modes."""
+    mgr = WorktreeManager()
+
+    # 1. Interrupted conflict resolution (host crash after moving target aside, before unresolved.json
+    #    commits) persists rollback_incomplete.json with target binding, blocks merge/resolve/cleanup,
+    #    and survives pending pruning and advance_copy_baseline.
+    proj_crash = tmp_path / "r23_crash_resolve"
+    (proj_crash / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_crash / "img.bin").write_bytes(b"\x00base")
+    wt_crash = await mgr.create(proj_crash, tmp_path / "copies" / "r23_crash")
+    (proj_crash / "img.bin").write_bytes(b"\x00proj")
+    (wt_crash.path / "img.bin").write_bytes(b"\x00copy")
+    wt_crash = await mgr.prepare_conflicts(wt_crash, await mgr.merge_back(wt_crash))
+    (wt_crash.path / "img.bin").write_bytes(b"\x00manual-edit")
+    meta_crash = _copy_trees.copy_meta_dir(wt_crash.path)
+    pending_crash = meta_crash / "pending"
+    # Simulate crash leaving resolve-bak-* + rollback_incomplete.json on disk.
+    tx_dir = pending_crash / "resolve-bak-simulatedcrash"
+    tx_dir.mkdir(parents=True, exist_ok=True)
+    shutil.move(str(wt_crash.path / "img.bin"), str(tx_dir / "target"))
+    (tx_dir / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "choose": "project",
+                "target_backup": {"rel": "img.bin", "backup": str(tx_dir / "target"), "in_copy": False},
+                "sidecar_backups": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    assert _copy_trees._has_incomplete_rollback(meta_crash) is True
+    assert await mgr.has_changes(wt_crash) is True
+    blocked_merge = await mgr.merge_back(wt_crash)
+    assert blocked_merge.status == "failed" and "incomplete rollback" in blocked_merge.detail
+    with pytest.raises(WorktreeError, match="incomplete rollback"):
+        await mgr.resolve_conflict(wt_crash, "img.bin", choose="project")
+    assert (tx_dir / "target").read_bytes() == b"\x00manual-edit"
+    # advance_copy_baseline must NOT delete resolve-bak-* directories.
+    scan_now = _copy_trees.scan_copy_directory(
+        wt_crash.path, dependency_dirs=(), max_file_bytes=settings.WORKTREE_UNTRACKED_MAX_BYTES, hash_files=True
+    )
+    _copy_trees.advance_copy_baseline(wt_crash.path, scan_now)
+    assert (tx_dir / "target").read_bytes() == b"\x00manual-edit"
+    assert (tx_dir / "rollback_incomplete.json").is_file()
+    await mgr.remove(wt_crash)
+
+    # 2. If target was absent before resolve_conflict and unresolved.json commit fails, the newly
+    #    written target is removed and the sidecar is restored.
+    proj_abs = tmp_path / "r23_absent_target"
+    (proj_abs / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_abs / "img.bin").write_bytes(b"\x00base")
+    wt_abs = await mgr.create(proj_abs, tmp_path / "copies" / "r23_abs")
+    (proj_abs / "img.bin").write_bytes(b"\x00proj")
+    (wt_abs.path / "img.bin").write_bytes(b"\x00copy")
+    wt_abs = await mgr.prepare_conflicts(wt_abs, await mgr.merge_back(wt_abs))
+    (wt_abs.path / "img.bin").unlink()
+    orig_unlink = os.unlink
+
+    def fail_unresolved_rm(path: Any, *args: Any, **kwargs: Any) -> None:
+        if str(path).endswith("unresolved.json"):
+            raise OSError("simulated unresolved unlink failure")
+        orig_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", fail_unresolved_rm)
+        with pytest.raises(WorktreeError, match="simulated unresolved unlink failure"):
+            await mgr.resolve_conflict(wt_abs, "img.bin", choose="project")
+    assert not (wt_abs.path / "img.bin").exists()
+    assert (wt_abs.path / "img.bin.nekopower-conflict").read_bytes() == b"\x00proj"
+    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_abs.path)) is False
+    # Clean retry succeeds once unresolved.json unlink works.
+    await mgr.resolve_conflict(wt_abs, "img.bin", choose="project")
+    assert (wt_abs.path / "img.bin").read_bytes() == b"\x00proj"
+    assert not (wt_abs.path / "img.bin.nekopower-conflict").exists()
+    await mgr.remove(wt_abs)
+
+    # 3. Cross-device fallback in-copy `.bak` whose post-commit cleanup fails blocks subsequent
+    #    landings via rollback_incomplete.json instead of landing `.nekopower-*.bak` into project.
+    proj_bak = tmp_path / "r23_in_copy_bak"
+    (proj_bak / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_bak / "img.bin").write_bytes(b"\x00base")
+    wt_bak = await mgr.create(proj_bak, tmp_path / "copies" / "r23_bak")
+    (proj_bak / "img.bin").write_bytes(b"\x00proj")
+    (wt_bak.path / "img.bin").write_bytes(b"\x00copy")
+    wt_bak = await mgr.prepare_conflicts(wt_bak, await mgr.merge_back(wt_bak))
+    orig_rename = os.rename
+
+    def force_exdev_to_sibling(src: Any, dst: Any) -> None:
+        if "resolve-bak-" in str(dst):
+            raise OSError(errno.EXDEV, "simulated cross-device rename")
+        orig_rename(src, dst)
+
+    def fail_in_copy_bak_unlink(path: Any, *args: Any, **kwargs: Any) -> None:
+        if str(path).endswith(".bak") and ".nekopower-" in str(path):
+            raise PermissionError("simulated locked in-copy bak")
+        orig_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rename", force_exdev_to_sibling)
+        mp.setattr(os, "unlink", fail_in_copy_bak_unlink)
+        with pytest.raises(WorktreeError, match="failed to clean up temporary backup"):
+            await mgr.resolve_conflict(wt_bak, "img.bin", choose="project")
+    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_bak.path)) is True
+    blocked_bak_merge = await mgr.merge_back(wt_bak)
+    assert blocked_bak_merge.status == "failed" and "incomplete rollback" in blocked_bak_merge.detail
+    assert not any(p.name.endswith(".bak") for p in proj_bak.iterdir())
+    await mgr.remove(wt_bak)
+
+    # 4. Rollback after landing failure refuses to write through a directory symlink/junction created
+    #    at a pruned ancestor directory, preserving the external target, left_changed, and kept_copies.
+    proj_la = tmp_path / "r23_linked_ancestor_rb"
+    ext_dir = tmp_path / "r23_external_dir"
+    ext_dir.mkdir()
+    _write(proj_la / "sub" / "a.txt", "orig-a\n")
+    _write(proj_la / "z.txt", "orig-z\n")
+    wt_la = await mgr.create(proj_la, tmp_path / "copies" / "r23_la")
+    (wt_la.path / "sub" / "a.txt").unlink()
+    _write(wt_la.path / "z.txt", "new-z\n")
+    orig_apply = _copy_trees.apply_copy_changes
+
+    def prune_then_link_and_fail(
+        project_dir: Path, changes: Any, merged_entries: Any, merged_contents: Any, **kw: Any
+    ) -> None:
+        del_only = [c for c in changes if c[1] == "deleted"]
+        orig_apply(project_dir, del_only, merged_entries, merged_contents, **kw)
+        assert not (project_dir / "sub").exists()
+        _copy_trees.make_dir_link(ext_dir, project_dir / "sub")
+        raise OSError("simulated late landing error")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "apply_copy_changes", prune_then_link_and_fail)
+        rb_la = await mgr.merge_back(wt_la)
+    assert rb_la.status == "failed"
+    assert "sub/a.txt" in rb_la.left_changed and rb_la.kept_copies
+    assert not (ext_dir / "a.txt").exists()
+    shutil.rmtree(rb_la.kept_copies, ignore_errors=True)
+    _copy_trees.remove_dir_link(proj_la / "sub")
+    await mgr.remove(wt_la)
+
+    # 5. Long filenames near the 255-byte component limit allocate a bounded sidecar filename cleanly
+    #    and resolve end-to-end without ENAMETOOLONG.
+    proj_long = tmp_path / "r23_long_sidecar"
+    proj_long.mkdir(parents=True)
+    long_name = "x" * 240 + ".bin"
+    Path(_copy_trees.fs_path(proj_long / long_name)).write_bytes(b"\x00base")
+    wt_long = await mgr.create(proj_long, tmp_path / "copies" / "r23_long")
+    Path(_copy_trees.fs_path(proj_long / long_name)).write_bytes(b"\x00proj-long")
+    Path(_copy_trees.fs_path(wt_long.path / long_name)).write_bytes(b"\x00copy-long")
+    cf_long = await mgr.merge_back(wt_long)
+    assert cf_long.status == "conflict" and long_name in cf_long.conflicts
+    wt_long = await mgr.prepare_conflicts(wt_long, cf_long)
+    unresolved_raw = json.loads(
+        (_copy_trees.copy_meta_dir(wt_long.path) / "conflicts" / "unresolved.json").read_text(encoding="utf-8")
+    )
+    sidecar_rel = unresolved_raw["entries"][long_name]["conflict_copy"]
+    assert len(sidecar_rel.encode("utf-8")) <= 255
+    assert Path(_copy_trees.fs_path(wt_long.path / sidecar_rel)).read_bytes() == b"\x00proj-long"
+    await mgr.resolve_conflict(wt_long, long_name, choose="project")
+    assert Path(_copy_trees.fs_path(wt_long.path / long_name)).read_bytes() == b"\x00proj-long"
+    assert not os.path.lexists(_copy_trees.fs_path(wt_long.path / sidecar_rel))
+    settled_long = await mgr.merge_back(wt_long)
+    assert settled_long.status == "unchanged"
+    await mgr.remove(wt_long)
+
+    # 6. On POSIX, tightening file mode (0644 -> 0600) AFTER merge scan and BEFORE apply_copy_changes
+    #    is preserved by _merged_file_mode AND accepted by verify_copy_changes via applied_modes.
+    if sys.platform != "win32":
+        proj_pm = tmp_path / "r23_posix_prescan_chmod"
+        _write(proj_pm / "cfg.txt", "v1\n")
+        os.chmod(proj_pm / "cfg.txt", 0o644)
+        wt_pm = await mgr.create(proj_pm, tmp_path / "copies" / "r23_pm")
+        _write(wt_pm.path / "cfg.txt", "v2\n")
+        orig_compute = _copy_trees.compute_copy_merge
+
+        def compute_then_chmod(*args: Any, **kwargs: Any) -> dict[str, Any]:
+            res = orig_compute(*args, **kwargs)
+            os.chmod(proj_pm / "cfg.txt", 0o600)
+            return res
+
+        with monkeypatch.context() as mp:
+            mp.setattr(_copy_trees, "compute_copy_merge", compute_then_chmod)
+            pm_res = await mgr.merge_back(wt_pm)
+        assert pm_res.status == "landed", pm_res.detail
+        assert (proj_pm / "cfg.txt").read_text(encoding="utf-8") == "v2\n"
+        assert stat.S_IMODE(os.lstat(proj_pm / "cfg.txt").st_mode) == 0o600
+        await mgr.remove(wt_pm)
