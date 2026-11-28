@@ -1983,9 +1983,10 @@ def advance_copy_baseline(copy_path: Path, new_scan: CopyScan) -> None:
                 remove_tree_safe(pending_entry)
         with contextlib.suppress(OSError):
             os.rmdir(fs_path(pending_root))
-    conflicts_root = meta_dir / _CONFLICTS_DIR
-    if conflicts_root.is_dir():
-        remove_tree_safe(conflicts_root)
+    if not _has_incomplete_rollback(meta_dir):
+        conflicts_root = meta_dir / _CONFLICTS_DIR
+        if conflicts_root.is_dir():
+            remove_tree_safe(conflicts_root)
 
 
 def prepare_copy_conflicts_sync(
@@ -2406,6 +2407,8 @@ def prepare_copy_conflicts_sync(
             dst_path = copy_path / rel
             dst = fs_path(dst_path)
             try:
+                if has_link_ancestor(copy_path, rel):
+                    raise OSError(f"refusing to roll back through directory link: {rel}")
                 if orig_kind == "absent":
                     if os.path.islink(dst) or os.path.isfile(dst):
                         os.remove(dst)
@@ -2631,6 +2634,169 @@ def unresolved_non_marker_conflicts(copy_path: Path) -> tuple[str, ...]:
     return tuple(still_unresolved)
 
 
+def _cleanup_resolved_backup_path(path: Path) -> bool:
+    """Remove a staged conflict backup path (dir link, directory, or file); return whether it is gone."""
+    raw = fs_path(path)
+    if not os.path.lexists(raw):
+        return True
+    try:
+        if is_dir_link(path):
+            remove_dir_link(path)
+        elif os.path.isdir(raw) and not os.path.islink(raw):
+            remove_tree_safe(path)
+        else:
+            os.unlink(raw)
+    except OSError:
+        return not os.path.lexists(raw)
+    return not os.path.lexists(raw)
+
+
+def recover_copy_conflict_resolutions(copy_path: Path) -> None:
+    """Safely recover any unambiguous interrupted ``resolve-bak-*`` transaction journals for ``copy_path``.
+
+    - If ``unresolved.json`` still records the conflict (commit point not reached), restores each
+      staged target/sidecar backup (both out-of-copy and cross-device in-copy ``.bak``) back to its
+      original path ONLY when the destination is currently absent and has no linked ancestor; leaves
+      ambiguous states untouched so ``_has_incomplete_rollback`` stays fail-closed.
+    - If ``unresolved.json`` no longer records the conflict (commit point already reached, including
+      ``cleanup_failed``), deletes obsolete backups and clears the journal once all in-copy backups
+      are confirmed gone.
+    """
+    meta_dir = copy_meta_dir(copy_path)
+    pending_root = meta_dir / _PENDING_DIR
+    if not pending_root.is_dir():
+        return
+    unresolved_file = meta_dir / _CONFLICTS_DIR / _UNRESOLVED_CONFLICTS_FILE
+    unresolved_entries: dict[str, Any] | None
+    if not os.path.lexists(fs_path(unresolved_file)):
+        unresolved_entries = {}
+    else:
+        try:
+            raw_u = json.loads(unresolved_file.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            unresolved_entries = None
+        else:
+            entries_u = raw_u.get("entries") if isinstance(raw_u, dict) else None
+            unresolved_entries = entries_u if isinstance(entries_u, dict) else None
+    if unresolved_entries is None:
+        return
+
+    for tx_dir in sorted(pending_root.iterdir()):
+        if not tx_dir.name.startswith("resolve-bak-") or not tx_dir.is_dir() or is_dir_link(tx_dir):
+            continue
+        marker = tx_dir / _ROLLBACK_INCOMPLETE_FILE
+        if not marker.is_file():
+            continue
+        try:
+            data = json.loads(marker.read_text(encoding="utf-8"))
+        except (OSError, ValueError):
+            continue
+        if not isinstance(data, dict):
+            continue
+        tx_path = data.get("path")
+        if not isinstance(tx_path, str) or not tx_path:
+            continue
+        saved_copy = data.get("copy_path")
+        if isinstance(saved_copy, str) and saved_copy and not same_path(copy_path, saved_copy):
+            continue
+        tx_merge_id = str(data.get("merge_id") or "")
+
+        raw_records: list[Any] = []
+        if data.get("target_backup") is not None:
+            raw_records.append(data["target_backup"])
+        raw_sidecars = data.get("sidecar_backups")
+        if isinstance(raw_sidecars, list):
+            raw_records.extend(raw_sidecars)
+        elif raw_sidecars is not None:
+            continue
+
+        validated: list[tuple[str, Path, Path, bool, str]] = []
+        records_ok = True
+        for rec in raw_records:
+            if not isinstance(rec, dict):
+                records_ok = False
+                break
+            rel = rec.get("rel")
+            bak_raw = rec.get("backup")
+            in_copy = bool(rec.get("in_copy"))
+            if not isinstance(rel, str) or not rel or not isinstance(bak_raw, str) or not bak_raw:
+                records_ok = False
+                break
+            dest_path = copy_path / rel
+            if relative_posix(dest_path, copy_path) != rel or has_link_ancestor(copy_path, rel):
+                records_ok = False
+                break
+            bak_path = Path(bak_raw)
+            if in_copy:
+                bak_rel = relative_posix(bak_path, copy_path)
+                if not bak_rel or has_link_ancestor(copy_path, bak_rel):
+                    records_ok = False
+                    break
+            else:
+                bak_rel = relative_posix(bak_path, tx_dir)
+                if not bak_rel or has_link_ancestor(tx_dir, bak_rel):
+                    records_ok = False
+                    break
+            validated.append((rel, dest_path, bak_path, in_copy, bak_rel))
+        if not records_ok:
+            continue
+
+        if tx_merge_id:
+            u_info = unresolved_entries.get(tx_path)
+            still_unresolved = isinstance(u_info, dict) and str(u_info.get("merge_id") or "") == tx_merge_id
+        else:
+            still_unresolved = tx_path in unresolved_entries
+
+        if still_unresolved:
+            if data.get("status") == "cleanup_failed":
+                continue
+            # Refuse to overwrite an existing destination (ambiguous post-replace crash or user edit).
+            if any(
+                os.path.lexists(fs_path(bak_path)) and os.path.lexists(fs_path(dest_path))
+                for _rel, dest_path, bak_path, _in_copy, _bak_rel in validated
+            ):
+                continue
+            restored_all = True
+            for rel, dest_path, bak_path, _in_copy, _bak_rel in reversed(validated):
+                bak_fs = fs_path(bak_path)
+                if not os.path.lexists(bak_fs):
+                    continue
+                dest_fs = fs_path(dest_path)
+                if has_link_ancestor(copy_path, rel) or os.path.lexists(dest_fs):
+                    restored_all = False
+                    break
+                try:
+                    os.makedirs(fs_path(dest_path.parent), exist_ok=True)
+                    os.rename(bak_fs, dest_fs)
+                except OSError:
+                    restored_all = False
+                    break
+            if restored_all and all(not os.path.lexists(fs_path(b)) for _r, _d, b, _ic, _br in validated):
+                with contextlib.suppress(OSError):
+                    os.unlink(fs_path(marker))
+                if not os.path.lexists(fs_path(marker)):
+                    with contextlib.suppress(OSError):
+                        remove_tree_safe(tx_dir)
+        else:
+            # Resolution already committed in unresolved.json: delete obsolete backups safely.
+            in_copy_ok = True
+            for _rel, _dest_path, bak_path, in_copy, bak_rel in validated:
+                if not in_copy:
+                    continue
+                if has_link_ancestor(copy_path, bak_rel) or not _cleanup_resolved_backup_path(bak_path):
+                    in_copy_ok = False
+            if not in_copy_ok:
+                continue
+            with contextlib.suppress(OSError):
+                os.unlink(fs_path(marker))
+            if not os.path.lexists(fs_path(marker)):
+                for _rel, _dest_path, bak_path, in_copy, _bak_rel in validated:
+                    if not in_copy:
+                        _cleanup_resolved_backup_path(bak_path)
+                with contextlib.suppress(OSError):
+                    remove_tree_safe(tx_dir)
+
+
 def resolve_copy_conflict_sync(
     copy_path: Path,
     rel: str,
@@ -2642,6 +2808,7 @@ def resolve_copy_conflict_sync(
         raise ValueError(f"choose must be 'worktree' or 'project', got {choose!r}")
     raw_rel = rel.strip("/")
     meta_dir = copy_meta_dir(copy_path)
+    recover_copy_conflict_resolutions(copy_path)
     if _has_incomplete_rollback(meta_dir):
         raise ValueError(
             f"working copy {copy_path} has an incomplete rollback backup under {meta_dir / _PENDING_DIR}; recover or discard it"
@@ -2685,6 +2852,7 @@ def resolve_copy_conflict_sync(
     tx_state: dict[str, Any] = {
         "status": "in_progress",
         "path": norm_rel,
+        "merge_id": merge_id,
         "choose": choose,
         "copy_path": str(copy_path),
         "target_backup": None,
@@ -2790,6 +2958,9 @@ def resolve_copy_conflict_sync(
         staged_fs = fs_path(staged)
         if not os.path.lexists(staged_fs):
             return True
+        dest_rel = relative_posix(dest_path, copy_path)
+        if dest_rel and has_link_ancestor(copy_path, dest_rel):
+            return False
         dest_fs = fs_path(dest_path)
         if os.path.lexists(dest_fs):
             return False
@@ -2800,9 +2971,13 @@ def resolve_copy_conflict_sync(
         except OSError:
             return False
 
-    def _cleanup_staged(staged: Path | None) -> bool:
+    def _cleanup_staged(staged: Path | None, *, in_copy: bool = False) -> bool:
         if staged is None:
             return True
+        if in_copy:
+            staged_rel = relative_posix(staged, copy_path)
+            if staged_rel and has_link_ancestor(copy_path, staged_rel):
+                return False
         staged_fs = fs_path(staged)
         if not os.path.lexists(staged_fs):
             return True
@@ -2820,6 +2995,10 @@ def resolve_copy_conflict_sync(
     def _undo_created_children(created: list[Path]) -> bool:
         ok = True
         for c_path in reversed(created):
+            c_rel = relative_posix(c_path, copy_path)
+            if c_rel and has_link_ancestor(copy_path, c_rel):
+                ok = False
+                continue
             c_fs = fs_path(c_path)
             try:
                 if os.path.islink(c_fs) or os.path.isfile(c_fs):
@@ -3014,20 +3193,26 @@ def resolve_copy_conflict_sync(
         if created_children and not _undo_created_children(created_children):
             rollback_failed = True
             exc.add_note("conflict resolution rollback failed to remove newly created conflict children")
-        if replaced_target and os.path.lexists(target):
-            try:
-                if is_dir_link(target_path):
-                    remove_dir_link(target_path)
-                elif os.path.islink(target) or os.path.isfile(target):
-                    os.unlink(target)
-                else:
-                    rollback_failed = True
-            except OSError as rb_err:
+        if replaced_target:
+            if has_link_ancestor(copy_path, norm_rel):
                 rollback_failed = True
-                exc.add_note(f"conflict resolution rollback failed to remove new target {norm_rel}: {rb_err}")
-            else:
-                if staged_backup is None and not rollback_failed:
-                    _prune_empty_parents(target_path.parent, stop_at=copy_path)
+                exc.add_note(
+                    f"conflict resolution rollback refused to remove target through directory link: {norm_rel}"
+                )
+            elif os.path.lexists(target):
+                try:
+                    if is_dir_link(target_path):
+                        remove_dir_link(target_path)
+                    elif os.path.islink(target) or os.path.isfile(target):
+                        os.unlink(target)
+                    else:
+                        rollback_failed = True
+                except OSError as rb_err:
+                    rollback_failed = True
+                    exc.add_note(f"conflict resolution rollback failed to remove new target {norm_rel}: {rb_err}")
+                else:
+                    if staged_backup is None and not rollback_failed:
+                        _prune_empty_parents(target_path.parent, stop_at=copy_path)
         for orig_sc, staged_sc, _sc_in_copy in reversed(staged_sidecars):
             if not _restore_staged_path(orig_sc, staged_sc) and os.path.lexists(fs_path(staged_sc)):
                 rollback_failed = True
@@ -3055,10 +3240,10 @@ def resolve_copy_conflict_sync(
     # incomplete-rollback guard so an unremovable in-copy `.bak` can never land into the project.
     leftover_in_copy: list[str] = []
     if staged_backup is not None and staged_backup_in_copy:
-        if not _cleanup_staged(staged_backup):
+        if not _cleanup_staged(staged_backup, in_copy=True):
             leftover_in_copy.append(str(staged_backup))
     for _orig_sc, staged_sc, sc_in_copy in staged_sidecars:
-        if sc_in_copy and not _cleanup_staged(staged_sc):
+        if sc_in_copy and not _cleanup_staged(staged_sc, in_copy=True):
             leftover_in_copy.append(str(staged_sc))
     if leftover_in_copy:
         tx_state["leftover_in_copy"] = leftover_in_copy

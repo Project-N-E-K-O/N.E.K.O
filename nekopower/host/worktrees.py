@@ -3578,6 +3578,7 @@ class WorktreeManager:
         if mismatch is not None:
             return MergeResult("failed", detail=mismatch)
         meta_dir = _copy_trees.copy_meta_dir(worktree.path)
+        await asyncio.to_thread(_copy_trees.recover_copy_conflict_resolutions, worktree.path)
         if await asyncio.to_thread(_copy_trees._has_incomplete_rollback, meta_dir):
             return MergeResult(
                 "failed",

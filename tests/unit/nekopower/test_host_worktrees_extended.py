@@ -4523,8 +4523,9 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
     mgr = WorktreeManager()
 
     # 1. Interrupted conflict resolution (host crash after moving target aside, before unresolved.json
-    #    commits) persists rollback_incomplete.json with target binding, blocks merge/resolve/cleanup,
-    #    and survives pending pruning and advance_copy_baseline.
+    #    commits) persists rollback_incomplete.json with target binding, protects backup from
+    #    has_changes/advance_copy_baseline, automatically restores unambiguous crashes (including
+    #    cross-device in-copy `.bak` for target and sidecar), and fails closed on ambiguous crashes.
     proj_crash = tmp_path / "r23_crash_resolve"
     (proj_crash / "img.bin").parent.mkdir(parents=True, exist_ok=True)
     (proj_crash / "img.bin").write_bytes(b"\x00base")
@@ -4535,7 +4536,7 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
     (wt_crash.path / "img.bin").write_bytes(b"\x00manual-edit")
     meta_crash = _copy_trees.copy_meta_dir(wt_crash.path)
     pending_crash = meta_crash / "pending"
-    # Simulate crash leaving resolve-bak-* + rollback_incomplete.json on disk.
+    # 1a. Out-of-copy uncommitted crash: backup survives advance_copy_baseline and restores cleanly on retry.
     tx_dir = pending_crash / "resolve-bak-simulatedcrash"
     tx_dir.mkdir(parents=True, exist_ok=True)
     shutil.move(str(wt_crash.path / "img.bin"), str(tx_dir / "target"))
@@ -4545,6 +4546,7 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
                 "status": "in_progress",
                 "path": "img.bin",
                 "choose": "project",
+                "copy_path": str(wt_crash.path),
                 "target_backup": {"rel": "img.bin", "backup": str(tx_dir / "target"), "in_copy": False},
                 "sidecar_backups": [],
             }
@@ -4553,11 +4555,6 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
     )
     assert _copy_trees._has_incomplete_rollback(meta_crash) is True
     assert await mgr.has_changes(wt_crash) is True
-    blocked_merge = await mgr.merge_back(wt_crash)
-    assert blocked_merge.status == "failed" and "incomplete rollback" in blocked_merge.detail
-    with pytest.raises(WorktreeError, match="incomplete rollback"):
-        await mgr.resolve_conflict(wt_crash, "img.bin", choose="project")
-    assert (tx_dir / "target").read_bytes() == b"\x00manual-edit"
     # advance_copy_baseline must NOT delete resolve-bak-* directories.
     scan_now = _copy_trees.scan_copy_directory(
         wt_crash.path, dependency_dirs=(), max_file_bytes=settings.WORKTREE_UNTRACKED_MAX_BYTES, hash_files=True
@@ -4565,6 +4562,63 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
     _copy_trees.advance_copy_baseline(wt_crash.path, scan_now)
     assert (tx_dir / "target").read_bytes() == b"\x00manual-edit"
     assert (tx_dir / "rollback_incomplete.json").is_file()
+    # Unambiguous crash recovery restores img.bin back into copy and keeps conflict blocking landing.
+    recovered_merge = await mgr.merge_back(wt_crash)
+    assert recovered_merge.status == "conflict" and "img.bin" in recovered_merge.conflicts
+    assert (wt_crash.path / "img.bin").read_bytes() == b"\x00manual-edit"
+    assert not tx_dir.exists()
+    assert _copy_trees._has_incomplete_rollback(meta_crash) is False
+
+    # 1b. Cross-device in-copy `.bak` uncommitted crash for BOTH target AND sidecar restores both cleanly.
+    tx_xdev = pending_crash / "resolve-bak-simulatedxdev"
+    tx_xdev.mkdir(parents=True, exist_ok=True)
+    target_bak = wt_crash.path / ".nekopower-targetxdev.bak"
+    sidecar_bak = wt_crash.path / ".nekopower-sidecarxdev.bak"
+    shutil.move(str(wt_crash.path / "img.bin"), str(target_bak))
+    shutil.move(str(wt_crash.path / "img.bin.nekopower-conflict"), str(sidecar_bak))
+    (tx_xdev / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "choose": "project",
+                "copy_path": str(wt_crash.path),
+                "target_backup": {"rel": "img.bin", "backup": str(target_bak), "in_copy": True},
+                "sidecar_backups": [
+                    {"rel": "img.bin.nekopower-conflict", "backup": str(sidecar_bak), "in_copy": True}
+                ],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt_crash.path)
+    assert (wt_crash.path / "img.bin").read_bytes() == b"\x00manual-edit"
+    assert (wt_crash.path / "img.bin.nekopower-conflict").read_bytes() == b"\x00proj"
+    assert not target_bak.exists() and not sidecar_bak.exists() and not tx_xdev.exists()
+
+    # 1c. Ambiguous crash (both copy/img.bin AND backup exist) refuses to overwrite and fails closed.
+    tx_ambig = pending_crash / "resolve-bak-simulatedambig"
+    tx_ambig.mkdir(parents=True, exist_ok=True)
+    (tx_ambig / "target").write_bytes(b"\x00older-backup")
+    (tx_ambig / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "choose": "project",
+                "copy_path": str(wt_crash.path),
+                "target_backup": {"rel": "img.bin", "backup": str(tx_ambig / "target"), "in_copy": False},
+                "sidecar_backups": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    blocked_merge = await mgr.merge_back(wt_crash)
+    assert blocked_merge.status == "failed" and "incomplete rollback" in blocked_merge.detail
+    with pytest.raises(WorktreeError, match="incomplete rollback"):
+        await mgr.resolve_conflict(wt_crash, "img.bin", choose="project")
+    assert (wt_crash.path / "img.bin").read_bytes() == b"\x00manual-edit"
+    assert (tx_ambig / "target").read_bytes() == b"\x00older-backup"
     await mgr.remove(wt_crash)
 
     # 2. If target was absent before resolve_conflict and unresolved.json commit fails, the newly
@@ -4623,9 +4677,15 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
         mp.setattr(os, "unlink", fail_in_copy_bak_unlink)
         with pytest.raises(WorktreeError, match="failed to clean up temporary backup"):
             await mgr.resolve_conflict(wt_bak, "img.bin", choose="project")
-    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_bak.path)) is True
-    blocked_bak_merge = await mgr.merge_back(wt_bak)
-    assert blocked_bak_merge.status == "failed" and "incomplete rollback" in blocked_bak_merge.detail
+        assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_bak.path)) is True
+        # While the in-copy `.bak` remains unremovable, landing MUST stay blocked.
+        blocked_bak_merge = await mgr.merge_back(wt_bak)
+        assert blocked_bak_merge.status == "failed" and "incomplete rollback" in blocked_bak_merge.detail
+    assert not any(p.name.endswith(".bak") for p in proj_bak.iterdir())
+    # Once the lock clears, recovery automatically cleans up the obsolete in-copy `.bak` and settles cleanly.
+    settled_bak = await mgr.merge_back(wt_bak)
+    assert settled_bak.status == "unchanged", settled_bak.detail
+    assert not any(p.name.endswith(".bak") for p in wt_bak.path.iterdir())
     assert not any(p.name.endswith(".bak") for p in proj_bak.iterdir())
     await mgr.remove(wt_bak)
 
@@ -4707,3 +4767,38 @@ async def test_round23_greptile_codex_and_coderabbit_copy_recovery_and_safety(
         assert (proj_pm / "cfg.txt").read_text(encoding="utf-8") == "v2\n"
         assert stat.S_IMODE(os.lstat(proj_pm / "cfg.txt").st_mode) == 0o600
         await mgr.remove(wt_pm)
+
+
+async def test_round24_prepare_and_resolve_rollback_reject_linked_ancestors(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify prepare_copy_conflicts_sync rollback rejects linked ancestors, preserves external target, and keeps rollback_incomplete.json."""
+    mgr = WorktreeManager()
+    proj = tmp_path / "r24_prep_rb_link"
+    ext_dir = tmp_path / "r24_ext_dir"
+    _write(proj / "sub" / "a.txt", "base\n")
+    _write(ext_dir / "a.txt", "external-secret\n")
+    wt = await mgr.create(proj, tmp_path / "copies" / "r24_prep")
+    _write(proj / "sub" / "a.txt", "proj-edit\n")
+    _write(wt.path / "sub" / "a.txt", "copy-edit\n")
+    cf = await mgr.merge_back(wt)
+    assert cf.status == "conflict" and "sub/a.txt" in cf.conflicts
+
+    orig_atomic_json = _copy_trees._atomic_write_json
+
+    def link_and_fail_base_publish(path: Path, payload: Any) -> None:
+        if path.name == _copy_trees._BASE_MANIFEST_FILE:
+            shutil.rmtree(wt.path / "sub")
+            _copy_trees.make_dir_link(ext_dir, wt.path / "sub")
+            raise OSError("simulated base publish failure")
+        orig_atomic_json(path, payload)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "_atomic_write_json", link_and_fail_base_publish)
+        with pytest.raises(OSError, match="simulated base publish failure"):
+            await mgr.prepare_conflicts(wt, cf)
+    assert (ext_dir / "a.txt").read_text(encoding="utf-8") == "external-secret\n"
+    meta_dir = _copy_trees.copy_meta_dir(wt.path)
+    assert _copy_trees._has_incomplete_rollback(meta_dir) is True
+    _copy_trees.remove_dir_link(wt.path / "sub")
+    await mgr.remove(wt)
