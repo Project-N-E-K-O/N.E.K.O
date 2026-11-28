@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/ja'
 import modelApiMessages from '../model-api/ja'
 import modelBindingsMessages from '../model-bindings/ja'
 import marketFeedbackMessages from '../market-feedback/ja'
@@ -9,7 +8,6 @@ import powerMessages from '../power/ja'
  * 日本語言語パック
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: 'サイドバーを展開',
     dashboard: 'ダッシュボード',
     plugins: 'プラグイン管理',
+    privacy: 'プライバシー',
     metrics: 'パフォーマンス',
     logs: 'ログ',
     runs: '実行履歴',

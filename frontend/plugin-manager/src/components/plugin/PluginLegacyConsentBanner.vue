@@ -22,6 +22,7 @@
  */
 import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
 import { CircleCloseFilled } from '@element-plus/icons-vue'
 import { getPluginConsent, revokePluginConsent, type PluginConsent } from '@/api/pluginConsent'
@@ -55,7 +56,8 @@ async function revoke() {
     sequence++
     record.value = next
   } catch (error) {
-    ElMessage.error(t(consentSaveErrorKey(error)))
+    // Not awaited: the handler goes on; the toast waits for its on-demand words.
+    void messageKeyReady(consentSaveErrorKey(error)).then((key) => ElMessage.error(t(key)))
     void load()
   } finally {
     busy.value = false

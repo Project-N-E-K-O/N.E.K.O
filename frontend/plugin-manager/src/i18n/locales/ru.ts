@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/ru'
 import modelApiMessages from '../model-api/ru'
 import modelBindingsMessages from '../model-bindings/ru'
 import marketFeedbackMessages from '../market-feedback/ru'
@@ -9,7 +8,6 @@ import powerMessages from '../power/ru'
  * Русский языковой пакет
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: 'Развернуть боковую панель',
     dashboard: 'Панель',
     plugins: 'Плагины',
+    privacy: 'Конфиденциальность',
     metrics: 'Производительность',
     logs: 'Логи',
     runs: 'Запуски',

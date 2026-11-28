@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/en-US'
 import modelApiMessages from '../model-api/en-US'
 import modelBindingsMessages from '../model-bindings/en-US'
 import marketFeedbackMessages from '../market-feedback/en-US'
@@ -9,7 +8,6 @@ import powerMessages from '../power/en-US'
  * English language pack
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: 'Expand sidebar',
     dashboard: 'Dashboard',
     plugins: 'Plugins',
+    privacy: 'Privacy',
     metrics: 'Metrics',
     logs: 'Logs',
     runs: 'Runs',
