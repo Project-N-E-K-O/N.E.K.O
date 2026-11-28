@@ -5,15 +5,18 @@ import type { Component } from 'vue'
 import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
-import type { Board, BoardCard } from '@/api/console'
+import type { Board, BoardCard, FamiliarResume, ShelvedFamiliar } from '@/api/console'
 import NewFamiliarDialog from './home/NewFamiliarDialog.vue'
 import FamiliarsPane from './space/FamiliarsPane.vue'
+import ResumePane from './space/ResumePane.vue'
 
 const api = vi.hoisted(() => ({
   getTemplates: vi.fn(), draftFamiliar: vi.fn(), makeFamiliar: vi.fn(), pickDirectory: vi.fn(),
   getProjectBoard: vi.fn(), writeCard: vi.fn(), changeDuty: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(),
   stopCommission: vi.fn(),
   getTranscript: vi.fn(), getSessionUsage: vi.fn(),
+  // Nobody is shelved, and nothing is on record, unless a test says so.
+  getLibrary: vi.fn(), getResume: vi.fn(), dismissFamiliar: vi.fn(), recallFamiliar: vi.fn(), listProjects: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { response?: { data?: { detail?: { code?: string } } } })?.response?.data?.detail?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -66,6 +69,9 @@ beforeEach(() => {
     constructor(callback: MutationCallback) { super(callback); markRaw(this) }
   })
   vi.clearAllMocks()
+  api.getLibrary.mockResolvedValue({ familiars: [], total: 0 })
+  api.getResume.mockResolvedValue(null)
+  api.listProjects.mockResolvedValue({ projects: [] })
   api.getTemplates.mockResolvedValue({ templates: [
     { name: 'boss', label: '', description: '', avatar: 'boss', source: 'builtin', valid: true, error: '' },
     { name: 'general', label: '', description: '', avatar: 'general', source: 'builtin', valid: true, error: '' },
@@ -734,5 +740,164 @@ describe('a familiar up close', () => {
     // Asked for the other project from the start, not as a change of what was shown.
     expect(api.getProjectBoard).toHaveBeenLastCalledWith('Ledger tool', undefined)
     expect(container.querySelector('[data-detail="s1"]')).toBeTruthy()
+  })
+})
+
+describe('dismissing a familiar, the library, and what one has done', () => {
+  const selected = vi.fn()
+  const member = (over: Partial<BoardCard> = {}) =>
+    card({ id: 's2', name: 'Ledger tool/worker', kind: 'line', preset: 'general', leader: false, title: 'Cart keeper', agent_id: 's2', shelved: '', ...over })
+  const shelved = (over: Partial<ShelvedFamiliar> = {}): ShelvedFamiliar => ({
+    session_id: 's7', agent_id: 's7', name: 'Ledger tool/old', kind: 'line', project: 'Ledger tool', lanlan_name: 'Lan',
+    preset: 'scout', avatar: 'scout', label: '', title: '', duty: 'Looks things up', summary: '', shelved: 'dismissed',
+    since: 1_700_000_000, done: 3, last_active_at: 1_700_000_000, ...over,
+  })
+  const resume = (over: Partial<FamiliarResume> = {}): FamiliarResume => ({
+    agent: {
+      id: 's2', name: 'Ledger tool/worker', lanlan_name: 'Lan', created_at: 1, dismissed_at: null, recalled_at: null,
+      session_id: 's2', kind: 'line', project: 'Ledger tool', preset: 'general', title: 'Cart keeper', duty: '', summary: '', shelved: '',
+    },
+    sessions: [],
+    counts: { all: 4, done: 2, failed: 1, cancelled: 0, blocked: 0, under_way: 1 },
+    usage: { requests: 9, input: 1000, output: 200, cache_read: 0, cache_write: 0, tokens: 1200 },
+    projects: [
+      { project: 'Ledger tool', first_at: 1_700_000_000, last_at: 1_700_090_000, done: 2, commissions: 3, archived: false },
+      { project: 'Old shop', first_at: 1_600_000_000, last_at: 1_600_090_000, done: 0, commissions: 1, archived: true },
+    ],
+    jobs: [
+      { id: 'c3', title: 'Balance the books', project: 'Ledger tool', status: 'working', created_at: 1_700_090_000, started_at: 1_700_090_000, ended_at: null, result: '', session_id: 's2' },
+      { id: 'c2', title: 'Fix the totals', project: 'Ledger tool', status: 'done', created_at: 1_700_000_000, started_at: 1_700_000_000, ended_at: 1_700_000_500, result: 'Totals add up again.', session_id: 's2' },
+    ],
+    next: 12, more: true,
+    events: [
+      { at: 1_700_050_000, kind: 'recalled', session_id: 's2', detail: { by: 'user', from_project: 'Old shop', project: 'Ledger tool' } },
+      { at: 1_700_040_000, kind: 'dismissed', session_id: 's1', detail: { by: 'user' } },
+      { at: 1_700_030_000, kind: 'duty_changed', session_id: 's1', detail: { from: 'scout', to: 'general', by: 'user' } },
+    ],
+    ...over,
+  })
+  const show = (members: BoardCard[], selectedId = 's2', project: string | null = 'Ledger tool') => {
+    api.getProjectBoard.mockResolvedValue(boardOf(members))
+    return mount(FamiliarsPane, { project, selectedId, onSelect: selected })
+  }
+  beforeEach(() => {
+    selected.mockClear()
+    api.getLibrary.mockResolvedValue({ familiars: [], total: 0 })
+    api.getResume.mockResolvedValue(resume())
+    api.listProjects.mockResolvedValue({ projects: [] })
+  })
+
+  it('dismisses one that works in a project once the user says so, and reads the library again', async () => {
+    api.dismissFamiliar.mockResolvedValue({ session_id: 's2', agent_id: 's2', changed: true, dismissed_at: 5 })
+    await show([card(), member()])
+    expect(byTest('library-pane')).toBeNull()
+    const reads = api.getLibrary.mock.calls.length
+    await click(byTest('familiar-dismiss'))
+    expect(api.dismissFamiliar).not.toHaveBeenCalled()
+    expect(document.body.textContent).toContain(words.space.familiars.dismissText)
+    api.getLibrary.mockResolvedValue({ familiars: [shelved({ session_id: 's2', name: 'Ledger tool/worker' })], total: 1 })
+    api.getProjectBoard.mockResolvedValue(boardOf([card()], 'r2'))
+    await click(byTest('familiar-dismiss-confirm'))
+    expect(api.dismissFamiliar).toHaveBeenCalledWith('s2')
+    expect(api.getLibrary.mock.calls.length).toBeGreaterThan(reads)
+    expect(byTest('library-pane')?.querySelector('[data-shelved="s2"]')).toBeTruthy()
+  })
+
+  it('says why one was not dismissed, in the dialog, and leaves it open', async () => {
+    api.dismissFamiliar.mockRejectedValue(refusal('at_work', {}, 409))
+    await show([card(), member()])
+    await click(byTest('familiar-dismiss'))
+    await click(byTest('familiar-dismiss-confirm'))
+    expect(byTest('dismiss-error')?.textContent).toContain(words.errors.dismiss_at_work)
+    expect(byTest('familiar-dismiss-confirm')).toBeTruthy()
+  })
+
+  it('offers to dismiss neither a leader nor one another familiar started', async () => {
+    await show([card(), card({ id: 's3', name: 'Look it up', kind: 'child', preset: 'scout', leader: false, parent: 's1' })], 's1')
+    expect(byTest('familiar-dismiss')).toBeNull()
+  })
+
+  it('says of one out of use for long that it takes no work, with the library to recall it from', async () => {
+    api.getLibrary.mockResolvedValue({ familiars: [shelved({ session_id: 's2', shelved: 'idle', name: 'Ledger tool/worker' })], total: 1 })
+    await show([card(), member({ shelved: 'idle' })])
+    expect(byTest('familiar-shelved')?.textContent).toContain(words.space.familiars.shelvedIdle)
+    expect(byTest('library-why')?.textContent).toBe(words.space.library.why.idle)
+  })
+
+  it('lists the shelved ones of the project and recalls one where it was', async () => {
+    api.getLibrary.mockResolvedValue({ familiars: [shelved(), shelved({ session_id: 's8', name: 'Ledger tool/idle', shelved: 'idle' })], total: 5 })
+    api.listProjects.mockResolvedValue({ projects: [
+      { name: 'Ledger tool', archive_year: null }, { name: 'Blog', archive_year: null }, { name: 'Gone', archive_year: '2025' },
+    ] })
+    api.recallFamiliar.mockResolvedValue({ session_id: 's7', agent_id: 's7', was: 's7', project: 'Ledger tool', changed: true, anew: false })
+    const { container } = await show([card()], '')
+    expect(api.getLibrary).toHaveBeenCalledWith('Ledger tool', 0, 50)
+    expect([...container.querySelectorAll('[data-shelved]')].map(item => item.getAttribute('data-shelved'))).toEqual(['s7', 's8'])
+    expect(byTest('library-more')).toBeTruthy()
+    // Opened up close by its name, like one on the board.
+    await click(container.querySelector('[data-shelved="s7"] [data-testid="library-open"]'))
+    expect(selected).toHaveBeenCalledWith('s7')
+
+    await click(container.querySelector('[data-shelved="s7"] [data-testid="library-recall"]'))
+    expect(api.listProjects).toHaveBeenCalled()
+    await click(byTest('recall-confirm'))
+    expect(api.recallFamiliar).toHaveBeenCalledWith('s7', undefined)
+    expect(byTest('library-said')?.textContent).toContain('Ledger tool/old')
+    // Back among the familiars shown here: chosen at once.
+    expect(selected).toHaveBeenLastCalledWith('s7')
+  })
+
+  it('says why one was not recalled, in the words for recalling, and keeps the dialog', async () => {
+    api.getLibrary.mockResolvedValue({ familiars: [shelved()], total: 1 })
+    api.recallFamiliar.mockRejectedValue(refusal('tree_not_landed', {}, 409))
+    const { container } = await show([card()], '')
+    await click(container.querySelector('[data-testid="library-recall"]'))
+    await click(byTest('recall-confirm'))
+    expect(byTest('recall-error')?.textContent).toContain(words.errors.recall_tree_not_landed)
+    expect(selected).not.toHaveBeenCalled()
+  })
+
+  it('reads the shelved ones that belong to no project where no project is shown', async () => {
+    api.getProjectBoard.mockResolvedValue({ revision: 'r1', projects: [], loose: [] })
+    await mount(FamiliarsPane, { project: null, selectedId: '', onSelect: selected })
+    expect(api.getLibrary).toHaveBeenCalledWith(null, 0, 50)
+  })
+
+  it('shows what a familiar has done: how its things ended, its projects, the things, and what became of it', async () => {
+    const { container } = await mount(ResumePane, { sessionId: 's2' })
+    expect(api.getResume).toHaveBeenCalledWith('s2')
+    const count = (name: string) => container.querySelector(`[data-count="${name}"] dd`)?.textContent
+    expect([count('done'), count('failed'), count('under_way')]).toEqual(['2', '1', '1'])
+    const projects = byTest('resume-projects')?.textContent ?? ''
+    expect(projects).toContain('Ledger tool')
+    expect(projects).toContain(words.space.resume.archived)
+    expect([...container.querySelectorAll('[data-job]')].map(item => item.getAttribute('data-job'))).toEqual(['c3', 'c2'])
+    expect(byTest('resume-jobs')?.textContent).toContain('Totals add up again.')
+    const events = [...container.querySelectorAll('[data-event]')].map(item => item.textContent ?? '')
+    expect(events[0]).toContain('Ledger tool')
+    expect(events[1]).toContain(words.space.resume.kinds.dismissed)
+    expect(events[2]).toContain('Scout')
+
+    // The older ones are read after the ones shown, by where the page before ended.
+    api.getResume.mockResolvedValue(resume({
+      jobs: [{ id: 'c1', title: 'Set up', project: null, status: 'failed', created_at: 1_600_000_000, started_at: null, ended_at: 1_600_000_100, result: '', session_id: 's1' }],
+      next: null, more: false,
+    }))
+    await click(byTest('resume-more'))
+    expect(api.getResume).toHaveBeenLastCalledWith('s2', 12)
+    expect([...container.querySelectorAll('[data-job]')].map(item => item.getAttribute('data-job'))).toEqual(['c3', 'c2', 'c1'])
+    expect(byTest('resume-more')).toBeNull()
+  })
+
+  it('opens the record of a chosen familiar as one of its views, also of one that is off the board', async () => {
+    const { container } = await show([card(), member()])
+    await click(container.querySelector('[data-view="resume"]'))
+    expect(byTest('resume-pane')).toBeTruthy()
+    expect(api.getResume).toHaveBeenCalledWith('s2')
+    cleanup?.()
+    api.getTranscript.mockResolvedValue({ entries: [], more: false })
+    const past = await show([card()], 's7')
+    await click(past.container.querySelector('[data-testid="familiar-past"] [data-view="resume"]'))
+    expect(api.getResume).toHaveBeenLastCalledWith('s7')
   })
 })

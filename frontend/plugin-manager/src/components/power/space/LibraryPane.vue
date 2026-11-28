@@ -1,0 +1,181 @@
+<template>
+  <section v-if="error || shelved.length" class="library" data-testid="library-pane">
+    <h4>{{ t('power.space.library.title') }} <small v-if="total">{{ total }}</small></h4>
+    <p class="muted">{{ t('power.space.library.hint') }}</p>
+    <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="library-error" />
+    <ul class="rows">
+      <li v-for="item in shelved" :key="item.session_id" :data-shelved="item.session_id" :class="{ chosen: item.session_id === selectedId }">
+        <button type="button" class="who" data-testid="library-open" @click="emit('select', item.session_id)">
+          <strong>{{ item.name }}</strong>
+          <span class="muted">{{ kindOf(item) }}<template v-if="item.duty"> · {{ item.duty }}</template></span>
+        </button>
+        <span class="tag" :class="item.shelved" data-testid="library-why">{{ t(`power.space.library.why.${item.shelved === 'dismissed' ? 'dismissed' : 'idle'}`) }}</span>
+        <span class="muted fact">{{ t('power.space.library.since', { when: day(item.since) }) }}</span>
+        <span class="muted fact">{{ t('power.space.library.done', { count: item.done }) }}</span>
+        <el-button size="small" :disabled="busy !== ''" data-testid="library-recall" @click="ask(item)">{{ t('power.space.library.recall') }}</el-button>
+      </li>
+    </ul>
+    <el-button v-if="shelved.length < total" text size="small" :loading="busy === 'more'" data-testid="library-more" @click="more">
+      {{ t('power.space.library.more') }}
+    </el-button>
+    <p v-if="said" class="muted" role="status" data-testid="library-said">{{ said }}</p>
+
+    <el-dialog v-model="recalling" :title="t('power.space.library.recallTitle', { name: chosen?.name ?? '' })" width="480px">
+      <p class="muted">{{ t('power.space.library.recallHint') }}</p>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item :label="t('power.space.library.recallWhere')">
+          <el-select v-model="where" data-testid="recall-where" :loading="!projectsRead">
+            <el-option :label="t('power.space.library.recallHere')" value="" />
+            <el-option v-for="name in others" :key="name" :label="t('power.space.library.recallTo', { project: name })" :value="name" />
+          </el-select>
+          <p v-if="where" class="muted" data-testid="recall-moves">{{ t('power.space.library.recallMoves') }}</p>
+        </el-form-item>
+      </el-form>
+      <el-alert v-if="recallError" :title="recallError" type="error" :closable="false" show-icon data-testid="recall-error" />
+      <template #footer>
+        <el-button @click="recalling = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="primary" :loading="busy === 'recall'" data-testid="recall-confirm" @click="recall">{{ t('power.space.library.recall') }}</el-button>
+      </template>
+    </el-dialog>
+  </section>
+</template>
+
+<script setup lang="ts">
+import { computed, ref, watch } from 'vue'
+import { useI18n } from 'vue-i18n'
+import { consoleErrorCode, getLibrary, listProjects, recallFamiliar } from '@/api/console'
+import type { ShelvedFamiliar } from '@/api/console'
+import { describeConsoleError } from '../powerFormat'
+
+/**
+ * The familiars of a project (or, with `project` null, those that belong to none) that take no
+ * work any more: dismissed by the user, or out of use for long. Each can be recalled, where it
+ * was or into another project. Nothing is shown while there are none.
+ */
+const props = defineProps<{ project: string | null; selectedId?: string; refresh?: unknown }>()
+const emit = defineEmits<{ select: [id: string]; recalled: [id: string] }>()
+const { t, te } = useI18n()
+const shelved = ref<ShelvedFamiliar[]>([])
+const total = ref(0)
+const error = ref('')
+const said = ref('')
+const busy = ref('')
+const recalling = ref(false)
+const recallError = ref('')
+const chosen = ref<ShelvedFamiliar | null>(null)
+// Where it is recalled to: empty for where it was, else the name of another project.
+const where = ref('')
+const projects = ref<string[]>([])
+const projectsRead = ref(false)
+let turn = 0
+
+const others = computed(() => projects.value.filter(name => name !== chosen.value?.project))
+
+function kindOf(item: ShelvedFamiliar): string {
+  const key = `power.home.presets.${item.preset}`
+  return item.title || (te(key) ? t(key) : item.label || item.preset)
+}
+const day = (seconds: number) => new Date(seconds * 1000).toLocaleDateString()
+
+/** Why it was not recalled, in the words for recalling where the pages have some for the code. */
+function describe(failure: unknown): string {
+  const code = consoleErrorCode(failure)
+  return code && te(`power.errors.recall_${code}`) ? t(`power.errors.recall_${code}`) : describeConsoleError(failure, t, te)
+}
+
+async function load() {
+  const mine = ++turn
+  try {
+    // As many as are shown, read anew: one that was recalled or dismissed meanwhile is among them or not.
+    const answer = await getLibrary(props.project, 0, Math.max(shelved.value.length, PAGE))
+    if (mine !== turn) return
+    shelved.value = answer.familiars
+    total.value = answer.total
+    error.value = ''
+  } catch (failure) {
+    if (mine !== turn) return
+    error.value = describeConsoleError(failure, t, te)
+  }
+}
+const PAGE = 50
+
+async function more() {
+  const mine = ++turn
+  busy.value = 'more'
+  try {
+    const answer = await getLibrary(props.project, shelved.value.length, PAGE)
+    if (mine === turn) {
+      const known = new Set(shelved.value.map(item => item.session_id))
+      shelved.value = [...shelved.value, ...answer.familiars.filter(item => !known.has(item.session_id))]
+      total.value = answer.total
+    }
+  } catch (failure) {
+    if (mine === turn) error.value = describeConsoleError(failure, t, te)
+  }
+  busy.value = ''
+}
+
+async function ask(item: ShelvedFamiliar) {
+  chosen.value = item
+  where.value = ''
+  recallError.value = ''
+  said.value = ''
+  recalling.value = true
+  projectsRead.value = false
+  try {
+    const read = (await listProjects()).projects
+    // (An archived project takes no members.)
+    if (chosen.value === item) projects.value = read.filter(project => !project.archive_year).map(project => project.name)
+  } catch {
+    // Not read: it can be recalled where it was all the same.
+    if (chosen.value === item) projects.value = []
+  }
+  if (chosen.value === item) projectsRead.value = true
+}
+
+async function recall() {
+  const item = chosen.value
+  if (!item || busy.value) return
+  busy.value = 'recall'
+  recallError.value = ''
+  try {
+    const answer = await recallFamiliar(item.session_id, where.value || undefined)
+    recalling.value = false
+    said.value = t(answer.anew ? 'power.space.library.recalledAnew' : 'power.space.library.recalled', { name: item.name })
+    await load()
+    // Into another project it is not among the familiars shown here.
+    if (!where.value) emit('recalled', answer.session_id)
+  } catch (failure) {
+    recallError.value = describe(failure)
+  }
+  busy.value = ''
+}
+
+// Another project: none of the one before stay, read or not. The board moved on: read again.
+watch(() => [props.project, props.refresh], ([project], before) => {
+  if (before && project !== before[0]) {
+    shelved.value = []
+    total.value = 0
+    error.value = ''
+    said.value = ''
+    recalling.value = false
+  }
+  void load()
+}, { immediate: true })
+</script>
+
+<style scoped>
+.library { margin-top: 18px; padding-top: 14px; border-top: 1px solid var(--el-border-color-lighter); }
+.library h4 { margin: 0 0 4px; font-size: 14px; }
+.library h4 small { margin-left: 6px; font-weight: 400; color: var(--el-text-color-secondary); }
+.muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
+.rows { list-style: none; margin: 10px 0 6px; padding: 0; display: flex; flex-direction: column; gap: 6px; }
+.rows li { display: flex; align-items: center; gap: 12px; padding: 8px 10px; border: 1px solid var(--el-border-color-lighter); border-radius: 8px; }
+.rows li.chosen { border-color: var(--el-color-primary); }
+.who { flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: flex-start; gap: 2px; font: inherit; color: inherit; text-align: left; background: none; border: 0; padding: 0; cursor: pointer; }
+.who strong, .who span { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
+.tag { padding: 0 8px; font-size: 12px; line-height: 20px; border-radius: 10px; color: var(--el-text-color-secondary); background: var(--el-fill-color); white-space: nowrap; }
+.tag.dismissed { color: var(--el-color-warning); background: var(--el-color-warning-light-9); }
+.fact { white-space: nowrap; }
+.block { margin: 8px 0; }
+</style>
