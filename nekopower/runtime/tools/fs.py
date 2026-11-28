@@ -573,13 +573,14 @@ def write_file(path: Path, content: str, *, file_state: FileStateTracker | None 
     expected_sha256: str | None = None
     if file_state is not None:
         recorded = file_state.get(path)
-        if not existed and recorded is not None:
-            # Clear the stale snapshot so a subsequent write can recreate the file
-            # cleanly via ``must_not_exist=True`` after the caller sees this notice.
-            file_state.forget(path)
+        if not existed and recorded is not None and not recorded.deleted:
+            # Mark the path as confirmed deleted so a retry can create it exclusively
+            # via ``must_not_exist=True``, while still rejecting if another process
+            # recreates the file before the retry.
+            file_state.mark_deleted(path)
             raise ToolError(
                 f'cannot write "{display}": file was deleted externally since you last read it; '
-                "the stale read record has been cleared — retry write to recreate it"
+                "retry write to recreate it exclusively (or read first if it reappeared)"
             )
         if existed:
             if file_state.check_stale(path):

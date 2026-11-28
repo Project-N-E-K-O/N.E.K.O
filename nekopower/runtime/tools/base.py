@@ -17,11 +17,13 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import json
 import logging
 import math
 import os
+import stat
 import threading
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
@@ -243,6 +245,7 @@ class FileState:
     size: int
     sha256: str
     is_partial: bool = False
+    deleted: bool = False
 
 
 class FileStateTracker:
@@ -262,13 +265,27 @@ class FileStateTracker:
     @staticmethod
     def _hash_file(path: Path) -> tuple[int, int, str] | None:
         try:
+            if not stat.S_ISREG(path.stat().st_mode):
+                return None
+            flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+            fd = os.open(path, flags)
+        except OSError:
+            return None
+        try:
+            st = os.fstat(fd)
+            if not stat.S_ISREG(st.st_mode):
+                os.close(fd)
+                return None
             digest = hashlib.sha256()
-            with path.open("rb") as handle:
-                st = os.fstat(handle.fileno())
+            with os.fdopen(fd, "rb") as handle:
+                fd = -1
                 while chunk := handle.read(65536):
                     digest.update(chunk)
             return st.st_mtime_ns, st.st_size, digest.hexdigest()
         except OSError:
+            if fd >= 0:
+                with contextlib.suppress(OSError):
+                    os.close(fd)
             return None
 
     def record_read(
@@ -325,11 +342,18 @@ class FileStateTracker:
         with self._lock:
             self._files.pop(self._key(path), None)
 
+    def mark_deleted(self, path: Path) -> None:
+        """Record that a previously read path was deleted so a retry may only create it exclusively."""
+        with self._lock:
+            self._files[self._key(path)] = FileState(0, 0, "", is_partial=False, deleted=True)
+
     def check_stale(self, path: Path) -> bool:
         """Return True if ``path`` was read/written earlier in this session and changed on disk since."""
         recorded = self.get(path)
         if recorded is None:
             return False
+        if recorded.deleted:
+            return path.exists()
         measured = self._hash_file(path)
         if measured is None:
             return False

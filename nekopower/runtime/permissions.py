@@ -89,7 +89,7 @@ _DESTRUCTIVE_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
         re.compile(
             r"\b(?:mkfs(?:\.[a-z0-9]+)?|Clear-Disk|Format-Volume)\b|"
-            r"\bdd\b[^\n;|&]*\bof=/dev/(?!null\b|zero\b|stdout\b|stderr\b|full\b|tty\b|shm/|fd/)|"
+            r"\bdd\b[^\n;|&]*\bof=/dev/(?!null\b|zero\b|full\b|shm/)|"
             r"\bformat\s+[a-zA-Z]:",
             re.IGNORECASE,
         ),
@@ -225,6 +225,7 @@ _GIT_PUSH_VALUE_FLAGS: frozenset[str] = frozenset(
         "--receive-pack",
         "--exec",
         "--repo",
+        "--recurse-submodules",
     }
 )
 
@@ -455,36 +456,48 @@ def _segment_destructive_git_reason(cmd: str, args: list[str]) -> str | None:
         return None
     if subcmd == "push":
         has_force = False
+        has_repo_flag = False
         skip_next = False
+        end_of_flags = False
+        positionals: list[str] = []
         for arg in sub_args:
             if skip_next:
                 skip_next = False
                 continue
-            if arg == "--":
-                break
-            low = arg.lower()
-            if low in _GIT_PUSH_VALUE_FLAGS:
-                skip_next = True
+            if not end_of_flags and arg == "--":
+                end_of_flags = True
                 continue
-            if low == "--no-force":
-                has_force = False
+            if not end_of_flags and arg.startswith("-"):
+                low = arg.lower()
+                if low == "--repo" or low.startswith("--repo="):
+                    has_repo_flag = True
+                elif low == "--no-repo":
+                    has_repo_flag = False
+                if low in _GIT_PUSH_VALUE_FLAGS:
+                    skip_next = True
+                    continue
+                if low == "--no-force":
+                    has_force = False
+                    continue
+                if low == "--force":
+                    has_force = True
+                    continue
+                if not low.startswith("--"):
+                    # Scan short flags left-to-right; stop if ``-o`` consumes the
+                    # remainder of the token as a push option value.
+                    for ch in low[1:]:
+                        if ch == "o":
+                            break
+                        if ch == "f":
+                            has_force = True
+                            break
                 continue
-            if low == "--force":
-                has_force = True
-                continue
-            if low.startswith("-") and not low.startswith("--"):
-                # Scan short flags left-to-right; stop if ``-o`` consumes the
-                # remainder of the token as a push option value.
-                for ch in low[1:]:
-                    if ch == "o":
-                        break
-                    if ch == "f":
-                        has_force = True
-                        break
-        # Explicit ``--force`` / ``-f`` overrides ``--force-with-lease`` in Git,
-        # so require approval whenever ``has_force`` is set (while plain
-        # ``--force-with-lease`` leaves ``has_force`` False).
-        if has_force:
+            positionals.append(arg)
+        refspecs = positionals if has_repo_flag else positionals[1:]
+        has_force_refspec = any(spec.startswith("+") and len(spec) > 1 for spec in refspecs)
+        # Explicit ``--force`` / ``-f`` or ``+<refspec>`` overrides lease safety in Git,
+        # so require approval whenever set (while plain ``--force-with-lease`` leaves both False).
+        if has_force or has_force_refspec:
             return "git force push without --force-with-lease"
     return None
 
