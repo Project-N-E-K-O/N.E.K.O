@@ -1412,7 +1412,10 @@ class TaskAgentSession(SessionInbox):
                         return
                     retried = True
                     logger.warning("context overflow reported by the provider; compacting and retrying")
-                    await self._fit(force=True, overflow=True)
+                    if self._compaction_breaker_tripped:
+                        await self._fit(force=True, overflow=True)
+                    else:
+                        await self._fit(force=True)
         finally:
             # However this ended without an answer to the request that was
             # sent once more (refused again, an error of another kind, a
