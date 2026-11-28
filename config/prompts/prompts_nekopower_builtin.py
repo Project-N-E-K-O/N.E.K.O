@@ -72,7 +72,7 @@ COMPUTER_TOOL = {
         "- drag: drag from uid or (x, y) to to_uid or (to_x, to_y).\n"
         "- scroll: scroll direction (up, down, left, right) by amount notches (default 3) at uid, (x, y), or pointer.\n"
         "- type: type text (pass uid to click and focus that control first).\n"
-        "- key: press key or combination joined with + (enter, esc, ctrl+c, alt+f4, win+r); hold_seconds optional.\n"
+        "- key: press key or combination joined with + (enter, esc, ctrl+c, alt+f4); hold_seconds optional.\n"
         "- wait: wait seconds (default 1)."
     ),
     "parameters": {
@@ -481,9 +481,10 @@ BUILTIN_GROUP_GUIDANCE: dict[str, str] = {
         "The computer tool operates the user's real desktop via screenshots, Windows UI Automation "
         "control uids (action ui_tree), and mouse/keyboard input. On Windows, prefer acting by "
         "control uid from ui_tree or the latest screenshot over guessing 0-999 coordinates; refresh "
-        "ui_tree if a uid becomes stale. Check the result before going on, prefer keyboard shortcuts "
-        "where quicker, and note that input is not rolled back when stopped. Only the most recent "
-        "screenshots stay visible, so write down what you will need later."
+        "ui_tree if a uid becomes stale. Look before you assert: inspect the current screen or "
+        "ui_tree to verify outcomes before moving on, prefer keyboard shortcuts where quicker, and "
+        "note that input is not rolled back when stopped. Only the most recent screenshots stay "
+        "visible, so write down what you will need later."
     ),
     "browser": (
         "The browser_ tools drive a real web browser on the user's computer. A page is read as a "

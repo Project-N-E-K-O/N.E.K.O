@@ -3937,17 +3937,95 @@ class TaskAgentManager(
         return True
 
     async def _tell_parent(self, commission: Commission, status: str, text: str) -> None:
+        from pathlib import Path
         import secrets
 
         from config.nekopower_settings import TASK_AGENT_CHILD_RESULT_MAX_TOKENS
+        from config.prompts import prompts_nekopower as runtime_texts
         from config.prompts import prompts_nekopower_sessions as words
-        from utils.tokenize import truncate_to_tokens
+        from nekopower.runtime.tools.base import SpillStore
+        from utils.tokenize import count_tokens, truncate_to_tokens
 
         parent_id = str(commission.parent_id)
         if self._heard_of_inspection(commission, status, text):
             # An inspector the host started before a landing: the host acts
             # on what it found (``tree_work.py``), and nobody is told as such.
             return
+
+        # Anti-double-wake: if this child just sent the identical message body
+        # directly to ``lead`` via ``send_message`` right before finishing,
+        # avoid echoing the entire text a second time.
+        raw_text = str(text or "")
+        child_session = self._sessions.get(commission.id)
+        deduped = False
+        if (
+            commission.source != "ask"
+            and child_session is not None
+            and child_session.last_message_to_lead is not None
+            and raw_text.strip()
+        ):
+            sent_text, sent_at = child_session.last_message_to_lead
+            if sent_text == raw_text.strip() and (asyncio.get_running_loop().time() - sent_at) <= 120.0:
+                deduped = True
+                child_session.last_message_to_lead = None
+
+        async def _format_child_body(empty_placeholder: str) -> str:
+            if deduped:
+                return "(Same final message was already sent to you via send_message above.)"
+            body = raw_text
+            if not body.strip():
+                return empty_placeholder
+            if count_tokens(body) > TASK_AGENT_CHILD_RESULT_MAX_TOKENS:
+                saved_path: str | None = None
+                # Spill into the PARENT session's outputs/ directory so the parent
+                # can read it without hitting an outside_read permission prompt.
+                # Skip disk spill for ``ask`` answers whose delivery still awaits
+                # ``receive_answer`` authorization so refused text never lands in
+                # the parent's readable outputs directory.
+                pdir: str | None = None
+                if commission.source != "ask":
+                    try:
+                        parent_commission = await self._ledger.get(parent_id)
+                        if parent_commission is not None and parent_commission.session_id:
+                            kept_parent = await self._ledger.get_session(parent_commission.session_id)
+                            pdir = kept_parent.session_dir if kept_parent is not None else None
+                    except Exception:  # noqa: BLE001 - best-effort spill
+                        pdir = None
+                if pdir:
+                    def _spill_child() -> str | None:
+                        root = Path(pdir)
+                        if not root.is_dir():
+                            return None
+                        saved = SpillStore(root / "outputs").save(
+                            f"child-{commission.name or commission.id}", body
+                        )
+                        return str(saved) if saved is not None else None
+
+                    try:
+                        saved_path = await asyncio.to_thread(_spill_child)
+                    except OSError:
+                        logger.warning(
+                            "task agent %s: saving oversized child output failed; delivering truncated text",
+                            commission.id,
+                            exc_info=True,
+                        )
+                        saved_path = None
+                if saved_path is not None:
+                    total_bytes = len(body.encode("utf-8", errors="replace"))
+                    sample = runtime_texts.spill_notice(total_bytes, saved_path)
+                    head_budget = max(64, TASK_AGENT_CHILD_RESULT_MAX_TOKENS - count_tokens(sample) - 8)
+                    kept_head = truncate_to_tokens(body, head_budget)
+                    omitted = max(0, total_bytes - len(kept_head.encode("utf-8", errors="replace")))
+                    body = f"{kept_head}\n\n{runtime_texts.spill_notice(omitted, saved_path)}"
+                else:
+                    body = truncate_to_tokens(body, TASK_AGENT_CHILD_RESULT_MAX_TOKENS)
+            if status in ("failed", "cancelled"):
+                body = (
+                    f"[WARNING: this child task agent ended as {status} and did NOT finish; "
+                    f"any output below is PARTIAL and unverified.]\n{body}"
+                )
+            return body
+
         # What another task agent wrote, like a note from another session:
         # the host says whose it is, and frames it so that nothing in it
         # reads as words of the host or of the user.
@@ -3960,7 +4038,7 @@ class TaskAgentManager(
             message: str = _Unsaid(
                 words.frame(
                     words.ASK_ANSWER_FRAME.format(name=await self._asked_name(commission), status=status, nonce=nonce),
-                    truncate_to_tokens(text, TASK_AGENT_CHILD_RESULT_MAX_TOKENS) or words.ASK_ANSWER_NOTHING,
+                    await _format_child_body(words.ASK_ANSWER_NOTHING),
                     nonce,
                 ),
                 parent_id,
@@ -3968,7 +4046,7 @@ class TaskAgentManager(
         else:
             message = words.frame(
                 words.CHILD_RESULT_FRAME.format(name=commission.name or commission.id, status=status, nonce=nonce),
-                truncate_to_tokens(text, TASK_AGENT_CHILD_RESULT_MAX_TOKENS) or words.CHILD_RESULT_NOTHING,
+                await _format_child_body(words.CHILD_RESULT_NOTHING),
                 nonce,
             )
         try:

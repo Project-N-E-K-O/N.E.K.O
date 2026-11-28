@@ -771,8 +771,22 @@ class PermissionGate:
         mode = await self._store.mode(category)
         if self._work.get(commission_id) is not work:
             return PermissionDecision(False, DENIED_NO_ANSWER)
-        if mode in ("allow", "deny"):
-            return PermissionDecision(mode == "allow", DENIED_BY_SETTINGS if mode == "deny" else None)
+        if mode == "deny":
+            return PermissionDecision(False, DENIED_BY_SETTINGS)
+        high_risk = detail.get("high_risk_reason")
+        if isinstance(high_risk, str) and high_risk.strip():
+            # High-impact destructive commands and sensitive credential/hook writes
+            # cannot be silently bypassed by a broad "allow" setting: ask each time.
+            decision = await self.ask_each_time(commission_id, category, detail=detail)
+            if self._work.get(commission_id) is not work:
+                return PermissionDecision(False, DENIED_NO_ANSWER)
+            if await self._store.mode(category) == "deny":
+                return PermissionDecision(False, DENIED_BY_SETTINGS)
+            if self._work.get(commission_id) is not work:
+                return PermissionDecision(False, DENIED_NO_ANSWER)
+            return decision
+        if mode == "allow":
+            return PermissionDecision(True, None)
         tool = str(detail.get("tool") or "")
         resource = tool
         if category == "run_command":
@@ -810,8 +824,11 @@ class PermissionGate:
         mode = await self._store.native_mode(category)
         if not live():
             return PermissionDecision(False, DENIED_NO_ANSWER)
-        if mode in ("allow", "deny"):
-            return PermissionDecision(mode == "allow", DENIED_BY_SETTINGS if mode == "deny" else None)
+        if mode == "deny":
+            return PermissionDecision(False, DENIED_BY_SETTINGS)
+        high_risk = detail.get("high_risk_reason")
+        if mode == "allow" and not (isinstance(high_risk, str) and high_risk.strip()):
+            return PermissionDecision(True, None)
         decision = await self.ask_each_time(commission_id, category, detail=detail)
         if not live():
             return PermissionDecision(False, DENIED_NO_ANSWER)
