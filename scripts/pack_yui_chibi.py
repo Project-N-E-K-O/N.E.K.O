@@ -49,6 +49,9 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
     metadata = json.loads(
         (source / "metadata.actions.json").read_text(encoding="utf-8")
     )
+    reviewed = metadata.get("reviewed_actions")
+    if not isinstance(reviewed, dict) or type(reviewed.get("version")) is not int or reviewed["version"] != 1:
+        raise ValueError("YUI Chibi requires reviewed_actions.version integer 1")
     model = json.loads((source / "model.json").read_text(encoding="utf-8"))
     model.pop("_authoring", None)
     records = []
@@ -56,7 +59,7 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
     with tempfile.TemporaryDirectory(prefix="yui-pack-") as temp:
         stage = Path(temp)
 
-        def copy_asset(raw, relative, *, png=False):
+        def copy_asset(raw, relative, *, png=False, body=False):
             raw = unquote(raw)
             prefix = "/static/pngtuber/yui-chibi/"
             if raw.startswith(prefix):
@@ -65,10 +68,21 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
             origin.relative_to(source)
             if not origin.is_file():
                 raise ValueError(f"Missing source asset: {raw}")
+            if body:
+                from PIL import Image
+                with Image.open(origin) as decoded:
+                    if decoded.format not in {"PNG", "WEBP"}:
+                        raise ValueError("Reviewed body frame must contain PNG or WebP data")
+                    decoded.load()
             if png:
                 with origin.open("rb") as stream:
                     if stream.read(8) != b"\x89PNG\r\n\x1a\n":
                         raise ValueError("Reviewed mouth patch must contain PNG data")
+                from PIL import Image
+                with Image.open(origin) as decoded:
+                    if decoded.format != "PNG":
+                        raise ValueError("Reviewed mouth patch must contain PNG data")
+                    decoded.load()
             dest = stage / relative
             dest.parent.mkdir(parents=True, exist_ok=True)
             shutil.copyfile(origin, dest)
@@ -93,7 +107,7 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
                 if extension not in {".png", ".webp"}:
                     raise ValueError("Unsupported reviewed body image format")
                 frame["image"] = copy_asset(
-                    frame["image"], f"clips/{name}/frames/{index:04}{extension}"
+                    frame["image"], f"clips/{name}/frames/{index:04}{extension}", body=True
                 )
                 patch = frame.get("mouth_patch")
                 if patch:
@@ -105,6 +119,9 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
         metadata["tracked_animation"] = metadata["tracked_animations"]["0"]
         first = metadata["tracked_animation"]["frames"][0]["image"]
         metadata["layers"][0]["image"] = first
+        for index, layer in enumerate(metadata["layers"][1:], 1):
+            extension = Path(unquote(layer["image"])).suffix.lower()
+            layer["image"] = copy_asset(layer["image"], f"layers/{index:04}{extension}")
         # Keep the old PNG entry URLs valid for persisted character settings.
         # Body frames and mouth plates are always copied byte-for-byte.
         (stage / "assets").mkdir()
@@ -210,8 +227,9 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
 
 def build(source: Path, packs: Path, compatibility_dir: Path | None = None):
     source, packs = source.resolve(), packs.resolve()
-    if packs == Path(__file__).resolve().parents[1] / "frontend/pngtuber-packs":
-        raise ValueError("Optional resources must be staged outside the built-in pack directory")
+    repository = Path(__file__).resolve().parents[1]
+    if packs == repository or repository in packs.parents:
+        raise ValueError("Optional resources must be staged outside the source repository")
     if source == packs or source in packs.parents or packs in source.parents:
         raise ValueError("source and package output must not overlap")
     packs.mkdir(parents=True, exist_ok=True)

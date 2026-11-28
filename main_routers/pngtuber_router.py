@@ -416,7 +416,7 @@ def _optional_manager():
 async def optional_pngtuber_models():
     try:
         manager = _optional_manager()
-        return {"success": True, "models": [manager.status(row["id"]) for row in manager.entries()]}
+        return {"success": True, "models": await asyncio.to_thread(lambda: [manager.status(row["id"]) for row in manager.entries()])}
     except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
     except OSError as error:
@@ -426,7 +426,7 @@ async def optional_pngtuber_models():
 @router.get("/optional/{model_id}")
 async def optional_pngtuber_status(model_id: str):
     try:
-        return {"success": True, "model": _optional_manager().status(model_id)}
+        return {"success": True, "model": await asyncio.to_thread(_optional_manager().status, model_id)}
     except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
     except OSError as error:

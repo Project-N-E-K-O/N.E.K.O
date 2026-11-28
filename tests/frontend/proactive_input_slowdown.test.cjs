@@ -68,6 +68,7 @@ function createWindow(pathname, {electronFull=false, relayToPet} = {}) {
         console: { log() {}, info() {}, debug() {}, warn() {}, error() {} },
         location: { pathname, origin: 'https://local.test' },
         appState,
+        lanlan_config: { lanlan_name: 'Lan' },
         appConst: {},
         lastUserInputTime: 0,
         localStorage: { getItem: () => null, setItem() {}, removeItem() {} },
@@ -436,7 +437,7 @@ test('reviewed typing broadcasts at most once a second with a trailing peer noti
         clock.now=3_001_000;
         for(const [id,timer] of [...chat.timers]) if(timer.due<=clock.now){chat.timers.delete(id);timer.fn();}
         flush();assert.equal(broadcasts,2);
-        assert.equal(pet.window.getReviewedPNGTuberActivity().inputAt,3_001_000,'owner receives the trailing activity');
+        assert.equal(pet.window.getReviewedPNGTuberActivity().inputAt,3_000_810,'owner retains the actual trailing input time');
         clock.now=3_001_050;chat.emit('input',chat.input);flush();assert.equal(broadcasts,2);
         assert.equal(chat.window.getReviewedPNGTuberActivity().inputAt,clock.now);
     } finally {FakeBroadcastChannel.prototype.postMessage=original;}
@@ -483,4 +484,27 @@ for(const change of ['character','socket','disconnect','unload'])test(`pending i
     clock.now+=1000;chat.window.lanlan_config.lanlan_name='Lan';
     chat.appState.socket={readyState:1,send:()=>sends++};chat.emit('input',chat.input);
     assert.equal(sends,2,'new input resumes on the current connection');
+});
+
+
+for(const scenario of ['role-switch','expired','delayed-valid'])test(`reviewed BroadcastChannel activity validates original role and time (${scenario})`,()=>{
+ channels.length=0;queue.length=0;clock.now=6_000_000;
+ const pet=createWindow('/'),chat=createWindow('/chat');flush();
+ chat.emit('input',chat.input);flush();const initial=pet.window.getReviewedPNGTuberActivity().inputAt;
+ clock.now+=100;chat.emit('input',chat.input);
+ const trailing=[...chat.timers.values()].find(timer=>timer.due===6_001_000);assert.ok(trailing);
+ if(scenario==='role-switch')chat.window.lanlan_config={lanlan_name:'Other'};
+ clock.now=scenario==='expired'?6_006_000:6_001_000;trailing.fn();
+ if(scenario==='delayed-valid')clock.now+=400;
+ flush();assert.equal(pet.window.getReviewedPNGTuberActivity().inputAt,scenario==='delayed-valid'?6_000_100:initial);
+});
+
+test('reviewed BroadcastChannel receiver rejects another role and expired activities',()=>{
+ channels.length=0;queue.length=0;clock.now=7_000_000;
+ const pet=createWindow('/'),chat=createWindow('/chat');flush();
+ const channel=channels.find(x=>x.onmessage);
+ for(const payload of [{lanlan_name:'Other',timestamp:clock.now},{lanlan_name:'Lan',timestamp:clock.now-6000}]){
+  channel.onmessage({data:{type:'reviewed_input_activity',id:'foreign',rank:99,...payload}});
+ }
+ assert.equal(pet.window.getReviewedPNGTuberActivity().inputAt,0);
 });

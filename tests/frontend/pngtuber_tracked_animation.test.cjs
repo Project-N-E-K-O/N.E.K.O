@@ -41,11 +41,11 @@ for(const completion of ['setup','load','load-show'])test(`new model ${completio
  if(completion==='load-show'){f.advance(6200);m.show();assert.equal(m.layeredAnimationStart,6150);}
 });
 
-async function pendingInitialEntryFixture({ realEntries = false, plates = false } = {}) {
+async function pendingInitialEntryFixture({ realEntries = false, plates = false, pendingLayer = false } = {}) {
  const f=realReviewedFixture({fakeTimers:true}),m=f.manager;
  const md=JSON.parse(JSON.stringify(m.layeredMetadata));md.runtime='layered_canvas';md.layers=[{image:'first.webp'}];md.canvas={width:720,height:960};
  if(plates){md.tracked_animations[0].speech_mouth_patches=true;md.tracked_animations[0].frames.forEach((frame,i)=>frame.mouth_patch={image:'mouth/'+i+'.png'});}
- f.setFetch(async()=>({ok:true,json:async()=>md}));m.config={...m.config,adapter:'layered_canvas_v1',layered_metadata:'/pending/meta.json'};
+ f.setFetch(async()=>({ok:true,json:async()=>md}));m.config={...m.config,adapter:'layered_canvas_v1',layered_metadata:'/pending/meta.json',...(pendingLayer?{idle_image:'/compat.png'}:{})};
  m.canvasElement={style:{},getContext:()=>f.context};m.initializeLayeredToggleState=()=>{};m.startLayeredBlinkLoop=()=>{};
  m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
  m.stopTalkingHopAnimation=m.stopSpeakingBounceAnimation=()=>{};
@@ -53,7 +53,7 @@ async function pendingInitialEntryFixture({ realEntries = false, plates = false 
  f.advance(2000);let finish,rejectInitial,calls=0,prepared;
  if(realEntries){delete m.prepareReviewedEntry;const prepare=m.prepareReviewedEntry.bind(m);m.prepareReviewedEntry=index=>prepare(index).then(entries=>{prepared=entries;return entries;});}
  else m.prepareReviewedEntry=()=>++calls===1?new Promise((resolve,reject)=>{finish=resolve;rejectInitial=reject;}):Promise.resolve([{image:{}}]);
- const loading=m.setupLayeredAdapter();await flushReviewed();const entryOffset=f.images.length;f.images.at(-1).onload();await flushReviewed();
+ const loading=m.setupLayeredAdapter();await flushReviewed();const entryOffset=f.images.length;if(!pendingLayer)f.images.at(-1).onload();await flushReviewed();
  return {...f,loading,finish:()=>finish([{image:{name:'initial'}}]),fail:()=>rejectInitial(Error('initial idle A missing')),entryImages:f.images.slice(entryOffset),prepared:()=>prepared};
 }
 
@@ -876,9 +876,9 @@ test('reviewed idle never rotates variants automatically even when the other cli
 test('reviewed idle cache stays within its reservation budget and one-shot clips keep legacy cache policy',()=>{
     const {manager:m}=reviewedFixture();
     assert.equal(m.reviewedIdleResources(2),null);
-    m.layeredMetadata.tracked_animations[1]={...m.layeredMetadata.tracked_animations[1],width:10000,height:10000};
-    assert.equal(m.reviewedIdleResources(1),null,'oversized decoded clips must fall back instead of exceeding 512 MiB');
-    assert.ok([...m._reviewedIdleResources.values()].reduce((n,r)=>n+r.bytes,0)<=512*1024*1024);
+    m.layeredMetadata.tracked_animations[1]={...m.layeredMetadata.tracked_animations[1],width:7600,height:7600};
+    assert.equal(m.reviewedIdleResources(1),null,'oversized decoded clips must fall back instead of exceeding 432 MiB');
+    assert.ok([...m._reviewedIdleResources.values()].reduce((n,r)=>n+r.bytes,0)<=432*1024*1024);
     m.layeredMetadata.reviewed_actions.version=0;assert.equal(m.reviewedIdleResources(0),null);
 });
 
@@ -889,13 +889,13 @@ test('reviewed completed action chooses another idle once and clears emotion on 
     m._trackedPlayback.lastIndex=1;advance(2200);m.reviewedPlaybackTick(2200);await flushReviewed();
     assert.equal(m.layeredStateIndex,1);assert.equal(choices,1);assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);
     const clock=m.layeredAnimationStart,playback=m._trackedPlayback;
-    for(const source of ['speech-cleanup','emotion-clear','api'])m.requestReviewedState(0,{source,force:true});
+    for(const source of ['speech-cleanup','emotion-clear','api'])m.requestReviewedState(0,{source,force:true,returnToIdle:true});
     await flushReviewed();assert.equal(m.layeredStateIndex,1);assert.equal(choices,1);assert.equal(m.layeredAnimationStart,clock);assert.equal(m._trackedPlayback,playback);
 });
 
 test('reviewed queued return retains its sampled idle rather than sampling twice at recovery',async()=>{
     const {manager:m,advance}=reviewedFixture();let choices=0;m.reviewedChooseIdle=()=>{choices++;return 1};
-    m.requestReviewedState(2);await flushReviewed();m.requestReviewedState(0,{source:'emotion-clear'});
+    m.requestReviewedState(2);await flushReviewed();m.requestReviewedState(0,{source:'emotion-clear',returnToIdle:true});
     assert.equal(m._reviewedQueued.index,1);assert.equal(choices,1);assert.equal(m.layeredStateIndex,2);
     m._trackedPlayback.lastIndex=1;advance(2200);m.reviewedPlaybackTick(2200);await flushReviewed();
     assert.equal(m.layeredStateIndex,1);assert.equal(choices,1);
@@ -2937,4 +2937,254 @@ test('reviewed idle redraw, cache reuse, speech, transition and snapshot each ti
     before=ticks;m.drawLayeredState('idle',140);assert.equal(ticks-before,1);
     m._reviewedTransition=null;before=ticks;
     m.drawLayeredState('idle',145,{canvas:m.canvasElement,scaleX:1,scaleY:1});assert.equal(ticks,before);
+});
+
+
+test('reviewed emotion can explicitly select track zero when idle is another track',async t=>{
+ const {manager:m}=realReviewedFixture({fakeTimers:true});t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.reviewed_actions.groups.idle=[1];m.layeredMetadata.reviewed_actions.groups.happy=[0];
+ m.layeredStateIndex=1;m.initializeTrackedPlayback(m.layeredMetadata,'/meta.json');
+ assert.equal(m.setEmotion('happy'),true);await flushReviewed();assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,'happy');
+ delete m.reviewedChooseIdle;m.clearEmotion();await flushReviewed();assert.equal(m.layeredStateIndex,1);
+});
+
+test('reviewed entry decodes and seeds actual nonzero loop entry before clock commit',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ const data=m.layeredMetadata.tracked_animations[2];data.playback='loop';data.duration_ms=3000;
+ data.loop={start_ms:1000,end_ms:3000,crossfade_ms:250};
+ data.frames=Array.from({length:30},(_,i)=>({image:i+'.png',time_ms:i*100,duration_ms:100,x:0,y:0}));
+ delete m.prepareReviewedEntry;m.requestReviewedState(2,{force:true,emotion:'happy'});await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.ok(f.images.some(x=>x.url.endsWith('12.png')));
+ for(const image of f.images)image.onload();await flushReviewed();assert.equal(m.layeredStateIndex,2);
+ assert.ok(m._trackedPlayback.cache.has(12));assert.equal(m._trackedPlayback.cache.has(0),false);
+ assert.equal(m._trackedPlayback.initialIndex,12);
+});
+
+test('legacy state without a track clears old tracked playback',t=>{
+ const {manager:m}=realReviewedFixture({fakeTimers:true});t.after(()=>m.clearLayeredTimers());
+ const metadata=m.layeredMetadata;delete metadata.reviewed_actions;delete metadata.tracked_animation;
+ delete metadata.tracked_animations[7];m.layeredStateIndex=7;m.initializeTrackedPlayback(metadata,'/meta.json');
+ assert.equal(m._trackedPlayback,null);
+});
+
+
+test('failed reviewed action recovers to configured nonzero idle rather than emotion zero',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.reviewed_actions.groups.idle=[1];m.layeredStateIndex=1;m.initializeTrackedPlayback(m.layeredMetadata,'/meta.json');
+ delete m.reviewedChooseIdle;m.prepareReviewedEntry=async()=>{throw Error('unavailable action')};
+ m.requestReviewedState(2,{force:true,retryAttempt:2});await flushReviewed();assert.equal(m._reviewedRetry.index,1);
+ assert.equal(m._reviewedRetry.options.reviewedIdleEntry,true);
+});
+
+test('nonzero idle entry indices govern prewarming retention and health checks',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ const data=m.layeredMetadata.tracked_animations[1];data.duration_ms=3000;data.loop={start_ms:1000,end_ms:3000,crossfade_ms:250};
+ data.frames=Array.from({length:30},(_,i)=>({image:i+'.png',time_ms:i*100,duration_ms:100,x:0,y:0}));
+ const resource=m.reviewedIdleResources(1),loaded=[];
+ m.loadReviewedIdleFrame=async(r,i)=>{loaded.push(i);r.cache.set(i,{name:i});return {image:{name:i}};};
+ m.warmReviewedIdle(1);for(let i=0;i<8;i++){await flushReviewed();f.advance(100+i);}
+ await resource.warming;assert.deepEqual(loaded.sort((a,b)=>a-b),[12,13,14,15,16,17]);
+ m._reviewedRetainedIdleIndex=1;resource.cache.set(0,{name:'unrelated'});m.retainReviewedIdle(0);
+ assert.deepEqual([...resource.cache.keys()].sort((a,b)=>a-b),[12,13,14,15,16,17]);
+ resource.failures.set(0,{count:3,at:9999,expires:99999});assert.ok(m.reviewedIdleChoices(true).includes(1));
+ resource.failures.set(12,{count:3,at:9999,expires:99999});assert.equal(m.reviewedIdleChoices(true).includes(1),false);
+});
+
+
+test('fractional tracked timing tolerates roundoff with the same bounds as package validation',()=>{
+ const {manager:m}=fixture();const data={playback:'once',lipsync:false,duration_ms:.4,
+ frames:[[0,.1],[.1,.2],[.3,.1]].map(([time_ms,duration_ms])=>({time_ms,duration_ms,x:0,y:0,image:'body.png'}))};
+ assert.doesNotThrow(()=>m.validateTrackedAnimation(data));
+ data.frames[2].time_ms=.3001;assert.throws(()=>m.validateTrackedAnimation(data));
+ data.frames[2].time_ms=-1e-7;assert.throws(()=>m.validateTrackedAnimation(data));
+ data.frames[2].time_ms=.3;data.duration_ms=.4001;assert.throws(()=>m.validateTrackedAnimation(data));
+});
+
+test('dispose invalidates outer load awaiting the real initial entry and prevents reattachment',async t=>{
+ const f=await pendingInitialEntryFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());let attached=0;
+ for(const method of ['detachSpeechListeners','detachDragListeners','cleanupFloatingButtons','_teardownLockedHoverFade'])m[method]=()=>{};
+ m.attachSpeechListeners=m.attachDragListeners=()=>attached++;
+ m.ensureContainer=m.setupFloatingButtons=m.setupHTMLLockIcon=m.syncGlobalConfig=m.applyTransform=()=>{};
+ m.setupLayeredAdapter=()=>f.loading;m.preloadImages=m.syncLayeredSpeechSlot=m.setState=()=>{};
+ const loading=m.load(m.config);await flushReviewed();const generation=m._loadGeneration;
+ m.dispose();f.finish();assert.equal(await loading,false);assert.equal(attached,0);assert.ok(m._loadGeneration>generation);
+});
+
+for(const lifecycle of ['pause','hide','both'])test(`clearing a held reviewed loop while ${lifecycle} returns to idle after visibility resumes`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.tracked_animations[2].playback='loop';m.setEmotion('happy',{durationMs:0});await flushReviewed();
+ m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};
+ m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ if(lifecycle!=='hide')m.pauseRendering();if(lifecycle!=='pause')m.hide();assert.equal(m.clearEmotion(),true);
+ if(lifecycle!=='pause')m.show();if(lifecycle!=='hide')m.resumeRendering();await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);assert.equal(m._reviewedClearEmotionMetadata,null);
+});
+
+test('deferred emotion clear belongs to its model and never affects a replacement',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m._renderingPaused=true;m.clearEmotion();assert.ok(m._reviewedClearEmotionMetadata);
+ m.initializeTrackedPlayback({...m.layeredMetadata},'/replacement.json');assert.equal(m._reviewedClearEmotionMetadata,null);
+});
+
+for(const kind of ['talking','click'])test(`released ${kind} slot cannot commit or block newer work after late entry decode`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.state_catalog[2].name=kind;m.layeredMetadata.tracked_animations[2].playback='loop';
+ let finish;m.prepareReviewedEntry=()=>new Promise(resolve=>finish=resolve);
+ assert.equal(m.setLayeredTransientSlot(kind),true);m.clearLayeredTransientSlot(kind);assert.equal(m._reviewedPreparing,false);
+ finish([{image:{name:'stale'}}]);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+ m.prepareReviewedEntry=async()=>[{image:{name:'new'}}];m.requestReviewedState(3,{force:true});await flushReviewed();assert.equal(m.layeredStateIndex,3);
+});
+
+test('a recreated slot has a different identity from an old pending instance',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.state_catalog[2].name='talking';const pending=[];m.prepareReviewedEntry=()=>new Promise(resolve=>pending.push(resolve));
+ m.setLayeredTransientSlot('talking');const first=m.layeredSlotStack()[0];m.setLayeredTransientSlot('talking');
+ assert.notEqual(m.layeredSlotStack()[0],first);pending[0]([{image:{name:'old'}}]);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+ pending[1]([{image:{name:'current'}}]);await flushReviewed();assert.equal(m.layeredStateIndex,2);
+});
+
+
+test('4404 is terminal and rejects a same-visit late departure',()=>{
+ const {bridge,frame,messages}=visitBridgeFixture();
+ bridge._onFrameMessage({source:frame.contentWindow,origin:'http://localhost',data:{t:'closed',code:4404}});
+ const generation=bridge._state.liveGen;
+ bridge.onStateChange({type:'visit_state_change',action:'departed',visit_id:'a',side:'guest'});
+ assert.equal(messages.length,1);assert.equal(messages[0].action,'ended');assert.equal(bridge._state.away,false);
+ assert.equal(bridge._state.endedVisitId,'a');assert.equal(bridge._state.closedVisitId,null);assert.ok(generation>0);
+});
+
+test('legacy partial tracked states restore a player after an untracked state',t=>{
+ const {manager:m}=realReviewedFixture({fakeTimers:true});t.after(()=>m.clearLayeredTimers());
+ delete m.layeredMetadata.reviewed_actions;delete m.layeredMetadata.tracked_animation;delete m.layeredMetadata.tracked_animations[1];
+ m.config.layered_metadata='/model/meta.json';m.setLayeredStateIndex(1);assert.equal(m._trackedPlayback,null);
+ m.setLayeredStateIndex(0);assert.equal(m._trackedPlayback.data,m.layeredMetadata.tracked_animations[0]);assert.equal(m._trackedPlayback.baseUrl,'/model/meta.json');
+});
+
+for(const stage of ['load','decode'])test(`reviewed entry ${stage} timeout clears shared pending work and permits a fresh retry`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());delete m.prepareReviewedEntry;
+ const pending=m.prepareReviewedEntry(1);const rejected=assert.rejects(pending,/timed out/);await flushReviewed();
+ let finish;for(const image of f.images){if(stage==='decode')image.decode=()=>new Promise(r=>finish=r);if(stage==='decode')image.onload();}
+ await flushReviewed();f.advance(15101);await rejected;await flushReviewed();
+ assert.equal(m._reviewedEntries.has(1),false);const resource=m.reviewedIdleResources(1);assert.equal(resource.pending.size,0);
+ const count=f.images.length;f.advance(16000);const retry=m.prepareReviewedEntry(1);await flushReviewed();
+ const fresh=f.images.slice(count);assert.ok(fresh.length);for(const image of fresh)image.onload();await retry;
+ assert.ok(resource.cache.has(0));if(finish)finish();
+});
+
+for(const lifecycle of ['pause','hide'])test(`committed click released during ${lifecycle} returns home without rewinding valid loops`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.state_catalog[2].name='click';m.layeredMetadata.tracked_animations[2].playback='loop';
+ m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};
+ m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ m.setLayeredTransientSlot('click');await flushReviewed();assert.equal(m.layeredStateIndex,2);
+ lifecycle==='pause'?m.pauseRendering():m.hide();assert.ok(m._reviewedSlotNeedsSync);
+ lifecycle==='pause'?m.resumeRendering():m.show();await flushReviewed();assert.equal(m.layeredStateIndex,0);
+});
+
+test('a queued request behind a newly committed unbounded loop is handed off',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.requestReviewedState(2,{force:true});await flushReviewed();m.layeredMetadata.tracked_animations[3].playback='loop';
+ let finish;m.prepareReviewedEntry=index=>index===3?new Promise(r=>finish=r):Promise.resolve([{image:{}}]);
+ m.requestReviewedState(3);m.finishReviewedAction();m.requestReviewedState(5);assert.equal(m._reviewedQueued.index,5);
+ finish([{image:{}}]);await flushReviewed();assert.equal(m.layeredStateIndex,5);
+});
+
+for(const playback of ['once','loop'])test(`reviewed click ${playback} lifetime begins on commit after slow preparation`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.state_catalog[2].name='click';m.layeredMetadata.tracked_animations[2].playback=playback;
+ let finish;m.prepareReviewedEntry=()=>new Promise(r=>finish=r);m.handleClick(avatarClickEvent());
+ assert.equal(m.clickTimer,null);f.advance(2000);assert.equal(m.layeredSlotStack().at(-1)?.kind,'click');
+ finish([{image:{}}]);await flushReviewed();assert.equal(m.layeredStateIndex,2);assert.equal(m.layeredAnimationStart,2000);
+ m.prepareReviewedEntry=async()=>[{image:{}}];m._trackedPlayback.lastIndex=1;f.advance(4000);m.reviewedPlaybackTick(4000);await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.equal(m.layeredSlotStack().length,0);
+});
+
+
+test('resuming an invalidated click preserves newer accepted queued work',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.state_catalog[2].name='click';m.container={classList:{contains(){return false}},style:{display:'block'}};
+ m.setLayeredTransientSlot('click');await flushReviewed();m.requestReviewedState(3,{emotion:'happy'});assert.equal(m._reviewedQueued.index,3);
+ m.pauseRendering();m.resumeRendering();await flushReviewed();assert.equal(m.layeredStateIndex,3);
+});
+
+
+test('released pending speech slot preserves an accepted independent queued action',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.requestReviewedState(2,{force:true});await flushReviewed();m.layeredMetadata.state_catalog[4].name='talking';
+ let finish;m.prepareReviewedEntry=index=>index===4?new Promise(r=>finish=r):Promise.resolve([{image:{}}]);
+ m.setLayeredTransientSlot('talking');m.requestReviewedState(3);assert.equal(m._reviewedQueued.index,3);
+ m.clearLayeredTransientSlot('talking');assert.equal(m._reviewedQueued.index,3);
+ finish([{image:{}}]);await flushReviewed();m._trackedPlayback.lastIndex=1;f.advance(2200);m.reviewedPlaybackTick(2200);await flushReviewed();
+ assert.equal(m.layeredStateIndex,3);
+});
+
+test('pending reviewed emotion survives speech-slot completion and idle commit',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setLayeredTransientSlot('talking');await flushReviewed();m.isSpeaking=true;
+ assert.equal(m.setEmotion('happy'),true);await flushReviewed();assert.equal(m.layeredStateIndex,4);assert.equal(m.pendingEmotion.name,'happy');
+ m.isSpeaking=false;m.clearLayeredTransientSlot('talking');await flushReviewed();assert.equal(m.currentEmotion,null);
+ assert.equal(m.flushPendingEmotion(),true);await flushReviewed();assert.equal(m.currentEmotion,'happy');assert.ok([2,3].includes(m.layeredStateIndex));
+});
+
+test('a never-finishing later reviewed frame times out and clears its pending slot',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ const data=m.layeredMetadata.tracked_animations[2];data.frames=Array.from({length:8},(_,i)=>({image:i+'.png',time_ms:i*100,duration_ms:100,x:0,y:0}));data.duration_ms=800;
+ m.layeredStateIndex=2;m.initializeTrackedPlayback(m.layeredMetadata,'/model/meta.json');m.requestTrackedFrame(7);assert.ok(m._trackedPlayback.pending.has(7));
+ f.advance(15100);await flushReviewed();assert.equal(m._trackedPlayback.pending.has(7),false);assert.equal(m._trackedPlayback.retries.get(7).count,1);
+});
+
+
+for(const fallback of [true,false])test(`initial reviewed layer timeout settles through compatibility fallback (${fallback})`,async t=>{
+ const f=await pendingInitialEntryFixture({pendingLayer:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ f.advance(17001);await flushReviewed();const image=f.images.at(-1);assert.equal(image.url,'/compat.png');
+ if(fallback){image.onload();await flushReviewed();f.finish();assert.equal(await f.loading,true);assert.equal(m.layeredImages.get(0),image);}
+ else {f.advance(32002);await flushReviewed();assert.equal(await f.loading,false);}
+});
+
+test('a later reviewed mouth plate decode timeout never publishes an unmatched body',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ const data=m.layeredMetadata.tracked_animations[2];data.speech_mouth_patches=true;
+ data.frames=Array.from({length:8},(_,i)=>({image:i+'.png',time_ms:i*100,duration_ms:100,x:0,y:0,mouth_patch:{image:'mouth/'+i+'.png'}}));data.duration_ms=800;
+ m.layeredStateIndex=2;m.initializeTrackedPlayback(m.layeredMetadata,'/model/meta.json');m.requestTrackedFrame(7);
+ for(const image of f.images){if(image.url.includes('mouth/'))image.decode=()=>new Promise(()=>{});image.onload();}
+ await flushReviewed();assert.equal(m._trackedPlayback.cache.has(7),false);
+ f.advance(15100);await flushReviewed();assert.equal(m._trackedPlayback.pending.has(7),false);assert.equal(m._trackedPlayback.retries.get(7).count,1);assert.equal(m._trackedPlayback.cache.has(7),false);
+});
+
+
+for(const lifecycle of ['pause','hide'])test(`reviewed pending emotion accepted during speech survives ${lifecycle} at voice end`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';m.config.state_priority='talking';
+ m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ m.setLayeredTransientSlot('talking');await flushReviewed();m.isSpeaking=true;m.setEmotion('happy');
+ lifecycle==='pause'?m.pauseRendering():m.hide();m.isSpeaking=false;m.clearLayeredTransientSlot('talking');m.flushPendingEmotion();
+ assert.equal(m.pendingEmotion?.name,'happy');lifecycle==='pause'?m.resumeRendering():m.show();await flushReviewed();assert.equal(m.currentEmotion,'happy');
+});
+
+for(const priority of ['talking','emotion'])test(`speech slot preempts an incomplete emotion only for ${priority} priority`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());m.config.state_priority=priority;
+ m.requestReviewedState(2,{force:true,emotion:'happy'});await flushReviewed();m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
+ f.advance(300);m.setLayeredTransientSlot('talking');await flushReviewed();assert.equal(m.layeredStateIndex,priority==='talking'?4:2);
+});
+
+for(const timing of ['remaining','expired','unlimited','paused'])test(`speech slot restores original loop emotion return policy (${timing})`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());m.config.state_priority='talking';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.tracked_animations[2].playback='loop';
+ m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setEmotion('happy',timing==='unlimited'?{durationMs:0}:{});await flushReviewed();const deadline=m._reviewedReturnDeadline;
+ f.advance(1000);m.setLayeredTransientSlot('talking');await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ if(timing==='paused'){m.container={classList:{contains(){return false}},style:{display:'block'}};f.advance(2000);m.pauseRendering();f.advance(7000);m.resumeRendering();}
+ else f.advance(timing==='expired'?6000:3000);
+ m.clearLayeredTransientSlot('talking');await flushReviewed();
+ if(timing==='expired'){assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);}
+ else {assert.equal(m.layeredStateIndex,2);assert.equal(m._reviewedReturnDeadline,timing==='paused'?deadline+5000:deadline);if(timing==='unlimited')assert.equal(m._reviewedHoldLast,true);}
+});
+
+for(const lifecycle of ['pause','hide'])test(`initial idle rejection arriving during ${lifecycle} still recovers to another healthy idle`,async t=>{
+ const f=await pendingInitialEntryFixture({realEntries:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ lifecycle==='pause'?m.pauseRendering():m.hide();f.entryImages[0].onerror(Error('idle A unavailable'));for(const image of f.entryImages.slice(1))image.onload();
+ assert.equal(await f.loading,true);assert.ok(m._reviewedRecovery);
+ m.reviewedChooseIdle=()=>1;m.prepareReviewedEntry=async()=>[{image:{}}];lifecycle==='pause'?m.resumeRendering():m.show();
+ const recoveryAt=m._reviewedRecovery.at+1;f.advance(recoveryAt);m.reviewedPlaybackTick(recoveryAt);await flushReviewed();assert.equal(m.layeredStateIndex,1);
 });

@@ -11,14 +11,14 @@ import json
 import logging
 import re
 import shutil
-import tempfile
+import uuid
 import threading
 from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from scripts.pngtuber_publish import publication_lock
-from scripts.unpack_builtin_pngtuber import _archive_parts, unpack_model
+from scripts.unpack_builtin_pngtuber import _archive_parts, _validate_package, unpack_private_model
 
 logger = logging.getLogger(__name__)
 
@@ -94,9 +94,13 @@ class PNGTuberDownloads:
     def _installation_hash(directory, expected_hash):
         try:
             installed_hash = (directory / ".builtin-pack-sha256").read_text(encoding="utf-8").strip().lower()
-        except FileNotFoundError:
+        except (FileNotFoundError, UnicodeError):
             return None
         if installed_hash == expected_hash.lower() and (directory / "model.json").is_file():
+            try:
+                _validate_package(directory)
+            except (ValueError, FileNotFoundError):
+                return None
             return installed_hash
         return None
 
@@ -162,7 +166,14 @@ class PNGTuberDownloads:
                 "total": total,
                 "error": None,
             }
-        threading.Thread(target=self._run, args=(row, event), daemon=True).start()
+        try:
+            threading.Thread(target=self._run, args=(row, event), daemon=True).start()
+        except RuntimeError as error:
+            with self._lock:
+                if self._cancel.get(model_id) is event:
+                    self._jobs[model_id].update(state="failed", error=str(error))
+                    self._cancel.pop(model_id, None)
+            raise OSError("Unable to start optional PNGTuber download worker") from error
         return True
 
     def cancel(self, model_id):
@@ -197,19 +208,36 @@ class PNGTuberDownloads:
         with self._lock:
             self._jobs[model_id].update(values)
 
+    def _cache_root(self):
+        root = self.output_root.parent / ".pngtuber-downloads"
+        if root.is_symlink():
+            raise ValueError("Unsafe PNGTuber download cache")
+        root.mkdir(parents=True, exist_ok=True)
+        if root.resolve() != root.absolute():
+            raise ValueError("Unsafe PNGTuber download cache")
+        return root
+
     def _run(self, row, event):
         try:
             # Hold the same OS lock for cleanup and the whole download. Another
             # process/manager must never mistake an active cache for crash debris.
             with publication_lock(self.output_root.parent, "optional-download", timeout=0):
-                parent = self.output_root.parent.resolve()
-                for stale in parent.glob(".pngtuber-download-*"):
+                parent = self._cache_root().resolve()
+                for stale in parent.glob("job-*"):
+                    if not re.fullmatch(r"job-[0-9a-f]{32}", stale.name):
+                        continue
                     if stale.is_symlink() or not stale.is_dir():
                         continue
                     # Also reject Windows junctions and paths outside this root.
                     if stale.resolve() != stale.absolute():
                         continue
                     stale.resolve().relative_to(parent)
+                    try:
+                        record = json.loads((stale / "owner.json").read_text(encoding="utf-8"))
+                    except (OSError, ValueError):
+                        continue
+                    if record != {"owner": "neko-pngtuber-download", "version": 1, "job": stale.name[4:]}:
+                        continue
                     try:
                         shutil.rmtree(stale)
                     except OSError:
@@ -239,11 +267,10 @@ class PNGTuberDownloads:
                 raise ValueError(
                     "Not enough disk space to download and safely install this model"
                 )
-            temporary = Path(
-                tempfile.mkdtemp(
-                    prefix=".pngtuber-download-", dir=self.output_root.parent
-                )
-            )
+            job_id = uuid.uuid4().hex
+            temporary = self._cache_root() / ("job-" + job_id)
+            temporary.mkdir()
+            (temporary / "owner.json").write_text(json.dumps({"owner": "neko-pngtuber-download", "version": 1, "job": job_id}), encoding="utf-8")
             received = 0
             for part in parts:
                 if event.is_set():
@@ -260,10 +287,13 @@ class PNGTuberDownloads:
                     self._open_url(request, timeout=20) as response,
                     (temporary / part["archive"]).open("wb") as target,
                 ):
+                    read_chunk = getattr(response, "read1", response.read)
                     while True:
                         if event.is_set():
                             raise DownloadCancelled()
-                        chunk = response.read(256 * 1024)
+                        chunk = read_chunk(256 * 1024)
+                        if event.is_set():
+                            raise DownloadCancelled()
                         if not chunk:
                             break
                         count += len(chunk)
@@ -286,7 +316,7 @@ class PNGTuberDownloads:
                 if event.is_set():
                     raise DownloadCancelled()
                 self._jobs[model_id]["state"] = "installing"
-            unpack_model(package, temporary, self.output_root)
+            unpack_private_model(package, temporary, self.output_root)
         except DownloadCancelled:
             outcome = {"state": "cancelled", "error": None}
         except Exception as error:

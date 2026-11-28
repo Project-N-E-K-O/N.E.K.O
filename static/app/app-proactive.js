@@ -419,7 +419,7 @@
                         console.warn('[Proactive] 处理 user_input_reset IPC 失败:', e);
                     }
                 } else if (data.type === 'reviewed_input_activity') {
-                    recordReviewedInputActivity(true);
+                    receiveReviewedInputActivity(data);
                 } else if (data.type === 'chat_input_focus_slowdown') {
                     // 其他窗口的聚焦或继续输入。只刷新本窗口的截止时间，不再向外广播。
                     _refreshChatInputSlowdown({ fromPeer: true });
@@ -430,7 +430,7 @@
         console.log('[Proactive] BroadcastChannel 不可用，主备协调失效:', e);
     }
 
-    function _proactiveBroadcast(type) {
+    function _proactiveBroadcast(type, activity = {}) {
         if (!_proactiveLeaderChannel) return;
         try {
             _proactiveLeaderChannel.postMessage({
@@ -439,7 +439,8 @@
                 rank: PROACTIVE_SELF_RANK,
                 // 只广播本窗口自身的抑制来源，不转发从其他对端听来的状态，避免互相续命。
                 suppressed: isProactiveSuppressedLocally(),
-                ts: Date.now()
+                ts: Date.now(),
+                ...activity
             });
         } catch (_) { /* ignore */ }
     }
@@ -695,12 +696,12 @@
         const broadcast = () => {
             reviewedInputBroadcastTimer = null;
             reviewedInputBroadcastAt = Date.now();
-            _proactiveBroadcast('reviewed_input_activity');
+            const pending = reviewedInputPending;
+            if (!pending?.name || pending.name !== window.lanlan_config?.lanlan_name
+                || pending.timestamp > Date.now() || Date.now() - pending.timestamp > 5000) return;
+            _proactiveBroadcast('reviewed_input_activity', { lanlan_name: pending.name, timestamp: pending.timestamp });
             if (_isElectronFullChatHost(window.location?.pathname)) {
-                const pending = reviewedInputPending;
-                if (!pending?.name || pending.name !== window.lanlan_config?.lanlan_name
-                    || pending.socket !== S.socket || pending.socket?.readyState !== 1
-                    || Date.now() - pending.timestamp > 5000) return;
+                if (pending.socket !== S.socket || pending.socket?.readyState !== 1) return;
                 try {
                     pending.socket.send(JSON.stringify({
                         action: 'reviewed_input_activity',

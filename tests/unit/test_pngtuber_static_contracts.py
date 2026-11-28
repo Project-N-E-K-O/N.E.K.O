@@ -1916,7 +1916,7 @@ def test_layered_pngtuber_keeps_stable_breathing_without_raw_layer_motion():
         source.index("        attachLayeredHotkeys()")
     ]
     restart_block = source[
-        source.index("restartLayeredAnimationLoop()"):
+        source.index("        restartLayeredAnimationLoop(options = {})"):
         source.index("        motionValue(")
     ]
     animation_loop_block = source[
@@ -1943,7 +1943,7 @@ def test_layered_pngtuber_keeps_stable_breathing_without_raw_layer_motion():
     assert "this.layeredBreathingFrame = null;" in constructor_block
     assert "this.layeredBreathingStart = 0;" in constructor_block
     assert "this.stopLayeredBreathingLoop();" in timers_block
-    assert "this.startLayeredAnimationLoop();" in restart_block
+    assert "this.startLayeredAnimationLoop(options);" in restart_block
     assert "this.startLayeredBreathingLoop();" in animation_loop_block
     assert "features.layered_breathing === false" in breathing_enabled_block
     assert "return this.isLayeredActive();" in breathing_enabled_block

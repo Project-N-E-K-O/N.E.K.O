@@ -91,18 +91,20 @@ async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_nam
     timestamp = message.get("timestamp")
     now = time.time() * 1000
     if (message.get("lanlan_name") != lanlan_name
-            or type(timestamp) not in (int, float) or not math.isfinite(timestamp)
-            or not 0 <= now - timestamp <= 5000
-            or timestamp <= previous.get("timestamp", 0)
-            or now - previous.get("sent_at", 0) < 500):
+            or type(timestamp) not in (int, float)
+            or not now - 5000 <= timestamp <= now
+            or timestamp <= previous.get("timestamp", 0)):
         return
     async with manager.websocket_lock:
         # Currency can change while waiting for the sender lock.
-        if manager.websocket is not websocket:
+        now = time.time() * 1000
+        sent_at = time.monotonic() * 1000
+        if (manager.websocket is not websocket or not now - 5000 <= timestamp <= now
+                or sent_at - previous.get("sent_at", float("-inf")) < 500):
             return
         await websocket.send_json({"type": "reviewed_input_activity",
                                    "lanlan_name": lanlan_name, "timestamp": timestamp})
-        previous.update(timestamp=timestamp, sent_at=now)
+        previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
 
 
 def _log_voice_lifecycle_request(message, *, connection_id, is_current):
@@ -1034,6 +1036,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
                     # any other old socket's notice is dropped.
                     if _owns_voice_connection():
                         session_manager[lanlan_name].handle_screen_share_stopped()
+                    continue
+                if message.get("action") == "reviewed_input_activity":
+                    # UI activity carries no authority and must not close an active recorder.
                     continue
                 if message.get("action") == "proactive_vision_invalidate":
                     # Every open window runs the switch sync, a superseded

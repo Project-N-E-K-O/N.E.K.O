@@ -2269,7 +2269,6 @@ document.addEventListener('DOMContentLoaded', async () => {
         currentModelType = type;
         const optionalPanel = document.getElementById('pngtuber-optional-models');
         if (optionalPanel) optionalPanel.hidden = true;
-        if (type === 'pngtuber') window.dispatchEvent(new CustomEvent('pngtuber-optional-refresh'));
         window._modelManagerCurrentAvatarType = type;
         if (type === 'live3d') {
             currentLive3dSubType = (subType === 'vrm' || subType === 'mmd') ? subType : 'mmd';
@@ -2298,6 +2297,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             localStorage.setItem('live3dSubType', currentLive3dSubType);
         }
         if (modelTypeSelect) modelTypeSelect.value = type;
+        if (type === 'pngtuber') window.dispatchEvent(new CustomEvent('pngtuber-optional-refresh'));
 
         const sidebar = document.getElementById('sidebar');
         if (sidebar) {
@@ -3327,20 +3327,36 @@ document.addEventListener('DOMContentLoaded', async () => {
         updateLive2DModelSelectButtonText();
     };
 
-    window.addEventListener('pngtuber-optional-installed', async () => {
+    window.addEventListener('pngtuber-optional-installed', async event => {
         if (currentModelType !== 'pngtuber') return;
         const previous = modelSelect?.value;
-        const previousOptionalId = modelSelect?.options[modelSelect.selectedIndex]?.dataset?.optionalId;
+        const previousOption = modelSelect?.options[modelSelect.selectedIndex];
+        const previousOptionalId = previousOption?.dataset?.optionalId;
+        const previewNewInstall = previousOption?.dataset?.optionalUnavailable === 'true'
+            && event?.detail?.modelId === previousOptionalId;
         const selection = userModelSelectionGeneration;
         const display = modelDisplaySwitchGeneration;
-        const isStale = () => currentModelType !== 'pngtuber' || selection !== userModelSelectionGeneration || display !== modelDisplaySwitchGeneration;
-        if (await loadPNGTuberModels({ isStale }) === false) return;
-        if (!isStale()) {
+        const isStale = () => currentModelType !== 'pngtuber' || display !== modelDisplaySwitchGeneration;
+        let ready = false;
+        for (let attempt = 0; attempt < 3 && !isStale(); attempt++) {
+            let failed = false;
+            if (await loadPNGTuberModels({ isStale, preserveSelection: true, onError: () => { failed = true; } }) === true) { ready = true; break; }
+            // A superseded request is not a network failure and must never retry over its winner.
+            if (!failed) { ready = await waitForLatestPNGTuberModelList(isStale); break; }
+            const retrySequence = pngtuberModelListSequence;
+            if (attempt < 2 && !isStale()) await new Promise(resolve => setTimeout(resolve, 500 * (attempt + 1)));
+            if (retrySequence !== pngtuberModelListSequence) { ready = await waitForLatestPNGTuberModelList(isStale); break; }
+        }
+        if (ready && !isStale() && selection === userModelSelectionGeneration) {
             const options=Array.from(modelSelect?.options || []);
             const restore=options.find(option=>option.value===previous) || options.find(option=>previousOptionalId && option.dataset.optionalId===previousOptionalId);
             if(restore)modelSelect.value=restore.value;
             updateLive2DModelDropdown();
             updateLive2DModelSelectButtonText();
+            if (previewNewInstall && previousOptionalId && restore?.dataset.optionalId === previousOptionalId
+                && restore.dataset.optionalUnavailable !== 'true') {
+                await loadSelectedPNGTuberOption(restore, { markDirty: true });
+            }
         }
     });
 
@@ -3364,6 +3380,8 @@ document.addEventListener('DOMContentLoaded', async () => {
                 if (isStale()) return false;
                 const models = (data.success && Array.isArray(data.models)) ? data.models : [];
                 if (!modelSelect) return;
+                const selectedValue = modelSelect.value;
+                const selectedId = modelSelect.options[modelSelect.selectedIndex]?.dataset?.optionalId;
 
                 if (models.length > 0) {
                     modelSelect.innerHTML = '';
@@ -3383,10 +3401,16 @@ document.addEventListener('DOMContentLoaded', async () => {
                     modelSelect.innerHTML = '<option value="">未找到PNGTuber模型</option>';
                 }
                 updateLive2DModelDropdown();
+                if (options.preserveSelection) {
+                    const current = Array.from(modelSelect.options).find(option => option.value === selectedValue)
+                        || Array.from(modelSelect.options).find(option => selectedId && option.dataset.optionalId === selectedId);
+                    if (current) modelSelect.value = current.value;
+                }
                 updateLive2DModelSelectButtonText();
                 return true;
             } catch (error) {
                 if (isStale()) return false;
+                options.onError?.();
                 console.error('加载 PNGTuber 模型列表失败:', error);
                 if (modelSelect) {
                     modelSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
@@ -3394,7 +3418,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 updateLive2DModelDropdown();
                 updateLive2DModelSelectButtonText();
                 showStatus(t('live2d.loadError', `错误: ${error.message}`, { error: error.message }), 5000);
-                return false;
+                return null; // Network failure permits upload's direct-config preview; false means stale.
             }
         })();
         previous?.supersede();
@@ -8759,6 +8783,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function uploadPNGTuberFiles(files, inputElement = null) {
         if (!files || files.length === 0) return;
+        const selection = userModelSelectionGeneration, display = modelDisplaySwitchGeneration;
+        const uploadCurrent = () => currentModelType === 'pngtuber' && selection === userModelSelectionGeneration && display === modelDisplaySwitchGeneration;
 
         uploadStatus.textContent = '正在上传PNGTuber模型...';
         uploadStatus.style.color = '#4f8cff';
@@ -8779,12 +8805,15 @@ document.addEventListener('DOMContentLoaded', async () => {
             if (result.success) {
                 uploadStatus.textContent = `✓ ${t('live2d.pngtuberImportSuccess', 'PNGTuber model imported successfully.')}`;
                 uploadStatus.style.color = '#28a745';
-                const refreshed = await loadPNGTuberModels();
+                const refreshed = uploadCurrent() ? await loadPNGTuberModels({ isStale: () => !uploadCurrent() }) : false;
+                if (refreshed === false && uploadCurrent()) {
+                    await waitForLatestPNGTuberModelList(() => !uploadCurrent());
+                }
                 // 上传完成时用户可能已切到其他类型：加载器过期退出返回 false（列表
                 // 未重建、也找不到新选项）。此时必须跳过「选中新模型/兜底直载」——
                 // 否则会在后台替换 pngtuberManager 的 runtime config，用户切回
                 // pngtuber 时凭空出现导入的头像，列表刷新再失败时还可能被保存。
-                if (refreshed !== false && result.folder && modelSelect) {
+                if (uploadCurrent() && result.folder && modelSelect) {
                     const option = Array.from(modelSelect.options).find(opt =>
                         opt.value === result.folder || opt.getAttribute('data-folder') === result.folder
                     );
@@ -9005,13 +9034,16 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     // 删除模型功能
     var selectedDeleteModels = new Set();
+    let deleteModelModalGeneration = 0;
 
     function showDeleteModelModal(preselectFolder) {
         if (deleteModelModal) {
+            const generation = ++deleteModelModalGeneration;
             deleteModelModal.classList.add('show');
             selectedDeleteModels.clear();
             updateConfirmDeleteButton();
-            return loadUserModels().then(() => {
+            return loadUserModels(generation).then(() => {
+                if (generation !== deleteModelModalGeneration) return;
                 if(typeof preselectFolder !== 'string' || !deleteModelModal.classList.contains('show'))return;
                 const checkbox=Array.from(userModelList.querySelectorAll('input[type="checkbox"]')).find(input=>input.getAttribute('data-type')==='pngtuber' && input.getAttribute('data-delete-key')===preselectFolder);
                 if(checkbox && !checkbox.disabled){checkbox.checked=true;checkbox.dispatchEvent(new Event('change',{bubbles:true}));}
@@ -9021,13 +9053,16 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.openOptionalPNGTuberDelete = folder => showDeleteModelModal(folder);
 
     function hideDeleteModelModal() {
+        deleteModelModalGeneration++;
         if (deleteModelModal) {
             deleteModelModal.classList.remove('show');
             selectedDeleteModels.clear();
         }
     }
 
-    async function loadUserModels() {
+    async function loadUserModels(generation = deleteModelModalGeneration) {
+        const isCurrent = () => generation === deleteModelModalGeneration && deleteModelModal?.classList.contains('show');
+        if (!isCurrent()) return;
         try {
             userModelList.innerHTML = '<div class="empty-message">' + t('live2d.loadingModels', '加载中...') + '</div>';
 
@@ -9039,6 +9074,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 RequestHelper.fetchJson('/api/model/pngtuber/models').catch(() => ({ success: false }))
             ]);
 
+            if (!isCurrent()) return;
             // 整合所有用户模型到统一列表
             const allUserModels = [];
 
@@ -9201,6 +9237,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 userModelList.appendChild(item);
             });
         } catch (error) {
+            if (!isCurrent()) return;
             console.error('Failed to load user models:', error);
             userModelList.innerHTML = '<div class="empty-message">' + t('live2d.loadModelsFailed', '加载模型失败') + '</div>';
         }

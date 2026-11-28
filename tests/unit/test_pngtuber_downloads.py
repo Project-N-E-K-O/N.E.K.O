@@ -16,6 +16,23 @@ fixture = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(fixture)
 
 
+def write_valid_config(directory):
+    directory.mkdir(parents=True, exist_ok=True)
+    data = {"model_type": "pngtuber", "name": "Test", "pngtuber": {"idle_image": "idle.png", "layered_metadata": "meta.json"}}
+    (directory / "idle.png").write_bytes(b"png")
+    (directory / "meta.json").write_text(json.dumps({"layers": [{"image": "idle.png"}]}))
+    (directory / "model.json").write_text(json.dumps(data))
+    return data
+
+
+def owned_cache(manager):
+    job = "a" * 32
+    path = manager._cache_root() / ("job-" + job)
+    path.mkdir()
+    (path / "owner.json").write_text(json.dumps({"owner": "neko-pngtuber-download", "version": 1, "job": job}))
+    return path
+
+
 def make_manager(tmp_path, *, published=True):
     packs = tmp_path / "packs"
     package = fixture._multipart(packs)
@@ -56,8 +73,7 @@ def wait(manager):
 
 def test_locked_stale_cache_does_not_block_new_download(tmp_path, monkeypatch, caplog):
     manager, _, calls, _ = make_manager(tmp_path)
-    stale = tmp_path / ".pngtuber-download-locked"
-    stale.mkdir()
+    stale = owned_cache(manager)
     original = downloads.shutil.rmtree
 
     def remove(path, *args, **kwargs):
@@ -169,7 +185,7 @@ def test_download_installs_exact_bytes_and_removes_download_cache(tmp_path):
         manager.output_root / manager.installation_folder(row) / "layers/layer.png"
     ).read_bytes() == b"png"
     assert calls == [p["archive"] for p in row["package"]["archives"]]
-    assert not list(tmp_path.glob(".pngtuber-download-*"))
+    assert not list(tmp_path.glob(".pngtuber-downloads/job-*"))
     assert manager.start("test")
     assert wait(manager)["state"] == "complete"
 
@@ -197,7 +213,7 @@ def test_failure_keeps_old_install_and_retry_succeeds(tmp_path, failure):
     manager.start("test")
     assert wait(manager)["state"] == "failed"
     assert (target / "old.txt").read_text() == "old"
-    assert not list(tmp_path.glob(".pngtuber-download-*"))
+    assert not list(tmp_path.glob(".pngtuber-downloads/job-*"))
     manager._open_url = healthy
     manager.start("test")
     assert wait(manager)["state"] == "complete"
@@ -220,19 +236,19 @@ def test_cancel_settles_without_install_and_deduplicates_start(tmp_path):
     release.set()
     assert wait(manager)["state"] == "cancelled"
     assert not list(manager.output_root.iterdir())
-    assert not list(tmp_path.glob(".pngtuber-download-*"))
+    assert not list(tmp_path.glob(".pngtuber-downloads/job-*"))
 
 
 def test_install_stage_cannot_be_cancelled(tmp_path, monkeypatch):
     manager, _, _, _ = make_manager(tmp_path)
-    actual = downloads.unpack_model
+    actual = downloads.unpack_private_model
 
     def install(*args):
         assert manager.status("test")["state"] == "installing"
         assert manager.cancel("test") is False
         return actual(*args)
 
-    monkeypatch.setattr(downloads, "unpack_model", install)
+    monkeypatch.setattr(downloads, "unpack_private_model", install)
     manager.start("test")
     assert wait(manager)["state"] == "complete"
 
@@ -298,7 +314,7 @@ async def test_downloaded_optional_model_takes_precedence_over_old_local_builtin
         manager.output_root / manager.installation_folder(row),
     ]:
         directory.mkdir(parents=True)
-        (directory / "model.json").write_text(json.dumps(data))
+        write_valid_config(directory)
     (
         manager.output_root / manager.installation_folder(row) / ".builtin-pack-sha256"
     ).write_text(row["package"]["archive_sha256"])
@@ -329,9 +345,11 @@ async def test_model_list_agrees_with_status_before_hiding_builtin(monkeypatch, 
     manager.builtin_root = project / "static/pngtuber"
     builtin = manager.builtin_root / row["package"]["folder"]
     user = manager.output_root / manager.installation_folder(row)
-    data = {"model_type": "pngtuber", "name": "Test", "pngtuber": {"idle_image": "idle.png"}}
+    data = {"model_type": "pngtuber", "name": "Test", "pngtuber": {"idle_image": "idle.png", "layered_metadata": "meta.json"}}
     for directory in (builtin, user):
         directory.mkdir(parents=True)
+        (directory / "idle.png").write_bytes(b"png")
+        (directory / "meta.json").write_text(json.dumps({"layers": [{"image": "idle.png"}]}))
     checksum = row["package"]["archive_sha256"]
     (builtin / "model.json").write_text(json.dumps(data))
     (builtin / ".builtin-pack-sha256").write_text(checksum)
@@ -404,7 +422,7 @@ def test_status_uses_one_marker_read_and_treats_concurrent_deletion_as_uninstall
     )
     marker.parent.mkdir(parents=True)
     marker.write_text(row["package"]["archive_sha256"])
-    (marker.parent / "model.json").write_text("{}")
+    write_valid_config(marker.parent)
     manager._jobs["test"] = {"state": "complete"}
     original = Path.read_text
     reads = []
@@ -435,14 +453,14 @@ def test_user_install_requires_matching_marker_and_config(tmp_path, marker, has_
         (user / ".builtin-pack-sha256").write_text(
             checksum.upper() if marker == "uppercase" else checksum if marker == "matching" else "0" * 64)
     if has_config:
-        (user / "model.json").write_text("{}")
+        write_valid_config(user)
     manager._jobs["test"] = {"state": "complete"}
     if with_builtin:
         manager.builtin_root = tmp_path / "builtin"
         builtin = manager.builtin_root / row["package"]["folder"]
         builtin.mkdir(parents=True)
         (builtin / ".builtin-pack-sha256").write_text(row["package"]["archive_sha256"])
-        (builtin / "model.json").write_text("{}")
+        write_valid_config(builtin)
     status = manager.status("test")
     assert status["installed"] is (expected or with_builtin)
     assert status["state"] == ("complete" if expected else "idle")
@@ -460,7 +478,7 @@ def test_verified_legacy_builtin_is_already_installed(tmp_path, marker, has_conf
     if marker != "missing":
         (local / ".builtin-pack-sha256").write_text(row["package"]["archive_sha256"] if marker == "matching" else "old")
     if has_config:
-        (local / "model.json").write_text("{}")
+        write_valid_config(local)
     status = manager.status("test")
     assert status["installed"] is expected
     if expected:
@@ -474,8 +492,7 @@ def test_verified_legacy_builtin_is_already_installed(tmp_path, marker, has_conf
 
 def test_next_download_removes_interrupted_cache_but_keeps_other_user_files(tmp_path):
     manager, _, _, _ = make_manager(tmp_path)
-    stale = tmp_path / ".pngtuber-download-interrupted"
-    stale.mkdir()
+    stale = owned_cache(manager)
     (stale / "partial.zip").write_bytes(b"partial download")
     unrelated = tmp_path / "user-files"
     unrelated.mkdir()
@@ -499,7 +516,7 @@ def test_another_manager_cannot_remove_a_live_download_cache(tmp_path):
     assert manager.start("test")
     try:
         assert started.wait(3)
-        caches = list(tmp_path.glob(".pngtuber-download-*"))
+        caches = list(tmp_path.glob(".pngtuber-downloads/job-*"))
         assert len(caches) == 1
         second = downloads.PNGTuberDownloads(manager.catalog, manager.output_root, open_url=healthy)
         assert second.start("test")
@@ -508,7 +525,7 @@ def test_another_manager_cannot_remove_a_live_download_cache(tmp_path):
     finally:
         release.set()
     assert wait(manager)["state"] == "complete"
-    assert not list(tmp_path.glob(".pngtuber-download-*"))
+    assert not list(tmp_path.glob(".pngtuber-downloads/job-*"))
 
 
 @pytest.mark.asyncio
@@ -542,3 +559,95 @@ def test_optional_status_does_not_advertise_an_unimplemented_update_action(tmp_p
     assert manager.start("test")
     assert wait(manager)["installed"] is True
     assert (old / "model.json").is_file()
+
+
+def test_repeated_private_downloads_do_not_accumulate_random_stage_locks(tmp_path, monkeypatch):
+    from scripts import pngtuber_publish as publish
+    import shutil
+    monkeypatch.setattr(publish.Path, "home", lambda: tmp_path / "home")
+    manager, row, _, _ = make_manager(tmp_path)
+    manager.start("test")
+    assert wait(manager)["state"] == "complete"
+    locks = set(tmp_path.glob("**/.neko-pngtuber-locks/*.lock"))
+    assert len(locks) == 2  # shared download lock and stable installation-target lock
+    target = (manager.output_root / manager.status("test")["installed_folder"]).resolve()
+    target.relative_to(tmp_path.resolve())
+    shutil.rmtree(target)
+    manager.start("test")
+    assert wait(manager)["state"] == "complete"
+    assert set(tmp_path.glob("**/.neko-pngtuber-locks/*.lock")) == locks
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+def test_download_read1_handles_short_chunks_and_checks_cancel_after_read(tmp_path, cancel):
+    manager, _, _, healthy = make_manager(tmp_path)
+    read_calls = []
+    class ShortResponse:
+        def __init__(self, stream): self.stream = stream
+        def __enter__(self): return self
+        def __exit__(self, *args): self.stream.close()
+        def read(self, amount): raise AssertionError("buffer-filling read must not be used")
+        def read1(self, amount):
+            read_calls.append(amount)
+            data = self.stream.read(min(amount, 17))
+            if cancel:
+                assert manager.cancel("test") is True
+            return data
+    manager._open_url = lambda request, **kwargs: ShortResponse(healthy(request, **kwargs))
+    manager.start("test")
+    status = wait(manager)
+    assert read_calls
+    assert status["state"] == ("cancelled" if cancel else "complete")
+    if cancel:
+        assert status["received"] == 0
+        assert not any(manager.output_root.glob("*/model.json"))
+
+
+def test_cache_cleanup_preserves_prefix_lookalikes_and_unowned_job_directories(tmp_path):
+    manager, _, _, _ = make_manager(tmp_path)
+    notes = tmp_path / ".pngtuber-download-notes";notes.mkdir();(notes / "keep").write_text("notes")
+    unowned = manager._cache_root() / ("job-" + "b"*32);unowned.mkdir();(unowned / "keep").write_text("unowned")
+    stale = owned_cache(manager);(stale / "partial").write_text("discard")
+    manager.start("test");assert wait(manager)["state"] == "complete"
+    assert not stale.exists();assert (notes / "keep").read_text() == "notes";assert (unowned / "keep").read_text() == "unowned"
+
+
+def test_worker_start_failure_releases_busy_state_for_retry(tmp_path, monkeypatch):
+    manager, _, _, _ = make_manager(tmp_path)
+    real_thread = downloads.threading.Thread
+    class BrokenThread:
+        def __init__(self, **kwargs): pass
+        def start(self): raise RuntimeError("thread unavailable")
+    from types import SimpleNamespace
+    monkeypatch.setattr(downloads, "threading", SimpleNamespace(Thread=BrokenThread, Event=threading.Event))
+    with pytest.raises(OSError, match="start optional"):
+        manager.start("test")
+    assert manager.status("test")["state"] == "failed";assert "test" not in manager._cancel
+    monkeypatch.setattr(downloads, "threading", threading)
+    assert manager.start("test");assert wait(manager)["state"] == "complete"
+
+
+@pytest.mark.parametrize("damage", ["json", "image", "metadata"])
+def test_damaged_user_configuration_or_required_resource_falls_back_to_builtin(tmp_path, damage):
+    manager, row, _, _ = make_manager(tmp_path)
+    user = manager.output_root / manager.installation_folder(row);write_valid_config(user)
+    checksum = row["package"]["archive_sha256"];(user / ".builtin-pack-sha256").write_text(checksum)
+    manager.builtin_root = tmp_path / "builtin";builtin = manager.builtin_root / row["package"]["folder"]
+    write_valid_config(builtin);(builtin / ".builtin-pack-sha256").write_text(checksum)
+    if damage == "json": (user / "model.json").write_text("{")
+    else: (user / ("idle.png" if damage == "image" else "meta.json")).unlink()
+    assert not manager.has_valid_user_installation(row)
+    status = manager.status("test");assert status["installed_location"] == "builtin" and status["installed"]
+
+
+@pytest.mark.asyncio
+async def test_optional_status_filesystem_queries_run_outside_event_loop(monkeypatch):
+    from main_routers import pngtuber_router as router
+    from types import SimpleNamespace
+    main_thread = threading.get_ident();calls = []
+    def entries(): calls.append(threading.get_ident());return [{"id":"test"}]
+    def status(model_id): calls.append(threading.get_ident());return {"id":model_id}
+    monkeypatch.setattr(router,"_optional_manager",lambda:SimpleNamespace(entries=entries,status=status))
+    assert (await router.optional_pngtuber_models())["models"] == [{"id":"test"}]
+    assert (await router.optional_pngtuber_status("test"))["model"] == {"id":"test"}
+    assert calls and all(identity != main_thread for identity in calls)

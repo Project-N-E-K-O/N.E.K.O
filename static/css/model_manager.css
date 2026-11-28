@@ -3925,8 +3925,8 @@ input:checked + .toggle-slider:before {
 
 /* Optional PNGTuber resource action belongs to the model picker. */
 #pngtuber-model-picker.has-optional-resource { display:flex;align-items:center;gap:var(--model-manager-side-action-gap);width:100%; }
-#pngtuber-model-picker.has-optional-resource #live2d-model-select-wrapper { flex:0 0 var(--model-manager-control-width);width:var(--model-manager-control-width);min-width:0; }
-#pngtuber-model-picker.has-optional-resource #live2d-model-select-btn { width:100%!important;min-width:0;height:54px!important;padding-top:6px!important;padding-bottom:6px!important; }
+#pngtuber-model-picker.has-optional-resource #live2d-model-select-wrapper { flex:0 1 var(--model-manager-control-width);width:var(--model-manager-control-width);min-width:0; }
+#pngtuber-model-picker.has-optional-resource #live2d-model-select-btn { width:100%!important;min-width:0!important;max-width:100%!important;height:54px!important;padding-top:6px!important;padding-bottom:6px!important; }
 #pngtuber-model-picker.has-optional-resource #live2d-model-select-text { display:block;min-width:0;white-space:nowrap; }
 #pngtuber-resource-action { background:transparent!important;border:none!important;padding:0!important;min-width:40px!important;width:40px!important;height:40px!important;border-radius:0!important;box-shadow:none!important;margin:0!important;flex:0 0 40px;overflow:visible!important; }
 #pngtuber-resource-action img { display:block;width:40px;height:40px;object-fit:contain; }

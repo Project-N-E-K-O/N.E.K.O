@@ -12,7 +12,10 @@
         panel.replaceChildren();
         function update(view, model) {
             view.model = model;
-            if(model.state === 'complete' && model.installed) view.operationError = '';
+            if ((model.state === 'complete' && model.installed)
+                || (view.operationErrorAction === 'cancel' && model.state === 'cancelled' && !model.error)) {
+                view.operationError = '';view.operationErrorAction = null;
+            }
             const size = (model.download_size / 1048576).toFixed(1);
             let status = model.installed ? '已安装' : states[model.state] || model.state;
             if (!model.published && !model.installed) status = '资源待发布';
@@ -39,7 +42,7 @@
                     if (data.success === false) throw Error(data.error || '操作失败');
                     if(data.model)update(view,data.model);
                     else if(action==='cancel')update(view,{...view.model,state:'cancelling'});
-                } catch (error) { view.operationError=error.message; }
+                } catch (error) { view.operationError=error.message;view.operationErrorAction=action; }
                 finally { view.pending=false;if(!closed){update(view,view.model);publish();schedule();} }
             };
             button.addEventListener('click',view.act);
@@ -62,7 +65,7 @@
                     update(view,model);active ||= working(model);
                     if(!model.installed)notified.delete(model.id);
                     if(model.state==='complete' && model.installed && !notified.has(model.id)) {
-                        notified.add(model.id);onInstalled();
+                        notified.add(model.id);onInstalled(model.id);
                     }
                 }
                 for(const [id,view] of rows)if(!present.has(id)){view.row.remove();rows.delete(id);notified.delete(id);}
@@ -181,7 +184,7 @@
         root.pngtuberOptionalSelector=selector;
         const mount=()=>root.createPNGTuberDownloadPanel({document:root.document,
             request:(...args)=>root.requestOptionalPNGTuber(...args),
-            onInstalled:()=>root.dispatchEvent(new CustomEvent('pngtuber-optional-installed')),
+            onInstalled:modelId=>root.dispatchEvent(new CustomEvent('pngtuber-optional-installed',{detail:{modelId}})),
             onUpdate:(rows,extra)=>selector?.setModels(rows,extra),
             setTimer:root.setTimeout.bind(root),clearTimer:root.clearTimeout.bind(root)});
         const refresh=()=>{selector?.syncOptions();if(type?.value==='pngtuber')void controller?.refresh();};

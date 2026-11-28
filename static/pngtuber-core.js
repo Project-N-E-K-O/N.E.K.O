@@ -98,6 +98,19 @@
         });
     }
 
+    async function loadReviewedImageElement(src) {
+        let timer;
+        const timeout = new Promise((_, reject) => {
+            timer = setTimeout(() => reject(new Error('reviewed image load/decode timed out')), 15000);
+        });
+        const decoded = loadImageElement(src).then(async image => {
+            if (typeof image.decode === 'function') await image.decode();
+            return image;
+        });
+        try { return await Promise.race([decoded, timeout]); }
+        finally { clearTimeout(timer); }
+    }
+
     function isModelManagerPage() {
         return window.location.pathname.includes('model_manager')
             || document.body?.classList.contains('model-manager-page')
@@ -430,9 +443,9 @@
 
         thawReviewedBodyClock() {
             if (this._reviewedBodyFrozenAt == null || this._renderingPaused || this._reviewedHidden) return;
-            if (this.layeredAnimationStart) {
-                this.layeredAnimationStart += Math.max(0, performance.now() - this._reviewedBodyFrozenAt);
-            }
+            const frozenMs = Math.max(0, performance.now() - this._reviewedBodyFrozenAt);
+            if (this.layeredAnimationStart) this.layeredAnimationStart += frozenMs;
+            if (this._reviewedSlotHomePolicy?.metadata === this.layeredMetadata && this._reviewedSlotHomePolicy.deadline != null) this._reviewedSlotHomePolicy.deadline += frozenMs;
             this._reviewedBodyFrozenAt = null;
         }
 
@@ -482,6 +495,9 @@
                 (container.classList && container.classList.contains('hidden'))) {
                 return;
             }
+            this.flushReviewedSlotSync();
+            this.flushReviewedEmotionClear();
+            if (this.pendingEmotion?.metadata && !this.isSpeaking) this.flushPendingEmotion();
             if (this.isLayeredActive()) {
                 if (!this.layeredBlinkTimer && !this.layeredBlinkEndTimer) {
                     this.startLayeredBlinkLoop();
@@ -640,8 +656,8 @@
             const nextTrack = this.layeredMetadata?.tracked_animations?.[nextIndex] || this.layeredMetadata?.tracked_animation;
             if (nextTrack) this.validateTrackedAnimation(nextTrack);
             this.layeredStateIndex = nextIndex;
-            if (this._trackedPlayback && previousIndex !== nextIndex) {
-                this.initializeTrackedPlayback(this.layeredMetadata, this._trackedPlayback.baseUrl);
+            if (previousIndex !== nextIndex || (!this._trackedPlayback && nextTrack)) {
+                this.initializeTrackedPlayback(this.layeredMetadata, this._trackedPlayback?.baseUrl || this.config.layered_metadata);
             }
             if (options.reviewedCommit) {
                 this.seedReviewedEntry(options.reviewedEntries);
@@ -653,6 +669,7 @@
             if (!isSlotChange) {
                 this.layeredSlotHomeIndex = nextIndex;
                 this.layeredTransientSlots = [];
+                this._reviewedSlotHomePolicy = null;
             }
             // 状态切换后的 900ms 满帧余温：切换过渡（贴图换装/弹跳）以 rAF 满帧渲染
             this._layeredFullRateHoldUntil = performance.now() + PNGTUBER_FULL_RATE_HOLD_MS;
@@ -999,10 +1016,11 @@
                     const src = resolveSiblingAsset(config.layered_metadata, layer.image);
                     if (!src) return;
                     let img;
-                    try { img = await loadImageElement(src); }
+                    const loadLayer = metadata.reviewed_actions?.version === 1 ? loadReviewedImageElement : loadImageElement;
+                    try { img = await loadLayer(src); }
                     catch (error) {
                         if (index !== 0 || metadata.reviewed_actions?.version !== 1 || !config.idle_image) throw error;
-                        img = await loadImageElement(config.idle_image);
+                        img = await loadLayer(config.idle_image);
                     }
                     if (!isCurrentLoad()) return;
                     layeredImages.set(index, img);
@@ -1017,13 +1035,14 @@
                 this.initializeTrackedPlayback(metadata, config.layered_metadata);
                 if (this.hasReviewedActions()) {
                     const initialIndex = this.layeredStateIndex;
-                    const initialRequest = this._reviewedRequest;
+                    const initialActionEpoch = this._reviewedActionEpoch || 0;
                     const initialPlayback = this._trackedPlayback;
                     initialPlayback.entryPending = true;
                     let entries;
                     try { entries = await this.prepareReviewedEntry(initialIndex); }
                     catch (error) {
-                        if (isCurrentLoad() && this.layeredMetadata === metadata && this._reviewedRequest === initialRequest) {
+                        if (isCurrentLoad() && this.layeredMetadata === metadata && this._trackedPlayback === initialPlayback
+                            && (this._reviewedActionEpoch || 0) === initialActionEpoch) {
                             this._reviewedIdleEntryFailures ??= new Map();
                             this._reviewedIdleEntryFailures.set(initialIndex, { metadata, expires: performance.now() + 30000 });
                             this._reviewedRecovery = { at: performance.now() + (this.reviewedIdleChoices(true).length ? 250 : 5000) };
@@ -1480,6 +1499,11 @@
             return failure;
         }
 
+        reviewedEntryIndices(data) {
+            const initial = this.trackedLoopSelection(data, 0).index;
+            return Array.from({ length: Math.min(6, data.frames.length) }, (_, i) => (initial + i) % data.frames.length);
+        }
+
         reviewedIdleChoices(healthyOnly = false) {
             const metadata = this.layeredMetadata;
             const list = metadata?.reviewed_actions?.groups?.idle || [];
@@ -1489,7 +1513,7 @@
                 const entry = this._reviewedIdleEntryFailures?.get(index);
                 if (entry?.metadata === metadata && performance.now() < entry.expires) return false;
                 const resource = this._reviewedIdleMetadata === metadata ? this._reviewedIdleResources?.get(index) : null;
-                return !metadata.tracked_animations[index].frames.slice(0, 6).some((_, frame) => {
+                return !this.reviewedEntryIndices(metadata.tracked_animations[index]).some(frame => {
                     const failure = this.reviewedIdleFailure(resource, frame);
                     return failure && (failure.count >= 3 || performance.now() < failure.at);
                 });
@@ -1506,7 +1530,7 @@
         cancelReviewedRequests(release = false) {
             this._reviewedRequest = (this._reviewedRequest || 0) + 1;
             this._reviewedWarmGeneration = (this._reviewedWarmGeneration || 0) + 1;
-            this._reviewedPreparing = false;
+            this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
             this._reviewedPreparingDrag = null;
             this._reviewedQueued = null;
             this._reviewedRetry = null;
@@ -1524,6 +1548,9 @@
                 this._reviewedHoldLast = false;
                 this._reviewedReturnDeadline = null;
                 this._reviewedIdleEntryFailures = null;
+                this._reviewedClearEmotionMetadata = null;
+                this._reviewedSlotNeedsSync = null;
+                this._reviewedSlotHomePolicy = null;
                 this._reviewedLast = null;
                 this._reviewedHiddenAt = null;
                 this._reviewedBodyFrozenAt = null;
@@ -1551,7 +1578,7 @@
             if (this._reviewedPreparingDrag?.gesture === gesture) {
                 this._reviewedEntries?.delete(this._reviewedPreparingDrag.index);
                 this._reviewedRequest = (this._reviewedRequest || 0) + 1;
-                this._reviewedPreparing = false;
+                this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
                 this._reviewedPreparingDrag = null;
             }
             if (this._reviewedQueued?.options.source === 'reviewed-drag'
@@ -1573,15 +1600,16 @@
 
         requestReviewedState(index, options = {}) {
             if (this._renderingPaused || this._reviewedHidden || !this.hasReviewedActions()) return false;
+            if (options.reviewedSlot && this.layeredSlotStack().at(-1) !== options.reviewedSlot) return false;
             const idleIndices = this.layeredMetadata.reviewed_actions.groups.idle || [];
-            if (index === 0 && !options.reviewedIdleEntry) {
+            if (options.returnToIdle) {
                 if (idleIndices.includes(this.layeredStateIndex)) {
                     this.cancelReviewedRequests();
                     this.applyReviewedPlaybackOptions(options, true);
                     return true;
                 }
                 index = this.reviewedChooseIdle();
-                options = { ...options, reviewedIdleEntry: true };
+                options = { ...options, returnToIdle: false, reviewedIdleEntry: true };
             }
             const metadata = this.layeredMetadata, data = metadata.tracked_animations?.[index];
             if (!data) return false;
@@ -1596,10 +1624,12 @@
                 options = { ...options, dragGesture: options.dragGesture || (this._dragState?.moved ? this._dragState : this._touchZoomState) };
                 if (!this.reviewedDragEligible(options)) return false;
             }
+            this._reviewedActionEpoch = (this._reviewedActionEpoch || 0) + 1;
             const current = this._trackedPlayback;
             if (!options.force && index === this.layeredStateIndex && current?.data === data) {
-                if ((options.reviewedIdleEntry || options.emotion || options.returnToDefaultAfterMs !== undefined)
+                if ((options.reviewedIdleEntry || idleIndices.includes(index) || options.emotion || options.returnToDefaultAfterMs !== undefined)
                     && (this._reviewedPreparing || this._reviewedRetry || this._reviewedRecovery || this._reviewedQueued)) this.cancelReviewedRequests();
+                if (!/^slot(:|-)/.test(String(options.source || ''))) this._reviewedSlotHomePolicy = null;
                 this.applyReviewedPlaybackOptions(options);
                 return true;
             }
@@ -1618,15 +1648,25 @@
             this._reviewedRetry = null;
             this._reviewedRecovery = null;
             this._reviewedPreparing = true;
+            this._reviewedPreparingSlot = options.reviewedSlot || null;
             this._reviewedPreparingDrag = options.source === 'reviewed-drag' ? { gesture: options.dragGesture, index } : null;
             const inputAt = options.leisureInputAt ?? (this.reviewedActivity()?.inputAt || 0);
             this.prepareReviewedEntry(index).then(entries => {
                 if (this.layeredMetadata !== metadata || this._reviewedRequest !== token || !this.hasReviewedActions()) return;
                 if (this._renderingPaused || this._reviewedHidden
+                    || (options.reviewedSlot && this.layeredSlotStack().at(-1) !== options.reviewedSlot)
                     || (options.source === 'reviewed-drag' && !this.reviewedDragEligible(options)) || (visitOnly && options.visitPermit !== this._reviewedVisitPermit)
                     || (options.source === 'reviewed-leisure' && (!this.reviewedLeisureEligible() || (this.reviewedActivity()?.inputAt || 0) !== inputAt))) {
-                    this._reviewedPreparing = false;
+                    this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
                     this._reviewedPreparingDrag = null;
+                    return;
+                }
+                if (options.reviewedHomePolicy?.deadline != null && performance.now() >= options.reviewedHomePolicy.deadline) {
+                    this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
+                    this._reviewedPreparingDrag = null;
+                    this._reviewedSlotHomePolicy = null;
+                    this.layeredSlotHomeIndex = this.reviewedChooseIdle();
+                    this.requestReviewedState(this.layeredSlotHomeIndex, { force: true, reviewedIdleEntry: true, source: 'slot-home' });
                     return;
                 }
                 // Validate before changing the visible state or publishing its event.
@@ -1638,7 +1678,7 @@
                     snapshot.getContext('2d').drawImage(canvas, 0, 0);
                     this._reviewedTransition = { snapshot, at: performance.now() };
                 }
-                this._reviewedPreparing = false;
+                this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
                 this._reviewedPreparingDrag = null;
                 if (this._reviewedQueued === options.reviewedQueueEntry) this._reviewedQueued = null;
                 this._reviewedLeisureInputAt = inputAt;
@@ -1649,7 +1689,7 @@
                 else if (options.emotion) { this.currentEmotion = options.emotion; this.activeLayeredEmotionIndex = index; }
                 this.setLayeredStateIndex(index, {
                     source: options.source || 'reviewed', reviewedCommit: true,
-                    returnToDefaultAfterMs: options.returnToDefaultAfterMs, reviewedEntries: entries
+                    returnToDefaultAfterMs: options.returnToDefaultAfterMs, reviewedEntries: entries, reviewedHomePolicy: options.reviewedHomePolicy
                 });
                 // A state-event listener may have accepted a newer direct request synchronously.
                 if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
@@ -1657,11 +1697,14 @@
                 this._reviewedPreserveIdleSince = null;
                 this._reviewedIdleCycle = 0;
                 // A fallback loop cannot wait for a one-shot completion to hand off newer work.
-                if (idleIndices.includes(index) && this._reviewedQueued) this.finishReviewedAction();
+                this._trackedPlayback.reviewedSlot = options.reviewedSlot || null;
+                if (this._reviewedQueued && (idleIndices.includes(index)
+                    || (data.playback === 'loop' && this._reviewedReturnDeadline == null))) this.finishReviewedAction();
             }).catch(error => {
                 if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
-                this._reviewedPreparing = false;
+                this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
                 this._reviewedPreparingDrag = null;
+                if (options.reviewedSlot && this.layeredSlotStack().at(-1) !== options.reviewedSlot) return;
                 if (options.source === 'reviewed-drag' && !this.reviewedDragEligible(options)) return;
                 const attempts = (options.retryAttempt || 0) + 1;
                 if (attempts < 3) {
@@ -1673,7 +1716,7 @@
                     if (this._reviewedQueued) {
                         this._reviewedRetry = { handoff: true, at: performance.now() + 1000 };
                     } else if (!idleIndices.includes(index) && !options.failureFallback) {
-                        this._reviewedRetry = { index: 0, options: { force: true, failureFallback: true }, at: performance.now() + 1000 };
+                        this._reviewedRetry = { index: this.reviewedChooseIdle(), options: { force: true, reviewedIdleEntry: true, failureFallback: true }, at: performance.now() + 1000 };
                     } else {
                         this._reviewedIdleEntryFailures ??= new Map();
                         this._reviewedIdleEntryFailures.set(index, { metadata, expires: performance.now() + 30000 });
@@ -1690,12 +1733,13 @@
                 this.currentEmotion = options.emotion;
                 this.activeLayeredEmotionIndex = this.layeredStateIndex;
             }
-            if (!newPlayback && options.returnToDefaultAfterMs === undefined) return;
+            if (!newPlayback && options.returnToDefaultAfterMs === undefined && !options.reviewedHomePolicy) return;
             if (this.layeredStateReturnTimer) clearTimeout(this.layeredStateReturnTimer);
             this.layeredStateReturnTimer = null;
-            this._reviewedHoldLast = options.returnToDefaultAfterMs === 0;
+            const policy = options.reviewedHomePolicy;
+            this._reviewedHoldLast = policy ? policy.holdLast : options.returnToDefaultAfterMs === 0;
             const delay = Number(options.returnToDefaultAfterMs);
-            this._reviewedReturnDeadline = Number.isFinite(delay) && delay > 0 ? performance.now() + delay : null;
+            this._reviewedReturnDeadline = policy ? policy.deadline : Number.isFinite(delay) && delay > 0 ? performance.now() + delay : null;
             this.scheduleReviewedReturn();
         }
 
@@ -1725,7 +1769,8 @@
 
         seedReviewedEntry(entries = []) {
             const playback = this._trackedPlayback;
-            for (const [i, item] of entries.entries()) {
+            for (const [offset, item] of entries.entries()) {
+                const i = item.index ?? offset;
                 playback.cache.set(i, item.image);
                 if (item.patch) playback.mouthPatches.set(playback.data.frames[i].mouth_patch.image, item.patch);
             }
@@ -1735,7 +1780,7 @@
             const next = this._reviewedQueued;
             if (next && this.requestReviewedState(next.index, { ...next.options, force: true })) return true;
             // A recovered visit can invalidate a queued visit-only request. Do not strand the old action.
-            return this.requestReviewedState(0, { force: true });
+            return this.requestReviewedState(0, { force: true, returnToIdle: true });
         }
 
         retainReviewedIdle(index) {
@@ -1743,8 +1788,9 @@
             this._reviewedRetainedIdleIndex = index;
             for (const [other, resource] of this._reviewedIdleResources || []) {
                 if (other === index) continue;
-                for (const frame of resource.cache.keys()) if (frame >= 6) resource.cache.delete(frame);
-                const used = new Set(resource.data.frames.slice(0, 6).map(frame => frame.mouth_patch?.image));
+                const entries = new Set(this.reviewedEntryIndices(resource.data));
+                for (const frame of resource.cache.keys()) if (!entries.has(frame)) resource.cache.delete(frame);
+                const used = new Set([...entries].map(index => resource.data.frames[index].mouth_patch?.image));
                 for (const patch of resource.patches.keys()) if (!used.has(patch)) resource.patches.delete(patch);
                 resource.bytes = Math.min(6, resource.data.frames.length) * ((resource.data.width || 720) * (resource.data.height || 960) * 4 + 16384);
             }
@@ -1785,14 +1831,12 @@
             const generation = this._reviewedWarmGeneration;
             const frame = resource.data.frames[index];
             const patch = resource.data.speech_mouth_patches && frame.mouth_patch;
-            const ready = Promise.all([loadImageElement(resolveSiblingAsset(base, frame.image)),
-                patch ? loadImageElement(resolveSiblingAsset(base, patch.image)) : Promise.resolve(null)
-            ]).then(async ([image, mouthPatch]) => {
-                await Promise.all([image, mouthPatch].filter(Boolean).map(item =>
-                    typeof item.decode === 'function' ? item.decode() : Promise.resolve()));
+            const ready = Promise.all([loadReviewedImageElement(resolveSiblingAsset(base, frame.image)),
+                patch ? loadReviewedImageElement(resolveSiblingAsset(base, patch.image)) : Promise.resolve(null)
+            ]).then(([image, mouthPatch]) => {
                 if (!this._renderingPaused && !this._reviewedHidden && generation === this._reviewedWarmGeneration
                     && this.layeredMetadata === resource.metadata && this._reviewedIdleMetadata === resource.metadata
-                    && (resource.index === this._reviewedRetainedIdleIndex || index < 6)) {
+                    && (resource.index === this._reviewedRetainedIdleIndex || this.reviewedEntryIndices(resource.data).includes(index))) {
                     resource.failures.delete(index);
                     resource.cache.set(index, image);
                     if (mouthPatch) resource.patches.set(patch.image, mouthPatch);
@@ -1810,15 +1854,17 @@
         warmReviewedIdle(index) {
             const resource = this.reviewedIdleResources(index);
             if (!resource || resource.warming || this._renderingPaused || this._reviewedHidden
-                || performance.now() < (resource.retryAt || 0) || resource.cache.size >= Math.min(6, resource.data.frames.length)) return;
+                || performance.now() < (resource.retryAt || 0)) return;
+            const frames = this.reviewedEntryIndices(resource.data);
+            if (frames.every(frame => resource.cache.has(frame))) return;
             const base = this._trackedPlayback?.baseUrl || this.config.layered_metadata;
             const generation = this._reviewedWarmGeneration;
             let cursor = 0;
             const worker = async () => {
-                while (cursor < Math.min(6, resource.data.frames.length) && this.layeredMetadata === resource.metadata
+                while (cursor < frames.length && this.layeredMetadata === resource.metadata
                     && this._reviewedIdleMetadata === resource.metadata && this.hasReviewedActions()
                     && generation === this._reviewedWarmGeneration && !this._renderingPaused && !this._reviewedHidden) {
-                    const frame = cursor++;
+                    const frame = frames[cursor++];
                     if (this.reviewedIdleFailure(resource, frame)?.count >= 3) continue;
                     await this.loadReviewedIdleFrame(resource, frame, base);
                     // Yield between decodes; never enqueue a whole clip on the main thread.
@@ -1838,14 +1884,15 @@
             if (cache.has(index)) return cache.get(index);
             const base = this._trackedPlayback?.baseUrl || this.config.layered_metadata;
             const idleResource = this.reviewedIdleResources(index);
+            const indices = this.reviewedEntryIndices(data);
             const ready = idleResource
-                ? Promise.all(data.frames.slice(0, 6).map((frame, i) => this.loadReviewedIdleFrame(idleResource, i, base)))
-                : Promise.all(data.frames.slice(0, 6).map(async frame => {
-                const image = await loadImageElement(resolveSiblingAsset(base, frame.image));
-                const patch = data.speech_mouth_patches && frame.mouth_patch
-                    ? await loadImageElement(resolveSiblingAsset(base, frame.mouth_patch.image)) : null;
-                await Promise.all([image, patch].filter(Boolean).map(x => typeof x.decode === 'function' ? x.decode() : Promise.resolve()));
-                return { image, patch };
+                ? Promise.all(indices.map(async index => ({ ...await this.loadReviewedIdleFrame(idleResource, index, base), index })))
+                : Promise.all(indices.map(async index => {
+                const frame = data.frames[index];
+                const [image, patch] = await Promise.all([loadReviewedImageElement(resolveSiblingAsset(base, frame.image)),
+                    data.speech_mouth_patches && frame.mouth_patch
+                        ? loadReviewedImageElement(resolveSiblingAsset(base, frame.mouth_patch.image)) : null]);
+                return { image, patch, index };
             }));
             cache.set(index, ready);
             ready.catch(() => { if (cache.get(index) === ready) cache.delete(index); });
@@ -1876,6 +1923,15 @@
             }
             if (this.tryReviewedDeadline(timestamp)) return;
             const elapsed = timestamp - this.layeredAnimationStart;
+            const slot = playback.reviewedSlot;
+            if (slot?.kind === 'click' && this.layeredSlotStack().at(-1) === slot
+                && (playback.data.playback === 'once' ? this.reviewedActionComplete(playback, elapsed) : elapsed >= playback.data.duration_ms)) {
+                if (this._reviewedQueued) {
+                    this.layeredTransientSlots = this.layeredSlotStack().filter(item => item !== slot);
+                    this.finishReviewedAction();
+                } else this.clearLayeredTransientSlot('click');
+                return;
+            }
             const queued = this._reviewedQueued;
             if (queued && playback.data.playback === 'once' && !queued.warming
                 && elapsed >= playback.data.duration_ms - 500 && elapsed < playback.data.duration_ms) {
@@ -1888,7 +1944,7 @@
             const activity = this.reviewedActivity();
             if (!this._reviewedRecovery && group === 'leisure' && (this.isSpeaking || activity?.proactiveEnabled || activity?.busy
                 || (activity?.inputAt || 0) > (this._reviewedLeisureInputAt || 0))) {
-                this.requestReviewedState(0, { force: true, source: 'reviewed-interrupt' }); return;
+                this.requestReviewedState(0, { force: true, source: 'reviewed-interrupt', returnToIdle: true }); return;
             }
             if (!this._reviewedRecovery && playback.data.playback === 'once' && this.reviewedActionComplete(playback, elapsed)
                 && (!this._reviewedHoldLast || this._reviewedQueued)
@@ -1976,7 +2032,7 @@
             }
             let end = 0;
             for (const frame of frames) {
-                if (!Number.isFinite(frame.time_ms) || frame.time_ms !== end
+                if (!Number.isFinite(frame.time_ms) || frame.time_ms < 0 || Math.abs(frame.time_ms - end) > 1e-6
                     || !Number.isFinite(frame.duration_ms) || frame.duration_ms <= 0
                     || !Number.isFinite(frame.x) || !Number.isFinite(frame.y)
                     || typeof frame.image !== 'string' || !frame.image) {
@@ -1984,7 +2040,7 @@
                 }
                 end += frame.duration_ms;
             }
-            if (end !== data.duration_ms) throw new Error('tracked animation duration mismatch');
+            if (Math.abs(end - data.duration_ms) > 1e-6) throw new Error('tracked animation duration mismatch');
             const crop = data.mouth_crop;
             if (data.lipsync !== false && (!Array.isArray(crop) || crop.length !== 4
                 || !crop.every(Number.isFinite) || crop[0] < 0 || crop[1] < 0
@@ -2024,7 +2080,7 @@
             }
             const data = metadata.tracked_animations?.[this.layeredStateIndex]
                 || metadata.tracked_animation;
-            if (!data) return;
+            if (!data) { this._trackedPlayback = null; return; }
             this.validateTrackedAnimation(data);
             const initialIndex = this.trackedLoopSelection(data, 0).index;
             if (this.hasReviewedActions() && metadata.reviewed_actions.groups.idle.includes(this.layeredStateIndex)) {
@@ -2069,10 +2125,12 @@
             }
             const src = resolveSiblingAsset(playback.baseUrl, frame.image);
             const patch = playback.data.speech_mouth_patches && frame.mouth_patch;
-            const patchLoad = patch ? loadImageElement(resolveSiblingAsset(playback.baseUrl, patch.image)) : Promise.resolve(null);
-            Promise.all([loadImageElement(src), patchLoad]).then(async ([image, mouthPatch]) => {
+            const reviewed = this.hasReviewedActions();
+            const loadFrame = reviewed ? loadReviewedImageElement : loadImageElement;
+            const patchLoad = patch ? loadFrame(resolveSiblingAsset(playback.baseUrl, patch.image)) : Promise.resolve(null);
+            Promise.all([loadFrame(src), patchLoad]).then(async ([image, mouthPatch]) => {
                 // Publish body and its matching speech plate together, after both decode.
-                await Promise.all([image, mouthPatch].filter(Boolean).map(item =>
+                if (!reviewed) await Promise.all([image, mouthPatch].filter(Boolean).map(item =>
                     typeof item.decode === 'function' ? item.decode() : Promise.resolve()));
                 if (this._trackedPlayback !== playback) return;
                 playback.cache.set(index, image);
@@ -3654,7 +3712,7 @@
         showClickImage() {
             const restarting = this.layeredTransientSlots?.at(-1)?.kind === 'click';
             if (this.setLayeredTransientSlot('click')) {
-                if (restarting) {
+                if (restarting && !this.hasReviewedActions()) {
                     this.restartLayeredAnimationLoop();
                     this.drawLayeredState();
                 }
@@ -4722,6 +4780,8 @@
             if (this.isLayeredActive() && this._trackedPlayback
                 && this.layeredSlotStateIndex('click') === null) return;
             const layeredDuration = this.showClickImage();
+            // Reviewed slots release from their committed playback clock, after decoding/queueing.
+            if (layeredDuration !== null && this.hasReviewedActions()) return;
             this.clickTimer = setTimeout(() => {
                 this.clickTimer = null;
                 if (layeredDuration === null) {
@@ -5289,8 +5349,9 @@
         flushPendingEmotion() {
             const pending = this.pendingEmotion;
             if (!pending) return false;
+            if (pending.metadata === this.layeredMetadata && (this._renderingPaused || this._reviewedHidden || this.isSpeaking)) return false;
             this.pendingEmotion = null;
-            if (pending.name !== this.currentEmotion) return false;
+            if (pending.metadata ? pending.metadata !== this.layeredMetadata : pending.name !== this.currentEmotion) return false;
             // 从 setEmotion 走回去：平铺/分层各自的落地与定时器只有一份实现
             return this.setEmotion(pending.name, pending.options || {});
         }
@@ -5331,14 +5392,39 @@
             return 0;
         }
 
+        flushReviewedSlotSync() {
+            if (!this._reviewedSlotNeedsSync || this._renderingPaused || this._reviewedHidden) return;
+            const current = this._reviewedSlotNeedsSync === this.layeredMetadata;
+            this._reviewedSlotNeedsSync = null;
+            if (current) {
+                if (this.hasReviewedActions() && this._reviewedQueued) this.finishReviewedAction();
+                else this.applyLayeredSlotStack();
+            }
+        }
+
         applyLayeredSlotStack() {
             if (!this.isLayeredActive()) return false;
             const stack = this.layeredSlotStack();
             const top = stack.length ? stack[stack.length - 1] : null;
-            const target = top ? top.index : this.layeredHomeStateIndex();
-            if (!Number.isFinite(target) || target === this.layeredStateIndex) return false;
+            let target = top ? top.index : this.layeredHomeStateIndex();
+            let homePolicy = !top && this._reviewedSlotHomePolicy?.metadata === this.layeredMetadata
+                && target === this._reviewedSlotHomePolicy.index ? this._reviewedSlotHomePolicy : null;
+            if (homePolicy?.deadline != null && performance.now() >= homePolicy.deadline) {
+                target = this.reviewedChooseIdle();
+                this.layeredSlotHomeIndex = target;
+                this._reviewedSlotHomePolicy = homePolicy = null;
+            }
+            const repeatClick = this.hasReviewedActions() && top?.kind === 'click' && this._trackedPlayback?.reviewedSlot?.kind === 'click';
+            if (!Number.isFinite(target) || (target === this.layeredStateIndex && !repeatClick)) return false;
+            if (this.hasReviewedActions() && (this._renderingPaused || this._reviewedHidden)) {
+                this._reviewedSlotNeedsSync = this.layeredMetadata;
+                return false;
+            }
             return this.setLayeredStateIndex(target, {
                 source: top ? `slot:${top.kind}` : 'slot-home',
+                reviewedSlot: top,
+                force: repeatClick || (top?.kind === 'talking' && this.statePriority() === 'talking'),
+                reviewedHomePolicy: homePolicy,
             });
         }
 
@@ -5348,7 +5434,10 @@
             const index = this.layeredSlotStateIndex(kind);
             if (index === null) return false;
             const stack = this.layeredSlotStack();
-            if (!stack.length) this.layeredSlotHomeIndex = this.layeredStateIndex;
+            if (!stack.length) {
+                this.layeredSlotHomeIndex = this.layeredStateIndex;
+                if (this.hasReviewedActions()) this._reviewedSlotHomePolicy = { metadata: this.layeredMetadata, index: this.layeredStateIndex, deadline: this._reviewedReturnDeadline, holdLast: this._reviewedHoldLast };
+            }
             const existing = stack.findIndex((slot) => slot.kind === kind);
             if (existing >= 0) stack.splice(existing, 1);
             // Speech stays below a drag regardless of which started first.
@@ -5366,12 +5455,21 @@
                 if (stack[i].kind === kind) stack.splice(i, 1);
             }
             if (stack.length === before) return false;
+            if (this._reviewedPreparingSlot && !stack.includes(this._reviewedPreparingSlot)) {
+                this._reviewedRequest = (this._reviewedRequest || 0) + 1;
+                this._reviewedPreparing = false;
+                this._reviewedPreparingSlot = null;
+                this._reviewedPreparingDrag = null;
+            }
+            if (this._reviewedQueued?.options.reviewedSlot && !stack.includes(this._reviewedQueued.options.reviewedSlot)) this._reviewedQueued = null;
+            if (this._reviewedRetry?.options?.reviewedSlot && !stack.includes(this._reviewedRetry.options.reviewedSlot)) this._reviewedRetry = null;
             return this.applyLayeredSlotStack();
         }
 
         resetLayeredTransientSlots() {
             this.layeredTransientSlots = [];
             this.layeredSlotHomeIndex = null;
+            this._reviewedSlotHomePolicy = null;
         }
 
         // 情绪优先时，被瞬时动作盖住的情绪也保留优先级（与平铺的仲裁同一条规则）。
@@ -5414,11 +5512,29 @@
             return !!(talking && talking !== this.config.idle_image);
         }
 
+        flushReviewedEmotionClear() {
+            if (!this._reviewedClearEmotionMetadata || this._renderingPaused || this._reviewedHidden) return;
+            const current = this._reviewedClearEmotionMetadata === this.layeredMetadata;
+            this._reviewedClearEmotionMetadata = null;
+            if (current && this.hasReviewedActions()) this.requestReviewedState(0, { source: 'emotion-clear', returnToIdle: true });
+        }
+
         clearEmotion(options = {}) {
             if (this.hasReviewedActions()) {
                 if (this.emotionTimer) { clearTimeout(this.emotionTimer); this.emotionTimer = null; }
                 this.currentEmotion = null; this.activeLayeredEmotionIndex = null; this.clearPendingEmotion();
-                if (options.render !== false) return this.requestReviewedState(0, { source: 'emotion-clear' });
+                this._reviewedSlotHomePolicy = null;
+                if (options.render !== false) {
+                    if (this.isSpeaking && this.layeredSlotStack().at(-1)?.kind === 'talking') {
+                        this.layeredSlotHomeIndex = this.reviewedChooseIdle();
+                        return true;
+                    }
+                    if (this._renderingPaused || this._reviewedHidden) {
+                        this._reviewedClearEmotionMetadata = this.layeredMetadata;
+                        return true;
+                    }
+                    return this.requestReviewedState(0, { source: 'emotion-clear', returnToIdle: true });
+                }
                 return true;
             }
             if (this.emotionTimer) {
@@ -5500,13 +5616,19 @@
             // 说话优先 + 正在说话：这一条情绪不进画面，攒到话说完再补（平铺和分层同一套）。
             // 先作废当前正在显示的那条，否则它的定时器会在说话中途把情绪插回画面。
             if (this.emotionBlockedBySpeech()) {
-                const hasTarget = this.isLayeredActive()
-                    ? this.layeredEmotionTarget(emotionName) !== null
-                    : Boolean(this.emotionImageFor(emotionName));
+                const hasTarget = this.hasReviewedActions()
+                    ? (this.layeredMetadata.reviewed_actions.groups[emotionName]?.length || 0) > 0
+                    : this.isLayeredActive() ? this.layeredEmotionTarget(emotionName) !== null : Boolean(this.emotionImageFor(emotionName));
                 if (!hasTarget) return false;
-                this.clearEmotion();
-                this.currentEmotion = emotionName;
-                this.pendingEmotion = { name: emotionName, options };
+                if (this.hasReviewedActions()) {
+                    this.clearEmotion({ render: false });
+                    this.layeredSlotHomeIndex = this.reviewedChooseIdle();
+                    this.pendingEmotion = { name: emotionName, options, metadata: this.layeredMetadata };
+                } else {
+                    this.clearEmotion();
+                    this.currentEmotion = emotionName;
+                    this.pendingEmotion = { name: emotionName, options };
+                }
                 return true;
             }
             if (this.isLayeredActive()) return this.setLayeredEmotion(emotionName, options);
@@ -6054,6 +6176,9 @@
             this.container.classList.remove('hidden');
             this.container.style.display = 'block';
             this.container.style.visibility = 'visible';
+            this.flushReviewedSlotSync();
+            this.flushReviewedEmotionClear();
+            if (this.pendingEmotion?.metadata && !this.isSpeaking) this.flushPendingEmotion();
             this.container.style.pointerEvents = isModelManagerPage() ? 'auto' : 'none';
             if (this.image) {
                 this.image.style.visibility = 'visible';
@@ -6081,7 +6206,7 @@
             const recovery = this.hasReviewedActions() ? this._reviewedRecovery : null;
             this.cancelReviewedRequests();
             this._reviewedRecovery = recovery;
-            if (this.pendingEmotion) {
+            if (this.pendingEmotion && this.pendingEmotion.metadata !== this.layeredMetadata) {
                 if (this.currentEmotion === this.pendingEmotion.name) this.currentEmotion = '';
                 this.clearPendingEmotion();
             }
@@ -6113,6 +6238,7 @@
         }
 
         dispose() {
+            this.cancelInFlightLoad();
             this.cancelReviewedRequests(true);
             this.detachSpeechListeners();
             this.detachDragListeners();

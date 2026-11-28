@@ -23,8 +23,27 @@ external resource work files rather than in the application repository.
 
 To create a future release, run `scripts/pack_yui_chibi.py --source-dir <source>
 --packs-dir <external-staging-dir> --compatibility-dir <installed-resource>`.
-The staging directory may initially be empty. Never use the built-in pack folder
-for an optional release. Preserve the original PNG masters separately.
+The staging directory may initially be empty and must be outside the application
+repository, including its `static` and built-in pack folders. Preserve the original
+PNG masters separately.
+
+For a new resource version:
+
+1. Take the `yui-chibi` model entry from the generated external `manifest.json`
+   and copy the entire entry into that resource's `package` in
+   `static/pngtuber-catalog.json`. Keep every part's name, size, file count,
+   unpacked size and SHA256, plus the aggregate fingerprint, exactly as generated.
+2. Upload all generated parts to a project-controlled, immutable release tag.
+   Update the catalog resource's `version` and pinned `release_url` together with
+   `package`; set `published` only after the listed files are available and match.
+   Changing only the URL is appropriate solely when moving byte-identical parts.
+3. Using the updated catalog and an independent test profile, exercise Download,
+   Cancel and Retry in the model manager. Confirm the installed marker matches
+   the package fingerprint, all parts pass size/SHA256 checks, the new version
+   can be selected, and an older active version remains usable.
+4. Set `NEKO_YUI_RESOURCE_DIR` to this new installation and run the resource
+   validation below. Verify body frames and mouth patches render correctly,
+   then check a clean desktop distribution with `scripts/check_nuitka_dist.py`.
 
 For resource validation set `NEKO_YUI_RESOURCE_DIR` to the installed directory
 before running `node --test tests/frontend/pngtuber_tracked_animation.test.cjs`.

@@ -7,7 +7,7 @@ import hashlib
 import json
 import math
 import time
-import warnings
+import logging
 import re
 import shutil
 import stat
@@ -35,6 +35,7 @@ MAX_COMBINED_SIZE = 2 * 1024 * 1024 * 1024
 MAX_COMBINED_FILES = 10000
 CHUNK_SIZE = 1024 * 1024
 READY_MARKER = ".builtin-pack-sha256"
+logger = logging.getLogger(__name__)
 
 
 def _safe_relative_path(raw_path: str) -> PurePosixPath | None:
@@ -156,19 +157,22 @@ def _validate_package(package_dir: Path) -> None:
 
 def _validate_reviewed_track(track):
     def finite(value):
-        return type(value) in (int, float) and math.isfinite(value)
+        try:
+            return type(value) in (int, float) and math.isfinite(value)
+        except OverflowError:
+            return False
     if not isinstance(track, dict) or not isinstance(track.get("frames"), list) or not 1 <= len(track["frames"]) <= 2000:
         raise ValueError("invalid reviewed frames")
     if track.get("playback") not in ("once", "loop"):
         raise ValueError("invalid reviewed playback")
     end = 0
     for frame in track["frames"]:
-        if not isinstance(frame, dict) or not finite(frame.get("time_ms")) or frame["time_ms"] != end or not finite(frame.get("duration_ms")) or frame["duration_ms"] <= 0:
+        if not isinstance(frame, dict) or not finite(frame.get("time_ms")) or frame["time_ms"] < 0 or not math.isclose(frame["time_ms"], end, rel_tol=0, abs_tol=1e-6) or not finite(frame.get("duration_ms")) or frame["duration_ms"] <= 0:
             raise ValueError("invalid reviewed timeline")
         if any(not finite(frame.get(key)) for key in ("x", "y")):
             raise ValueError("invalid reviewed mouth position")
         end += frame["duration_ms"]
-    if not finite(track.get("duration_ms")) or track["duration_ms"] != end:
+    if not finite(track.get("duration_ms")) or track["duration_ms"] <= 0 or not math.isclose(track["duration_ms"], end, rel_tol=0, abs_tol=1e-6):
         raise ValueError("invalid reviewed duration")
     if track.get("lipsync") is not False:
         crop = track.get("mouth_crop")
@@ -282,19 +286,15 @@ def _unpack_model(
         if target_dir.is_dir()
         else 0
     )
-    if (
-        marker.is_file()
-        and (target_dir / "model.json").is_file()
-        and existing_files == model.get("file_count")
-        and marker.read_text(encoding="utf-8").strip() == expected_hash
-    ):
-        try:
+    try:
+        if (marker.is_file() and (target_dir / "model.json").is_file()
+                and existing_files == model.get("file_count")
+                and marker.read_text(encoding="utf-8").strip() == expected_hash):
             _validate_package(target_dir)
-        except (ValueError, OSError, json.JSONDecodeError):
-            pass  # An interrupted or damaged installation must be rebuilt.
-        else:
             print(f"[build_frontend] PNGTuber {folder} up to date, skip")
             return target_dir
+    except (ValueError, OSError):
+        pass  # An unreadable marker or damaged installation must be rebuilt.
 
     for part in parts:
         source_archive = packs_root / part["archive"]
@@ -366,14 +366,15 @@ def _cleanup_backup(path: Path):
     try:
         shutil.rmtree(path)
     except OSError as error:
-        warnings.warn(f"Installed PNGTuber retained; backup cleanup deferred: {error}", RuntimeWarning)
+        logger.warning("Installed PNGTuber retained; backup cleanup deferred: %s", error)
 
 
 def _install_entry(model: dict, packs_root: Path, output_root: Path) -> Path:
     folder = model.get("folder")
-    if not isinstance(folder, str) or not re.fullmatch(r"[a-zA-Z0-9_-]+", folder):
+    relative = _safe_relative_path(folder) if isinstance(folder, str) else None
+    if relative is None or len(relative.parts) != 1 or folder != relative.as_posix():
         raise ValueError("invalid built-in PNGTuber folder")
-    with publication_lock(output_root, folder):
+    with publication_lock(output_root / folder, "install"):
         if output_root.is_dir():
             for path in output_root.glob(f".{folder}.*.tmp"):
                 if re.fullmatch(r"\." + re.escape(folder) + r"\.[0-9a-f]{32}\.tmp", path.name) and not path.is_symlink() and path.is_dir() and time.time() - path.stat().st_mtime > 86400:
@@ -405,6 +406,11 @@ def unpack_model(model: dict, packs_root: Path = PACKS_ROOT, output_root: Path =
         return _install_entry(model, packs_root, output_root)
 
 
+def unpack_private_model(model: dict, staging_root: Path, output_root: Path) -> Path:
+    """Install from a private download stage, which has no concurrent publisher."""
+    return _install_entry(model, staging_root, output_root)
+
+
 def check_optional_build_outputs(catalog: Path, output_root: Path, builtin_models: list[dict]) -> None:
     """Reject optional source assets without deleting local models or edits."""
     if not catalog.is_file():
@@ -423,7 +429,9 @@ def check_optional_build_outputs(catalog: Path, output_root: Path, builtin_model
         if target.is_symlink() or target.resolve() != target.absolute():
             raise ValueError("unsafe optional PNGTuber build output")
         target.resolve().relative_to(root)
-        targets.append(target)
+        targets.extend([target, root / f".{folder}.backup"])
+        targets.extend(path for path in root.glob(f".{folder}.*.tmp")
+                       if re.fullmatch(r"\." + re.escape(folder) + r"\.[0-9a-f]{32}\.tmp", path.name))
     for target in targets:
         if target.exists():
             raise ValueError(

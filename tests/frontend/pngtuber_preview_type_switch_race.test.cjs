@@ -954,8 +954,8 @@ test('上传流程：列表刷新过期时不得继续选中/兜底直载（Code
     const uploadBlock = source.slice(uploadIdx, source.indexOf('uploadBtn.disabled = false;', uploadIdx));
     // 刷新结果必须被消费：过期（false）时跳过「选中新模型/兜底 loadPNGTuberAvatar」，
     // 否则会后台替换运行时 config，切回时凭空出现导入头像甚至被保存
-    assert.ok(uploadBlock.includes('const refreshed = await loadPNGTuberModels();'));
-    assert.ok(uploadBlock.includes('if (refreshed !== false && result.folder && modelSelect) {'));
+    assert.ok(uploadBlock.includes('const refreshed = uploadCurrent() ? await loadPNGTuberModels({ isStale: () => !uploadCurrent() }) : false;'));
+    assert.ok(uploadBlock.includes('if (uploadCurrent() && result.folder && modelSelect) {'));
 });
 
 test('previewPNGTuberConfig 的时效判定收敛为单一 isCurrentPreview 闭包（wehos 第 12 轮可选3）', () => {

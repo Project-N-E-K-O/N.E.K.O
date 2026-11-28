@@ -43,6 +43,7 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import re
 import sys
 import tomllib
 from pathlib import Path
@@ -288,7 +289,9 @@ def main(argv: list[str] | None = None) -> int:
         return 1
 
     issues: list[str] = []
-    if (dist_root / "static/pngtuber/yui-chibi").exists():
+    optional_root = dist_root / "static/pngtuber"
+    if (any((optional_root / name).exists() for name in ("yui-chibi", ".yui-chibi.backup"))
+            or any(re.fullmatch(r"\.yui-chibi\.[0-9a-f]{32}\.tmp", path.name) for path in optional_root.glob(".yui-chibi.*.tmp"))):
         issues.append("optional YUI Chibi assets must not be bundled; use the optional resource download")
     for rel, contains in _REQUIRED_ASSETS:
         problem = _check_asset(dist_root, rel, contains)

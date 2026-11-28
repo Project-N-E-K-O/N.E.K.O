@@ -66,7 +66,7 @@ def test_production_pngtuber_packs_unpack_for_static_serving(tmp_path):
             encoding="utf-8"
         ) == model["archive_sha256"]
 
-    assert sorted(path.name for path in output_root.iterdir()) == [
+    assert sorted(path.name for path in output_root.iterdir() if path.name != ".neko-pngtuber-locks") == [
         "yui-lolita",
         "yui-origin",
         "yui-sister",
@@ -394,3 +394,44 @@ def test_optional_build_check_rejects_unsafe_or_case_equivalent_builtin_folders(
         unpack_builtin_pngtuber.check_optional_build_outputs(catalog, output, [{"folder": builtin_folder}])
     assert keep.is_dir()
     assert (keep / "local-edit.webp").read_bytes() == b"keep this model"
+
+
+def test_legacy_safe_single_directory_name_with_dot_still_installs(tmp_path):
+    packs = tmp_path / "packs"
+    entry = _write_valid_pack(packs, "yui.test")
+    target = unpack_builtin_pngtuber.unpack_model(entry, packs, tmp_path / "runtime")
+    assert target.name == "yui.test"
+    assert (target / "model.json").is_file()
+
+
+def test_optional_interrupted_install_backup_is_rejected_without_deletion(tmp_path):
+    root = tmp_path / "pngtuber"
+    backup = root / ".yui-chibi.backup"
+    backup.mkdir(parents=True)
+    sentinel = backup / "local.webp"
+    sentinel.write_bytes(b"preserve")
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"version": 1, "models": [{"package": {"folder": "yui-chibi"}}]}))
+    with pytest.raises(ValueError, match="preserved"):
+        unpack_builtin_pngtuber.check_optional_build_outputs(catalog, root, [])
+    assert sentinel.read_bytes() == b"preserve"
+
+
+def test_dist_verification_rejects_optional_backup_directory(tmp_path, monkeypatch, capsys):
+    from scripts import check_nuitka_dist as check
+    (tmp_path / "static/pngtuber/.yui-chibi.backup").mkdir(parents=True)
+    monkeypatch.setattr(check, "_REQUIRED_ASSETS", [])
+    monkeypatch.setattr(check, "_check_plugin_tomls", lambda root: [])
+    assert check.main([str(tmp_path)]) == 1
+    assert "optional YUI Chibi assets must not be bundled" in capsys.readouterr().err
+
+
+def test_optional_recent_install_stage_is_rejected_without_deleting_it(tmp_path, monkeypatch, capsys):
+    from scripts import check_nuitka_dist as check
+    output = tmp_path / "static/pngtuber";stage = output / (".yui-chibi." + "a"*32 + ".tmp")
+    stage.mkdir(parents=True);(stage / "body.png").write_bytes(b"preserve")
+    catalog = tmp_path / "catalog.json";catalog.write_text(json.dumps({"version":1,"models":[{"package":{"folder":"yui-chibi"}}]}))
+    with pytest.raises(ValueError, match="preserved"):
+        unpack_builtin_pngtuber.check_optional_build_outputs(catalog, output, [])
+    monkeypatch.setattr(check, "_REQUIRED_ASSETS", []);monkeypatch.setattr(check, "_check_plugin_tomls", lambda root: [])
+    assert check.main([str(tmp_path)]) == 1;assert (stage / "body.png").read_bytes() == b"preserve"
