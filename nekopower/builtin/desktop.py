@@ -851,13 +851,13 @@ class Desktop:
         if active_window_fn is not None:
             self._active_window_fn = active_window_fn
         elif backend is None:
-            self._active_window_fn = lambda: _active_window_info()
+            self._active_window_fn = _active_window_info
         else:
             self._active_window_fn = lambda: None
         if window_at_point_fn is not None:
             self._window_at_point_fn = window_at_point_fn
         elif backend is None:
-            self._window_at_point_fn = lambda x_px, y_px: _window_at_point_info(x_px, y_px)
+            self._window_at_point_fn = _window_at_point_info
         else:
             self._window_at_point_fn = lambda _x, _y: None
         # Shared by every call, so what one call left held the next can let go.

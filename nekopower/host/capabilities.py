@@ -235,14 +235,27 @@ def _merge_union_property(existing: Any, incoming: Any) -> Any:
         return existing
     if not isinstance(existing, dict) or not isinstance(incoming, dict):
         return existing
-    # Collapse compatible const/enum variants into a single enum where possible.
+    # Collapse compatible same-type const/enum variants when BOTH alternatives
+    # restrict their values, or absorb a fixed-value subset into an unconstrained
+    # sibling of the exact same type.
     if set(existing.keys()) <= {"const", "enum", "type", "description"} and set(incoming.keys()) <= {
         "const",
         "enum",
         "type",
         "description",
     }:
-        if existing.get("type") == incoming.get("type") or not (existing.get("type") and incoming.get("type")):
+        existing_type = existing.get("type")
+        incoming_type = incoming.get("type")
+        existing_restricted = "const" in existing or isinstance(existing.get("enum"), list)
+        incoming_restricted = "const" in incoming or isinstance(incoming.get("enum"), list)
+        if existing_type and existing_type == incoming_type and (not existing_restricted or not incoming_restricted):
+            merged: dict[str, Any] = {"type": existing_type}
+            if existing.get("description") or incoming.get("description"):
+                merged["description"] = existing.get("description") or incoming.get("description")
+            return merged
+        if existing_restricted and incoming_restricted and (
+            existing_type == incoming_type or not (existing_type and incoming_type)
+        ):
             vals: list[Any] = []
             for item in (existing, incoming):
                 if "const" in item and item["const"] not in vals:
@@ -252,12 +265,12 @@ def _merge_union_property(existing: Any, incoming: Any) -> Any:
                         if v not in vals:
                             vals.append(v)
             if vals:
-                merged: dict[str, Any] = {}
-                if existing.get("type") or incoming.get("type"):
-                    merged["type"] = existing.get("type") or incoming.get("type")
+                merged = {}
+                if existing_type or incoming_type:
+                    merged["type"] = existing_type or incoming_type
                 merged["enum"] = vals
-                if existing.get("description"):
-                    merged["description"] = existing["description"]
+                if existing.get("description") or incoming.get("description"):
+                    merged["description"] = existing.get("description") or incoming.get("description")
                 return merged
     variants: list[Any] = []
     for item in (existing, incoming):

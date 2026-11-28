@@ -169,6 +169,16 @@ def read_bytes_with_stat(
 ) -> tuple[bytes, os.stat_result]:
     """Read a regular file and return ``(bytes, fstat)`` from the same open file handle."""
     try:
+        # Pre-check path.stat() before opening so named pipes / FIFOs without a
+        # writer are rejected immediately instead of blocking in open("rb").
+        pre_info = path.stat()
+        if not stat.S_ISREG(pre_info.st_mode):
+            raise ToolError(f'cannot {verb} "{display}": not a regular file')
+        if max_bytes is not None and pre_info.st_size > max_bytes:
+            raise ToolError(
+                limit_message
+                or f'cannot {verb} "{display}": {pre_info.st_size} bytes exceeds the {max_bytes}-byte limit'
+            )
         with path.open("rb") as handle:
             info = os.fstat(handle.fileno())
             if not stat.S_ISREG(info.st_mode):

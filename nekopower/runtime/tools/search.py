@@ -664,6 +664,7 @@ def _search_file_multiline(
                     raise _too_much_output()
                 cursor = end_offset if end_offset > start_offset else start_offset + 1
     except OSError:
+        # Skip unreadable or concurrently deleted files during directory grep.
         pass
     return added
 

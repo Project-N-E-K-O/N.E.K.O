@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from typing import TYPE_CHECKING, Callable, Awaitable, Optional
 
 from plugin.sdk.adapter import Ok, Result, TransportError
@@ -55,6 +56,17 @@ class MCPRouteEngine:
         self._tool_index: dict[str, str] = {}
         # Cache tool details {tool_id: {name, description, schema}}
         self._tool_details: dict[str, dict] = {}
+        # Per-server locks serialize register / sync / unregister operations so
+        # overlapping list_changed refreshes can never interleave or overwrite
+        # newer tool lists with stale snapshots.
+        self._server_locks: dict[str, asyncio.Lock] = {}
+
+    def _server_lock(self, server_name: str) -> asyncio.Lock:
+        lock = self._server_locks.get(server_name)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._server_locks[server_name] = lock
+        return lock
 
     def rebuild_tool_index(self) -> None:
         """Rebuild the tool index (synchronous version; does not trigger callbacks)."""
@@ -95,6 +107,10 @@ class MCPRouteEngine:
         Returns:
             Number of registered tools
         """
+        async with self._server_lock(server_name):
+            return await self._register_server_tools_locked(server_name, client)
+
+    async def _register_server_tools_locked(self, server_name: str, client: "MCPClient") -> int:
         count = 0
         for tool in client.tools:
             tool_id = f"mcp_{server_name}_{tool.name}"
@@ -154,10 +170,16 @@ class MCPRouteEngine:
     async def sync_server_tools(self, server_name: str, client: "MCPClient") -> int:
         """Reconcile a server's registered tools against ``client.tools``.
 
-        Unregisters removed tools, updates changed descriptions/schemas (by
-        unregistering and re-registering their dynamic/chat entries), and
-        registers newly added tools.
+        Serialized per server so overlapping ``list_changed`` notifications
+        always observe the latest ``client.tools`` in order. Unregisters
+        removed tools, updates changed descriptions/schemas (by unregistering
+        and re-registering their dynamic/chat entries), and registers newly
+        added tools.
         """
+        async with self._server_lock(server_name):
+            return await self._sync_server_tools_locked(server_name, client)
+
+    async def _sync_server_tools_locked(self, server_name: str, client: "MCPClient") -> int:
         new_by_id = {f"mcp_{server_name}_{tool.name}": tool for tool in client.tools}
         existing_ids = [
             tool_id for tool_id, srv in self._tool_index.items()
@@ -250,6 +272,10 @@ class MCPRouteEngine:
         Returns:
             Number of unregistered tools
         """
+        async with self._server_lock(server_name):
+            return await self._unregister_server_tools_locked(server_name)
+
+    async def _unregister_server_tools_locked(self, server_name: str) -> int:
         tools_to_remove = [
             tool_id for tool_id, srv in self._tool_index.items()
             if srv == server_name

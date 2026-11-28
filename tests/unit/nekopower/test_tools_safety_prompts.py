@@ -963,3 +963,94 @@ async def test_round1_security_desktop_fs_schema_and_image_regressions(tmp_path:
     # 9) connect_gateway closes its client on startup failure.
     with pytest.raises(Exception):
         await connect_gateway("http://127.0.0.1:1/mcp", "bad-tok")
+
+
+async def test_round2_regressions_pipe_precheck_union_schema_and_mcp_serial_sync(tmp_path: Path) -> None:
+    import stat as stat_mod
+    from types import SimpleNamespace
+
+    from nekopower.host.capabilities import _schema
+    from nekopower.runtime.tools import textio
+    from plugin.plugins.mcp_adapter import MCPClient, MCPServerConfig, MCPTool
+    from plugin.plugins.mcp_adapter.router import MCPRouteEngine
+
+    # 1) read_bytes_with_stat rejects non-regular paths before calling open().
+    opened = False
+
+    class _FakePipePath:
+        def stat(self) -> Any:
+            return SimpleNamespace(st_mode=stat_mod.S_IFIFO | 0o600, st_size=0)
+
+        def open(self, *_args: Any, **_kwargs: Any) -> Any:
+            nonlocal opened
+            opened = True
+            raise AssertionError("open() must not be called on a FIFO")
+
+    with pytest.raises(ToolError, match="not a regular file"):
+        textio.read_bytes_with_stat(_FakePipePath(), verb="read", display="pipe.fifo")  # type: ignore[arg-type]
+    assert opened is False
+
+    # 2) _merge_union_property does not narrow unconstrained same-type alternatives to a branch's const.
+    unconstrained = _schema(
+        {
+            "input_schema": {
+                "anyOf": [
+                    {"type": "object", "properties": {"value": {"type": "string"}}},
+                    {"type": "object", "properties": {"value": {"type": "string", "const": "auto"}}},
+                ]
+            }
+        }
+    )
+    assert unconstrained["properties"]["value"] == {"type": "string"}
+    assert "enum" not in unconstrained["properties"]["value"]
+
+    # 3) Burst notifications/tools/list_changed and concurrent sync_server_tools never let older list win.
+    client = MCPClient(MCPServerConfig(name="srv", transport="stdio", command="fake"))
+    client.connected = True
+    first_reg_started = asyncio.Event()
+    release_first_reg = asyncio.Event()
+    fetch_calls = 0
+
+    async def fake_send_request(_method: str, _params: dict[str, Any], *, timeout: float = 60.0) -> dict[str, Any]:
+        nonlocal fetch_calls
+        del timeout
+        fetch_calls += 1
+        if fetch_calls == 1:
+            return {"result": {"tools": [{"name": "old_tool", "description": "v1"}]}}
+        return {"result": {"tools": [{"name": "new_tool", "description": "v2"}]}}
+
+    client._send_request = fake_send_request  # type: ignore[method-assign]
+    router = MCPRouteEngine(
+        {"srv": client},
+        logger=SimpleNamespace(info=lambda *a: None, warning=lambda *a: None, error=lambda *a: None, exception=lambda *a: None),
+        on_tool_register=lambda tid, *_a: _on_reg(tid),
+        on_tool_unregister=lambda _tid: asyncio.sleep(0, result=True),
+    )
+
+    async def _on_reg(tid: str) -> bool:
+        if tid == "mcp_srv_old_tool":
+            first_reg_started.set()
+            await release_first_reg.wait()
+        return True
+
+    async def on_changed(name: str, c: MCPClient) -> None:
+        await router.sync_server_tools(name, c)
+
+    client.set_tools_changed_callback(on_changed)
+    await client._handle_message({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+    await asyncio.wait_for(first_reg_started.wait(), timeout=2.0)
+    # Second notification arrives while first registration callback is awaiting.
+    await client._handle_message({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+    release_first_reg.set()
+    assert client._tools_refresh_task is not None
+    await asyncio.wait_for(client._tools_refresh_task, timeout=2.0)
+    assert fetch_calls == 2
+    assert list(router._tool_index.keys()) == ["mcp_srv_new_tool"]
+    assert router._tool_details["mcp_srv_new_tool"]["description"] == "v2"
+    # Direct concurrent sync_server_tools calls also serialize so the latest client.tools wins.
+    client.tools = [MCPTool(name="final_tool", description="v3", input_schema={}, server_name="srv")]
+    await asyncio.gather(
+        router.sync_server_tools("srv", client),
+        router.sync_server_tools("srv", client),
+    )
+    assert list(router._tool_index.keys()) == ["mcp_srv_final_tool"]

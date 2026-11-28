@@ -151,6 +151,7 @@ class MCPClient:
         self._read_task: Optional[asyncio.Task] = None
         self._stderr_task: Optional[asyncio.Task] = None
         self._tools_refresh_task: Optional[asyncio.Task] = None
+        self._tools_refresh_dirty = False
         self._tools_generation = 0
         self._shutdown = False
         # Reconnection configuration.
@@ -1305,18 +1306,26 @@ class MCPClient:
                 self.logger.debug(f"Failed sending stdio JSON-RPC response to '{self.config.name}': {exc}")
 
     async def _handle_tools_list_changed(self) -> None:
-        """Refresh tools asynchronously when notified via ``notifications/tools/list_changed``."""
+        """Refresh tools serially when notified via ``notifications/tools/list_changed``.
+
+        Coalesces burst notifications into a single-flight loop so an earlier
+        refresh and its callback always finish before the next refresh runs.
+        """
         if not self.connected or self._shutdown:
             return
         try:
-            applied = await self._refresh_tools_if_latest(timeout=30.0)
-            if (
-                applied
-                and self.connected
-                and not self._shutdown
-                and self._on_tools_changed_callback
-            ):
-                await self._on_tools_changed_callback(self.config.name, self)
+            while self.connected and not self._shutdown:
+                self._tools_refresh_dirty = False
+                applied = await self._refresh_tools_if_latest(timeout=30.0)
+                if (
+                    applied
+                    and self.connected
+                    and not self._shutdown
+                    and self._on_tools_changed_callback
+                ):
+                    await self._on_tools_changed_callback(self.config.name, self)
+                if not self._tools_refresh_dirty:
+                    break
         except asyncio.CancelledError:
             raise
         except Exception as exc:
@@ -1355,7 +1364,11 @@ class MCPClient:
             if self.logger:
                 self.logger.debug(f"Received notification: {method}")
             if method == "notifications/tools/list_changed" and self.connected and not self._shutdown:
-                self._tools_refresh_task = asyncio.create_task(self._handle_tools_list_changed())
+                if self._tools_refresh_task is not None and not self._tools_refresh_task.done():
+                    self._tools_refresh_dirty = True
+                else:
+                    self._tools_refresh_dirty = False
+                    self._tools_refresh_task = asyncio.create_task(self._handle_tools_list_changed())
 
 
 @neko_plugin
@@ -1395,6 +1408,7 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         # preventing concurrent toggles from interleaving (mapping overwrites or cleanup during registration).
         self._chat_tools_lock = asyncio.Lock()
         self._servers_config_lock = asyncio.Lock()
+        self._server_sync_locks: Dict[str, asyncio.Lock] = {}
         # Cross-plugin LLM tool-name duplicate-check cache: (fetched_at, foreign_names).
         self._foreign_llm_names_cache: Optional[tuple[float, frozenset]] = None
         
@@ -2575,27 +2589,29 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
     
     async def _on_server_tools_changed(self, server_name: str, client: MCPClient) -> None:
         """Reconcile tools when a connected MCP server notifies ``notifications/tools/list_changed``."""
-        if self._shutdown or self._clients.get(server_name) is not client or not client.connected:
-            return
-        try:
-            if self._route_engine and hasattr(self._route_engine, "sync_server_tools"):
-                await self._route_engine.sync_server_tools(server_name, client)
-                async with self._chat_tools_lock:
-                    await self._confirm_pending_chat_tools_locked(server_name)
-            else:
-                await self._unregister_mcp_tools(server_name)
-                await self._register_mcp_tools(server_name, client)
-            self._server_states[server_name] = {
-                **self._server_states.get(server_name, {}),
-                "connected": True,
-                "tools_count": len(client.tools),
-                "tools": [t.name for t in client.tools],
-            }
-            self.ctx.logger.info(
-                f"Refreshed tools for MCP server '{server_name}' ({len(client.tools)} tools)"
-            )
-        except Exception as exc:
-            self.ctx.logger.warning(f"Failed to re-register tools for MCP server '{server_name}': {exc}")
+        lock = self._server_sync_locks.setdefault(server_name, asyncio.Lock())
+        async with lock:
+            if self._shutdown or self._clients.get(server_name) is not client or not client.connected:
+                return
+            try:
+                if self._route_engine and hasattr(self._route_engine, "sync_server_tools"):
+                    await self._route_engine.sync_server_tools(server_name, client)
+                    async with self._chat_tools_lock:
+                        await self._confirm_pending_chat_tools_locked(server_name)
+                else:
+                    await self._unregister_mcp_tools(server_name)
+                    await self._register_mcp_tools(server_name, client)
+                self._server_states[server_name] = {
+                    **self._server_states.get(server_name, {}),
+                    "connected": True,
+                    "tools_count": len(client.tools),
+                    "tools": [t.name for t in client.tools],
+                }
+                self.ctx.logger.info(
+                    f"Refreshed tools for MCP server '{server_name}' ({len(client.tools)} tools)"
+                )
+            except Exception as exc:
+                self.ctx.logger.warning(f"Failed to re-register tools for MCP server '{server_name}': {exc}")
 
     async def _on_server_disconnect(self, server_name: str) -> None:
         """Server disconnect callback for automatic reconnection"""
