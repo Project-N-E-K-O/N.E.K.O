@@ -36,6 +36,7 @@ it releases the lock while matching text and stops a match at a time limit.
 from __future__ import annotations
 
 import asyncio
+import bisect
 import codecs
 import io
 import os
@@ -380,26 +381,29 @@ def glob_files(
             budget.check()
             directory, prefix = pending.pop()
             try:
-                entries = list(os.scandir(directory))
+                scandir_iter = os.scandir(directory)
             except OSError:
                 continue
-            for entry in entries:
-                name = entry.name
-                try:
-                    if _entry_is_link(entry):
+            with scandir_iter as entries:
+                for entry_idx, entry in enumerate(entries):
+                    if entry_idx % 64 == 0:
+                        budget.check()
+                    name = entry.name
+                    try:
+                        if _entry_is_link(entry):
+                            continue
+                        if entry.is_dir(follow_symlinks=False):
+                            if name in VCS_DIRECTORIES:
+                                continue
+                            pending.append((Path(entry.path), f"{prefix}{name}/"))
+                        elif entry.is_file(follow_symlinks=False):
+                            relative = f"{prefix}{name}"
+                            if not _glob_matches(matcher, relative, budget):
+                                continue
+                            modified = entry.stat(follow_symlinks=False).st_mtime_ns
+                            matched.append((modified, relative, Path(entry.path)))
+                    except OSError:
                         continue
-                    if entry.is_dir(follow_symlinks=False):
-                        if name in VCS_DIRECTORIES:
-                            continue
-                        pending.append((Path(entry.path), f"{prefix}{name}/"))
-                    elif entry.is_file(follow_symlinks=False):
-                        relative = f"{prefix}{name}"
-                        if not _glob_matches(matcher, relative, budget):
-                            continue
-                        modified = entry.stat(follow_symlinks=False).st_mtime_ns
-                        matched.append((modified, relative, Path(entry.path)))
-                except OSError:
-                    continue
     except _Stopped:
         if allow_partial and not budget.stop.is_set() and matched:
             results.timed_out = True
@@ -1100,7 +1104,36 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
             return f"{warning_prefix}\n{body}" if warning_prefix else body
 
         # Default mode: "content"
-        effective_matches: list[GrepMatch] = list(matches[offset:]) if offset else list(matches)
+        total_real_matches = sum(1 for m in matches if not m.is_context)
+        if offset:
+            # Skip the first ``offset`` actual matches (not context lines) and
+            # retain only context lines adjacent to the kept matches.
+            retained_lines_by_path: dict[str, list[int]] = {}
+            seen_real = 0
+            for m in matches:
+                if not m.is_context:
+                    seen_real += 1
+                    if seen_real > offset:
+                        retained_lines_by_path.setdefault(m.path, []).append(m.line_number)
+            for nums in retained_lines_by_path.values():
+                nums.sort()
+            effective_matches: list[GrepMatch] = []
+            seen_real = 0
+            for m in matches:
+                if not m.is_context:
+                    seen_real += 1
+                    if seen_real > offset:
+                        effective_matches.append(m)
+                elif context_lines > 0:
+                    nums = retained_lines_by_path.get(m.path)
+                    if nums:
+                        pos = bisect.bisect_left(nums, m.line_number)
+                        near_right = pos < len(nums) and abs(nums[pos] - m.line_number) <= context_lines
+                        near_left = pos > 0 and abs(nums[pos - 1] - m.line_number) <= context_lines
+                        if near_right or near_left:
+                            effective_matches.append(m)
+        else:
+            effective_matches = list(matches)
         preview = format_grep_output(effective_matches, None)
         spill_path = None
         if (
@@ -1108,13 +1141,14 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
             or len(preview.encode("utf-8")) > READ_MAX_BYTES
             or any(len(m.line.encode("utf-8")) > GREP_MAX_LINE_BYTES for m in effective_matches)
         ):
-            full = f"Found {len(matches)} matches\n\n{format_grep_matches(matches)}"
+            match_word = "match" if total_real_matches == 1 else "matches"
+            full = f"Found {total_real_matches} {match_word}\n\n{format_grep_matches(matches)}"
             if warning_prefix:
                 full = warning_prefix + "\n" + full
             spill_path = await asyncio.to_thread(_save_spill, ctx.spill, "grep-results", full)
         preview = format_grep_output(effective_matches, spill_path)
         if offset and effective_matches:
-            preview = f"(Starting from offset {offset} of {len(matches)} total lines)\n" + preview
+            preview = f"(Starting from offset {offset} of {total_real_matches} total matches)\n" + preview
         if warning_prefix:
             preview = warning_prefix + ("\n" + preview if effective_matches else "")
         if len(preview.encode("utf-8")) <= READ_MAX_BYTES:

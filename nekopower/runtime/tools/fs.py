@@ -29,6 +29,7 @@ import hashlib
 import io
 import os
 import re
+import stat
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -287,6 +288,31 @@ def read_pdf(
     return f"<path>{display}</path>\n<type>pdf</type>\n<content>\n{body}\n</content>"
 
 
+def _detect_legacy_on_chunk(buf: bytes) -> str | None:
+    """Detect a legacy encoding on a streamed chunk, tolerating ASCII headers and split trailing bytes."""
+    # Prefer detecting on non-ASCII lines first so a large ASCII prefix does not
+    # skew statistical encoding detection toward single-byte Latin codepages.
+    non_ascii_lines = b"".join(line for line in buf.splitlines(keepends=True) if not line.isascii())
+    candidates: list[bytes] = []
+    if non_ascii_lines:
+        candidates.append(non_ascii_lines)
+        nl_na = non_ascii_lines.rfind(b"\n")
+        if nl_na > 0 and nl_na + 1 < len(non_ascii_lines):
+            candidates.append(non_ascii_lines[: nl_na + 1])
+    candidates.append(buf)
+    nl = buf.rfind(b"\n")
+    if nl > 0:
+        candidates.append(buf[: nl + 1])
+    for trim in (1, 2, 3):
+        if len(buf) > trim:
+            candidates.append(buf[:-trim])
+    for sample in candidates:
+        enc = textio.detect_legacy_encoding(sample)
+        if enc is not None:
+            return enc
+    return None
+
+
 def _read_stream_window(
     path: Path,
     *,
@@ -294,13 +320,24 @@ def _read_stream_window(
     limit: int,
     display: str,
     max_bytes: int,
+    input_max_bytes: int = FILE_MAX_BYTES,
 ) -> tuple[ReadWindow, os.stat_result, str]:
     """Stream a large regular text file line-by-line from one file handle, returning ``(window, fstat, sha256)``."""
     with path.open("rb") as raw_handle:
         fstat_info = os.fstat(raw_handle.fileno())
-        sample = raw_handle.read(textio.BINARY_SAMPLE_BYTES)
+        if not stat.S_ISREG(fstat_info.st_mode):
+            raise ToolError(f'cannot read "{display}": not a regular file')
+        if fstat_info.st_size > input_max_bytes:
+            raise ToolError(
+                f'cannot read "{display}": {fstat_info.st_size} bytes exceeds the {input_max_bytes}-byte limit'
+            )
+        sample = raw_handle.read(min(textio.BINARY_SAMPLE_BYTES, input_max_bytes + 1))
+        total_bytes = len(sample)
+        if total_bytes > input_max_bytes:
+            raise ToolError(f'cannot read "{display}": exceeds the {input_max_bytes}-byte limit')
         encoding = "utf-8"
         bom_len = 0
+        utf8_dec: codecs.IncrementalDecoder | None = None
         for mark, enc in textio._BOMS:
             if sample.startswith(mark):
                 encoding = enc
@@ -309,22 +346,45 @@ def _read_stream_window(
         else:
             if b"\x00" in sample:
                 raise ToolError(f'cannot read "{display}": binary file')
+            utf8_dec = codecs.getincrementaldecoder("utf-8")()
             try:
-                # Incremental decode tolerates a valid multi-byte UTF-8 character
-                # split across the 8 KiB sample boundary.
-                codecs.getincrementaldecoder("utf-8")().decode(sample, final=False)
+                utf8_dec.decode(sample, final=False)
             except UnicodeDecodeError:
-                legacy = textio.detect_legacy_encoding(sample)
+                legacy = _detect_legacy_on_chunk(sample)
                 if legacy is None:
                     raise ToolError(f'cannot read "{display}": invalid UTF-8 text')
                 encoding = legacy
+                utf8_dec = None
 
-        # Compute full-file SHA-256 on the exact same open handle before rewinding
-        # to stream the requested line window.
+        # Compute full-file SHA-256 on the exact same open handle while enforcing
+        # ``input_max_bytes`` and validating UTF-8 across the full file so an ASCII
+        # header followed by legacy GBK/Shift-JIS bytes never decodes as U+FFFD.
         digest = hashlib.sha256()
         digest.update(sample)
+        prev_tail = sample[-4:]
         while chunk := raw_handle.read(65536):
+            total_bytes += len(chunk)
+            if total_bytes > input_max_bytes:
+                raise ToolError(f'cannot read "{display}": exceeds the {input_max_bytes}-byte limit')
             digest.update(chunk)
+            if utf8_dec is not None:
+                try:
+                    utf8_dec.decode(chunk, final=False)
+                except UnicodeDecodeError:
+                    legacy = _detect_legacy_on_chunk(prev_tail + chunk)
+                    if legacy is None:
+                        raise ToolError(f'cannot read "{display}": invalid UTF-8 text')
+                    encoding = legacy
+                    utf8_dec = None
+            prev_tail = chunk[-4:]
+        if utf8_dec is not None:
+            try:
+                utf8_dec.decode(b"", final=True)
+            except UnicodeDecodeError:
+                legacy = _detect_legacy_on_chunk(prev_tail)
+                if legacy is None:
+                    raise ToolError(f'cannot read "{display}": invalid UTF-8 text')
+                encoding = legacy
         sha256_hex = digest.hexdigest()
 
         raw_handle.seek(bom_len)
@@ -334,36 +394,40 @@ def _read_stream_window(
         truncated = False
         any_line_truncated = False
         total = 0
-        # Use newline="\n" so lone CR bytes do not split lines, matching textio.split_lines.
-        with open(
-            raw_handle.fileno(),
-            mode="r",
-            encoding=encoding,
-            errors="replace",
-            newline="\n",
-            closefd=False,
-        ) as reader:
-            for line in reader:
-                total += 1
-                if total < offset:
-                    continue
-                if len(selected) >= limit or truncated:
-                    continue
-                clean = line[:-1] if line.endswith("\n") else line
-                if clean.endswith("\r"):
-                    clean = clean[:-1]
-                line_cut = False
-                if len(clean) > READ_MAX_LINE_LENGTH:
-                    clean = f"{clean[:READ_MAX_LINE_LENGTH]}... (line truncated to {READ_MAX_LINE_LENGTH} chars)"
-                    line_cut = True
-                size = len(f"{total}: {clean}".encode("utf-8", errors="replace")) + (1 if selected else 0)
-                if used + size > max_bytes:
-                    truncated = True
-                    continue
-                used += size
-                if line_cut:
-                    any_line_truncated = True
-                selected.append((total, clean))
+        # Use newline="\n" so lone CR bytes do not split lines, matching textio.split_lines,
+        # and errors="strict" so undecodable bytes raise a clean ToolError instead of U+FFFD.
+        try:
+            with open(
+                raw_handle.fileno(),
+                mode="r",
+                encoding=encoding,
+                errors="strict",
+                newline="\n",
+                closefd=False,
+            ) as reader:
+                for line in reader:
+                    total += 1
+                    if total < offset:
+                        continue
+                    if len(selected) >= limit or truncated:
+                        continue
+                    clean = line[:-1] if line.endswith("\n") else line
+                    if clean.endswith("\r"):
+                        clean = clean[:-1]
+                    line_cut = False
+                    if len(clean) > READ_MAX_LINE_LENGTH:
+                        clean = f"{clean[:READ_MAX_LINE_LENGTH]}... (line truncated to {READ_MAX_LINE_LENGTH} chars)"
+                        line_cut = True
+                    size = len(f"{total}: {clean}".encode("utf-8", errors="replace")) + (1 if selected else 0)
+                    if used + size > max_bytes:
+                        truncated = True
+                        continue
+                    used += size
+                    if line_cut:
+                        any_line_truncated = True
+                    selected.append((total, clean))
+        except UnicodeDecodeError as exc:
+            raise ToolError(f'cannot read "{display}": invalid {encoding} text') from exc
     if not truncated and offset > total and not (total == 0 and offset == 1):
         raise ToolError(f'offset {offset} is out of range for "{display}" ({total} lines)')
     return (
@@ -418,11 +482,18 @@ def read_file(
             raise ToolError(f'cannot read "{display}": permission denied') from exc
         except OSError as exc:
             raise ToolError(f'cannot read "{display}": {exc.strerror or exc}') from exc
+        if not stat.S_ISREG(st.st_mode):
+            raise ToolError(f'cannot read "{display}": not a regular file')
         if st.st_size > FILE_MAX_BYTES:
             raise ToolError(f'cannot read "{display}": {st.st_size} bytes exceeds the {FILE_MAX_BYTES}-byte limit')
         if st.st_size > _STREAM_READ_THRESHOLD_BYTES:
             window, fstat_info, sha256_hex = _read_stream_window(
-                path, offset=offset, limit=limit, display=display, max_bytes=READ_MAX_BYTES
+                path,
+                offset=offset,
+                limit=limit,
+                display=display,
+                max_bytes=READ_MAX_BYTES,
+                input_max_bytes=FILE_MAX_BYTES,
             )
             rendered = format_read_output(display, window)
             if file_state is not None:
@@ -507,7 +578,9 @@ def write_file(path: Path, content: str, *, file_state: FileStateTracker | None 
         else:
             # An existing text file keeps its encoding and line endings.
             data = textio.encode_text(content, fmt, display=display)
-    textio.write_bytes_atomic(path, data, display=display, expected_sha256=expected_sha256)
+    textio.write_bytes_atomic(
+        path, data, display=display, expected_sha256=expected_sha256, must_not_exist=not existed
+    )
     if file_state is not None:
         file_state.record_write(path, raw=data)
     outcome = "Updated file" if existed else "Created file"
@@ -644,7 +717,22 @@ def _try_unicode_escape_edit(
                 else:
                     pattern_parts.append(re.escape(ch))
             compiled = re.compile("".join(pattern_parts))
-            matches = list(compiled.finditer(content))
+
+            def _is_unescaped_unicode_match(match: re.Match[str]) -> bool:
+                span = match.group(0)
+                base = match.start()
+                for esc in _UNICODE_ESCAPE_RE.finditer(span):
+                    pos = base + esc.start()
+                    backslashes = 0
+                    idx = pos - 1
+                    while idx >= 0 and content[idx] == "\\":
+                        backslashes += 1
+                        idx -= 1
+                    if backslashes % 2 == 1:
+                        return False
+                return True
+
+            matches = [m for m in compiled.finditer(content) if _is_unescaped_unicode_match(m)]
             if len(matches) > 1 and not replace_all:
                 raise _ambiguous(len(matches), display)
             if matches:
@@ -767,13 +855,20 @@ def edit_file(
 ) -> str:
     """Blocking implementation of ``edit``."""
     display = str(path)
+    recorded = file_state.get(path) if file_state is not None else None
     if file_state is not None and file_state.check_stale(path):
         raise ToolError(
             f'cannot edit "{display}": file was modified externally since you last read it; '
             "read it again before editing"
         )
     raw, _fstat = textio.read_bytes_with_stat(path, verb="edit", display=display, max_bytes=FILE_MAX_BYTES)
-    expected_sha256 = hashlib.sha256(raw).hexdigest()
+    raw_sha256 = hashlib.sha256(raw).hexdigest()
+    if recorded is not None and raw_sha256 != recorded.sha256:
+        raise ToolError(
+            f'cannot edit "{display}": file was modified externally since you last read it; '
+            "read it again before editing"
+        )
+    expected_sha256 = recorded.sha256 if recorded is not None else raw_sha256
     content, fmt = textio.decode_text(raw, verb="edit", display=display)
     outcome = apply_edit(
         content, old_string, new_string, replace_all=replace_all, display=display

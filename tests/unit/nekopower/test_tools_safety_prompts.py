@@ -1118,3 +1118,144 @@ async def test_round3_regressions_ps_backslashes_neko_ui_windows_and_mcp_dirty_o
     await asyncio.wait_for(client._tools_refresh_task, timeout=2.0)
     assert attempts == 2
     assert seen_tools == [["recovered_tool"]]
+
+
+async def test_round4_regressions_union_intersection_stream_gbk_permissions_and_desktop(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from PIL import Image
+
+    from nekopower.builtin.desktop import Desktop, DesktopActionError
+    from nekopower.host.capabilities import _schema
+    from nekopower.runtime.permissions import classify, default_permission_decision
+    from nekopower.runtime.tools import fs as fs_mod
+    from nekopower.runtime.tools import textio
+
+    # 1) Untyped const alternative (null) omits incompatible type instead of narrowing.
+    nullable = _schema(
+        {
+            "input_schema": {
+                "anyOf": [
+                    {"type": "object", "properties": {"mode": {"type": "string", "const": "auto"}}},
+                    {"type": "object", "properties": {"mode": {"const": None}}},
+                ]
+            }
+        }
+    )
+    assert nullable["properties"]["mode"] == {"enum": ["auto", None]}
+
+    # 2) anyOf/oneOf branch constraints intersect with root properties rather than unioning.
+    intersected = _schema(
+        {
+            "input_schema": {
+                "properties": {"n": {"type": "integer", "minimum": 1}},
+                "anyOf": [{"type": "object", "properties": {"n": {"maximum": 10}}}],
+            }
+        }
+    )
+    assert intersected["properties"]["n"] == {"type": "integer", "minimum": 1, "maximum": 10}
+
+    # 3) Shell-aware destructive tokenization handles BOTH Bash quote joining and PowerShell backslashes.
+    assert is_destructive_command('/bin/"rm" -rf "$HOME"', shell="bash") is not None
+    assert is_destructive_command(r"Remove-Item -Recurse -Force C:\*", shell="pwsh") is not None
+    assert is_destructive_command('/bin/"rm" -rf "$HOME"') is not None
+    assert is_destructive_command(r"Remove-Item -Recurse -Force C:\*") is not None
+
+    # 4) Sensitive in-workdir write preserves category="workdir_files" and forces default="ask".
+    hook = tmp_path / ".git" / "hooks" / "pre-commit"
+    hook.parent.mkdir(parents=True)
+    req = classify("write", {"file_path": str(hook)}, tmp_path)
+    assert req.category == "workdir_files"
+    assert req.high_risk_reason is not None
+    assert default_permission_decision(req) == "ask"
+
+    # 5) Streamed read recovers GBK after an ASCII prefix instead of returning U+FFFD,
+    #    and enforces input_max_bytes on growing files.
+    gbk_log = tmp_path / "ascii_then_gbk.log"
+    header = ("header line " + "a" * 80 + "\n") * 120  # > 8 KiB ASCII prefix
+    gbk_log.write_bytes(header.encode("ascii") + "中文日志：服务启动完成，正在监听端口并处理请求\n".encode("gbk"))
+    monkeypatch.setattr(fs_mod, "_STREAM_READ_THRESHOLD_BYTES", 1024)
+    out = read_file(gbk_log, offset=120, limit=5, explicit_window=True)
+    assert "中文日志：服务启动完成" in out
+    assert "\ufffd" not in out
+    with pytest.raises(ToolError, match="exceeds the"):
+        fs_mod._read_stream_window(gbk_log, offset=1, limit=5, display=str(gbk_log), max_bytes=4096, input_max_bytes=1024)
+
+    # 6) Literal \\u00e9 in JSON is NOT rewritten when editing "é".
+    escaped_json = tmp_path / "escaped.json"
+    escaped_json.write_text('{"x":"\\\\u00e9"}\n', encoding="utf-8")
+    with pytest.raises(ToolError, match="not found"):
+        edit_file(escaped_json, "é", "ok", replace_all=False)
+    assert escaped_json.read_text(encoding="utf-8") == '{"x":"\\\\u00e9"}\n'
+
+    # 7) write_bytes_atomic(..., must_not_exist=True) refuses to overwrite an existing file.
+    concurrent = tmp_path / "concurrent.txt"
+    concurrent.write_text("existing", encoding="utf-8")
+    with pytest.raises(ToolError, match="created externally"):
+        textio.write_bytes_atomic(concurrent, b"overwrite", display=str(concurrent), must_not_exist=True)
+    assert concurrent.read_text(encoding="utf-8") == "existing"
+
+    # 8) grep content offset skips actual matches (not context lines) and keeps retained context.
+    gfile = tmp_path / "ctx.txt"
+    gfile.write_text("a\nHIT1\nb\nc\nd\nHIT2\ne\n", encoding="utf-8")
+    gctx = _make_ctx(tmp_path)
+    grep_tool = {t.name: t for t in build_search_tools(gctx, tool_texts.DSH_TOOL_SCHEMAS)}["grep"]
+    g_res = await grep_tool.execute("g1", {"pattern": "HIT", "path": str(gfile), "context": 1, "offset": 1}, None, None)
+    assert "HIT1" not in g_res.text
+    assert "HIT2" in g_res.text
+    assert "d" in g_res.text and "e" in g_res.text
+    assert "offset 1 of 2 total matches" in g_res.text
+
+    # 9) Desktop guard blocks clicking/typing into N.E.K.O. windows, while allowing
+    #    clicking a verified safe target window and Alt+Tab when N.E.K.O. is foreground.
+    clicked: list[tuple[int, int]] = []
+    pressed: list[list[str]] = []
+
+    class _MockBackend:
+        KEYBOARD_KEYS = ["alt", "tab", "shift", "enter"]
+
+        def size(self) -> tuple[int, int]:
+            return (1000, 1000)
+
+        def click(self, x: int, y: int, **_kw: Any) -> None:
+            clicked.append((x, y))
+
+        def keyDown(self, k: str) -> None:
+            pressed.append([k])
+
+        def keyUp(self, _k: str) -> None:
+            return None
+
+        def press(self, k: str) -> None:
+            pressed.append([k])
+
+        def hotkey(self, *ks: str) -> None:
+            pressed.append(list(ks))
+
+    # Clicking Notepad while N.E.K.O. Chat is foreground succeeds (moves focus safely).
+    desk_safe_click = Desktop(
+        backend=_MockBackend(),
+        capture=lambda _ev=None: Image.new("RGB", (100, 100)),
+        settle_seconds=0.0,
+        active_window_fn=lambda: ("electron.exe", "N.E.K.O. Chat"),
+        window_at_point_fn=lambda _x, _y: ("notepad.exe", "notes.txt - Notepad"),
+    )
+    desk_safe_click.act("click", {"x": 200, "y": 200})
+    assert len(clicked) == 1
+    # Alt+Tab while N.E.K.O. Chat is foreground succeeds, while Enter is still blocked.
+    desk_safe_click.act("key", {"keys": "alt+tab"})
+    assert pressed
+    with pytest.raises(DesktopActionError, match="protected window"):
+        desk_safe_click.act("key", {"keys": "enter"})
+    # Alt+Tab while KeePassXC is foreground remains blocked.
+    desk_vault = Desktop(
+        backend=_MockBackend(),
+        capture=lambda _ev=None: Image.new("RGB", (100, 100)),
+        settle_seconds=0.0,
+        active_window_fn=lambda: ("KeePassXC.exe", "KeePassXC"),
+        window_at_point_fn=lambda _x, _y: ("notepad.exe", "notes.txt - Notepad"),
+    )
+    with pytest.raises(DesktopActionError, match="protected window"):
+        desk_vault.act("key", {"keys": "alt+tab"})
+    with pytest.raises(DesktopActionError, match="protected window"):
+        desk_vault.act("click", {"x": 200, "y": 200})

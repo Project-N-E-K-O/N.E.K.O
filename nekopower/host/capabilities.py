@@ -229,6 +229,24 @@ def gateway_tool_name(prefix: str, first: str, second: str) -> str:
     return f"{name[: TOOL_NAME_MAX_LENGTH - 9]}_{digest}"
 
 
+def _value_matches_json_type(value: Any, json_type: Any) -> bool:
+    if json_type == "string":
+        return isinstance(value, str)
+    if json_type == "boolean":
+        return isinstance(value, bool)
+    if json_type == "integer":
+        return isinstance(value, int) and not isinstance(value, bool)
+    if json_type == "number":
+        return isinstance(value, (int, float)) and not isinstance(value, bool)
+    if json_type == "null":
+        return value is None
+    if json_type == "array":
+        return isinstance(value, list)
+    if json_type == "object":
+        return isinstance(value, dict)
+    return False
+
+
 def _merge_union_property(existing: Any, incoming: Any) -> Any:
     """Merge two alternative definitions for the same property across ``anyOf``/``oneOf`` branches."""
     if existing == incoming:
@@ -266,8 +284,11 @@ def _merge_union_property(existing: Any, incoming: Any) -> Any:
                             vals.append(v)
             if vals:
                 merged = {}
-                if existing_type or incoming_type:
-                    merged["type"] = existing_type or incoming_type
+                candidate_type = existing_type or incoming_type
+                # Only retain "type" if every merged value satisfies it; otherwise
+                # omit "type" so untyped alternatives like {"const": null} stay valid.
+                if candidate_type and all(_value_matches_json_type(v, candidate_type) for v in vals):
+                    merged["type"] = candidate_type
                 merged["enum"] = vals
                 if existing.get("description") or incoming.get("description"):
                     merged["description"] = existing.get("description") or incoming.get("description")
@@ -315,12 +336,12 @@ def _schema(entry: dict[str, Any]) -> dict[str, Any]:
         required: list[str] = []
         if isinstance(schema.get("required"), list):
             required.extend(str(r) for r in schema["required"])
-        # Apply allOf (intersection) first, then anyOf/oneOf (alternatives).
-        for key in combinators:
-            branches = schema.get(key)
-            if not isinstance(branches, list):
-                continue
-            for branch in branches:
+        # Apply allOf (intersection) directly onto root properties, then merge
+        # each anyOf/oneOf alternative group internally via union and intersect
+        # the group result with root + allOf constraints.
+        all_of = schema.get("allOf")
+        if isinstance(all_of, list):
+            for branch in all_of:
                 if not isinstance(branch, dict):
                     continue
                 bprops = branch.get("properties")
@@ -328,14 +349,32 @@ def _schema(entry: dict[str, Any]) -> dict[str, Any]:
                     for pname, pdef in bprops.items():
                         if pname not in merged_props:
                             merged_props[pname] = pdef
-                        elif key == "allOf":
-                            merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
                         else:
-                            merged_props[pname] = _merge_union_property(merged_props[pname], pdef)
-                if key == "allOf" and isinstance(branch.get("required"), list):
+                            merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
+                if isinstance(branch.get("required"), list):
                     for req in branch["required"]:
                         if str(req) not in required:
                             required.append(str(req))
+        for key in ("anyOf", "oneOf"):
+            branches = schema.get(key)
+            if not isinstance(branches, list):
+                continue
+            group_props: dict[str, Any] = {}
+            for branch in branches:
+                if not isinstance(branch, dict):
+                    continue
+                bprops = branch.get("properties")
+                if isinstance(bprops, dict):
+                    for pname, pdef in bprops.items():
+                        if pname not in group_props:
+                            group_props[pname] = pdef
+                        else:
+                            group_props[pname] = _merge_union_property(group_props[pname], pdef)
+            for pname, pdef in group_props.items():
+                if pname not in merged_props:
+                    merged_props[pname] = pdef
+                else:
+                    merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
         flattened: dict[str, Any] = {"type": "object", "properties": merged_props}
         if required:
             flattened["required"] = required

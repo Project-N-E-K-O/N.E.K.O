@@ -224,12 +224,15 @@ def write_bytes_atomic(
     *,
     display: str,
     expected_sha256: str | None = None,
+    must_not_exist: bool = False,
 ) -> None:
     """Replace ``path`` with ``data`` through a temporary file in the same directory.
 
     Missing parent directories are created. An existing file keeps its
     permission bits. A symbolic link is written through: the file it points to
     is replaced and the link itself stays, matching how the file was read.
+    When ``must_not_exist`` is True, the file is created exclusively with
+    ``O_CREAT | O_EXCL`` so a concurrently created file is never overwritten.
     When ``expected_sha256`` is supplied, the current file digest is re-checked
     immediately before ``os.replace`` to narrow the TOCTOU window (note that
     standard filesystem replace cannot eliminate an OS race between the final
@@ -242,6 +245,30 @@ def write_bytes_atomic(
         path.parent.mkdir(parents=True, exist_ok=True)
     except OSError as exc:
         raise ToolError(f'cannot write "{display}": {exc.strerror or exc}') from exc
+    if must_not_exist:
+        try:
+            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+        except FileExistsError as exc:
+            raise ToolError(
+                f'cannot write "{display}": file was created externally before writing; '
+                "read it first before overwriting"
+            ) from exc
+        except PermissionError as exc:
+            raise ToolError(f'cannot write "{display}": permission denied') from exc
+        except OSError as exc:
+            raise ToolError(f'cannot write "{display}": {exc.strerror or exc}') from exc
+        try:
+            with os.fdopen(fd, "wb") as handle:
+                handle.write(data)
+                handle.flush()
+                os.fsync(handle.fileno())
+        except PermissionError as exc:
+            _discard(path)
+            raise ToolError(f'cannot write "{display}": permission denied') from exc
+        except OSError as exc:
+            _discard(path)
+            raise ToolError(f'cannot write "{display}": {exc.strerror or exc}') from exc
+        return
     temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
         mode = stat.S_IMODE(path.stat().st_mode)

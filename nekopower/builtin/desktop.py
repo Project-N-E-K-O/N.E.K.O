@@ -716,21 +716,27 @@ _PROTECTED_PROCESS_NAMES: frozenset[str] = frozenset(
         "nordpass.exe",
     }
 )
-_PROTECTED_DIALOG_TITLE_SUBSTRINGS: tuple[str, ...] = (
+_HARD_PROTECTED_DIALOG_TITLE_SUBSTRINGS: tuple[str, ...] = (
     "windows security",
     "user account control",
-    # Actual N.E.K.O. approval-card and credential surfaces (templates/agenthud.html,
-    # templates/chat.html, templates/index.html across all 8 locales, cookies_login.html,
-    # and api_key_settings.html) so an agent cannot click approval buttons in its own UI.
+    "n.e.k.o. permission",
+    "nekopower permission",
+    "permission approval",
+    "权限确认",
+    "权限审批",
+)
+# Actual N.E.K.O. approval-card and credential surfaces (templates/agenthud.html,
+# templates/chat.html, templates/index.html across all 8 locales, cookies_login.html,
+# and api_key_settings.html). Direct clicks/typing into these surfaces are blocked,
+# while switching focus AWAY from a foreground N.E.K.O. window (clicking a verified
+# safe target window or pressing Alt+Tab) remains allowed.
+_NEKO_SELF_WINDOW_TITLE_SUBSTRINGS: tuple[str, ...] = (
     "n.e.k.o. agent hud",
     "n.e.k.o. chat",
     "project n.e.k.o.",
     "proyecto n.e.k.o.",
     "projeto n.e.k.o.",
     "프로젝트 n.e.k.o.",
-    "n.e.k.o. permission",
-    "nekopower permission",
-    "permission approval",
     "n.e.k.o credential management",
     "n.e.k.o 凭证管理中心",
     "n.e.k.o 憑證管理中心",
@@ -739,8 +745,16 @@ _PROTECTED_DIALOG_TITLE_SUBSTRINGS: tuple[str, ...] = (
     "api key settings - project lanlan",
     "api key 设置 - project lanlan",
     "api key 設置 - project lanlan",
-    "权限确认",
-    "权限审批",
+)
+_PROTECTED_DIALOG_TITLE_SUBSTRINGS: tuple[str, ...] = (
+    *_HARD_PROTECTED_DIALOG_TITLE_SUBSTRINGS,
+    *_NEKO_SELF_WINDOW_TITLE_SUBSTRINGS,
+)
+_FOCUS_SWITCH_CHORDS: frozenset[frozenset[str]] = frozenset(
+    {
+        frozenset({"alt", "tab"}),
+        frozenset({"alt", "shift", "tab"}),
+    }
 )
 _PASSWORD_MANAGER_TITLE_SUBSTRINGS: tuple[str, ...] = (
     "1password",
@@ -763,7 +777,6 @@ _BROWSER_OR_HOST_PROCESS_NAMES: frozenset[str] = frozenset(
         "applicationframehost.exe",
     }
 )
-_INPUT_ACTIONS: frozenset[str] = frozenset({"click", "drag", "type", "key"})
 
 
 def _window_info_from_hwnd(hwnd: int) -> tuple[str, str] | None:
@@ -825,6 +838,26 @@ def _window_at_point_info(x_px: int, y_px: int) -> tuple[str, str] | None:
         return _window_info_from_hwnd(root)
     except Exception:  # noqa: BLE001 - never break desktop input if OS query fails
         return None
+
+
+def _is_neko_self_window(info: tuple[str, str] | None) -> bool:
+    """Whether ``info`` identifies an ordinary N.E.K.O. UI window (not a hard modal/vault)."""
+    if info is None:
+        return False
+    proc_name, title = info
+    proc_lower = (proc_name or "").strip().lower()
+    if proc_lower in _PROTECTED_PROCESS_NAMES:
+        return False
+    title_lower = (title or "").strip().lower()
+    if not title_lower:
+        return False
+    if any(marker in title_lower for marker in _HARD_PROTECTED_DIALOG_TITLE_SUBSTRINGS):
+        return False
+    if (not proc_lower or proc_lower in _BROWSER_OR_HOST_PROCESS_NAMES) and any(
+        marker in title_lower for marker in _PASSWORD_MANAGER_TITLE_SUBSTRINGS
+    ):
+        return False
+    return any(marker in title_lower for marker in _NEKO_SELF_WINDOW_TITLE_SUBSTRINGS)
 
 
 def _protected_window_reason(info: tuple[str, str] | None) -> str | None:
@@ -1112,25 +1145,28 @@ class Desktop:
             text = f"{text}\n{ui_snippet}"
         return DesktopResult(text=text, screenshot=encoded)
 
-    def _guard_active_window(self) -> None:
+    def _guard_active_window(self, *, allow_neko_focus_away: bool = False) -> None:
         # Best-effort check immediately before sending input; OS-level focus
         # switches between query and synthesis cannot be prevented in user-mode.
-        blocked = _protected_window_reason(self._active_window_fn())
+        info = self._active_window_fn()
+        blocked = _protected_window_reason(info)
         if blocked is not None:
+            if allow_neko_focus_away and _is_neko_self_window(info):
+                return
             raise DesktopActionError(
                 f"Refused to send desktop input to {blocked}. Ask the user to handle this dialog directly."
             )
 
-    def _guard_point_window(self, x_px: int, y_px: int) -> None:
-        blocked = _protected_window_reason(self._window_at_point_fn(x_px, y_px))
+    def _guard_point_window(self, x_px: int, y_px: int) -> tuple[str, str] | None:
+        info = self._window_at_point_fn(x_px, y_px)
+        blocked = _protected_window_reason(info)
         if blocked is not None:
             raise DesktopActionError(
                 f"Refused to send desktop input to {blocked}. Ask the user to handle this dialog directly."
             )
+        return info
 
     def _perform(self, gui: ScaledInput, action: str, arguments: dict[str, Any]) -> tuple[str, bool]:
-        if action in _INPUT_ACTIONS:
-            self._guard_active_window()
         if action == "screenshot":
             return "Looked at the screen.", False
         if action == "wait":
@@ -1148,14 +1184,14 @@ class Desktop:
             kind = {1: "Clicked", 2: "Double-clicked", 3: "Triple-clicked"}[int(clicks)]
             if uid is not None:
                 ctrl, cx, cy = self._resolve_uid_px(uid, gui)
-                self._guard_point_window(cx, cy)
-                self._guard_active_window()
+                target_info = self._guard_point_window(cx, cy)
+                self._guard_active_window(allow_neko_focus_away=target_info is not None)
                 gui.click_px(cx, cy, button=button, clicks=int(clicks))
                 return f"{kind} the {button} button on {_describe_control(ctrl)}.", True
             x, y = _coordinate(arguments, "x"), _coordinate(arguments, "y")
             tx, ty = gui.to_pixels(x, y)
-            self._guard_point_window(tx, ty)
-            self._guard_active_window()
+            target_info = self._guard_point_window(tx, ty)
+            self._guard_active_window(allow_neko_focus_away=target_info is not None)
             gui.click(x, y, button=button, clicks=int(clicks))
             return f"{kind} the {button} button at ({x}, {y}).", False
         if action == "move":
@@ -1184,9 +1220,9 @@ class Desktop:
                 to_x, to_y = _coordinate(arguments, "to_x"), _coordinate(arguments, "to_y")
                 ex, ey = gui.to_pixels(to_x, to_y)
                 end_desc = f"({to_x}, {to_y})"
-            self._guard_point_window(sx, sy)
-            self._guard_point_window(ex, ey)
-            self._guard_active_window()
+            start_info = self._guard_point_window(sx, sy)
+            end_info = self._guard_point_window(ex, ey)
+            self._guard_active_window(allow_neko_focus_away=(start_info is not None and end_info is not None))
             gui.drag_px(sx, sy, ex, ey)
             return f"Dragged from {start_desc} to {end_desc}.", (uid is not None or to_uid is not None)
         if action == "scroll":
@@ -1214,8 +1250,8 @@ class Desktop:
             uid = _uid_arg(arguments, "uid")
             if uid is not None:
                 ctrl, cx, cy = self._resolve_uid_px(uid, gui)
-                self._guard_point_window(cx, cy)
-                self._guard_active_window()
+                target_info = self._guard_point_window(cx, cy)
+                self._guard_active_window(allow_neko_focus_away=target_info is not None)
                 gui.click_px(cx, cy)
                 gui.settle_for(0.05)
                 self._guard_active_window()
@@ -1233,7 +1269,8 @@ class Desktop:
         known = getattr(gui._backend, "KEYBOARD_KEYS", None)
         keys = parse_keys(arguments.get("keys"), set(known) if known else None)
         hold = _number(arguments, "hold_seconds", 0.0, 0.0, HOLD_MAX_SECONDS)
-        self._guard_active_window()
+        allow_focus_switch = hold == 0.0 and frozenset(keys) in _FOCUS_SWITCH_CHORDS
+        self._guard_active_window(allow_neko_focus_away=allow_focus_switch)
         gui.press(keys, hold)
         held = f" and held it {hold:g} s" if hold > 0 else ""
         return f"Pressed {'+'.join(keys)}{held}.", False

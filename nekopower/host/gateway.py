@@ -2031,11 +2031,15 @@ class CapabilityGateway:
                 session_dir = None
         if session_dir:
             def _write_spill() -> str | None:
-                root = Path(session_dir)
-                if not root.is_dir():
+                try:
+                    root = Path(session_dir)
+                    if not root.is_dir():
+                        return None
+                    saved = SpillStore(root / "outputs").save(label, text)
+                    return str(saved) if saved is not None else None
+                except OSError:
+                    # Fall back to inline truncation if session_dir cannot be stat'd or written.
                     return None
-                saved = SpillStore(root / "outputs").save(label, text)
-                return str(saved) if saved is not None else None
 
             saved_path = await asyncio.to_thread(_write_spill)
             if saved_path is not None:

@@ -157,13 +157,13 @@ def _strip_outer_quotes(token: str) -> str:
     return token
 
 
-def _split_segment_tokens(segment: str) -> list[str]:
-    # Use posix=False so Windows/PowerShell backslashes (e.g. C:\*, $env:USERPROFILE\*)
-    # are preserved instead of consumed as escape characters.
+def _split_segment_tokens(segment: str, *, posix: bool) -> list[str]:
     try:
-        raw_tokens = shlex.split(segment, posix=False)
+        raw_tokens = shlex.split(segment, posix=posix)
     except ValueError:
         raw_tokens = segment.split()
+    if posix:
+        return [tok for tok in raw_tokens if tok]
     return [_strip_outer_quotes(tok) for tok in raw_tokens if _strip_outer_quotes(tok)]
 
 
@@ -185,79 +185,95 @@ def _is_broad_delete_target(raw_target: str, resolved_home: str | None) -> bool:
     return False
 
 
-def _destructive_rm_reason(command: str) -> str | None:
+def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None) -> bool:
+    if not tokens:
+        return False
+    idx = 0
+    while idx < len(tokens):
+        tok = tokens[idx]
+        low = tok.lower()
+        if low in _CMD_PREFIX_WRAPPERS:
+            idx += 1
+            continue
+        if "=" in tok and not tok.startswith("-"):
+            idx += 1
+            continue
+        break
+    if idx >= len(tokens):
+        return False
+    cmd = re.split(r"[/\\]", tokens[idx])[-1].lower()
+    if cmd.endswith(".exe"):
+        cmd = cmd[:-4]
+    if cmd not in _RM_CMD_NAMES:
+        return False
+    args = tokens[idx + 1 :]
+    recursive = False
+    force = False
+    targets: list[str] = []
+    end_of_flags = False
+    for arg in args:
+        if not end_of_flags and arg == "--":
+            end_of_flags = True
+            continue
+        if not end_of_flags and arg.startswith("-"):
+            low = arg.lower()
+            if low in ("--recursive", "-recurse", "-r"):
+                recursive = True
+            elif low in ("--force", "-force", "-f"):
+                force = True
+            elif low.startswith(("-path:", "-path=", "-literalpath:", "-literalpath=")):
+                _, _, rhs = arg.partition(":" if ":" in arg.split("=", 1)[0] else "=")
+                if rhs:
+                    targets.append(_strip_outer_quotes(rhs))
+            elif low.startswith("-") and not low.startswith("--") and not low.startswith("-path") and not low.startswith("-literalpath"):
+                flags = low[1:]
+                if "r" in flags:
+                    recursive = True
+                if "f" in flags:
+                    force = True
+            continue
+        if not end_of_flags and cmd in ("del", "rd", "rmdir") and arg.startswith("/") and len(arg) == 2:
+            flag = arg[1].lower()
+            if flag == "s":
+                recursive = True
+                continue
+            if flag in ("q", "f"):
+                force = True
+                continue
+        targets.append(arg)
+    return recursive and force and any(_is_broad_delete_target(target, resolved_home) for target in targets)
+
+
+def _destructive_rm_reason(command: str, *, shell: str | None = None) -> str | None:
     try:
         resolved_home = os.path.normcase(os.path.realpath(Path.home()))
     except (RuntimeError, OSError):
         resolved_home = None
+    # Match tokenization to the shell dialect: POSIX shlex joins Bash quotes like
+    # /bin/"rm", while posix=False preserves Windows backslashes like C:\*.
+    # When shell is unspecified, inspect both dialects so neither bypasses checks.
+    if shell == "bash":
+        posix_modes: tuple[bool, ...] = (True,)
+    elif shell == "pwsh":
+        posix_modes = (False,)
+    else:
+        posix_modes = (True, False)
     for segment in _SHELL_SEGMENT_SPLIT_RE.split(command):
-        tokens = _split_segment_tokens(segment.strip())
-        if not tokens:
+        stripped = segment.strip()
+        if not stripped:
             continue
-        idx = 0
-        while idx < len(tokens):
-            tok = tokens[idx]
-            low = tok.lower()
-            if low in _CMD_PREFIX_WRAPPERS:
-                idx += 1
-                continue
-            if "=" in tok and not tok.startswith("-"):
-                idx += 1
-                continue
-            break
-        if idx >= len(tokens):
-            continue
-        cmd = re.split(r"[/\\]", tokens[idx])[-1].lower()
-        if cmd.endswith(".exe"):
-            cmd = cmd[:-4]
-        if cmd not in _RM_CMD_NAMES:
-            continue
-        args = tokens[idx + 1 :]
-        recursive = False
-        force = False
-        targets: list[str] = []
-        end_of_flags = False
-        for arg in args:
-            if not end_of_flags and arg == "--":
-                end_of_flags = True
-                continue
-            if not end_of_flags and arg.startswith("-"):
-                low = arg.lower()
-                if low in ("--recursive", "-recurse", "-r"):
-                    recursive = True
-                elif low in ("--force", "-force", "-f"):
-                    force = True
-                elif low.startswith(("-path:", "-path=", "-literalpath:", "-literalpath=")):
-                    _, _, rhs = arg.partition(":" if ":" in arg.split("=", 1)[0] else "=")
-                    if rhs:
-                        targets.append(_strip_outer_quotes(rhs))
-                elif low.startswith("-") and not low.startswith("--") and not low.startswith("-path") and not low.startswith("-literalpath"):
-                    flags = low[1:]
-                    if "r" in flags:
-                        recursive = True
-                    if "f" in flags:
-                        force = True
-                continue
-            if not end_of_flags and cmd in ("del", "rd", "rmdir") and arg.startswith("/") and len(arg) == 2:
-                flag = arg[1].lower()
-                if flag == "s":
-                    recursive = True
-                    continue
-                if flag in ("q", "f"):
-                    force = True
-                    continue
-            targets.append(arg)
-        if recursive and force and any(_is_broad_delete_target(target, resolved_home) for target in targets):
-            return "recursive force deletion targeting root, drive, home, or wildcard"
+        for posix_mode in posix_modes:
+            if _segment_is_destructive_rm(_split_segment_tokens(stripped, posix=posix_mode), resolved_home):
+                return "recursive force deletion targeting root, drive, home, or wildcard"
     return None
 
 
-def is_destructive_command(command: str) -> str | None:
+def is_destructive_command(command: str, *, shell: str | None = None) -> str | None:
     """Return a concise risk reason for irreversible destructive or pipe-to-shell commands, else None."""
     text = command.strip()
     if not text:
         return None
-    rm_reason = _destructive_rm_reason(text)
+    rm_reason = _destructive_rm_reason(text, shell=shell)
     if rm_reason is not None:
         return rm_reason
     for pattern, reason in _DESTRUCTIVE_COMMAND_PATTERNS:
@@ -266,13 +282,20 @@ def is_destructive_command(command: str) -> str | None:
     return None
 
 
-def is_sensitive_write_path(path: Path) -> str | None:
-    """Return a risk reason if writing ``path`` targets git hooks or user credential stores, else None."""
-    resolved = Path(os.path.realpath(path))
-    parts_lower = tuple(part.lower() for part in resolved.parts)
+def _has_git_hooks_segment(path: Path) -> bool:
+    parts_lower = tuple(part.lower() for part in path.parts)
     for idx in range(len(parts_lower) - 1):
         if parts_lower[idx] == ".git" and parts_lower[idx + 1] == "hooks":
-            return "writing inside .git/hooks can execute arbitrary commands on git operations"
+            return True
+    return False
+
+
+def is_sensitive_write_path(path: Path) -> str | None:
+    """Return a risk reason if writing ``path`` targets git hooks or user credential stores, else None."""
+    logical = Path(os.path.normpath(os.path.abspath(path)))
+    resolved = Path(os.path.realpath(path))
+    if _has_git_hooks_segment(logical) or _has_git_hooks_segment(resolved):
+        return "writing inside .git/hooks can execute arbitrary commands on git operations"
     try:
         home = Path(os.path.realpath(Path.home()))
     except (RuntimeError, OSError):
@@ -280,7 +303,7 @@ def is_sensitive_write_path(path: Path) -> str | None:
     if home is not None:
         for dirname in _SENSITIVE_HOME_DIRS:
             sensitive_root = home / dirname
-            if is_inside(resolved, sensitive_root):
+            if is_inside(resolved, sensitive_root) or is_inside(logical, sensitive_root):
                 return f"writing inside {dirname} credential directory"
     return None
 
@@ -361,7 +384,7 @@ def classify(
             base,
             command=command,
             cwd=str(cwd),
-            high_risk_reason=is_destructive_command(command),
+            high_risk_reason=is_destructive_command(command, shell=tool),
         )
     writes = tool in _WRITE_TOOLS
     if writes or tool in _READ_TOOLS:
@@ -373,20 +396,20 @@ def classify(
             raw = arguments.get("path")
         path = resolve_path(workdir, raw) if isinstance(raw, str) and raw.strip() else workdir
         sensitive_reason = is_sensitive_write_path(path) if writes else None
-        if sensitive_reason is not None:
-            return PermissionRequest(
-                tool, "outside_write", base, path=str(path), high_risk_reason=sensitive_reason
-            )
         if is_inside(path, workdir) or (not writes and any(is_inside(path, root) for root in readable)):
             category: Category = "workdir_files"
         else:
             category = "outside_write" if writes else "outside_read"
-        return PermissionRequest(tool, category, base, path=str(path))
+        # Keep the path's real category so workdir_files="deny" is never bypassed,
+        # while high_risk_reason still enforces per-call approval under "allow".
+        return PermissionRequest(tool, category, base, path=str(path), high_risk_reason=sensitive_reason)
     return PermissionRequest(tool, "other", base)
 
 
 def default_permission_decision(request: PermissionRequest) -> Decision:
     """Return the built-in decision for a request; see the module docstring."""
+    if request.high_risk_reason is not None:
+        return "ask"
     if request.category in ("outside_read", "outside_write", "run_command"):
         return "ask"
     return "allow"
