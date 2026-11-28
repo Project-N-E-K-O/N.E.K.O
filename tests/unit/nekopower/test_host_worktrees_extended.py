@@ -4148,13 +4148,22 @@ async def test_round20_codex_copy_rollback_hardlink_structural_and_console_resol
     assert (wt_st.path / "d" / "unowned.txt").is_file() and (wt_st.path / "d" / "a").is_file()
     (wt_st.path / "d" / "unowned.txt").unlink()
 
-    def fail_replace_d(src: Any, dst: Any) -> None:
+    orig_link = os.link
+    orig_open_os = os.open
+
+    def fail_link_d(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
         if str(dst).endswith(os.sep + "d") and ".tmp" in str(src):
+            raise OSError(errno.EPERM, "simulated link unsupported")
+        orig_link(src, dst, *args, **kwargs)
+
+    def fail_open_d(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        if os.fspath(path).endswith(os.sep + "d") and (flags & os.O_EXCL):
             raise OSError("simulated replace failure")
-        orig_replace(src, dst)
+        return orig_open_os(path, flags, mode, **kwargs)
 
     with monkeypatch.context() as mp:
-        mp.setattr(os, "replace", fail_replace_d)
+        mp.setattr(os, "link", fail_link_d)
+        mp.setattr(os, "open", fail_open_d)
         with pytest.raises(WorktreeError, match="simulated replace failure"):
             await mgr.resolve_conflict(wt_st, "d", choose="project")
     assert (wt_st.path / "d" / "a").read_text(encoding="utf-8") == "manually-edited-da\n"
@@ -4465,13 +4474,22 @@ async def test_round22_coderabbit_and_codex_copy_and_gh_fixes(
     (wt_dl.path / "img.bin").unlink()
     _copy_trees.make_dir_link(ext_dir, wt_dl.path / "img.bin")
 
-    def fail_replace_img(src: Any, dst: Any) -> None:
+    orig_link_dl = os.link
+    orig_open_dl = os.open
+
+    def fail_link_img(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
         if str(dst).endswith(os.sep + "img.bin") and ".tmp" in str(src):
+            raise OSError(errno.EPERM, "simulated link unsupported")
+        orig_link_dl(src, dst, *args, **kwargs)
+
+    def fail_open_img(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        if os.fspath(path).endswith(os.sep + "img.bin") and (flags & os.O_EXCL):
             raise OSError("simulated dir-link replace failure")
-        orig_replace(src, dst)
+        return orig_open_dl(path, flags, mode, **kwargs)
 
     with monkeypatch.context() as mp:
-        mp.setattr(os, "replace", fail_replace_img)
+        mp.setattr(os, "link", fail_link_img)
+        mp.setattr(os, "open", fail_open_img)
         with pytest.raises(WorktreeError, match="simulated dir-link replace failure"):
             await mgr.resolve_conflict(wt_dl, "img.bin", choose="project")
     assert _copy_trees.is_dir_link(wt_dl.path / "img.bin")
@@ -5065,16 +5083,22 @@ async def test_round27_copy_limits_child_tx_and_eio_hardening(
     (proj_eio / "img.bin").write_bytes(b"\x00proj")
     (wt_eio.path / "img.bin").write_bytes(b"\x00copy")
     wt_eio = await mgr.prepare_conflicts(wt_eio, await mgr.merge_back(wt_eio))
-    orig_replace = os.replace
+    orig_link = os.link
+    orig_open_eio = os.open
     orig_lstat = os.lstat
     orig_rename = os.rename
     fail_phase = {"active": False}
 
-    def fail_target_replace(src: Any, dst: Any) -> None:
+    def fail_target_link(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
         if str(dst).endswith("img.bin"):
+            raise OSError(errno.EPERM, "simulated link unsupported")
+        orig_link(src, dst, *args, **kwargs)
+
+    def fail_target_open(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        if os.fspath(path).endswith("img.bin") and (flags & os.O_EXCL):
             fail_phase["active"] = True
             raise OSError("simulated replace boom")
-        orig_replace(src, dst)
+        return orig_open_eio(path, flags, mode, **kwargs)
 
     def eio_on_target_backup_lstat(path: Any, *args: Any, **kwargs: Any) -> Any:
         if fail_phase["active"] and "resolve-bak-" in str(path) and str(path).endswith("target"):
@@ -5087,7 +5111,8 @@ async def test_round27_copy_limits_child_tx_and_eio_hardening(
         orig_rename(src, dst)
 
     with monkeypatch.context() as mp:
-        mp.setattr(os, "replace", fail_target_replace)
+        mp.setattr(os, "link", fail_target_link)
+        mp.setattr(os, "open", fail_target_open)
         mp.setattr(os, "lstat", eio_on_target_backup_lstat)
         mp.setattr(os, "rename", eio_on_target_backup_rename)
         with pytest.raises(WorktreeError, match="simulated replace boom"):
@@ -5280,11 +5305,13 @@ async def test_round27_copy_limits_child_tx_and_eio_hardening(
                 pass
         return orig_uuid4()
 
-    def exdev_on_tx_replace(src: Any, dst: Any) -> None:
+    orig_link_exdev = os.link
+
+    def exdev_on_tx_link(src: Any, dst: Any, *args: Any, **kwargs: Any) -> None:
         if "resolve-bak-" in str(src) and str(dst).endswith("img.bin"):
             exdev_hit["done"] = True
-            raise OSError(errno.EXDEV, "simulated cross-device replace")
-        orig_replace(src, dst)
+            raise OSError(errno.EXDEV, "simulated cross-device link")
+        orig_link_exdev(src, dst, *args, **kwargs)
 
     # Also test race where FileExistsError happens on O_EXCL even after absence check.
     raced = {"done": False}
@@ -5303,7 +5330,7 @@ async def test_round27_copy_limits_child_tx_and_eio_hardening(
 
     with monkeypatch.context() as mp:
         mp.setattr(_copy_trees.uuid, "uuid4", scripted_uuid4)
-        mp.setattr(os, "replace", exdev_on_tx_replace)
+        mp.setattr(os, "link", exdev_on_tx_link)
         mp.setattr(os, "open", race_oexcl)
         await mgr.resolve_conflict(wt_exdev, "img.bin", choose="project")
     assert raced["done"] is True
@@ -6575,6 +6602,7 @@ async def test_round35_codex_and_coderabbit_fixes(tmp_path: Path, monkeypatch: p
         _write(wt_ff.path / "a.txt", "commit-d-after-b\nline2\nline3\nline4\nline5\n")
         ff_res = await mgr.merge_back(wt_ff, BranchCommit(branch="feat/r35-ff", remote="origin", message="D"))
         assert ff_res.status == "landed" and ff_res.commit and ff_res.commit != commit_b, ff_res.detail
+        assert _git(local, "rev-parse", f"{ff_res.commit}^").strip() == commit_b
         assert _git(bare, "rev-parse", "refs/heads/feat/r35-ff").strip() == ff_res.commit
         assert await mgr.has_pending_delivery(wt_ff) is False
         await mgr.remove(wt_ff)
@@ -6637,3 +6665,143 @@ async def test_round35_codex_and_coderabbit_fixes(tmp_path: Path, monkeypatch: p
             ls_pending_after.get("pending_push_target"),
         ) == ls_triple
         await mgr.remove(wt_ls)
+
+
+async def test_round36_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression coverage for round-36 Greptile, Codex, and CodeRabbit findings."""
+    mgr = WorktreeManager()
+
+    # 1. Clean file-to-directory transition (`docs` -> `docs/a.txt`) alongside an unrelated conflict
+    #    must prepare cleanly without double-processing `docs` in `to_delete` and `colliding_relocations`.
+    proj1 = tmp_path / "r36_proj1"
+    _write(proj1 / "docs", "old doc\n")
+    _write(proj1 / "other.txt", "base\n")
+    wt1 = await mgr.create(proj1, tmp_path / "r36_wts" / "wt1")
+    (proj1 / "docs").unlink()
+    _write(proj1 / "docs" / "a.txt", "proj a\n")
+    _write(proj1 / "other.txt", "proj other\n")
+    _write(wt1.path / "other.txt", "wt other\n")
+
+    conf1 = await mgr.merge_back(wt1)
+    assert conf1.status == "conflict"
+    await mgr.prepare_conflicts(wt1, conf1)
+    assert (wt1.path / "docs" / "a.txt").read_text(encoding="utf-8") == "proj a\n"
+    assert not (wt1.path / "docs.nekopower-conflict").exists()
+    assert "<<<<<<<" in (wt1.path / "other.txt").read_text(encoding="utf-8")
+    _write(wt1.path / "other.txt", "resolved other\n")
+    landed1 = await mgr.merge_back(wt1)
+    assert landed1.status == "landed", landed1.detail
+    assert (proj1 / "docs" / "a.txt").read_text(encoding="utf-8") == "proj a\n"
+    assert (proj1 / "other.txt").read_text(encoding="utf-8") == "resolved other\n"
+    await mgr.remove(wt1)
+
+    # 2. Concurrent save while `_atomic_copy_file` stages a merged file during `prepare_conflicts`
+    #    must abort right before `os.replace`, unlink the temp file, and preserve the user's save.
+    proj2 = tmp_path / "r36_proj2"
+    _write(proj2 / "a.txt", "base\n")
+    wt2 = await mgr.create(proj2, tmp_path / "r36_wts" / "wt2")
+    _write(proj2 / "a.txt", "proj-a\n")
+    _write(wt2.path / "a.txt", "wt-a\n")
+    conf2 = await mgr.merge_back(wt2)
+    assert conf2.status == "conflict"
+
+    orig_copyfile = shutil.copyfile
+    saved_during_copy = {"done": False}
+    wt2_prefix = os.path.normcase(_copy_trees.fs_path(wt2.path))
+
+    def edit_a_during_stage(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+        res = orig_copyfile(src, dst, *args, **kwargs)
+        dst_norm = os.path.normcase(os.fspath(dst))
+        if not saved_during_copy["done"] and dst_norm.startswith(wt2_prefix) and ".nekopower-" in os.path.basename(dst_norm):
+            saved_during_copy["done"] = True
+            _write(wt2.path / "a.txt", "user-saved-during-copy\n")
+        return res
+
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "copyfile", edit_a_during_stage)
+        with pytest.raises(WorktreeError, match="changed at 'a.txt' during conflict preparation"):
+            await mgr.prepare_conflicts(wt2, conf2)
+    assert saved_during_copy["done"] is True
+    assert (wt2.path / "a.txt").read_text(encoding="utf-8") == "user-saved-during-copy\n"
+    assert not [p for p in wt2.path.iterdir() if p.name.startswith(".nekopower-")]
+    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt2.path)) is False
+    await mgr.remove(wt2)
+
+    # 3. Replacing a pre-existing empty directory (direct or nested empty subtree) in a non-git copy
+    #    with a regular file must land cleanly, while refusing if a user concurrently populates it.
+    proj3 = tmp_path / "r36_proj3"
+    (proj3 / "empty").mkdir(parents=True)
+    (proj3 / "deep" / "nested").mkdir(parents=True)
+    _write(proj3 / "keep.txt", "keep\n")
+    wt3 = await mgr.create(proj3, tmp_path / "r36_wts" / "wt3")
+    assert (wt3.path / "empty").is_dir()
+    assert (wt3.path / "deep" / "nested").is_dir()
+    (wt3.path / "empty").rmdir()
+    _write(wt3.path / "empty", "now a file\n")
+    (wt3.path / "deep" / "nested").rmdir()
+    (wt3.path / "deep").rmdir()
+    _write(wt3.path / "deep", "deep file\n")
+    res3 = await mgr.merge_back(wt3)
+    assert res3.status == "landed", res3.detail
+    assert (proj3 / "empty").is_file() and (proj3 / "empty").read_text(encoding="utf-8") == "now a file\n"
+    assert (proj3 / "deep").is_file() and (proj3 / "deep").read_text(encoding="utf-8") == "deep file\n"
+    await mgr.remove(wt3)
+
+    proj3b = tmp_path / "r36_proj3b"
+    (proj3b / "guarded").mkdir(parents=True)
+    _write(proj3b / "keep.txt", "keep\n")
+    wt3b = await mgr.create(proj3b, tmp_path / "r36_wts" / "wt3b")
+    (wt3b.path / "guarded").rmdir()
+    _write(wt3b.path / "guarded", "wt file\n")
+    _write(proj3b / "guarded" / "user.txt", "concurrent user file\n")
+    res3b = await mgr.merge_back(wt3b)
+    assert res3b.status == "conflict", res3b
+    assert (proj3b / "guarded" / "user.txt").read_text(encoding="utf-8") == "concurrent user file\n"
+    await mgr.remove(wt3b)
+
+    # 4. Resolving an existing non-text conflict must publish exclusively (both direct and EXDEV
+    #    fallback) so a file recreated right after `_move_target_aside` is never overwritten.
+    for test_exdev in (False, True):
+        suffix = "exdev" if test_exdev else "direct"
+        proj4 = tmp_path / f"r36_proj4_{suffix}"
+        proj4.mkdir(parents=True)
+        (proj4 / "img.bin").write_bytes(b"\x00\x01base")
+        wt4 = await mgr.create(proj4, tmp_path / "r36_wts" / f"wt4_{suffix}")
+        (proj4 / "img.bin").write_bytes(b"\x00\x01proj")
+        (wt4.path / "img.bin").write_bytes(b"\x00\x01wt")
+        conf4 = await mgr.merge_back(wt4)
+        assert conf4.status == "conflict"
+        await mgr.prepare_conflicts(wt4, conf4)
+
+        orig_rename = os.rename
+        orig_link = os.link
+        img_fs = _copy_trees.fs_path(wt4.path / "img.bin")
+        recreated = {"done": False}
+        exdev_injected = {"done": False}
+
+        def recreate_after_move_aside(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+            res = orig_rename(src, dst, *args, **kwargs)
+            if not test_exdev and not recreated["done"] and os.fspath(src) == img_fs:
+                recreated["done"] = True
+                (wt4.path / "img.bin").write_bytes(b"\x00\x01concurrent-save")
+            return res
+
+        def link_with_exdev_race(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+            if test_exdev and not exdev_injected["done"] and os.fspath(dst) == img_fs:
+                exdev_injected["done"] = True
+                raise OSError(errno.EXDEV, "cross-device link")
+            if test_exdev and exdev_injected["done"] and not recreated["done"] and os.fspath(dst) == img_fs:
+                recreated["done"] = True
+                (wt4.path / "img.bin").write_bytes(b"\x00\x01concurrent-save")
+            return orig_link(src, dst, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "rename", recreate_after_move_aside)
+            mp.setattr(os, "link", link_with_exdev_race)
+            with pytest.raises(WorktreeError, match="appeared concurrently; refusing to overwrite"):
+                await mgr.resolve_conflict(wt4, "img.bin", choose="project")
+        assert recreated["done"] is True
+        assert (wt4.path / "img.bin").read_bytes() == b"\x00\x01concurrent-save"
+        assert not [p for p in wt4.path.iterdir() if p.name.startswith(".nekopower-") and p.name.endswith(".tmp")]
+        assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt4.path)) is True
+        await mgr.remove(wt4)
