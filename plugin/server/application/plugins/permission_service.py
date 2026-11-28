@@ -435,7 +435,8 @@ def _forget_legacy_denial(plugin_id: str) -> None:
     try:
         if consent_store.read(plugin_id).get("decision") == "denied":
             consent_store.delete(plugin_id)
-    except (ServerDomainError, OSError) as exc:
+    except Exception as exc:
+        # Any cleanup failure, not only I/O: the decision is already saved.
         logger.warning(
             "legacy plugin denial not removed: plugin_id={} error={}",
             plugin_id,

@@ -1892,13 +1892,14 @@ def test_superseded_denial_survives_a_source_change(manager):
 @pytest.mark.parametrize("decision", ["approved", "denied", None])
 def test_consent_flow_decision_after_superseding_resets_the_markers(manager, decision):
     store = _denied_store(manager)
-    store.decide("x", MEMORY_READ, "denied")
+    assert store.decide("x", MEMORY_READ, "granted")[LEGACY_DENIAL_SUPERSEDED] is True
 
     record = store.apply_legacy_decision("x", decision, ["memory.read"] if decision else [])
 
     assert LEGACY_DENIAL_SUPERSEDED not in record
     assert bool(record.get(LEGACY_DENIED)) is (decision == "denied")
-    expected = {"approved": "approved", "denied": "denied", None: None}[decision]
+    # A revocation keeps the grant made here, so the plugin still reads approved.
+    expected = {"approved": "approved", "denied": "denied", None: "approved"}[decision]
     assert permission_service.consent_decision(record).get("decision") == expected
 
 
@@ -1975,8 +1976,9 @@ def test_legacy_approval_entry_is_kept(decision_flow):
     decision_flow["seed"]("demo", "approved", ["memory.read"])
     before = decision_flow["consents"].read("demo")
 
-    permission_service.decide_permission("demo", CONVERSATIONS_READ, "denied")
+    record = permission_service.decide_permission("demo", CONVERSATIONS_READ, "granted")
 
+    assert record["permissions"][CONVERSATIONS_READ]["state"] == "granted"
     assert decision_flow["consents"].read("demo") == before
 
 
@@ -1994,12 +1996,20 @@ def test_per_permission_decision_without_a_legacy_record(decision_flow):
     assert record["permissions"][MEMORY_READ]["state"] == "undecided"
 
 
-def test_failed_legacy_cleanup_does_not_fail_the_decision(decision_flow, monkeypatch):
+@pytest.mark.parametrize("failure", ["write", ValueError, RuntimeError])
+def test_failed_legacy_cleanup_does_not_fail_the_decision(decision_flow, monkeypatch, failure):
     from plugin.server.application.plugins import consent_service
 
     decision_flow["seed"]("demo", "denied")
     legacy = decision_flow["legacy_bytes"]()
-    decision_flow["manager"].fail_name = "plugin_consents.json"
+    if failure == "write":
+        decision_flow["manager"].fail_name = "plugin_consents.json"
+    else:
+
+        def _raise(_plugin_id):
+            raise failure("cleanup failed")
+
+        monkeypatch.setattr(decision_flow["consents"], "delete", _raise)
     warnings = []
 
     class _Logger:
