@@ -40,11 +40,14 @@ _SPLIT_FACADE_SUBMODULES = {
 # - Symbols listed below (plus facade-owned classes, constants, and extracted helpers)
 #   are resolved lazily through the facade alias inside extracted submodules, so patching
 #   them on the facade module reaches submodule call sites.
-# - Upstream pure utilities imported directly from owner modules (such as
-#   ``numeric_v2_context.prompt_data_block`` and ``current_scene_records``) are NOT part
-#   of the facade patch contract — tests that override them must patch the owner module
-#   directly (``prompt_data_block`` / ``render_prompt_context`` must also remain bare
-#   calls to satisfy ``test_theater_prompt_watermark_policy.py``).
+# - Upstream pure utilities imported via ``from ... import ...`` inside split submodules
+#   (such as ``current_scene_records`` and ``prompt_data_block``) are NOT part of the
+#   facade patch contract — each submodule holds its own import-time binding, so tests
+#   overriding them must patch the consuming submodule directly (for example
+#   ``_numeric_v2_actor_context.current_scene_records``), or promote the symbol into
+#   ``_SUPPORTED_FACADE_PATCH_SYMBOLS`` and switch its reads to the facade alias
+#   (``prompt_data_block`` / ``render_prompt_context`` must remain bare calls to satisfy
+#   ``test_theater_prompt_watermark_policy.py``).
 _SUPPORTED_FACADE_PATCH_SYMBOLS = {
     actor_facade: (
         "logger",
