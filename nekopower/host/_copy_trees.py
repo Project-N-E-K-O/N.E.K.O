@@ -856,10 +856,15 @@ def read_copy_meta(copy_path: Path, *, strict: bool = False) -> dict[str, Any] |
 def _read_landing_intent(meta_dir: Path) -> dict[str, Any] | None:
     """Return the pending landing intent dict if present, a marker dict if corrupt/unreadable, or None."""
     intent_file = meta_dir / _PENDING_DIR / _LANDING_INTENT_FILE
-    if not os.path.lexists(fs_path(intent_file)):
-        return None
+    intent_fs = fs_path(intent_file)
     try:
-        raw = json.loads(intent_file.read_text(encoding="utf-8"))
+        with open(intent_fs, encoding="utf-8") as handle:
+            raw = json.loads(handle.read())
+    except FileNotFoundError:
+        # Only treat the intent file as absent when lstat confirms ENOENT/ENOTDIR (never on dangling links or EIO).
+        if _is_definitely_absent(intent_fs):
+            return None
+        return {"status": "corrupt"}
     except (OSError, ValueError):
         return {"status": "corrupt"}
     return raw if isinstance(raw, dict) else {"status": "corrupt"}
@@ -955,10 +960,19 @@ def _get_copy_xattr(path: Path) -> str | None:
 
 def _has_incomplete_rollback(meta_dir: Path) -> bool:
     pending_root = meta_dir / _PENDING_DIR
-    if not pending_root.is_dir():
-        return False
-    for entry in pending_root.iterdir():
-        if entry.name.startswith(("prep-bak-", "resolve-bak-")) and (entry / _ROLLBACK_INCOMPLETE_FILE).is_file():
+    pending_fs = fs_path(pending_root)
+    try:
+        with os.scandir(pending_fs) as it:
+            entries = list(it)
+    except FileNotFoundError:
+        return not _is_definitely_absent(pending_fs)
+    except OSError:
+        return True
+    for entry in entries:
+        if not entry.name.startswith(("prep-bak-", "resolve-bak-")):
+            continue
+        marker_fs = fs_path(pending_root / entry.name / _ROLLBACK_INCOMPLETE_FILE)
+        if not _is_definitely_absent(marker_fs):
             return True
     return False
 
@@ -2807,6 +2821,31 @@ def _prune_empty_parents(start_parent: Path, *, stop_at: Path) -> None:
         parent = parent.parent
 
 
+def _prune_tracked_dirs(copy_path: Path, dir_rels: Iterable[str]) -> list[str]:
+    """Remove only empty directories recorded in ``dir_rels`` (deepest first); return any still-present entries."""
+    remaining: list[str] = []
+    ordered = sorted({d for d in dir_rels if isinstance(d, str) and d}, key=lambda p: (p.count("/"), p), reverse=True)
+    for d_rel in ordered:
+        d_path = copy_path / d_rel
+        if relative_posix(d_path, copy_path) != d_rel or has_link_ancestor(copy_path, d_rel):
+            remaining.append(d_rel)
+            continue
+        d_fs = fs_path(d_path)
+        if _is_definitely_absent(d_fs):
+            continue
+        if is_dir_link(d_path) or os.path.islink(d_fs):
+            remaining.append(d_rel)
+            continue
+        try:
+            os.rmdir(d_fs)
+        except OSError:
+            pass
+        if not _is_definitely_absent(d_fs):
+            remaining.append(d_rel)
+    remaining.reverse()
+    return remaining
+
+
 def recover_copy_conflict_resolutions(copy_path: Path) -> None:
     """Safely recover any unambiguous interrupted ``resolve-bak-*`` transaction journals for ``copy_path``.
 
@@ -2996,6 +3035,24 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
             if not created_ok:
                 continue
 
+        validated_created_dirs: list[str] = []
+        raw_created_dirs = data.get("created_dirs")
+        if raw_created_dirs is not None:
+            if not isinstance(raw_created_dirs, list):
+                continue
+            dirs_ok = True
+            for d_rel in raw_created_dirs:
+                if not isinstance(d_rel, str) or not d_rel:
+                    dirs_ok = False
+                    break
+                d_path = copy_path / d_rel
+                if relative_posix(d_path, copy_path) != d_rel or has_link_ancestor(copy_path, d_rel):
+                    dirs_ok = False
+                    break
+                validated_created_dirs.append(d_rel)
+            if not dirs_ok:
+                continue
+
         if tx_merge_id:
             u_info = unresolved_entries.get(tx_path)
             still_unresolved = isinstance(u_info, dict) and str(u_info.get("merge_id") or "") == tx_merge_id
@@ -3047,7 +3104,6 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                 if not _is_definitely_absent(c_fs):
                     children_undone = False
                     break
-                _prune_empty_parents(c_path.parent, stop_at=copy_path)
             if not children_undone:
                 continue
             restored_all = True
@@ -3070,6 +3126,8 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                 and all(_is_definitely_absent(fs_path(c_p)) for _cr, c_p, _cs in validated_created)
                 and all(_is_definitely_absent(fs_path(b)) for _r, _d, b, _ic, _br in validated)
             ):
+                if validated_created_dirs:
+                    _prune_tracked_dirs(copy_path, validated_created_dirs)
                 with contextlib.suppress(OSError):
                     os.unlink(fs_path(marker))
                 if _is_definitely_absent(fs_path(marker)):
@@ -3166,6 +3224,7 @@ def resolve_copy_conflict_sync(
         "sidecar_backups": [],
         "temp_files": [],
         "created_children": [],
+        "created_dirs": [],
     }
 
     def _persist_tx_state(status: str | None = None) -> Path:
@@ -3177,6 +3236,50 @@ def resolve_copy_conflict_sync(
             tx_state["status"] = status
         _atomic_write_json(resolve_tx_dir / _ROLLBACK_INCOMPLETE_FILE, tx_state)
         return resolve_tx_dir
+
+    def _makedirs_tracked(parent_dir: Path) -> None:
+        """Create missing parent directories under ``copy_path`` while journaling only newly created ones."""
+        parent_rel = relative_posix(parent_dir, copy_path)
+        if not parent_rel:
+            return
+        missing: list[tuple[str, Path]] = []
+        cur = parent_dir
+        while cur != copy_path:
+            cur_rel = relative_posix(cur, copy_path)
+            if not cur_rel:
+                break
+            if _is_definitely_absent(fs_path(cur)):
+                missing.append((cur_rel, cur))
+            else:
+                break
+            cur = cur.parent
+        if not missing:
+            os.makedirs(fs_path(parent_dir), exist_ok=True)
+            return
+        missing.reverse()
+        for cur_rel, cur_path in missing:
+            if has_link_ancestor(copy_path, cur_rel):
+                raise ValueError(f"refusing to create directory through directory link: {cur_rel}")
+            added_here = cur_rel not in tx_state["created_dirs"]
+            if added_here:
+                tx_state["created_dirs"].append(cur_rel)
+                _persist_tx_state()
+            cur_fs = fs_path(cur_path)
+            try:
+                os.mkdir(cur_fs)
+            except FileExistsError:
+                if added_here:
+                    tx_state["created_dirs"].remove(cur_rel)
+                    with contextlib.suppress(OSError):
+                        _persist_tx_state()
+                if not os.path.isdir(cur_fs) or is_dir_link(cur_path):
+                    raise
+            except BaseException:
+                if added_here and _is_definitely_absent(cur_fs):
+                    tx_state["created_dirs"].remove(cur_rel)
+                    with contextlib.suppress(OSError):
+                        _persist_tx_state()
+                raise
 
     def _stage_sidecar(sidecar_rel: Any) -> tuple[Path, Path, bool] | None:
         """Journal and move a conflict sidecar aside so it is only deleted once unresolved.json commits."""
@@ -3301,7 +3404,6 @@ def resolve_copy_conflict_sync(
             tx_state["created_children"] = [
                 rec for rec in tx_state["created_children"] if rec.get("rel") != c_rel
             ]
-            _prune_empty_parents(c_path.parent, stop_at=copy_path)
         return unremoved
 
     staged_backup: Path | None = None
@@ -3507,7 +3609,7 @@ def resolve_copy_conflict_sync(
             if has_link_ancestor(copy_path, child_rel):
                 raise ValueError(f"refusing to restore conflict entry through directory link: {child_rel}")
             child_fs = fs_path(child_path)
-            os.makedirs(fs_path(child_path.parent), exist_ok=True)
+            _makedirs_tracked(child_path.parent)
             if has_link_ancestor(copy_path, child_rel):
                 raise ValueError(f"refusing to restore conflict entry through directory link: {child_rel}")
             if child_chosen.get("kind") == "symlink":
@@ -3620,7 +3722,7 @@ def resolve_copy_conflict_sync(
                 moved = _move_target_aside(allow_nonempty_dir=False)
                 if moved is not None:
                     staged_backup, staged_backup_in_copy = moved
-            _prune_empty_parents(target_path.parent, stop_at=copy_path)
+                    _prune_empty_parents(target_path.parent, stop_at=copy_path)
             staged_sc = _stage_sidecar(info.get("conflict_copy"))
             if staged_sc is not None:
                 staged_sidecars.append(staged_sc)
@@ -3662,7 +3764,7 @@ def resolve_copy_conflict_sync(
             allow_structural_dir = bool(is_structural and info.get("conflict_copy"))
             if chosen.get("kind") == "symlink":
                 target_spec: dict[str, Any] = {"rel": norm_rel, "kind": "symlink", "target": str(chosen["target"])}
-                os.makedirs(fs_path(target_path.parent), exist_ok=True)
+                _makedirs_tracked(target_path.parent)
                 moved = _move_target_aside(allow_nonempty_dir=allow_structural_dir)
                 if moved is not None:
                     staged_backup, staged_backup_in_copy = moved
@@ -3695,7 +3797,7 @@ def resolve_copy_conflict_sync(
                     "sha256": sha,
                     **({"mode": target_mode} if target_mode is not None else {}),
                 }
-                os.makedirs(fs_path(target_path.parent), exist_ok=True)
+                _makedirs_tracked(target_path.parent)
                 # Stage the replacement inside resolve_tx_dir (outside copy_path so it never enters
                 # working-copy scans); only fall back to a journaled sibling temp on EXDEV.
                 tx_dir = _persist_tx_state()
@@ -3884,7 +3986,6 @@ def resolve_copy_conflict_sync(
                             rollback_failed = True
                         elif staged_backup is None:
                             tx_state["created_target"] = None
-                            _prune_empty_parents(target_path.parent, stop_at=copy_path)
             elif staged_backup is None:
                 tx_state["created_target"] = None
         for orig_sc, staged_sc, _sc_in_copy in reversed(staged_sidecars):
@@ -3897,6 +3998,8 @@ def resolve_copy_conflict_sync(
             ):
                 rollback_failed = True
                 exc.add_note(f"conflict resolution failed; original target backup kept at {staged_backup}")
+        if tx_state["created_dirs"]:
+            tx_state["created_dirs"] = _prune_tracked_dirs(copy_path, tx_state["created_dirs"])
         if resolve_tx_dir is not None:
             if rollback_failed:
                 with contextlib.suppress(OSError):

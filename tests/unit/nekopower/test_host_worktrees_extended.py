@@ -5869,3 +5869,252 @@ async def test_round30_coderabbit_exclusive_target_raw_oexcl_and_ambiguous_remot
         assert await mgr.has_pending_delivery(wt_cont) is False
         assert await mgr.remove_if_untouched(wt_cont) == "removed"
         assert not wt_cont.path.exists()
+
+
+async def test_round32_coderabbit_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Round-32 CodeRabbit fixes: fail-closed landing_intent read, tracked created_dirs rollback, copy auto-expiry recovery guard, indeterminate push preservation, and uninstalled pending follow-up reconciliation before re-push."""
+    mgr = WorktreeManager()
+
+    # 1 & 3. _read_landing_intent / _has_incomplete_rollback fail closed on EIO, and
+    #        remove_if_untouched() refuses auto-expiry when unfinalized landing_intent or
+    #        incomplete rollback exists (while manual remove() can still discard).
+    proj1 = tmp_path / "r32_proj1"
+    _write(proj1 / "a.txt", "base\n")
+    wt1 = await mgr.create(proj1, tmp_path / "r32_wts" / "wt1")
+    meta1 = _copy_trees.copy_meta_dir(wt1.path)
+    assert _copy_trees._read_landing_intent(meta1) is None
+    assert _copy_trees._has_unfinalized_landing_intent(meta1, wt1.path) is False
+    assert _copy_trees._has_incomplete_rollback(meta1) is False
+
+    # Simulate transient EIO when reading landing_intent.json -> must fail closed (never return None/False).
+    orig_open = open
+    intent_path_str = _copy_trees.fs_path(meta1 / "pending" / "landing_intent.json")
+
+    def eio_on_intent(file: Any, *args: Any, **kwargs: Any) -> Any:
+        if os.fspath(file) == intent_path_str:
+            raise OSError(errno.EIO, "simulated EIO on landing_intent")
+        return orig_open(file, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr("builtins.open", eio_on_intent)
+        assert _copy_trees._read_landing_intent(meta1) == {"status": "corrupt"}
+        assert _copy_trees._has_unfinalized_landing_intent(meta1, wt1.path) is True
+        assert await mgr.remove_if_untouched(wt1, lambda _p: True) == "pending_delivery"
+        assert wt1.path.exists() and meta1.exists()
+
+    # Write a real unfinalized landing_intent.json -> remove_if_untouched returns pending_delivery
+    # and keeps both copy directory and recovery metadata; manual remove() still discards.
+    (meta1 / "pending").mkdir(parents=True, exist_ok=True)
+    _write(meta1 / "pending" / "landing_intent.json", json.dumps({"digest": "stale-unfinalized-digest"}))
+    assert _copy_trees._has_unfinalized_landing_intent(meta1, wt1.path) is True
+    assert await mgr.remove_if_untouched(wt1, lambda _p: True) == "pending_delivery"
+    assert wt1.path.exists() and (meta1 / "pending" / "landing_intent.json").is_file()
+    await mgr.remove(wt1)
+    assert not wt1.path.exists() and not meta1.exists()
+
+    # Incomplete rollback marker also blocks remove_if_untouched() for working copies.
+    wt1b = await mgr.create(proj1, tmp_path / "r32_wts" / "wt1b")
+    meta1b = _copy_trees.copy_meta_dir(wt1b.path)
+    prep_bak = meta1b / "pending" / "prep-bak-test"
+    prep_bak.mkdir(parents=True, exist_ok=True)
+    _write(prep_bak / "rollback_incomplete.json", json.dumps({"status": "rollback_failed"}))
+    assert _copy_trees._has_incomplete_rollback(meta1b) is True
+    assert await mgr.remove_if_untouched(wt1b, lambda _p: True) == "pending_delivery"
+    assert wt1b.path.exists() and (prep_bak / "rollback_incomplete.json").is_file()
+    await mgr.remove(wt1b)
+    assert not wt1b.path.exists() and not meta1b.exists()
+
+    # 2. Structural conflict rollback and crash recovery must preserve pre-existing empty
+    #    directories while still pruning directories newly created by the transaction.
+    proj2 = tmp_path / "r32_proj2"
+    _write(proj2 / "keep.txt", "base\n")
+    wt2 = await mgr.create(proj2, tmp_path / "r32_wts" / "wt2")
+    _write(proj2 / "d" / "a.txt", "project-child\n")
+    _write(wt2.path / "d", "worktree-file\n")
+    c2 = await mgr.merge_back(wt2)
+    assert c2.status == "conflict"
+    await mgr.prepare_conflicts(wt2, c2)
+    # Remove materialized d/a.txt so d/ is a pre-existing EMPTY directory before resolve_conflict().
+    (wt2.path / "d" / "a.txt").unlink()
+    assert (wt2.path / "d").is_dir() and not any((wt2.path / "d").iterdir())
+
+    # 2a. Live rollback when resolving structural conflict: pre-existing empty d/ must survive.
+    orig_atomic_json = _copy_trees._atomic_write_json
+
+    def fail_on_unresolved(path: Path, data: Any) -> None:
+        if path.name == "unresolved.json":
+            raise OSError(errno.EIO, "simulated failure before unresolved commit")
+        orig_atomic_json(path, data)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "_atomic_write_json", fail_on_unresolved)
+        # Note: resolving the last conflict unlinks unresolved.json; add a second dummy entry or fail unlink.
+        orig_unlink = os.unlink
+
+        def fail_unresolved_unlink(target_path: Any, *args: Any, **kwargs: Any) -> None:
+            if os.fspath(target_path).endswith("unresolved.json"):
+                raise OSError(errno.EIO, "simulated unlink failure before commit")
+            orig_unlink(target_path, *args, **kwargs)
+
+        mp.setattr(os, "unlink", fail_unresolved_unlink)
+        with pytest.raises(WorktreeError, match="simulated unlink failure before commit"):
+            await mgr.resolve_conflict(wt2, "d", choose="project")
+    assert not (wt2.path / "d" / "a.txt").exists()
+    assert (wt2.path / "d").is_dir(), "pre-existing empty directory d/ must be preserved on live rollback"
+
+    # 2b. Crash recovery: pre-existing empty d/ (not in created_dirs) is preserved, whereas a
+    #     transaction-created directory (in created_dirs) is pruned once its child is undone.
+    meta2 = _copy_trees.copy_meta_dir(wt2.path)
+    unresolved_raw = json.loads((meta2 / "conflicts" / "unresolved.json").read_text(encoding="utf-8"))
+    merge_id2 = unresolved_raw["entries"]["d"]["merge_id"]
+    _write(wt2.path / "d" / "a.txt", "project-child\n")
+    st_a = os.lstat(_copy_trees.fs_path(wt2.path / "d" / "a.txt"))
+    sha_a = _copy_trees._hash_file(_copy_trees.fs_path(wt2.path / "d" / "a.txt"))
+    tx_keep = meta2 / "pending" / "resolve-bak-keepdir"
+    tx_keep.mkdir(parents=True, exist_ok=True)
+    _write(
+        tx_keep / "rollback_incomplete.json",
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "d",
+                "merge_id": merge_id2,
+                "choose": "project",
+                "copy_path": str(wt2.path),
+                "target_backup": None,
+                "created_target": None,
+                "sidecar_backups": [],
+                "temp_files": [],
+                "created_children": [
+                    {
+                        "rel": "d/a.txt",
+                        "kind": "file",
+                        "sha256": sha_a,
+                        "dev": st_a.st_dev,
+                        "ino": st_a.st_ino,
+                        **(
+                            {"mode": stat.S_IMODE(st_a.st_mode)}
+                            if sys.platform != "win32"
+                            else {}
+                        ),
+                    }
+                ],
+                "created_dirs": [],
+            }
+        ),
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt2.path)
+    assert not (wt2.path / "d" / "a.txt").exists()
+    assert (wt2.path / "d").is_dir(), "pre-existing empty directory d/ must be preserved on crash recovery"
+    assert not tx_keep.exists()
+
+    # Now remove d/ completely so resolve_conflict creates d/ itself; failing commit must prune created d/.
+    (wt2.path / "d").rmdir()
+    assert not (wt2.path / "d").exists()
+    with monkeypatch.context() as mp:
+        orig_unlink2 = os.unlink
+
+        def fail_unresolved_unlink2(target_path: Any, *args: Any, **kwargs: Any) -> None:
+            if os.fspath(target_path).endswith("unresolved.json"):
+                raise OSError(errno.EIO, "simulated unlink failure 2")
+            orig_unlink2(target_path, *args, **kwargs)
+
+        mp.setattr(os, "unlink", fail_unresolved_unlink2)
+        with pytest.raises(WorktreeError, match="simulated unlink failure 2"):
+            await mgr.resolve_conflict(wt2, "d", choose="project")
+    assert not (wt2.path / "d" / "a.txt").exists()
+    assert not (wt2.path / "d").exists(), "newly created empty directory d/ should be pruned on rollback"
+    await mgr.remove(wt2)
+
+    # 4 & 5. Git remote push indeterminate outcome preservation + uninstalled pending follow-up
+    #        reconciliation before re-push when remote was externally rewound to ancestor D.
+    if not REAL_GIT_TOO_OLD:
+        local, bare, other = _make_repo_with_remote(tmp_path / "r32_git_remote")
+        # 4. Remote accepts first push, then connection drops before ack -> git exits non-zero
+        #    without porcelain '!' rejection. Local ref & pending intent must be preserved so
+        #    retrying detects remote_oid == pending_commit and finishes cleanly.
+        wt_drop = await mgr.create(local, tmp_path / "r32_wts" / "wt_drop", RemoteDefaultBranch(fetch=False))
+        _write(wt_drop.path / "a.txt", "drop-after-accept\nline2\nline3\nline4\nline5\n")
+        orig_git = mgr._git
+        dropped_once = {"done": False}
+
+        async def drop_after_remote_accept(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not dropped_once["done"] and args and args[0] == "push":
+                dropped_once["done"] = True
+                real_res = await orig_git(cwd, *args, **kwargs)
+                assert real_res.ok, real_res.stderr
+                return dataclasses.replace(
+                    real_res,
+                    returncode=128,
+                    stdout=b"",
+                    stderr=b"fatal: connection reset by peer\n",
+                )
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", drop_after_remote_accept)
+            drop_res = await mgr.merge_back(
+                wt_drop, BranchCommit(branch="feat/r32-drop", remote="origin", message="drop push")
+            )
+        assert dropped_once["done"] is True
+        assert drop_res.status == "failed" and "remote outcome unconfirmed" in drop_res.detail
+        remote_oid = _git(bare, "rev-parse", "refs/heads/feat/r32-drop").strip()
+        local_oid = _git(local, "rev-parse", "refs/heads/feat/r32-drop").strip()
+        assert remote_oid and local_oid == remote_oid
+        assert await mgr.has_pending_delivery(wt_drop) is True
+        assert await mgr.remove_if_untouched(wt_drop) == "pending_delivery"
+
+        recovered = await mgr.merge_back(
+            wt_drop, BranchCommit(branch="feat/r32-drop", remote="origin", message="retry drop")
+        )
+        assert recovered.status == "landed" and recovered.commit == remote_oid, recovered.detail
+        assert await mgr.has_pending_delivery(wt_drop) is False
+        assert await mgr.remove_if_untouched(wt_drop) == "removed"
+
+        # 5. Branch delivered A; follow-up C is cancelled before update-ref; remote is rewound to
+        #    ancestor D; user undoes C and retries. Must NOT fast-forward remote back to A; must
+        #    keep pending C intent and report failed until remote matches recorded A.
+        wt_rw = await mgr.create(local, tmp_path / "r32_wts" / "wt_rw", RemoteDefaultBranch(fetch=False))
+        base_d = _git(bare, "rev-parse", "refs/heads/main").strip()
+        _write(wt_rw.path / "a.txt", "commit-a\nline2\nline3\nline4\nline5\n")
+        res_a = await mgr.merge_back(wt_rw, BranchCommit(branch="feat/r32-rw", remote="origin", message="commit A"))
+        assert res_a.status == "landed" and res_a.commit
+        commit_a = res_a.commit
+
+        _write(wt_rw.path / "a.txt", "commit-c-pending\nline2\nline3\nline4\nline5\n")
+        hit_rw = {"done": False}
+
+        async def cancel_rw_update(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not hit_rw["done"] and args and args[0] == "update-ref" and "refs/heads/feat/r32-rw" in args:
+                hit_rw["done"] = True
+                raise asyncio.CancelledError()
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", cancel_rw_update)
+            with pytest.raises(asyncio.CancelledError):
+                await mgr.merge_back(wt_rw, BranchCommit(branch="feat/r32-rw", remote="origin", message="commit C"))
+        assert hit_rw["done"] is True
+        assert await mgr.has_pending_delivery(wt_rw) is True
+
+        # Externally rewind remote branch to ancestor D (base_d).
+        _git(other, "fetch", "-q", "origin")
+        _git(other, "push", "-q", "--force", "origin", f"{base_d}:refs/heads/feat/r32-rw")
+        assert _git(bare, "rev-parse", "refs/heads/feat/r32-rw").strip() == base_d
+
+        # Undo worktree edits back to A and retry -> must refuse to re-push A over D.
+        _write(wt_rw.path / "a.txt", "commit-a\nline2\nline3\nline4\nline5\n")
+        rw_retry = await mgr.merge_back(wt_rw, BranchCommit(branch="feat/r32-rw", remote="origin", message="retry"))
+        assert rw_retry.status == "failed", rw_retry
+        assert "pending commit" in rw_retry.detail
+        assert _git(bare, "rev-parse", "refs/heads/feat/r32-rw").strip() == base_d
+        assert await mgr.has_pending_delivery(wt_rw) is True
+        assert await mgr.remove_if_untouched(wt_rw) == "pending_delivery"
+
+        # Restore remote back to recorded A -> retry confirms A, clears C, and returns unchanged.
+        _git(local, "push", "-q", "origin", f"{commit_a}:refs/heads/feat/r32-rw")
+        ok_clear = await mgr.merge_back(wt_rw, BranchCommit(branch="feat/r32-rw", remote="origin", message="retry"))
+        assert ok_clear.status == "unchanged", ok_clear.detail
+        assert await mgr.has_pending_delivery(wt_rw) is False
+        assert await mgr.remove_if_untouched(wt_rw) == "removed"
+        assert not wt_rw.path.exists()

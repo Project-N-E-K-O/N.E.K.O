@@ -1189,8 +1189,9 @@ class WorktreeManager:
         same worker thread as removal) while holding the lock. Returns
         ``"removed"`` when the worktree was deleted (or already absent),
         ``"record_only"`` when only stale registration/refs/metadata were
-        dropped leaving another's directory intact, or ``"aborted"`` when
-        ``is_untouched`` refused deletion.
+        dropped leaving another's directory intact, ``"pending_delivery"`` when
+        pending delivery or working-copy recovery state blocks auto-expiry, or
+        ``"aborted"`` when ``is_untouched`` refused deletion.
         """
         if worktree.kind == "copy":
             async with self._copy_lock(worktree.repo_root):
@@ -1201,6 +1202,7 @@ class WorktreeManager:
                     token=worktree.token,
                     before_delete=is_untouched,
                     preserve_dir_times=is_untouched is not None,
+                    refuse_pending_recovery=True,
                 )
         async with await self._lock(worktree.repo_root):
             if is_untouched is not None and not await asyncio.to_thread(is_untouched, worktree.path):
@@ -2346,14 +2348,18 @@ class WorktreeManager:
 
         async def _push_owned_branch(
             commit_to_push: str, *, checked_remote_absent: bool = False, create_only: bool = False
-        ) -> tuple[bool, str]:
-            """Push ``ref_name`` to ``remote_name`` without ever clobbering someone else's remote branch."""
+        ) -> tuple[bool, str, bool]:
+            """Push ``ref_name`` to ``remote_name`` without ever clobbering someone else's remote branch.
+
+            Returns ``(ok, detail, definitely_rejected)`` where ``definitely_rejected`` is True only when
+            no push was sent or ``git push --porcelain`` explicitly reported ``ref_name`` as rejected.
+            """
             if not owns_remote_branch or create_only:
                 if not owns_remote_branch and not checked_remote_absent:
                     try:
                         remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
                     except WorktreeError as exc:
-                        return False, str(exc)
+                        return False, str(exc), True
                     if remote_oid is not None:
                         # Recover our own interrupted first push whose delivery note was not finalized yet.
                         if (
@@ -2362,16 +2368,18 @@ class WorktreeManager:
                             and delivery.get("pending_push_target") == push_target
                             and remote_oid == commit_to_push
                         ):
-                            return True, ""
+                            return True, "", False
                         return (
                             False,
                             f"remote branch {target_branch!r} already exists on {remote_name!r} and does not belong to this worktree",
+                            True,
                         )
                 # Atomic create-only push: an empty lease value rejects if the ref is created concurrently,
                 # and pushing the exact commit OID prevents a concurrent local fast-forward from leaking.
                 pushed = await self._git(
                     root,
                     "push",
+                    "--porcelain",
                     "--no-verify",
                     "--no-follow-tags",
                     f"--force-with-lease={ref_name}:",
@@ -2385,6 +2393,7 @@ class WorktreeManager:
                 pushed = await self._git(
                     root,
                     "push",
+                    "--porcelain",
                     "--no-verify",
                     "--no-follow-tags",
                     "--",
@@ -2394,8 +2403,15 @@ class WorktreeManager:
                     timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
                 )
             if not pushed.ok:
-                return False, _failure(f"pushing branch {target_branch} to {remote_name}", pushed.stderr)
-            return True, ""
+                err_msg = _failure(f"pushing branch {target_branch} to {remote_name}", pushed.stderr)
+                if _push_porcelain_definitely_rejected(pushed.stdout, ref_name):
+                    return False, err_msg, True
+                return (
+                    False,
+                    f"{err_msg} (remote outcome unconfirmed; local commit and delivery intent preserved for retry)",
+                    False,
+                )
+            return True, "", False
 
         async def _finish_existing_without_new_commit(
             *,
@@ -2405,10 +2421,96 @@ class WorktreeManager:
         ) -> MergeResult:
             same_owned = owns_existing
             same_branch = delivery.get("branch") == target_branch
-            already_pushed_here = bool(push_target and pushed_targets.get(push_target) == existing_tip)
+            recorded_pushed_here = bool(push_target and pushed_targets.get(push_target) == existing_tip)
+            already_pushed_here = recorded_pushed_here
+            pending_branch = str(delivery.get("pending_branch") or "").strip()
+            pending_commit = str(delivery.get("pending_commit") or "").strip()
+            pending_push_target = str(delivery.get("pending_push_target") or "").strip()
+            uninstalled_pending_same_branch = (
+                pending_branch == target_branch and bool(pending_commit) and existing_tip != pending_commit
+            )
+            unused_pending_branch = False
             live_remote_oid: str | None = None
             checked_live_remote = False
-            if bool(remote_name) and same_owned and existing_tip is not None and already_pushed_here:
+            # Reconcile any uninstalled pending follow-up commit targeting this branch/remote BEFORE
+            # deciding whether to re-push an older local tip, so an externally rewound or changed
+            # remote cannot be fast-forwarded back to an earlier commit while the pending commit's
+            # remote state is unverified.
+            if uninstalled_pending_same_branch:
+                if not pending_push_target:
+                    unused_pending_branch = True
+                elif remote_name and pending_push_target == push_target:
+                    try:
+                        live_remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                    except WorktreeError as exc:
+                        return MergeResult(
+                            "failed",
+                            detail=str(exc),
+                            skipped=result.skipped,
+                            current=current_commit,
+                            result=result.commit,
+                            result_tree=result.tree,
+                            merged_tree=merged_tree_oid,
+                            base=base,
+                            branch=target_branch,
+                            commit=existing_tip or "",
+                            remote=remote_name,
+                        )
+                    checked_live_remote = True
+                    if same_owned and existing_tip is not None and recorded_pushed_here:
+                        if live_remote_oid == existing_tip:
+                            unused_pending_branch = True
+                        else:
+                            remote_desc = (
+                                "is missing"
+                                if live_remote_oid is None
+                                else f"points to {live_remote_oid[:12]}"
+                            )
+                            return MergeResult(
+                                "failed",
+                                detail=(
+                                    f"remote branch {target_branch!r} on {remote_name!r} {remote_desc} "
+                                    f"(expected previously delivered commit {existing_tip[:12]}), "
+                                    f"while pending commit {pending_commit[:12]} is not installed locally; "
+                                    "verify remote delivery state or discard this worktree"
+                                ),
+                                skipped=result.skipped,
+                                current=current_commit,
+                                result=result.commit,
+                                result_tree=result.tree,
+                                merged_tree=merged_tree_oid,
+                                base=base,
+                                branch=target_branch,
+                                commit=existing_tip,
+                                remote=remote_name,
+                            )
+                    elif live_remote_oid is None:
+                        unused_pending_branch = True
+                    else:
+                        return MergeResult(
+                            "failed",
+                            detail=(
+                                f"remote branch {target_branch!r} on {remote_name!r} points to {live_remote_oid[:12]}, "
+                                f"while pending commit {pending_commit[:12]} is not installed locally; "
+                                "verify remote delivery state or discard this worktree"
+                            ),
+                            skipped=result.skipped,
+                            current=current_commit,
+                            result=result.commit,
+                            result_tree=result.tree,
+                            merged_tree=merged_tree_oid,
+                            base=base,
+                            branch=target_branch,
+                            commit=existing_tip or "",
+                            remote=remote_name,
+                        )
+            if (
+                not checked_live_remote
+                and bool(remote_name)
+                and same_owned
+                and existing_tip is not None
+                and already_pushed_here
+            ):
                 try:
                     live_remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
                 except WorktreeError as exc:
@@ -2432,22 +2534,25 @@ class WorktreeManager:
             if needs_push and existing_tip is not None:
                 already_pushed_by_intent = False
                 if not owns_remote_branch:
-                    try:
-                        remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
-                    except WorktreeError as exc:
-                        return MergeResult(
-                            "failed",
-                            detail=str(exc),
-                            skipped=result.skipped,
-                            current=existing_tip,
-                            result=result.commit,
-                            result_tree=result.tree,
-                            merged_tree=merged_tree_oid,
-                            base=base,
-                            branch=target_branch,
-                            commit=existing_tip,
-                            remote=remote_name,
-                        )
+                    if checked_live_remote:
+                        remote_oid = live_remote_oid
+                    else:
+                        try:
+                            remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                        except WorktreeError as exc:
+                            return MergeResult(
+                                "failed",
+                                detail=str(exc),
+                                skipped=result.skipped,
+                                current=existing_tip,
+                                result=result.commit,
+                                result_tree=result.tree,
+                                merged_tree=merged_tree_oid,
+                                base=base,
+                                branch=target_branch,
+                                commit=existing_tip,
+                                remote=remote_name,
+                            )
                     if remote_oid is not None:
                         if (
                             delivery.get("pending_branch") == target_branch
@@ -2497,14 +2602,15 @@ class WorktreeManager:
                             commit=existing_tip,
                             remote=remote_name,
                         )
-                    ok_push, push_err = await _push_owned_branch(
+                    ok_push, push_err, definitely_rejected = await _push_owned_branch(
                         existing_tip,
                         checked_remote_absent=not owns_remote_branch,
                         create_only=checked_live_remote and live_remote_oid is None,
                     )
                     if not ok_push:
-                        with contextlib.suppress(OSError):
-                            await _to_the_end(asyncio.to_thread(_note_delivery, common, worktree.path, delivery))
+                        if definitely_rejected:
+                            with contextlib.suppress(OSError):
+                                await _to_the_end(asyncio.to_thread(_note_delivery, common, worktree.path, delivery))
                         return MergeResult(
                             "failed",
                             detail=push_err,
@@ -2558,9 +2664,6 @@ class WorktreeManager:
                     remote=remote_name,
                 )
             keep_pr_pending_for_verify = pending_after_push and (bool(remote_name) or mark_pr_pending)
-            pending_branch = str(delivery.get("pending_branch") or "").strip()
-            pending_commit = str(delivery.get("pending_commit") or "").strip()
-            pending_push_target = str(delivery.get("pending_push_target") or "").strip()
             pending_branch_matches = (
                 pending_branch == target_branch
                 and bool(pending_commit)
@@ -2570,50 +2673,6 @@ class WorktreeManager:
                     or (already_pushed_here and pending_push_target == push_target)
                 )
             )
-            unused_pending_branch = False
-            if pending_branch == target_branch and pending_commit and existing_tip != pending_commit:
-                if not pending_push_target:
-                    unused_pending_branch = True
-                elif remote_name and pending_push_target == push_target:
-                    if checked_live_remote:
-                        remote_oid = live_remote_oid
-                    else:
-                        try:
-                            remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
-                        except WorktreeError as exc:
-                            return MergeResult(
-                                "failed",
-                                detail=str(exc),
-                                skipped=result.skipped,
-                                current=current_commit,
-                                result=result.commit,
-                                result_tree=result.tree,
-                                merged_tree=merged_tree_oid,
-                                base=base,
-                                branch=target_branch,
-                                commit=existing_tip or "",
-                                remote=remote_name,
-                            )
-                    if remote_oid is None or (same_owned and already_pushed_here and remote_oid == existing_tip):
-                        unused_pending_branch = True
-                    else:
-                        return MergeResult(
-                            "failed",
-                            detail=(
-                                f"remote branch {target_branch!r} on {remote_name!r} points to {remote_oid[:12]}, "
-                                f"while pending commit {pending_commit[:12]} is not installed locally; "
-                                "verify remote delivery state or discard this worktree"
-                            ),
-                            skipped=result.skipped,
-                            current=current_commit,
-                            result=result.commit,
-                            result_tree=result.tree,
-                            merged_tree=merged_tree_oid,
-                            base=base,
-                            branch=target_branch,
-                            commit=existing_tip or "",
-                            remote=remote_name,
-                        )
             if same_owned and existing_tip is not None and (
                 not same_branch
                 or (keep_pr_pending_for_verify and not delivery.get("pr_pending"))
@@ -2916,13 +2975,17 @@ class WorktreeManager:
                 await _to_the_end(asyncio.to_thread(_note_delivery, common, worktree.path, delivery))
 
         if remote_name:
-            # On cancellation or timeout, the remote may already have accepted the ref: keep the
-            # local commit and pending delivery intent intact so a retry can inspect the remote OID
-            # and recover cleanly instead of losing ownership proof. Roll back only on a definite
-            # non-zero git push rejection.
-            ok_push, push_err = await _push_owned_branch(new_commit, checked_remote_absent=not owns_remote_branch)
+            # On cancellation, timeout, or an indeterminate transport failure (e.g. connection drop
+            # after the remote accepted the update), keep the local commit and pending delivery
+            # intent intact so a retry can inspect the remote OID and recover cleanly instead of
+            # losing ownership proof. Roll back only when git push --porcelain explicitly reports
+            # that the remote rejected the ref update (or no push was attempted).
+            ok_push, push_err, definitely_rejected = await _push_owned_branch(
+                new_commit, checked_remote_absent=not owns_remote_branch
+            )
             if not ok_push:
-                await rollback_branch()
+                if definitely_rejected:
+                    await rollback_branch()
                 return MergeResult(
                     "failed",
                     detail=push_err,
@@ -3973,6 +4036,7 @@ class WorktreeManager:
         token: str = "",
         before_delete: Any = None,
         preserve_dir_times: bool = False,
+        refuse_pending_recovery: bool = False,
     ) -> str:
         meta_dir = _copy_trees.copy_meta_dir(path)
         try:
@@ -4003,6 +4067,11 @@ class WorktreeManager:
             raise WorktreeError(
                 f"{path} holds a worktree made after this handle's; it is left: open() it for a handle of its own"
             )
+        if refuse_pending_recovery:
+            has_incomplete = await asyncio.to_thread(_copy_trees._has_incomplete_rollback, meta_dir)
+            has_intent = await asyncio.to_thread(_copy_trees._has_unfinalized_landing_intent, meta_dir, path)
+            if has_incomplete or has_intent:
+                return "pending_delivery"
         exists_now = await asyncio.to_thread(os.path.lexists, _fs(path))
         if exists_now:
             now_id = await asyncio.to_thread(_directory_identity, path)
@@ -5297,6 +5366,24 @@ def _describe_pending_delivery(delivery: Mapping[str, Any]) -> str | None:
 
 def _has_pending_delivery_state(delivery: Mapping[str, Any]) -> bool:
     return _describe_pending_delivery(delivery) is not None
+
+
+def _push_porcelain_definitely_rejected(stdout: bytes, ref_name: str) -> bool:
+    """Return True only when ``git push --porcelain`` explicitly reports ``ref_name`` as rejected."""
+    saw_rejected = False
+    suffix = f":{ref_name}"
+    for line in stdout.decode("utf-8", errors="replace").splitlines():
+        parts = line.split("\t")
+        if len(parts) < 2:
+            continue
+        flag, mapping = parts[0], parts[1]
+        if mapping != ref_name and not mapping.endswith(suffix):
+            continue
+        if flag == "!":
+            saw_rejected = True
+        elif flag in (" ", "+", "-", "*", "="):
+            return False
+    return saw_rejected
 
 
 def _pending_conflict_mismatch(
