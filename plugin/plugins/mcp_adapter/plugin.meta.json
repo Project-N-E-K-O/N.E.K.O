@@ -1757,7 +1757,7 @@
   },
   "schema_version": 5,
   "sdk_version": "0.1.0",
-  "source_bytes": 357579,
+  "source_bytes": 358249,
   "source_files": [
     "__init__.py",
     "chat_schema.py",
@@ -1779,5 +1779,5 @@
     "transport.py",
     "ui/panel.tsx"
   ],
-  "source_sha256": "50688bed990c1db9562c9f721d7876949edfada623bfb6ee2231a233eda8bb1a"
+  "source_sha256": "06d296332c1e510cbed386a463dc46cc7eea6cd69776b51c0d56a506dfe37fd1"
 }

@@ -2631,19 +2631,17 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         
         self.ctx.logger.warning(f"MCP server '{server_name}' disconnected")
         
-        # Update status.
-        self._server_states[server_name] = {
-            **self._server_states.get(server_name, {}),
-            "connected": False,
-            "error": "Connection lost",
-        }
-        
-        # Unregister MCP tools.
-        await self._unregister_mcp_tools(server_name)
-        
-        # Remove from clients.
-        if server_name in self._clients:
-            del self._clients[server_name]
+        lock = self._server_sync_locks.setdefault(server_name, asyncio.Lock())
+        async with lock:
+            if self._shutdown:
+                return
+            self._clients.pop(server_name, None)
+            self._server_states[server_name] = {
+                **self._server_states.get(server_name, {}),
+                "connected": False,
+                "error": "Connection lost",
+            }
+            await self._unregister_mcp_tools(server_name)
         
         # Start a reconnection task if automatic reconnection is enabled.
         if self._auto_reconnect and server_name not in self._reconnect_tasks:
@@ -2926,23 +2924,27 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
     )
     async def disconnect_server(self, server_name: str, **_):
         """Disconnect from the specified MCP server"""
-        if server_name not in self._clients:
-            return Err(SdkError(f"Server '{server_name}' is not connected"))
+        lock = self._server_sync_locks.setdefault(server_name, asyncio.Lock())
+        async with lock:
+            client = self._clients.pop(server_name, None)
+            if client is None:
+                return Err(SdkError(f"Server '{server_name}' is not connected"))
 
-        self._cancel_reconnect_task(server_name)
-        
-        # Unregister MCP tools.
-        await self._unregister_mcp_tools(server_name)
-        
-        # Disconnect.
-        client = self._clients.pop(server_name)
+            self._cancel_reconnect_task(server_name)
+
+            # Unregister MCP tools under the same per-server sync lock after removing
+            # the client so any queued ``notifications/tools/list_changed`` refresh
+            # sees the server is disconnected and cannot re-register stale tools.
+            await self._unregister_mcp_tools(server_name)
+
+            # Update status before releasing the lock so stale refreshes cannot clobber it.
+            self._server_states[server_name] = {
+                "connected": False,
+                "disconnected_manually": True,
+            }
+
+        # Close transport outside the sync lock so transport teardown cannot deadlock callbacks.
         await client.disconnect()
-        
-        # Update status.
-        self._server_states[server_name] = {
-            "connected": False,
-            "disconnected_manually": True,
-        }
 
         return Ok({"message": f"Disconnected from server '{server_name}'"})
 
@@ -3278,9 +3280,12 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
 
                 self._cancel_connect_task(name)
                 self._cancel_reconnect_task(name)
-                if name in self._clients:
-                    await self._unregister_mcp_tools(name)
-                    client = self._clients.pop(name)
+                lock = self._server_sync_locks.setdefault(name, asyncio.Lock())
+                async with lock:
+                    client = self._clients.pop(name, None)
+                    if client is not None:
+                        await self._unregister_mcp_tools(name)
+                if client is not None:
                     await client.disconnect()
 
                 # Remove from configuration.

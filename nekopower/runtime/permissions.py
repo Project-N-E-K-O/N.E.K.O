@@ -185,6 +185,43 @@ _WRAPPER_VALUE_FLAGS: dict[str, frozenset[str]] = {
     ),
 }
 _SENSITIVE_HOME_DIRS: tuple[str, ...] = (".ssh", ".aws", ".gnupg")
+# Git global options that consume the following token as their value when written
+# without ``=`` (from ``git -h`` / ``git(1)``).
+_GIT_GLOBAL_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "-C",
+        "-c",
+        "--git-dir",
+        "--work-tree",
+        "--namespace",
+        "--super-prefix",
+        "--config-env",
+        "--attr-source",
+    }
+)
+# Git global options that print help/version/path metadata and exit without
+# running any following subcommand.
+_GIT_GLOBAL_INFO_FLAGS: frozenset[str] = frozenset(
+    {
+        "-h",
+        "--help",
+        "-v",
+        "--version",
+        "--exec-path",
+        "--html-path",
+        "--man-path",
+        "--info-path",
+    }
+)
+_GIT_PUSH_VALUE_FLAGS: frozenset[str] = frozenset(
+    {
+        "-o",
+        "--push-option",
+        "--receive-pack",
+        "--exec",
+        "--repo",
+    }
+)
 
 
 def _strip_outer_quotes(token: str) -> str:
@@ -193,14 +230,40 @@ def _strip_outer_quotes(token: str) -> str:
     return token
 
 
-def _split_segment_tokens(segment: str, *, posix: bool) -> list[str]:
+def _split_segment_tokens(segment: str, *, posix: bool, strip_quotes: bool = True) -> list[str]:
     try:
         raw_tokens = shlex.split(segment, posix=posix)
     except ValueError:
         raw_tokens = segment.split()
-    if posix:
+    if posix or not strip_quotes:
         return [tok for tok in raw_tokens if tok]
     return [_strip_outer_quotes(tok) for tok in raw_tokens if _strip_outer_quotes(tok)]
+
+
+def _split_unquoted_commas(token: str) -> list[str]:
+    """Split a PowerShell argument on unquoted commas and strip outer quotes per element."""
+    parts: list[str] = []
+    buf: list[str] = []
+    quote: str | None = None
+    for ch in token:
+        if quote is not None:
+            buf.append(ch)
+            if ch == quote:
+                quote = None
+        elif ch in ("'", '"'):
+            quote = ch
+            buf.append(ch)
+        elif ch == ",":
+            piece = _strip_outer_quotes("".join(buf).strip())
+            if piece:
+                parts.append(piece)
+            buf = []
+        else:
+            buf.append(ch)
+    piece = _strip_outer_quotes("".join(buf).strip())
+    if piece:
+        parts.append(piece)
+    return parts
 
 
 def _is_broad_delete_target(raw_target: str, resolved_home: str | None) -> bool:
@@ -221,14 +284,15 @@ def _is_broad_delete_target(raw_target: str, resolved_home: str | None) -> bool:
     return False
 
 
-def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None, *, posix: bool = True) -> bool:
+def _unwrap_command_tokens(tokens: list[str], *, posix: bool = True) -> tuple[str, list[str]] | None:
+    """Strip common shell prefix wrappers and env assignments, returning ``(cmd, args)``."""
     if not tokens:
-        return False
+        return None
     tokens = list(tokens)
     split_budget = 4
     idx = 0
     while idx < len(tokens):
-        tok = tokens[idx]
+        tok = tokens[idx] if posix else _strip_outer_quotes(tokens[idx])
         low = tok.lower()
         if low in _CMD_PREFIX_WRAPPERS:
             wrapper = low
@@ -237,7 +301,7 @@ def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None, *, 
             # Consume wrapper flags (and option-arguments like ``sudo -u root``)
             # before inspecting the wrapped executable name.
             while idx < len(tokens):
-                next_tok = tokens[idx]
+                next_tok = tokens[idx] if posix else _strip_outer_quotes(tokens[idx])
                 if next_tok == "--":
                     idx += 1
                     break
@@ -248,13 +312,13 @@ def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None, *, 
                     and ("v" in next_tok[1:] or "V" in next_tok[1:])
                 ):
                     # ``command -v`` / ``command -V`` only queries command resolution.
-                    return False
+                    return None
                 if wrapper == "env" and split_budget > 0:
                     split_arg: str | None = None
                     consume = 0
                     if next_tok in ("-S", "--split-string"):
                         if idx + 1 < len(tokens):
-                            split_arg = tokens[idx + 1]
+                            split_arg = tokens[idx + 1] if posix else _strip_outer_quotes(tokens[idx + 1])
                             consume = 2
                     elif next_tok.startswith("--split-string="):
                         split_arg = next_tok.split("=", 1)[1]
@@ -272,12 +336,12 @@ def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None, *, 
                                     split_arg = tail
                                     consume = 1
                                 elif idx + 1 < len(tokens):
-                                    split_arg = tokens[idx + 1]
+                                    split_arg = tokens[idx + 1] if posix else _strip_outer_quotes(tokens[idx + 1])
                                     consume = 2
                                 break
                     if split_arg is not None:
                         split_budget -= 1
-                        expanded = _split_segment_tokens(split_arg, posix=posix)
+                        expanded = _split_segment_tokens(split_arg, posix=posix, strip_quotes=posix)
                         tokens = [*tokens[:idx], *expanded, *tokens[idx + consume :]]
                         continue
                 if next_tok in value_flags:
@@ -293,18 +357,23 @@ def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None, *, 
             continue
         break
     if idx >= len(tokens):
-        return False
-    cmd = re.split(r"[/\\]", tokens[idx])[-1].lower()
+        return None
+    head = tokens[idx] if posix else _strip_outer_quotes(tokens[idx])
+    cmd = re.split(r"[/\\]", head)[-1].lower()
     if cmd.endswith(".exe"):
         cmd = cmd[:-4]
+    return cmd, tokens[idx + 1 :]
+
+
+def _segment_is_destructive_rm(cmd: str, args: list[str], resolved_home: str | None, *, posix: bool = True) -> bool:
     if cmd not in _RM_CMD_NAMES:
         return False
-    args = tokens[idx + 1 :]
     recursive = False
     force = False
     targets: list[str] = []
     end_of_flags = False
-    for arg in args:
+    for raw_arg in args:
+        arg = raw_arg if posix else _strip_outer_quotes(raw_arg)
         if not end_of_flags and arg == "--":
             end_of_flags = True
             continue
@@ -315,9 +384,13 @@ def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None, *, 
             elif low in ("--force", "-force", "-f"):
                 force = True
             elif low.startswith(("-path:", "-path=", "-literalpath:", "-literalpath=")):
-                _, _, rhs = arg.partition(":" if ":" in arg.split("=", 1)[0] else "=")
+                src = raw_arg if not posix else arg
+                _, _, rhs = src.partition(":" if ":" in src.split("=", 1)[0] else "=")
                 if rhs:
-                    targets.append(_strip_outer_quotes(rhs))
+                    if not posix:
+                        targets.extend(_split_unquoted_commas(rhs))
+                    else:
+                        targets.append(_strip_outer_quotes(rhs))
             elif low.startswith("-") and not low.startswith("--") and not low.startswith("-path") and not low.startswith("-literalpath"):
                 flags = low[1:]
                 if "r" in flags:
@@ -333,11 +406,89 @@ def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None, *, 
             if flag in ("q", "f"):
                 force = True
                 continue
-        targets.append(arg)
+        if not posix:
+            targets.extend(_split_unquoted_commas(raw_arg))
+        else:
+            targets.append(arg)
     return recursive and force and any(_is_broad_delete_target(target, resolved_home) for target in targets)
 
 
-def _destructive_rm_reason(command: str, *, shell: str | None = None) -> str | None:
+def _segment_destructive_git_reason(cmd: str, args: list[str]) -> str | None:
+    """Inspect a git command after skipping global options (``-C``, ``-c``, ``--git-dir``, etc.)."""
+    if cmd != "git":
+        return None
+    idx = 0
+    while idx < len(args):
+        tok = args[idx]
+        if tok == "--" or tok in _GIT_GLOBAL_INFO_FLAGS:
+            return None
+        if tok in _GIT_GLOBAL_VALUE_FLAGS:
+            idx += 2
+            continue
+        if tok.startswith("-"):
+            idx += 1
+            continue
+        break
+    if idx >= len(args):
+        return None
+    subcmd = args[idx].lower()
+    sub_args = args[idx + 1 :]
+    if subcmd == "reset":
+        skip_next = False
+        for arg in sub_args:
+            if skip_next:
+                skip_next = False
+                continue
+            if arg == "--":
+                break
+            low = arg.lower()
+            if low == "--pathspec-from-file":
+                skip_next = True
+                continue
+            if low == "--hard":
+                return "git reset --hard discards uncommitted work"
+        return None
+    if subcmd == "push":
+        has_force = False
+        has_force_with_lease = False
+        skip_next = False
+        for arg in sub_args:
+            if skip_next:
+                skip_next = False
+                continue
+            if arg == "--":
+                break
+            low = arg.lower()
+            if low in _GIT_PUSH_VALUE_FLAGS:
+                skip_next = True
+                continue
+            if low == "--force-with-lease" or low.startswith("--force-with-lease="):
+                has_force_with_lease = True
+                continue
+            if low == "--no-force-with-lease":
+                has_force_with_lease = False
+                continue
+            if low == "--no-force":
+                has_force = False
+                continue
+            if low == "--force":
+                has_force = True
+                continue
+            if low.startswith("-") and not low.startswith("--"):
+                # Scan short flags left-to-right; stop if ``-o`` consumes the
+                # remainder of the token as a push option value.
+                for ch in low[1:]:
+                    if ch == "o":
+                        break
+                    if ch == "f":
+                        has_force = True
+                        break
+        if has_force and not has_force_with_lease:
+            return "git force push without --force-with-lease"
+    return None
+
+
+def _destructive_segment_reason(command: str, *, shell: str | None = None) -> str | None:
     try:
         resolved_home = os.path.normcase(os.path.realpath(Path.home()))
     except (RuntimeError, OSError):
@@ -359,10 +510,18 @@ def _destructive_rm_reason(command: str, *, shell: str | None = None) -> str | N
             stripped = segment.strip()
             if not stripped:
                 continue
-            if _segment_is_destructive_rm(
-                _split_segment_tokens(stripped, posix=posix_mode), resolved_home, posix=posix_mode
-            ):
+            unwrapped = _unwrap_command_tokens(
+                _split_segment_tokens(stripped, posix=posix_mode, strip_quotes=posix_mode), posix=posix_mode
+            )
+            if unwrapped is None:
+                continue
+            cmd, args = unwrapped
+            if _segment_is_destructive_rm(cmd, args, resolved_home, posix=posix_mode):
                 return "recursive force deletion targeting root, drive, home, or wildcard"
+            git_args = args if posix_mode else [_strip_outer_quotes(arg) for arg in args]
+            git_reason = _segment_destructive_git_reason(cmd, git_args)
+            if git_reason is not None:
+                return git_reason
     return None
 
 
@@ -371,9 +530,9 @@ def is_destructive_command(command: str, *, shell: str | None = None) -> str | N
     text = command.strip()
     if not text:
         return None
-    rm_reason = _destructive_rm_reason(text, shell=shell)
-    if rm_reason is not None:
-        return rm_reason
+    segment_reason = _destructive_segment_reason(text, shell=shell)
+    if segment_reason is not None:
+        return segment_reason
     for pattern, reason in _DESTRUCTIVE_COMMAND_PATTERNS:
         if pattern.search(text):
             return reason

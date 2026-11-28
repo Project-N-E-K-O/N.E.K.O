@@ -7,7 +7,7 @@ from pathlib import Path
 import pytest
 import aiohttp
 
-from plugin.plugins.mcp_adapter import MCPAdapterPlugin, MCPClient, MCPServerConfig
+from plugin.plugins.mcp_adapter import MCPAdapterPlugin, MCPClient, MCPServerConfig, MCPTool
 from plugin.plugins.mcp_adapter.invoker import MCPPluginInvoker
 from plugin.plugins.mcp_adapter.normalizer import MCPRequestNormalizer
 from plugin.plugins.mcp_adapter.router import MCPRouteEngine
@@ -1402,3 +1402,50 @@ async def test_set_chat_injection_fails_and_rolls_back_when_no_free_llm_tool_nam
     assert plugin.ctx._effective_config["mcp_servers"]["example"]["inject_to_chat"] is False
     assert plugin._chat_tools == {}
     assert plugin._pending_chat_tools == {}
+
+
+@pytest.mark.asyncio
+async def test_mcp_disconnect_server_blocks_queued_list_changed_reregistration() -> None:
+    """A queued ``list_changed`` refresh must not re-register tools after ``disconnect_server``."""
+    plugin = MCPAdapterPlugin(_Ctx())
+    tool = MCPTool(name="ping", description="v1", input_schema={"type": "object"}, server_name="srv")
+    unreg_started = asyncio.Event()
+    allow_unreg_finish = asyncio.Event()
+    registered: set[str] = {"mcp_srv_ping"}
+
+    class _FakeClient:
+        connected = True
+        tools = [tool]
+
+        async def disconnect(self) -> None:
+            self.connected = False
+
+    class _FakeRouteEngine:
+        async def unregister_server_tools(self, server_name: str) -> int:
+            unreg_started.set()
+            await allow_unreg_finish.wait()
+            registered.clear()
+            return 1
+
+        async def sync_server_tools(self, server_name: str, client) -> int:
+            for item in client.tools:
+                registered.add(f"mcp_{server_name}_{item.name}")
+            return len(client.tools)
+
+    client = _FakeClient()
+    plugin._clients["srv"] = client  # type: ignore[assignment]
+    plugin._route_engine = _FakeRouteEngine()  # type: ignore[assignment]
+
+    disconnect_task = asyncio.create_task(plugin.disconnect_server("srv"))
+    await unreg_started.wait()
+    refresh_task = asyncio.create_task(plugin._on_server_tools_changed("srv", client))  # type: ignore[arg-type]
+    await asyncio.sleep(0)
+    allow_unreg_finish.set()
+
+    result = await disconnect_task
+    await refresh_task
+
+    assert isinstance(result, Ok)
+    assert "srv" not in plugin._clients
+    assert registered == set()
+    assert plugin._server_states["srv"]["connected"] is False

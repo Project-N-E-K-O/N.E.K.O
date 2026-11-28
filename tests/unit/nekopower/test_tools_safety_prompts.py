@@ -1622,6 +1622,28 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
     assert is_destructive_command("env -S 'rm -rf \"${HOME}\"'", shell="bash") is not None
     assert is_destructive_command("env --split-string='rm -rf \"${HOME}\"'", shell="bash") is not None
     assert is_destructive_command("command -v rm -rf /", shell="bash") is None
+    # Git global options (-C, -c, --git-dir, --work-tree, --no-pager) before reset --hard / push --force.
+    assert is_destructive_command("git -C /path/to/repo reset --hard", shell="bash") is not None
+    assert is_destructive_command("git -C/path/to/repo reset HEAD~1 --hard", shell="bash") is not None
+    assert is_destructive_command(r'git -C "C:\My Repo" reset --hard', shell="pwsh") is not None
+    assert is_destructive_command("git --git-dir /repo/.git --work-tree /repo push --force origin main") is not None
+    assert is_destructive_command("git -c advice.detachedHead=false -C /repo push -uf origin main") is not None
+    assert is_destructive_command("sudo git -C /repo reset --hard", shell="bash") is not None
+    assert is_destructive_command("git -C /repo push --force-with-lease origin main") is None
+    assert is_destructive_command("git -C /repo push --force-with-lease --no-force-with-lease --force") is not None
+    assert is_destructive_command("git -C /repo push -oforce origin main") is None
+    assert is_destructive_command("git -C /repo reset --soft HEAD~1") is None
+    assert is_destructive_command("git --help reset --hard") is None
+    git_req = classify("bash", {"command": "git -C /path/to/repo reset --hard"}, workdir=tmp_path)
+    assert git_req is not None and git_req.high_risk_reason is not None
+    # PowerShell unquoted comma array targets split cleanly while quoted commas stay literal.
+    assert is_destructive_command(r"Remove-Item -Recurse -Force -Path $HOME,./cache", shell="pwsh") is not None
+    assert is_destructive_command(r"Remove-Item -Recurse -Force -Path:$HOME,./cache", shell="pwsh") is not None
+    assert is_destructive_command(r'Remove-Item -Recurse -Force "$HOME",./cache', shell="pwsh") is not None
+    assert is_destructive_command(r"Remove-Item -Recurse -Force $HOME, ./cache", shell="pwsh") is not None
+    assert is_destructive_command(r'Remove-Item -Recurse -Force -Path "$HOME,./cache"', shell="pwsh") is None
+    assert is_destructive_command(r"Remove-Item -Recurse -Force ./build,./dist", shell="pwsh") is None
+    assert is_destructive_command('rm -rf "$HOME,./cache"', shell="bash") is None
     minmax_schema = _schema(
         {
             "input_schema": {
