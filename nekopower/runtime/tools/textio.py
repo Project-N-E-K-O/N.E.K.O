@@ -322,7 +322,16 @@ def write_bytes_atomic(
         if expected_sha256 is not None:
             digest = hashlib.sha256()
             try:
-                with path.open("rb") as current_handle:
+                open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+                fd = os.open(path, open_flags)
+                try:
+                    cur_stat = os.fstat(fd)
+                    if not stat.S_ISREG(cur_stat.st_mode):
+                        raise ToolError(f'cannot write "{display}": target is no longer a regular file')
+                except Exception:
+                    os.close(fd)
+                    raise
+                with os.fdopen(fd, "rb") as current_handle:
                     while chunk := current_handle.read(65536):
                         digest.update(chunk)
                 current_hex = digest.hexdigest()

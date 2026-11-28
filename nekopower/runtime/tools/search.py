@@ -384,26 +384,30 @@ def glob_files(
                 scandir_iter = os.scandir(directory)
             except OSError:
                 continue
-            with scandir_iter as entries:
-                for entry_idx, entry in enumerate(entries):
-                    if entry_idx % 64 == 0:
-                        budget.check()
-                    name = entry.name
-                    try:
-                        if _entry_is_link(entry):
+            try:
+                with scandir_iter as entries:
+                    for entry_idx, entry in enumerate(entries):
+                        if entry_idx % 64 == 0:
+                            budget.check()
+                        name = entry.name
+                        try:
+                            if _entry_is_link(entry):
+                                continue
+                            if entry.is_dir(follow_symlinks=False):
+                                if name in VCS_DIRECTORIES:
+                                    continue
+                                pending.append((Path(entry.path), f"{prefix}{name}/"))
+                            elif entry.is_file(follow_symlinks=False):
+                                relative = f"{prefix}{name}"
+                                if not _glob_matches(matcher, relative, budget):
+                                    continue
+                                modified = entry.stat(follow_symlinks=False).st_mtime_ns
+                                matched.append((modified, relative, Path(entry.path)))
+                        except OSError:
                             continue
-                        if entry.is_dir(follow_symlinks=False):
-                            if name in VCS_DIRECTORIES:
-                                continue
-                            pending.append((Path(entry.path), f"{prefix}{name}/"))
-                        elif entry.is_file(follow_symlinks=False):
-                            relative = f"{prefix}{name}"
-                            if not _glob_matches(matcher, relative, budget):
-                                continue
-                            modified = entry.stat(follow_symlinks=False).st_mtime_ns
-                            matched.append((modified, relative, Path(entry.path)))
-                    except OSError:
-                        continue
+            except OSError:
+                # Skip directories whose iteration fails mid-scan without discarding prior results.
+                continue
     except _Stopped:
         if allow_partial and not budget.stop.is_set() and matched:
             results.timed_out = True
@@ -631,7 +635,17 @@ def _search_file_multiline(
                 out.multiline_skipped_large = True
                 return 0
             payload = raw[bom_len:] if bom_len else raw
-            text = payload.decode(bom_encoding, errors="replace").replace("\r\n", "\n")
+            if bom_len:
+                text = payload.decode(bom_encoding, errors="replace").replace("\r\n", "\n")
+            else:
+                try:
+                    text = payload.decode("utf-8").replace("\r\n", "\n")
+                except UnicodeDecodeError:
+                    legacy = textio.detect_legacy_encoding(payload)
+                    if legacy is not None:
+                        text = payload.decode(legacy, errors="replace").replace("\r\n", "\n")
+                    else:
+                        text = payload.decode("utf-8", errors="replace").replace("\r\n", "\n")
             line_starts = [0]
             pos = 0
             while True:
@@ -1066,6 +1080,8 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
             warnings.append(
                 "Output cap reached; showing partial matches. Narrow pattern, path, or include."
             )
+        if multiline and context_lines > 0 and output_mode == "content":
+            warnings.append("Note: context lines are not included when multiline=true.")
         warning_prefix = "\n".join(warnings)
 
         if output_mode == "files_with_matches":
@@ -1124,6 +1140,16 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
                     seen_real += 1
                     if seen_real > offset:
                         effective_matches.append(m)
+                    elif context_lines > 0:
+                        nums = retained_lines_by_path.get(m.path)
+                        if nums:
+                            pos = bisect.bisect_left(nums, m.line_number)
+                            near_right = pos < len(nums) and abs(nums[pos] - m.line_number) <= context_lines
+                            near_left = pos > 0 and abs(nums[pos - 1] - m.line_number) <= context_lines
+                            if near_right or near_left:
+                                effective_matches.append(
+                                    GrepMatch(m.path, m.line_number, m.line, m.column, is_context=True)
+                                )
                 elif context_lines > 0:
                     nums = retained_lines_by_path.get(m.path)
                     if nums:

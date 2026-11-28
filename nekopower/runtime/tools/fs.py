@@ -396,16 +396,35 @@ def _read_stream_window(
         total = 0
         # Use newline="\n" so lone CR bytes do not split lines, matching textio.split_lines,
         # and errors="strict" so undecodable bytes raise a clean ToolError instead of U+FFFD.
+        # Enforce input_max_bytes on pass 2 as well via a bounded wrapper in case the file
+        # grew between pass 1 and pass 2.
+        class _BoundedRawReader(io.RawIOBase):
+            def __init__(self, backing: Any, limit_bytes: int) -> None:
+                self._backing = backing
+                self._limit = limit_bytes
+                self._seen = 0
+
+            def readable(self) -> bool:
+                return True
+
+            def readinto(self, b: bytearray | memoryview) -> int:
+                n = self._backing.readinto(b)
+                if n is None:
+                    return 0
+                self._seen += n
+                if self._seen > self._limit:
+                    raise ToolError(f'cannot read "{display}": exceeds the {input_max_bytes}-byte limit')
+                return n
+
         try:
-            with open(
-                raw_handle.fileno(),
-                mode="r",
+            bounded_text = io.TextIOWrapper(
+                io.BufferedReader(_BoundedRawReader(raw_handle, max(0, input_max_bytes - bom_len))),
                 encoding=encoding,
                 errors="strict",
                 newline="\n",
-                closefd=False,
-            ) as reader:
-                for line in reader:
+            )
+            try:
+                for line in bounded_text:
                     total += 1
                     if total < offset:
                         continue
@@ -426,6 +445,12 @@ def _read_stream_window(
                     if line_cut:
                         any_line_truncated = True
                     selected.append((total, clean))
+            finally:
+                # Detach so closing the wrapper does not close raw_handle prematurely.
+                try:
+                    bounded_text.detach()
+                except ValueError:
+                    pass
         except UnicodeDecodeError as exc:
             raise ToolError(f'cannot read "{display}": invalid {encoding} text') from exc
     if not truncated and offset > total and not (total == 0 and offset == 1):
@@ -542,18 +567,24 @@ def write_file(path: Path, content: str, *, file_state: FileStateTracker | None 
         raise ToolError(f'cannot write "{display}": not a regular file')
     existed = path.exists()
     expected_sha256: str | None = None
-    if existed and file_state is not None:
-        if file_state.check_stale(path):
-            raise ToolError(
-                f'cannot write "{display}": file was modified externally since you last read it; '
-                "read it again before overwriting"
-            )
+    if file_state is not None:
         recorded = file_state.get(path)
-        if recorded is not None:
-            # Partial reads still record the full-file SHA-256 so external
-            # modifications are caught, without blocking full-file overwrites
-            # on large files (>50 KB / >2000 lines) that cannot be read in one shot.
-            expected_sha256 = recorded.sha256
+        if not existed and recorded is not None:
+            raise ToolError(
+                f'cannot write "{display}": file was deleted externally since you last read it; '
+                "verify before recreating"
+            )
+        if existed:
+            if file_state.check_stale(path):
+                raise ToolError(
+                    f'cannot write "{display}": file was modified externally since you last read it; '
+                    "read it again before overwriting"
+                )
+            if recorded is not None:
+                # Partial reads still record the full-file SHA-256 so external
+                # modifications are caught, without blocking full-file overwrites
+                # on large files (>50 KB / >2000 lines) that cannot be read in one shot.
+                expected_sha256 = recorded.sha256
     # A new file, or one that is not readable as text (binary, unknown
     # encoding, too large), gets plain UTF-8 exactly as the model wrote it.
     data = content.encode("utf-8", errors="replace")

@@ -750,10 +750,10 @@ _PROTECTED_DIALOG_TITLE_SUBSTRINGS: tuple[str, ...] = (
     *_HARD_PROTECTED_DIALOG_TITLE_SUBSTRINGS,
     *_NEKO_SELF_WINDOW_TITLE_SUBSTRINGS,
 )
-_FOCUS_SWITCH_CHORDS: frozenset[frozenset[str]] = frozenset(
+_FOCUS_SWITCH_CHORDS: frozenset[tuple[str, ...]] = frozenset(
     {
-        frozenset({"alt", "tab"}),
-        frozenset({"alt", "shift", "tab"}),
+        ("alt", "tab"),
+        ("alt", "shift", "tab"),
     }
 )
 _PASSWORD_MANAGER_TITLE_SUBSTRINGS: tuple[str, ...] = (
@@ -1269,7 +1269,7 @@ class Desktop:
         known = getattr(gui._backend, "KEYBOARD_KEYS", None)
         keys = parse_keys(arguments.get("keys"), set(known) if known else None)
         hold = _number(arguments, "hold_seconds", 0.0, 0.0, HOLD_MAX_SECONDS)
-        allow_focus_switch = hold == 0.0 and frozenset(keys) in _FOCUS_SWITCH_CHORDS
+        allow_focus_switch = hold == 0.0 and tuple(keys) in _FOCUS_SWITCH_CHORDS
         self._guard_active_window(allow_neko_focus_away=allow_focus_switch)
         gui.press(keys, hold)
         held = f" and held it {hold:g} s" if hold > 0 else ""

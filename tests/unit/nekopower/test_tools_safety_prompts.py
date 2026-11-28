@@ -1205,13 +1205,15 @@ async def test_round4_regressions_union_intersection_stream_gbk_permissions_and_
     gctx = _make_ctx(tmp_path)
     grep_tool = {t.name: t for t in build_search_tools(gctx, tool_texts.DSH_TOOL_SCHEMAS)}["grep"]
     g_res = await grep_tool.execute("g1", {"pattern": "HIT", "path": str(gfile), "context": 1, "offset": 1}, None, None)
+    out_lines = g_res.text.splitlines()
     assert "HIT1" not in g_res.text
-    assert "HIT2" in g_res.text
-    assert "d" in g_res.text and "e" in g_res.text
+    assert "Line 5 (context): d" in out_lines
+    assert "Line 6: HIT2" in out_lines
+    assert "Line 7 (context): e" in out_lines
     assert "offset 1 of 2 total matches" in g_res.text
 
     # 9) Desktop guard blocks clicking/typing into N.E.K.O. windows, while allowing
-    #    clicking a verified safe target window and Alt+Tab when N.E.K.O. is foreground.
+    #    clicking a verified safe target window and ordered Alt+Tab (not Tab+Alt).
     clicked: list[tuple[int, int]] = []
     pressed: list[list[str]] = []
 
@@ -1246,9 +1248,11 @@ async def test_round4_regressions_union_intersection_stream_gbk_permissions_and_
     )
     desk_safe_click.act("click", {"x": 200, "y": 200})
     assert len(clicked) == 1
-    # Alt+Tab while N.E.K.O. Chat is foreground succeeds, while Enter is still blocked.
+    # Ordered Alt+Tab while N.E.K.O. Chat is foreground succeeds; Tab+Alt and Enter are blocked.
     desk_safe_click.act("key", {"keys": "alt+tab"})
-    assert pressed
+    assert ["alt", "tab"] in pressed
+    with pytest.raises(DesktopActionError, match="protected window"):
+        desk_safe_click.act("key", {"keys": "tab+alt"})
     with pytest.raises(DesktopActionError, match="protected window"):
         desk_safe_click.act("key", {"keys": "enter"})
     # Alt+Tab while KeePassXC is foreground remains blocked.
@@ -1328,21 +1332,26 @@ async def test_round5_regressions_gateway_refcount_partial_write_parent_spill_an
 
     gw._get_client = fake_get_client  # type: ignore[method-assign]
     call_task = asyncio.create_task(gw.call("slow_tool", {}))
-    await asyncio.wait_for(call_entered.wait(), timeout=2.0)
-    # Concurrent tools/list triggers ReadError -> retires c1, retries on c2.
-    listed = await gw.list_tools()
-    assert listed == []
-    assert gw._client is c2
-    # c1 must STILL be open while slow_tool is in flight!
-    assert c1.closed is False
-    release_call.set()
-    call_result = await asyncio.wait_for(call_task, timeout=2.0)
-    assert call_result.text == "done"
-    assert seen_call_timeouts == [None]
-    # Once slow_tool finishes, retired c1 is automatically closed.
-    assert c1.closed is True
-    assert "c1" in closed_clients
-    await gw.aclose()
+    try:
+        await asyncio.wait_for(call_entered.wait(), timeout=2.0)
+        # Concurrent tools/list triggers ReadError -> retires c1, retries on c2.
+        listed = await asyncio.wait_for(gw.list_tools(), timeout=2.0)
+        assert listed == []
+        assert gw._client is c2
+        # c1 must STILL be open while slow_tool is in flight!
+        assert c1.closed is False
+        release_call.set()
+        call_result = await asyncio.wait_for(call_task, timeout=2.0)
+        assert call_result.text == "done"
+        assert seen_call_timeouts == [None]
+        # Once slow_tool finishes, retired c1 is automatically closed.
+        assert c1.closed is True
+        assert "c1" in closed_clients
+    finally:
+        if not call_task.done():
+            call_task.cancel()
+            await asyncio.gather(call_task, return_exceptions=True)
+        await gw.aclose()
 
     # 2) Large file windowed read followed by write_file succeeds when unmodified,
     #    and still refuses if externally modified after the windowed read.
@@ -1399,11 +1408,14 @@ async def test_round5_regressions_gateway_refcount_partial_write_parent_spill_an
     assert set(ref_schema["properties"]) == {"url", "path", "extra"}
     assert "url" in ref_schema.get("required", [])
 
+    import copy
+
     ext_raw = {
         "type": "object",
         "allOf": [{"$ref": "https://example.com/external.json"}],
     }
-    assert _schema({"input_schema": ext_raw}) == ext_raw
+    ext_expected = copy.deepcopy(ext_raw)
+    assert _schema({"input_schema": ext_raw}) == ext_expected
 
 
 def test_round6_regressions_omitting_anyof_bool_subschemas_json_equal_and_dir2_parity(
@@ -1468,3 +1480,37 @@ def test_round6_regressions_omitting_anyof_bool_subschemas_json_equal_and_dir2_p
     assert fresh.read_bytes() == b"complete"
     long_target = tmp_path / ("a" * 240 + ".txt")
     assert len(textio._sibling_temp_path(long_target).name) < 64
+
+    # 6) Round 8 quick wins: wrapper flags, POSIX line continuation, deleted-after-read guard,
+    #    boolean property union, and patternProperties preservation.
+    assert is_destructive_command('command -p rm -rf "$HOME"', shell="bash") is not None
+    assert is_destructive_command('rm -r \\\n  -f "$HOME"', shell="bash") is not None
+    deleted = tmp_path / "gone.txt"
+    deleted.write_text("v1\n", encoding="utf-8")
+    del_tracker = FileStateTracker()
+    read_file(deleted, offset=1, limit=10, file_state=del_tracker)
+    deleted.unlink()
+    with pytest.raises(ToolError, match="deleted externally"):
+        write_file(deleted, "recreated\n", file_state=del_tracker)
+    bool_prop = _schema(
+        {
+            "input_schema": {
+                "anyOf": [
+                    {"type": "object", "properties": {"p": False}},
+                    {"type": "object", "properties": {"p": {"type": "string"}}},
+                ]
+            }
+        }
+    )
+    assert bool_prop["properties"]["p"] == {"type": "string"}
+    pat_schema = _schema(
+        {
+            "input_schema": {
+                "type": "object",
+                "patternProperties": {"^x_": {"type": "string"}},
+                "additionalProperties": False,
+                "allOf": [{}],
+            }
+        }
+    )
+    assert pat_schema["patternProperties"] == {"^x_": {"type": "string"}}

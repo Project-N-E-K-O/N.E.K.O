@@ -262,6 +262,12 @@ def _merge_union_property(existing: Any, incoming: Any) -> Any:
     """Merge two alternative definitions for the same property across ``anyOf``/``oneOf`` branches."""
     if _json_equal(existing, incoming):
         return existing
+    if existing is True or incoming is True:
+        return True
+    if existing is False:
+        return incoming
+    if incoming is False:
+        return existing
     if not isinstance(existing, dict) or not isinstance(incoming, dict):
         return existing
     # Collapse compatible same-type const/enum variants when BOTH alternatives
@@ -321,6 +327,11 @@ def _merge_intersection_property(existing: Any, incoming: Any) -> Any:
     if _json_equal(existing, incoming):
         return existing
     if not isinstance(existing, dict) or not isinstance(incoming, dict):
+        return {"allOf": [existing, incoming]}
+    # Preserve property-level allOf when scoped object keywords like additionalProperties
+    # or patternProperties are present so combining dicts cannot widen allowed keys.
+    scoped_keys = ("additionalProperties", "patternProperties")
+    if any(k in existing or k in incoming for k in scoped_keys):
         return {"allOf": [existing, incoming]}
     # Combine non-conflicting keywords directly; wrap conflicting constraints in allOf.
     overlap = {k for k in existing.keys() & incoming.keys() if not _json_equal(existing[k], incoming[k])}
@@ -470,7 +481,7 @@ def _schema(entry: dict[str, Any]) -> dict[str, Any]:
         if required:
             flattened["required"] = required
         # Preserve referenced sub-schema definitions and other non-combinator root metadata.
-        for extra_key in ("$defs", "definitions", "additionalProperties", "description", "title"):
+        for extra_key in ("$defs", "definitions", "additionalProperties", "patternProperties", "description", "title"):
             if extra_key in schema:
                 flattened[extra_key] = schema[extra_key]
         return flattened

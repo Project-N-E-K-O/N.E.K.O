@@ -3922,14 +3922,18 @@ class TaskAgentManager(
                 saved_path: str | None = None
                 # Spill into the PARENT session's outputs/ directory so the parent
                 # can read it without hitting an outside_read permission prompt.
+                # Skip disk spill for ``ask`` answers whose delivery still awaits
+                # ``receive_answer`` authorization so refused text never lands in
+                # the parent's readable outputs directory.
                 pdir: str | None = None
-                try:
-                    parent_commission = await self._ledger.get(parent_id)
-                    if parent_commission is not None and parent_commission.session_id:
-                        kept_parent = await self._ledger.get_session(parent_commission.session_id)
-                        pdir = kept_parent.session_dir if kept_parent is not None else None
-                except Exception:  # noqa: BLE001 - best-effort spill
-                    pdir = None
+                if commission.source != "ask":
+                    try:
+                        parent_commission = await self._ledger.get(parent_id)
+                        if parent_commission is not None and parent_commission.session_id:
+                            kept_parent = await self._ledger.get_session(parent_commission.session_id)
+                            pdir = kept_parent.session_dir if kept_parent is not None else None
+                    except Exception:  # noqa: BLE001 - best-effort spill
+                        pdir = None
                 if pdir:
                     def _spill_child() -> str | None:
                         root = Path(pdir)

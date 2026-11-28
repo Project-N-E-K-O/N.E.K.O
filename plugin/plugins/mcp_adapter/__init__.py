@@ -2605,6 +2605,8 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
                 else:
                     await self._unregister_mcp_tools(server_name)
                     await self._register_mcp_tools(server_name, client)
+                if self._shutdown or self._clients.get(server_name) is not client or not client.connected:
+                    return
                 self._server_states[server_name] = {
                     **self._server_states.get(server_name, {}),
                     "connected": True,

@@ -194,6 +194,17 @@ def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None) -> 
         low = tok.lower()
         if low in _CMD_PREFIX_WRAPPERS:
             idx += 1
+            # Consume wrapper flags (e.g. ``command -p``, ``env -i``, ``sudo -n``)
+            # before inspecting the wrapped executable name.
+            while idx < len(tokens):
+                next_tok = tokens[idx]
+                if next_tok == "--":
+                    idx += 1
+                    break
+                if next_tok.startswith("-"):
+                    idx += 1
+                    continue
+                break
             continue
         if "=" in tok and not tok.startswith("-"):
             idx += 1
@@ -258,11 +269,14 @@ def _destructive_rm_reason(command: str, *, shell: str | None = None) -> str | N
         posix_modes = (False,)
     else:
         posix_modes = (True, False)
-    for segment in _SHELL_SEGMENT_SPLIT_RE.split(command):
-        stripped = segment.strip()
-        if not stripped:
-            continue
-        for posix_mode in posix_modes:
+    for posix_mode in posix_modes:
+        # Join POSIX backslash-newline continuations before splitting segments,
+        # while leaving PowerShell backslashes intact under posix_mode=False.
+        effective_cmd = re.sub(r"\\\r?\n", "", command) if posix_mode else command
+        for segment in _SHELL_SEGMENT_SPLIT_RE.split(effective_cmd):
+            stripped = segment.strip()
+            if not stripped:
+                continue
             if _segment_is_destructive_rm(_split_segment_tokens(stripped, posix=posix_mode), resolved_home):
                 return "recursive force deletion targeting root, drive, home, or wildcard"
     return None
