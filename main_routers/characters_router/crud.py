@@ -1745,7 +1745,7 @@ async def _rename_catgirl_transaction(
                 raise asyncio.CancelledError
 
             # to_thread: recent.json reads/writes in rename acquire file locks, never on the event-loop
-            # thread (symmetric call in main_routers/memory_router.py).
+            # thread (symmetric call in main_routers/memory_router/recent_files.py).
             if sync_commit is None:
                 memory_rename_result, rename_cancelled = await _await_thread_call_to_completion(
                     rename_character_memory_storage,
