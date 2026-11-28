@@ -5,7 +5,6 @@ from __future__ import annotations
 import json
 import re
 from typing import Mapping
-from .numeric_v2_turn_control import optimized_turn_enabled
 from utils.tokenize import truncate_head_tail_tokens, truncate_to_tokens
 from .numeric_v2_context import current_scene_history_index, current_scene_records
 from .numeric_v2_fixed_narration import displayed_ids
@@ -930,7 +929,7 @@ def _history(
     ]
     if max_turns is not None:
         # Trim tiers from the earliest complete record only, never splitting turns or transition segments.
-        rows = rows[-max(1, min(2, int(max_turns)) if optimized_turn_enabled() else int(max_turns)):]
+        rows = rows[-max(1, min(2, int(max_turns)) if _actor.optimized_turn_enabled() else int(max_turns)):]
     selected: list[dict[str, Any]] = []
     for row in reversed(rows):
         candidate = [row, *selected]

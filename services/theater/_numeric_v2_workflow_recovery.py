@@ -15,7 +15,6 @@ from .numeric_v2_context import (
     silent_exit_allowed as _silent_exit_allowed,
 )
 from .numeric_v2_fixed_narration import has_pending_entry, required_pending
-from .numeric_v2_evaluator import _adds_unconfirmed_prerequisite, _pending_completion_facts
 from .numeric_v2_performance import (
     mixed_performance_blocks,
     performance_fingerprint,
@@ -653,7 +652,7 @@ def _can_combine_ordinary_turn(runtime: NumericV2Runtime, current: NumericV2Stor
         return False
     source = runtime.engine.nodes[current.session.current_node_id]
     scene_prefix = f"scene:{source['id']}:"
-    pending = _pending_completion_facts(runtime.engine, current.session)
+    pending = _wf._pending_completion_facts(runtime.engine, current.session)
     if runtime.engine.node_has_completion_advance(source):
         requirement = _wf._shared_agreement_requirement(source)
         routes = source.get("route_gates", ())
@@ -763,7 +762,7 @@ def _receipt_acceptance_only(runtime, current, turn, route_id):
     source = runtime.engine.nodes[session.current_node_id]
     if (not route_id or session.status != "active" or turn.input_source != "suggestion"
             or turn.base_revision != session.revision or turn.client_turn_id in session.processed_client_turn_ids
-            or len(source.get("route_gates", ())) != 1 or _pending_completion_facts(runtime.engine, session)):
+            or len(source.get("route_gates", ())) != 1 or _wf._pending_completion_facts(runtime.engine, session)):
         return False
     if route_id != _wf._confirmed_authored_acceptance(runtime.engine, current, turn, require_program_invitation=True):
         return False
@@ -1016,7 +1015,7 @@ def _authored_invitation_recovery(
         condition_narrations_enabled=outcome.ledger_event.get("condition_narrations_enabled") is not False,
         committed=current)
     if (contract is None or contract.get("silent") or not contract["offer"]
-            or _adds_unconfirmed_prerequisite(player_input, contract["offer"])
+            or _wf._adds_unconfirmed_prerequisite(player_input, contract["offer"])
             or any(block["type"] != "dialogue" for block in mixed_performance_blocks(contract["offer"]))):
         return None
     prepared, performance = runtime.engine.finalize_transition_offer_state(outcome, {

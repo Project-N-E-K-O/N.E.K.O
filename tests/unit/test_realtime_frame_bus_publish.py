@@ -645,11 +645,31 @@ async def test_transport_facade_monkeypatches_reach_extracted_mixins(monkeypatch
     await client.stream_audio(loud_pcm)
     assert client._last_local_loud_time == 100.0
 
-    # 3. _transport_media: NATIVE_IMAGE_MIN_INTERVAL + IMAGE_IDLE_RATE_MULTIPLIER
+    # 3. _transport_media: time + NATIVE_IMAGE_MIN_INTERVAL + IMAGE_IDLE_RATE_MULTIPLIER
+    # Defaults are 1.5s * 5 = 7.5s; verify both rejection and acceptance under the fake clock
+    # so bypassing fake_clock or either constant patch fails loudly instead of passing green.
     monkeypatch.setattr(transport_module, "NATIVE_IMAGE_MIN_INTERVAL", 0.5)
     monkeypatch.setattr(transport_module, "IMAGE_IDLE_RATE_MULTIPLIER", 2)
     client._client_vad_active = False
-    client._last_native_image_time = 98.5  # 1.5s elapsed >= 0.5 * 2 = 1.0s
     client._supports_native_image = True
-    result = await client.stream_image(base64.b64encode(b"\xff\xd8\xff\xd9").decode())
+    payload = base64.b64encode(b"\xff\xd8\xff\xd9").decode()
+
+    client._last_native_image_time = 99.2  # 0.8s elapsed < 0.5 * 2 = 1.0s (proves fake_clock reaches _transport_media)
+    throttled = await client.stream_image(payload)
+    assert throttled.accepted is False
+    assert client._last_native_image_time == 99.2
+
+    client._last_native_image_time = 98.5  # 1.5s elapsed >= 1.0s patched (< 7.5s default)
+    result = await client.stream_image(payload)
     assert result.accepted is True
+    assert client._last_native_image_time == 100.0
+
+    # Raising either constant independently must re-throttle the same 1.5s gap.
+    monkeypatch.setattr(transport_module, "IMAGE_IDLE_RATE_MULTIPLIER", 4)
+    client._last_native_image_time = 98.5  # 1.5s < 0.5 * 4 = 2.0s
+    assert (await client.stream_image(payload)).accepted is False
+
+    monkeypatch.setattr(transport_module, "IMAGE_IDLE_RATE_MULTIPLIER", 2)
+    monkeypatch.setattr(transport_module, "NATIVE_IMAGE_MIN_INTERVAL", 1.0)
+    client._last_native_image_time = 98.5  # 1.5s < 1.0 * 2 = 2.0s
+    assert (await client.stream_image(payload)).accepted is False

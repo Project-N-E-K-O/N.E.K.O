@@ -33,17 +33,6 @@ from .numeric_v2_fact_discovery import (
     combine_actor_claims,
     matches as completion_evidence_matches,
 )
-from .numeric_v2_evaluator import (
-    _actor_completion_fact_candidates,
-    _adds_unconfirmed_prerequisite,
-    _pending_completion_facts,
-    _scene_delivery_plan,
-    _verified_body_issues,
-    _FIXED_ORIGINAL_CAUSE_RULE,
-    _parse_output as _parse_evaluation_output,
-    _committed_completion_evidence,
-    _committed_player_route_evidence,
-)
 from .numeric_v2_performance import (
     mixed_performance_blocks,
     performance_fingerprint,
@@ -197,9 +186,9 @@ async def _execute_numeric_v2_turn_impl(
             # Source proof never borrows the target's later result or changes visit scope.
             candidate = {field: candidate["segments"][0][field] for field in (
                 "performance", "scene_narration", "fixed_narrations") if field in candidate["segments"][0]}
-        metadata, originals = _committed_completion_evidence(runtime.engine, current.session)
+        metadata, originals = _wf._committed_completion_evidence(runtime.engine, current.session)
         return completion_evidence_packet(runtime.engine, current.session, candidate, turn.message,
-            pending_targets=_pending_completion_facts(runtime.engine, current.session),
+            pending_targets=_wf._pending_completion_facts(runtime.engine, current.session),
             history_metadata=metadata, history_originals=originals,
             restrict_player_results=completion_source_restricted)
     # Preliminary evaluation and new completion approval share the evaluator switch; full Review remains independently optional.
@@ -284,8 +273,8 @@ async def _execute_numeric_v2_turn_impl(
         cast = NumericV2CastProjection.from_story(runtime.engine.story,
             player_name=current.session.catgirl_binding["player_address"] if current.session.player_address_known else "你",
             catgirl_name=current.session.catgirl_binding["catgirl_name"])
-        return _wf.pending_scene_task(cast.value(_scene_delivery_plan(source_node["story_beat"])),
-            _pending_completion_facts(runtime.engine, current.session),
+        return _wf.pending_scene_task(cast.value(_wf._scene_delivery_plan(source_node["story_beat"])),
+            _wf._pending_completion_facts(runtime.engine, current.session),
             {row["key"] for row in source_completion.get("all", ()) if "key" in row})
 
     if (_wf.optimized_turn_enabled() and not module_options.get("review") and progress_review_due
@@ -456,7 +445,7 @@ async def _execute_numeric_v2_turn_impl(
                         and runtime.engine.nodes[route["target_node_id"]].get("terminal") is not True for route in routes)):
             key = shared_requirement["key"]
             definition = runtime.engine.fact_contract[key]
-            target = next((row for row in _pending_completion_facts(runtime.engine, current.session)
+            target = next((row for row in _wf._pending_completion_facts(runtime.engine, current.session)
                            if row["key"] == key and row["value"] is True), None)
             if (target is not None and definition.get("visibility") == "public"
                     and not definition.get("evidence_source")
@@ -514,7 +503,7 @@ async def _execute_numeric_v2_turn_impl(
                 pending_offer_revision = origin.get("revision")
             if recover_offer:
                 if (recorded_silent_choice(origin, current.ledger_events) is not None
-                        or _adds_unconfirmed_prerequisite(turn.message, pending_offer)):
+                        or _wf._adds_unconfirmed_prerequisite(turn.message, pending_offer)):
                     pending_offer = ""
             if (not pending_offer and (evaluation.transition_intent == "accept" or unmarked_reply) and evaluation.scene_complete
                     and not evaluation.exit_mismatch_reason and not evaluation.wrong_exit_offer_quote
@@ -533,7 +522,7 @@ async def _execute_numeric_v2_turn_impl(
                 target = runtime.engine.nodes[route["target_node_id"]]
                 if target.get("type") == "ending" or target.get("terminal") is True:
                     ending_route = route
-        pending = _pending_completion_facts(runtime.engine, current.session)
+        pending = _wf._pending_completion_facts(runtime.engine, current.session)
         completion_keys = {
             operation["key"] for operation in evaluation.fact_operations
             if any(operation["key"] == target["key"]
@@ -555,7 +544,7 @@ async def _execute_numeric_v2_turn_impl(
         defer_shared_delivery(evaluation)
         if not review_keys and ending_route is None and not pending_offer and not review_progress:
             return replace(evaluation, natural_ending_ready=False) if deferred_delivery_claims else evaluation
-        history, originals = _committed_completion_evidence(runtime.engine, current.session) if narrow_review else ({}, ())
+        history, originals = _wf._committed_completion_evidence(runtime.engine, current.session) if narrow_review else ({}, ())
         if narrow_review and evaluation.transition_intent != "reject":
             if shared_requirement is not None:
                 records, _ = current_scene_records(current.session)
@@ -803,7 +792,7 @@ async def _execute_numeric_v2_turn_impl(
                 # author's pending result, never the unapproved action/result.
                 pending_results = [
                     {field: target[field] for field in ("key", "value", "description")}
-                    for target in _pending_completion_facts(runtime.engine, current.session)
+                    for target in _wf._pending_completion_facts(runtime.engine, current.session)
                     if runtime.engine.fact_contract[target["key"]].get("visibility") == "public"
                     and any(claim["key"] == target["key"]
                             and type(claim["value"]) is type(target["value"])
@@ -1333,7 +1322,7 @@ async def _execute_numeric_v2_turn_impl(
         proposed = combined_performance.pop("_turn_evaluation")
         visible_history = combined_performance.pop("_turn_visible_history", [])
         visible_player_inputs = combined_performance.pop("_turn_visible_player_inputs", [])
-        historical_route_evidence = _committed_player_route_evidence(
+        historical_route_evidence = _wf._committed_player_route_evidence(
             runtime.engine, current.session, visible_player_inputs, message=turn.message,
         )
         # The combined response has two fact buckets. Route a misplaced quote
@@ -1351,13 +1340,13 @@ async def _execute_numeric_v2_turn_impl(
         combined_performance["fact_candidates"] = actor_candidates
         # Reuse the original Evaluator's current-visit evidence permissions. Quotes
         # must also occur in this Actor request's retained history, never author plans.
-        _, committed_evidence = _committed_completion_evidence(runtime.engine, current.session)
+        _, committed_evidence = _wf._committed_completion_evidence(runtime.engine, current.session)
         candidates = []
         for candidate in proposed_candidates:
             try:
                 normalized, = _normalize_actor_fact_candidates(
                     [candidate], fact_contract=runtime.engine.fact_contract,
-                    allowed_keys={item["key"] for item in _pending_completion_facts(runtime.engine, current.session)})
+                    allowed_keys={item["key"] for item in _wf._pending_completion_facts(runtime.engine, current.session)})
             except _wf.NumericV2RuntimeError:
                 continue
             evidence = normalized["evidence"][0]
@@ -1376,7 +1365,7 @@ async def _execute_numeric_v2_turn_impl(
             candidates.append(normalized)
         proposed["fact_candidates"] = candidates
         try:
-            evaluation = _parse_evaluation_output(
+            evaluation = _wf._parse_evaluation_output(
                 json.dumps(proposed), runtime.engine, turn.message, current.session, current.ledger_events,
                 committed_evidence=committed_evidence,
                 committed_player_route_evidence=historical_route_evidence)
@@ -1883,7 +1872,7 @@ async def _execute_numeric_v2_turn_impl(
             # A blocked receipt must constrain visible prose as well as fact writes.
             # Otherwise an NPC picking up an unoffered item silently completes it.
             raise _wf.NumericV2ActorOutputError("numeric_v2_actor_player_handoff_unverified")
-        pending_results = _pending_completion_facts(runtime.engine, outcome.session) if not changed else ()
+        pending_results = _wf._pending_completion_facts(runtime.engine, outcome.session) if not changed else ()
         for claim in candidate.get("fact_candidates") or ():
             if not isinstance(claim, Mapping) or not isinstance(claim.get("key"), str):
                 continue
@@ -2016,9 +2005,9 @@ async def _execute_numeric_v2_turn_impl(
                 required_keys = {item.get("key") for item in source.get("completion_contract", {}).get("all", ())}
                 scene_task = current_scene_task or {
                     "direction": progress_direction,
-                    "pending_results": [row for row in _pending_completion_facts(runtime.engine, current.session)
+                    "pending_results": [row for row in _wf._pending_completion_facts(runtime.engine, current.session)
                                         if row["key"] in required_keys],
-                    **cast.value(_scene_delivery_plan(source["story_beat"])),
+                    **cast.value(_wf._scene_delivery_plan(source["story_beat"])),
                 }
             if claimed_completion_results:
                 # Retain this turn's uncommitted claim scope when a repair drops its metadata.
@@ -2051,7 +2040,7 @@ async def _execute_numeric_v2_turn_impl(
                 findings = check_diagnostics.get("findings", [])
                 uneditable = [finding for finding in findings if (
                     (finding.get("candidate") or {}).get("program_fixed_original") is True
-                    and not (finding.get("rule") == _FIXED_ORIGINAL_CAUSE_RULE
+                    and not (finding.get("rule") == _wf._FIXED_ORIGINAL_CAUSE_RULE
                         and str((finding.get("prior") or {}).get("id", "")).startswith("c")
                         and (finding.get("prior") or {}).get("program_fixed_original") is not True
                         and not (reviewed_transition_source is not None
@@ -2560,9 +2549,9 @@ async def _execute_numeric_v2_turn_impl(
             outcome.session, revision=current.session.revision,
             node_turn_count=current.session.node_turn_count,
         )
-        completion_candidates = _actor_completion_fact_candidates(
+        completion_candidates = _wf._actor_completion_fact_candidates(
             runtime.engine, performance,
-            _pending_completion_facts(runtime.engine, completion_review_session),
+            _wf._pending_completion_facts(runtime.engine, completion_review_session),
         )
         reviewing_completion_facts = bool(completion_candidates)
         invitation_needs_review = (
@@ -2622,7 +2611,7 @@ async def _execute_numeric_v2_turn_impl(
                             invalid_offer=completion_review.offer_present and not completion_review.valid)
                 # 即使Review由测试/其他调用构造，也重新绑定本稿字段与完整违规组；
                 # 定位只帮助编辑，不把否决稿的未定位部分视为已批准。
-                issues = _verified_body_issues(
+                issues = _wf._verified_body_issues(
                     list(completion_review.body_issues), list(completion_review.body_violations),
                     {"actor_performance": str(performance.get("performance") or ""),
                      "scene_update": str(performance.get("scene_narration") or "")},
@@ -2671,9 +2660,9 @@ async def _execute_numeric_v2_turn_impl(
                         raise _wf.NumericV2ActorOutputError("numeric_v2_completion_fact_review_failed") from exc
                     if violated:
                         raise _wf.NumericV2ActorOutputError("numeric_v2_completion_fact_review_rejected")
-                completion_candidates = _actor_completion_fact_candidates(
+                completion_candidates = _wf._actor_completion_fact_candidates(
                     runtime.engine, performance,
-                    _pending_completion_facts(runtime.engine, completion_review_session),
+                    _wf._pending_completion_facts(runtime.engine, completion_review_session),
                 )
                 # The second iteration always reviews the replacement body,
                 # even with no fact candidates; deleting metadata is no escape.
@@ -3035,7 +3024,7 @@ async def _execute_numeric_v2_turn_impl(
                                 and not _wf.numeric_v2_options.MODEL_REVIEWS_ENABLED
                                 and turn.input_source in {"freeform", "suggestion"})
         player_fact_targets = (
-            _pending_completion_facts(runtime.engine, current.session)
+            _wf._pending_completion_facts(runtime.engine, current.session)
             if (not route_changed and not diagnostics.get("ordinary_turn_combined")
                 and module_options.get("evaluator") and not module_options.get("review")
                 and not _wf.numeric_v2_options.MODEL_REVIEWS_ENABLED
@@ -3065,7 +3054,7 @@ async def _execute_numeric_v2_turn_impl(
                     player_input=turn.message, published_offer=published_offer,
                     recover_formatting=independently_review_actor_facts and any(
                         target["key"] == key and type(target["value"]) is type(value) and target["value"] == value
-                        for target in _pending_completion_facts(runtime.engine, current.session)))
+                        for target in _wf._pending_completion_facts(runtime.engine, current.session)))
             quote = candidate.get("evidence_quote")
             quote = quote.strip() if isinstance(quote, str) else ""
             try:
@@ -3084,7 +3073,7 @@ async def _execute_numeric_v2_turn_impl(
                     normalized, = _normalize_actor_fact_candidates(
                         [candidate], fact_contract=runtime.engine.fact_contract, allowed_keys={key})
                     normalized["evidence"][0]["source"] = "player_input"
-                    recovered = _parse_evaluation_output(json.dumps({
+                    recovered = _wf._parse_evaluation_output(json.dumps({
                         "scene_complete": False, "metric_changes": {}, "fact_candidates": [normalized],
                     }), runtime.engine, turn.message, current.session)
                     if not recovered.fact_operations:
@@ -3107,7 +3096,7 @@ async def _execute_numeric_v2_turn_impl(
                                 or definition.get("evidence_source") != "performance"
                                 or not any(target["key"] == key and type(target["value"]) is type(value)
                                     and target["value"] == value
-                                    for target in _pending_completion_facts(runtime.engine, current.session))):
+                                    for target in _wf._pending_completion_facts(runtime.engine, current.session))):
                             raise
                         # Only the existing independent review may approve a semantic synonym.
                         # Recheck every other gate against a local copy; the author contract stays strict.
@@ -3423,7 +3412,7 @@ async def _execute_numeric_v2_turn_impl(
                     and not departure_projection.get("player_left_current_scene")
                     and not departure_projection.get("player_departure_pending")
                     and not required_pending(source_node, outcome.session, condition_triggers_enabled=False)
-                    and not _adds_unconfirmed_prerequisite(turn.message, final_offer)
+                    and not _wf._adds_unconfirmed_prerequisite(turn.message, final_offer)
                     and not is_explicit_transition_deferral(turn.message)
                     and not scene_offer_repair_attempted
                 ):

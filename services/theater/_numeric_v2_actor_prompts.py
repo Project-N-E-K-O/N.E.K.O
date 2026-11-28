@@ -7,7 +7,6 @@ import json
 from typing import Any, Callable, Mapping, Sequence
 from utils.llm_client import HumanMessage, _normalize_messages
 from .numeric_v2_prompt_mark import theater_system_message
-from .numeric_v2_turn_control import optimized_turn_enabled
 from .numeric_v2_budget import NUMERIC_V2_DEFAULT_ACTOR_BUDGET_PROFILE
 from .numeric_v2_cast import NumericV2CastProjection
 from .numeric_v2_context import (
@@ -96,7 +95,7 @@ def _system_prompt(
         if player_address_known
         else "玩家称呼尚未确认，正文只用“你”，不要猜昵称。"
     )
-    if optimized_turn_enabled() and phase == "turn":
+    if _actor.optimized_turn_enabled() and phase == "turn":
         return (
             "1. 按角色设定、认知、关系和对白策略演出；人格不增加事实或权限。" + player_address_state_rule
             + "\n2. 先回应玩家本次输入，从最近已播状态之后继续；不复述上轮或重演已完成动作。"
