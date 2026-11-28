@@ -1679,6 +1679,8 @@ class TaskAgentManager(
             runtime_name, runtime, fallback = await self._choose_runtime(
                 commission, model, begun_in, builtin_only=builtin_only
             )
+            # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
+            session.runtime, session.runtime_name = runtime, runtime_name
             # COMPACT-16: before resuming a long built-in transcript on a new
             # model with a smaller context window, pre-compact once using the
             # previous larger-window model (best-effort, fail-open).
@@ -1697,8 +1699,6 @@ class TaskAgentManager(
                     refreshed = await self._ledger.get_session(session.session_id)
                     if refreshed is not None:
                         kept = refreshed
-            # Uninstall/replace must see this commission before gateway setup yields.
-            session.runtime, session.runtime_name = runtime, runtime_name
             url = await self._gateway.start() if self._gateway is not None else None
             # Freeze the opening in delivery order immediately before its grant.
             # Later messages stay in _notes and are delivered as steering.

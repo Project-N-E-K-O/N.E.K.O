@@ -521,6 +521,7 @@ class TaskAgentSession(SessionInbox):
         self._rapid_compactions = 0
         self._compaction_breaker_tripped = False
         self._compaction_breaker_notified = False
+        self._turns_since_breaker_tripped = 0
         self._turns_since_todo_write = 0
         self._turns_since_todo_nudge = 0
         self._last_image_hash: str | None = None
@@ -1087,6 +1088,7 @@ class TaskAgentSession(SessionInbox):
                 self._rapid_compactions = 0
                 self._compaction_breaker_tripped = False
                 self._compaction_breaker_notified = False
+                self._turns_since_breaker_tripped = 0
                 self._output_nudges = 0
                 self._empty_nudges = 0
                 self._invalid_tool_nudges = 0
@@ -1116,8 +1118,17 @@ class TaskAgentSession(SessionInbox):
             # Either makes an earlier run of identical tool calls irrelevant.
             self._repeat.reset()
         elif isinstance(message, AssistantMessage):
+            from config.nekopower_settings import TASK_AGENT_AUTO_COMPACT_BREAKER_COOLDOWN_TURNS
+
             self._last_assistant = message
             self._turns_since_last_compaction += 1
+            if self._compaction_breaker_tripped:
+                self._turns_since_breaker_tripped += 1
+                if self._turns_since_breaker_tripped >= TASK_AGENT_AUTO_COMPACT_BREAKER_COOLDOWN_TURNS:
+                    self._compaction_breaker_tripped = False
+                    self._compaction_breaker_notified = False
+                    self._rapid_compactions = 0
+                    self._turns_since_breaker_tripped = 0
             if self._gateway is not None:
                 # The tool calls that follow were written in this reply.
                 self._gateway.next_reply()
@@ -1440,7 +1451,7 @@ class TaskAgentSession(SessionInbox):
         # session's remaining input budget (threshold minus system prompt, tool
         # schemas, and headroom) so small-window sessions never choke on a
         # single oversized user message that compaction cannot shorten.
-        input_budget = max(512, self.context.policy.threshold - self.context.fixed_tokens - 256)
+        input_budget = max(128, self.context.policy.threshold - self.context.fixed_tokens - 256)
         cap = min(WIRE_TEXT_PART_MAX_TOKENS, input_budget)
         candidates = [
             index
@@ -1469,21 +1480,26 @@ class TaskAgentSession(SessionInbox):
                     # Never replace or hide user instructions when the full text
                     # could not be saved to disk.
                     continue
-                sample_notice = texts.user_input_spill_notice(len(raw.encode("utf-8", errors="replace")), str(path))
-                notice_tokens = count_tokens(sample_notice) + 32
-                preview_total = max(128, cap - notice_tokens)
-                preview_half = min(2_000, max(64, preview_total // 2))
-                kept = truncate_head_tail_tokens(raw, preview_half, preview_half, separator=texts.SPILL_GAP)
-                omitted = max(
-                    0,
-                    len(raw.encode("utf-8", errors="replace"))
-                    - len(kept.replace(texts.SPILL_GAP, "", 1).encode("utf-8", errors="replace")),
-                )
-                notice = texts.user_input_spill_notice(omitted, str(path))
+                raw_bytes = len(raw.encode("utf-8", errors="replace"))
+                sample_notice = texts.user_input_spill_notice(raw_bytes, str(path))
+                notice_tokens = count_tokens(sample_notice) + 16
+                preview_total = max(0, cap - notice_tokens)
+                if preview_total >= 32:
+                    preview_half = min(2_000, max(16, preview_total // 2))
+                    kept = truncate_head_tail_tokens(raw, preview_half, preview_half, separator=texts.SPILL_GAP)
+                    omitted = max(
+                        0,
+                        raw_bytes
+                        - len(kept.replace(texts.SPILL_GAP, "", 1).encode("utf-8", errors="replace")),
+                    )
+                    notice = texts.user_input_spill_notice(omitted, str(path))
+                    spilled_content = f"{kept}\n\n{notice}"
+                else:
+                    spilled_content = texts.user_input_spill_notice(raw_bytes, str(path))
                 out[index] = Row(
                     row.entry_id,
                     row.kind,
-                    message.model_copy(update={"content": f"{kept}\n\n{notice}"}),
+                    message.model_copy(update={"content": spilled_content}),
                 )
                 changed = True
             return out if changed else None
@@ -1504,6 +1520,8 @@ class TaskAgentSession(SessionInbox):
             rows,
             budget=budget,
             spill=self.context.spill,
+            skip_tools=self._managed_tools,
+            first_whole_up_to=self.context.policy.prune_threshold_tokens,
         )
         if rewritten is not None:
             self.transcript.rewrite(rewritten)
@@ -1537,17 +1555,45 @@ class TaskAgentSession(SessionInbox):
         # Each summary is saved the moment it is applied, not after fit()
         # returns: an abort during a later summary ends fit() with the earlier
         # one already in the conversation, and later entries refer to its id.
-        await self.context.fit(
-            self.transcript,
-            force=force,
-            tight=tight,
-            on_compaction=self._persist_compaction,
-            # The commission under way stays as it was handed over.
-            pinned=self._pinned(),
-            or_drop=or_drop,
-            reserve_tokens=reserve_tokens,
-            summarize=self._compacting or not self._compaction_breaker_tripped,
+        before = self._compactions
+        try:
+            await self.context.fit(
+                self.transcript,
+                force=force,
+                tight=tight,
+                on_compaction=self._persist_compaction,
+                # The commission under way stays as it was handed over.
+                pinned=self._pinned(),
+                or_drop=or_drop,
+                reserve_tokens=reserve_tokens,
+                summarize=self._compacting or not self._compaction_breaker_tripped,
+            )
+        finally:
+            if self._compactions > before:
+                self._note_fit_compacted(had_prior_compaction=before > 0)
+
+    def _note_fit_compacted(self, *, had_prior_compaction: bool) -> None:
+        """Update the auto-compaction circuit breaker once per ``_fit()`` call."""
+        from config.nekopower_settings import (
+            TASK_AGENT_AUTO_COMPACT_BREAKER_COUNT,
+            TASK_AGENT_AUTO_COMPACT_BREAKER_TURNS,
         )
+
+        if self._compacting:
+            return
+        if had_prior_compaction and self._turns_since_last_compaction < TASK_AGENT_AUTO_COMPACT_BREAKER_TURNS:
+            self._rapid_compactions += 1
+        else:
+            self._rapid_compactions = 1
+        self._turns_since_last_compaction = 0
+        if self._rapid_compactions >= TASK_AGENT_AUTO_COMPACT_BREAKER_COUNT:
+            self._compaction_breaker_tripped = True
+            self._turns_since_breaker_tripped = 0
+            logger.warning(
+                "session %s: auto-compaction circuit breaker tripped after %d rapid compactions",
+                self.session_id,
+                self._rapid_compactions,
+            )
 
     def _pinned(self) -> tuple[str, ...]:
         """Return the rows a summary leaves word for word: the text that opened the commission under way, and what the host said about usage.
@@ -1584,11 +1630,6 @@ class TaskAgentSession(SessionInbox):
         return tuple(pinned)
 
     def _persist_compaction(self, compaction: Compaction) -> None:
-        from config.nekopower_settings import (
-            TASK_AGENT_AUTO_COMPACT_BREAKER_COUNT,
-            TASK_AGENT_AUTO_COMPACT_BREAKER_TURNS,
-        )
-
         self._recorder.link(
             CompactionEntry(
                 id=compaction.summary_row.entry_id,
@@ -1600,19 +1641,6 @@ class TaskAgentSession(SessionInbox):
             )
         )
         self._compactions += 1
-        if not self._compacting:
-            if self._compactions > 1 and self._turns_since_last_compaction < TASK_AGENT_AUTO_COMPACT_BREAKER_TURNS:
-                self._rapid_compactions += 1
-            else:
-                self._rapid_compactions = 1
-            self._turns_since_last_compaction = 0
-            if self._rapid_compactions >= TASK_AGENT_AUTO_COMPACT_BREAKER_COUNT:
-                self._compaction_breaker_tripped = True
-                logger.warning(
-                    "session %s: auto-compaction circuit breaker tripped after %d rapid compactions",
-                    self.session_id,
-                    self._rapid_compactions,
-                )
         if compaction.complete:
             self._device_fold_at = self._compactions
         self._compaction_entry_id = compaction.summary_row.entry_id
@@ -1732,9 +1760,11 @@ class TaskAgentSession(SessionInbox):
             reply = await self._model.complete(
                 system=self._system,
                 messages=repaired,
-                # Keep the same tool list on the first attempt so provider prompt
-                # caches match; drop tools on the Tier-2 no-tools retry.
-                tools=[] if no_tools else self._wire_tools,
+                # Keep the same tool list so provider prompt caches match and
+                # Anthropic/Bedrock accept tool_use/tool_result blocks in history;
+                # forbid tool execution via tool_choice="none" on no_tools retries.
+                tools=self._wire_tools,
+                tool_choice="none" if (no_tools and self._wire_tools) else None,
                 max_tokens=max_tokens,
                 signal=signal,
                 skip_cache_write=True,
@@ -1879,10 +1909,18 @@ class TaskAgentSession(SessionInbox):
                 )
             else:
                 # Exhausted recovery nudges: fail explicitly instead of silently
-                # reporting a truncated turn as completed.
+                # reporting a truncated turn as completed, and persist an error
+                # notice because MessageEndEvent already recorded the raw turn.
                 message.stop_reason = "error"
                 message.error_message = (
                     "the response hit the output token limit repeatedly and could not be completed"
+                )
+                self._record(
+                    CustomMessage(
+                        custom_type="notice:output_cut_off_exhausted",
+                        content=message.error_message,
+                        display=False,
+                    )
                 )
             return None
 
@@ -1903,12 +1941,17 @@ class TaskAgentSession(SessionInbox):
                     )
                 return None
             if not message.text.strip():
-                after_tool = len(turn.messages) >= 2 and isinstance(turn.messages[-2], ToolResultMessage)
-                suspicious_empty = (
-                    bool(message.thinking_text.strip())
-                    or message.usage.output > 0
-                    or after_tool
+                prev = turn.messages[-2] if len(turn.messages) >= 2 else None
+                after_tool = isinstance(prev, ToolResultMessage)
+                # Timer wakes and schedule_wake explicitly ask the model to end
+                # its turn silently when nothing changed; never nudge those.
+                silent_wake_end = (not self._human_in_run and after_tool) or (
+                    after_tool and prev.tool_name == "schedule_wake"
                 )
+                has_hidden_reasoning = (
+                    bool(message.thinking_text.strip()) or message.usage.reasoning > 0
+                )
+                suspicious_empty = has_hidden_reasoning and not silent_wake_end
                 if suspicious_empty:
                     if (
                         self._empty_nudges < MAX_EMPTY_COMPLETION_NUDGES
@@ -2146,6 +2189,7 @@ class TaskAgentSession(SessionInbox):
         self._rapid_compactions = 0
         self._compaction_breaker_tripped = False
         self._compaction_breaker_notified = False
+        self._turns_since_breaker_tripped = 0
         self._reset_recovery_nudges()
         self._reply_language_hint = None
         if not self._goal_of_this_start:
@@ -2289,6 +2333,7 @@ class TaskAgentSession(SessionInbox):
         self._rapid_compactions = 0
         self._compaction_breaker_tripped = False
         self._compaction_breaker_notified = False
+        self._turns_since_breaker_tripped = 0
         task = asyncio.ensure_future(self._compact())
         self._run_task = task
         task.add_done_callback(self._compact_never_ran)

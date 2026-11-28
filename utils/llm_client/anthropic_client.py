@@ -846,6 +846,7 @@ class ChatAnthropic:
         )
         self.enable_cache_control = enable_cache_control
         self._cache_control_rejected = False
+        self._cache_control_probed = False
         self.tools = list(tools) if tools else None
         self.tool_choice = tool_choice
 
@@ -1003,7 +1004,7 @@ class ChatAnthropic:
         tool_choice = overrides.pop("tool_choice", _SENTINEL)
         if tool_choice is not _SENTINEL:
             anthropic_tool_choice = _convert_openai_tool_choice_to_anthropic(tool_choice)
-            if anthropic_tool_choice:
+            if anthropic_tool_choice and payload.get("tools"):
                 payload["tool_choice"] = anthropic_tool_choice
             else:
                 payload.pop("tool_choice", None)
@@ -1042,7 +1043,41 @@ class ChatAnthropic:
     def _can_retry_without_cache_control(self, payload: dict[str, Any], exc: BaseException) -> bool:
         # Decide from the actual sent payload rather than the instance flag so
         # concurrent in-flight requests carrying cache_control all recover cleanly.
-        return _has_anthropic_cache_control(payload) and _is_cache_control_rejection(exc)
+        if not _has_anthropic_cache_control(payload):
+            return False
+        if _is_cache_control_rejection(exc):
+            return True
+        # Third-party Anthropic-protocol gateways may reject cache_control with a
+        # generic 400/422 body (e.g. "invalid request body") without naming the
+        # field. Allow a single probe retry on non-official endpoints; if the
+        # stripped retry succeeds, the caller marks _cache_control_rejected=True.
+        status = getattr(exc, "status_code", None)
+        if status not in (400, 422):
+            return False
+        if getattr(self, "_cache_control_probed", False):
+            return False
+        parsed = _parse_base_url(getattr(self, "base_url", None))
+        host = (parsed.hostname or "").lower() if parsed is not None else ""
+        if not host or host == "api.anthropic.com":
+            return False
+        low = str(exc).lower()
+        if any(
+            marker in low
+            for marker in (
+                "context length",
+                "too long",
+                "maximum context",
+                "token limit",
+                "exceed",
+                "input_schema",
+                "api key",
+                "unauthorized",
+                "rate limit",
+            )
+        ):
+            return False
+        self._cache_control_probed = True
+        return True
 
     async def ainvoke(self, messages: Any, **overrides: Any) -> LLMResponse:
         payload = self._build_payload_for_call(messages, overrides)
@@ -1145,6 +1180,10 @@ class ChatAnthropic:
                                             },
                                         }],
                                     )
+                            elif event_type == "ping":
+                                # Surface provider keepalive pings so downstream stream
+                                # idle watchdogs refresh their activity timer.
+                                yield LLMStreamChunk(content="")
                             elif event_type == "content_block_delta":
                                 delta = getattr(event, "delta", None)
                                 delta_type = getattr(delta, "type", "") if delta else ""
@@ -1156,7 +1195,12 @@ class ChatAnthropic:
                                         replay_block["thinking"] += getattr(delta, "thinking", "") or ""
                                     elif delta_type == "signature_delta":
                                         replay_block["signature"] = getattr(delta, "signature", "") or ""
-                                if delta and delta_type == "text_delta":
+                                if delta and delta_type in ("thinking_delta", "signature_delta"):
+                                    # Emit an activity-only chunk so long extended-thinking
+                                    # streams refresh the downstream idle watchdog.
+                                    yielded_any = True
+                                    yield LLMStreamChunk(content="")
+                                elif delta and delta_type == "text_delta":
                                     text = getattr(delta, "text", "") or ""
                                     if text:
                                         yielded_any = True

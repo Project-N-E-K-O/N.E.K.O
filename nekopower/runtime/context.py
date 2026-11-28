@@ -385,19 +385,45 @@ def cap_result_text(text: str, cap: int, spill: SpillStore, hint: str) -> str | 
     if _fits(text, cap):
         return None
     path = spill.save(hint, text)
-    # Leave room for the notice inside the cap.
-    budget = max(64, cap - 96)
-    kept = _split_head_tail(text, budget // 2, budget - budget // 2, texts.SPILL_GAP)
+    raw_bytes = len(text.encode("utf-8", errors="replace"))
+    if path is not None:
+        sample_notice = texts.spill_notice(raw_bytes, str(path))
+    else:
+        sample_notice = f"(Omitted {raw_bytes} bytes. The complete result could not be saved.)"
+    # Measure the actual notice (including spill path) under the active tokenizer
+    # or heuristic fallback so the combined preview + notice stays within ``cap``.
+    notice_tokens = _count(sample_notice) + 4
+    body_budget = cap - notice_tokens
+    if body_budget < 16:
+        return sample_notice
+    kept = _split_head_tail(text, body_budget // 2, body_budget - body_budget // 2, texts.SPILL_GAP)
     omitted = max(
         0,
-        len(text.encode("utf-8", errors="replace"))
+        raw_bytes
         - len(kept.replace(texts.SPILL_GAP, "", 1).encode("utf-8", errors="replace")),
     )
     if path is not None:
         notice = texts.spill_notice(omitted, str(path))
     else:
         notice = f"(Omitted {omitted} bytes. The complete result could not be saved.)"
-    return f"{kept}\n\n{notice}"
+    result = f"{kept}\n\n{notice}"
+    if _count(result) > cap:
+        tightened = body_budget - (_count(result) - cap) - 4
+        if tightened < 16:
+            return sample_notice
+        kept = _split_head_tail(text, tightened // 2, tightened - tightened // 2, texts.SPILL_GAP)
+        omitted = max(
+            0,
+            raw_bytes
+            - len(kept.replace(texts.SPILL_GAP, "", 1).encode("utf-8", errors="replace")),
+        )
+        notice = (
+            texts.spill_notice(omitted, str(path))
+            if path is not None
+            else f"(Omitted {omitted} bytes. The complete result could not be saved.)"
+        )
+        result = f"{kept}\n\n{notice}"
+    return result
 
 
 # What is kept back of the cap for the text after a result's first block,
@@ -532,21 +558,28 @@ def cap_parallel_batch_results(
     budget: int,
     spill: SpillStore,
     floor_tokens: int = 512,
+    skip_tools: Collection[str] = (),
+    first_whole_up_to: int = 0,
 ) -> list[Row] | None:
     """Cap combined tokens of a parallel batch of fresh tool results after the last assistant turn.
 
     Single-tool turns are handled by Layer 1 (``cap_tool_result``). When two or
-    more fresh tool results arrive together and their combined token estimate
-    exceeds ``budget``, spill the largest results down to an equal share so a
-    parallel fan-out cannot burst the context window in one step. Blocking.
+    more cappable fresh tool results arrive together and their combined token
+    estimate exceeds ``budget``, spill the largest results down to an equal
+    share so a parallel fan-out cannot burst the context window in one step.
+    Tools exempted by single-result capping (``_UNCAPPED_TOOLS`` such as
+    ``read`` / ``read_image``) and caller-supplied ``skip_tools`` (e.g.
+    gateway-managed tools) are left untouched. Blocking.
     """
     if budget <= 0 or not rows:
         return None
     last_assistant = max((i for i, row in enumerate(rows) if row.kind == "assistant"), default=-1)
+    exempt = _UNCAPPED_TOOLS | set(skip_tools)
     batch_indices = [
         i
         for i in range(last_assistant + 1, len(rows))
         if isinstance(rows[i].message, ToolResultMessage)
+        and rows[i].message.tool_name not in exempt
     ]
     if len(batch_indices) < 2:
         return None
@@ -555,10 +588,9 @@ def cap_parallel_batch_results(
         return None
     # Water-filling: keep small results untouched and divide the remaining
     # aggregate budget evenly across oversized siblings. Aggregate ``budget``
-    # takes precedence over ``floor_tokens`` when ``n * floor_tokens > budget``,
-    # floored only at the minimal cap below which the spill notice itself would
-    # not shrink further.
-    min_cap = min(floor_tokens, 160)
+    # always takes precedence over ``floor_tokens`` so large fan-outs stay
+    # within the batch/window budget under both tiktoken and heuristic counting.
+    del floor_tokens
     remaining_budget = budget
     uncapped = sorted(batch_indices, key=lambda idx: sizes[idx])
     while uncapped:
@@ -571,9 +603,8 @@ def cap_parallel_batch_results(
     if not uncapped:
         return None
     fair = remaining_budget // len(uncapped)
-    # Reserve message-wrapper overhead (``estimate_tokens`` adds 6 per message)
-    # so the combined post-cap estimate stays within ``budget``.
-    item_cap = max(min_cap, fair - 16)
+    # Reserve per-message wrapper overhead so the post-cap estimate stays <= fair.
+    item_cap = max(1, fair - _MESSAGE_OVERHEAD_TOKENS)
     out = list(rows)
     changed = False
     for index in uncapped:
@@ -584,7 +615,13 @@ def cap_parallel_batch_results(
         hint = f"{message.tool_name}-{message.tool_call_id}-batch"
         parts = first_block_and_rest(message.content)
         if parts is not None:
-            fitted = cap_result_blocks(*parts, item_cap, spill, hint)
+            fitted = cap_result_blocks(
+                *parts,
+                item_cap,
+                spill,
+                hint,
+                first_whole_up_to=first_whole_up_to,
+            )
             if fitted is None:
                 continue
             updated = message.model_copy(

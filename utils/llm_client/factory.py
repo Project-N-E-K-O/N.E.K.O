@@ -95,14 +95,14 @@ def create_chat_llm(
         cache_default_headers = cache_kw.pop("default_headers", None) or {}
         default_headers = dict(cache_default_headers)
         default_headers.update(dict(kw.pop("default_headers", {}) or {}))
-        merged_kw = {**cache_kw, **kw}
         if _is_kimi_code_anthropic_base_url(base_url):
             default_headers.setdefault("User-Agent", "claude-code/0.1.0")
+            merged_kw = {**cache_kw, **kw}
         else:
             # Native Anthropic and custom Anthropic-protocol gateways default
             # to explicit cache_control breakpoints (with 400 auto-fallback),
-            # while allowing callers to opt out explicitly.
-            merged_kw.setdefault("enable_cache_control", True)
+            # while allowing callers to opt out explicitly via kw.
+            merged_kw = {**cache_kw, "enable_cache_control": True, **kw}
         return ChatAnthropic(
             model=model,
             base_url=base_url,

@@ -892,6 +892,8 @@ class IdleCompactMixin:
             )
         finally:
             if opened:
+                guard: asyncio.Task[Any] | None = None
+
                 async def _finish_precompact_teardown() -> None:
                     nonlocal compacted
                     me = asyncio.current_task()
@@ -911,13 +913,24 @@ class IdleCompactMixin:
                                     exc_info=True,
                                 )
                         self._settle_usage_of(session_id)
-                        if self._compacting.get(session_id) is me:
+                        if guard is not None and self._compacting.get(session_id) is guard:
                             del self._compacting[session_id]
                         if self._idle_over.get(session_id) is me:
                             del self._idle_over[session_id]
 
+                async def _guard_precompact_teardown(target: asyncio.Task[Any]) -> None:
+                    # Mirrors ``_idle_compact``: cancelling ``_compacting[session_id]``
+                    # via ``_stop_compacting`` or ``drop_idle_work`` exits this wrapper
+                    # without cancelling ``target`` (``_idle_over``), so session
+                    # ownership stays held until ``_end_service`` confirms release.
+                    try:
+                        await asyncio.shield(target)
+                    except asyncio.CancelledError:
+                        return
+
                 over = asyncio.ensure_future(_finish_precompact_teardown())
-                self._compacting[session_id] = over
+                guard = asyncio.ensure_future(_guard_precompact_teardown(over))
+                self._compacting[session_id] = guard
                 self._idle_over[session_id] = over
                 if not cancelled_in_flight:
                     await asyncio.wait({over}, timeout=_task_agents_facade._SERVICE_HANDOVER_SECONDS)

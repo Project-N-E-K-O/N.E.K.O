@@ -1779,6 +1779,10 @@ TASK_AGENT_AUTO_COMPACT_BREAKER_TURNS = 3
 TASK_AGENT_AUTO_COMPACT_BREAKER_COUNT = 3
 """Consecutive rapid auto-compactions before tripping the circuit breaker."""
 
+TASK_AGENT_AUTO_COMPACT_BREAKER_COOLDOWN_TURNS = 6
+"""Turns after tripping the auto-compaction breaker before autonomous sessions
+automatically reset it even without new human input."""
+
 TASK_AGENT_TODO_NUDGE_TURNS = 10
 """Model turns without updating or being nudged about open todo items before a
 gentle reminder is injected."""

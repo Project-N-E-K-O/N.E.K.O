@@ -18,7 +18,6 @@ from nekopower.runtime.loop.events import (
     AgentEvent,
     MessageEndEvent,
     MessageStartEvent,
-    ToolExecutionStartEvent,
 )
 from nekopower.runtime.loop.loop import AfterToolCall, BeforeToolCall, run_agent_loop
 from nekopower.runtime.loop.messages import (
@@ -208,9 +207,8 @@ class AgentHarness:
                 before_tool_call=self._config.before_tool_call,
                 after_tool_call=self._config.after_tool_call,
                 finish_turn=self._config.finish_turn,
+                started_tool_call_ids=started_call_ids,
             ):
-                if isinstance(event, ToolExecutionStartEvent):
-                    started_call_ids.add(event.tool_call_id)
                 await self._notify(event)
                 yield event
         finally:

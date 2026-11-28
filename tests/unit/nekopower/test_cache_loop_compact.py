@@ -367,7 +367,8 @@ async def test_stream_idle_watchdog_triggers_retry_and_404_falls_back_to_non_str
     async def stall() -> None:
         await asyncio.sleep(5.0)
 
-    llm = ScriptedLLM([[stall], [say("after stall"), finish()]])
+    # Mid-stream stall (after first chunk) trips the idle watchdog and retries cleanly.
+    llm = ScriptedLLM([[think("started"), stall], [say("after stall"), finish()]])
 
     async def factory() -> ScriptedLLM:
         return llm
@@ -382,6 +383,28 @@ async def test_stream_idle_watchdog_triggers_retry_and_404_falls_back_to_non_str
     assert isinstance(events[-1], AssistantDoneEvent)
     assert events[-1].message.text == "after stall"
     assert len(llm.requests) == 2
+
+    # Slow pre-first-chunk prefill (> idle_timeout but < request_timeout_seconds) must NOT retry.
+    async def slow_prefill() -> None:
+        await asyncio.sleep(0.25)
+
+    prefill_llm = ScriptedLLM([[slow_prefill, say("prefill ok"), finish()]])
+
+    async def prefill_factory() -> ScriptedLLM:
+        return prefill_llm
+
+    prefill_provider = LLMClientProvider(
+        ModelConfig(model="fake-model", request_timeout_seconds=2.0), client_factory=prefill_factory
+    )
+    prefill_events = [
+        e
+        async for e in prefill_provider.stream_response(
+            model="fake-model", system="S", messages=[UserMessage(content="go")], tools=[]
+        )
+    ]
+    assert isinstance(prefill_events[-1], AssistantDoneEvent)
+    assert prefill_events[-1].message.text == "prefill ok"
+    assert len(prefill_llm.requests) == 1
 
     # Streaming 404 falls back once to ainvoke_raw.
     class _NotFound(RuntimeError):
@@ -731,7 +754,9 @@ async def test_oversized_user_input_spills_with_anti_guess_notice(tmp_path: Path
         await session.close()
 
 
-async def test_post_compaction_rearms_runtime_context_and_circuit_breaker_trips(tmp_path: Path) -> None:
+async def test_post_compaction_rearms_runtime_context_and_circuit_breaker_trips(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
     model = ModelConfig(model="fake-model", api_key="k", context_window=32_000, max_output_tokens=2_000)
     session, _events = await open_session(make_spec(tmp_path, model=model), ScriptedLLM())
     try:
@@ -739,21 +764,44 @@ async def test_post_compaction_rearms_runtime_context_and_circuit_breaker_trips(
         await session._after_compaction(tell=False)
         assert session._context_due is True
 
-        # Simulate 3 consecutive rapid auto-compactions -> circuit breaker trips.
-        for i in range(settings.TASK_AGENT_AUTO_COMPACT_BREAKER_COUNT):
+        # Two compactions inside a single _fit() call must count as ONE rapid compaction,
+        # not prematurely tripping the breaker on the second attempt of fit().
+        async def _two_compactions(_self: Any, _transcript: Any, **kw: Any):
+            cb = kw["on_compaction"]
+            for j in range(2):
+                cb(
+                    SimpleNamespace(
+                        summary_row=Row(f"double-{j}", "summary", UserMessage(content="sum")),
+                        stored_summary="sum",
+                        replaced_entry_ids=[],
+                        tokens_before=20_000,
+                        usage=None,
+                        complete=True,
+                    )
+                )
+            return [object(), object()]
+
+        with monkeypatch.context() as mp:
+            mp.setattr(ContextManager, "fit", _two_compactions)
+            await session._fit(force=False)
+        assert session._rapid_compactions == 1
+        assert session._compaction_breaker_tripped is False
+
+        # Simulate consecutive rapid auto-compactions across separate _fit() calls -> trips breaker.
+        for _ in range(settings.TASK_AGENT_AUTO_COMPACT_BREAKER_COUNT - 1):
             session._turns_since_last_compaction = 1
-            comp = SimpleNamespace(
-                summary_row=Row(f"sum-{i}", "summary", UserMessage(content="sum")),
-                stored_summary="sum",
-                replaced_entry_ids=[],
-                tokens_before=20_000,
-                usage=None,
-                complete=True,
-            )
-            session._persist_compaction(comp)  # type: ignore[arg-type]
+            session._note_fit_compacted(had_prior_compaction=True)
         assert session._compaction_breaker_tripped is True
 
-        # A new human message resets the circuit breaker.
+        # Autonomous sessions without human input auto-reset after cooldown turns.
+        for _ in range(settings.TASK_AGENT_AUTO_COMPACT_BREAKER_COOLDOWN_TURNS):
+            session._on_message(AssistantMessage(content="autonomous progress"))
+        assert session._compaction_breaker_tripped is False
+        assert session._rapid_compactions == 0
+
+        # A new human message also resets the circuit breaker immediately.
+        session._compaction_breaker_tripped = True
+        session._rapid_compactions = 3
         human = UserMessage(content="new instruction")
         session._on_message(human)
         assert session._compaction_breaker_tripped is False
@@ -1228,6 +1276,8 @@ async def test_session_review_regressions_breaker_spill_nudges_images_and_langua
 
 
 async def test_small_window_oversized_user_input_spills_within_input_budget(tmp_path: Path) -> None:
+    from utils.tokenize import count_tokens
+
     model = ModelConfig(model="fake-model", api_key="k", context_window=8_000, max_output_tokens=1_000)
     llm = ScriptedLLM([[say("OK."), finish()]])
     session, events = await open_session(make_spec(tmp_path, model=model), llm)
@@ -1239,6 +1289,20 @@ async def test_small_window_oversized_user_input_spills_within_input_budget(tmp_
         assert ended["reason"] == "completed"
         sent = json.dumps(llm.requests[0], ensure_ascii=False)
         assert "Do NOT guess or fabricate the omitted middle" in sent
+        user_msgs = [m for m in session.harness.message_list if isinstance(m, UserMessage)]
+        assert user_msgs
+        input_budget = max(128, session.context.policy.threshold - session.context.fixed_tokens - 256)
+        assert count_tokens(user_msgs[-1].text) <= input_budget
+
+        # Edge case: remaining budget below 512 must not inflate cap to 512.
+        session.context.fixed_tokens = session.context.policy.threshold - 500
+        tight_msg = UserMessage(content=" ".join(f"tight{i}" for i in range(600)))
+        session.harness.message_list.append(tight_msg)
+        session._record(tight_msg)
+        await session._spill_oversized_user_messages()
+        tight_budget = max(128, session.context.policy.threshold - session.context.fixed_tokens - 256)
+        assert tight_budget == 244
+        assert count_tokens(session.harness.message_list[-1].text) <= tight_budget
     finally:
         await session.close()
 
@@ -1446,7 +1510,455 @@ async def test_model_switch_precompact_bounded_teardown_and_cancellation(
             session_path=str(tmp_path),
             template=SimpleNamespace(calls_nothing=False),
         )
-    # Release the hung background teardown task cleanly.
+    # Subsequent _stop_compacting() and drop_idle_work() must NOT cancel the closing
+    # task or drop ownership while the old runtime has not confirmed release.
+    mgr._idle_stops = 0
+    mgr._sessions = {}
+    mgr._queue = ()
+    mgr._taking_up = ()
+    mgr._requeueing = ()
+    mgr._held_by = set()
+    mgr._session_of = {}
+    mgr._idle_stopped = set()
+    mgr._idle_timers = {}
+    assert await mgr._stop_compacting("sess-hung") is False
+    assert "sess-hung" in mgr._compacting
+    assert "sess-hung" in mgr._idle_over
+    assert "sess-hung" in mgr._service
+    mgr.drop_idle_work()
+    assert await mgr._stop_compacting("sess-hung") is False
+    assert "sess-hung" in mgr._compacting
+    # Once the old runtime confirms close, _stop_compacting() succeeds cleanly.
     mgr._service["sess-hung"].put_nowait({"type": "ended", "reason": "closed"})
-    if "sess-hung" in mgr._idle_over:
-        await asyncio.wait_for(mgr._idle_over["sess-hung"], timeout=2.0)
+    assert await mgr._stop_compacting("sess-hung") is True
+    assert "sess-hung" not in mgr._compacting
+    assert "sess-hung" not in mgr._idle_over
+
+
+# ---------------------------------------------------------------------------
+# Round 2 review regression tests (Claude Code + Greptile + CodeRabbit)
+# ---------------------------------------------------------------------------
+
+
+async def test_mid_stream_text_then_partial_tool_drop_salvages_without_duplicate_text(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from nekopower.runtime.loop.provider_events import TextDeltaEvent
+
+    monkeypatch.setattr(settings, "TASK_AGENT_STREAM_BACKOFF_BASE_SECONDS", 0.0)
+    monkeypatch.setattr(settings, "TASK_AGENT_STREAM_MAX_RETRIES", 2)
+
+    partial_tool = LLMStreamChunk(
+        content="",
+        tool_call_deltas=[
+            {"index": 0, "id": "c1", "type": "function", "function": {"name": "write", "arguments": '{"path": "x'}}
+        ],
+    )
+    llm = ScriptedLLM(
+        [
+            [say("Already shown to host. "), partial_tool, ConnectionResetError("reset mid-tool")],
+            [say("SHOULD NOT BE RETRIED"), finish()],
+        ]
+    )
+
+    async def factory() -> ScriptedLLM:
+        return llm
+
+    provider = LLMClientProvider(ModelConfig(model="fake-model"), client_factory=factory)
+    events = [
+        e
+        async for e in provider.stream_response(
+            model="fake-model", system="S", messages=[UserMessage(content="go")], tools=[]
+        )
+    ]
+    text_deltas = [e.delta for e in events if isinstance(e, TextDeltaEvent)]
+    assert "".join(text_deltas) == "Already shown to host. "
+    assert len(llm.requests) == 1
+    assert isinstance(events[-1], AssistantDoneEvent)
+    assert events[-1].reason == "length"
+    assert events[-1].message.tool_calls == ()
+    assert provider.last_dropped_truncated_tools == ("write",)
+
+    # Explicit finish_reason="stop" followed by trailing reset preserves "stop" (no bogus length cutoff).
+    llm_stop = ScriptedLLM([[say("Complete answer."), finish("stop"), ConnectionResetError("trailing reset")]])
+
+    async def stop_factory() -> ScriptedLLM:
+        return llm_stop
+
+    stop_provider = LLMClientProvider(ModelConfig(model="fake-model"), client_factory=stop_factory)
+    stop_events = [
+        e
+        async for e in stop_provider.stream_response(
+            model="fake-model", system="S", messages=[UserMessage(content="go")], tools=[]
+        )
+    ]
+    assert isinstance(stop_events[-1], AssistantDoneEvent)
+    assert stop_events[-1].reason == "stop"
+    assert stop_events[-1].message.text == "Complete answer."
+    assert len(llm_stop.requests) == 1
+
+
+async def test_silent_wake_timer_turn_after_schedule_wake_is_not_nudged(tmp_path: Path) -> None:
+    from config.prompts import prompts_nekopower_sessions as sess_words
+    from nekopower.runtime.loop.tools import AgentTool, AgentToolResult
+
+    async def fake_wake(_id: str, _args: dict[str, Any], _sig: Any, _upd: Any) -> AgentToolResult:
+        return AgentToolResult(content=[TextContent(text="Wake scheduled.")])
+
+    llm = ScriptedLLM(
+        [
+            [call("schedule_wake", {"minutes": 10, "note": "check again"}, "w1"), finish("tool_calls")],
+            [think("Nothing changed; wake is set, end silently."), finish("stop")],
+            [say("SHOULD NOT BE NUDGED"), finish()],
+        ]
+    )
+    session, events = await open_session(make_spec(tmp_path), llm)
+    try:
+        wake_tool = AgentTool(
+            name="schedule_wake",
+            label="schedule_wake",
+            description="schedule next wake",
+            parameters={"type": "object"},
+            execute_fn=fake_wake,
+        )
+        session._tools.append(wake_tool)
+        session.harness._config.tools.append(wake_tool)
+        mark = len(events.events)
+        notice = sess_words.WAKE_TIMER_NOTICE.format(set_at="10:00", nonce="abc123")
+        session.prompt(notice, human=False)
+        ended = await events.wait_ended(start=mark)
+        assert ended["reason"] == "completed"
+        assert len(llm.requests) == 2
+        assert texts.EMPTY_COMPLETION_NUDGE not in json.dumps(llm.requests)
+    finally:
+        await session.close()
+
+
+def test_parallel_batch_cap_skips_uncapped_and_managed_tools_and_preserves_first_block(tmp_path: Path) -> None:
+    spill = SpillStore(tmp_path / "outputs")
+    big = " ".join(f"line{i}" for i in range(4_000))
+    # Four parallel large `read` calls must stay untouched (exempt under _UNCAPPED_TOOLS).
+    read_rows = [
+        Row("e0", "human", UserMessage(content="read 4 files")),
+        Row(
+            "e1",
+            "assistant",
+            AssistantMessage(content=[ToolCall(id=f"r{i}", name="read", arguments={}) for i in range(4)]),
+        ),
+        *[
+            Row(f"t{i}", "tool", ToolResultMessage(tool_call_id=f"r{i}", tool_name="read", content=big))
+            for i in range(4)
+        ],
+    ]
+    assert cap_parallel_batch_results(read_rows, budget=4_000, spill=spill) is None
+
+    # Managed tools passed via skip_tools must also stay untouched while cappable siblings are capped.
+    mixed_rows = [
+        Row("m0", "human", UserMessage(content="run tools")),
+        Row(
+            "m1",
+            "assistant",
+            AssistantMessage(
+                content=[
+                    ToolCall(id="c0", name="managed_tool", arguments={}),
+                    ToolCall(id="c1", name="grep", arguments={}),
+                    ToolCall(id="c2", name="grep", arguments={}),
+                ]
+            ),
+        ),
+        Row("t0", "tool", ToolResultMessage(tool_call_id="c0", tool_name="managed_tool", content=big)),
+        Row("t1", "tool", ToolResultMessage(tool_call_id="c1", tool_name="grep", content=big)),
+        Row(
+            "t2",
+            "tool",
+            ToolResultMessage(
+                tool_call_id="c2",
+                tool_name="grep",
+                content=[TextContent(text="KEEP_FIRST_BLOCK " + " ".join(f"h{i}" for i in range(120))), TextContent(text=big)],
+            ),
+        ),
+    ]
+    capped = cap_parallel_batch_results(
+        mixed_rows,
+        budget=4_000,
+        spill=spill,
+        skip_tools={"managed_tool"},
+        first_whole_up_to=2_048,
+    )
+    assert capped is not None
+    assert capped[2].message.text == big
+    assert "Full formatted result stored at:" in capped[3].message.text
+    assert capped[4].message.content[0].text.startswith("KEEP_FIRST_BLOCK ")
+    assert "Full formatted result stored at:" not in capped[4].message.content[0].text
+
+
+async def test_summarize_no_tools_keeps_tools_and_sets_tool_choice_none_for_anthropic(tmp_path: Path) -> None:
+    llm = ScriptedLLM([[say("<summary>## Current Work\n- ok</summary>"), finish()]])
+    session, _events = await open_session(make_spec(tmp_path), llm)
+    try:
+        assert session._wire_tools
+        history = [
+            UserMessage(content="inspect"),
+            AssistantMessage(content=[ToolCall(id="tc-1", name="read", arguments={"file_path": "a.py"})]),
+            ToolResultMessage(tool_call_id="tc-1", tool_name="read", content="print(1)"),
+        ]
+        summary_text, _usage = await session._summarize(history, 512, no_tools=True)
+        assert "ok" in summary_text
+        assert llm.overrides[0]["tools"] is not None
+        assert llm.overrides[0]["tool_choice"] == "none"
+
+        # Verify ChatAnthropic keeps `tools` and emits `tool_choice: {"type": "none"}`
+        # alongside tool_use/tool_result history blocks.
+        anth = ChatAnthropic(
+            model="claude-sonnet-4-6",
+            base_url="https://api.anthropic.com/v1",
+            api_key="test-key",
+            max_tokens=512,
+            timeout=30,
+            enable_cache_control=True,
+        )
+        payload = anth._build_payload_for_call(llm.requests[0], llm.overrides[0])
+        assert payload["tools"]
+        assert payload["tool_choice"] == {"type": "none"}
+        assert any(
+            isinstance(blk, dict) and blk.get("type") == "tool_use"
+            for msg in payload["messages"]
+            for blk in (msg.get("content") if isinstance(msg.get("content"), list) else [])
+        )
+    finally:
+        await session.close()
+
+
+async def test_custom_anthropic_gateway_defaults_cache_control_and_probes_generic_400() -> None:
+    from utils.llm_client import create_chat_llm
+
+    custom = create_chat_llm(
+        model="claude-sonnet-4-6",
+        base_url="https://my-gateway.example/v1",
+        api_key="test-key",
+        provider_type="anthropic",
+        max_tokens=1024,
+        timeout=30,
+    )
+    assert isinstance(custom, ChatAnthropic)
+    assert custom.enable_cache_control is True
+
+    opted_out = create_chat_llm(
+        model="claude-sonnet-4-6",
+        base_url="https://my-gateway.example/v1",
+        api_key="test-key",
+        provider_type="anthropic",
+        max_tokens=1024,
+        timeout=30,
+        enable_cache_control=False,
+    )
+    assert isinstance(opted_out, ChatAnthropic)
+    assert opted_out.enable_cache_control is False
+
+    # Generic 400 on a non-official gateway probes once without cache_control and downgrades on success.
+    class _Generic400(RuntimeError):
+        status_code = 400
+
+    seen: list[dict[str, Any]] = []
+
+    class _GatewayAPI:
+        async def create(self, **kwargs: Any) -> Any:
+            seen.append(kwargs)
+            if len(seen) == 1:
+                raise _Generic400("invalid request body")
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="ok")],
+                stop_reason="end_turn",
+                usage=SimpleNamespace(input_tokens=5, output_tokens=1),
+            )
+
+    custom._aclient = SimpleNamespace(messages=_GatewayAPI())
+    resp = await custom.ainvoke([{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}])
+    assert resp.content == "ok"
+    assert custom._cache_control_rejected is True
+    assert len(seen) == 2
+    assert "cache_control" in json.dumps(seen[0])
+    assert "cache_control" not in json.dumps(seen[1])
+
+
+async def test_harness_parallel_cancel_marks_running_sibling_even_before_start_event_drained() -> None:
+    from nekopower.runtime.loop.events import ToolExecutionStartEvent
+    from nekopower.runtime.loop.provider_events import AssistantStartEvent
+    from nekopower.runtime.loop.tools import AgentTool, AgentToolResult
+
+    both_started = asyncio.Event()
+    started_calls: set[str] = set()
+    release_listener = asyncio.Event()
+
+    async def parallel_exec(call_id: str, _args: dict[str, Any], _signal: Any, _on_upd: Any) -> AgentToolResult:
+        started_calls.add(call_id)
+        if len(started_calls) == 2:
+            both_started.set()
+        await asyncio.sleep(5.0)
+        return AgentToolResult(content=[TextContent(text="done")])
+
+    tool_a = AgentTool(
+        name="pa", label="pa", description="a", parameters={"type": "object"},
+        execute_fn=parallel_exec, execution_mode="parallel",
+    )
+    tool_b = AgentTool(
+        name="pb", label="pb", description="b", parameters={"type": "object"},
+        execute_fn=parallel_exec, execution_mode="parallel",
+    )
+
+    class _ParallelProvider:
+        async def stream_response(self, **_kw: Any):
+            msg = AssistantMessage(
+                content=[
+                    ToolCall(id="p-1", name="pa", arguments={}),
+                    ToolCall(id="p-2", name="pb", arguments={}),
+                ],
+                stop_reason="toolUse",
+            )
+            yield AssistantStartEvent(partial=msg)
+            yield AssistantDoneEvent(reason="toolUse", message=msg)
+
+    harness = AgentHarness(
+        AgentHarnessConfig(provider=_ParallelProvider(), model="m", system="s", tools=[tool_a, tool_b])
+    )
+
+    # Block the consumer on the first ToolExecutionStartEvent while p-2 is already running in its pump.
+    async def blocking_listener(ev: Any) -> None:
+        if isinstance(ev, ToolExecutionStartEvent) and ev.tool_call_id == "p-1":
+            await release_listener.wait()
+
+    harness.subscribe(blocking_listener)
+
+    async def consume() -> None:
+        import contextlib
+
+        async with contextlib.aclosing(harness.prompt("go")) as stream:
+            async for _ev in stream:
+                pass
+
+    task = asyncio.create_task(consume())
+    await asyncio.wait_for(both_started.wait(), timeout=2.0)
+    harness.cancel()
+    task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await task
+
+    results = {m.tool_call_id: m.text for m in harness.messages if isinstance(m, ToolResultMessage)}
+    assert results["p-1"] == INTERRUPTED_TOOL_RUNNING
+    assert results["p-2"] == INTERRUPTED_TOOL_RUNNING
+
+
+async def test_anthropic_thinking_deltas_refresh_stream_idle_watchdog(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS", 0.12)
+    monkeypatch.setattr(settings, "TASK_AGENT_STREAM_MAX_RETRIES", 1)
+
+    class _ThinkingStream:
+        def __init__(self) -> None:
+            self.calls = 0
+
+        async def __aenter__(self) -> "_ThinkingStream":
+            return self
+
+        async def __aexit__(self, *_a: Any) -> bool:
+            return False
+
+        def __aiter__(self):
+            return self._gen()
+
+        async def _gen(self):
+            yield SimpleNamespace(type="message_start", message=SimpleNamespace(usage=None))
+            yield SimpleNamespace(
+                type="content_block_start",
+                index=0,
+                content_block=SimpleNamespace(type="thinking", thinking="", signature=""),
+            )
+            # Emit 5 thinking_delta events spaced 0.05s apart (total 0.25s > 0.12s idle timeout).
+            for i in range(5):
+                await asyncio.sleep(0.05)
+                yield SimpleNamespace(
+                    type="content_block_delta",
+                    index=0,
+                    delta=SimpleNamespace(type="thinking_delta", thinking=f"step {i} "),
+                )
+            yield SimpleNamespace(
+                type="content_block_delta",
+                index=0,
+                delta=SimpleNamespace(type="signature_delta", signature="sig-ok"),
+            )
+            yield SimpleNamespace(
+                type="content_block_start",
+                index=1,
+                content_block=SimpleNamespace(type="text", text=""),
+            )
+            yield SimpleNamespace(
+                type="content_block_delta",
+                index=1,
+                delta=SimpleNamespace(type="text_delta", text="Final answer."),
+            )
+            yield SimpleNamespace(
+                type="message_delta",
+                delta=SimpleNamespace(stop_reason="end_turn", usage=None),
+                usage=SimpleNamespace(input_tokens=10, output_tokens=5),
+            )
+            yield SimpleNamespace(type="message_stop", message=None)
+
+    stream_calls = 0
+
+    class _FakeMessages:
+        def stream(self, **_kw: Any) -> _ThinkingStream:
+            nonlocal stream_calls
+            stream_calls += 1
+            return _ThinkingStream()
+
+    anth = object.__new__(ChatAnthropic)
+    anth.model = "claude-sonnet-4-6"
+    anth.base_url = "https://api.anthropic.com"
+    anth.max_tokens = 256
+    anth.extra_body = {}
+    anth.tools = None
+    anth.tool_choice = None
+    anth.enable_cache_control = False
+    anth._cache_control_rejected = False
+    anth._cache_control_probed = False
+    anth._aclient = SimpleNamespace(messages=_FakeMessages())
+
+    async def factory() -> ChatAnthropic:
+        return anth
+
+    provider = LLMClientProvider(
+        ModelConfig(model="claude-sonnet-4-6", provider_type="anthropic", request_timeout_seconds=0.12),
+        client_factory=factory,
+    )
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="claude-sonnet-4-6", system="S", messages=[UserMessage(content="think long")], tools=[]
+        )
+    ]
+    assert stream_calls == 1
+    assert isinstance(events[-1], AssistantDoneEvent)
+    assert events[-1].message.text == "Final answer."
+
+
+def test_parallel_batch_cap_enforces_budget_on_20_result_fanout_in_8k_window(tmp_path: Path) -> None:
+    spill = SpillStore(tmp_path / "outputs")
+    big = " ".join(f"tok{i}" for i in range(600))
+    rows = [
+        Row("e0", "human", UserMessage(content="fanout")),
+        Row(
+            "e1",
+            "assistant",
+            AssistantMessage(content=[ToolCall(id=f"c{i}", name="grep", arguments={}) for i in range(20)]),
+        ),
+        *[
+            Row(f"t{i}", "tool", ToolResultMessage(tool_call_id=f"c{i}", tool_name="grep", content=big))
+            for i in range(20)
+        ],
+    ]
+    budget = 8_000 // 3
+    capped = cap_parallel_batch_results(rows, budget=budget, spill=spill)
+    assert capped is not None
+    total_after = sum(estimate_tokens(r.message, image_tokens=0) for r in capped[2:])
+    assert total_after <= budget

@@ -848,6 +848,7 @@ class _ResponseBuilder:
         self.partial = AssistantMessage(model=model, provider=provider, api="chat-completions")
         self.finish_reason: str | None = None
         self.emitted_output = False
+        self.emitted_text = False
         self.dropped_truncated_tools: list[str] = []
         self.dropped_unnamed_tool_calls = False
         self._splitter = _ThinkTagSplitter()
@@ -897,6 +898,7 @@ class _ResponseBuilder:
         self.emitted_output = True
         if isinstance(block, TextContent):
             block.text += delta
+            self.emitted_text = True
             events.append(TextDeltaEvent(content_index=index, delta=delta, partial=self.partial))
         elif isinstance(block, ThinkingContent):
             block.thinking += delta
@@ -1311,6 +1313,7 @@ class LLMClientProvider:
         signal: CancellationToken | None = None,
         skip_cache_write: bool = False,
         strip_images: bool = False,
+        tool_choice: str | None = None,
     ) -> AssistantMessage:
         """Run one request to completion and return the assistant message.
 
@@ -1329,6 +1332,7 @@ class LLMClientProvider:
                 max_tokens,
                 skip_cache_write=skip_cache_write,
                 strip_images=strip_images,
+                tool_choice=tool_choice,
             )
         ) as events:
             async for event in events:
@@ -1353,6 +1357,7 @@ class LLMClientProvider:
         *,
         skip_cache_write: bool = False,
         strip_images: bool = False,
+        tool_choice: str | None = None,
     ) -> AsyncIterator[AssistantMessageEvent]:
         from config.nekopower_settings import (
             TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS,
@@ -1388,7 +1393,10 @@ class LLMClientProvider:
                 or type(client).__name__ == "ChatAnthropic"
             )
             part_cap = min(WIRE_TEXT_PART_MAX_TOKENS, max(1_000, config.context_window // 2))
-            overrides: dict[str, Any] = {"tools": to_wire_tools(tools) or None}
+            wire_tools = to_wire_tools(tools) or None
+            overrides: dict[str, Any] = {"tools": wire_tools}
+            if tool_choice and wire_tools:
+                overrides["tool_choice"] = tool_choice
             if max_tokens is not None:
                 overrides["max_completion_tokens"] = max_tokens
             if skip_cache_write:
@@ -1396,6 +1404,9 @@ class LLMClientProvider:
             stream_retries = 0
             max_stream_retries = max(0, int(TASK_AGENT_STREAM_MAX_RETRIES))
             idle_timeout = float(TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS)
+            first_chunk_timeout = (
+                max(idle_timeout, float(config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
+            )
             used_nonstream_fallback = False
             loop = asyncio.get_running_loop()
             while True:
@@ -1421,20 +1432,22 @@ class LLMClientProvider:
                 iterator = client.astream(wire, **overrides).__aiter__()
                 try:
                     last_activity = loop.time()
+                    received_chunk = False
                     while True:
                         pending = asyncio.ensure_future(iterator.__anext__())
+                        active_timeout = idle_timeout if received_chunk else first_chunk_timeout
                         while True:
                             done, _waiting = await asyncio.wait({pending}, timeout=_CANCEL_POLL_SECONDS)
                             if done:
                                 break
                             if signal is not None and signal.is_cancelled():
                                 raise _Aborted
-                            if idle_timeout > 0 and (loop.time() - last_activity) >= idle_timeout:
+                            if active_timeout > 0 and (loop.time() - last_activity) >= active_timeout:
                                 pending.cancel()
                                 await asyncio.gather(pending, return_exceptions=True)
                                 pending = None
                                 raise _StreamIdleTimeoutError(
-                                    f"model stream stalled for {idle_timeout:.0f}s with no chunks"
+                                    f"model stream stalled for {active_timeout:.0f}s with no chunks"
                                 )
                         try:
                             chunk = pending.result()
@@ -1442,6 +1455,7 @@ class LLMClientProvider:
                             break
                         finally:
                             pending = None
+                        received_chunk = True
                         last_activity = loop.time()
                         for event in builder.feed(chunk):
                             yield event
@@ -1536,13 +1550,28 @@ class LLMClientProvider:
                                 "stream dropped after complete tool call(s); salvaging tool turn: %s", exc
                             )
                             break
-                        if builder.has_salvageable_text():
-                            logger.warning(
-                                "stream dropped after partial visible text; salvaging as length cutoff: %s", exc
-                            )
-                            builder.finish_reason = "length"
+                        if builder.has_salvageable_text() or builder.emitted_text:
+                            # Discard any incomplete tool call slots that trailed already-streamed
+                            # visible text so we neither execute partial tools nor re-emit duplicate text.
+                            dropped_tools = False
+                            for slot in builder._tool_slots.values():
+                                dropped_tools = True
+                                if slot.get("name"):
+                                    builder.dropped_truncated_tools.append(str(slot["name"]))
+                            builder._tool_slots.clear()
+                            if builder.finish_reason is None or dropped_tools:
+                                logger.warning(
+                                    "stream dropped after partial visible text; salvaging as length cutoff: %s", exc
+                                )
+                                builder.finish_reason = "length"
+                            else:
+                                logger.warning(
+                                    "stream dropped after finish_reason=%s; preserving completed text: %s",
+                                    builder.finish_reason,
+                                    exc,
+                                )
                             break
-                        if stream_retries < max_stream_retries:
+                        if not builder.emitted_text and stream_retries < max_stream_retries:
                             delay = _retry_delay(stream_retries, exc)
                             stream_retries += 1
                             logger.warning(
