@@ -248,6 +248,7 @@ const messages: PowerMessages = {
         open_beside: 'NekoPower chama outro familiar que pode alterar arquivos',
       },
       notes: {
+        browser: 'Uma aprovação cobre toda a tarefa (incluindo continuações e familiares da mesma equipe). No modo automático, uma janela já aberta é reutilizada sem perguntar de novo; se você fechar o navegador, pergunta antes de abrir novamente, e sem janela pergunta a cada tarefa.',
         plugin_entry: 'Cada plugin tem o próprio interruptor.',
         managed_delivery: 'Mesmo quando permitido, pergunta para cada destinatário.',
         other: 'Permitido sem perguntar; você pode mudar para perguntar sempre ou para negar.',

@@ -194,12 +194,15 @@ class BuiltinToolProvider:
         arguments: dict[str, Any],
         reopen_agreement: int | None = None,
         still_allowed: Callable[[], bool] | None = None,
+        require_open: bool = False,
         owner: str | None = None,
     ) -> BuiltinOutcome:
         """Carry out one call, rechecking authorization inside the device queue. Cancelling it stops work.
 
         ``reopen_agreement``: the user's agreement to this call opening a
         browser they closed (``browser_reopen_agreed``).
+        ``require_open``: refuse instead of starting or attaching a browser
+        if no visible window is still open when the call's turn comes.
         """
         group = capability.group
         ready, reason = self._ready(group or "")
@@ -214,6 +217,7 @@ class BuiltinToolProvider:
             dict(arguments or {}),
             reopen_agreement,
             still_allowed,
+            require_open=require_open,
             owner=owner or commission_id,
         )
 
@@ -274,6 +278,7 @@ class BuiltinToolProvider:
         reopen_agreement: int | None = None,
         still_allowed: Callable[[], bool] | None = None,
         *,
+        require_open: bool = False,
         owner: str | None = None,
     ) -> BuiltinOutcome:
         def still_on() -> str | None:
@@ -307,6 +312,8 @@ class BuiltinToolProvider:
             call_kwargs: dict[str, Any] = {"refused": still_on}
             if reopen_agreement is not None:
                 call_kwargs["reopen_agreement"] = reopen_agreement
+            if require_open:
+                call_kwargs["require_open"] = True
             if owner is not None and getattr(browser, "supports_owner", False):
                 call_kwargs["owner"] = owner
             outcome = await browser.call(tool_name, arguments, **call_kwargs)
@@ -415,6 +422,10 @@ class BuiltinToolProvider:
         window, the user's own, one whose connection is lost, none at all.
         """
         return self._browser is not None and self._browser.shows_a_window()
+
+    def browser_open_for_reuse(self) -> bool:
+        """Whether a visible browser window is already open or attached and ready to reuse without asking again."""
+        return self._browser is not None and self._browser.has_open_window()
 
     def kill_browser(self) -> None:
         """Kill the browser this process started without waiting for anything. Blocking.

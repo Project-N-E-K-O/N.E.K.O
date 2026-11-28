@@ -248,6 +248,7 @@ const messages: PowerMessages = {
         open_beside: '喵能力另開會改檔案的使魔',
       },
       notes: {
+        browser: '批准一次覆蓋整件委託（含續跑與同隊子使魔）。自動模式下，已開啟的可見視窗直接複用不重問；手動關掉瀏覽器後重開仍會詢問，不開視窗模式按每件委託詢問。',
         plugin_entry: '外掛各有自己的開關。',
         managed_delivery: '即使允許，也依接收方詢問。',
         other: '直接放行；可以改成每次都問或禁止。',

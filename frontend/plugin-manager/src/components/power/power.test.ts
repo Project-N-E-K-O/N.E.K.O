@@ -234,6 +234,15 @@ describe('the permissions tab', () => {
     expect(row).not.toContain('open_session')
   })
 
+  it('explains automatic browser reuse and per-task asking', async () => {
+    api.getPermissions.mockResolvedValue({ ...permissions(), categories: [{ category: 'browser', mode: 'auto', auto: 'first_ask' }] })
+    const page = await mount(PermissionsTab)
+    const row = page.querySelector('[data-category="browser"]')?.textContent ?? ''
+    expect(row).toContain(words.runtime.permissions.categories.browser)
+    expect(row).toContain(words.runtime.permissions.modes.first_ask)
+    expect(row).toContain(words.runtime.permissions.notes.browser)
+  })
+
   it('reloads what is there when the setting was changed elsewhere meanwhile', async () => {
     api.getPermissions.mockResolvedValueOnce(permissions(3))
     const page = await mount(PermissionsTab)

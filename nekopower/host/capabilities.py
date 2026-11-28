@@ -81,6 +81,16 @@ KIND_PLUGIN_ENTRY = "plugin_entry"
 KIND_MCP_TOOL = "mcp_tool"
 KIND_BUILTIN = "builtin"
 
+# Shared refusal messages returned by the browser tools and checked by the gateway.
+BROWSER_CLOSED_BY_USER = (
+    "The browser was closed by the user. Nothing was done. Call the tool again when you still need the browser: "
+    "the user is then asked whether it may be opened again."
+)
+BROWSER_NO_LONGER_OPEN = (
+    "The browser is no longer open. Nothing was done. Call the tool again when you still need the browser: "
+    "the user is then asked before it is opened."
+)
+
 
 @dataclass(frozen=True, slots=True)
 class Capability:
@@ -879,6 +889,7 @@ class CapabilityRegistry:
         arguments: dict[str, Any],
         reopen_agreement: Any = None,
         still_allowed: Callable[[], bool] | None = None,
+        require_open: bool = False,
         owner: str | None = None,
     ) -> BuiltinOutcome:
         """Carry out one call of a built-in tool through the provider.
@@ -886,7 +897,9 @@ class CapabilityRegistry:
         ``reopen_agreement`` is what the provider called the user's
         agreement to this call opening a browser they closed
         (``browser_reopen_agreed``); only a provider that gave one is handed
-        it back. ``owner`` names the team sharing a browser session.
+        it back. ``require_open`` asks the provider not to start or attach a
+        new browser if an already-open visible window went away meanwhile.
+        ``owner`` names the team sharing a browser session.
         """
         if self._builtins is None:
             return BuiltinOutcome(False, "this capability is not offered by this process")
@@ -895,9 +908,22 @@ class CapabilityRegistry:
             options["still_allowed"] = still_allowed
         if reopen_agreement is not None:
             options["reopen_agreement"] = reopen_agreement
+        if require_open:
+            options["require_open"] = True
         if owner is not None and getattr(self._builtins, "supports_owner", False):
             options["owner"] = owner
         return await self._builtins.run(capability, commission_id=commission_id, arguments=arguments, **options)
+
+    def browser_open_for_reuse(self) -> bool:
+        """Whether a visible browser window is already open or attached and ready to reuse. Must not block."""
+        probe = getattr(self._builtins, "browser_open_for_reuse", None)
+        if probe is None:
+            return False
+        try:
+            return bool(probe())
+        except Exception:  # noqa: BLE001 - not known: fall back to asking
+            logger.warning("asking whether a browser window is already open failed", exc_info=True)
+            return False
 
     def browser_closed_by_user(self) -> bool:
         """Whether the user closed the browser the built-in tools started and it has no window since. Must not block."""

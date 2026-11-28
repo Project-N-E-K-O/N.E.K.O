@@ -873,6 +873,34 @@ async def test_a_browser_window_stays_only_where_the_browser_tools_say_they_show
     assert bare.browser_window_stays() is False
 
 
+async def test_browser_open_for_reuse_and_require_open_forward_to_browser_tools() -> None:
+    bare = BuiltinToolProvider(state=Switches())
+    assert bare.browser_open_for_reuse() is False and bare._browser is None
+
+    class Driver:
+        open_window = True
+        calls: list[tuple[str, dict[str, Any], bool]] = []
+
+        def has_open_window(self) -> bool:
+            return self.open_window
+
+        def window(self) -> dict[str, Any] | None:
+            return None
+
+        async def call(self, tool_name: str, arguments: dict[str, Any], *, refused: Any = None, require_open: bool = False) -> BuiltinOutcome:
+            self.calls.append((tool_name, dict(arguments), require_open))
+            return BuiltinOutcome(True, "ok")
+
+    driver = Driver()
+    bare._browser = driver  # type: ignore[assignment]
+    assert bare.browser_open_for_reuse() is True
+    driver.open_window = False
+    assert bare.browser_open_for_reuse() is False
+    cap = next(item for item in bare.available() if item.tool_name == "browser_list_pages")
+    outcome = await bare.run(cap, commission_id="c1", arguments={}, require_open=True)
+    assert outcome.success and driver.calls == [("browser_list_pages", {}, True)]
+
+
 async def test_saying_the_browser_is_no_longer_wanted_is_passed_on_and_closes_nothing() -> None:
     bare = BuiltinToolProvider(state=Switches())
     # Said of a browser that was never started: nothing to say it to, and no browser tools are made for it.
