@@ -1976,6 +1976,18 @@ class TaskAgentSession(SessionInbox):
                             display=False,
                         )
                     )
+                else:
+                    message.stop_reason = "error"
+                    message.error_message = (
+                        "the model emitted unnamed tool calls repeatedly and could not complete the turn"
+                    )
+                    self._record(
+                        CustomMessage(
+                            custom_type="notice:invalid_tool_turn_exhausted",
+                            content=message.error_message,
+                            display=False,
+                        )
+                    )
                 return None
             if not message.text.strip():
                 prev = turn.messages[-2] if len(turn.messages) >= 2 else None
@@ -2001,6 +2013,18 @@ class TaskAgentSession(SessionInbox):
                             CustomMessage(
                                 custom_type="notice:empty_completion",
                                 content=texts.EMPTY_COMPLETION_NUDGE,
+                                display=False,
+                            )
+                        )
+                    else:
+                        message.stop_reason = "error"
+                        message.error_message = (
+                            "the model produced empty responses repeatedly without a visible answer"
+                        )
+                        self._record(
+                            CustomMessage(
+                                custom_type="notice:empty_completion_exhausted",
+                                content=message.error_message,
                                 display=False,
                             )
                         )

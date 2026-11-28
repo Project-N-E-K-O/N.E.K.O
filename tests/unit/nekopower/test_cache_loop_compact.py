@@ -2246,3 +2246,57 @@ async def test_activity_only_chunk_followed_by_connection_reset_retries_cleanly(
     assert isinstance(events[-1], AssistantDoneEvent)
     assert events[-1].reason == "stop"
     assert events[-1].message.text == "recovered after thinking drop"
+
+
+async def test_exhausted_empty_and_unnamed_tool_recovery_mark_error_and_bound_tiny_spill(
+    tmp_path: Path,
+) -> None:
+    from nekopower.runtime.context import _count, cap_result_text
+    from nekopower.runtime.loop.turns import AgentTurnContext
+    from nekopower.runtime.tools.base import SpillStore
+
+    # 1) Exhausted thinking-only empty recovery marks message.stop_reason = "error".
+    s_dir = tmp_path / "s_empty"
+    s_dir.mkdir()
+    session, _ev = await open_session(make_spec(s_dir, session_id="s-empty"), ScriptedLLM())
+    try:
+        thinking_only = AssistantMessage(
+            model="m",
+            stop_reason="stop",
+            content=[ThinkingContent(thinking="still reasoning")],
+        )
+        session._empty_nudges = 2
+        turn = AgentTurnContext(
+            message=thinking_only,
+            tool_results=(),
+            messages=(UserMessage(content="do work"), thinking_only),
+            new_messages=(thinking_only,),
+        )
+        session._finish_turn(turn, None)
+        assert thinking_only.stop_reason == "error"
+        assert "empty" in (thinking_only.error_message or "")
+
+        # 2) Exhausted unnamed-tool recovery marks message.stop_reason = "error".
+        unnamed = AssistantMessage(model="m", stop_reason="stop", content=[])
+        session._model.last_dropped_unnamed_tool_calls = True
+        session._invalid_tool_nudges = 2
+        turn2 = AgentTurnContext(
+            message=unnamed,
+            tool_results=(),
+            messages=(UserMessage(content="do work"), unnamed),
+            new_messages=(unnamed,),
+        )
+        session._finish_turn(turn2, None)
+        assert unnamed.stop_reason == "error"
+        assert "unnamed tool" in (unnamed.error_message or "")
+    finally:
+        await session.close()
+
+    # 3) cap_result_text strictly obeys tiny caps even when the full spill path exceeds cap.
+    deep_dir = tmp_path / ("very_long_directory_name_" * 4) / "spills"
+    deep_dir.mkdir(parents=True)
+    spill = SpillStore(deep_dir)
+    for tiny_cap in (12, 24, 40):
+        capped = cap_result_text("word " * 500, tiny_cap, spill, "big-output")
+        assert capped is not None
+        assert _count(capped) <= tiny_cap

@@ -376,6 +376,27 @@ def _fits(text: str, max_tokens: int) -> bool:
     return _count(text) <= max_tokens
 
 
+def _bound_spill_notice(sample_notice: str, raw_bytes: int, path: Path | None, cap: int) -> str:
+    """Return a spill notice bounded strictly within ``cap`` tokens."""
+    if cap <= 0:
+        return ""
+    if _count(sample_notice) <= cap:
+        return sample_notice
+    short = (
+        f"(Omitted {raw_bytes} bytes; saved to {path.name})"
+        if path is not None
+        else f"(Omitted {raw_bytes} bytes.)"
+    )
+    if _count(short) <= cap:
+        return short
+    from utils.tokenize import truncate_to_tokens
+
+    clipped = truncate_to_tokens(short, cap)
+    while clipped and _count(clipped) > cap:
+        clipped = clipped[: max(0, len(clipped) - max(1, len(clipped) // 4))]
+    return clipped
+
+
 def cap_result_text(text: str, cap: int, spill: SpillStore, hint: str) -> str | None:
     """Return the capped form of an oversized result, or ``None`` if it fits.
 
@@ -394,7 +415,7 @@ def cap_result_text(text: str, cap: int, spill: SpillStore, hint: str) -> str | 
     notice_tokens = _count(sample_notice) + 4
     body_budget = cap - notice_tokens
     if body_budget < 16:
-        return sample_notice
+        return _bound_spill_notice(sample_notice, raw_bytes, path, cap)
     kept = _split_head_tail(text, body_budget // 2, body_budget - body_budget // 2, texts.SPILL_GAP)
     omitted = max(
         0,
@@ -409,7 +430,7 @@ def cap_result_text(text: str, cap: int, spill: SpillStore, hint: str) -> str | 
     if _count(result) > cap:
         tightened = body_budget - (_count(result) - cap) - 4
         if tightened < 16:
-            return sample_notice
+            return _bound_spill_notice(sample_notice, raw_bytes, path, cap)
         kept = _split_head_tail(text, tightened // 2, tightened - tightened // 2, texts.SPILL_GAP)
         omitted = max(
             0,
@@ -422,6 +443,8 @@ def cap_result_text(text: str, cap: int, spill: SpillStore, hint: str) -> str | 
             else f"(Omitted {omitted} bytes. The complete result could not be saved.)"
         )
         result = f"{kept}\n\n{notice}"
+        if _count(result) > cap:
+            return _bound_spill_notice(sample_notice, raw_bytes, path, cap)
     return result
 
 
