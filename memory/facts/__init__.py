@@ -30,7 +30,10 @@ Patch contract: tests monkeypatch ``memory.facts.<attr>`` directly (including
 ``atomic_write_json``, ``get_config_manager``, ``get_*_prompt``,
 ``get_global_language_full``, ``logger``). Submodules read all such symbols
 late-bound via ``from memory import facts as _facts_facade`` rather than
-from-importing snapshots.
+from-importing snapshots. Exception: ``write_pipeline.py``'s local
+``save_repairs`` helper intentionally imports ``atomic_write_json`` from
+``utils.file_utils`` directly when writing ``long_term_portable.json``,
+matching existing tests that monkeypatch ``utils.file_utils.atomic_write_json``.
 """
 # ruff: noqa: F401
 from __future__ import annotations

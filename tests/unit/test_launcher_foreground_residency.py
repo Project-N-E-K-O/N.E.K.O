@@ -133,9 +133,12 @@ def test_launcher_core_contains_no_detachment_primitive(name, pattern):
 @pytest.mark.unit
 def test_cleanup_does_not_close_the_job_handle_it_is_a_member_of():
     """Closing a KILL_ON_JOB_CLOSE job we belong to would kill us mid-cleanup."""
-    source = (LAUNCHER_CORE / "runtime.py").read_text(encoding="utf-8")
-    cleanup = source.split("def cleanup_servers(")[1].split("\ndef ")[0]
-    assert "CloseHandle(JOB_HANDLE)" not in cleanup
+    import inspect
+
+    from launcher_core import runtime
+
+    cleanup = inspect.getsource(runtime.cleanup_servers)
+    assert not re.search(r"CloseHandle\([^)]*JOB_HANDLE\)", cleanup)
 
 
 @pytest.mark.unit
@@ -298,7 +301,7 @@ def test_descendants_are_taken_before_the_first_teardown_step():
     source = inspect.getsource(runtime.cleanup_servers)
     teardown_try = source.index("    try:\n")
     snapshot = source.index("_take_teardown_snapshot_once()")
-    first_teardown = source.index("for server in _iter_servers_for_shutdown():")
+    first_teardown = source.index("_iter_servers_for_shutdown():")
     assert teardown_try < snapshot < first_teardown
 
 
@@ -313,7 +316,7 @@ def test_merged_mode_takes_the_snapshot_before_its_ordered_shutdown():
 
     source = inspect.getsource(runtime.run_merged_servers)
     assert source.index("_take_teardown_snapshot_once()") < source.index(
-        "await _shutdown_merged_servers_in_order(servers_by_name, tasks)"
+        "await _lr._shutdown_merged_servers_in_order(servers_by_name, tasks)"
     )
 
 
@@ -729,9 +732,12 @@ def test_child_termination_signal_exits_when_nothing_is_registered(preserved_sig
 @pytest.mark.unit
 def test_uvicorn_cannot_take_the_signal_handlers_back():
     """Each child server must pin the launcher's policy over uvicorn's own."""
-    source = (LAUNCHER_CORE / "runtime.py").read_text(encoding="utf-8")
+    import inspect
+
+    from launcher_core import runtime
+
     for entry in ("run_memory_server", "run_agent_server", "run_main_server"):
-        body = source.split(f"def {entry}(")[1].split("\ndef ")[0]
+        body = inspect.getsource(getattr(runtime, entry))
         assert "_apply_child_process_signal_policy()" in body, entry
         assert "_disable_uvicorn_signal_handlers(server)" in body, entry
 

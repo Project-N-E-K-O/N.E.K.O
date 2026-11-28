@@ -33,9 +33,15 @@ from nekopower.host.storage import (
     parse_work_dir_id,
     remove_dir_safely,
 )
-from tests.unit.nekopower.host_fakes import make_host
+from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host as _make_host
 
 pytestmark = pytest.mark.unit
+
+
+def make_host(tmp_path: Path, **kwargs: Any) -> Any:
+    """Build an isolated host with a fake decision LLM so tests never hit live APIs."""
+    kwargs.setdefault("decision_llm", FakeDecisionLLM())
+    return _make_host(tmp_path, **kwargs)
 
 DAY = 86400.0
 
@@ -414,6 +420,7 @@ async def test_auto_cleanup_work_dirs_uses_clock_confirmation_and_spares_recent_
     host = make_host(tmp_path)
     host.storage._clock = clock
     host.space_keeper._clock = clock
+    host.space._clock = clock
     try:
         # Configure short retention: 7 days for work dirs.
         await host.set_storage_settings(auto_clean_work_dirs=True, work_dir_kept_days=7)
@@ -678,6 +685,7 @@ async def test_auto_cleanup_spares_nested_project_workdir_and_recent_closed_fork
     host = make_host(tmp_path)
     host.storage._clock = clock
     host.space_keeper._clock = clock
+    host.space._clock = clock
     try:
         await host.set_storage_settings(auto_clean_work_dirs=True, work_dir_kept_days=7)
         old_ts = clock.now - 30 * DAY
@@ -1407,6 +1415,7 @@ async def test_round5_project_enum_error_grandchild_fork_and_unclassified_files(
     host = make_host(tmp_path)
     host.storage._clock = clock
     host.space_keeper._clock = clock
+    host.space._clock = clock
     try:
         old_ts = clock.now - 30 * DAY
         recent_ts = clock.now - 1 * DAY
@@ -1499,6 +1508,7 @@ async def test_round5_mid_batch_policy_and_recheck_guards(tmp_path: Path, monkey
     host = make_host(tmp_path)
     host.storage._clock = clock
     host.space_keeper._clock = clock
+    host.space._clock = clock
     try:
         old_ts = clock.now - 30 * DAY
         recent_ts = clock.now - 1 * DAY
@@ -1672,6 +1682,7 @@ async def test_round5_worktree_orphan_expiry_and_gitfile_preservation(tmp_path: 
     host = make_host(tmp_path)
     host.storage._clock = clock
     host.space_keeper._clock = clock
+    host.space._clock = clock
     try:
         old_ts = clock.now - 30 * DAY
         recent_ts = clock.now - 1 * DAY
@@ -2039,6 +2050,7 @@ async def test_round8_space_keeper_space_and_overview_guards(tmp_path: Path, mon
     host = make_host(tmp_path)
     host.storage._clock = clock
     host.space_keeper._clock = clock
+    host.space._clock = clock
     try:
         old_ts = clock.now - 60 * DAY
 
@@ -2372,6 +2384,7 @@ async def test_round9_worktree_active_session_protection_and_partial_retry_mtime
     host = make_host(tmp_path)
     host.storage._clock = clock
     host.space_keeper._clock = clock
+    host.space._clock = clock
     try:
         old_ts = clock.now - 30 * DAY
         recent_ts = clock.now - 1 * DAY

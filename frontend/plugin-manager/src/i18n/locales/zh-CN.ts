@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/zh-CN'
 import modelApiMessages from '../model-api/zh-CN'
 import modelBindingsMessages from '../model-bindings/zh-CN'
 import marketFeedbackMessages from '../market-feedback/zh-CN'
@@ -9,7 +8,6 @@ import powerMessages from '../power/zh-CN'
  * 中文语言包
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: '展开侧边栏',
     dashboard: '仪表盘',
     plugins: '插件管理',
+    privacy: '隐私',
     metrics: '性能指标',
     logs: '日志',
     runs: '运行记录',
