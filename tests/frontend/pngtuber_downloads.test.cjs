@@ -127,7 +127,7 @@ for(const scenario of ['old-loaded','old-runtime','loading','failed','ready','or
 
 for(const failure of [false,true])test(`late model list ${failure?'failure':'success'} cannot overwrite newer installed list`,async()=>{
  const requests=[],select={innerHTML:'',options:[],appendChild(o){this.options.push(o);}};let writes=0,status=0;
- const box={pngtuberModelListSequence:0,currentModelType:'pngtuber',RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},modelSelect:select,live2dModelSelectBtn:{},document:{createElement:()=>({setAttribute(){}})},updateLive2DModelDropdown:()=>writes++,updateLive2DModelSelectButtonText:()=>writes++,showStatus:()=>status++,t:()=>'',console};
+ const box={pngtuberModelListSequence:0,pngtuberModelListJob:null,currentModelType:'pngtuber',RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},modelSelect:select,live2dModelSelectBtn:{},document:{createElement:()=>({setAttribute(){}})},updateLive2DModelDropdown:()=>writes++,updateLive2DModelSelectButtonText:()=>writes++,showStatus:()=>status++,t:()=>'',console};
  vm.runInNewContext(pageBlock('    async function loadPNGTuberModels(', '    function clearPNGTuberPreviewControls('),box);
  const old=box.loadPNGTuberModels(),fresh=box.loadPNGTuberModels();
  requests[1].resolve({success:true,models:[{folder:'installed-yui',name:'YUI',pngtuber:{idle_image:'new.png'}}]});assert.equal(await fresh,true);const before=writes;
@@ -164,4 +164,37 @@ for(const status of [{installed:false},{installed:true,update_available:true}])t
 test('completed install replaces only placeholder and preserves local package',()=>{
  const f=selectorFixture(['yui-chibi']);const model={id:'yui-chibi',folder:'yui-chibi',name:'YUI',installed_folder:'yui-chibi-version',download_size:100,state:'idle',installed:false};f.controller.setModels([model]);f.select.value='optional:yui-chibi';f.add('yui-chibi-version');f.controller.setModels([{...model,state:'complete',installed:true}]);
  assert.equal(f.select.value,'yui-chibi-version');assert.equal(f.select.options.length,2);assert.ok(f.select.options.some(o=>o.value==='yui-chibi'&&!o.dataset.optionalId));assert.equal(f.select.options.find(o=>o.value==='yui-chibi-version').dataset.optionalUnavailable,'false');
+});
+
+
+function concurrentSwitchFixture() {
+ const requests=[],previews=[],events=[];let installed;
+ const select={options:[{value:'live2d-old',dataset:{modelType:'live2d'}}],value:'live2d-old',get selectedIndex(){return this.options.findIndex(o=>o.value===this.value);},set innerHTML(value){this.options=[];this.value='';},appendChild(option){this.options.push(option);if(!this.value)this.value=option.value;}};
+ const box={pngtuberModelListSequence:0,pngtuberModelListJob:null,currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,stale:false,modelSelect:select,live2dModelSelectBtn:{},window:{addEventListener:(name,fn)=>installed=fn},RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},document:{createElement:()=>({dataset:{},setAttribute(key,value){if(key==='data-model-type')this.dataset.modelType=value;this[key]=value;}})},updateLive2DModelDropdown:()=>events.push('dropdown'),updateLive2DModelSelectButtonText:()=>events.push('label'),showStatus:()=>events.push('error'),t:()=>'',console:{error(){}},selectAndPreviewFirstPNGTuberModelAfterModeSwitch:async preferred=>{assert.ok(select.options.some(o=>o.dataset.modelType==='pngtuber'));previews.push({preferred,folder:select.options[0].value});}};
+ vm.runInNewContext(pageBlock("    window.addEventListener('pngtuber-optional-installed', async () => {",'    function clearPNGTuberPreviewControls('),box);
+ const start=pageSource.indexOf('                void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});');assert.ok(start>0);const end=pageSource.indexOf('            } catch (error) {',start);
+ vm.runInNewContext('async function switching(){const chainStale=()=>stale;const options={preferredPNGTuberConfig:{idle_image:"preferred.png"}};'+pageSource.slice(start,end)+'}',box);
+ const reply=(index,folder='installed-yui')=>requests[index].resolve({success:true,models:[{folder,name:folder,pngtuber:{idle_image:folder+'.png'}}]});
+ return {box,select,requests,previews,events,reply,install:()=>installed()};
+}
+for(const order of ['old-first','new-first','old-never-returns','old-fails'])test(`download completion and model switch await the winning list (${order})`,{timeout:2000},async()=>{
+ const f=concurrentSwitchFixture();const switching=f.box.switching(),install=f.install();assert.equal(f.requests.length,2);
+ if(order==='old-first'){f.reply(0,'obsolete');await flush();assert.equal(f.previews.length,0);}
+ if(order==='old-fails'){f.requests[0].reject(Error('old failed'));await flush();assert.equal(f.previews.length,0);assert.ok(!f.events.includes('error'));}
+ f.reply(1);await install;await switching;assert.equal(f.previews.length,1);assert.equal(f.previews[0].folder,'installed-yui');assert.equal(f.previews[0].preferred.idle_image,'preferred.png');
+ if(order==='new-first'){const count=f.events.length;f.reply(0,'obsolete');await flush();assert.equal(f.events.length,count);assert.equal(f.select.options[0].value,'installed-yui');}
+});
+test('switch follows several superseding lists without waiting on obsolete requests', {timeout:2000},async()=>{
+ const f=concurrentSwitchFixture();const switching=f.box.switching(),install=f.install(),third=f.box.loadPNGTuberModels();f.reply(2,'latest-yui');await third;await switching;assert.equal(f.previews.length,1);assert.equal(f.previews[0].folder,'latest-yui');f.reply(1);await install;f.reply(0);await flush();assert.equal(f.previews.length,1);assert.equal(f.select.options[0].value,'latest-yui');
+});
+for(const cancellation of ['type-switch','new-user-selection'])test(`winning download list cannot restart a cancelled model switch (${cancellation})`,{timeout:2000},async()=>{
+ const f=concurrentSwitchFixture();const switching=f.box.switching(),install=f.install();f.box.stale=true;
+ if(cancellation==='type-switch'){f.box.currentModelType='live2d';f.box.modelDisplaySwitchGeneration++;}else f.box.userModelSelectionGeneration++;
+ f.reply(1);await install;assert.equal(await switching,false);assert.equal(f.previews.length,0);f.reply(0);await flush();assert.equal(f.previews.length,0);
+});
+test('winning list failure does not preview stale options', {timeout:2000},async()=>{
+ const f=concurrentSwitchFixture();const switching=f.box.switching(),install=f.install();f.requests[1].reject(Error('new failed'));await install;assert.equal(await switching,false);assert.equal(f.previews.length,0);assert.ok(f.events.includes('error'));f.reply(0);await flush();assert.equal(f.select.options.length,0);
+});
+test('ordinary model switch previews once after its own list completes', {timeout:2000},async()=>{
+ const f=concurrentSwitchFixture();const switching=f.box.switching();f.reply(0,'ordinary');await switching;assert.equal(f.previews.length,1);assert.equal(f.previews[0].folder,'ordinary');
 });

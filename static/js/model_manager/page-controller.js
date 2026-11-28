@@ -1491,6 +1491,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 且后续保存的就是 A。
     let userModelSelectionGeneration = 0;
     let pngtuberModelListSequence = 0;
+    let pngtuberModelListJob = null;
 
     async function previewPNGTuberConfig(pngtuberConfig, modelInfo = {}, options = {}) {
         if (!pngtuberConfig || !pngtuberConfig.idle_image) return false;
@@ -2386,7 +2387,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 加载器在 DOM 写入前复查链过期：过期链的列表返回不得把共享的
                 // modelSelect 换成 PNGTuber 选项（用户可能已切到 live2d 并由其流程
                 // 填充了下拉，PNGTuber 选项被选中会令 currentModelInfo 被清成 null）
-                await loadPNGTuberModels({ isStale: chainStale });
+                // The observer below handles the active job; obsolete failures stay detached.
+                void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});
+                if (!await waitForLatestPNGTuberModelList(chainStale)) return false;
                 // 切换链过期复查：列表 await 期间用户可能已切走再切回并选了新模型，
                 // 旧链此刻再发起 preferredConfig 预览会拿到更新的预览世代号、反向
                 // 覆盖用户刚做的选择——链已过期则整条放弃（return 触发 finally 的
@@ -3350,43 +3353,68 @@ document.addEventListener('DOMContentLoaded', async () => {
         const isStale = () => sequence !== pngtuberModelListSequence
             || currentModelType !== 'pngtuber'
             || (typeof options.isStale === 'function' && options.isStale());
-        try {
-            const data = await RequestHelper.fetchJson('/api/model/pngtuber/models');
-            if (isStale()) return false;
-            const models = (data.success && Array.isArray(data.models)) ? data.models : [];
-            if (!modelSelect) return;
+        let supersede;
+        const changed = new Promise(resolve => { supersede = resolve; });
+        const previous = pngtuberModelListJob;
+        const job = { changed, supersede, result: null };
+        pngtuberModelListJob = job;
+        job.result = (async () => {
+            try {
+                const data = await RequestHelper.fetchJson('/api/model/pngtuber/models');
+                if (isStale()) return false;
+                const models = (data.success && Array.isArray(data.models)) ? data.models : [];
+                if (!modelSelect) return;
 
-            if (models.length > 0) {
-                modelSelect.innerHTML = '';
-                models.forEach(model => {
-                    const option = document.createElement('option');
-                    option.value = model.folder || model.name || model.url;
-                    option.textContent = model.name || model.folder || option.value;
-                    option.setAttribute('data-model-type', 'pngtuber');
-                    option.setAttribute('data-folder', model.folder || '');
-                    option.setAttribute('data-url', model.url || '');
-                    option.setAttribute('data-pngtuber', JSON.stringify(model.pngtuber || {}));
-                    modelSelect.appendChild(option);
-                });
-                modelSelect.disabled = false;
-                if (live2dModelSelectBtn) live2dModelSelectBtn.disabled = false;
-            } else {
-                modelSelect.innerHTML = '<option value="">未找到PNGTuber模型</option>';
+                if (models.length > 0) {
+                    modelSelect.innerHTML = '';
+                    models.forEach(model => {
+                        const option = document.createElement('option');
+                        option.value = model.folder || model.name || model.url;
+                        option.textContent = model.name || model.folder || option.value;
+                        option.setAttribute('data-model-type', 'pngtuber');
+                        option.setAttribute('data-folder', model.folder || '');
+                        option.setAttribute('data-url', model.url || '');
+                        option.setAttribute('data-pngtuber', JSON.stringify(model.pngtuber || {}));
+                        modelSelect.appendChild(option);
+                    });
+                    modelSelect.disabled = false;
+                    if (live2dModelSelectBtn) live2dModelSelectBtn.disabled = false;
+                } else {
+                    modelSelect.innerHTML = '<option value="">未找到PNGTuber模型</option>';
+                }
+                updateLive2DModelDropdown();
+                updateLive2DModelSelectButtonText();
+                return true;
+            } catch (error) {
+                if (isStale()) return false;
+                console.error('加载 PNGTuber 模型列表失败:', error);
+                if (modelSelect) {
+                    modelSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
+                }
+                updateLive2DModelDropdown();
+                updateLive2DModelSelectButtonText();
+                showStatus(t('live2d.loadError', `错误: ${error.message}`, { error: error.message }), 5000);
+                return false;
             }
-            updateLive2DModelDropdown();
-            updateLive2DModelSelectButtonText();
-            return true;
-        } catch (error) {
+        })();
+        previous?.supersede();
+        return await job.result;
+    }
+
+    async function waitForLatestPNGTuberModelList(isStale) {
+        let job = pngtuberModelListJob;
+        while (job) {
             if (isStale()) return false;
-            console.error('加载 PNGTuber 模型列表失败:', error);
-            if (modelSelect) {
-                modelSelect.innerHTML = `<option value="">${t('live2d.loadFailed', '加载失败')}</option>`;
+            // A new request wakes the switch even if the superseded fetch hangs.
+            const ready = await Promise.race([job.result, job.changed]);
+            if (isStale()) return false;
+            if (job !== pngtuberModelListJob) {
+                job = pngtuberModelListJob;
+                continue;
             }
-            updateLive2DModelDropdown();
-            updateLive2DModelSelectButtonText();
-            showStatus(t('live2d.loadError', `错误: ${error.message}`, { error: error.message }), 5000);
-            return false;
+            return ready === true;
         }
+        return false;
     }
 
     function clearPNGTuberPreviewControls() {

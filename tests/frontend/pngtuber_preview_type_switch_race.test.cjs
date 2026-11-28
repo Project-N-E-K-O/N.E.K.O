@@ -419,7 +419,7 @@ test('切换链世代号：旧链的列表 await 之后不得再发起预览（C
     // （此前用 indexOf('await ', captureIdx) 断言恒真，没有验证力——wehos 指出）
     assert.ok(!source.slice(start, captureIdx).includes('await '), '捕获前不得有 await');
 
-    const pngBranchStart = source.indexOf('await loadPNGTuberModels({ isStale: chainStale });', captureIdx);
+    const pngBranchStart = source.indexOf('void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});', captureIdx);
     assert.ok(pngBranchStart > captureIdx, 'pngtuber 分支列表加载不存在');
     const previewCallIdx = source.indexOf('await selectAndPreviewFirstPNGTuberModelAfterModeSwitch(', pngBranchStart);
     assert.ok(previewCallIdx > pngBranchStart, 'pngtuber 分支预览调用不存在');
@@ -867,7 +867,7 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     // 链内合并判定：chainStale = 链世代号 || 调用方 isStale
     const chainStaleIdx = source.indexOf('const chainStale = () => switchGeneration !== modelDisplaySwitchGeneration');
     assert.ok(chainStaleIdx > 0, 'chainStale 定义不存在');
-    const chainStaleBlock = source.slice(chainStaleIdx, source.indexOf('await loadPNGTuberModels({ isStale: chainStale });', chainStaleIdx));
+    const chainStaleBlock = source.slice(chainStaleIdx, source.indexOf('void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});', chainStaleIdx));
     assert.ok(chainStaleBlock.includes('options.isStale'), 'chainStale 必须并入调用方注入的 isStale');
     // 末尾返回值同样计入 isStale
     const tailReturnIdx = source.indexOf('return switchGeneration === modelDisplaySwitchGeneration', chainStaleIdx);
