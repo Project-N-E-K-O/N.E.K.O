@@ -7291,3 +7291,196 @@ async def test_round38_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPa
     assert "deep" in left6
     assert (proj6 / "deep" / "z").is_dir()
     assert _copy_trees.is_dir_link(proj6 / "deep" / "a")
+
+
+async def test_round39_review_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Regression coverage for round-39 Greptile and CodeRabbit findings."""
+    mgr = WorktreeManager()
+    orig_unlink = os.unlink
+
+    # 1. `prepare_copy_conflicts_sync` cleans temporary files BEFORE pruning created directories and
+    #    restoring saved parent files so a transient temp-unlink failure restores original file `docs`.
+    proj1 = tmp_path / "r39_proj1"
+    _write(proj1 / "docs", "orig-docs-file\n")
+    _write(proj1 / "clash.txt", "base\n")
+    wt1 = await mgr.create(proj1, tmp_path / "r39_wts" / "wt1")
+    (proj1 / "docs").unlink()
+    _write(proj1 / "docs" / "a.txt", "proj-docs-child\n")
+    _write(proj1 / "clash.txt", "proj-clash\n")
+    _write(wt1.path / "clash.txt", "wt-clash\n")
+    conf1 = await mgr.merge_back(wt1)
+    assert conf1.status == "conflict"
+
+    docs1_prefix = os.path.normcase(_copy_trees.fs_path(wt1.path / "docs"))
+    tmp_unlink_attempts = {"count": 0}
+
+    def fail_tmp_unlink_twice(path: Any, *args: Any, **kwargs: Any) -> None:
+        norm = os.path.normcase(os.fspath(path))
+        if norm.startswith(docs1_prefix) and ".nekopower-" in os.path.basename(norm) and norm.endswith(".tmp"):
+            tmp_unlink_attempts["count"] += 1
+            if tmp_unlink_attempts["count"] <= 2:
+                raise OSError(errno.EIO, "transient temp unlink failure")
+        return orig_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", fail_tmp_unlink_twice)
+        with pytest.raises(OSError, match="transient temp unlink failure"):
+            await mgr.prepare_conflicts(wt1, conf1)
+    assert tmp_unlink_attempts["count"] >= 3
+    assert (wt1.path / "docs").is_file() and (wt1.path / "docs").read_text(encoding="utf-8") == "orig-docs-file\n"
+    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt1.path)) is False
+    # Retry succeeds once transient error is gone.
+    await mgr.prepare_conflicts(wt1, conf1)
+    assert (wt1.path / "docs" / "a.txt").read_text(encoding="utf-8") == "proj-docs-child\n"
+    await mgr.remove(wt1)
+
+    # 2. `_land_copy` rollback cleans `lingering_temps` BEFORE `_restore` so original file `docs`
+    #    can be restored cleanly when a temp file inside `docs/` fails to unlink twice then succeeds.
+    proj2 = tmp_path / "r39_proj2"
+    _write(proj2 / "docs", "orig-proj-docs\n")
+    wt2 = await mgr.create(proj2, tmp_path / "r39_wts" / "wt2")
+    (wt2.path / "docs").unlink()
+    _write(wt2.path / "docs" / "a.txt", "wt-docs-child\n")
+
+    docs2_prefix = os.path.normcase(_copy_trees.fs_path(proj2 / "docs"))
+    land_unlink_attempts = {"count": 0}
+
+    def fail_land_tmp_twice(path: Any, *args: Any, **kwargs: Any) -> None:
+        norm = os.path.normcase(os.fspath(path))
+        if norm.startswith(docs2_prefix) and ".nekopower-" in os.path.basename(norm) and norm.endswith(".tmp"):
+            land_unlink_attempts["count"] += 1
+            if land_unlink_attempts["count"] <= 2:
+                raise OSError(errno.EIO, "transient landing temp unlink failure")
+        return orig_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", fail_land_tmp_twice)
+        res2 = await mgr.merge_back(wt2)
+    assert land_unlink_attempts["count"] >= 3
+    assert res2.status == "failed" and not res2.left_changed
+    assert (proj2 / "docs").is_file() and (proj2 / "docs").read_text(encoding="utf-8") == "orig-proj-docs\n"
+    assert not _copy_trees._has_unfinalized_landing_intent(_copy_trees.copy_meta_dir(wt2.path), wt2.path)
+    await mgr.remove(wt2)
+
+    # 3. Partial `_rmdir_empty_tree` failure during `prepare_conflicts` when a user concurrently saves
+    #    a file in `deep/z/user.txt` after `deep/a/` was removed must preserve `deep/z/user.txt`,
+    #    restore `deep/a/`, and clear the incomplete-rollback marker.
+    proj3 = tmp_path / "r39_proj3"
+    (proj3 / "deep" / "a").mkdir(parents=True)
+    (proj3 / "deep" / "z").mkdir(parents=True)
+    _write(proj3 / "clash.txt", "base\n")
+    wt3 = await mgr.create(proj3, tmp_path / "r39_wts" / "wt3")
+    (proj3 / "deep" / "a").rmdir()
+    (proj3 / "deep" / "z").rmdir()
+    (proj3 / "deep").rmdir()
+    _write(proj3 / "deep", "proj-deep-file\n")
+    _write(proj3 / "clash.txt", "proj-clash\n")
+    _write(wt3.path / "clash.txt", "wt-clash\n")
+    conf3 = await mgr.merge_back(wt3)
+    assert conf3.status == "conflict"
+
+    orig_rmdir = os.rmdir
+    child_a_fs = os.path.normcase(_copy_trees.fs_path(wt3.path / "deep" / "a"))
+    child_z_fs = os.path.normcase(_copy_trees.fs_path(wt3.path / "deep" / "z"))
+    seen_children: list[str] = []
+    user_saved_sub: dict[str, str] = {}
+
+    def rmdir_with_concurrent_user_file(path: Any, *args: Any, **kwargs: Any) -> None:
+        norm = os.path.normcase(os.fspath(path))
+        if norm in (child_a_fs, child_z_fs):
+            seen_children.append(norm)
+            if len(seen_children) == 2 and not user_saved_sub:
+                sub_name = "a" if norm == child_a_fs else "z"
+                user_saved_sub["name"] = sub_name
+                _write(wt3.path / "deep" / sub_name / "user.txt", "concurrent-user-save\n")
+        return orig_rmdir(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "rmdir", rmdir_with_concurrent_user_file)
+        with pytest.raises(OSError):
+            await mgr.prepare_conflicts(wt3, conf3)
+    assert user_saved_sub.get("name") in ("a", "z")
+    other_sub = "z" if user_saved_sub["name"] == "a" else "a"
+    assert (wt3.path / "deep" / user_saved_sub["name"] / "user.txt").read_text(encoding="utf-8") == "concurrent-user-save\n"
+    assert (wt3.path / "deep" / other_sub).is_dir(), "already-removed sibling empty subdir must be restored"
+    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt3.path)) is False
+    await mgr.remove(wt3)
+
+    # 4. Live rollback in `resolve_copy_conflict_sync` persists cleared `created_target` BEFORE
+    #    restoring `staged_backup`, so (4a) a transient `os.unlink(marker)` failure finishes cleanly
+    #    on retry, and (4b) if persisting cleared state fails, the backup is preserved for retry.
+    proj4 = tmp_path / "r39_proj4"
+    proj4.mkdir(parents=True)
+    (proj4 / "img.bin").write_bytes(b"\x00\x01base")
+    (proj4 / "other.bin").write_bytes(b"\x00\x02base")
+    wt4 = await mgr.create(proj4, tmp_path / "r39_wts" / "wt4")
+    (proj4 / "img.bin").write_bytes(b"\x00\x01project-new")
+    (proj4 / "other.bin").write_bytes(b"\x00\x02project-new")
+    (wt4.path / "img.bin").write_bytes(b"\x00\x01worktree-orig")
+    (wt4.path / "other.bin").write_bytes(b"\x00\x02worktree-orig")
+    conf4 = await mgr.merge_back(wt4)
+    assert conf4.status == "conflict"
+    await mgr.prepare_conflicts(wt4, conf4)
+
+    meta4 = _copy_trees.copy_meta_dir(wt4.path)
+    orig_atomic_write_json = _copy_trees._atomic_write_json
+
+    # 4a. Fail commit (`unresolved.json`) AND fail marker unlink once; retry must clear cleanly.
+    failed_4a = {"commit": False, "marker": False}
+
+    def fail_commit_4a(path: Path, payload: Any) -> None:
+        if path.name == "unresolved.json" and not failed_4a["commit"]:
+            failed_4a["commit"] = True
+            raise OSError(errno.EIO, "simulated unresolved write failure")
+        return orig_atomic_write_json(path, payload)
+
+    def fail_marker_unlink_4a(path: Any, *args: Any, **kwargs: Any) -> None:
+        if os.path.basename(os.fspath(path)) == "rollback_incomplete.json" and not failed_4a["marker"]:
+            failed_4a["marker"] = True
+            raise OSError(errno.EIO, "transient marker unlink failure")
+        return orig_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "_atomic_write_json", fail_commit_4a)
+        mp.setattr(os, "unlink", fail_marker_unlink_4a)
+        with pytest.raises(WorktreeError, match="simulated unresolved write failure"):
+            await mgr.resolve_conflict(wt4, "img.bin", choose="project")
+    assert failed_4a == {"commit": True, "marker": True}
+    assert (wt4.path / "img.bin").read_bytes() == b"\x00\x01worktree-orig"
+    assert _copy_trees._has_incomplete_rollback(meta4) is True
+    # Recovery retry sees persisted `created_target: None` and cleans the marker cleanly.
+    _copy_trees.recover_copy_conflict_resolutions(wt4.path)
+    assert (wt4.path / "img.bin").read_bytes() == b"\x00\x01worktree-orig"
+    assert _copy_trees._has_incomplete_rollback(meta4) is False
+
+    # 4b. Fail commit (`unresolved.json`) AND fail persisting cleared `created_target` during live rollback:
+    #     backup must remain staged until retry restores it safely.
+    failed_4b = {"commit": False, "persist_clear": False}
+
+    def fail_commit_and_clear_4b(path: Path, payload: Any) -> None:
+        if path.name == "unresolved.json" and not failed_4b["commit"]:
+            failed_4b["commit"] = True
+            raise OSError(errno.EIO, "simulated unresolved write failure 4b")
+        if (
+            failed_4b["commit"]
+            and path.name == "rollback_incomplete.json"
+            and isinstance(payload, dict)
+            and payload.get("created_target") is None
+            and not failed_4b["persist_clear"]
+        ):
+            failed_4b["persist_clear"] = True
+            raise OSError(errno.EIO, "simulated journal clear persistence failure")
+        return orig_atomic_write_json(path, payload)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "_atomic_write_json", fail_commit_and_clear_4b)
+        with pytest.raises(WorktreeError, match="simulated unresolved write failure 4b"):
+            await mgr.resolve_conflict(wt4, "img.bin", choose="project")
+    assert failed_4b == {"commit": True, "persist_clear": True}
+    assert not (wt4.path / "img.bin").exists(), "original backup must not be renamed onto target before clear persists"
+    assert _copy_trees._has_incomplete_rollback(meta4) is True
+    # Recovery retry finishes restoring original backup and removes marker cleanly.
+    _copy_trees.recover_copy_conflict_resolutions(wt4.path)
+    assert (wt4.path / "img.bin").read_bytes() == b"\x00\x01worktree-orig"
+    assert _copy_trees._has_incomplete_rollback(meta4) is False
+    await mgr.remove(wt4)

@@ -1895,28 +1895,6 @@ def _collect_empty_subdirs(dir_path: Path) -> list[str]:
     return found
 
 
-def _is_empty_real_dir_tree(dir_path: Path) -> bool:
-    """Return True iff ``dir_path`` is a real non-link directory containing no files, symlinks, or dir links."""
-    root_fs = fs_path(dir_path)
-    try:
-        st = os.lstat(root_fs)
-        if not stat.S_ISDIR(st.st_mode) or is_dir_link(dir_path):
-            return False
-
-        def _raise_err(err: OSError) -> None:
-            raise err
-
-        for cur_dir, subdirs, subfiles in os.walk(root_fs, topdown=True, followlinks=False, onerror=_raise_err):
-            if subfiles:
-                return False
-            for dname in subdirs:
-                if is_dir_link(os.path.join(cur_dir, dname)):
-                    return False
-    except OSError:
-        return False
-    return True
-
-
 def _rmdir_empty_tree(
     dir_path: Path,
     *,
@@ -2939,7 +2917,7 @@ def prepare_copy_conflicts_sync(
                 if has_link_ancestor(copy_path, rel):
                     raise OSError(f"refusing to roll back through directory link: {rel}")
                 if prep_owned[rel].get("kind") == "empty_dir_tree" and orig_kind == "dir":
-                    if not _is_definitely_absent(dst) and not _is_empty_real_dir_tree(dst_path):
+                    if not _is_definitely_absent(dst) and (is_dir_link(dst_path) or not os.path.isdir(dst)):
                         preserved_paths.append(rel)
                         rollback_failed = True
                         exc.add_note(
@@ -3022,19 +3000,6 @@ def prepare_copy_conflicts_sync(
                 rollback_failed = True
                 exc.add_note(f"rollback failed to restore {rel}: {rb_err}")
 
-        for rel, orig_kind, payload in phase1_absent:
-            _rollback_saved_entry(rel, orig_kind, payload)
-        if mutated_copy:
-            for dir_rel in sorted(prep_created_dirs, key=lambda r: r.count("/"), reverse=True):
-                if has_link_ancestor(copy_path, dir_rel):
-                    continue
-                dir_path = copy_path / dir_rel
-                if is_dir_link(dir_path):
-                    continue
-                with contextlib.suppress(OSError):
-                    os.rmdir(fs_path(dir_path))
-        for rel, orig_kind, payload in phase23_rest:
-            _rollback_saved_entry(rel, orig_kind, payload)
         unremoved_temps: list[str] = []
         for tmp_fs in reversed(prep_temps):
             if _is_definitely_absent(tmp_fs):
@@ -3052,6 +3017,19 @@ def prepare_copy_conflicts_sync(
                 display = tmp_rel or tmp_fs
                 unremoved_temps.append(display)
                 exc.add_note(f"rollback failed to remove temporary file {display}")
+        for rel, orig_kind, payload in phase1_absent:
+            _rollback_saved_entry(rel, orig_kind, payload)
+        if mutated_copy:
+            for dir_rel in sorted(prep_created_dirs, key=lambda r: r.count("/"), reverse=True):
+                if has_link_ancestor(copy_path, dir_rel):
+                    continue
+                dir_path = copy_path / dir_rel
+                if is_dir_link(dir_path):
+                    continue
+                with contextlib.suppress(OSError):
+                    os.rmdir(fs_path(dir_path))
+        for rel, orig_kind, payload in phase23_rest:
+            _rollback_saved_entry(rel, orig_kind, payload)
         if mutated_base:
             try:
                 _atomic_write_bytes(meta_dir / _BASE_MANIFEST_FILE, old_base_bytes)
@@ -4625,6 +4603,8 @@ def resolve_copy_conflict_sync(
                 exc.add_note(
                     f"conflict resolution rollback failed to remove newly created conflict children: {', '.join(unremoved_children)}"
                 )
+            else:
+                tx_state["created_children"] = []
         if replaced_target:
             if has_link_ancestor(copy_path, norm_rel):
                 rollback_failed = True
@@ -4655,12 +4635,25 @@ def resolve_copy_conflict_sync(
                             tx_state["created_target"] = None
             else:
                 tx_state["created_target"] = None
+        can_restore_target_backup = True
+        if resolve_tx_dir is not None and (staged_backup is not None or replaced_target or created_children):
+            try:
+                _persist_tx_state()
+            except OSError as rb_err:
+                rollback_failed = True
+                can_restore_target_backup = False
+                exc.add_note(
+                    f"conflict resolution rollback failed to persist cleared transaction state; backup kept: {rb_err}"
+                )
         for orig_sc, staged_sc, _sc_in_copy in reversed(staged_sidecars):
             if not _restore_staged_path(orig_sc, staged_sc) and not _is_definitely_absent(fs_path(staged_sc)):
                 rollback_failed = True
                 exc.add_note(f"conflict resolution failed; sidecar backup kept at {staged_sc}")
         if staged_backup is not None:
-            if not _restore_staged_path(target_path, staged_backup) and not _is_definitely_absent(
+            if not can_restore_target_backup:
+                rollback_failed = True
+                exc.add_note(f"conflict resolution failed; original target backup kept at {staged_backup}")
+            elif not _restore_staged_path(target_path, staged_backup) and not _is_definitely_absent(
                 fs_path(staged_backup)
             ):
                 rollback_failed = True

@@ -4002,18 +4002,19 @@ class WorktreeManager:
                         skipped_user_edited.append(entry.name)
                         continue
                     to_restore.append(entry)
-                failed_restore = _restore(project_dir, to_restore, preserve_nonempty_dirs=True)
+                failed_temps: list[str] = []
                 for tmp_fs in reversed(lingering_temps):
                     if _copy_trees._is_definitely_absent(tmp_fs):
                         continue
                     tmp_rel = _copy_trees.relative_posix(Path(tmp_fs), project_dir)
                     if tmp_rel and _copy_trees.has_link_ancestor(project_dir, tmp_rel):
-                        failed_restore.append(tmp_rel)
+                        failed_temps.append(tmp_rel)
                         continue
                     with contextlib.suppress(OSError):
                         os.unlink(tmp_fs)
                     if not _copy_trees._is_definitely_absent(tmp_fs):
-                        failed_restore.append(tmp_rel or tmp_fs)
+                        failed_temps.append(tmp_rel or tmp_fs)
+                failed_restore = [*failed_temps, *_restore(project_dir, to_restore, preserve_nonempty_dirs=True)]
                 return [*skipped_user_edited, *failed_restore]
 
             try:
