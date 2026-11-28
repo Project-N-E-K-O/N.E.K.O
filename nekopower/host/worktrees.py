@@ -2532,19 +2532,47 @@ class WorktreeManager:
                     remote=remote_name,
                 )
             keep_pr_pending_for_verify = pending_after_push and (bool(remote_name) or mark_pr_pending)
+            pending_branch = str(delivery.get("pending_branch") or "").strip()
+            pending_commit = str(delivery.get("pending_commit") or "").strip()
+            pending_push_target = str(delivery.get("pending_push_target") or "").strip()
             pending_branch_matches = (
-                delivery.get("pending_branch") == target_branch
-                and delivery.get("pending_commit") == existing_tip
+                pending_branch == target_branch
+                and bool(pending_commit)
+                and pending_commit == existing_tip
                 and (
-                    not delivery.get("pending_push_target")
-                    or (already_pushed_here and delivery.get("pending_push_target") == push_target)
+                    not pending_push_target
+                    or (already_pushed_here and pending_push_target == push_target)
                 )
             )
+            unused_pending_branch = False
+            if pending_branch == target_branch and pending_commit and existing_tip != pending_commit:
+                if not pending_push_target:
+                    unused_pending_branch = True
+                elif remote_name and pending_push_target == push_target:
+                    try:
+                        remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                    except WorktreeError as exc:
+                        return MergeResult(
+                            "failed",
+                            detail=str(exc),
+                            skipped=result.skipped,
+                            current=current_commit,
+                            result=result.commit,
+                            result_tree=result.tree,
+                            merged_tree=merged_tree_oid,
+                            base=base,
+                            branch=target_branch,
+                            commit=existing_tip or "",
+                            remote=remote_name,
+                        )
+                    if remote_oid != pending_commit:
+                        unused_pending_branch = True
             if same_owned and existing_tip is not None and (
                 not same_branch
                 or (keep_pr_pending_for_verify and not delivery.get("pr_pending"))
                 or bool(delivery.get("pending_conflict_target"))
                 or pending_branch_matches
+                or unused_pending_branch
             ):
                 finalized_delivery: dict[str, Any] = {
                     "branch": target_branch,
@@ -2584,9 +2612,14 @@ class WorktreeManager:
                         commit=existing_tip,
                         remote=remote_name,
                     )
-            elif delivery.get("pending_conflict_target"):
+            elif delivery.get("pending_conflict_target") or unused_pending_branch:
                 cleaned_delivery = dict(delivery)
                 cleaned_delivery.pop("pending_conflict_target", None)
+                if unused_pending_branch:
+                    cleaned_delivery.pop("pending_branch", None)
+                    cleaned_delivery.pop("pending_commit", None)
+                    cleaned_delivery.pop("pending_push_target", None)
+                    cleaned_delivery.pop("pending_pr", None)
                 try:
                     await _to_the_end(asyncio.to_thread(_note_delivery, common, worktree.path, cleaned_delivery))
                 except OSError as exc:

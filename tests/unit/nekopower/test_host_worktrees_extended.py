@@ -5277,11 +5277,16 @@ async def test_round27_copy_limits_child_tx_and_eio_hardening(
     raced = {"done": False}
     preexisting_race = wt_exdev.path / ".nekopower-bbbbbbbbbbbb.tmp"
 
-    def race_oexcl(path: Any, flags: int, mode: int = 0o777) -> int:
-        if not raced["done"] and str(path).endswith(".nekopower-bbbbbbbbbbbb.tmp"):
+    def race_oexcl(path: Any, flags: int, mode: int = 0o777, **kwargs: Any) -> int:
+        if (
+            not raced["done"]
+            and kwargs.get("dir_fd") is None
+            and (flags & os.O_EXCL)
+            and os.fspath(path).endswith(".nekopower-bbbbbbbbbbbb.tmp")
+        ):
             raced["done"] = True
             preexisting_race.write_bytes(b"raced-user-temp")
-        return orig_open_os(path, flags, mode)
+        return orig_open_os(path, flags, mode, **kwargs)
 
     with monkeypatch.context() as mp:
         mp.setattr(_copy_trees.uuid, "uuid4", scripted_uuid4)
@@ -5420,3 +5425,235 @@ async def test_round28_codex_prep_rollback_ownership_and_pending_branch_push(
         assert _git(bare, "rev-parse", "refs/heads/feat/r28-push").strip() == local_res.commit
         assert await mgr.remove_if_untouched(wt) == "removed"
         assert not wt.path.exists()
+
+
+async def test_round29_greptile_prep_created_dirs_and_unused_pending_branch(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-29 Greptile fixes: rollback prunes empty prep-created directories before restoring deleted parent files, and no-change BranchCommit retry clears an unused pre-update-ref pending record."""
+    mgr = WorktreeManager()
+
+    # 1. Copy holds file `docs`, project replaces it with `docs/a.txt`, and another file conflicts.
+    #    If writing `docs/a.txt` fails after `os.makedirs("docs")`, rollback removes empty `docs/`
+    #    and restores file `docs` cleanly without leaving a blocking recovery marker.
+    proj_dir = tmp_path / "r29_prep_dir"
+    _write(proj_dir / "docs", "orig-docs-file\n")
+    _write(proj_dir / "conflict.txt", "base\n")
+    wt_dir = await mgr.create(proj_dir, tmp_path / "copies" / "r29_prep_dir")
+    (proj_dir / "docs").unlink()
+    _write(proj_dir / "docs" / "a.txt", "proj-docs-a\n")
+    _write(proj_dir / "conflict.txt", "proj-conflict\n")
+    _write(wt_dir.path / "conflict.txt", "agent-conflict\n")
+    cf = await mgr.merge_back(wt_dir)
+    assert cf.status == "conflict" and "conflict.txt" in cf.conflicts
+
+    orig_atomic_copy = _copy_trees._atomic_copy_file
+
+    def fail_on_docs_a(src_fs: str, dst_path: Path, **kw: Any) -> None:
+        if dst_path.name == "a.txt" and dst_path.parent.name == "docs":
+            raise OSError("simulated failure writing docs/a.txt")
+        orig_atomic_copy(src_fs, dst_path, **kw)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "_atomic_copy_file", fail_on_docs_a)
+        with pytest.raises(OSError, match="simulated failure writing docs/a.txt"):
+            await mgr.prepare_conflicts(wt_dir, cf)
+
+    assert (wt_dir.path / "docs").is_file()
+    assert (wt_dir.path / "docs").read_text(encoding="utf-8") == "orig-docs-file\n"
+    assert (wt_dir.path / "conflict.txt").read_text(encoding="utf-8") == "agent-conflict\n"
+    assert not _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_dir.path))
+    # Retrying prepare_conflicts now succeeds cleanly once the write error clears.
+    wt_dir = await mgr.prepare_conflicts(wt_dir, await mgr.merge_back(wt_dir))
+    assert (wt_dir.path / "docs" / "a.txt").read_text(encoding="utf-8") == "proj-docs-a\n"
+    await mgr.remove(wt_dir)
+
+    # 1b. Pre-existing empty directories in the working copy are preserved when prepare_conflicts
+    #     writes a file into them and then rolls back on baseline publication failure.
+    proj_preempty = tmp_path / "r29_preexisting_empty"
+    (proj_preempty / "data").mkdir(parents=True)
+    _write(proj_preempty / "a.txt", "base\n")
+    wt_preempty = await mgr.create(proj_preempty, tmp_path / "copies" / "r29_preempty")
+    assert (wt_preempty.path / "data").is_dir()
+    _write(proj_preempty / "data" / "out.txt", "proj-out\n")
+    _write(proj_preempty / "a.txt", "proj-a\n")
+    _write(wt_preempty.path / "a.txt", "agent-a\n")
+    cf_preempty = await mgr.merge_back(wt_preempty)
+    orig_atomic_json = _copy_trees._atomic_write_json
+
+    def fail_base_for_preempty(path: Path, payload: Any) -> None:
+        if path.name == _copy_trees._BASE_MANIFEST_FILE:
+            raise OSError("simulated base failure for preempty")
+        orig_atomic_json(path, payload)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "_atomic_write_json", fail_base_for_preempty)
+        with pytest.raises(OSError, match="simulated base failure for preempty"):
+            await mgr.prepare_conflicts(wt_preempty, cf_preempty)
+    assert not (wt_preempty.path / "data" / "out.txt").exists()
+    assert (wt_preempty.path / "data").is_dir()
+    assert not _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt_preempty.path))
+    await mgr.remove(wt_preempty)
+
+    # 2. Absent main target resolved with choose='project': crash before commit journals created_target
+    #    so recovery undoes a matching uncommitted target, fails closed on user edits, and preserves on commit.
+    proj_ct = tmp_path / "r29_created_target"
+    (proj_ct / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_ct / "img.bin").write_bytes(b"\x00base")
+    wt_ct = await mgr.create(proj_ct, tmp_path / "copies" / "r29_ct")
+    (proj_ct / "img.bin").write_bytes(b"\x00proj")
+    (wt_ct.path / "img.bin").write_bytes(b"\x00copy")
+    wt_ct = await mgr.prepare_conflicts(wt_ct, await mgr.merge_back(wt_ct))
+    (wt_ct.path / "img.bin").unlink()
+    meta_ct = _copy_trees.copy_meta_dir(wt_ct.path)
+    merge_id_ct = json.loads((meta_ct / "conflicts" / "unresolved.json").read_text(encoding="utf-8"))["entries"][
+        "img.bin"
+    ]["merge_id"]
+    proj_sha = _copy_trees.hashlib.sha256(b"\x00proj").hexdigest()
+    tx_ct = meta_ct / "pending" / "resolve-bak-createdtarget"
+    tx_ct.mkdir(parents=True, exist_ok=True)
+    (wt_ct.path / "img.bin").write_bytes(b"\x00user-edited")
+    (tx_ct / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "merge_id": merge_id_ct,
+                "choose": "project",
+                "copy_path": str(wt_ct.path),
+                "target_backup": None,
+                "created_target": {"rel": "img.bin", "kind": "file", "sha256": proj_sha},
+                "sidecar_backups": [],
+                "temp_files": [],
+                "created_children": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    # 2a. User-edited uncommitted target stays untouched & fail-closed.
+    _copy_trees.recover_copy_conflict_resolutions(wt_ct.path)
+    assert (wt_ct.path / "img.bin").read_bytes() == b"\x00user-edited"
+    assert _copy_trees._has_incomplete_rollback(meta_ct) is True
+    # 2b. Exact transaction-owned uncommitted target is removed and marker cleared.
+    (wt_ct.path / "img.bin").write_bytes(b"\x00proj")
+    _copy_trees.recover_copy_conflict_resolutions(wt_ct.path)
+    assert not (wt_ct.path / "img.bin").exists()
+    assert not tx_ct.exists()
+    # 2c. Committed resolution preserves the selected created_target and clears marker.
+    (wt_ct.path / "img.bin").write_bytes(b"\x00proj")
+    (meta_ct / "conflicts" / "unresolved.json").unlink()
+    tx_ct_done = meta_ct / "pending" / "resolve-bak-createdtarget-done"
+    tx_ct_done.mkdir(parents=True, exist_ok=True)
+    (tx_ct_done / "rollback_incomplete.json").write_text(
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "img.bin",
+                "merge_id": merge_id_ct,
+                "choose": "project",
+                "copy_path": str(wt_ct.path),
+                "target_backup": None,
+                "created_target": {"rel": "img.bin", "kind": "file", "sha256": proj_sha},
+                "sidecar_backups": [],
+                "temp_files": [],
+                "created_children": [],
+            }
+        ),
+        encoding="utf-8",
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt_ct.path)
+    assert (wt_ct.path / "img.bin").read_bytes() == b"\x00proj"
+    assert not tx_ct_done.exists()
+    await mgr.remove(wt_ct)
+
+    # 3. Live rollback in _undo_created_children preserves a child edited after publication and
+    #    keeps rollback_incomplete.json with unremoved_children instead of deleting user content.
+    proj_uc = tmp_path / "r29_undo_child_edit"
+    _write(proj_uc / "d" / "a.txt", "base-a\n")
+    _write(proj_uc / "d" / "b.txt", "base-b\n")
+    wt_uc = await mgr.create(proj_uc, tmp_path / "copies" / "r29_uc")
+    _write(proj_uc / "d" / "a.txt", "proj-a\n")
+    shutil.rmtree(wt_uc.path / "d")
+    _write(wt_uc.path / "d", "copy-file-d\n")
+    wt_uc = await mgr.prepare_conflicts(wt_uc, await mgr.merge_back(wt_uc))
+    (wt_uc.path / "d" / "a.txt").unlink()
+    (wt_uc.path / "d" / "b.txt").unlink()
+    orig_copyfile = shutil.copyfile
+    uc_calls = {"n": 0}
+
+    def edit_a_and_fail_b(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+        uc_calls["n"] += 1
+        if uc_calls["n"] == 2:
+            _write(wt_uc.path / "d" / "a.txt", "user-saved-over-a\n")
+            raise OSError("simulated failure on child b")
+        return orig_copyfile(src, dst, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "copyfile", edit_a_and_fail_b)
+        with pytest.raises(WorktreeError, match="simulated failure on child b"):
+            await mgr.resolve_conflict(wt_uc, "d", choose="project")
+    assert (wt_uc.path / "d" / "a.txt").read_text(encoding="utf-8") == "user-saved-over-a\n"
+    meta_uc = _copy_trees.copy_meta_dir(wt_uc.path)
+    assert _copy_trees._has_incomplete_rollback(meta_uc) is True
+    uc_markers = list((meta_uc / "pending").glob("resolve-bak-*/rollback_incomplete.json"))
+    assert len(uc_markers) == 1
+    assert "d/a.txt" in json.loads(uc_markers[0].read_text(encoding="utf-8")).get("unremoved_children", [])
+    await mgr.remove(wt_uc)
+
+    # 4. Cancelling BranchCommit after writing pending_commit but BEFORE update-ref installs the
+    #    branch, then undoing the edits and retrying the same BranchCommit, clears the unused
+    #    pending record so default landing and remove_if_untouched are unblocked.
+    if not REAL_GIT_TOO_OLD:
+        local, _bare, _other = _make_repo_with_remote(tmp_path / "r29_unused_pending")
+        wt = await mgr.create(local, tmp_path / "r29_wts" / "wt_cancel", RemoteDefaultBranch(fetch=False))
+        orig_a = (wt.path / "a.txt").read_text(encoding="utf-8")
+        _write(wt.path / "a.txt", "temp-edit\nline2\nline3\nline4\nline5\n")
+
+        orig_git = mgr._git
+        cancelled_update = {"done": False}
+
+        async def cancel_before_update_ref(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not cancelled_update["done"] and args and args[0] == "update-ref" and "refs/heads/feat/r29-cancel" in args:
+                cancelled_update["done"] = True
+                raise asyncio.CancelledError()
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", cancel_before_update_ref)
+            with pytest.raises(asyncio.CancelledError):
+                await mgr.merge_back(wt, BranchCommit(branch="feat/r29-cancel", remote="origin", message="cancelled"))
+
+        assert cancelled_update["done"] is True
+        assert await mgr.has_pending_delivery(wt) is True
+        # Undo edits so retry hits the no-change path while branch was never created.
+        _write(wt.path / "a.txt", orig_a)
+        assert await mgr.has_changes(wt) is False
+        retry = await mgr.merge_back(wt, BranchCommit(branch="feat/r29-cancel", remote="origin", message="retry"))
+        assert retry.status == "unchanged", retry.detail
+        assert await mgr.has_pending_delivery(wt) is False
+        assert await mgr.remove_if_untouched(wt) == "removed"
+        assert not wt.path.exists()
+
+        # 4b. Local-only BranchCommit cancelled before update-ref also clears cleanly on unchanged retry.
+        wt_loc = await mgr.create(local, tmp_path / "r29_wts" / "wt_cancel_local", RemoteDefaultBranch(fetch=False))
+        _write(wt_loc.path / "a.txt", "temp-local-edit\nline2\nline3\nline4\nline5\n")
+        cancelled_loc = {"done": False}
+
+        async def cancel_local_update_ref(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not cancelled_loc["done"] and args and args[0] == "update-ref" and "refs/heads/feat/r29-local" in args:
+                cancelled_loc["done"] = True
+                raise asyncio.CancelledError()
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", cancel_local_update_ref)
+            with pytest.raises(asyncio.CancelledError):
+                await mgr.merge_back(wt_loc, BranchCommit(branch="feat/r29-local", message="cancelled local"))
+        assert cancelled_loc["done"] is True
+        assert await mgr.has_pending_delivery(wt_loc) is True
+        _write(wt_loc.path / "a.txt", orig_a)
+        retry_loc = await mgr.merge_back(wt_loc, BranchCommit(branch="feat/r29-local", message="retry local"))
+        assert retry_loc.status == "unchanged", retry_loc.detail
+        assert await mgr.has_pending_delivery(wt_loc) is False
+        assert await mgr.remove_if_untouched(wt_loc) == "removed"
+        assert not wt_loc.path.exists()
