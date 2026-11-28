@@ -1054,3 +1054,67 @@ async def test_round2_regressions_pipe_precheck_union_schema_and_mcp_serial_sync
         router.sync_server_tools("srv", client),
     )
     assert list(router._tool_index.keys()) == ["mcp_srv_final_tool"]
+
+
+async def test_round3_regressions_ps_backslashes_neko_ui_windows_and_mcp_dirty_on_error() -> None:
+    from types import SimpleNamespace
+
+    from PIL import Image
+
+    from nekopower.builtin.desktop import Desktop, DesktopActionError
+    from plugin.plugins.mcp_adapter import MCPClient, MCPServerConfig
+
+    # 1) Windows PowerShell native backslash paths stay intact in destructive-command tokenization.
+    assert is_destructive_command(r"Remove-Item -Recurse -Force C:\*") is not None
+    assert is_destructive_command(r"Remove-Item -Recurse -Force $env:USERPROFILE\*") is not None
+    assert is_destructive_command(r'Remove-Item -Recurse -Force "$env:USERPROFILE\*"') is not None
+    assert is_destructive_command(r"rd /s /q C:\*") is not None
+    assert is_destructive_command(r"Remove-Item -Recurse -Force C:\Users\demo\repo\node_modules") is None
+
+    # 2) Actual N.E.K.O. approval card windows (Agent HUD, Chat, main window) are protected,
+    #    while editors working on the N.E.K.O repository remain unaffected.
+    fake_backend = SimpleNamespace(size=lambda: (1000, 1000))
+    for title in ("N.E.K.O. Agent HUD", "N.E.K.O. Chat", "Project N.E.K.O."):
+        desk = Desktop(
+            backend=fake_backend,
+            capture=lambda _ev=None: Image.new("RGB", (100, 100)),
+            settle_seconds=0.0,
+            active_window_fn=lambda t=title: ("electron.exe", t),
+            window_at_point_fn=lambda _x, _y, t=title: ("electron.exe", t),
+        )
+        with pytest.raises(DesktopActionError, match="protected window"):
+            desk.act("click", {"x": 500, "y": 500})
+    assert _protected_window_reason(("Code.exe", "desktop.py - N.E.K.O - Visual Studio Code")) is None
+
+    # 3) A failing tools/list refresh must not drop a pending dirty list_changed notification.
+    client = MCPClient(MCPServerConfig(name="srv", transport="stdio", command="fake"))
+    client.connected = True
+    first_started = asyncio.Event()
+    release_first = asyncio.Event()
+    attempts = 0
+    seen_tools: list[list[str]] = []
+
+    async def flaky_send_request(_method: str, _params: dict[str, Any], *, timeout: float = 60.0) -> dict[str, Any]:
+        nonlocal attempts
+        del timeout
+        attempts += 1
+        if attempts == 1:
+            first_started.set()
+            await release_first.wait()
+            raise RuntimeError("transient server timeout")
+        return {"result": {"tools": [{"name": "recovered_tool", "description": "fresh"}]}}
+
+    async def on_changed(_name: str, c: MCPClient) -> None:
+        seen_tools.append([t.name for t in c.tools])
+
+    client._send_request = flaky_send_request  # type: ignore[method-assign]
+    client.set_tools_changed_callback(on_changed)
+    await client._handle_message({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+    await asyncio.wait_for(first_started.wait(), timeout=2.0)
+    # Second notification arrives while the first request is in flight and about to fail.
+    await client._handle_message({"jsonrpc": "2.0", "method": "notifications/tools/list_changed"})
+    release_first.set()
+    assert client._tools_refresh_task is not None
+    await asyncio.wait_for(client._tools_refresh_task, timeout=2.0)
+    assert attempts == 2
+    assert seen_tools == [["recovered_tool"]]

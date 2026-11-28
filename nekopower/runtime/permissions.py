@@ -151,15 +151,24 @@ _CMD_PREFIX_WRAPPERS: frozenset[str] = frozenset({"sudo", "env", "command", "bui
 _SENSITIVE_HOME_DIRS: tuple[str, ...] = (".ssh", ".aws", ".gnupg")
 
 
+def _strip_outer_quotes(token: str) -> str:
+    if len(token) >= 2 and token[0] == token[-1] and token[0] in ("'", '"'):
+        return token[1:-1]
+    return token
+
+
 def _split_segment_tokens(segment: str) -> list[str]:
+    # Use posix=False so Windows/PowerShell backslashes (e.g. C:\*, $env:USERPROFILE\*)
+    # are preserved instead of consumed as escape characters.
     try:
-        return shlex.split(segment, posix=True)
+        raw_tokens = shlex.split(segment, posix=False)
     except ValueError:
-        return [tok.strip("\"'") for tok in segment.split() if tok.strip("\"'")]
+        raw_tokens = segment.split()
+    return [_strip_outer_quotes(tok) for tok in raw_tokens if _strip_outer_quotes(tok)]
 
 
 def _is_broad_delete_target(raw_target: str, resolved_home: str | None) -> bool:
-    cleaned = raw_target.strip().strip("\"'")
+    cleaned = _strip_outer_quotes(raw_target.strip())
     if not cleaned:
         return False
     lowered = cleaned.lower()
@@ -198,7 +207,7 @@ def _destructive_rm_reason(command: str) -> str | None:
             break
         if idx >= len(tokens):
             continue
-        cmd = os.path.basename(tokens[idx]).lower()
+        cmd = re.split(r"[/\\]", tokens[idx])[-1].lower()
         if cmd.endswith(".exe"):
             cmd = cmd[:-4]
         if cmd not in _RM_CMD_NAMES:
@@ -218,6 +227,10 @@ def _destructive_rm_reason(command: str) -> str | None:
                     recursive = True
                 elif low in ("--force", "-force", "-f"):
                     force = True
+                elif low.startswith(("-path:", "-path=", "-literalpath:", "-literalpath=")):
+                    _, _, rhs = arg.partition(":" if ":" in arg.split("=", 1)[0] else "=")
+                    if rhs:
+                        targets.append(_strip_outer_quotes(rhs))
                 elif low.startswith("-") and not low.startswith("--") and not low.startswith("-path") and not low.startswith("-literalpath"):
                     flags = low[1:]
                     if "r" in flags:
@@ -225,6 +238,14 @@ def _destructive_rm_reason(command: str) -> str | None:
                     if "f" in flags:
                         force = True
                 continue
+            if not end_of_flags and cmd in ("del", "rd", "rmdir") and arg.startswith("/") and len(arg) == 2:
+                flag = arg[1].lower()
+                if flag == "s":
+                    recursive = True
+                    continue
+                if flag in ("q", "f"):
+                    force = True
+                    continue
             targets.append(arg)
         if recursive and force and any(_is_broad_delete_target(target, resolved_home) for target in targets):
             return "recursive force deletion targeting root, drive, home, or wildcard"

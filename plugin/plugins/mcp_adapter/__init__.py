@@ -1310,12 +1310,14 @@ class MCPClient:
 
         Coalesces burst notifications into a single-flight loop so an earlier
         refresh and its callback always finish before the next refresh runs.
+        Transient refresh errors are caught inside the loop so a newer
+        notification that arrived mid-flight is never dropped.
         """
         if not self.connected or self._shutdown:
             return
-        try:
-            while self.connected and not self._shutdown:
-                self._tools_refresh_dirty = False
+        while self.connected and not self._shutdown:
+            self._tools_refresh_dirty = False
+            try:
                 applied = await self._refresh_tools_if_latest(timeout=30.0)
                 if (
                     applied
@@ -1324,13 +1326,15 @@ class MCPClient:
                     and self._on_tools_changed_callback
                 ):
                     await self._on_tools_changed_callback(self.config.name, self)
-                if not self._tools_refresh_dirty:
-                    break
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:
-            if self.logger:
-                self.logger.warning(f"Failed refreshing tools after list_changed for '{self.config.name}': {exc}")
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:
+                if self.logger:
+                    self.logger.warning(
+                        f"Failed refreshing tools after list_changed for '{self.config.name}': {exc}"
+                    )
+            if not self._tools_refresh_dirty:
+                break
 
     async def _handle_message(self, message: Dict[str, object]):
         """Handle an incoming JSON-RPC response, server-initiated request, or notification."""
