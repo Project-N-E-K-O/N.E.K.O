@@ -24,6 +24,7 @@ from __future__ import annotations
 
 import asyncio
 import inspect
+import re
 import time
 from collections.abc import Awaitable, Callable
 from contextvars import ContextVar
@@ -152,6 +153,20 @@ class PendingNotice:
     admitted: bool = False
 
 
+# Read-only search/diff commands where exit code 1 means "no match / diff found",
+# not a crash. Only applies to single non-compound commands.
+_SAFE_EXIT_ONE_CMD_RE = re.compile(
+    r"^\s*(?:grep|egrep|fgrep|rg|findstr|diff|cmp|git\s+diff\b[^\n]*--exit-code)\b",
+    re.IGNORECASE,
+)
+
+
+def _is_safe_exit_one(label: str) -> bool:
+    if any(sep in label for sep in (";", "&&", "||", "|", "\n")):
+        return False
+    return bool(_SAFE_EXIT_ONE_CMD_RE.match(label))
+
+
 class JobRegistry:
     """The jobs of one session."""
 
@@ -202,8 +217,16 @@ class JobRegistry:
             name = process.signal_name
             job.detail = f"signal: {name}" if name is not None else "killed before exit"
         else:
-            job.status = "completed"
-            job.detail = f"exit code: {process.returncode or 0}"
+            code = process.returncode or 0
+            if code == 0:
+                job.status = "completed"
+                job.detail = "exit code: 0"
+            elif code == 1 and _is_safe_exit_one(job.label):
+                job.status = "completed"
+                job.detail = "exit code: 1 (no matches)"
+            else:
+                job.status = "failed"
+                job.detail = f"exit code: {code}"
         job.finished_at = time.time()
         job.settled.set()
         suppressed = (

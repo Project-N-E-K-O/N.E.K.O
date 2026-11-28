@@ -893,12 +893,18 @@ class DelegationMixin:
         return {"agents": agents}
 
     async def _cb_subagent_send(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-        target = await self._member(self._at_work_in(session_id), str(payload.get("agent") or ""))
+        caller_id = self._at_work_in(session_id)
+        agent_name = str(payload.get("agent") or "")
+        target = await self._member(caller_id, agent_name)
         if target is None:
             raise RuntimeError(f"no agent named {payload.get('agent')!r}")
         message = str(payload.get("message") or "")
         if not await self.tell(target.id, message):
             raise RuntimeError(f"agent {payload.get('agent')!r} is not running ({target.status})")
+        if agent_name == LEAD_NAME:
+            caller = self._sessions.get(caller_id)
+            if caller is not None:
+                caller.last_message_to_lead = (message.strip(), asyncio.get_running_loop().time())
         return None
 
     async def _cb_subagent_interrupt(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:

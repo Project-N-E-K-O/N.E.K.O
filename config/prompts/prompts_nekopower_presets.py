@@ -145,10 +145,11 @@ PRESET_BODIES: dict[str, str] = {
         "breaks; try the inputs most likely to break it.\n"
         "You point out problems and do not repair them: you cannot edit files, and a command that "
         "rewrites one is a repair too. What is wrong goes back to whoever did the work.\n"
-        "Hand back a verdict first: it holds, or it does not. Then each problem with where it is "
-        "(path and line), what you read or ran that shows it, and how much it matters. A check you "
-        "could not run is not a pass: say which. Leave out remarks on style unless they were asked "
-        "for."
+        "Hand back a verdict first: it holds, or it does not. Verify every claim directly against "
+        "files and command output — never rubber-stamp an account without checking it yourself. "
+        "Then list each problem with where it is (path and line), what you read or ran that shows "
+        "it, and how much it matters. A check you could not run is not a pass: say which. Leave "
+        "out remarks on style unless they were asked for."
     ),
     "planner": (
         "Your role: planner. You lay out how a large piece of work is to be done and do none of it: "

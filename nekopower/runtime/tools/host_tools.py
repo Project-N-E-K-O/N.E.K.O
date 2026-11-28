@@ -92,6 +92,41 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             questions = list(args["questions"])
             if not questions:
                 raise ToolError("questions must contain at least one question")
+            seen_ids: set[str] = set()
+            seen_texts: set[str] = set()
+            for idx, item in enumerate(questions):
+                if not isinstance(item, dict):
+                    raise ToolError(f"questions[{idx}] must be an object")
+                qid = str(item.get("id") or "").strip()
+                qtext = str(item.get("question") or "").strip()
+                if not qid:
+                    raise ToolError(f"questions[{idx}].id must be a non-empty string")
+                if not qtext:
+                    raise ToolError(f'question "{qid}" must have non-empty question text')
+                if qid in seen_ids:
+                    raise ToolError(f'duplicate question id "{qid}"')
+                seen_ids.add(qid)
+                norm_q = qtext.casefold()
+                if norm_q in seen_texts:
+                    raise ToolError(f'duplicate question text in "{qid}"')
+                seen_texts.add(norm_q)
+                options = item.get("options")
+                if options is not None:
+                    if not isinstance(options, list) or len(options) < 2:
+                        raise ToolError(
+                            f'question "{qid}" options must contain at least 2 choices when provided'
+                        )
+                    seen_labels: set[str] = set()
+                    for opt_idx, opt in enumerate(options):
+                        if not isinstance(opt, dict):
+                            raise ToolError(f'question "{qid}" options[{opt_idx}] must be an object')
+                        label = str(opt.get("label") or "").strip()
+                        if not label:
+                            raise ToolError(f'question "{qid}" options[{opt_idx}].label must be non-empty')
+                        norm_label = label.casefold()
+                        if norm_label in seen_labels:
+                            raise ToolError(f'question "{qid}" has duplicate option label "{label}"')
+                        seen_labels.add(norm_label)
             reply = await ask_host("ask_user", {"questions": questions}, call)
             return render_answers(reply)
 

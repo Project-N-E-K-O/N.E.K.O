@@ -17,11 +17,15 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
+import json
 import logging
+import math
 import os
 import threading
+from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -211,6 +215,94 @@ class SessionInbox:
         raise NotImplementedError
 
 
+@dataclass(frozen=True, slots=True)
+class FileState:
+    """Snapshot of a file as last observed or written in this session."""
+
+    mtime_ns: int
+    size: int
+    sha256: str
+    is_partial: bool = False
+
+
+class FileStateTracker:
+    """Tracks files read or written during a session to guard against stale overwrites and read loops."""
+
+    _IMAGE_WINDOW = 60
+
+    def __init__(self) -> None:
+        self._files: dict[str, FileState] = {}
+        self._image_reads: deque[tuple[str, str]] = deque(maxlen=self._IMAGE_WINDOW)
+        self._lock = threading.Lock()
+
+    @staticmethod
+    def _key(path: Path) -> str:
+        return os.path.normcase(os.path.realpath(path))
+
+    @staticmethod
+    def _hash_file(path: Path) -> tuple[int, int, str] | None:
+        try:
+            st = path.stat()
+            digest = hashlib.sha256()
+            with path.open("rb") as handle:
+                while chunk := handle.read(65536):
+                    digest.update(chunk)
+            return st.st_mtime_ns, st.st_size, digest.hexdigest()
+        except OSError:
+            return None
+
+    def record_read(self, path: Path, *, raw: bytes | None = None, is_partial: bool = False) -> None:
+        key = self._key(path)
+        if raw is not None:
+            try:
+                st = path.stat()
+                state = FileState(st.st_mtime_ns, st.st_size, hashlib.sha256(raw).hexdigest(), is_partial=is_partial)
+            except OSError:
+                return
+        else:
+            measured = self._hash_file(path)
+            if measured is None:
+                return
+            state = FileState(measured[0], measured[1], measured[2], is_partial=is_partial)
+        with self._lock:
+            existing = self._files.get(key)
+            # A full read upgrades an earlier partial read; a later partial read
+            # does not downgrade a full read of the same unchanged content.
+            if existing is not None and not existing.is_partial and existing.sha256 == state.sha256:
+                state = FileState(state.mtime_ns, state.size, state.sha256, is_partial=False)
+            self._files[key] = state
+
+    def record_write(self, path: Path, *, raw: bytes | None = None) -> None:
+        self.record_read(path, raw=raw, is_partial=False)
+
+    def get(self, path: Path) -> FileState | None:
+        with self._lock:
+            return self._files.get(self._key(path))
+
+    def check_stale(self, path: Path) -> bool:
+        """Return True if ``path`` was read/written earlier in this session and changed on disk since."""
+        recorded = self.get(path)
+        if recorded is None:
+            return False
+        try:
+            st = path.stat()
+        except OSError:
+            return False
+        if st.st_mtime_ns == recorded.mtime_ns and st.st_size == recorded.size:
+            return False
+        measured = self._hash_file(path)
+        if measured is None:
+            return False
+        return measured[2] != recorded.sha256
+
+    def record_image_read(self, path: Path, digest: str) -> int:
+        """Record one image read and return how many times this exact image appeared in the recent window."""
+        entry = (self._key(path), digest)
+        with self._lock:
+            self._image_reads.append(entry)
+            return sum(1 for item in self._image_reads if item == entry)
+
+
 @dataclass(slots=True)
 class ToolContext:
     """Session-level services shared by the built-in tools."""
@@ -229,6 +321,7 @@ class ToolContext:
     # Called with the report payload once the host accepted it.
     emit_report: Callable[[dict[str, Any]], None]
     top_level: bool = True
+    file_state: FileStateTracker = field(default_factory=FileStateTracker)
 
     def resolve(self, raw: str) -> Path:
         """Resolve a model-supplied path against the session working directory."""
@@ -324,6 +417,126 @@ def _check(schema: Mapping[str, Any], value: object, where: str) -> None:
                 _check(items, item, f"{where}[{index}]")
 
 
+# Deterministic, lossless alias map used only when the canonical key is absent
+# and the alias itself is not a defined property of the tool schema.
+_SAFE_ARGUMENT_ALIASES: dict[str, str] = {
+    "path": "file_path",
+    "old_str": "old_string",
+    "new_str": "new_string",
+    "file_text": "content",
+    "length": "limit",
+}
+
+
+def _coerce_value(schema: Mapping[str, Any], value: object) -> object:
+    expected = schema.get("type")
+    if not isinstance(expected, str) or value is None:
+        return value
+    if expected == "boolean" and isinstance(value, str):
+        lowered = value.strip().lower()
+        if lowered == "true":
+            return True
+        if lowered == "false":
+            return False
+        return value
+    if expected == "integer" and isinstance(value, str):
+        stripped = value.strip()
+        try:
+            parsed = int(stripped)
+        except ValueError:
+            return value
+        return parsed if str(parsed) == stripped else value
+    if expected == "number" and isinstance(value, str):
+        stripped = value.strip()
+        try:
+            parsed_int = int(stripped)
+        except ValueError:
+            try:
+                parsed_float = float(stripped)
+            except ValueError:
+                return value
+            return parsed_float if math.isfinite(parsed_float) else value
+        return parsed_int if str(parsed_int) == stripped else value
+    if expected == "array" and isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("[") and stripped.endswith("]"):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                return value
+            if isinstance(parsed, list):
+                items_schema = schema.get("items")
+                if isinstance(items_schema, Mapping):
+                    return [_coerce_value(items_schema, item) for item in parsed]
+                return parsed
+        return value
+    if expected == "object" and isinstance(value, str):
+        stripped = value.strip()
+        if stripped.startswith("{") and stripped.endswith("}"):
+            try:
+                parsed = json.loads(stripped)
+            except ValueError:
+                return value
+            if isinstance(parsed, dict):
+                return coerce_arguments(schema, parsed)
+        return value
+    if expected == "array" and isinstance(value, list):
+        items_schema = schema.get("items")
+        if isinstance(items_schema, Mapping):
+            return [_coerce_value(items_schema, item) for item in value]
+    if expected == "object" and isinstance(value, dict):
+        return coerce_arguments(schema, value)
+    return value
+
+
+def coerce_arguments(parameters: Mapping[str, Any], arguments: Mapping[str, Any]) -> dict[str, Any]:
+    """Apply deterministic, lossless argument normalization before validation and permission checks.
+
+    Never fabricates missing required arguments. Safe aliases are mapped only
+    when the canonical key is absent and the alias is not itself declared in the
+    schema. Stringified JSON arrays/objects, booleans, and exact round-trip
+    numbers are parsed according to the declared schema type.
+    """
+    if INVALID_ARGUMENTS_KEY in arguments:
+        return dict(arguments)
+    properties = parameters.get("properties")
+    props = properties if isinstance(properties, Mapping) else {}
+    normalized: dict[str, Any] = {}
+    for key, value in arguments.items():
+        target = key
+        if key not in props:
+            mapped = _SAFE_ARGUMENT_ALIASES.get(key)
+            if mapped and mapped in props and mapped not in arguments and mapped not in normalized:
+                target = mapped
+        sub = props.get(target)
+        if isinstance(sub, Mapping):
+            normalized[target] = _coerce_value(sub, value)
+        else:
+            normalized[target] = value
+    return normalized
+
+
+def _minimal_required_skeleton(parameters: Mapping[str, Any]) -> str:
+    required = parameters.get("required") or ()
+    properties = parameters.get("properties")
+    props = properties if isinstance(properties, Mapping) else {}
+    skeleton: dict[str, Any] = {}
+    for name in required:
+        sub = props.get(name) if isinstance(props.get(name), Mapping) else {}
+        expected = sub.get("type", "value")
+        if expected == "array":
+            skeleton[name] = []
+        elif expected == "object":
+            skeleton[name] = {}
+        elif expected == "boolean":
+            skeleton[name] = True
+        elif expected in ("integer", "number"):
+            skeleton[name] = 0
+        else:
+            skeleton[name] = f"<{expected}>"
+    return json.dumps(skeleton, ensure_ascii=False)
+
+
 def validate_arguments(parameters: Mapping[str, Any], arguments: Mapping[str, Any]) -> dict[str, Any]:
     """Check ``arguments`` against a tool's parameter schema.
 
@@ -333,9 +546,17 @@ def validate_arguments(parameters: Mapping[str, Any], arguments: Mapping[str, An
     if INVALID_ARGUMENTS_KEY in arguments:
         raise ToolError(
             "invalid arguments: the arguments were not valid JSON "
-            f"({str(arguments[INVALID_ARGUMENTS_KEY])[:200]})"
+            f"({str(arguments[INVALID_ARGUMENTS_KEY])[:200]}). "
+            "Check for unescaped quotes, raw newlines, or Windows backslashes "
+            "(use \\\\ or / in JSON strings), or split oversized payloads into smaller calls."
         )
     cleaned = {key: value for key, value in arguments.items() if value is not None}
+    if not cleaned and parameters.get("required"):
+        first = list(parameters["required"])[0]
+        raise ToolError(
+            f"invalid arguments: missing required {first}. "
+            f"Expected at least: {_minimal_required_skeleton(parameters)}"
+        )
     _check(parameters, cleaned, "arguments")
     return cleaned
 
@@ -364,7 +585,8 @@ def define_tool(
         on_update: ToolUpdateCallback | None = None,
     ) -> AgentToolResult:
         call = ToolCallInfo(id=tool_call_id, name=name, signal=signal, on_update=on_update)
-        cleaned = validate_arguments(parameters, arguments)
+        coerced = coerce_arguments(parameters, arguments)
+        cleaned = validate_arguments(parameters, coerced)
         try:
             outcome = await implementation(cleaned, call)
         except (ToolError, asyncio.CancelledError):

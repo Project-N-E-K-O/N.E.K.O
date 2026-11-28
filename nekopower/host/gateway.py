@@ -1323,7 +1323,7 @@ class CapabilityGateway:
     async def _search(self, grant: Grant, query: str) -> str:
         from config.nekopower_settings import GATEWAY_RESULT_MAX_TOKENS, GATEWAY_SEARCH_RESULTS
         from config.prompts.prompts_nekopower_builtin import BUILTIN_GROUP_SUMMARIES, TOOL_GROUP_POINTER
-        from utils.tokenize import truncate_to_tokens
+        from utils.tokenize import count_tokens, truncate_to_tokens
 
         capabilities = self._offered(grant, await self._registry.callable_by_task_agents())
         off = await self._requestable_off_capabilities(grant, capabilities)
@@ -1356,8 +1356,58 @@ class CapabilityGateway:
             said = [_group_name(group), BUILTIN_GROUP_SUMMARIES[group]]
             said.extend(f"{item.tool_name} {item.description}" for item in tools)
             searched.append(" ".join(said))
-        ranked = sorted(zip(bm25_scores(query, searched), found, strict=True), key=lambda pair: pair[0], reverse=True)
-        matches = [item for score, item in ranked if score > 0][:GATEWAY_SEARCH_RESULTS]
+
+        raw_query = query.strip()
+        matches: list[Capability | str] = []
+        if raw_query.lower().startswith("select:"):
+            wanted_names = [part.strip().lower() for part in raw_query[7:].split(",") if part.strip()]
+            for wanted in wanted_names:
+                for item in found:
+                    key = _group_name(item).lower() if isinstance(item, str) else item.tool_name.lower()
+                    if key == wanted and item not in matches:
+                        matches.append(item)
+            matches = matches[:GATEWAY_SEARCH_RESULTS]
+        else:
+            # Support exact capability name boost and required `+term` tokens without
+            # changing the capability_search schema.
+            tokens = raw_query.split()
+            required_terms = [tok[1:].lower() for tok in tokens if tok.startswith("+") and len(tok) > 1]
+            bm25_query = " ".join(tok[1:] if tok.startswith("+") else tok for tok in tokens)
+            exact_hits: list[Capability | str] = []
+            low_query = raw_query.lower()
+            if low_query:
+                for item in found:
+                    key = _group_name(item).lower() if isinstance(item, str) else item.tool_name.lower()
+                    if key == low_query:
+                        exact_hits.append(item)
+            scores = bm25_scores(bm25_query, searched)
+            ranked = sorted(
+                zip(scores, found, searched, strict=True),
+                key=lambda triple: triple[0],
+                reverse=True,
+            )
+            matches.extend(exact_hits)
+            for score, item, corpus in ranked:
+                if item in matches:
+                    continue
+                if required_terms:
+                    corpus_low = corpus.lower()
+                    if not all(term in corpus_low for term in required_terms):
+                        continue
+                    if score <= 0 and not bm25_query.strip():
+                        pass
+                elif score <= 0:
+                    continue
+                matches.append(item)
+                if len(matches) >= GATEWAY_SEARCH_RESULTS:
+                    break
+            if required_terms and not matches:
+                # Required `+term` matched corpus even if BM25 gave 0 (e.g. single exact token).
+                for _score, item, corpus in ranked:
+                    if all(term in corpus.lower() for term in required_terms):
+                        matches.append(item)
+                        if len(matches) >= GATEWAY_SEARCH_RESULTS:
+                            break
         if not matches:
             return f"No capability matches {query!r}." + note
         blocks = [
@@ -1370,7 +1420,27 @@ class CapabilityGateway:
         ]
         if note and self._off_matches(off, query):
             blocks.append(note.strip())
-        return truncate_to_tokens("\n".join(blocks), GATEWAY_RESULT_MAX_TOKENS)
+
+        # Atomic JSON packing: never slice a JSON capability definition mid-object.
+        packed: list[str] = []
+        used = 0
+        omitted_count = 0
+        for idx, block in enumerate(blocks):
+            block_tokens = count_tokens(block) + (1 if packed else 0)
+            if packed and used + block_tokens > GATEWAY_RESULT_MAX_TOKENS:
+                omitted_count = len(blocks) - idx
+                break
+            if not packed and block_tokens > GATEWAY_RESULT_MAX_TOKENS:
+                packed.append(truncate_to_tokens(block, GATEWAY_RESULT_MAX_TOKENS))
+                omitted_count = len(blocks) - idx - 1
+                break
+            packed.append(block)
+            used += block_tokens
+        if omitted_count > 0:
+            footer = f"({omitted_count} more matching capabilities omitted to fit budget; narrow your query.)"
+            if used + count_tokens(footer) + 1 <= GATEWAY_RESULT_MAX_TOKENS:
+                packed.append(footer)
+        return "\n".join(packed)
 
     def _off_matches(self, off: list[str], query: str) -> bool:
         """Whether a query is about one of the switched-off things that may be asked for.
@@ -1926,12 +1996,49 @@ class CapabilityGateway:
             self._permissions.release_grant(permitted.grant_id)
             self._permissions.release_grant(permitted.extra_grant_id)
 
+    async def _cap_gateway_text(
+        self, commission: Commission, label: str, text: str, max_tokens: int
+    ) -> str:
+        """Bound gateway result text to ``max_tokens``, spilling full output when the session has an outputs dir."""
+        from pathlib import Path
+        from config.prompts import prompts_nekopower as runtime_texts
+        from nekopower.runtime.tools.base import SpillStore
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        if count_tokens(text) <= max_tokens:
+            return text
+        session_dir: str | None = None
+        if commission.session_id:
+            try:
+                sess = await self._ledger.get_session(commission.session_id)
+                if sess is not None and sess.session_dir:
+                    session_dir = sess.session_dir
+            except Exception:  # noqa: BLE001 - best-effort spill lookup
+                session_dir = None
+        if session_dir:
+            def _write_spill() -> str | None:
+                root = Path(session_dir)
+                if not root.is_dir():
+                    return None
+                saved = SpillStore(root / "outputs").save(label, text)
+                return str(saved) if saved is not None else None
+
+            saved_path = await asyncio.to_thread(_write_spill)
+            if saved_path is not None:
+                total_bytes = len(text.encode("utf-8", errors="replace"))
+                sample_notice = runtime_texts.spill_notice(total_bytes, saved_path)
+                notice_tokens = count_tokens(sample_notice) + 8
+                head_budget = max(64, max_tokens - notice_tokens)
+                kept = truncate_to_tokens(text, head_budget)
+                omitted = max(0, total_bytes - len(kept.encode("utf-8", errors="replace")))
+                return f"{kept}\n\n{runtime_texts.spill_notice(omitted, saved_path)}"
+        return truncate_to_tokens(text, max_tokens)
+
     async def _run_permitted(
         self, commission: Commission, capability: Capability, arguments: dict[str, Any],
         record: call_audit.Call, permitted: _Cleared,
     ) -> dict[str, Any]:
         from config.nekopower_settings import GATEWAY_RESULT_MAX_TOKENS
-        from utils.tokenize import truncate_to_tokens
 
         grants_ok = self._permissions.grant_active(permitted.grant_id) and (
             permitted.extra_grant_id is None or self._permissions.grant_active(permitted.extra_grant_id)
@@ -2039,7 +2146,12 @@ class CapabilityGateway:
             {"run_id": outcome.run_id, "status": outcome.status, "result": terminal, "via": "gateway"},
         )
         if terminal == "failed":
-            return _text(truncate_to_tokens(text or str(outcome.error or "failed"), GATEWAY_RESULT_MAX_TOKENS), error=True)
+            return _text(
+                await self._cap_gateway_text(
+                    commission, f"{capability.tool_name}-err", text or str(outcome.error or "failed"), GATEWAY_RESULT_MAX_TOKENS
+                ),
+                error=True,
+            )
         if entry is not None and llm_result_fields(entry) is None and outcome.data is not None:
             # The entry does not say which fields a model should read; a
             # task agent gets the data itself so it can go on working with it.
@@ -2060,7 +2172,7 @@ class CapabilityGateway:
                 )
         elif isinstance(outcome.data, dict) and outcome.data.get("deferred") is True:
             text = "[Accepted; the plugin completes this later on its own.]\n" + text
-        return _text(truncate_to_tokens(text, GATEWAY_RESULT_MAX_TOKENS))
+        return _text(await self._cap_gateway_text(commission, capability.tool_name, text, GATEWAY_RESULT_MAX_TOKENS))
 
     async def _confirm_with_user(self, commission: Commission, capability: Capability, text: str) -> str | None:
         """Put a plugin's request for confirmation to the user; return the answer, or None if it cannot be asked.
@@ -2157,7 +2269,6 @@ class CapabilityGateway:
         enclosing host call records the device identifier and outcome.
         """
         from config.nekopower_settings import GATEWAY_RESULT_MAX_TOKENS
-        from utils.tokenize import truncate_to_tokens
 
         def grants_active() -> bool:
             return self._permissions.grant_active(grant_id) and (
@@ -2220,7 +2331,12 @@ class CapabilityGateway:
         finally:
             if self._leases is not None and group:
                 self._leases.finish_claim(group, commission.id, claim, keep=keep)
-        text = truncate_to_tokens(outcome.text or ("done" if outcome.success else "failed"), GATEWAY_RESULT_MAX_TOKENS)
+        text = await self._cap_gateway_text(
+            commission,
+            capability.tool_name,
+            outcome.text or ("done" if outcome.success else "failed"),
+            GATEWAY_RESULT_MAX_TOKENS,
+        )
         if not outcome.images:
             return _text(text, error=not outcome.success)
         grant = self._by_commission.get(commission.id)

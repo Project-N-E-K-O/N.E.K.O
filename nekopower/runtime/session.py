@@ -2074,6 +2074,7 @@ class TaskAgentSession(SessionInbox):
         # for all the rounds of a goal that follow: counted for each round
         # alone, a goal would multiply the limit by its rounds.
         requests = 0
+        subagent_empty_retried = False
         try:
             stream: AsyncIterator[AgentEvent] | None
             if self._abort_requested:
@@ -2121,6 +2122,30 @@ class TaskAgentSession(SessionInbox):
                     continue
                 following = next_goal_round(self.goals)
                 if following is None:
+                    # MULTI-02: if a subagent finishes with an empty final message
+                    # (and did not end via a terminal report tool), nudge once so
+                    # the parent does not receive "(it handed back nothing)".
+                    if (
+                        not self.spec.top_level
+                        and not subagent_empty_retried
+                        and last is not None
+                        and last.stop_reason == "stop"
+                        and not last.text.strip()
+                        and not last.tool_calls
+                    ):
+                        subagent_empty_retried = True
+                        stream = self.harness.prompt_message(
+                            CustomMessage(
+                                custom_type="notice:subagent_empty_finish",
+                                content=(
+                                    "Your run is ending with an empty final response. Write a concise final "
+                                    "summary of your findings, changes, and verification for the lead agent now."
+                                ),
+                                display=False,
+                            ),
+                            turns_taken=requests,
+                        )
+                        continue
                     break
                 prompt, goal_round = following
                 stream = self.harness.prompt_message(

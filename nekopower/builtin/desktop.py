@@ -38,6 +38,7 @@ from __future__ import annotations
 import base64
 import logging
 import platform
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -696,6 +697,89 @@ def _describe_control(control: Any) -> str:
     return f"control uid={control.uid} ({label})"
 
 
+# Foreground window guard: block desktop input into N.E.K.O.'s own permission
+# dialogs, OS credential/UAC/lock prompts, or password managers. Normal apps
+# remain unrestricted.
+_PROTECTED_PROCESS_NAMES: frozenset[str] = frozenset(
+    {
+        "lockapp.exe",
+        "consent.exe",
+        "credentialuibroker.exe",
+        "logonui.exe",
+        "1password.exe",
+        "bitwarden.exe",
+        "keepass.exe",
+        "keepassxc.exe",
+        "dashlane.exe",
+        "lastpass.exe",
+        "enpass.exe",
+        "nordpass.exe",
+    }
+)
+_PROTECTED_TITLE_SUBSTRINGS: tuple[str, ...] = (
+    "windows security",
+    "user account control",
+    "1password",
+    "bitwarden",
+    "keepass",
+    "dashlane",
+    "lastpass",
+    "n.e.k.o. permission",
+    "nekopower permission",
+    "permission approval",
+    "权限确认",
+    "权限审批",
+)
+_INPUT_ACTIONS: frozenset[str] = frozenset({"click", "drag", "type", "key"})
+
+
+def _active_window_info() -> tuple[str, str] | None:
+    """Return ``(process_name, window_title)`` of the foreground window on Windows, else None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        import ctypes.wintypes
+
+        user32 = ctypes.windll.user32
+        hwnd = user32.GetForegroundWindow()
+        if not hwnd:
+            return None
+        length = user32.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value or ""
+        pid = ctypes.wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        proc_name = ""
+        if pid.value:
+            try:
+                import psutil
+
+                proc_name = psutil.Process(pid.value).name() or ""
+            except Exception:  # noqa: BLE001 - best-effort process lookup
+                proc_name = ""
+        return proc_name, title
+    except Exception:  # noqa: BLE001 - never break desktop input if OS query fails
+        return None
+
+
+def _protected_window_reason(info: tuple[str, str] | None) -> str | None:
+    """Return a human-readable refusal reason if ``info`` identifies a protected window."""
+    if info is None:
+        return None
+    proc_name, title = info
+    proc_lower = (proc_name or "").strip().lower()
+    if proc_lower in _PROTECTED_PROCESS_NAMES:
+        return f"protected window ({proc_name})"
+    title_lower = (title or "").strip().lower()
+    if title_lower:
+        for marker in _PROTECTED_TITLE_SUBSTRINGS:
+            if marker in title_lower:
+                return f"protected window ({title.strip()})"
+    return None
+
+
 class Desktop:
     """Carries out single actions on the desktop. Blocking: call ``act`` in a worker thread."""
 
@@ -706,12 +790,19 @@ class Desktop:
         capture: Any = None,
         settle_seconds: float = SETTLE_SECONDS,
         uia: Any = None,
+        active_window_fn: Any = None,
     ) -> None:
         self._backend = backend
         self._capture = capture if capture is not None else capture_frame
         self._settle_seconds = settle_seconds
         self._uia = uia
         self._lazy_uia: Any = None
+        if active_window_fn is not None:
+            self._active_window_fn = active_window_fn
+        elif backend is None:
+            self._active_window_fn = lambda: _active_window_info()
+        else:
+            self._active_window_fn = lambda: None
         # Shared by every call, so what one call left held the next can let go.
         self._held_keys: list[str] = []
         self._held_buttons: list[str] = []
@@ -948,6 +1039,12 @@ class Desktop:
         return DesktopResult(text=text, screenshot=encoded)
 
     def _perform(self, gui: ScaledInput, action: str, arguments: dict[str, Any]) -> tuple[str, bool]:
+        if action in _INPUT_ACTIONS:
+            blocked = _protected_window_reason(self._active_window_fn())
+            if blocked is not None:
+                raise DesktopActionError(
+                    f"Refused to send desktop input to {blocked}. Ask the user to handle this dialog directly."
+                )
         if action == "screenshot":
             return "Looked at the screen.", False
         if action == "wait":

@@ -230,8 +230,40 @@ def gateway_tool_name(prefix: str, first: str, second: str) -> str:
 
 
 def _schema(entry: dict[str, Any]) -> dict[str, Any]:
+    """Return an object JSON schema safe for strict OpenAI/Gemini tool validators.
+
+    Top-level ``oneOf``/``anyOf``/``allOf`` combinators are rejected by several
+    LLM providers; flatten their object branches into merged ``properties``.
+    """
     schema = entry.get("input_schema")
-    if isinstance(schema, dict) and schema.get("type") == "object":
+    if not isinstance(schema, dict):
+        return {"type": "object", "properties": {}}
+    combinators = ("anyOf", "oneOf", "allOf")
+    if any(key in schema for key in combinators):
+        merged_props: dict[str, Any] = dict(schema.get("properties") or {}) if isinstance(schema.get("properties"), dict) else {}
+        required: list[str] = []
+        if isinstance(schema.get("required"), list):
+            required.extend(str(r) for r in schema["required"])
+        for key in combinators:
+            branches = schema.get(key)
+            if not isinstance(branches, list):
+                continue
+            for branch in branches:
+                if not isinstance(branch, dict):
+                    continue
+                bprops = branch.get("properties")
+                if isinstance(bprops, dict):
+                    for pname, pdef in bprops.items():
+                        merged_props.setdefault(pname, pdef)
+                if key == "allOf" and isinstance(branch.get("required"), list):
+                    for req in branch["required"]:
+                        if str(req) not in required:
+                            required.append(str(req))
+        flattened: dict[str, Any] = {"type": "object", "properties": merged_props}
+        if required:
+            flattened["required"] = required
+        return flattened
+    if schema.get("type") == "object":
         return schema
     return {"type": "object", "properties": {}}
 

@@ -58,6 +58,10 @@ PROTOCOL_VERSION = "2025-06-18"
 CLIENT_NAME = "nekopower-runtime"
 HANDSHAKE_TIMEOUT_SECONDS = 30.0
 CONNECT_TIMEOUT_SECONDS = 5.0
+# Bounded read timeout for gateway tool calls (long enough for interactive
+# approval prompts and slow plugins, while preventing an infinite hang if a
+# device driver or bridge stalls).
+CALL_READ_TIMEOUT_SECONDS = 900.0
 _EMPTY_SCHEMA: dict[str, Any] = {"type": "object", "properties": {}}
 
 # The one TLS configuration of this process's gateway clients; see ``_tls``.
@@ -127,6 +131,8 @@ class GatewayClient:
         self.commission_tools: set[str] = set()
         self.device_groups: dict[str, str] = {}
         self.device_list_dirty = False
+        self._client: Any = None
+        self._client_lock = asyncio.Lock()
 
     def _headers(self) -> dict[str, str]:
         headers = {
@@ -138,16 +144,59 @@ class GatewayClient:
             headers["MCP-Protocol-Version"] = self._protocol_version
         return headers
 
-    async def _post(self, message: dict[str, Any], *, read_timeout: float | None) -> Any:
+    async def _get_client(self) -> Any:
+        if self._client is not None:
+            return self._client
+        async with self._client_lock:
+            if self._client is None:
+                import httpx
+
+                # The gateway is on the loopback address: no proxy, no environment.
+                self._client = httpx.AsyncClient(
+                    timeout=httpx.Timeout(CALL_READ_TIMEOUT_SECONDS, connect=CONNECT_TIMEOUT_SECONDS),
+                    proxy=None,
+                    trust_env=False,
+                    verify=await _tls(),
+                )
+        return self._client
+
+    async def _reset_client(self) -> None:
+        async with self._client_lock:
+            client, self._client = self._client, None
+        if client is not None:
+            try:
+                await client.aclose()
+            except Exception:  # noqa: BLE001 - best-effort cleanup
+                pass
+
+    async def _post(
+        self,
+        message: dict[str, Any],
+        *,
+        read_timeout: float | None,
+        retry_on_transport: bool = False,
+    ) -> Any:
         import httpx
 
         timeout = httpx.Timeout(read_timeout, connect=CONNECT_TIMEOUT_SECONDS)
-        try:
-            # The gateway is on the loopback address: no proxy, no environment.
-            async with httpx.AsyncClient(timeout=timeout, proxy=None, trust_env=False, verify=await _tls()) as client:
-                response = await client.post(self._url, headers=self._headers(), content=json.dumps(message))
-        except httpx.HTTPError as exc:
-            raise GatewayError(f"{type(exc).__name__}: {exc}") from exc
+        payload = json.dumps(message)
+        attempts = 2 if retry_on_transport else 1
+        response = None
+        for attempt in range(attempts):
+            client = await self._get_client()
+            try:
+                response = await client.post(
+                    self._url, headers=self._headers(), content=payload, timeout=timeout
+                )
+                break
+            except (httpx.RemoteProtocolError, httpx.ConnectError, httpx.ReadError) as exc:
+                await self._reset_client()
+                if attempt + 1 < attempts:
+                    continue
+                raise GatewayError(f"{type(exc).__name__}: {exc}") from exc
+            except httpx.HTTPError as exc:
+                raise GatewayError(f"{type(exc).__name__}: {exc}") from exc
+        assert response is not None
         if response.status_code == 202 or not response.content:
             return None
         if response.status_code != 200:
@@ -160,13 +209,22 @@ class GatewayClient:
         except ValueError as exc:
             raise GatewayError(f"the gateway's answer is not JSON: {exc}") from exc
 
-    async def request(self, method: str, params: dict[str, Any] | None = None, *, read_timeout: float | None) -> Any:
+    async def request(
+        self,
+        method: str,
+        params: dict[str, Any] | None = None,
+        *,
+        read_timeout: float | None,
+        retry_on_transport: bool = False,
+    ) -> Any:
         """Send one request and return its ``result``."""
         self._next_id += 1
         message: dict[str, Any] = {"jsonrpc": "2.0", "id": self._next_id, "method": method}
         if params is not None:
             message["params"] = params
-        answer = await self._post(message, read_timeout=read_timeout)
+        answer = await self._post(
+            message, read_timeout=read_timeout, retry_on_transport=retry_on_transport
+        )
         if not isinstance(answer, dict):
             raise GatewayError(f"no answer to {method}")
         error = answer.get("error")
@@ -188,6 +246,7 @@ class GatewayClient:
                 "clientInfo": {"name": CLIENT_NAME, "version": "1"},
             },
             read_timeout=HANDSHAKE_TIMEOUT_SECONDS,
+            retry_on_transport=True,
         )
         if isinstance(result, dict) and isinstance(result.get("protocolVersion"), str):
             self._protocol_version = result["protocolVersion"]
@@ -210,7 +269,12 @@ class GatewayClient:
             meta[GATEWAY_DEVICE_INTENT_META_KEY] = list(wanted)
         if idle_device_cycle:
             meta[GATEWAY_IDLE_DEVICE_CYCLE_META_KEY] = True
-        listed = await self.request("tools/list", {"_meta": meta} if meta else {}, read_timeout=HANDSHAKE_TIMEOUT_SECONDS)
+        listed = await self.request(
+            "tools/list",
+            {"_meta": meta} if meta else {},
+            read_timeout=HANDSHAKE_TIMEOUT_SECONDS,
+            retry_on_transport=True,
+        )
         tools = listed.get("tools") if isinstance(listed, dict) else None
         if not isinstance(tools, list):
             raise GatewayError("tools/list did not return a list of tools")
@@ -235,13 +299,13 @@ class GatewayClient:
         self._reply += 1
 
     async def call(self, name: str, arguments: dict[str, Any]) -> GatewayResult:
-        """Call one tool and return its text and pictures; waits as long as the tool takes."""
+        """Call one tool and return its text and pictures within ``CALL_READ_TIMEOUT_SECONDS``."""
         params = {
             "name": name,
             "arguments": arguments,
             "_meta": {GATEWAY_REPLY_META_KEY: self._reply, GATEWAY_COMPACTIONS_META_KEY: self.compactions},
         }
-        result = await self.request("tools/call", params, read_timeout=None)
+        result = await self.request("tools/call", params, read_timeout=CALL_READ_TIMEOUT_SECONDS)
         if not isinstance(result, dict):
             return GatewayResult("", (), False)
         update = result.get("_meta")
@@ -278,7 +342,8 @@ class GatewayClient:
         )
 
     async def aclose(self) -> None:
-        """Nothing to release: every request uses a connection of its own."""
+        """Close the shared loopback HTTP client, if one was opened."""
+        await self._reset_client()
 
 
 def _last_event_data(stream: str) -> Any:

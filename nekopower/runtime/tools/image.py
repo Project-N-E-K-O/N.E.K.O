@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import io
 from dataclasses import dataclass
 from pathlib import Path
@@ -74,7 +75,7 @@ def sniff_media_type(data: bytes) -> str | None:
 
 def load_image(path: Path) -> LoadedImage:
     """Blocking part of ``read_image``: read, check and normalize one image."""
-    from PIL import Image, UnidentifiedImageError
+    from PIL import Image, ImageOps, UnidentifiedImageError
 
     display = str(path)
     extension = path.suffix.lower()
@@ -125,7 +126,19 @@ def load_image(path: Path) -> LoadedImage:
     except failures as exc:
         raise ToolError(undecodable) from exc
 
-    if width * height <= NORMALIZED_MAX_PIXELS and len(raw) <= NORMALIZED_MAX_BYTES:
+    # Normalize EXIF orientation (e.g. rotated phone photos) so vision models see upright images.
+    exif_rotated = False
+    try:
+        exif = image.getexif()
+        orientation = exif.get(274) if exif else None
+        if isinstance(orientation, int) and orientation in (2, 3, 4, 5, 6, 7, 8):
+            image = ImageOps.exif_transpose(image)
+            width, height = image.size
+            exif_rotated = True
+    except Exception:  # noqa: BLE001 - malformed EXIF never fails image loading
+        pass
+
+    if not exif_rotated and width * height <= NORMALIZED_MAX_PIXELS and len(raw) <= NORMALIZED_MAX_BYTES:
         return LoadedImage(declared, width, height, raw, None)
 
     # Animated images are reduced to their first frame once they need resizing.
@@ -189,6 +202,13 @@ def build_image_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             raise ToolError("file_path must be a non-empty string")
         path = ctx.resolve(raw)
         image = await asyncio.to_thread(load_image, path)
+        digest = hashlib.sha256(image.data).hexdigest()
+        seen_count = ctx.file_state.record_image_read(path, digest)
+        if seen_count >= 3:
+            raise ToolError(
+                f'image "{path}" has already been read {seen_count} times unchanged in this session; '
+                "rely on your earlier inspection instead of re-reading the same image in a loop"
+            )
         return AgentToolResult(
             content=[
                 TextContent(text=format_image_output(str(path), image)),

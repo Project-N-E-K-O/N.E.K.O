@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import os
+import re
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -81,6 +82,84 @@ NO_APPROVER_REASON = (
 )
 
 
+# Narrow set of irreversible destructive or remote-download-and-execute shell
+# patterns that should never be silently bypassed by broad allow rules.
+_DESTRUCTIVE_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
+    (
+        re.compile(
+            r"(?:^|[;&|]\s*)rm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|"
+            r"--recursive\s+--force|--force\s+--recursive)\s+(?:--\s+)?(?:/(?:\s|$|\*)|~(?:/|\s|$)|\$HOME(?:/|\s|$)|\*(?:\s|$))",
+            re.IGNORECASE,
+        ),
+        "recursive force deletion targeting root, home, or wildcard",
+    ),
+    (
+        re.compile(
+            r"\b(?:Remove-Item|ri|rm|del)\b(?=[^\n;|&]*-Recurse)(?=[^\n;|&]*-Force)[^\n;|&]*"
+            r"(?:['\"]?(?:[a-zA-Z]:[/\\]|/|~|\$HOME|\*)\s*(?:['\"]|$))",
+            re.IGNORECASE,
+        ),
+        "recursive force deletion targeting a root, drive, home, or wildcard path",
+    ),
+    (
+        re.compile(r"\b(?:mkfs(?:\.[a-z0-9]+)?|Clear-Disk|Format-Volume)\b|\bdd\b[^\n;|&]*\bof=/dev/|\bformat\s+[a-zA-Z]:", re.IGNORECASE),
+        "disk or filesystem formatting command",
+    ),
+    (
+        re.compile(
+            r"(?:\b(?:curl|wget)\b[^\n|]*\|\s*(?:sudo\s+)?(?:ba|z|da|a)?sh\b|"
+            r"\b(?:irm|iwr|Invoke-WebRequest|Invoke-RestMethod)\b[^\n|]*\|\s*(?:iex|Invoke-Expression)\b)",
+            re.IGNORECASE,
+        ),
+        "remote download piped directly into shell execution",
+    ),
+    (
+        re.compile(r"\bgit\s+push\b(?![^\n;|&]*--force-with-lease)(?=[^\n;|&]*(?:--force\b|\s-f\b))", re.IGNORECASE),
+        "git force push without --force-with-lease",
+    ),
+    (
+        re.compile(r"\bgit\s+reset\s+--hard\b", re.IGNORECASE),
+        "git reset --hard discards uncommitted work",
+    ),
+    (
+        re.compile(r":\(\)\s*\{\s*:\s*\|\s*:\s*&\s*\}\s*;\s*:"),
+        "fork bomb pattern",
+    ),
+)
+
+_SENSITIVE_HOME_DIRS: tuple[str, ...] = (".ssh", ".aws", ".gnupg")
+
+
+def is_destructive_command(command: str) -> str | None:
+    """Return a concise risk reason for irreversible destructive or pipe-to-shell commands, else None."""
+    text = command.strip()
+    if not text:
+        return None
+    for pattern, reason in _DESTRUCTIVE_COMMAND_PATTERNS:
+        if pattern.search(text):
+            return reason
+    return None
+
+
+def is_sensitive_write_path(path: Path) -> str | None:
+    """Return a risk reason if writing ``path`` targets git hooks or user credential stores, else None."""
+    resolved = Path(os.path.realpath(path))
+    parts_lower = tuple(part.lower() for part in resolved.parts)
+    for idx in range(len(parts_lower) - 1):
+        if parts_lower[idx] == ".git" and parts_lower[idx + 1] == "hooks":
+            return "writing inside .git/hooks can execute arbitrary commands on git operations"
+    try:
+        home = Path(os.path.realpath(Path.home()))
+    except (RuntimeError, OSError):
+        home = None
+    if home is not None:
+        for dirname in _SENSITIVE_HOME_DIRS:
+            sensitive_root = home / dirname
+            if is_inside(resolved, sensitive_root):
+                return f"writing inside {dirname} credential directory"
+    return None
+
+
 @dataclass(frozen=True, slots=True)
 class PermissionRequest:
     """One tool call, classified."""
@@ -93,9 +172,10 @@ class PermissionRequest:
     # Directory a command runs in: the session's working directory unless
     # the call names another one. None for tools that run no command.
     cwd: str | None = None
+    high_risk_reason: str | None = None
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "tool": self.tool,
             "category": self.category,
             "path": self.path,
@@ -103,6 +183,9 @@ class PermissionRequest:
             "cwd": self.cwd,
             "workdir": self.workdir,
         }
+        if self.high_risk_reason is not None:
+            payload["high_risk_reason"] = self.high_risk_reason
+        return payload
 
 
 def _real(path: Path) -> str:
@@ -146,18 +229,29 @@ def classify(
             if isinstance(override, str) and override.strip()
             else workdir
         )
+        command = str(arguments.get("command", ""))
         return PermissionRequest(
             tool,
             "run_command",
             base,
-            command=str(arguments.get("command", "")),
+            command=command,
             cwd=str(cwd),
+            high_risk_reason=is_destructive_command(command),
         )
     writes = tool in _WRITE_TOOLS
     if writes or tool in _READ_TOOLS:
         key = _WRITE_TOOLS[tool] if writes else _READ_TOOLS[tool]
         raw = arguments.get(key)
+        # Honor the same path -> file_path alias normalization before permission
+        # classification so an alias can never bypass outside_read/outside_write.
+        if raw is None and key == "file_path":
+            raw = arguments.get("path")
         path = resolve_path(workdir, raw) if isinstance(raw, str) and raw.strip() else workdir
+        sensitive_reason = is_sensitive_write_path(path) if writes else None
+        if sensitive_reason is not None:
+            return PermissionRequest(
+                tool, "outside_write", base, path=str(path), high_risk_reason=sensitive_reason
+            )
         if is_inside(path, workdir) or (not writes and any(is_inside(path, root) for root in readable)):
             category: Category = "workdir_files"
         else:

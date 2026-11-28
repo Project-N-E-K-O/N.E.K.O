@@ -55,10 +55,10 @@ SPACE_BRIEF_NOTE = (
     "project's are in projects/{project} there): read one when it looks relevant, and grep that "
     "directory to search them all. A file there that says status: pending is a guess nobody has "
     "confirmed, in no index: if you check one yourself and it holds, submit it again under its "
-    "title as verified. A note says what held when it was written: before acting on "
-    "one, check that the files and commands it names are still there, and where it differs from "
-    "what you find now, go by what you find and submit a correction. The host writes these "
-    "files; add to them with note_lesson."
+    "title as verified. A note says what held when it was written and may be stale: before acting "
+    "on one, verify that the files, symbols, and commands it names still match the current "
+    "workspace, and where it differs from what you observe now, trust current reality and submit "
+    "a correction. The host writes these files; add to them with note_lesson."
 )
 
 # For a session whose preset keeps no memory: it is shown the rules and no index.
