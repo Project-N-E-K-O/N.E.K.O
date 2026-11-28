@@ -6430,6 +6430,14 @@ async def test_round34_coderabbit_fixes(tmp_path: Path, monkeypatch: pytest.Monk
             with pytest.raises(asyncio.CancelledError):
                 await mgr.merge_back(wt_e, BranchCommit(branch="feat/r34-edit", remote="origin", message="C"))
         assert hit_c["done"] is True
+        common_r34 = Path(_git(local, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        saved_pending = worktrees._noted_delivery(common_r34, wt_e.path, strict=True)
+        expected_pending_triple = (
+            saved_pending.get("pending_branch"),
+            saved_pending.get("pending_commit"),
+            saved_pending.get("pending_push_target"),
+        )
+        assert all(expected_pending_triple), expected_pending_triple
 
         # Externally rewind remote branch to ancestor D.
         _git(other, "fetch", "-q", "origin")
@@ -6437,13 +6445,19 @@ async def test_round34_coderabbit_fixes(tmp_path: Path, monkeypatch: pytest.Monk
         assert _git(bare, "rev-parse", "refs/heads/feat/r34-edit").strip() == base_d
 
         # User makes NEW edits (diverging into the new-commit path) and retries same target:
-        # must fail BEFORE creating/pushing a new commit and preserve pending C.
+        # must fail BEFORE creating/pushing a new commit and preserve pending C unchanged.
         _write(wt_e.path / "a.txt", "commit-e-new-edit\nline2\nline3\nline4\nline5\n")
         blocked = await mgr.merge_back(wt_e, BranchCommit(branch="feat/r34-edit", remote="origin", message="E"))
         assert blocked.status == "failed" and "pending commit" in blocked.detail
         assert _git(bare, "rev-parse", "refs/heads/feat/r34-edit").strip() == base_d
         assert _git(local, "rev-parse", "refs/heads/feat/r34-edit").strip() == commit_a
         assert await mgr.has_pending_delivery(wt_e) is True
+        after_blocked = worktrees._noted_delivery(common_r34, wt_e.path, strict=True)
+        assert (
+            after_blocked.get("pending_branch"),
+            after_blocked.get("pending_commit"),
+            after_blocked.get("pending_push_target"),
+        ) == expected_pending_triple
 
         # Restore remote to confirmed A -> retrying with the new edits now succeeds and pushes E.
         _git(local, "push", "-q", "origin", f"{commit_a}:refs/heads/feat/r34-edit")
@@ -6452,3 +6466,174 @@ async def test_round34_coderabbit_fixes(tmp_path: Path, monkeypatch: pytest.Monk
         assert _git(bare, "rev-parse", "refs/heads/feat/r34-edit").strip() == delivered.commit
         assert await mgr.has_pending_delivery(wt_e) is False
         await mgr.remove(wt_e)
+
+
+async def test_round35_codex_and_coderabbit_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Round-35 Codex + CodeRabbit fixes: prepare_conflicts forward revalidation preserves newer saves on writes and deletions, recorded remote OID reconciliation allows locally fast-forwarded branches, and owned-branch pushes bind observed remote OID with lease."""
+    mgr = WorktreeManager()
+
+    # 1a. Codex P2 (forward write): if a file is saved after scan/backup and before prepare_conflicts
+    #     replaces it, preparation must abort, preserve the newer save, and roll back other edits.
+    proj1 = tmp_path / "r35_proj1"
+    _write(proj1 / "0_other.txt", "other-base\n")
+    _write(proj1 / "a.txt", "line1\nline2\nline3\n")
+    wt1 = await mgr.create(proj1, tmp_path / "r35_wts" / "wt1")
+    _write(proj1 / "0_other.txt", "other-proj\n")
+    _write(proj1 / "a.txt", "proj-line1\nline2\nline3\n")
+    _write(wt1.path / "a.txt", "wt-line1\nline2\nline3\n")
+    conf1 = await mgr.merge_back(wt1)
+    assert conf1.status == "conflict"
+
+    orig_copy2 = shutil.copy2
+    mutated_after_bak = {"done": False}
+    a_fs = _copy_trees.fs_path(wt1.path / "a.txt")
+
+    def save_newer_after_backup(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+        res = orig_copy2(src, dst, *args, **kwargs)
+        if not mutated_after_bak["done"] and os.fspath(src) == a_fs:
+            mutated_after_bak["done"] = True
+            _write(wt1.path / "a.txt", "newer-user-save\nline2\nline3\n")
+        return res
+
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "copy2", save_newer_after_backup)
+        with pytest.raises(WorktreeError, match="changed at 'a.txt' during conflict preparation"):
+            await mgr.prepare_conflicts(wt1, conf1)
+    assert mutated_after_bak["done"] is True
+    assert (wt1.path / "a.txt").read_text(encoding="utf-8") == "newer-user-save\nline2\nline3\n"
+    assert (wt1.path / "0_other.txt").read_text(encoding="utf-8") == "other-base\n"
+    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt1.path)) is False
+    await mgr.remove(wt1)
+
+    # 1b. Codex P2 (forward deletion): if a file slated for deletion is edited after backup,
+    #     prepare_conflicts must abort and preserve the newer edit instead of deleting it.
+    proj1b = tmp_path / "r35_proj1b"
+    _write(proj1b / "a.txt", "base\n")
+    _write(proj1b / "drop.txt", "drop-base\n")
+    wt1b = await mgr.create(proj1b, tmp_path / "r35_wts" / "wt1b")
+    _write(proj1b / "a.txt", "proj-a\n")
+    (proj1b / "drop.txt").unlink()
+    _write(wt1b.path / "a.txt", "wt-a\n")
+    conf1b = await mgr.merge_back(wt1b)
+    assert conf1b.status == "conflict"
+
+    mutated_drop = {"done": False}
+    drop_fs = _copy_trees.fs_path(wt1b.path / "drop.txt")
+
+    def edit_drop_after_backup(src: Any, dst: Any, *args: Any, **kwargs: Any) -> Any:
+        res = orig_copy2(src, dst, *args, **kwargs)
+        if not mutated_drop["done"] and os.fspath(src) == drop_fs:
+            mutated_drop["done"] = True
+            _write(wt1b.path / "drop.txt", "user-saved-drop\n")
+        return res
+
+    with monkeypatch.context() as mp:
+        mp.setattr(shutil, "copy2", edit_drop_after_backup)
+        with pytest.raises(WorktreeError, match="changed at 'drop.txt' during conflict preparation"):
+            await mgr.prepare_conflicts(wt1b, conf1b)
+    assert mutated_drop["done"] is True
+    assert (wt1b.path / "drop.txt").read_text(encoding="utf-8") == "user-saved-drop\n"
+    assert _copy_trees._has_incomplete_rollback(_copy_trees.copy_meta_dir(wt1b.path)) is False
+    await mgr.remove(wt1b)
+
+    # 2 & 3. Git remote delivery fixes:
+    if not REAL_GIT_TOO_OLD:
+        local, bare, other = _make_repo_with_remote(tmp_path / "r35_git")
+        common_r35 = Path(_git(local, "rev-parse", "--path-format=absolute", "--git-common-dir").strip())
+        orig_git = mgr._git
+
+        # 2. Branch delivered A to remote; user manually fast-forwarded local branch to B while
+        #    remote stays at A; follow-up C cancelled before update-ref; retrying with new edits
+        #    reconciles remote against recorded A (not local B) and succeeds.
+        wt_ff = await mgr.create(local, tmp_path / "r35_wts" / "wt_ff", RemoteDefaultBranch(fetch=False))
+        _write(wt_ff.path / "a.txt", "commit-a\nline2\nline3\nline4\nline5\n")
+        res_a = await mgr.merge_back(wt_ff, BranchCommit(branch="feat/r35-ff", remote="origin", message="A"))
+        assert res_a.status == "landed" and res_a.commit
+        commit_a = res_a.commit
+
+        # Fast-forward local refs/heads/feat/r35-ff to B while origin stays at A.
+        tree_a = _git(local, "rev-parse", f"{commit_a}^{{tree}}").strip()
+        commit_b = _git(local, "commit-tree", tree_a, "-p", commit_a, "-m", "manual local B").strip()
+        _git(local, "update-ref", "refs/heads/feat/r35-ff", commit_b, commit_a)
+        assert _git(bare, "rev-parse", "refs/heads/feat/r35-ff").strip() == commit_a
+
+        _write(wt_ff.path / "a.txt", "commit-c-cancelled\nline2\nline3\nline4\nline5\n")
+        hit_ff = {"done": False}
+
+        async def cancel_ff_update(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not hit_ff["done"] and args and args[0] == "update-ref" and "refs/heads/feat/r35-ff" in args:
+                hit_ff["done"] = True
+                raise asyncio.CancelledError()
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", cancel_ff_update)
+            with pytest.raises(asyncio.CancelledError):
+                await mgr.merge_back(wt_ff, BranchCommit(branch="feat/r35-ff", remote="origin", message="C"))
+        assert hit_ff["done"] is True
+
+        _write(wt_ff.path / "a.txt", "commit-d-after-b\nline2\nline3\nline4\nline5\n")
+        ff_res = await mgr.merge_back(wt_ff, BranchCommit(branch="feat/r35-ff", remote="origin", message="D"))
+        assert ff_res.status == "landed" and ff_res.commit and ff_res.commit != commit_b, ff_res.detail
+        assert _git(bare, "rev-parse", "refs/heads/feat/r35-ff").strip() == ff_res.commit
+        assert await mgr.has_pending_delivery(wt_ff) is False
+        await mgr.remove(wt_ff)
+
+        # 3. Intervening remote rewind between precheck (observing A) and push must be rejected by
+        #    --force-with-lease=<ref>:A, rolling back local commit and preserving pending C intent.
+        wt_ls = await mgr.create(local, tmp_path / "r35_wts" / "wt_ls", RemoteDefaultBranch(fetch=False))
+        base_d = _git(bare, "rev-parse", "refs/heads/main").strip()
+        _write(wt_ls.path / "a.txt", "lease-a\nline2\nline3\nline4\nline5\n")
+        ls_a = await mgr.merge_back(wt_ls, BranchCommit(branch="feat/r35-lease", remote="origin", message="A"))
+        assert ls_a.status == "landed" and ls_a.commit
+        ls_commit_a = ls_a.commit
+
+        _write(wt_ls.path / "a.txt", "lease-c-pending\nline2\nline3\nline4\nline5\n")
+        hit_ls = {"done": False}
+
+        async def cancel_ls_update(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not hit_ls["done"] and args and args[0] == "update-ref" and "refs/heads/feat/r35-lease" in args:
+                hit_ls["done"] = True
+                raise asyncio.CancelledError()
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", cancel_ls_update)
+            with pytest.raises(asyncio.CancelledError):
+                await mgr.merge_back(wt_ls, BranchCommit(branch="feat/r35-lease", remote="origin", message="C"))
+        assert hit_ls["done"] is True
+        ls_pending_before = worktrees._noted_delivery(common_r35, wt_ls.path, strict=True)
+        ls_triple = (
+            ls_pending_before.get("pending_branch"),
+            ls_pending_before.get("pending_commit"),
+            ls_pending_before.get("pending_push_target"),
+        )
+        assert all(ls_triple), ls_triple
+
+        # Rewind remote to ancestor D right after precheck succeeds and right before git push runs.
+        _write(wt_ls.path / "a.txt", "lease-e-new\nline2\nline3\nline4\nline5\n")
+        rewound_mid_push = {"done": False}
+
+        async def rewind_before_push(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not rewound_mid_push["done"] and args and args[0] == "push":
+                rewound_mid_push["done"] = True
+                _git(other, "fetch", "-q", "origin")
+                _git(other, "push", "-q", "--force", "origin", f"{base_d}:refs/heads/feat/r35-lease")
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", rewind_before_push)
+            ls_blocked = await mgr.merge_back(
+                wt_ls, BranchCommit(branch="feat/r35-lease", remote="origin", message="E")
+            )
+        assert rewound_mid_push["done"] is True
+        assert ls_blocked.status == "failed", ls_blocked
+        assert _git(bare, "rev-parse", "refs/heads/feat/r35-lease").strip() == base_d
+        assert _git(local, "rev-parse", "refs/heads/feat/r35-lease").strip() == ls_commit_a
+        ls_pending_after = worktrees._noted_delivery(common_r35, wt_ls.path, strict=True)
+        assert (
+            ls_pending_after.get("pending_branch"),
+            ls_pending_after.get("pending_commit"),
+            ls_pending_after.get("pending_push_target"),
+        ) == ls_triple
+        await mgr.remove(wt_ls)

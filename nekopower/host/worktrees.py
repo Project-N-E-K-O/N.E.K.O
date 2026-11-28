@@ -2379,7 +2379,8 @@ class WorktreeManager:
         # Reconcile any uninstalled pending commit for this target BEFORE diverging into the
         # new-commit vs no-new-commit paths so an externally rewound or changed remote cannot be
         # overwritten by either path while the pending commit's remote outcome is unverified.
-        recorded_pushed_here = bool(push_target and pushed_targets.get(push_target) == existing_tip)
+        recorded_remote_oid = pushed_targets.get(push_target) if push_target else None
+        recorded_pushed_here = bool(recorded_remote_oid and recorded_remote_oid == existing_tip)
         uninstalled_pending_same_branch = (
             pending_branch_saved == target_branch
             and bool(pending_commit_saved)
@@ -2410,8 +2411,8 @@ class WorktreeManager:
                         remote=remote_name,
                     )
                 prechecked_live_remote = True
-                if owns_existing and existing_tip is not None and recorded_pushed_here:
-                    if prechecked_remote_oid == existing_tip:
+                if owns_existing and recorded_remote_oid:
+                    if prechecked_remote_oid == recorded_remote_oid:
                         prechecked_unused_pending = True
                     else:
                         remote_desc = (
@@ -2423,17 +2424,17 @@ class WorktreeManager:
                             "failed",
                             detail=(
                                 f"remote branch {target_branch!r} on {remote_name!r} {remote_desc} "
-                                f"(expected previously delivered commit {existing_tip[:12]}), "
+                                f"(expected previously delivered commit {recorded_remote_oid[:12]}), "
                                 f"while pending commit {pending_commit_saved[:12]} is not installed locally; "
                                 "verify remote delivery state or discard this worktree"
                             ),
                             skipped=result.skipped,
-                            current=existing_tip,
+                            current=existing_tip or base,
                             result=result.commit,
                             result_tree=result.tree,
                             base=base,
                             branch=target_branch,
-                            commit=existing_tip,
+                            commit=existing_tip or "",
                             remote=remote_name,
                         )
                 elif prechecked_remote_oid is None:
@@ -2457,12 +2458,21 @@ class WorktreeManager:
                     )
 
         async def _push_owned_branch(
-            commit_to_push: str, *, checked_remote_absent: bool = False, create_only: bool = False
+            commit_to_push: str,
+            *,
+            checked_remote_absent: bool = False,
+            create_only: bool = False,
+            expected_remote_oid: str | None = None,
+            has_observed_remote: bool = False,
         ) -> tuple[bool, str, bool]:
             """Push ``ref_name`` to ``remote_name`` without ever clobbering someone else's remote branch.
 
-            Returns ``(ok, detail, definitely_rejected)`` where ``definitely_rejected`` is True only when
-            no push was sent or ``git push --porcelain`` explicitly reported ``ref_name`` as rejected.
+            For owned remote branches, binds the push to an observed remote OID via
+            ``--force-with-lease=<ref>:<expected_oid>`` AFTER verifying ``commit_to_push`` is a
+            fast-forward descendant of ``expected_oid``, so an intervening remote rewind or divergence
+            cannot be overwritten. Returns ``(ok, detail, definitely_rejected)`` where
+            ``definitely_rejected`` is True only when no push was sent or ``git push --porcelain``
+            explicitly reported ``ref_name`` as rejected.
             """
             if not owns_remote_branch or create_only:
                 if not owns_remote_branch and not checked_remote_absent:
@@ -2500,12 +2510,38 @@ class WorktreeManager:
                     timeout=settings.WORKTREE_PR_TIMEOUT_SECONDS,
                 )
             else:
+                lease_oid = expected_remote_oid
+                if not has_observed_remote:
+                    try:
+                        lease_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                    except WorktreeError as exc:
+                        return False, str(exc), True
+                if lease_oid is None:
+                    lease_arg = f"--force-with-lease={ref_name}:"
+                else:
+                    # Explicit expected-OID lease allows non-fast-forward updates when the lease matches;
+                    # verify fast-forward ancestry locally before pushing.
+                    anc = await self._git(
+                        root, "merge-base", "--is-ancestor", lease_oid, commit_to_push, check=False
+                    )
+                    if not anc.ok:
+                        return (
+                            False,
+                            (
+                                f"pushing branch {target_branch} to {remote_name} rejected: "
+                                f"remote head {lease_oid[:12]} is not an ancestor of {commit_to_push[:12]} "
+                                "(non-fast-forward)"
+                            ),
+                            True,
+                        )
+                    lease_arg = f"--force-with-lease={ref_name}:{lease_oid}"
                 pushed = await self._git(
                     root,
                     "push",
                     "--porcelain",
                     "--no-verify",
                     "--no-follow-tags",
+                    lease_arg,
                     "--",
                     remote_name,
                     f"{commit_to_push}:{ref_name}",
@@ -2562,8 +2598,8 @@ class WorktreeManager:
                         remote=remote_name,
                     )
                 checked_live_remote = True
-                if live_remote_oid != existing_tip:
-                    already_pushed_here = False
+            if checked_live_remote and live_remote_oid != existing_tip:
+                already_pushed_here = False
             needs_push = bool(remote_name) and same_owned and not already_pushed_here
             if needs_push and existing_tip is not None:
                 already_pushed_by_intent = False
@@ -2640,6 +2676,8 @@ class WorktreeManager:
                         existing_tip,
                         checked_remote_absent=not owns_remote_branch,
                         create_only=checked_live_remote and live_remote_oid is None,
+                        expected_remote_oid=live_remote_oid,
+                        has_observed_remote=checked_live_remote,
                     )
                     if not ok_push:
                         if definitely_rejected:
@@ -2914,11 +2952,18 @@ class WorktreeManager:
         )
         commit_message = message.strip() or f"nekopower: changes from {worktree.id}"
         identity = await self._commit_identity(root)
+        push_observed_remote_oid = prechecked_remote_oid
+        push_has_observed_remote = prechecked_live_remote
         if remote_name and not owns_remote_branch:
-            try:
-                remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
-            except WorktreeError as exc:
-                return MergeResult("failed", detail=str(exc), **counted)
+            if push_has_observed_remote:
+                remote_oid = push_observed_remote_oid
+            else:
+                try:
+                    remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
+                except WorktreeError as exc:
+                    return MergeResult("failed", detail=str(exc), **counted)
+                push_observed_remote_oid = remote_oid
+                push_has_observed_remote = True
             if remote_oid is not None:
                 # Recover ownership if a prior interrupted push actually landed our pending commit,
                 # and fold that verified ownership into ``delivery`` so writing the next pending_commit
@@ -3015,7 +3060,10 @@ class WorktreeManager:
             # losing ownership proof. Roll back only when git push --porcelain explicitly reports
             # that the remote rejected the ref update (or no push was attempted).
             ok_push, push_err, definitely_rejected = await _push_owned_branch(
-                new_commit, checked_remote_absent=not owns_remote_branch
+                new_commit,
+                checked_remote_absent=not owns_remote_branch,
+                expected_remote_oid=push_observed_remote_oid,
+                has_observed_remote=push_has_observed_remote,
             )
             if not ok_push:
                 if definitely_rejected:

@@ -2264,6 +2264,39 @@ def prepare_copy_conflicts_sync(
             rec["mode"] = stat.S_IMODE(mode) if mode is not None else 0o600
         prep_owned[rel] = rec
 
+    def _expected_scanned_spec(rel: str) -> dict[str, Any]:
+        scanned = now.files.get(rel)
+        if isinstance(scanned, dict):
+            kind = scanned.get("kind")
+            if kind == "symlink":
+                return {"kind": "symlink", "target": str(scanned["target"])}
+            if kind == "file":
+                spec: dict[str, Any] = {"kind": "file", "sha256": str(scanned["sha256"])}
+                if sys.platform != "win32" and "mode" in scanned:
+                    spec["mode"] = stat.S_IMODE(int(scanned["mode"]))
+                return spec
+        if rel in now.empty_dirs:
+            return {"kind": "empty_dir"}
+        return {"kind": "absent"}
+
+    def _assert_live_matches_scanned(rel: str) -> None:
+        """Fail closed before a destructive mutation if ``rel`` changed after the initial scan."""
+        target_path = copy_path / rel
+        target_fs = fs_path(target_path)
+        expected = _expected_scanned_spec(rel)
+        if expected["kind"] == "empty_dir":
+            try:
+                st = os.lstat(target_fs)
+            except OSError as exc:
+                raise ValueError(
+                    f"the working copy changed at {rel!r} during conflict preparation; merge again"
+                ) from exc
+            if not stat.S_ISDIR(st.st_mode) or is_dir_link(target_path) or _dir_is_confirmed_nonempty(target_fs):
+                raise ValueError(f"the working copy changed at {rel!r} during conflict preparation; merge again")
+            return
+        if not _matches_journaled_entry(target_path, expected):
+            raise ValueError(f"the working copy changed at {rel!r} during conflict preparation; merge again")
+
     # (rel, kind: 'absent' | 'dir' | 'file' | 'symlink', payload: backup filename or link target)
     try:
         _atomic_write_bytes(prep_backup_dir / "old_base_manifest.json", old_base_bytes)
@@ -2298,6 +2331,7 @@ def prepare_copy_conflicts_sync(
             _check_cancelled(cancel_event)
             if has_link_ancestor(copy_path, rel):
                 raise ValueError(f"refusing to delete through directory link in the working copy: {rel}")
+            _assert_live_matches_scanned(rel)
             target_path = copy_path / rel
             target = fs_path(target_path)
             if os.path.islink(target) or os.path.isfile(target):
@@ -2310,6 +2344,8 @@ def prepare_copy_conflicts_sync(
             _check_cancelled(cancel_event)
             if has_link_ancestor(copy_path, src_rel) or has_link_ancestor(copy_path, dst_rel):
                 raise ValueError(f"refusing to relocate colliding conflict file through directory link: {src_rel}")
+            _assert_live_matches_scanned(src_rel)
+            _assert_live_matches_scanned(dst_rel)
             src_fs = fs_path(copy_path / src_rel)
             dst_path = copy_path / dst_rel
             dst_fs = fs_path(dst_path)
@@ -2332,6 +2368,7 @@ def prepare_copy_conflicts_sync(
             _check_cancelled(cancel_event)
             if has_link_ancestor(copy_path, rel):
                 raise ValueError(f"refusing to write through directory link in the working copy: {rel}")
+            _assert_live_matches_scanned(rel)
             target_path = copy_path / rel
             target = fs_path(target_path)
             if entry.get("kind") == "symlink":
@@ -2377,6 +2414,7 @@ def prepare_copy_conflicts_sync(
             _check_cancelled(cancel_event)
             if has_link_ancestor(copy_path, dst_rel):
                 raise ValueError(f"refusing to write conflict sidecar through directory link: {dst_rel}")
+            _assert_live_matches_scanned(dst_rel)
             dst_path = copy_path / dst_rel
             dst = fs_path(dst_path)
             if side_entry is None:
