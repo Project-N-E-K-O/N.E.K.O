@@ -131,7 +131,7 @@ const navItems = computed<NavItem[]>(() => [
   { path: '/familiars/mcp', icon: Link, label: t('power.nav.mcp'), sub: true },
   { path: '/plugins', icon: Box, label: t('nav.plugins'), guideId: 'sidebar-plugins' },
   { path: '/plugins/_overview', icon: Odometer, label: t('power.nav.overview'), guideId: 'sidebar-dashboard', sub: true },
-  { path: '/plugins/_privacy', icon: Lock, label: t('pluginConsent.privacy.title'), sub: true },
+  { path: '/plugins/_privacy', icon: Lock, label: t('nav.privacy'), sub: true },
   { path: '/plugins/_forge', icon: Tools, label: t('authoring.title'), sub: true },
   { path: '/knowledge', icon: Collection, label: t('nav.knowledge') },
   { path: '/model-api', icon: Connection, label: t('modelApi.title') },

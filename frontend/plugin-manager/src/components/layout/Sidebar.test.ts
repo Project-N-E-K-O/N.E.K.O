@@ -174,7 +174,7 @@ describe('Sidebar navigation', () => {
 
     routeState.path = '/plugins/_privacy'
     const privacy = await mountSidebar()
-    expect(getByRole(privacy.container, 'button', { name: 'pluginConsent.privacy.title' }).getAttribute('aria-current')).toBe('page')
+    expect(getByRole(privacy.container, 'button', { name: 'nav.privacy' }).getAttribute('aria-current')).toBe('page')
     expect(getByRole(privacy.container, 'button', { name: 'nav.plugins' }).getAttribute('aria-current')).toBeNull()
     privacy.unmount()
 
