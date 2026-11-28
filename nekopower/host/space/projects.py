@@ -442,15 +442,17 @@ class ProjectsMixin:
             clearing_any = self._any_workdir_clearing()
             if clearing_any is not None:
                 raise _WorkdirClearing(clearing_any)
-        disk_data, _readable = self._project_data(source)
-        disk_workdir = (
-            str(disk_data["workdir"])
-            if isinstance(disk_data, dict) and isinstance(disk_data.get("workdir"), str) and disk_data["workdir"]
-            else None
-        )
-        for candidate in (project.workdir, disk_workdir):
-            if candidate and self._workdir_clearing is not None and self._workdir_clearing(candidate):
-                raise _WorkdirClearing(candidate)
+        if self._workdir_clearing is not None:
+            if project.workdir and self._workdir_clearing(project.workdir):
+                raise _WorkdirClearing(project.workdir)
+            disk_data, _readable = self._project_data(source)
+            disk_workdir = (
+                str(disk_data["workdir"])
+                if isinstance(disk_data, dict) and isinstance(disk_data.get("workdir"), str) and disk_data["workdir"]
+                else None
+            )
+            if disk_workdir and disk_workdir != project.workdir and self._workdir_clearing(disk_workdir):
+                raise _WorkdirClearing(disk_workdir)
         target.parent.mkdir(parents=True, exist_ok=True)
         _space_facade._move(source, target)
         try:
