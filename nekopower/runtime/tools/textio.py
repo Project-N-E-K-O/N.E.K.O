@@ -218,6 +218,11 @@ def read_bytes(path: Path, *, verb: str, display: str, max_bytes: int | None = N
     return raw
 
 
+def _sibling_temp_path(path: Path) -> Path:
+    """Return a short, fixed-length sibling temporary path that never exceeds OS filename limits."""
+    return path.with_name(f".neko-tmp.{os.getpid()}.{uuid.uuid4().hex[:12]}.tmp")
+
+
 def write_bytes_atomic(
     path: Path,
     data: bytes,
@@ -250,7 +255,7 @@ def write_bytes_atomic(
         # without overwriting via os.link (kernel-atomic and exclusive on POSIX
         # and Windows NTFS). Fall back to O_CREAT|O_EXCL on filesystems without
         # hard-link support.
-        temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+        temporary = _sibling_temp_path(path)
         try:
             with open(temporary, "wb") as handle:
                 handle.write(data)
@@ -302,7 +307,7 @@ def write_bytes_atomic(
         finally:
             _discard(temporary)
         return
-    temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
+    temporary = _sibling_temp_path(path)
     try:
         mode = stat.S_IMODE(path.stat().st_mode)
     except OSError:

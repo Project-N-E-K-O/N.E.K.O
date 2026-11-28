@@ -1459,10 +1459,12 @@ def test_round6_regressions_omitting_anyof_bool_subschemas_json_equal_and_dir2_p
     edit_file(f, r'{"label":"\u4f60"}', r'{"label":"\\u597d"}', replace_all=False)
     assert f.read_text(encoding="utf-8") == r'{"label":"\\u597d"}' + "\n"
 
-    # 5) Exclusive atomic create writes via temp + os.link and rejects pre-existing file.
+    # 5) Exclusive atomic create writes via short fixed-length temp + os.link and rejects pre-existing file.
     fresh = tmp_path / "fresh.txt"
     textio.write_bytes_atomic(fresh, b"complete", display=str(fresh), must_not_exist=True)
     assert fresh.read_bytes() == b"complete"
     with pytest.raises(ToolError, match="created externally"):
         textio.write_bytes_atomic(fresh, b"clobber", display=str(fresh), must_not_exist=True)
     assert fresh.read_bytes() == b"complete"
+    long_target = tmp_path / ("a" * 240 + ".txt")
+    assert len(textio._sibling_temp_path(long_target).name) < 64
