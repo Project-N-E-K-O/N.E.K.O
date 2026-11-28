@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 import asyncio
 from copy import copy, deepcopy
 import hashlib
@@ -33,10 +32,9 @@ from config.prompts.prompts_theater import (
     NUMERIC_V2_DEPARTURE_SCOPE_INSTRUCTIONS as _DEPARTURE_SCOPE_INSTRUCTIONS,
 )
 
-if TYPE_CHECKING:
-    from typing import Any, Sequence
-    from .numeric_v2_fact_discovery import CompletionFactBatch
-    from .numeric_v2_runtime import ScriptSessionV2
+from typing import Any, Sequence
+from .numeric_v2_fact_discovery import CompletionFactBatch
+from .numeric_v2_runtime import ScriptSessionV2
 
 async def _verify_contract_boundaries(
     self,

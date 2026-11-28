@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from copy import deepcopy
 from dataclasses import replace
 import json
@@ -40,9 +39,8 @@ from config.prompts.prompts_theater import (
     NUMERIC_V2_PENDING_OFFER_PROMPT_LABEL as _PENDING_OFFER_PROMPT_LABEL,
 )
 
-if TYPE_CHECKING:
-    from typing import Any, Callable, Sequence
-    from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2, TurnOutcomeV2
+from typing import Any, Callable, Sequence
+from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2, TurnOutcomeV2
 
 def _append_draft_repair(
     *, system_prompt: str, human_prefix: str, data: dict[str, Any],

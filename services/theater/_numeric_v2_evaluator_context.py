@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 import re
 from typing import Mapping
 from . import numeric_v2_options
@@ -28,9 +27,8 @@ from .numeric_v2_runtime import (
     validate_fact_candidates,
 )
 
-if TYPE_CHECKING:
-    from typing import Any, Callable, Sequence
-    from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2
+from typing import Any, Callable, Sequence
+from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2
 
 def _actor_fact_boundaries(
     beat: Mapping[str, Any],

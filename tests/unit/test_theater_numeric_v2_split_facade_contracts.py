@@ -2,6 +2,9 @@
 
 from __future__ import annotations
 
+import inspect
+import typing
+
 import services.theater._numeric_v2_actor_prompts as actor_prompts
 import services.theater._numeric_v2_evaluator_context as evaluator_context
 import services.theater._numeric_v2_workflow_guards as workflow_guards
@@ -68,3 +71,15 @@ def test_split_theater_facade_monkeypatches_reach_extracted_submodules(monkeypat
         assert err.code == "invalid_model_json"
     else:
         raise AssertionError("expected NumericV2GenerationError from extracted workshop validator")
+
+
+def test_split_theater_facade_functions_resolve_runtime_type_hints() -> None:
+    """Ensure typing.get_type_hints succeeds on every function exported by the 4 split facades."""
+    for facade in (evaluator_facade, actor_facade, workflow_facade, generation_facade):
+        resolved = 0
+        for name, obj in vars(facade).items():
+            if inspect.isfunction(obj):
+                hints = typing.get_type_hints(obj)
+                assert isinstance(hints, dict), f"{facade.__name__}.{name}"
+                resolved += 1
+        assert resolved > 0, facade.__name__

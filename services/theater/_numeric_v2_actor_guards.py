@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 import difflib
 import json
 import re
@@ -34,10 +33,9 @@ from .numeric_v2_performance import (
 )
 from .numeric_v2_runtime import current_visit_started_revision
 
-if TYPE_CHECKING:
-    from typing import Any
-    from .numeric_v2_cast import NumericV2CastProjection
-    from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2
+from typing import Any
+from .numeric_v2_cast import NumericV2CastProjection
+from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2
 
 def _player_input_repeats_recent_context(
     player_input: str,

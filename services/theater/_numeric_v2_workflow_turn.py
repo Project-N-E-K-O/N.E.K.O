@@ -58,12 +58,13 @@ from .numeric_v2_runtime import (
 )
 from .numeric_v2_transition_text import is_explicit_transition_deferral, is_placeholder_accept_input
 
+from collections.abc import Awaitable
+from typing import Any, Callable
+from .numeric_v2_fact_discovery import CompletionFactBatch
+from .numeric_v2_runtime import NumericV2Runtime, ScriptSessionV2, TurnOutcomeV2
+from .numeric_v2_store import NumericV2StoredSession
+
 if TYPE_CHECKING:
-    from collections.abc import Awaitable
-    from typing import Any, Callable
-    from .numeric_v2_fact_discovery import CompletionFactBatch
-    from .numeric_v2_runtime import NumericV2Runtime, ScriptSessionV2, TurnOutcomeV2
-    from .numeric_v2_store import NumericV2StoredSession
     from .numeric_v2_workflow import NumericV2TurnWorkflowResult
 
 async def _execute_numeric_v2_turn_impl(

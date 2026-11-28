@@ -46,9 +46,10 @@ from .numeric_v2_runtime import (
     validate_fact_candidates,
 )
 
+from typing import Any, Sequence
+from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2, TurnOutcomeV2
+
 if TYPE_CHECKING:
-    from typing import Any, Sequence
-    from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2, TurnOutcomeV2
     from .numeric_v2_evaluator import NumericV2EvaluationResult, NumericV2TransitionOfferReview
 
 def _build_transition_judge_messages(

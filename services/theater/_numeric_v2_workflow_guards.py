@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 import asyncio
 import json
 import re
@@ -15,11 +14,10 @@ from .numeric_v2_performance import mixed_performance_blocks
 from .numeric_v2_runtime import current_visit_started_revision, _matches_evidence_anchor
 from .numeric_v2_transition_text import is_placeholder_accept_input
 
-if TYPE_CHECKING:
-    from typing import Any
-    from .numeric_v2_evaluator import NumericV2MetricEvaluator, NumericV2TransitionOfferReview
-    from .numeric_v2_runtime import NumericV2Engine, NumericV2Runtime, ScriptSessionV2
-    from .numeric_v2_store import NumericV2StoredSession
+from typing import Any
+from .numeric_v2_evaluator import NumericV2MetricEvaluator, NumericV2TransitionOfferReview
+from .numeric_v2_runtime import NumericV2Engine, NumericV2Runtime, ScriptSessionV2
+from .numeric_v2_store import NumericV2StoredSession
 
 def _review_denies_narration_only_offer(
     candidate: Mapping[str, Any],

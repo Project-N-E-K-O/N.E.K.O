@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from collections import Counter
 from copy import deepcopy
 import json
@@ -24,8 +23,7 @@ from ..numeric_v2_branch import (
     validate_branch_original_budget,
 )
 
-if TYPE_CHECKING:
-    from typing import Any, Callable
+from typing import Any, Callable
 
 def _validate_goal_runtime_fields(
     goal: Mapping[str, Any],

@@ -39,9 +39,10 @@ from config.prompts.prompts_theater import (
     NUMERIC_V2_DEPARTURE_SCOPE_INSTRUCTIONS as _DEPARTURE_SCOPE_INSTRUCTIONS,
 )
 
+from typing import Any, Sequence
+from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2, TurnOutcomeV2
+
 if TYPE_CHECKING:
-    from typing import Any, Sequence
-    from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2, TurnOutcomeV2
     from .numeric_v2_evaluator import NumericV2TransitionOfferReview
 
 _UNDELIVERED_REPORT_RULE = re.compile(

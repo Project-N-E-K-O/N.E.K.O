@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 import asyncio
 from copy import deepcopy
 from dataclasses import replace
@@ -26,16 +25,15 @@ from .numeric_v2_performance import (
 from .numeric_v2_runtime import TurnRequestV2, current_visit_started_revision, _matches_evidence_anchor
 from .numeric_v2_transition_text import is_explicit_transition_deferral, is_placeholder_accept_input
 
-if TYPE_CHECKING:
-    from typing import Any
-    from .numeric_v2_actor import NumericV2Actor
-    from .numeric_v2_evaluator import (
-        NumericV2EvaluationResult,
-        NumericV2MetricEvaluator,
-        NumericV2TransitionOfferReview,
-    )
-    from .numeric_v2_runtime import NumericV2Engine, NumericV2Runtime, ScriptSessionV2, TurnOutcomeV2
-    from .numeric_v2_store import NumericV2StoredSession
+from typing import Any
+from .numeric_v2_actor import NumericV2Actor
+from .numeric_v2_evaluator import (
+    NumericV2EvaluationResult,
+    NumericV2MetricEvaluator,
+    NumericV2TransitionOfferReview,
+)
+from .numeric_v2_runtime import NumericV2Engine, NumericV2Runtime, ScriptSessionV2, TurnOutcomeV2
+from .numeric_v2_store import NumericV2StoredSession
 
 def _add_elapsed_ms(
     diagnostics: dict[str, Any],

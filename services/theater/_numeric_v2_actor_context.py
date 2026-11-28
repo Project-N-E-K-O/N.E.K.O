@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 import json
 import re
 from typing import Mapping
@@ -14,10 +13,9 @@ from .numeric_v2_actor_output import NumericV2ActorOutputError
 from .numeric_v2_performance import content_blocks, scene_narration_text
 from .numeric_v2_runtime import PLAYER_ADDRESS_BOUNDARY_CHARS
 
-if TYPE_CHECKING:
-    from typing import Any, Callable, Sequence
-    from .numeric_v2_cast import NumericV2CastProjection
-    from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2, TurnOutcomeV2
+from typing import Any, Callable, Sequence
+from .numeric_v2_cast import NumericV2CastProjection
+from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2, TurnOutcomeV2
 
 def _output_schema_instruction(phase: str, *, single_ending_response: bool = False,
                                optional_ending_target: bool = False,

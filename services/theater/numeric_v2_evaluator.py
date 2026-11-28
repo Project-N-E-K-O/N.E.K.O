@@ -344,6 +344,16 @@ from ._numeric_v2_evaluator_judge import (
     _complete_decisions_before_truncated_facts,
     _parse_output,
 )
+from . import (
+    _numeric_v2_evaluator_judge as _evaluator_judge_mod,
+    _numeric_v2_evaluator_prompts as _evaluator_prompts_mod,
+)
+
+# Populate runtime annotation namespaces for self-facade result dataclasses while
+# keeping submodule imports strictly acyclic for standalone module loading.
+_evaluator_prompts_mod.NumericV2TransitionOfferReview = NumericV2TransitionOfferReview  # type: ignore[attr-defined]
+_evaluator_judge_mod.NumericV2EvaluationResult = NumericV2EvaluationResult  # type: ignore[attr-defined]
+_evaluator_judge_mod.NumericV2TransitionOfferReview = NumericV2TransitionOfferReview  # type: ignore[attr-defined]
 
 
 async def _model_config(config_manager: Any) -> dict[str, Any]:

@@ -2,7 +2,6 @@
 
 from __future__ import annotations
 
-from typing import TYPE_CHECKING
 from collections import Counter
 import json
 from typing import Any, Callable, Mapping, Sequence
@@ -29,8 +28,7 @@ from config.prompts.prompts_theater import (
     NUMERIC_V2_PENDING_OFFER_PROMPT_LABEL as _PENDING_OFFER_PROMPT_LABEL,
 )
 
-if TYPE_CHECKING:
-    from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2
+from .numeric_v2_runtime import NumericV2Engine, ScriptSessionV2
 
 # Both opening and continuing calls need positive author permission semantics;
 # openings deliberately do not inherit the continuing player's action contract.

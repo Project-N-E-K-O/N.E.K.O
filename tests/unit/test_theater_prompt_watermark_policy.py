@@ -174,6 +174,18 @@ def _unframed_messages(source, path="synthetic.py"):
                 )
                 if call_name in {"trace_event", "count_tokens"}:
                     break
+                # Only allow transparent serialization (`json.dumps(...)`) between a
+                # logged/counted message dict and trace_event/count_tokens; stop at any
+                # other call boundary so an inner model call is never exempted.
+                is_json_dumps = (
+                    isinstance(parent.func, ast.Attribute)
+                    and isinstance(parent.func.value, ast.Name)
+                    and parent.func.value.id == "json"
+                    and parent.func.attr == "dumps"
+                )
+                if not is_json_dumps:
+                    parent = None
+                    break
             parent = parents.get(parent)
         else:
             parent = None
@@ -282,3 +294,13 @@ def test_prefix_helper_is_checked_including_parameter_reassignment(changed):
               "human_prefix, data = prefix_builder('固定说明：\\n')\n"
               "HumanMessage(content=human_prefix + prompt_data_block('审核数据', data))")
     assert bool(_unframed_messages(source)[0]) is changed
+
+
+def test_logging_or_token_count_exemption_stops_at_nested_model_call():
+    direct_trace = "_ev.trace_event('diag', payload={'role': 'user', 'content': raw})"
+    direct_count = "_ev.count_tokens(json.dumps([{'role': 'user', 'content': raw}]))"
+    nested_model_call = "_ev.trace_event('diag', result=llm.ainvoke([{'role': 'user', 'content': raw}]))"
+
+    assert not _unframed_messages(direct_trace)[0]
+    assert not _unframed_messages(direct_count)[0]
+    assert _unframed_messages(nested_model_call)[0]
