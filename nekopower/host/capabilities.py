@@ -460,8 +460,15 @@ class CapabilityRegistry:
             return []
 
     async def run_builtin(
-        self, capability: Capability, *, commission_id: str, arguments: dict[str, Any], reopen_agreement: Any = None,
-        still_allowed: Callable[[], bool] | None = None, require_open: bool = False,
+        self,
+        capability: Capability,
+        *,
+        commission_id: str,
+        arguments: dict[str, Any],
+        reopen_agreement: Any = None,
+        still_allowed: Callable[[], bool] | None = None,
+        require_open: bool = False,
+        owner: str | None = None,
     ) -> BuiltinOutcome:
         """Carry out one call of a built-in tool through the provider.
 
@@ -470,6 +477,7 @@ class CapabilityRegistry:
         (``browser_reopen_agreed``); only a provider that gave one is handed
         it back. ``require_open`` asks the provider not to start or attach a
         new browser if an already-open visible window went away meanwhile.
+        ``owner`` names the team sharing a browser session.
         """
         if self._builtins is None:
             return BuiltinOutcome(False, "this capability is not offered by this process")
@@ -480,6 +488,8 @@ class CapabilityRegistry:
             options["reopen_agreement"] = reopen_agreement
         if require_open:
             options["require_open"] = True
+        if owner is not None and getattr(self._builtins, "supports_owner", False):
+            options["owner"] = owner
         return await self._builtins.run(capability, commission_id=commission_id, arguments=arguments, **options)
 
     def browser_open_for_reuse(self) -> bool:

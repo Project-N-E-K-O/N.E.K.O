@@ -16,7 +16,7 @@ description: NekoPower（喵能力，`nekopower/`）的不变式、跨进程契�
 | agent runtime | `nekopower/runtime/` | 第 7、8 节；8.9 |
 | 能力网关、权限 | `nekopower/host/gateway.py`、`permissions.py` | 第 10 节 |
 | 键鼠、浏览器 | `nekopower/builtin/` | 第 11 节；11.9 |
-| 使魔空间、插件共享空间 | `nekopower/host/space.py`、`space_keeper.py` | 第 12 节；12.5 |
+| 使魔空间、插件共享空间 | `nekopower/host/space/`、`space_keeper.py`、`storage.py` | 第 12 节；12.5 |
 | 还没定的、没验证过的 | — | 第 15 节 |
 
 设计稿和代码对不上时以代码和测试为准。上限、时限都在 `config/nekopower_settings.py`（新加的可调参数也放这里），提示词在 `config/prompts/prompts_nekopower*.py`，测试在 `tests/unit/nekopower/` 和 `tests/unit/test_agent_*.py`。
@@ -29,7 +29,9 @@ description: NekoPower（喵能力，`nekopower/`）的不变式、跨进程契�
 
 ## 不变式
 
-1. ⚠️ **「喵能力开没开」主服务和 agent 进程必须是同一个判断**：总开关开着，并且键鼠、浏览器、插件三个开关至少开一个。主服务是 `main_logic/core/notify.py` 的 `_is_agent_enabled()`（开场那句、两个工具、换会话时的「正在办的事」，三者同有同无）；agent 进程是 `app/agent_server/nekopower_mount.py` 的 `nekopower_on()`（派发受不受理、旁听跑不跑）。只改一边的后果：她手里没有工具，旁听却替她把事派了出去。加能力开关时两处一起改。
+1. ⚠️ **「喵能力开没开」主服务和 agent 进程必须是同一个判断**：总开关开着即算开。键鼠、浏览器、插件三个子开关全关时，任务脑、宿主支持和使魔照常启用（`#4169`）；使魔需要某项被关的能力时，经网关的 `enable_capability`（`capability_call` 的一个名字，不是第三个工具）请用户打开，走和其他权限一样的审批，问句里不带使魔写的字。主服务是 `main_logic/core/notify.py` 的 `_is_agent_enabled()`（开场那句、两个工具、换会话时的「正在办的事」，三者同有同无）；agent 进程是 `app/agent_server/nekopower_mount.py` 的 `nekopower_on()`（派发受不受理、旁听跑不跑）。只改一边的后果：她手里没有工具，旁听却替她把事派了出去。再改这个判断时两处一起改。
+   - 请求打开的批准只在发问时的运行期和设置修订号还成立时才算数（`_Cleared.still_valid`，由 `current_run` + `current_rules` 在**发问之前**取）：另一个会话追加了文字、或设置收紧又恢复，旧批准既不能用来打开开关，也不能换来 `grant_run` 的免问借用。dsh 预批准（`clear_call`）同理。
+   - 插件的打开是 `set_agent_flags` 起的后台任务：已有任务在跑就等它，不重发（重发会让前一个任务以 `PLUGIN_ENABLE_SUPERSEDED` 结束）；等的是这次调用自己起的那个（`_on_plugin_task`），不是之后从全局再读的；被更新的任务接替且开关仍开时，跟到新任务。
 2. **要主对话模型记住的东西，按它十轮就失忆来设计**。它约每 `SESSION_TURN_THRESHOLD` 个用户轮次换一次会话，只留几条消息加摘要。所以派发、查询都不带编号，任务记录只在台账里，换会话时从 `/nekopower/brief` 现取。
 3. **一轮只有一个判断者，旁听没有执行权**：她调了派发，这一轮就不旁听；只有她派发了或口头答应了才立案，她说不做就不做（6.4 节）。
 4. **「先回一句、后台再判」的设计，先问后台的结论能不能推翻先回的那句**。能推翻就必须走改口提醒（6.5 节），不能让回执和后来的结论悄悄不一致。
@@ -56,7 +58,9 @@ description: NekoPower（喵能力，`nekopower/`）的不变式、跨进程契�
 
 - OpenClaw 不接。
 - 内置运行时只维护移植来的核心循环，不 fork 上游、不换成别的 SDK。
-- 系统级沙箱现在不做；将来的方向是自己做、Windows 原生，不依赖 Docker。仓库里的 seccomp 配置只服务 Docker 部署镜像里的浏览器。
+- 系统级原生沙箱不做、不再跟进（owner 2026-11-28 定）。仓库里的 seccomp 配置只服务 Docker 部署镜像里的浏览器。
+- 长期留存脱敏（复盘 / 经验条目打码）不做、不再跟进（owner 2026-11-28 定）。
+- 键鼠操作时不阻止用户介入（不做系统层键鼠输入过滤，owner 2026-11-28 定）。
 - task agent 的额度将来按用量算。现行按次扣是过渡（第 15 节），不要再设计按次数的方案。
 - 退出应用时关浏览器。
 
