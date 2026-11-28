@@ -1,3 +1,8 @@
+---
+name: achievement-system
+description: 管理和操作 N.E.K.O 项目的 Steam 成就系统（新增或修改成就定义、集成触发点、Progress Stat 计时成就与排查解锁问题）。在改动 Steam 成就相关代码或配置之前读。
+---
+
 # Achievement System Skill
 
 专门用于管理和操作 N.E.K.O 项目的 Steam 成就系统。
