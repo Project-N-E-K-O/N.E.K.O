@@ -47,7 +47,6 @@ from nekopower.runtime.context import (
 from nekopower.runtime.loop.harness import AgentHarness, AgentHarnessConfig, SimpleCancellationToken
 from nekopower.runtime.loop.messages import (
     AssistantMessage,
-    CustomMessage,
     ImageContent,
     TextContent,
     ThinkingContent,
@@ -70,7 +69,7 @@ from nekopower.runtime.model import (
 )
 from nekopower.runtime.protocol import ModelConfig
 from nekopower.runtime.tools.base import SpillStore
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, open_session, say, think, usage
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, open_session, say, think
 from utils.llm_client.anthropic_client import ChatAnthropic, _replay_context_key
 from utils.llm_client.cache_control import (
     _apply_anthropic_cache_control,

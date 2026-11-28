@@ -381,6 +381,7 @@ def _parse_retry_after(exc: BaseException, *, cap: float) -> float | None:
             if seconds >= 0:
                 return min(seconds, cap)
         except ValueError:
+            # Non-numeric Retry-After (for example HTTP-date): fall through to body/backoff.
             pass
     found = _RETRY_AFTER_PATTERNS.search(str(exc))
     if found is not None:
@@ -391,6 +392,7 @@ def _parse_retry_after(exc: BaseException, *, cap: float) -> float | None:
                 if seconds >= 0:
                     return min(seconds, cap)
             except ValueError:
+                # Ignore unparseable retry hints and fall back to exponential backoff.
                 pass
     return None
 
@@ -1407,7 +1409,6 @@ class LLMClientProvider:
             first_chunk_timeout = (
                 max(idle_timeout, float(config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
             )
-            used_nonstream_fallback = False
             loop = asyncio.get_running_loop()
             while True:
                 effective_supports_images = self._supports_images and not strip_images
@@ -1490,11 +1491,9 @@ class LLMClientProvider:
                     # one-shot non-streaming fallback if the client supports it.
                     if (
                         not builder.emitted_output
-                        and not used_nonstream_fallback
                         and getattr(exc, "status_code", None) == 404
                         and callable(getattr(client, "ainvoke_raw", None))
                     ):
-                        used_nonstream_fallback = True
                         logger.warning("streaming endpoint returned 404; falling back once to non-streaming call")
                         await _close_stream()
                         builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")

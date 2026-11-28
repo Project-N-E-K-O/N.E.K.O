@@ -279,7 +279,7 @@ def _apply_anthropic_cache_control(
 
     # 1) System prefix breakpoint (only when no message after it carries a longer TTL).
     system = out.get("system")
-    if budget > 0 and max_msg_ttl <= _DEFAULT_EPHEMERAL_TTL_SECONDS:
+    if max_msg_ttl <= _DEFAULT_EPHEMERAL_TTL_SECONDS:
         if isinstance(system, str) and system:
             out["system"] = [{"type": "text", "text": system, "cache_control": dict(_CACHE_CONTROL_EPHEMERAL)}]
             budget -= 1
