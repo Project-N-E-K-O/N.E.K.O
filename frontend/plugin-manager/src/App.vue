@@ -17,7 +17,7 @@
 
 <script setup lang="ts">
 import { ref, watch } from 'vue'
-import { elementLocale, localeLoadState } from './i18n'
+import { elementLocale, ensurePluginConsentMessages, localeLoadState } from './i18n'
 import LocaleLoadNotice from './components/common/LocaleLoadNotice.vue'
 import { deferredPanel } from './components/common/deferredPanel'
 import { usePluginConsentState, type ConsentRequest } from './stores/pluginConsentState'
@@ -25,7 +25,13 @@ import { usePluginConsentState, type ConsentRequest } from './stores/pluginConse
 const consentState = usePluginConsentState()
 // Reuse the optional-panel recovery UI. The existing request v-if/nextTick
 // handoff unmounts an old loader before presenting the next queued request.
-const PluginConsentDialog = deferredPanel(() => import('./components/plugin/PluginConsentDialog.vue'))
+// The dialog opens with its words: they are not part of the first screen.
+const PluginConsentDialog = deferredPanel(() =>
+  Promise.all([
+    import('./components/plugin/PluginConsentDialog.vue'),
+    ensurePluginConsentMessages(),
+  ]).then(([module]) => module)
+)
 function closeConsentRequest(request: ConsentRequest) {
   // A late close from an old dialog/loader must not cancel its successor.
   return () => {

@@ -1,5 +1,5 @@
 import { ElMessage } from 'element-plus'
-import { i18n } from '@/i18n'
+import { ensurePluginConsentMessages, i18n } from '@/i18n'
 import {
   PluginConsentInvalidated,
   usePluginConsentState,
@@ -42,6 +42,8 @@ export function usePluginStartGate() {
       confirm.push({ id, name: plugin?.name || id, version: plugin?.version })
     })
     if (pending.length) {
+      // The start buttons also live outside the plugin pages.
+      await ensurePluginConsentMessages().catch(() => {})
       const names = pending.map((id) => pluginStore.getPluginById(id)?.name || id).join('、')
       ElMessage.warning(i18n.global.t('pluginConsent.analysisPending', { names }))
     }

@@ -4,6 +4,7 @@ import { reactive, ref, shallowRef } from 'vue'
 import zhCN from './locales/zh-CN'
 import zhCnElement from 'element-plus/dist/locale/zh-cn.mjs'
 import { loadLocaleBundle } from './localeBundles'
+import { loadPluginConsentMessages } from './pluginConsentBundles'
 import { OptionalModuleError } from '@/utils/retryableModule'
 
 export const SUPPORTED_LOCALES = ['zh-CN', 'zh-TW', 'en-US', 'ja', 'ko', 'ru', 'es', 'pt'] as const
@@ -66,16 +67,51 @@ export const localeLoadState = reactive<{
   reloadRequired: boolean
 }>({ pending: null, error: null, failedSetting: null, reloadRequired: false })
 
+const CONSENT_PREFIX = 'pluginConsent.'
 export const i18n = createI18n({
   legacy: false,
   locale: DEFAULT_LOCALE as string,
   fallbackLocale: DEFAULT_LOCALE,
-  messages: { 'zh-CN': zhCN } as Record<string, typeof zhCN>,
+  // Shallow copies: the consent words are added at the top level of a
+  // dictionary, never into the imported language pack itself.
+  messages: { 'zh-CN': { ...zhCN } } as Record<string, typeof zhCN>,
+  // Safety net for a consent word asked for before its words have loaded
+  // (the plugin pages and actions load them first, see
+  // ensurePluginConsentMessages): load them, and the reactive text follows.
+  missing: (_locale, key) => {
+    if (key.startsWith(CONSENT_PREFIX))
+      ensurePluginConsentMessages().catch((error) =>
+        console.warn('[i18n] plugin consent words failed to load', error)
+      )
+  },
 })
 let generation = 0
 let initialized = false
 let failedPersist = true
 
+// The consent words are not in any language pack (pluginConsentBundles.ts).
+// Once something has asked for them, every dictionary committed from then on
+// carries them, so that a language switch never drops them.
+let consentWanted = false
+function hasConsentMessages(locale: string) {
+  return Object.hasOwn(i18n.global.getLocaleMessage(locale), 'pluginConsent')
+}
+/** Loads the consent words of the current language and of the fallback
+ * language. Await it before showing a consent word outside a plugin page. */
+export async function ensurePluginConsentMessages(): Promise<void> {
+  consentWanted = true
+  const locales = [...new Set([i18n.global.locale.value as AppLocale, DEFAULT_LOCALE])]
+  await Promise.all(
+    locales
+      .filter((locale) => !hasConsentMessages(locale))
+      .map(async (locale) => {
+        const messages = await loadPluginConsentMessages(locale)
+        // A language switch may have committed this dictionary meanwhile.
+        if (!hasConsentMessages(locale))
+          i18n.global.mergeLocaleMessage(locale, { pluginConsent: messages })
+      })
+  )
+}
 async function applySetting(setting: LocaleSetting, persist: boolean): Promise<boolean> {
   if (setting !== 'auto' && !SUPPORTED_LOCALES.includes(setting)) return false
   const seq = ++generation
@@ -85,14 +121,27 @@ async function applySetting(setting: LocaleSetting, persist: boolean): Promise<b
   localeLoadState.failedSetting = null
   localeLoadState.reloadRequired = false
   try {
-    const bundle =
+    // A failed consent load does not hold the language back: the dictionary
+    // is committed without those words and the missing handler retries them.
+    const consentFor = () => loadPluginConsentMessages(target).catch(() => null)
+    const [bundle, firstConsent] = await Promise.all([
       target === DEFAULT_LOCALE
         ? { messages: zhCN, element: zhCnElement }
-        : await loadLocaleBundle(target as Exclude<AppLocale, 'zh-CN'>)
+        : loadLocaleBundle(target as Exclude<AppLocale, 'zh-CN'>),
+      consentWanted ? consentFor() : null,
+    ])
     if (seq !== generation) return false
+    // The consent words may have been asked for while the pack was loading.
+    // No await unless they were: one would let that request slip past.
+    let consent = firstConsent
+    if (!consent && consentWanted) {
+      consent = await consentFor()
+      if (seq !== generation) return false
+    }
+    const messages = consent ? { ...bundle.messages, pluginConsent: consent } : { ...bundle.messages }
     // One synchronous commit. No visible locale changes before BOTH app and
     // Element dictionaries are ready; Vue batches their reactive consumers.
-    i18n.global.setLocaleMessage(target, bundle.messages as typeof zhCN)
+    i18n.global.setLocaleMessage(target, messages as typeof zhCN)
     elementLocale.value = bundle.element
     i18n.global.locale.value = target
     appliedSetting.value = setting

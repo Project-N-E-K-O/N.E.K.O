@@ -1,5 +1,6 @@
 import { ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { ensurePluginConsentMessages } from '@/i18n'
 import { ElMessage, ElMessageBox } from 'element-plus'
 
 import {
@@ -150,7 +151,10 @@ export function usePluginPackageInstaller() {
       const isPackageFailure = errorCode === 'PLUGIN_UPGRADE_ROLLED_BACK'
         || errorCode.startsWith('PLUGIN_PACKAGE_')
       if (installPlan.value && errorCode && !isPackageFailure) {
-        ElMessage.error(t(resolvePluginInstallErrorKey(errorCode)))
+        const errorKey = resolvePluginInstallErrorKey(errorCode)
+        // Permission-store failures name consent words, which load on demand.
+        if (errorKey.startsWith('pluginConsent.')) await ensurePluginConsentMessages().catch(() => {})
+        ElMessage.error(t(errorKey))
       } else {
         ElMessage.error(resolvePluginPackageErrorMessage(
           error,

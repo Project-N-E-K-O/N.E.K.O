@@ -1,0 +1,187 @@
+// @vitest-environment happy-dom
+/**
+ * The consent words are not part of the first screen: no language pack
+ * carries them, and they load on demand (pluginConsentBundles.ts). These
+ * tests pin that every language still gets its own words — after a language
+ * switch, when a plugin page is opened directly, and through the missing
+ * handler — and that the first screen does not load them.
+ */
+import { readFileSync } from 'node:fs'
+import { dirname, resolve } from 'node:path'
+import { fileURLToPath } from 'node:url'
+import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
+import { allPluginConsentMessages } from '@/i18n/plugin-consent/testing'
+import type { AppLocale } from '@/i18n'
+
+const here = dirname(fileURLToPath(import.meta.url))
+const LOCALES = Object.keys(allPluginConsentMessages) as AppLocale[]
+const PROBE = 'pluginConsent.privacy.title'
+const words = (locale: AppLocale) => allPluginConsentMessages[locale].privacy.title
+
+const empty = { default: { render: () => null } }
+vi.mock('@/components/layout/AppLayout.vue', () => empty)
+vi.mock('@/views/PowerHome.vue', () => empty)
+vi.mock('@/views/PluginList.vue', () => empty)
+vi.mock('@/views/PluginDetail.vue', () => empty)
+vi.mock('@/views/PrivacyOverview.vue', () => empty)
+vi.mock('@/views/PackageManager.vue', () => empty)
+vi.mock('@/views/KnowledgeManager.vue', () => empty)
+
+type I18nModule = typeof import('@/i18n')
+// Each test gets a fresh i18n module: whether the words were asked for is
+// module state.
+async function freshI18n(): Promise<I18nModule> {
+  vi.resetModules()
+  return import('@/i18n')
+}
+function loaded(mod: I18nModule, locale: AppLocale) {
+  return mod.i18n.global.te(PROBE, locale)
+}
+const flushPromises = () => new Promise((resolve) => setTimeout(resolve, 0))
+const t = (mod: I18nModule) => mod.i18n.global.t as (key: string) => string
+
+beforeEach(() => {
+  localStorage.clear()
+  sessionStorage.clear()
+})
+afterEach(() => {
+  vi.restoreAllMocks()
+})
+
+describe('first screen', () => {
+  it.each(LOCALES)('the %s pack does not import the consent words', (locale) => {
+    const source = readFileSync(resolve(here, `locales/${locale}.ts`), 'utf8')
+    expect(source).not.toMatch(/plugin-consent/)
+  })
+
+  it('starts without the consent words, but with the sidebar entry for the privacy page', async () => {
+    const mod = await freshI18n()
+    for (const locale of LOCALES) {
+      await expect(mod.setLocale(locale)).resolves.toBe(true)
+      expect(loaded(mod, locale), locale).toBe(false)
+      expect(t(mod)('nav.privacy'), locale).toBe(words(locale))
+    }
+    expect(loaded(mod, 'zh-CN')).toBe(false)
+  })
+})
+
+describe('ensurePluginConsentMessages', () => {
+  it.each(LOCALES)('loads the %s words and the fallback words', async (locale) => {
+    const mod = await freshI18n()
+    await expect(mod.setLocale(locale)).resolves.toBe(true)
+    await mod.ensurePluginConsentMessages()
+    expect(t(mod)(PROBE)).toBe(words(locale))
+    expect(loaded(mod, 'zh-CN')).toBe(true)
+    // Only the current language and the fallback load.
+    for (const other of LOCALES.filter((l) => l !== locale && l !== 'zh-CN'))
+      expect(loaded(mod, other), other).toBe(false)
+  })
+
+  it.each(LOCALES.filter((l) => l !== 'zh-CN'))(
+    'keeps the words through a switch to %s, in the same commit as the language',
+    async (locale) => {
+      const mod = await freshI18n()
+      await mod.ensurePluginConsentMessages()
+      const switching = mod.setLocale(locale)
+      await expect(switching).resolves.toBe(true)
+      expect(mod.i18n.global.locale.value).toBe(locale)
+      expect(t(mod)(PROBE)).toBe(words(locale))
+      // And back: replacing the fallback dictionary keeps its words too.
+      await expect(mod.setLocale('zh-CN')).resolves.toBe(true)
+      expect(t(mod)(PROBE)).toBe(words('zh-CN'))
+    }
+  )
+
+  it('covers a language switch that was already loading when the words were asked for', async () => {
+    const mod = await freshI18n()
+    const switching = mod.setLocale('ja')
+    await mod.ensurePluginConsentMessages()
+    await expect(switching).resolves.toBe(true)
+    expect(mod.i18n.global.locale.value).toBe('ja')
+    expect(t(mod)(PROBE)).toBe(words('ja'))
+  })
+
+  it('does not hold a language switch back when its consent words fail to load', async () => {
+    const mod = await freshI18n()
+    await mod.ensurePluginConsentMessages()
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const real = bundles.loadPluginConsentMessages
+    const load = vi
+      .spyOn(bundles, 'loadPluginConsentMessages')
+      .mockImplementation((locale) =>
+        locale === 'ko' ? Promise.reject(new Error('offline')) : real(locale)
+      )
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await expect(mod.setLocale('ko')).resolves.toBe(true)
+    expect(mod.i18n.global.locale.value).toBe('ko')
+    expect(loaded(mod, 'ko')).toBe(false)
+    // The missing handler asks again once a consent word is shown.
+    load.mockImplementation(real)
+    t(mod)(PROBE)
+    await vi.waitFor(() => expect(loaded(mod, 'ko')).toBe(true))
+    expect(t(mod)(PROBE)).toBe(words('ko'))
+  })
+})
+
+describe('missing handler', () => {
+  it('loads the words when one is shown before they have loaded', async () => {
+    const mod = await freshI18n()
+    await mod.setLocale('ru')
+    expect(t(mod)(PROBE)).toBe(PROBE)
+    await vi.waitFor(() => expect(loaded(mod, 'ru')).toBe(true))
+    expect(t(mod)(PROBE)).toBe(words('ru'))
+  })
+
+  it('leaves other missing keys alone', async () => {
+    const mod = await freshI18n()
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    t(mod)('nothing.here')
+    await flushPromises()
+    expect(loaded(mod, 'zh-CN')).toBe(false)
+  })
+})
+
+describe('plugin pages', () => {
+  async function freshRouter(locale: AppLocale) {
+    const mod = await freshI18n()
+    await mod.setLocale(locale)
+    const { default: router } = await import('@/router')
+    return { mod, router }
+  }
+
+  it.each([
+    ['/plugins/_privacy', 'es'],
+    ['/plugins/demo', 'pt'],
+    ['/plugins', 'zh-TW'],
+    ['/packages', 'en-US'],
+  ] as const)('%s opens with the %s words already loaded', async (path, locale) => {
+    const { mod, router } = await freshRouter(locale)
+    await router.push(path)
+    expect(router.currentRoute.value.path).toBe(path)
+    expect(t(mod)(PROBE)).toBe(words(locale))
+  })
+
+  it('the privacy page title comes from the first-screen words', async () => {
+    const { router } = await freshRouter('ja')
+    await router.push('/plugins/_privacy')
+    expect(document.title.startsWith(`${words('ja')} - `)).toBe(true)
+  })
+
+  it.each(['/', '/knowledge'])('%s does not load the consent words', async (path) => {
+    const { mod, router } = await freshRouter('en-US')
+    await router.push(path)
+    await flushPromises()
+    expect(loaded(mod, 'en-US')).toBe(false)
+    expect(loaded(mod, 'zh-CN')).toBe(false)
+  })
+
+  it('a plugin page still opens when the words fail to load', async () => {
+    const { mod, router } = await freshRouter('en-US')
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockRejectedValue(new Error('offline'))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await router.push('/plugins/_privacy')
+    expect(router.currentRoute.value.path).toBe('/plugins/_privacy')
+    expect(loaded(mod, 'en-US')).toBe(false)
+  })
+})
