@@ -2376,6 +2376,86 @@ class WorktreeManager:
         owns_remote_branch = bool(push_target and push_target in pushed_targets)
         ls_remote_target = push_url if differs_from_fetch and push_url else remote_name
 
+        # Reconcile any uninstalled pending commit for this target BEFORE diverging into the
+        # new-commit vs no-new-commit paths so an externally rewound or changed remote cannot be
+        # overwritten by either path while the pending commit's remote outcome is unverified.
+        recorded_pushed_here = bool(push_target and pushed_targets.get(push_target) == existing_tip)
+        uninstalled_pending_same_branch = (
+            pending_branch_saved == target_branch
+            and bool(pending_commit_saved)
+            and existing_tip != pending_commit_saved
+        )
+        prechecked_unused_pending = False
+        prechecked_remote_oid: str | None = None
+        prechecked_live_remote = False
+        if uninstalled_pending_same_branch:
+            if not pending_push_target_saved:
+                prechecked_unused_pending = True
+            elif remote_name and pending_push_target_saved == push_target:
+                try:
+                    prechecked_remote_oid = await self._remote_head_oid(
+                        root, ls_remote_target, ref_name, label=remote_name
+                    )
+                except WorktreeError as exc:
+                    return MergeResult(
+                        "failed",
+                        detail=str(exc),
+                        skipped=result.skipped,
+                        current=existing_tip or base,
+                        result=result.commit,
+                        result_tree=result.tree,
+                        base=base,
+                        branch=target_branch,
+                        commit=existing_tip or "",
+                        remote=remote_name,
+                    )
+                prechecked_live_remote = True
+                if owns_existing and existing_tip is not None and recorded_pushed_here:
+                    if prechecked_remote_oid == existing_tip:
+                        prechecked_unused_pending = True
+                    else:
+                        remote_desc = (
+                            "is missing"
+                            if prechecked_remote_oid is None
+                            else f"points to {prechecked_remote_oid[:12]}"
+                        )
+                        return MergeResult(
+                            "failed",
+                            detail=(
+                                f"remote branch {target_branch!r} on {remote_name!r} {remote_desc} "
+                                f"(expected previously delivered commit {existing_tip[:12]}), "
+                                f"while pending commit {pending_commit_saved[:12]} is not installed locally; "
+                                "verify remote delivery state or discard this worktree"
+                            ),
+                            skipped=result.skipped,
+                            current=existing_tip,
+                            result=result.commit,
+                            result_tree=result.tree,
+                            base=base,
+                            branch=target_branch,
+                            commit=existing_tip,
+                            remote=remote_name,
+                        )
+                elif prechecked_remote_oid is None:
+                    prechecked_unused_pending = True
+                else:
+                    return MergeResult(
+                        "failed",
+                        detail=(
+                            f"remote branch {target_branch!r} on {remote_name!r} points to {prechecked_remote_oid[:12]}, "
+                            f"while pending commit {pending_commit_saved[:12]} is not installed locally; "
+                            "verify remote delivery state or discard this worktree"
+                        ),
+                        skipped=result.skipped,
+                        current=existing_tip or base,
+                        result=result.commit,
+                        result_tree=result.tree,
+                        base=base,
+                        branch=target_branch,
+                        commit=existing_tip or "",
+                        remote=remote_name,
+                    )
+
         async def _push_owned_branch(
             commit_to_push: str, *, checked_remote_absent: bool = False, create_only: bool = False
         ) -> tuple[bool, str, bool]:
@@ -2451,89 +2531,13 @@ class WorktreeManager:
         ) -> MergeResult:
             same_owned = owns_existing
             same_branch = delivery.get("branch") == target_branch
-            recorded_pushed_here = bool(push_target and pushed_targets.get(push_target) == existing_tip)
             already_pushed_here = recorded_pushed_here
-            pending_branch = str(delivery.get("pending_branch") or "").strip()
-            pending_commit = str(delivery.get("pending_commit") or "").strip()
-            pending_push_target = str(delivery.get("pending_push_target") or "").strip()
-            uninstalled_pending_same_branch = (
-                pending_branch == target_branch and bool(pending_commit) and existing_tip != pending_commit
-            )
-            unused_pending_branch = False
-            live_remote_oid: str | None = None
-            checked_live_remote = False
-            # Reconcile any uninstalled pending follow-up commit targeting this branch/remote BEFORE
-            # deciding whether to re-push an older local tip, so an externally rewound or changed
-            # remote cannot be fast-forwarded back to an earlier commit while the pending commit's
-            # remote state is unverified.
-            if uninstalled_pending_same_branch:
-                if not pending_push_target:
-                    unused_pending_branch = True
-                elif remote_name and pending_push_target == push_target:
-                    try:
-                        live_remote_oid = await self._remote_head_oid(root, ls_remote_target, ref_name, label=remote_name)
-                    except WorktreeError as exc:
-                        return MergeResult(
-                            "failed",
-                            detail=str(exc),
-                            skipped=result.skipped,
-                            current=current_commit,
-                            result=result.commit,
-                            result_tree=result.tree,
-                            merged_tree=merged_tree_oid,
-                            base=base,
-                            branch=target_branch,
-                            commit=existing_tip or "",
-                            remote=remote_name,
-                        )
-                    checked_live_remote = True
-                    if same_owned and existing_tip is not None and recorded_pushed_here:
-                        if live_remote_oid == existing_tip:
-                            unused_pending_branch = True
-                        else:
-                            remote_desc = (
-                                "is missing"
-                                if live_remote_oid is None
-                                else f"points to {live_remote_oid[:12]}"
-                            )
-                            return MergeResult(
-                                "failed",
-                                detail=(
-                                    f"remote branch {target_branch!r} on {remote_name!r} {remote_desc} "
-                                    f"(expected previously delivered commit {existing_tip[:12]}), "
-                                    f"while pending commit {pending_commit[:12]} is not installed locally; "
-                                    "verify remote delivery state or discard this worktree"
-                                ),
-                                skipped=result.skipped,
-                                current=current_commit,
-                                result=result.commit,
-                                result_tree=result.tree,
-                                merged_tree=merged_tree_oid,
-                                base=base,
-                                branch=target_branch,
-                                commit=existing_tip,
-                                remote=remote_name,
-                            )
-                    elif live_remote_oid is None:
-                        unused_pending_branch = True
-                    else:
-                        return MergeResult(
-                            "failed",
-                            detail=(
-                                f"remote branch {target_branch!r} on {remote_name!r} points to {live_remote_oid[:12]}, "
-                                f"while pending commit {pending_commit[:12]} is not installed locally; "
-                                "verify remote delivery state or discard this worktree"
-                            ),
-                            skipped=result.skipped,
-                            current=current_commit,
-                            result=result.commit,
-                            result_tree=result.tree,
-                            merged_tree=merged_tree_oid,
-                            base=base,
-                            branch=target_branch,
-                            commit=existing_tip or "",
-                            remote=remote_name,
-                        )
+            pending_branch = pending_branch_saved
+            pending_commit = pending_commit_saved
+            pending_push_target = pending_push_target_saved
+            unused_pending_branch = prechecked_unused_pending
+            live_remote_oid: str | None = prechecked_remote_oid
+            checked_live_remote = prechecked_live_remote
             if (
                 not checked_live_remote
                 and bool(remote_name)

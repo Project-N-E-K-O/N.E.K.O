@@ -6308,3 +6308,147 @@ async def test_round33_coderabbit_fixes(tmp_path: Path, monkeypatch: pytest.Monk
         assert rf_recovered.status == "landed" and rf_recovered.commit == remote_rf, rf_recovered.detail
         assert await mgr.has_pending_delivery(wt_rf) is False
         await mgr.remove(wt_rf)
+
+
+async def test_round34_coderabbit_fixes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Verify Round-34 CodeRabbit fixes: tracked dir identity verification before retry rmdir and pre-divergence reconciliation of uninstalled pending commit on new-edit retries."""
+    mgr = WorktreeManager()
+
+    # 1. Directory identity verification on rollback/recovery retry:
+    #    1a. If rollback rmdir hits EIO and the user replaces d/sub with a fresh empty directory
+    #        before recovery retries, recovery must preserve the new directory, keep the marker,
+    #        and report the path; restoring the original directory lets recovery clean it up.
+    proj = tmp_path / "r34_proj"
+    _write(proj / "keep.txt", "base\n")
+    wt = await mgr.create(proj, tmp_path / "r34_wts" / "wt1")
+    _write(proj / "d" / "sub" / "a.txt", "project-nested\n")
+    _write(wt.path / "d", "worktree-file\n")
+    conf = await mgr.merge_back(wt)
+    assert conf.status == "conflict"
+    await mgr.prepare_conflicts(wt, conf)
+    shutil.rmtree(wt.path / "d")
+
+    meta = _copy_trees.copy_meta_dir(wt.path)
+    orig_unlink = os.unlink
+    orig_rmdir = os.rmdir
+
+    def fail_commit_unlink(target_path: Any, *args: Any, **kwargs: Any) -> None:
+        if os.fspath(target_path).endswith("unresolved.json"):
+            raise OSError(errno.EIO, "simulated commit failure")
+        orig_unlink(target_path, *args, **kwargs)
+
+    def eio_on_sub_rmdir(target_path: Any, *args: Any, **kwargs: Any) -> None:
+        if os.fspath(target_path).replace("\\", "/").endswith("/d/sub"):
+            raise OSError(errno.EIO, "simulated rmdir EIO")
+        orig_rmdir(target_path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", fail_commit_unlink)
+        mp.setattr(os, "rmdir", eio_on_sub_rmdir)
+        with pytest.raises(WorktreeError, match="simulated commit failure"):
+            await mgr.resolve_conflict(wt, "d", choose="project")
+    assert _copy_trees._has_incomplete_rollback(meta) is True
+    markers = list((meta / "pending").glob("resolve-bak-*/rollback_incomplete.json"))
+    assert len(markers) == 1
+    mdata = json.loads(markers[0].read_text(encoding="utf-8"))
+    assert all(rec["status"] == "created" and rec["ino"] > 0 for rec in mdata["created_dirs"])
+    assert "d/sub" in mdata.get("unremoved_dirs", [])
+
+    # Move original d/sub aside (keeping its inode allocated) and create a brand-new empty d/sub.
+    moved_sub = tmp_path / "r34_moved_orig_sub"
+    os.rename(wt.path / "d" / "sub", moved_sub)
+    os.mkdir(wt.path / "d" / "sub")
+    _copy_trees.recover_copy_conflict_resolutions(wt.path)
+    assert (wt.path / "d" / "sub").is_dir(), "user's replacement empty directory must NOT be deleted"
+    assert _copy_trees._has_incomplete_rollback(meta) is True
+    mdata_after = json.loads(markers[0].read_text(encoding="utf-8"))
+    assert "d/sub" in mdata_after.get("unremoved_dirs", [])
+
+    # Put the original directory back -> identity matches again, so recovery removes d/sub and d.
+    os.rmdir(wt.path / "d" / "sub")
+    os.rename(moved_sub, wt.path / "d" / "sub")
+    _copy_trees.recover_copy_conflict_resolutions(wt.path)
+    assert _copy_trees._has_incomplete_rollback(meta) is False
+    assert not (wt.path / "d").exists()
+
+    # 1b. A journal entry stuck in "creating" (unconfirmed ownership) while directory exists
+    #     must stay fail-closed and preserve both directory and marker.
+    unresolved_raw = json.loads((meta / "conflicts" / "unresolved.json").read_text(encoding="utf-8"))
+    merge_id = unresolved_raw["entries"]["d"]["merge_id"]
+    (wt.path / "d").mkdir()
+    tx_creating = meta / "pending" / "resolve-bak-creating"
+    tx_creating.mkdir(parents=True, exist_ok=True)
+    _write(
+        tx_creating / "rollback_incomplete.json",
+        json.dumps(
+            {
+                "status": "in_progress",
+                "path": "d",
+                "merge_id": merge_id,
+                "choose": "project",
+                "copy_path": str(wt.path),
+                "target_backup": None,
+                "created_target": None,
+                "sidecar_backups": [],
+                "temp_files": [],
+                "created_children": [],
+                "created_dirs": [{"rel": "d", "status": "creating"}],
+            }
+        ),
+    )
+    _copy_trees.recover_copy_conflict_resolutions(wt.path)
+    assert (wt.path / "d").is_dir(), "directory with unconfirmed 'creating' status must be preserved"
+    assert _copy_trees._has_incomplete_rollback(meta) is True
+    c_data = json.loads((tx_creating / "rollback_incomplete.json").read_text(encoding="utf-8"))
+    assert c_data.get("unremoved_dirs") == ["d"]
+    await mgr.remove(wt)
+
+    # 2. Pre-divergence reconciliation when user makes NEW edits after an uninstalled pending
+    #    follow-up C and remote was externally rewound to ancestor D: must reject without pushing
+    #    or overwriting C, and once remote is restored to A, allow delivering the new edits.
+    if not REAL_GIT_TOO_OLD:
+        local, bare, other = _make_repo_with_remote(tmp_path / "r34_git")
+        wt_e = await mgr.create(local, tmp_path / "r34_wts" / "wt_e", RemoteDefaultBranch(fetch=False))
+        base_d = _git(bare, "rev-parse", "refs/heads/main").strip()
+        _write(wt_e.path / "a.txt", "commit-a\nline2\nline3\nline4\nline5\n")
+        res_a = await mgr.merge_back(wt_e, BranchCommit(branch="feat/r34-edit", remote="origin", message="A"))
+        assert res_a.status == "landed" and res_a.commit
+        commit_a = res_a.commit
+
+        _write(wt_e.path / "a.txt", "commit-c-pending\nline2\nline3\nline4\nline5\n")
+        orig_git = mgr._git
+        hit_c = {"done": False}
+
+        async def cancel_c_update(cwd: Path, *args: str, **kwargs: Any) -> Any:
+            if not hit_c["done"] and args and args[0] == "update-ref" and "refs/heads/feat/r34-edit" in args:
+                hit_c["done"] = True
+                raise asyncio.CancelledError()
+            return await orig_git(cwd, *args, **kwargs)
+
+        with monkeypatch.context() as mp:
+            mp.setattr(mgr, "_git", cancel_c_update)
+            with pytest.raises(asyncio.CancelledError):
+                await mgr.merge_back(wt_e, BranchCommit(branch="feat/r34-edit", remote="origin", message="C"))
+        assert hit_c["done"] is True
+
+        # Externally rewind remote branch to ancestor D.
+        _git(other, "fetch", "-q", "origin")
+        _git(other, "push", "-q", "--force", "origin", f"{base_d}:refs/heads/feat/r34-edit")
+        assert _git(bare, "rev-parse", "refs/heads/feat/r34-edit").strip() == base_d
+
+        # User makes NEW edits (diverging into the new-commit path) and retries same target:
+        # must fail BEFORE creating/pushing a new commit and preserve pending C.
+        _write(wt_e.path / "a.txt", "commit-e-new-edit\nline2\nline3\nline4\nline5\n")
+        blocked = await mgr.merge_back(wt_e, BranchCommit(branch="feat/r34-edit", remote="origin", message="E"))
+        assert blocked.status == "failed" and "pending commit" in blocked.detail
+        assert _git(bare, "rev-parse", "refs/heads/feat/r34-edit").strip() == base_d
+        assert _git(local, "rev-parse", "refs/heads/feat/r34-edit").strip() == commit_a
+        assert await mgr.has_pending_delivery(wt_e) is True
+
+        # Restore remote to confirmed A -> retrying with the new edits now succeeds and pushes E.
+        _git(local, "push", "-q", "origin", f"{commit_a}:refs/heads/feat/r34-edit")
+        delivered = await mgr.merge_back(wt_e, BranchCommit(branch="feat/r34-edit", remote="origin", message="E"))
+        assert delivered.status == "landed" and delivered.commit and delivered.commit != commit_a, delivered.detail
+        assert _git(bare, "rev-parse", "refs/heads/feat/r34-edit").strip() == delivered.commit
+        assert await mgr.has_pending_delivery(wt_e) is False
+        await mgr.remove(wt_e)

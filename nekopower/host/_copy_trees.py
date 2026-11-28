@@ -2830,28 +2830,61 @@ def _dir_is_confirmed_nonempty(d_fs: str) -> bool:
         return False
 
 
-def _prune_tracked_dirs(copy_path: Path, dir_rels: Iterable[str]) -> list[str]:
-    """Remove empty directories recorded in ``dir_rels`` (deepest first); return entries that failed due to errors.
+def _prune_tracked_dirs(copy_path: Path, dir_records: Iterable[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Remove empty directories confirmed created by this transaction (deepest first); return failed records.
 
-    Directories confirmed non-empty (holding user content) or replaced by a regular file are preserved
-    without being reported as errors, unless they are only non-empty because a tracked child directory
-    underneath them failed to be removed due to an I/O error.
+    Only removes a directory whose journal status is ``"created"`` and whose live ``(st_dev, st_ino)``
+    still matches the directory created by this transaction. Entries stuck in ``"creating"``, replaced
+    by another directory/file/link, or failing ``os.rmdir`` with I/O errors are returned so the caller
+    keeps the transaction marker and reports them. Confirmed non-empty original directories holding
+    user-added content are preserved without error unless blocked by a failed tracked child directory.
     """
-    failed: list[str] = []
-    ordered = sorted({d for d in dir_rels if isinstance(d, str) and d}, key=lambda p: (p.count("/"), p), reverse=True)
-    for d_rel in ordered:
-        if any(child.startswith(f"{d_rel}/") for child in failed):
-            failed.append(d_rel)
+    dedup: dict[str, dict[str, Any]] = {}
+    for rec in dir_records:
+        if isinstance(rec, dict):
+            rel = rec.get("rel")
+            if isinstance(rel, str) and rel:
+                dedup[rel] = dict(rec)
+    failed: list[dict[str, Any]] = []
+    ordered = sorted(dedup.items(), key=lambda item: (item[0].count("/"), item[0]), reverse=True)
+    for d_rel, rec in ordered:
+        if any(child["rel"].startswith(f"{d_rel}/") for child in failed):
+            failed.append(rec)
             continue
         d_path = copy_path / d_rel
         if relative_posix(d_path, copy_path) != d_rel or has_link_ancestor(copy_path, d_rel):
-            failed.append(d_rel)
+            failed.append(rec)
             continue
         d_fs = fs_path(d_path)
         if _is_definitely_absent(d_fs):
             continue
-        if is_dir_link(d_path) or os.path.islink(d_fs):
-            failed.append(d_rel)
+        rec_status = rec.get("status")
+        rec_dev = rec.get("dev")
+        rec_ino = rec.get("ino")
+        if (
+            rec_status != "created"
+            or not isinstance(rec_dev, int)
+            or isinstance(rec_dev, bool)
+            or not isinstance(rec_ino, int)
+            or isinstance(rec_ino, bool)
+            or rec_ino <= 0
+        ):
+            failed.append(rec)
+            continue
+        try:
+            live_st = os.lstat(d_fs)
+        except (FileNotFoundError, NotADirectoryError):
+            continue
+        except OSError:
+            failed.append(rec)
+            continue
+        if (
+            not stat.S_ISDIR(live_st.st_mode)
+            or is_dir_link(d_path)
+            or live_st.st_dev != rec_dev
+            or live_st.st_ino != rec_ino
+        ):
+            failed.append(rec)
             continue
         try:
             os.rmdir(d_fs)
@@ -2863,17 +2896,10 @@ def _prune_tracked_dirs(copy_path: Path, dir_rels: Iterable[str]) -> list[str]:
                 or getattr(exc, "winerror", None) == 145
             ) and _dir_is_confirmed_nonempty(d_fs):
                 continue
-            if isinstance(exc, NotADirectoryError):
-                try:
-                    st = os.lstat(d_fs)
-                    if stat.S_ISREG(st.st_mode):
-                        continue
-                except OSError:
-                    pass
-            failed.append(d_rel)
+            failed.append(rec)
             continue
         if not _is_definitely_absent(d_fs):
-            failed.append(d_rel)
+            failed.append(rec)
     failed.reverse()
     return failed
 
@@ -3067,21 +3093,40 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
             if not created_ok:
                 continue
 
-        validated_created_dirs: list[str] = []
+        validated_created_dirs: list[dict[str, Any]] = []
         raw_created_dirs = data.get("created_dirs")
         if raw_created_dirs is not None:
             if not isinstance(raw_created_dirs, list):
                 continue
             dirs_ok = True
-            for d_rel in raw_created_dirs:
-                if not isinstance(d_rel, str) or not d_rel:
+            for d_rec in raw_created_dirs:
+                if not isinstance(d_rec, dict):
+                    dirs_ok = False
+                    break
+                d_rel = d_rec.get("rel")
+                d_status = d_rec.get("status")
+                if not isinstance(d_rel, str) or not d_rel or d_status not in ("creating", "created"):
                     dirs_ok = False
                     break
                 d_path = copy_path / d_rel
                 if relative_posix(d_path, copy_path) != d_rel or has_link_ancestor(copy_path, d_rel):
                     dirs_ok = False
                     break
-                validated_created_dirs.append(d_rel)
+                if d_status == "created":
+                    d_dev = d_rec.get("dev")
+                    d_ino = d_rec.get("ino")
+                    if (
+                        not isinstance(d_dev, int)
+                        or isinstance(d_dev, bool)
+                        or not isinstance(d_ino, int)
+                        or isinstance(d_ino, bool)
+                        or d_ino <= 0
+                    ):
+                        dirs_ok = False
+                        break
+                    validated_created_dirs.append({"rel": d_rel, "status": "created", "dev": d_dev, "ino": d_ino})
+                else:
+                    validated_created_dirs.append({"rel": d_rel, "status": "creating"})
             if not dirs_ok:
                 continue
 
@@ -3161,6 +3206,7 @@ def recover_copy_conflict_resolutions(copy_path: Path) -> None:
                 failed_dirs = _prune_tracked_dirs(copy_path, validated_created_dirs) if validated_created_dirs else []
                 if failed_dirs:
                     data["created_dirs"] = failed_dirs
+                    data["unremoved_dirs"] = [rec["rel"] for rec in failed_dirs]
                     with contextlib.suppress(OSError):
                         _atomic_write_json(marker, data)
                     continue
@@ -3296,26 +3342,43 @@ def resolve_copy_conflict_sync(
         for cur_rel, cur_path in missing:
             if has_link_ancestor(copy_path, cur_rel):
                 raise ValueError(f"refusing to create directory through directory link: {cur_rel}")
-            added_here = cur_rel not in tx_state["created_dirs"]
+            added_here = not any(rec.get("rel") == cur_rel for rec in tx_state["created_dirs"])
+            dir_rec: dict[str, Any] = {"rel": cur_rel, "status": "creating"}
             if added_here:
-                tx_state["created_dirs"].append(cur_rel)
+                tx_state["created_dirs"].append(dir_rec)
                 _persist_tx_state()
             cur_fs = fs_path(cur_path)
             try:
                 os.mkdir(cur_fs)
             except FileExistsError:
                 if added_here:
-                    tx_state["created_dirs"].remove(cur_rel)
+                    tx_state["created_dirs"].remove(dir_rec)
                     with contextlib.suppress(OSError):
                         _persist_tx_state()
                 if not os.path.isdir(cur_fs) or is_dir_link(cur_path):
                     raise
             except BaseException:
                 if added_here and _is_definitely_absent(cur_fs):
-                    tx_state["created_dirs"].remove(cur_rel)
+                    tx_state["created_dirs"].remove(dir_rec)
                     with contextlib.suppress(OSError):
                         _persist_tx_state()
                 raise
+            else:
+                if added_here:
+                    try:
+                        dir_st = os.lstat(cur_fs)
+                    except OSError:
+                        dir_st = None
+                    if (
+                        dir_st is not None
+                        and stat.S_ISDIR(dir_st.st_mode)
+                        and not is_dir_link(cur_path)
+                        and dir_st.st_ino > 0
+                    ):
+                        dir_rec["status"] = "created"
+                        dir_rec["dev"] = dir_st.st_dev
+                        dir_rec["ino"] = dir_st.st_ino
+                        _persist_tx_state()
 
     def _stage_sidecar(sidecar_rel: Any) -> tuple[Path, Path, bool] | None:
         """Journal and move a conflict sidecar aside so it is only deleted once unresolved.json commits."""
@@ -4038,10 +4101,14 @@ def resolve_copy_conflict_sync(
             failed_dirs = _prune_tracked_dirs(copy_path, tx_state["created_dirs"])
             tx_state["created_dirs"] = failed_dirs
             if failed_dirs:
+                failed_rels = [rec["rel"] for rec in failed_dirs]
+                tx_state["unremoved_dirs"] = failed_rels
                 rollback_failed = True
                 exc.add_note(
-                    f"conflict resolution rollback failed to remove newly created directories: {', '.join(failed_dirs)}"
+                    f"conflict resolution rollback failed to remove newly created directories: {', '.join(failed_rels)}"
                 )
+            else:
+                tx_state.pop("unremoved_dirs", None)
         if resolve_tx_dir is not None:
             if rollback_failed:
                 with contextlib.suppress(OSError):
