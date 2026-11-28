@@ -753,13 +753,26 @@ def _try_unicode_escape_edit(
                 return EditOutcome("".join(pieces), len(matches), "unicode_escape")
     # Direction 2: model passed \uXXXX escapes, file contains literal Unicode chars.
     if "\\u" in old and _UNICODE_ESCAPE_RE.search(old):
-        unescaped_old = _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), old)
+        def _unescape_unicode_parity(text: str) -> str:
+            def _repl(match: re.Match[str]) -> str:
+                backslashes = 0
+                idx = match.start() - 1
+                while idx >= 0 and text[idx] == "\\":
+                    backslashes += 1
+                    idx -= 1
+                if backslashes % 2 == 1:
+                    return match.group(0)
+                return chr(int(match.group(1), 16))
+
+            return _UNICODE_ESCAPE_RE.sub(_repl, text)
+
+        unescaped_old = _unescape_unicode_parity(old)
         if unescaped_old != old:
             count = _count_occurrences(content, unescaped_old)
             if count > 1 and not replace_all:
                 raise _ambiguous(count, display)
             if count >= 1:
-                unescaped_new = _UNICODE_ESCAPE_RE.sub(lambda m: chr(int(m.group(1), 16)), new)
+                unescaped_new = _unescape_unicode_parity(new)
                 return EditOutcome(content.replace(unescaped_old, unescaped_new), count, "unicode_escape")
     return None
 

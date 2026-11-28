@@ -1404,3 +1404,65 @@ async def test_round5_regressions_gateway_refcount_partial_write_parent_spill_an
         "allOf": [{"$ref": "https://example.com/external.json"}],
     }
     assert _schema({"input_schema": ext_raw}) == ext_raw
+
+
+def test_round6_regressions_omitting_anyof_bool_subschemas_json_equal_and_dir2_parity(
+    tmp_path: Path,
+) -> None:
+    from nekopower.host.capabilities import _schema
+    from nekopower.runtime.tools import textio
+
+    # 1) anyOf branch omitting a root property keeps root definition unrestricted.
+    omitting = _schema(
+        {
+            "input_schema": {
+                "properties": {"mode": {"type": "string"}},
+                "anyOf": [{"properties": {"mode": {"enum": ["auto"]}}}, {}],
+            }
+        }
+    )
+    assert omitting["properties"]["mode"] == {"type": "string"}
+
+    # 2) Boolean JSON Schema branches (True/False) are honored instead of dropping arguments.
+    bool_allof = _schema(
+        {
+            "input_schema": {
+                "properties": {"path": {"type": "string"}},
+                "required": ["path"],
+                "allOf": [True],
+            }
+        }
+    )
+    assert bool_allof["properties"] == {"path": {"type": "string"}}
+    assert bool_allof["required"] == ["path"]
+
+    # 3) Union deduplication distinguishes False from 0 (and True from 1).
+    bool_num = _schema(
+        {
+            "input_schema": {
+                "anyOf": [
+                    {"type": "object", "properties": {"flag": {"type": "boolean", "const": False}}},
+                    {"type": "object", "properties": {"flag": {"const": 0}}},
+                ]
+            }
+        }
+    )
+    enum_vals = bool_num["properties"]["flag"]["enum"]
+    assert "type" not in bool_num["properties"]["flag"]
+    assert len(enum_vals) == 2
+    assert any(v is False for v in enum_vals)
+    assert any(type(v) is int and v == 0 for v in enum_vals)
+
+    # 4) Direction-2 Unicode escape recovery preserves escaped \\uXXXX in replacement string.
+    f = tmp_path / "dir2.json"
+    f.write_text('{"label":"你"}\n', encoding="utf-8")
+    edit_file(f, r'{"label":"\u4f60"}', r'{"label":"\\u597d"}', replace_all=False)
+    assert f.read_text(encoding="utf-8") == r'{"label":"\\u597d"}' + "\n"
+
+    # 5) Exclusive atomic create writes via temp + os.link and rejects pre-existing file.
+    fresh = tmp_path / "fresh.txt"
+    textio.write_bytes_atomic(fresh, b"complete", display=str(fresh), must_not_exist=True)
+    assert fresh.read_bytes() == b"complete"
+    with pytest.raises(ToolError, match="created externally"):
+        textio.write_bytes_atomic(fresh, b"clobber", display=str(fresh), must_not_exist=True)
+    assert fresh.read_bytes() == b"complete"

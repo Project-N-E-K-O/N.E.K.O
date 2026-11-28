@@ -229,6 +229,17 @@ def gateway_tool_name(prefix: str, first: str, second: str) -> str:
     return f"{name[: TOOL_NAME_MAX_LENGTH - 9]}_{digest}"
 
 
+def _json_equal(left: Any, right: Any) -> bool:
+    """JSON-aware structural equality that distinguishes booleans from numbers (``False != 0``)."""
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    if isinstance(left, dict) and isinstance(right, dict):
+        return left.keys() == right.keys() and all(_json_equal(left[k], right[k]) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        return len(left) == len(right) and all(_json_equal(a, b) for a, b in zip(left, right))
+    return left == right
+
+
 def _value_matches_json_type(value: Any, json_type: Any) -> bool:
     if json_type == "string":
         return isinstance(value, str)
@@ -249,7 +260,7 @@ def _value_matches_json_type(value: Any, json_type: Any) -> bool:
 
 def _merge_union_property(existing: Any, incoming: Any) -> Any:
     """Merge two alternative definitions for the same property across ``anyOf``/``oneOf`` branches."""
-    if existing == incoming:
+    if _json_equal(existing, incoming):
         return existing
     if not isinstance(existing, dict) or not isinstance(incoming, dict):
         return existing
@@ -276,17 +287,18 @@ def _merge_union_property(existing: Any, incoming: Any) -> Any:
         ):
             vals: list[Any] = []
             for item in (existing, incoming):
-                if "const" in item and item["const"] not in vals:
-                    vals.append(item["const"])
+                if "const" in item:
+                    if not any(_json_equal(item["const"], v) for v in vals):
+                        vals.append(item["const"])
                 elif isinstance(item.get("enum"), list):
                     for v in item["enum"]:
-                        if v not in vals:
+                        if not any(_json_equal(v, existing_v) for existing_v in vals):
                             vals.append(v)
             if vals:
                 merged = {}
                 candidate_type = existing_type or incoming_type
                 # Only retain "type" if every merged value satisfies it; otherwise
-                # omit "type" so untyped alternatives like {"const": null} stay valid.
+                # omit "type" so untyped alternatives like {"const": null} or 0/false stay valid.
                 if candidate_type and all(_value_matches_json_type(v, candidate_type) for v in vals):
                     merged["type"] = candidate_type
                 merged["enum"] = vals
@@ -297,21 +309,21 @@ def _merge_union_property(existing: Any, incoming: Any) -> Any:
     for item in (existing, incoming):
         if isinstance(item, dict) and isinstance(item.get("anyOf"), list) and set(item.keys()) == {"anyOf"}:
             for sub in item["anyOf"]:
-                if sub not in variants:
+                if not any(_json_equal(sub, existing_v) for existing_v in variants):
                     variants.append(sub)
-        elif item not in variants:
+        elif not any(_json_equal(item, existing_v) for existing_v in variants):
             variants.append(item)
     return {"anyOf": variants}
 
 
 def _merge_intersection_property(existing: Any, incoming: Any) -> Any:
     """Merge two intersecting definitions for the same property across ``allOf`` branches."""
-    if existing == incoming:
+    if _json_equal(existing, incoming):
         return existing
     if not isinstance(existing, dict) or not isinstance(incoming, dict):
         return {"allOf": [existing, incoming]}
     # Combine non-conflicting keywords directly; wrap conflicting constraints in allOf.
-    overlap = {k for k in existing.keys() & incoming.keys() if existing[k] != incoming[k]}
+    overlap = {k for k in existing.keys() & incoming.keys() if not _json_equal(existing[k], incoming[k])}
     if not overlap:
         return {**existing, **incoming}
     return {"allOf": [existing, incoming]}
@@ -338,9 +350,13 @@ def _flatten_object_schema(
 ) -> tuple[dict[str, Any], list[str]] | None:
     """Recursively flatten an object schema branch, resolving local ``$ref`` and nested combinators.
 
-    Returns ``None`` if a branch contains an unresolvable/cyclic ``$ref`` or a
+    Handles JSON Schema boolean subschemas (``True`` as permissive empty schema,
+    ``False`` as unsatisfiable). Returns ``None`` if a branch contains an
+    unresolvable/cyclic ``$ref``, an unsatisfiable ``False`` schema, or a
     non-object subschema so callers can bail out without dropping arguments.
     """
+    if isinstance(node, bool):
+        return ({}, []) if node else None
     if not isinstance(node, dict):
         return None
     merged_props: dict[str, Any] = {}
@@ -400,12 +416,19 @@ def _flatten_object_schema(
         if not isinstance(branches, list):
             continue
         group_props: dict[str, Any] = {}
+        prop_branch_counts: dict[str, int] = {}
+        satisfiable_branches = 0
         for branch in branches:
+            if branch is False:
+                # An unsatisfiable alternative contributes no valid values to anyOf/oneOf.
+                continue
             flattened_branch = _flatten_object_schema(branch, root, seen_refs)
             if flattened_branch is None:
                 return None
+            satisfiable_branches += 1
             bprops, _breq = flattened_branch
             for pname, pdef in bprops.items():
+                prop_branch_counts[pname] = prop_branch_counts.get(pname, 0) + 1
                 if pname not in group_props:
                     group_props[pname] = pdef
                 else:
@@ -413,7 +436,10 @@ def _flatten_object_schema(
         for pname, pdef in group_props.items():
             if pname not in merged_props:
                 merged_props[pname] = pdef
-            else:
+            elif prop_branch_counts.get(pname, 0) == satisfiable_branches:
+                # Only intersect with an existing root/allOf property constraint
+                # when EVERY satisfiable alternative constrains this property; if
+                # any alternative omits it, the root definition stays unrestricted.
                 merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
 
     return merged_props, required

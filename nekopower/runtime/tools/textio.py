@@ -246,28 +246,61 @@ def write_bytes_atomic(
     except OSError as exc:
         raise ToolError(f'cannot write "{display}": {exc.strerror or exc}') from exc
     if must_not_exist:
+        # Write and fsync a sibling temp file first, then publish atomically
+        # without overwriting via os.link (kernel-atomic and exclusive on POSIX
+        # and Windows NTFS). Fall back to O_CREAT|O_EXCL on filesystems without
+        # hard-link support.
+        temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
         try:
-            fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
-        except FileExistsError as exc:
-            raise ToolError(
-                f'cannot write "{display}": file was created externally before writing; '
-                "read it first before overwriting"
-            ) from exc
-        except PermissionError as exc:
-            raise ToolError(f'cannot write "{display}": permission denied') from exc
-        except OSError as exc:
-            raise ToolError(f'cannot write "{display}": {exc.strerror or exc}') from exc
-        try:
-            with os.fdopen(fd, "wb") as handle:
+            with open(temporary, "wb") as handle:
                 handle.write(data)
                 handle.flush()
                 os.fsync(handle.fileno())
+            try:
+                os.link(temporary, path)
+            except FileExistsError as exc:
+                raise ToolError(
+                    f'cannot write "{display}": file was created externally before writing; '
+                    "read it first before overwriting"
+                ) from exc
+            except OSError as link_exc:
+                # Filesystems without hard-link support (e.g. FAT32/exFAT/network mounts).
+                import errno
+
+                if link_exc.errno not in (
+                    errno.EPERM,
+                    errno.EXDEV,
+                    errno.ENOSYS,
+                    getattr(errno, "EOPNOTSUPP", -1),
+                    getattr(errno, "ENOTSUP", -1),
+                ):
+                    raise
+                try:
+                    fd = os.open(path, os.O_WRONLY | os.O_CREAT | os.O_EXCL, 0o666)
+                except FileExistsError as exc:
+                    raise ToolError(
+                        f'cannot write "{display}": file was created externally before writing; '
+                        "read it first before overwriting"
+                    ) from exc
+                try:
+                    with os.fdopen(fd, "wb") as handle:
+                        handle.write(data)
+                        handle.flush()
+                        os.fsync(handle.fileno())
+                except OSError:
+                    _discard(path)
+                    raise
+        except ToolError:
+            _discard(temporary)
+            raise
         except PermissionError as exc:
-            _discard(path)
+            _discard(temporary)
             raise ToolError(f'cannot write "{display}": permission denied') from exc
         except OSError as exc:
-            _discard(path)
+            _discard(temporary)
             raise ToolError(f'cannot write "{display}": {exc.strerror or exc}') from exc
+        finally:
+            _discard(temporary)
         return
     temporary = path.with_name(f".{path.name}.{os.getpid()}.{uuid.uuid4().hex[:8]}.tmp")
     try:
