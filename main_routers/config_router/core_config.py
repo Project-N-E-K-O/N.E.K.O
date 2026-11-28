@@ -593,13 +593,15 @@ async def update_core_config(request: Request):
                 with this save's values over the stored ones, so the entry
                 kept here is exactly the one the slot will send.
                 """
+                from utils.config_manager import _as_bool
                 from utils.config_manager.core_config import asr_slot_key_book_provider
 
                 custom_api_on = (
                     data['enableCustomApi'] if 'enableCustomApi' in data
                     else core_cfg.get('enableCustomApi', False)
                 )
-                if str(custom_api_on).strip().lower() not in {'1', 'true', 'yes', 'on'}:
+                # The snapshot's own switch rule, so 2 or "2" counts as on here too.
+                if not _as_bool(custom_api_on):
                     return False
                 asr_provider = asr_slot_key_book_provider({
                     'asrModelProvider': data.get('asrModelProvider', core_cfg.get('asrModelProvider')),
@@ -885,11 +887,13 @@ async def update_core_config(request: Request):
             )
             if asr_error:
                 return {"success": False, "error": asr_error}
-            # The custom key may only go where it was saved. Only the custom
-            # vendor sends asrModelApiKey, so only a save that leaves the slot
-            # on custom can carry a retained key to another address; a named
-            # vendor or follow_core keeps it unsent, and it is checked again
-            # when the slot returns to custom.
+            # The custom key may only go where it was saved, so a retained key
+            # and the stored asrModelUrl always stay one pair. Only the custom
+            # vendor sends asrModelApiKey: a save that stays on custom must
+            # keep the key's address, and a save that leaves custom keeps the
+            # stored address (a named vendor uses its own fixed URL and
+            # follow_core none), so returning to custom later is compared
+            # against the address the key was really saved for.
             asr_key_retained = bool(core_cfg.get("asrModelApiKey")) and (
                 "asrModelApiKey" not in data
                 or is_core_config_secret_placeholder(data["asrModelApiKey"])
@@ -906,6 +910,8 @@ async def update_core_config(request: Request):
                     "success": False,
                     "error": "Changing speech-recognition endpoint requires replacing or clearing its API key",
                 }
+            if asr_key_retained and new_asr_vendor != ASR_SLOT_CUSTOM:
+                data.pop("asrModelUrl", None)
             if "asrModelProvider" in data:
                 # One spelling on disk; every reader also compares case-insensitively.
                 data["asrModelProvider"] = data["asrModelProvider"].strip().lower()

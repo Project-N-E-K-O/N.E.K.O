@@ -174,7 +174,9 @@ class AsrSlotEndpoint:
     transport: AsrSlotTransport
     provider_key: str
     protocol: AsrSlotProtocol
-    url: str
+    # A custom URL can carry credentials (user:pw@ or a ?token= query), so it
+    # stays out of every repr that holds an endpoint: logs, mock assertions.
+    url: str = field(repr=False)
     model: str
     availability: AsrProviderAvailability = AsrProviderAvailability.IMPLEMENTED
     api_key: str = field(default="", repr=False, compare=False)

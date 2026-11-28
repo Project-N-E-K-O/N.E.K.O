@@ -18,6 +18,7 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from enum import Enum
@@ -198,6 +199,11 @@ class AsrConfigUnreadable(RuntimeError):
     """The core config could not be read, so the ASR route cannot be decided."""
 
 
+# One retry for a transient OSError (a Windows sharing lock); see _read_core_config.
+_CORE_CONFIG_READ_ATTEMPTS = 2
+_CORE_CONFIG_READ_RETRY_DELAY_S = 0.1
+
+
 def _read_core_config() -> dict:
     """The core config snapshot behind every ASR route decision.
 
@@ -208,14 +214,27 @@ def _read_core_config() -> dict:
     off, so a configured slot would be bypassed. One strict read, never a
     check followed by a second read: the second read could fail on its own
     (a Windows sharing violation during a save) and come back as defaults.
+
+    An ``OSError`` gets one retry after a short pause: on Windows an
+    antivirus scan or an editor can hold the file for tens of milliseconds,
+    and failing closed on that would stop the microphone even for a user
+    with no slot. A damaged or non-object file is not retried; it will not
+    change in that time.
     """
 
     from utils.config_manager import get_config_manager
 
-    try:
-        return get_config_manager().get_core_config(strict=True) or {}
-    except Exception as exc:
-        raise AsrConfigUnreadable("ASR_INVALID_CONFIG: core config unreadable") from exc
+    for attempt in range(_CORE_CONFIG_READ_ATTEMPTS):
+        try:
+            return get_config_manager().get_core_config(strict=True) or {}
+        except OSError as exc:
+            if attempt + 1 < _CORE_CONFIG_READ_ATTEMPTS:
+                time.sleep(_CORE_CONFIG_READ_RETRY_DELAY_S)
+                continue
+            raise AsrConfigUnreadable("ASR_INVALID_CONFIG: core config unreadable") from exc
+        except Exception as exc:
+            raise AsrConfigUnreadable("ASR_INVALID_CONFIG: core config unreadable") from exc
+    raise AssertionError("unreachable")
 
 
 @dataclass(frozen=True, slots=True)

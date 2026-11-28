@@ -463,9 +463,9 @@ def test_strict_reader_reads_the_file_once(config_manager, monkeypatch) -> None:
     original_file_read = cls._read_core_config_file
     original_json_read = cls.load_json_config
 
-    def counting_file_read(self):
+    def counting_file_read(self, **kwargs):
         reads.append("snapshot")
-        return original_file_read(self)
+        return original_file_read(self, **kwargs)
 
     def counting_json_read(self, filename, *args, **kwargs):
         if filename == "core_config.json":
@@ -486,7 +486,7 @@ def test_strict_reader_raises_when_the_read_itself_fails(config_manager, monkeyp
         "enableCustomApi": True, "asrModelProvider": "custom", "asrModelUrl": "http://lan-box:8081",
     })
 
-    def failing_read(self):
+    def failing_read(self, **_kwargs):
         raise PermissionError("sharing violation")
 
     monkeypatch.setattr(type(config_manager), "_read_core_config_file", failing_read)
@@ -495,6 +495,50 @@ def test_strict_reader_raises_when_the_read_itself_fails(config_manager, monkeyp
     assert config_manager.get_core_config()["ENABLE_CUSTOM_API"] is False
     with pytest.raises(asr_client.AsrConfigUnreadable):
         asr_client.get_asr_slot_override()
+
+
+def test_strict_reader_retries_a_passing_sharing_lock_once(config_manager, monkeypatch) -> None:
+    # Windows: an antivirus scan or an editor can hold the file for a moment.
+    # Failing closed on that would stop the microphone even with no slot, so
+    # one short retry reads the file once it is free again.
+    _write_core_config(config_manager, {
+        "enableCustomApi": True, "asrModelProvider": "custom", "asrModelUrl": "http://lan-box:8081",
+    })
+    monkeypatch.setattr(asr_client, "_CORE_CONFIG_READ_RETRY_DELAY_S", 0)
+    original = type(config_manager)._read_core_config_file
+    attempts = []
+
+    def locked_once(self, **kwargs):
+        attempts.append("read")
+        if len(attempts) == 1:
+            raise PermissionError("sharing violation")
+        return original(self, **kwargs)
+
+    monkeypatch.setattr(type(config_manager), "_read_core_config_file", locked_once)
+    config = asr_client._read_core_config()
+    assert attempts == ["read", "read"]
+    assert config["asrModelUrl"] == "http://lan-box:8081"
+
+
+@pytest.mark.parametrize("failure, expected_attempts", [
+    (PermissionError("still locked"), 2),
+    (ValueError("damaged json"), 1),  # a damaged file will not mend itself
+])
+def test_strict_reader_stops_retrying_and_fails_closed(
+    config_manager, monkeypatch, failure, expected_attempts
+) -> None:
+    _write_core_config(config_manager, {"enableCustomApi": True})
+    monkeypatch.setattr(asr_client, "_CORE_CONFIG_READ_RETRY_DELAY_S", 0)
+    attempts = []
+
+    def failing_read(self, **_kwargs):
+        attempts.append("read")
+        raise failure
+
+    monkeypatch.setattr(type(config_manager), "_read_core_config_file", failing_read)
+    with pytest.raises(asr_client.AsrConfigUnreadable):
+        asr_client._read_core_config()
+    assert len(attempts) == expected_attempts
 
 
 def test_strict_read_holds_the_update_lock_only_for_the_file_read(
@@ -507,9 +551,9 @@ def test_strict_read_holds_the_update_lock_only_for_the_file_read(
     held_during_read = []
     original = type(config_manager)._read_core_config_file
 
-    def observing_read(self):
+    def observing_read(self, **kwargs):
         held_during_read.append(lock.locked())
-        return original(self)
+        return original(self, **kwargs)
 
     monkeypatch.setattr(type(config_manager), "_read_core_config_file", observing_read)
     asr_client._read_core_config()
@@ -533,6 +577,39 @@ def test_strict_read_inside_a_core_config_mutator_fails_closed_not_deadlocks(
 
     update_json_config(config_manager, "core_config.json", mutator)
     assert outcome == ["unreadable"]
+
+
+def test_strict_read_asks_the_file_not_a_cached_copy(config_manager, monkeypatch) -> None:
+    # The read cache answers from memory for a while, then compares only the
+    # file's metadata: a file that became unreadable without changing them is
+    # still served. Strict is about the file as it is now; plain reads keep
+    # the cache.
+    import builtins
+    import os
+
+    from utils.config_manager import read_cache
+
+    monkeypatch.setenv("NEKO_CONFIG_READ_CACHE", "1")
+    _write_core_config(config_manager, {
+        "enableCustomApi": True, "asrModelProvider": "custom", "asrModelUrl": "http://lan-box:8081",
+    })
+    read_cache.invalidate()
+    assert config_manager.get_core_config()["ENABLE_CUSTOM_API"] is True  # now cached
+
+    config_path = os.path.normcase(str(config_manager.get_config_path("core_config.json")))
+    real_open = builtins.open
+
+    def open_refusing_core_config(file, *args, **kwargs):
+        if isinstance(file, (str, os.PathLike)) and os.path.normcase(os.fspath(file)) == config_path:
+            raise PermissionError("read access revoked")
+        return real_open(file, *args, **kwargs)
+
+    monkeypatch.setattr(builtins, "open", open_refusing_core_config)
+    assert config_manager.get_core_config()["ENABLE_CUSTOM_API"] is True
+    with pytest.raises(asr_client.AsrConfigUnreadable):
+        asr_client._read_core_config()
+    with pytest.raises(asr_client.AsrConfigUnreadable):
+        asr_client.get_asr_slot_override()
 
 
 def test_resolver_decides_on_the_read_it_is_given(monkeypatch) -> None:
@@ -580,6 +657,24 @@ def test_offline_route_is_decided_on_one_read(core_config, monkeypatch) -> None:
 def test_asr_config_read_never_shows_the_config_in_its_repr() -> None:
     read = asr_client.AsrConfigRead(config={"ASR_MODEL_API_KEY": "sk-secret"})
     assert "sk-secret" not in repr(read)
+
+
+def test_a_slot_endpoint_never_shows_its_url_in_a_repr() -> None:
+    # A custom URL may carry credentials; any object holding the endpoint
+    # (the read, a mock call's arguments) must not print them.
+    config = _slot_config(
+        asrModelProvider="custom",
+        asrModelUrl="http://user:url-pass@lan-box:8081/v1?token=url-token",
+        ASR_MODEL_API_KEY="sk-secret",
+    )
+    endpoint = asr_client._resolve_asr_slot(config)
+    assert endpoint is not None and "url-token" in endpoint.url
+    read = asr_client.AsrConfigRead(config=config, slot=endpoint)
+    for shown in (repr(endpoint), repr(read), repr(((), {"asr_config": read}))):
+        for secret in ("url-pass", "url-token", "sk-secret"):
+            assert secret not in shown
+    # The URL the request is sent to is unchanged.
+    assert endpoint.url == "http://user:url-pass@lan-box:8081/v1/audio/transcriptions?token=url-token"
 
 
 @pytest.mark.parametrize(

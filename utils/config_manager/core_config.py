@@ -188,7 +188,7 @@ class CoreConfigMixin:
                 schedule_refresh_if_stale()
         return result
 
-    def _read_core_config_file(self):
+    def _read_core_config_file(self, *, cached: bool = True):
         """Parsed ``core_config.json`` (runtime copy, else the bundled one).
 
         Goes through the in-process read cache (``read_cache``): a chat turn
@@ -196,10 +196,14 @@ class CoreConfigMixin:
         Raises ``FileNotFoundError`` when neither copy exists, like the plain
         read it replaces. With the cache switched off this is exactly the old
         ``get_config_path`` + ``open`` read.
+
+        ``cached=False`` always takes that plain read: the cache answers from
+        memory for a while and only compares the file's metadata, so a file
+        that became unreadable without changing them would still be served.
         """
         from . import read_cache
 
-        if not read_cache.enabled():
+        if not cached or not read_cache.enabled():
             with open(str(self.get_config_path('core_config.json')), 'r', encoding='utf-8') as f:
                 return json.load(f)
         for path in (self.config_dir / 'core_config.json', self.project_config_dir / 'core_config.json'):
@@ -1206,10 +1210,12 @@ class CoreConfigMixin:
             if strict:
                 # Only the file read holds the update lock (not the region
                 # probe below), so an in-process writer's os.replace cannot
-                # fail it spuriously and a save is never kept waiting.
+                # fail it spuriously and a save is never kept waiting. The
+                # read goes to the file itself: "could not read" must be about
+                # the file as it is now, not a copy remembered from earlier.
                 from .json_update import json_config_read_lock
                 with json_config_read_lock('core_config.json'):
-                    file_data = self._read_core_config_file()
+                    file_data = self._read_core_config_file(cached=False)
             else:
                 file_data = self._read_core_config_file()
             if isinstance(file_data, dict):

@@ -970,6 +970,8 @@ def test_asr_key_stays_saved_when_the_slot_leaves_custom(
     saved = config_manager.load_json_config("core_config.json", {})
     assert saved["asrModelProvider"] == vendor
     assert saved["asrModelApiKey"] == "private-asr-key"
+    # The key keeps the address it was saved for.
+    assert saved["asrModelUrl"] == _ASR_SAVED["asrModelUrl"]
 
 
 @pytest.mark.unit
@@ -986,26 +988,79 @@ def test_named_vendor_slot_model_change_is_saved(config_manager, core_config_rou
     assert config_manager.load_json_config("core_config.json", {})["asrModelId"] == "qwen3-asr-flash"
 
 
+def _openai_asr_default_url():
+    from main_logic.asr_client.slot import ASR_SLOT_VENDORS
+
+    return ASR_SLOT_VENDORS["openai"].default_url
+
+
 @pytest.mark.unit
+@pytest.mark.parametrize("vendor_url, custom_url", [
+    # The vendor save clears the URL, then custom asks for a new address.
+    ("", "http://elsewhere:9000/v1"),
+    # The vendor save itself carries the new address (a direct API call).
+    ("http://elsewhere:9000/v1", "http://elsewhere:9000/v1"),
+    # The settings page: a named vendor posts its fixed URL, and the user
+    # later types that same URL into custom.
+    (_openai_asr_default_url(), _openai_asr_default_url()),
+])
 def test_retained_asr_key_never_reaches_a_new_endpoint_through_a_detour(
-    config_manager, core_config_router
+    config_manager, core_config_router, vendor_url, custom_url
 ):
-    # custom A -> named vendor (URL cleared) -> custom B: the key saved for A
-    # must not be carried to B by the masked round trip.
+    # custom A -> named vendor -> custom B: the key saved for A must not be
+    # carried to B by masked round trips, whatever the vendor save carried.
     _write_core_config(config_manager, dict(_ASR_SAVED))
     detour = asyncio.run(core_config_router.update_core_config(_FakeRequest({
-        "asrModelProvider": "openai", "asrModelUrl": "",
+        "asrModelProvider": "openai", "asrModelUrl": vendor_url,
         "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
     })))
     assert detour["success"] is True, detour
     result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
-        "asrModelProvider": "custom", "asrModelUrl": "http://elsewhere:9000/v1",
+        "asrModelProvider": "custom", "asrModelUrl": custom_url,
         "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
     })))
     assert result["success"] is False
     saved = config_manager.load_json_config("core_config.json", {})
     assert saved["asrModelProvider"] == "openai"
     assert saved["asrModelApiKey"] == "private-asr-key"
+    assert saved["asrModelUrl"] == _ASR_SAVED["asrModelUrl"]
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("vendor_url", ["", _openai_asr_default_url()])
+def test_retained_asr_key_still_returns_to_its_own_endpoint(
+    config_manager, core_config_router, vendor_url
+):
+    # Leaving custom for a vendor and coming back to the key's own address
+    # keeps the key: the detour guard must not cost the user their key.
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    for fields in (
+        {"asrModelProvider": "openai", "asrModelUrl": vendor_url},
+        {"asrModelProvider": "custom", "asrModelUrl": _ASR_SAVED["asrModelUrl"]},
+    ):
+        result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+            **fields, "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        })))
+        assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelProvider"] == "custom"
+    assert saved["asrModelUrl"] == _ASR_SAVED["asrModelUrl"]
+    assert saved["asrModelApiKey"] == "private-asr-key"
+
+
+@pytest.mark.unit
+def test_leaving_custom_with_a_new_key_takes_the_submitted_url(
+    config_manager, core_config_router
+):
+    # The stored URL is only held while the old key is retained.
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": "openai", "asrModelUrl": "", "asrModelApiKey": "",
+    })))
+    assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelUrl"] == ""
+    assert saved["asrModelApiKey"] == ""
 
 
 @pytest.mark.unit
@@ -1168,6 +1223,34 @@ def test_core_switch_protects_exactly_the_entry_the_snapshot_sends(config_manage
         _write_core_config(config_manager, {**cfg, protected_field: f"sk-{vendor}"})
         snapshot = config_manager.get_core_config()
         assert snapshot["ASR_MODEL_API_KEY"] == f"sk-{vendor}", vendor
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("switch", [True, False, 1, 0, 2, "2", "true", " ON ", "false", "off", ""])
+def test_core_switch_reads_the_master_switch_like_the_snapshot(
+    config_manager, core_config_router, switch
+):
+    # Drift guard: whether the slot "still sends" the entry follows the
+    # snapshot's own switch rule, so a value the snapshot reads as on (2,
+    # "2") keeps the entry and one it reads as off lets the old rule apply.
+    _write_core_config(config_manager, {
+        "coreApi": "free", "assistApi": "free", "enableCustomApi": switch,
+    })
+    slot_on = config_manager.get_core_config()["ENABLE_CUSTOM_API"]
+    _write_core_config(config_manager, {
+        "coreApi": "qwen", "assistApi": "openai", "coreApiKey": "sk-core-qwen",
+        "assistApiKeyQwen": "sk-slot-qwen", "assistApiKeyGemini": "sk-gemini",
+        "assistApiKeyOpenai": "sk-openai",
+        "enableCustomApi": switch, "asrModelProvider": "qwen",
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "coreApi": "gemini", "assistApi": "openai",
+        "coreApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+        "enableCustomApi": switch,
+    })))
+    assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["assistApiKeyQwen"] == ("sk-slot-qwen" if slot_on else "sk-core-qwen")
 
 
 @pytest.mark.unit
