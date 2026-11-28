@@ -179,6 +179,25 @@ _REPLY_LANGUAGE_RE = re.compile(
 EventSink = protocol.EventSink
 
 
+def _is_pure_timer_wake_text(text: str) -> bool:
+    """Return whether a non-human prompt consists solely of timer-wake frame(s)."""
+    from config.prompts.prompts_nekopower_sessions import FRAME_INDENT, FRAME_MARKER, WAKE_TIMER_NOTICE
+
+    prefix = WAKE_TIMER_NOTICE.split("{", 1)[0]
+    marker_prefix = FRAME_MARKER.split("{", 1)[0]
+    saw_timer_intro = False
+    for line in text.splitlines():
+        if not line.strip():
+            continue
+        if line.startswith(FRAME_INDENT) or line.startswith(marker_prefix):
+            continue
+        if line.startswith(prefix):
+            saw_timer_intro = True
+            continue
+        return False
+    return saw_timer_intro
+
+
 class SessionError(Exception):
     """A session could not be created or a command could not be accepted."""
 
@@ -509,6 +528,7 @@ class TaskAgentSession(SessionInbox):
         self._run_task: asyncio.Task[None] | None = None
         self._abort_timer: asyncio.TimerHandle | None = None
         self._human_in_run = False
+        self._timer_wake_run = False
         self._goal_round: GoalRound | None = None
         self._last_assistant: AssistantMessage | None = None
         self._context_due = True
@@ -522,6 +542,7 @@ class TaskAgentSession(SessionInbox):
         self._compaction_breaker_tripped = False
         self._compaction_breaker_notified = False
         self._turns_since_breaker_tripped = 0
+        self._breaker_overflow_compaction_used = False
         self._turns_since_todo_write = 0
         self._turns_since_todo_nudge = 0
         self._last_image_hash: str | None = None
@@ -1081,14 +1102,18 @@ class TaskAgentSession(SessionInbox):
                 # text, and is no word of the user's. The run is not one
                 # the user spoke in on its account.
                 self._not_human = [other for other in self._not_human if other is not message]
+                if not self._human_in_run:
+                    self._timer_wake_run = _is_pure_timer_wake_text(message.text)
             else:
                 # Text from the user: it authorizes goal management for this run
                 # and resets the automatic-compaction circuit breaker and recovery nudges.
                 self._human_in_run = True
+                self._timer_wake_run = False
                 self._rapid_compactions = 0
                 self._compaction_breaker_tripped = False
                 self._compaction_breaker_notified = False
                 self._turns_since_breaker_tripped = 0
+                self._breaker_overflow_compaction_used = False
                 self._output_nudges = 0
                 self._empty_nudges = 0
                 self._invalid_tool_nudges = 0
@@ -1129,6 +1154,7 @@ class TaskAgentSession(SessionInbox):
                     self._compaction_breaker_notified = False
                     self._rapid_compactions = 0
                     self._turns_since_breaker_tripped = 0
+                    self._breaker_overflow_compaction_used = False
             if self._gateway is not None:
                 # The tool calls that follow were written in this reply.
                 self._gateway.next_reply()
@@ -1386,7 +1412,7 @@ class TaskAgentSession(SessionInbox):
                         return
                     retried = True
                     logger.warning("context overflow reported by the provider; compacting and retrying")
-                    await self._fit(force=True)
+                    await self._fit(force=True, overflow=True)
         finally:
             # However this ended without an answer to the request that was
             # sent once more (refused again, an error of another kind, a
@@ -1551,11 +1577,19 @@ class TaskAgentSession(SessionInbox):
         tight: bool | None = None,
         or_drop: bool = True,
         reserve_tokens: int = 0,
+        overflow: bool = False,
     ) -> None:
         # Each summary is saved the moment it is applied, not after fit()
         # returns: an abort during a later summary ends fit() with the earlier
         # one already in the conversation, and later entries refer to its id.
         before = self._compactions
+        allow_overflow_once = (
+            overflow
+            and self._compaction_breaker_tripped
+            and not self._breaker_overflow_compaction_used
+        )
+        if allow_overflow_once:
+            self._breaker_overflow_compaction_used = True
         try:
             await self.context.fit(
                 self.transcript,
@@ -1566,7 +1600,7 @@ class TaskAgentSession(SessionInbox):
                 pinned=self._pinned(),
                 or_drop=or_drop,
                 reserve_tokens=reserve_tokens,
-                summarize=self._compacting or not self._compaction_breaker_tripped,
+                summarize=self._compacting or not self._compaction_breaker_tripped or allow_overflow_once,
             )
         finally:
             if self._compactions > before:
@@ -1944,12 +1978,13 @@ class TaskAgentSession(SessionInbox):
                 prev = turn.messages[-2] if len(turn.messages) >= 2 else None
                 after_tool = isinstance(prev, ToolResultMessage)
                 # Timer wakes and schedule_wake explicitly ask the model to end
-                # its turn silently when nothing changed; never nudge those.
-                silent_wake_end = (not self._human_in_run and after_tool) or (
+                # its turn silently when nothing changed; inter-session questions
+                # and notes (also human=False) still require an answer.
+                silent_wake_end = (self._timer_wake_run and not self._human_in_run) or (
                     after_tool and prev.tool_name == "schedule_wake"
                 )
                 has_hidden_reasoning = (
-                    bool(message.thinking_text.strip()) or message.usage.reasoning > 0
+                    bool(message.thinking_text.strip()) or (message.usage.reasoning or 0) > 0
                 )
                 suspicious_empty = has_hidden_reasoning and not silent_wake_end
                 if suspicious_empty:
@@ -2190,6 +2225,8 @@ class TaskAgentSession(SessionInbox):
         self._compaction_breaker_tripped = False
         self._compaction_breaker_notified = False
         self._turns_since_breaker_tripped = 0
+        self._breaker_overflow_compaction_used = False
+        self._timer_wake_run = False
         self._reset_recovery_nudges()
         self._reply_language_hint = None
         if not self._goal_of_this_start:
@@ -2334,6 +2371,8 @@ class TaskAgentSession(SessionInbox):
         self._compaction_breaker_tripped = False
         self._compaction_breaker_notified = False
         self._turns_since_breaker_tripped = 0
+        self._breaker_overflow_compaction_used = False
+        self._timer_wake_run = False
         task = asyncio.ensure_future(self._compact())
         self._run_task = task
         task.add_done_callback(self._compact_never_ran)
@@ -2496,6 +2535,7 @@ class TaskAgentSession(SessionInbox):
                 stream = self.harness.prompt_message(message)
             while stream is not None:
                 self._human_in_run = False
+                self._timer_wake_run = False
                 self._goal_round = goal_round
                 # Stated before the text that starts this stretch of work, so that
                 # text stays the last thing the model reads.
@@ -2561,6 +2601,7 @@ class TaskAgentSession(SessionInbox):
             self._not_human.clear()
         self._goal_round = None
         self._human_in_run = False
+        self._timer_wake_run = False
         self._run_task = None
         last = self._last_assistant
         self._emit(

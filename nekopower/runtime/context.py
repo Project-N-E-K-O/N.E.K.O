@@ -96,7 +96,7 @@ class SummaryUsedToolError(RuntimeError):
 _ANALYSIS_OPEN_RE = re.compile(r"^\s*<analysis>", re.IGNORECASE)
 _ANALYSIS_CLOSE_RE = re.compile(r"</analysis>", re.IGNORECASE)
 _SUMMARY_OPEN_RE = re.compile(r"^\s*<summary>", re.IGNORECASE)
-_SUMMARY_CLOSE_RE = re.compile(r"</summary>", re.IGNORECASE)
+_SUMMARY_OUTER_CLOSE_RE = re.compile(r"</summary>\s*$", re.IGNORECASE)
 
 
 def extract_compaction_summary(raw_text: str) -> str:
@@ -126,13 +126,12 @@ def extract_compaction_summary(raw_text: str) -> str:
     open_summary = _SUMMARY_OPEN_RE.match(text)
     if open_summary is not None:
         rest = text[open_summary.end() :]
-        # Match up to the LAST closing </summary> so any literal </summary>
-        # code examples inside the body stay intact.
-        last_close = None
-        for match in _SUMMARY_CLOSE_RE.finditer(rest):
-            last_close = match
-        if last_close is not None:
-            return rest[: last_close.start()].strip()
+        # Only strip a closing </summary> tag that actually closes the outer
+        # envelope (nothing but trailing whitespace follows it); a literal
+        # </summary> quoted inside a truncated summary body stays intact.
+        outer_close = _SUMMARY_OUTER_CLOSE_RE.search(rest)
+        if outer_close is not None:
+            return rest[: outer_close.start()].strip()
         return rest.strip()
     return text
 
@@ -591,20 +590,49 @@ def cap_parallel_batch_results(
     # always takes precedence over ``floor_tokens`` so large fan-outs stay
     # within the batch/window budget under both tiktoken and heuristic counting.
     del floor_tokens
-    remaining_budget = budget
-    uncapped = sorted(batch_indices, key=lambda idx: sizes[idx])
-    while uncapped:
-        fair = remaining_budget // len(uncapped)
-        if sizes[uncapped[0]] <= fair:
-            remaining_budget -= sizes[uncapped[0]]
-            uncapped.pop(0)
-        else:
-            break
+
+    def _water_fill(target_budget: int, current_sizes: dict[int, int]) -> tuple[list[int], int]:
+        rem = target_budget
+        over = sorted(batch_indices, key=lambda idx: current_sizes[idx])
+        while over:
+            share = rem // len(over)
+            if current_sizes[over[0]] <= share:
+                rem -= current_sizes[over[0]]
+                over.pop(0)
+            else:
+                break
+        return over, rem
+
+    uncapped, remaining_budget = _water_fill(budget, sizes)
     if not uncapped:
         return None
-    fair = remaining_budget // len(uncapped)
-    # Reserve per-message wrapper overhead so the post-cap estimate stays <= fair.
-    item_cap = max(1, fair - _MESSAGE_OVERHEAD_TOKENS)
+
+    # Account for protected first blocks before splitting the remaining budget.
+    # Only keep eligible first blocks whole when all of them fit inside
+    # ``remaining_budget`` with room for per-message overhead and minimal rest
+    # or text room; otherwise fall back to strict equal-share capping so the
+    # batch respects ``budget``.
+    parts_map: dict[int, tuple[str, str] | None] = {}
+    protected_first: dict[int, int] = {}
+    for index in uncapped:
+        msg = rows[index].message
+        assert isinstance(msg, ToolResultMessage)
+        parts = first_block_and_rest(msg.content)
+        parts_map[index] = parts
+        if parts is not None and first_whole_up_to > 0:
+            first_tok = _count(parts[0])
+            if first_tok <= first_whole_up_to:
+                protected_first[index] = first_tok
+
+    overhead_total = len(uncapped) * _MESSAGE_OVERHEAD_TOKENS + len(protected_first) * 4
+    surplus = remaining_budget - sum(protected_first.values()) - overhead_total
+    protect_first = bool(protected_first) and surplus >= len(uncapped) * 64
+    if protect_first:
+        extra_cap = max(1, surplus // len(uncapped))
+    else:
+        fair = remaining_budget // len(uncapped)
+        item_cap = max(1, fair - _MESSAGE_OVERHEAD_TOKENS)
+
     out = list(rows)
     changed = False
     for index in uncapped:
@@ -613,27 +641,45 @@ def cap_parallel_batch_results(
         assert isinstance(message, ToolResultMessage)
         images = [block for block in message.content if isinstance(block, ImageContent)]
         hint = f"{message.tool_name}-{message.tool_call_id}-batch"
-        parts = first_block_and_rest(message.content)
-        if parts is not None:
-            fitted = cap_result_blocks(
-                *parts,
-                item_cap,
-                spill,
-                hint,
-                first_whole_up_to=first_whole_up_to,
-            )
-            if fitted is None:
+        parts = parts_map[index]
+        if protect_first and index in protected_first and parts is not None:
+            first_text, rest_text = parts
+            capped_rest = cap_result_text(rest_text, extra_cap, spill, hint)
+            if capped_rest is None:
                 continue
             updated = message.model_copy(
-                update={"content": [*(TextContent(text=part) for part in fitted), *images]}
+                update={"content": [TextContent(text=first_text), TextContent(text=capped_rest), *images]}
             )
         else:
-            capped = cap_result_text(message.text, item_cap, spill, hint)
+            cap_for_item = extra_cap if protect_first else item_cap
+            capped = cap_result_text(message.text, cap_for_item, spill, hint)
             if capped is None:
                 continue
             updated = message.model_copy(update={"content": [TextContent(text=capped), *images]})
         out[index] = Row(row.entry_id, row.kind, updated)
         changed = True
+
+    # Verify the post-cap batch total; if protected first blocks or spill notice
+    # overhead still pushed the batch over ``budget``, re-cap oversized items
+    # under strict equal shares without first-block protection.
+    post_sizes = {i: estimate_tokens(out[i].message, image_tokens=0) for i in batch_indices}
+    if sum(post_sizes.values()) > budget:
+        over, rem = _water_fill(budget, sizes)
+        if over:
+            strict_cap = max(1, (rem // len(over)) - _MESSAGE_OVERHEAD_TOKENS)
+            for index in over:
+                row = rows[index]
+                message = row.message
+                assert isinstance(message, ToolResultMessage)
+                images = [block for block in message.content if isinstance(block, ImageContent)]
+                hint = f"{message.tool_name}-{message.tool_call_id}-batch"
+                capped = cap_result_text(message.text, strict_cap, spill, hint)
+                if capped is None:
+                    continue
+                updated = message.model_copy(update={"content": [TextContent(text=capped), *images]})
+                out[index] = Row(row.entry_id, row.kind, updated)
+                changed = True
+
     return out if changed else None
 
 

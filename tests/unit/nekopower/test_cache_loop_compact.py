@@ -1033,7 +1033,11 @@ async def test_fit_or_drop_false_without_summarize_restores_pruned_transcript(tm
     big_tool = " ".join(f"line{i}" for i in range(400))
     seq = iter(range(1, 100))
 
+    calls = 0
+
     async def never_called(_msgs: Any, _cap: int) -> tuple[str, Usage | None]:
+        nonlocal calls
+        calls += 1
         raise AssertionError("summarize must not be called")
 
     mgr = ContextManager(
@@ -1052,6 +1056,7 @@ async def test_fit_or_drop_false_without_summarize_restores_pruned_transcript(tm
         lambda: f"m-{next(seq)}",
     )
     res = await mgr.fit(transcript, force=True, or_drop=False, summarize=False)
+    assert calls == 0
     assert res == []
     # Original unpruned tool output is restored when or_drop=False produces no summary.
     assert transcript.messages[2].text == big_tool
@@ -1962,3 +1967,243 @@ def test_parallel_batch_cap_enforces_budget_on_20_result_fanout_in_8k_window(tmp
     assert capped is not None
     total_after = sum(estimate_tokens(r.message, image_tokens=0) for r in capped[2:])
     assert total_after <= budget
+
+
+def test_parallel_batch_cap_enforces_budget_with_large_protected_first_blocks(tmp_path: Path) -> None:
+    spill = SpillStore(tmp_path / "outputs")
+    # Two multi-block results each carrying a ~1,800-token first block plus a
+    # long tail inside an 8K window (batch budget = 2,666). Protecting both
+    # first blocks would exceed the batch budget, so the batch must fall back to
+    # strict equal-share capping and stay within budget.
+    first_block = " ".join(f"hdr{i}" for i in range(900))
+    rest_block = " ".join(f"body{i}" for i in range(1200))
+    rows = [
+        Row("e0", "human", UserMessage(content="inspect")),
+        Row(
+            "e1",
+            "assistant",
+            AssistantMessage(
+                content=[
+                    ToolCall(id="c1", name="search", arguments={}),
+                    ToolCall(id="c2", name="search", arguments={}),
+                ]
+            ),
+        ),
+        Row(
+            "t1",
+            "tool",
+            ToolResultMessage(
+                tool_call_id="c1",
+                tool_name="search",
+                content=[TextContent(text=first_block), TextContent(text=rest_block)],
+            ),
+        ),
+        Row(
+            "t2",
+            "tool",
+            ToolResultMessage(
+                tool_call_id="c2",
+                tool_name="search",
+                content=[TextContent(text=first_block), TextContent(text=rest_block)],
+            ),
+        ),
+    ]
+    budget = 8_000 // 3
+    capped = cap_parallel_batch_results(rows, budget=budget, spill=spill, first_whole_up_to=2_048)
+    assert capped is not None
+    total_after = sum(estimate_tokens(r.message, image_tokens=0) for r in capped[2:])
+    assert total_after <= budget
+
+    # When protected first blocks fit with room to spare, keep them intact
+    # while still keeping the combined batch within budget.
+    small_first = " ".join(f"schema{i}" for i in range(150))
+    rows_fit = [
+        rows[0],
+        rows[1],
+        Row(
+            "t1",
+            "tool",
+            ToolResultMessage(
+                tool_call_id="c1",
+                tool_name="search",
+                content=[TextContent(text=small_first), TextContent(text=rest_block)],
+            ),
+        ),
+        Row(
+            "t2",
+            "tool",
+            ToolResultMessage(tool_call_id="c2", tool_name="search", content=rest_block),
+        ),
+    ]
+    capped_fit = cap_parallel_batch_results(rows_fit, budget=budget, spill=spill, first_whole_up_to=2_048)
+    assert capped_fit is not None
+    first_blocks = [b.text for b in capped_fit[2].message.content if isinstance(b, TextContent)]
+    assert first_blocks[0] == small_first
+    assert sum(estimate_tokens(r.message, image_tokens=0) for r in capped_fit[2:]) <= budget
+
+
+def test_extract_compaction_summary_preserves_literal_closing_tag_when_truncated() -> None:
+    truncated = "<summary>Handled `</summary>` tag parsing.\nNext steps: verify retry reset"
+    assert extract_compaction_summary(truncated) == "Handled `</summary>` tag parsing.\nNext steps: verify retry reset"
+    closed = "<summary>Handled `</summary>` tag parsing.\nNext steps: verify retry reset</summary>\n"
+    assert extract_compaction_summary(closed) == "Handled `</summary>` tag parsing.\nNext steps: verify retry reset"
+
+
+async def test_pre_output_idle_retry_resets_think_tag_splitter(monkeypatch: pytest.MonkeyPatch) -> None:
+    from collections.abc import AsyncIterator
+
+    import config.nekopower_settings as np_settings
+
+    monkeypatch.setattr(np_settings, "TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS", 0.05)
+    monkeypatch.setattr(np_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 1)
+
+    attempts = 0
+
+    class _StallAfterTagPrefixClient:
+        wire_dialect = "openai"
+
+        async def astream(self, _wire: Any, **_overrides: Any) -> AsyncIterator[LLMStreamChunk]:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                # Buffered inside _ThinkTagSplitter with no emitted output yet.
+                yield LLMStreamChunk(content="<thi")
+                await asyncio.sleep(0.3)
+                return
+            yield LLMStreamChunk(content="<think>hidden</think>Visible answer")
+            yield LLMStreamChunk(content="", finish_reason="stop")
+
+    async def factory() -> _StallAfterTagPrefixClient:
+        return _StallAfterTagPrefixClient()
+
+    provider = LLMClientProvider(
+        ModelConfig(model="fake-model", provider_type="openai", request_timeout_seconds=0.05),
+        client_factory=factory,
+    )
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="fake-model", system="S", messages=[UserMessage(content="hi")], tools=[]
+        )
+    ]
+    assert attempts == 2
+    assert isinstance(events[-1], AssistantDoneEvent)
+    assert events[-1].message.text == "Visible answer"
+    assert events[-1].message.thinking_text == "hidden"
+
+
+async def test_empty_stop_reasoning_none_and_timer_wake_vs_ask_session(tmp_path: Path) -> None:
+    from config.prompts import prompts_nekopower_sessions as session_words
+    from nekopower.runtime.loop.events import MessageEndEvent
+    from nekopower.runtime.loop.turns import AgentTurnContext
+
+    # 1. Empty stop with Usage(reasoning=None) must not raise TypeError.
+    empty_none_reply = AssistantMessage(content=[], stop_reason="stop", usage=Usage())
+    session, _ev1 = await open_session(make_spec(tmp_path), ScriptedLLM())
+    try:
+        turn = AgentTurnContext(
+            message=empty_none_reply,
+            tool_results=(),
+            messages=(UserMessage(content="hi"), empty_none_reply),
+            new_messages=(empty_none_reply,),
+        )
+        assert session._finish_turn(turn, None) is None
+        assert session.harness.queued_messages.steering == ()
+    finally:
+        await session.close()
+
+    # 2. Inter-session ask_session (human=False) reading a file then returning
+    # thinking-only MUST be nudged (not treated as silent timer wake).
+    thinking_only = AssistantMessage(
+        content=[ThinkingContent(thinking="let me check")],
+        stop_reason="stop",
+        usage=Usage(reasoning=12),
+    )
+    ask_dir = tmp_path / "ask"
+    ask_dir.mkdir()
+    session2, _ev2 = await open_session(make_spec(ask_dir, session_id="ask-1"), ScriptedLLM())
+    try:
+        ask_text = session_words.frame(
+            session_words.ASK_OPENING_FRAME.format(asker="leader", whose="same", requests=4, nonce="abc12345"),
+            "What failed?",
+            "abc12345",
+        )
+        ask_msg = session2._give(ask_text, human=False)
+        session2._on_harness_event(MessageEndEvent(message=ask_msg))
+        assert session2._timer_wake_run is False
+        tool_res = ToolResultMessage(tool_call_id="c1", tool_name="read", content="log")
+        turn_after_tool = AgentTurnContext(
+            message=thinking_only,
+            tool_results=(tool_res,),
+            messages=(ask_msg, tool_res, thinking_only),
+            new_messages=(thinking_only,),
+        )
+        session2._finish_turn(turn_after_tool, None)
+        assert len(session2.harness.queued_messages.steering) == 1
+        assert session2.harness.queued_messages.steering[0].custom_type == "notice:empty_completion"
+    finally:
+        await session2.close()
+
+    # 3. Pure timer wake ending silently on turn 1 (no tool call) MUST NOT nudge.
+    wake_dir = tmp_path / "wake"
+    wake_dir.mkdir()
+    session3, _ev3 = await open_session(make_spec(wake_dir, session_id="wake-1"), ScriptedLLM())
+    try:
+        wake_text = session_words.frame(
+            session_words.WAKE_TIMER_NOTICE.format(set_at="12:00", nonce="deadbeef"),
+            "check build",
+            "deadbeef",
+        )
+        wake_msg = session3._give(wake_text, human=False)
+        session3._on_harness_event(MessageEndEvent(message=wake_msg))
+        assert session3._timer_wake_run is True
+        turn_wake_first = AgentTurnContext(
+            message=thinking_only,
+            tool_results=(),
+            messages=(wake_msg, thinking_only),
+            new_messages=(thinking_only,),
+        )
+        session3._finish_turn(turn_wake_first, None)
+        assert session3.harness.queued_messages.steering == ()
+
+        # 4. Mixed timer wake + colleague note MUST NOT be treated as pure timer wake.
+        note_text = session_words.frame(
+            session_words.SESSION_NOTE_FRAME.format(
+                name="worker", whose="same", address="w1", nonce="feedface"
+            ),
+            "please respond",
+            "feedface",
+        )
+        mixed_msg = session3._give(f"{wake_text}\n\n{note_text}", human=False)
+        session3._on_harness_event(MessageEndEvent(message=mixed_msg))
+        assert session3._timer_wake_run is False
+    finally:
+        await session3.close()
+
+
+async def test_breaker_allows_single_bounded_overflow_compaction_only(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    session, _ev = await open_session(make_spec(tmp_path), ScriptedLLM())
+    try:
+        calls: list[bool] = []
+
+        async def spy_fit(_self: Any, *_args: Any, **kwargs: Any) -> list[Any]:
+            calls.append(bool(kwargs.get("summarize")))
+            return []
+
+        monkeypatch.setattr(ContextManager, "fit", spy_fit)
+        session._compaction_breaker_tripped = True
+        session._breaker_overflow_compaction_used = False
+
+        # Routine and non-overflow forced fits stay blocked while tripped.
+        await session._fit(force=False)
+        await session._fit(force=True)
+        assert calls == [False, False]
+
+        # Confirmed overflow gets exactly one bounded compaction attempt.
+        await session._fit(force=True, overflow=True)
+        await session._fit(force=True, overflow=True)
+        assert calls == [False, False, True, False]
+    finally:
+        await session.close()

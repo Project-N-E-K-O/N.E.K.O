@@ -1696,9 +1696,23 @@ class TaskAgentManager(
                     still_active=receiving,
                 )
                 if precompacted:
-                    refreshed = await self._ledger.get_session(session.session_id)
+                    try:
+                        refreshed = await self._ledger.get_session(session.session_id)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - pre-compaction succeeded; fall back to cached session metadata
+                        logger.warning(
+                            "task agent %s: refreshing session metadata after pre-compaction failed; continuing with prior record",
+                            session.session_id,
+                            exc_info=True,
+                        )
+                        refreshed = None
                     if refreshed is not None:
-                        kept = refreshed
+                        kept = dataclasses.replace(
+                            kept,
+                            compacted_at=refreshed.compacted_at,
+                            context_tokens=refreshed.context_tokens,
+                        )
             url = await self._gateway.start() if self._gateway is not None else None
             # Freeze the opening in delivery order immediately before its grant.
             # Later messages stay in _notes and are delivered as steering.
@@ -2890,7 +2904,9 @@ class TaskAgentManager(
         if session is None:
             # Process-level messages, and events of sessions already released.
             return
-        if kind in ("text", "tool_start", "usage", "ended", "error"):
+        if kind in ("text", "tool_start", "usage", "ended", "error") and not (
+            kind == "error" and event.get("command") == "start" and session.dsh_refused
+        ):
             session.first_output.set()
         refused: list[int] = []
         refused_answer = None

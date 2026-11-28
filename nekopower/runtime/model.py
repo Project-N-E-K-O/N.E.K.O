@@ -1483,6 +1483,7 @@ class LLMClientProvider:
                             if self._picture_refusals >= PICTURE_REFUSALS_BEFORE_GOING_WITHOUT:
                                 self._images_refused(str(exc), about_model=False)
                         await _close_stream()
+                        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
                         continue
 
                     # Streaming endpoint returned HTTP 404 before any output: try
@@ -1496,6 +1497,7 @@ class LLMClientProvider:
                         used_nonstream_fallback = True
                         logger.warning("streaming endpoint returned 404; falling back once to non-streaming call")
                         await _close_stream()
+                        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
                         if signal is not None and signal.is_cancelled():
                             raise _Aborted
                         pending = asyncio.ensure_future(client.ainvoke_raw(wire, **overrides))
@@ -1531,6 +1533,7 @@ class LLMClientProvider:
                             delay,
                         )
                         await _close_stream()
+                        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
                         await _sleep_cancellable(delay, signal)
                         continue
 
