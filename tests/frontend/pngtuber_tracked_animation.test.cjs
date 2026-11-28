@@ -41,18 +41,70 @@ for(const completion of ['setup','load','load-show'])test(`new model ${completio
  if(completion==='load-show'){f.advance(6200);m.show();assert.equal(m.layeredAnimationStart,6150);}
 });
 
-async function pendingInitialEntryFixture() {
+async function pendingInitialEntryFixture({ realEntries = false, plates = false } = {}) {
  const f=realReviewedFixture({fakeTimers:true}),m=f.manager;
  const md=JSON.parse(JSON.stringify(m.layeredMetadata));md.runtime='layered_canvas';md.layers=[{image:'first.webp'}];md.canvas={width:720,height:960};
+ if(plates){md.tracked_animations[0].speech_mouth_patches=true;md.tracked_animations[0].frames.forEach((frame,i)=>frame.mouth_patch={image:'mouth/'+i+'.png'});}
  f.setFetch(async()=>({ok:true,json:async()=>md}));m.config={...m.config,adapter:'layered_canvas_v1',layered_metadata:'/pending/meta.json'};
  m.canvasElement={style:{},getContext:()=>f.context};m.initializeLayeredToggleState=()=>{};m.startLayeredBlinkLoop=()=>{};
  m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
  m.stopTalkingHopAnimation=m.stopSpeakingBounceAnimation=()=>{};
  m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};
- f.advance(2000);let finish,calls=0;m.prepareReviewedEntry=()=>++calls===1?new Promise(resolve=>finish=resolve):Promise.resolve([{image:{}}]);
- const loading=m.setupLayeredAdapter();await flushReviewed();f.images.at(-1).onload();await flushReviewed();
- return {...f,loading,finish:()=>finish([{image:{}}])};
+ f.advance(2000);let finish,rejectInitial,calls=0,prepared;
+ if(realEntries){delete m.prepareReviewedEntry;const prepare=m.prepareReviewedEntry.bind(m);m.prepareReviewedEntry=index=>prepare(index).then(entries=>{prepared=entries;return entries;});}
+ else m.prepareReviewedEntry=()=>++calls===1?new Promise((resolve,reject)=>{finish=resolve;rejectInitial=reject;}):Promise.resolve([{image:{}}]);
+ const loading=m.setupLayeredAdapter();await flushReviewed();const entryOffset=f.images.length;f.images.at(-1).onload();await flushReviewed();
+ return {...f,loading,finish:()=>finish([{image:{name:'initial'}}]),fail:()=>rejectInitial(Error('initial idle A missing')),entryImages:f.images.slice(entryOffset),prepared:()=>prepared};
 }
+
+for(const lifecycle of ['pause','hide'])test(`scheduled idle recovery survives ${lifecycle} and reaches a healthy alternate`,async t=>{
+ const f=await pendingInitialEntryFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ f.fail();assert.equal(await f.loading,true);const recovery=m._reviewedRecovery;assert.ok(recovery);
+ f.advance(2100);lifecycle==='pause'?m.pauseRendering():m.hide();assert.equal(m._reviewedRecovery,recovery);
+ f.advance(2200);lifecycle==='pause'?m.resumeRendering():m.show();assert.equal(m._reviewedRecovery,recovery);
+ delete m.reviewedChooseIdle;m.prepareReviewedEntry=async()=>[{image:{name:'healthy B'}}];
+ f.advance(2300);m.reviewedPlaybackTick(2300);await flushReviewed();assert.equal(m.layeredStateIndex,1);
+});
+
+for(const lifecycle of ['pause','hide'])test(`model replacement invalidates recovery retained during ${lifecycle}`,async t=>{
+ const f=await pendingInitialEntryFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ f.fail();assert.equal(await f.loading,true);assert.ok(m._reviewedRecovery);
+ f.advance(2100);lifecycle==='pause'?m.pauseRendering():m.hide();
+ const replacement=JSON.parse(JSON.stringify(m.layeredMetadata));f.setFetch(async()=>({ok:true,json:async()=>replacement}));m.config.layered_metadata='/replacement/meta.json';
+ m.prepareReviewedEntry=async()=>[{image:{name:'new idle'}}];
+ const loading=m.setupLayeredAdapter();await flushReviewed();f.images.at(-1).onload();await flushReviewed();assert.equal(await loading,true);
+ assert.equal(m._reviewedRecovery,null);f.advance(2200);lifecycle==='pause'?m.resumeRendering():m.show();
+ f.advance(2300);m.reviewedPlaybackTick(2300);await flushReviewed();assert.equal(m.layeredStateIndex,0);assert.equal(m._reviewedRecovery,null);
+});
+
+for(const lifecycle of ['pause','hide'])test(`healthy idle does not acquire recovery or rotate after ${lifecycle}`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};
+ m.startLayeredBlinkLoop=m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ m.stopTalkingHopAnimation=m.stopSpeakingBounceAnimation=()=>{};
+ f.advance(200);lifecycle==='pause'?m.pauseRendering():m.hide();f.advance(300);lifecycle==='pause'?m.resumeRendering():m.show();
+ f.advance(40000);m.reviewedPlaybackTick(40000);await flushReviewed();assert.equal(m.layeredStateIndex,0);assert.ok(!m._reviewedRecovery);
+});
+
+for(const lifecycle of ['pause','hide'])for(const plates of [false,true])test(`initial frames decoded during ${lifecycle} seed the current playback, plates=${plates}`,async t=>{
+ const f=await pendingInitialEntryFixture({realEntries:true,plates}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ assert.ok(f.entryImages.length>0);f.advance(2100);lifecycle==='pause'?m.pauseRendering():m.hide();f.advance(2200);
+ for(const image of f.entryImages)image.onload();await flushReviewed();assert.equal(await f.loading,true);
+ const entries=f.prepared();assert.equal(entries.length,2);assert.equal(m._trackedPlayback.cache.size,2);
+ assert.equal(m._trackedPlayback.cache.get(0),entries[0].image);assert.equal(m._trackedPlayback.mouthPatches.size,plates?2:0);
+ assert.equal(m._trackedPlayback.entryPending,false);assert.equal(m.layeredAnimationStart,0);
+ lifecycle==='pause'?m.resumeRendering():m.show();const before=f.images.length;m.requestTrackedFrame(0);m.requestTrackedFrame(1);
+ assert.equal(f.images.length,before,'prepared frames must not be requested again');
+});
+
+for(const index of [0,2])test(`late initial entry cannot overwrite action ${index} committed during preparation`,async t=>{
+ const f=await pendingInitialEntryFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.prepareReviewedEntry=async()=>[{image:{name:'new action'}}];f.advance(2100);
+ m.requestReviewedState(index,{force:true,reviewedIdleEntry:true,returnToDefaultAfterMs:2500});await flushReviewed();
+ const playback=m._trackedPlayback,start=m.layeredAnimationStart,deadline=m._reviewedReturnDeadline;
+ f.advance(2600);f.finish();assert.equal(await f.loading,true);assert.equal(m._trackedPlayback,playback);
+ assert.equal(playback.cache.get(0).name,'new action');assert.equal(m.layeredAnimationStart,start);assert.equal(m._reviewedReturnDeadline,deadline);
+});
 
 for(const lifecycle of ['pause','hide'])for(const readyWhileStopped of [false,true])test(`pending initial clock remains unstarted through ${lifecycle}, readyWhileStopped=${readyWhileStopped}`,async t=>{
  const f=await pendingInitialEntryFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());

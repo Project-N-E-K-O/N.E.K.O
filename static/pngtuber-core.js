@@ -440,9 +440,11 @@
             this.freezeReviewedBodyClock();
             this._renderingPaused = true;
             const queued = this.hasReviewedActions() ? this._reviewedQueued : null;
+            const recovery = this.hasReviewedActions() ? this._reviewedRecovery : null;
             this.cancelReviewedRequests();
-            // Keep accepted queued work; in-flight decodes are still invalidated.
+            // Keep accepted queued work and idle recovery; invalidate in-flight requests.
             this._reviewedQueued = queued;
+            this._reviewedRecovery = recovery;
             this.clearLayeredTimers();
             if (this.speakingMouthTimer) {
                 clearTimeout(this.speakingMouthTimer);
@@ -1018,7 +1020,8 @@
                     const initialRequest = this._reviewedRequest;
                     const initialPlayback = this._trackedPlayback;
                     initialPlayback.entryPending = true;
-                    try { await this.prepareReviewedEntry(initialIndex); }
+                    let entries;
+                    try { entries = await this.prepareReviewedEntry(initialIndex); }
                     catch (error) {
                         if (isCurrentLoad() && this.layeredMetadata === metadata && this._reviewedRequest === initialRequest) {
                             this._reviewedIdleEntryFailures ??= new Map();
@@ -1028,6 +1031,9 @@
                         console.warn('[PNGTuber] reviewed idle entry deferred; continuing layered playback', error);
                     }
                     if (!isCurrentLoad()) return false;
+                    if (entries && this._trackedPlayback === initialPlayback && initialPlayback.entryPending) {
+                        this.seedReviewedEntry(entries);
+                    }
                     initialPlayback.entryPending = false;
                 }
                 this.initializeLayeredToggleState(layers);
@@ -6072,7 +6078,9 @@
             this.freezeReviewedBodyClock();
             if (!this._reviewedHidden && this.hasReviewedActions()) this._reviewedHiddenAt = performance.now();
             this._reviewedHidden = true;
+            const recovery = this.hasReviewedActions() ? this._reviewedRecovery : null;
             this.cancelReviewedRequests();
+            this._reviewedRecovery = recovery;
             if (this.pendingEmotion) {
                 if (this.currentEmotion === this.pendingEmotion.name) this.currentEmotion = '';
                 this.clearPendingEmotion();
