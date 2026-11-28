@@ -370,6 +370,7 @@ def test_status_uses_one_marker_read_and_treats_concurrent_deletion_as_uninstall
     )
     marker.parent.mkdir(parents=True)
     marker.write_text(row["package"]["archive_sha256"])
+    (marker.parent / "model.json").write_text("{}")
     manager._jobs["test"] = {"state": "complete"}
     original = Path.read_text
     reads = []
@@ -387,6 +388,33 @@ def test_status_uses_one_marker_read_and_treats_concurrent_deletion_as_uninstall
     assert result["installed"] is (not delete_during_read)
     assert "update_available" not in result
     assert result["state"] == ("idle" if delete_during_read else "complete")
+
+
+@pytest.mark.parametrize("marker,has_config,expected", [("matching", True, True), ("old", True, False), ("missing", True, False), ("matching", False, False), ("uppercase", True, True)])
+@pytest.mark.parametrize("with_builtin", [False, True])
+def test_user_install_requires_matching_marker_and_config(tmp_path, marker, has_config, expected, with_builtin):
+    manager, row, _, _ = make_manager(tmp_path)
+    user = manager.output_root / manager.installation_folder(row)
+    user.mkdir(parents=True)
+    if marker != "missing":
+        checksum = row["package"]["archive_sha256"]
+        (user / ".builtin-pack-sha256").write_text(
+            checksum.upper() if marker == "uppercase" else checksum if marker == "matching" else "0" * 64)
+    if has_config:
+        (user / "model.json").write_text("{}")
+    manager._jobs["test"] = {"state": "complete"}
+    if with_builtin:
+        manager.builtin_root = tmp_path / "builtin"
+        builtin = manager.builtin_root / row["package"]["folder"]
+        builtin.mkdir(parents=True)
+        (builtin / ".builtin-pack-sha256").write_text(row["package"]["archive_sha256"])
+        (builtin / "model.json").write_text("{}")
+    status = manager.status("test")
+    assert status["installed"] is (expected or with_builtin)
+    assert status["state"] == ("complete" if expected else "idle")
+    assert status["installed_location"] == ("builtin" if with_builtin and not expected else "user")
+    if with_builtin and not expected:
+        assert status["installed_folder"] == row["package"]["folder"]
 
 
 @pytest.mark.parametrize("marker,has_config,expected", [("matching", True, True), ("old", True, False), ("missing", True, False), ("matching", False, False)])

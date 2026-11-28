@@ -24,6 +24,23 @@ for(const completion of ['setup','load','load-show'])test(`initial idle ${comple
  f.advance(3000);await flushReviewed();assert.notEqual(m.layeredStateIndex,2);
 });
 
+for(const completion of ['setup','load','load-show'])test(`new model ${completion} starts at its entry after preparation without inheriting the old clock`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ const md=JSON.parse(JSON.stringify(m.layeredMetadata));md.runtime='layered_canvas';md.layers=[{image:'first.webp'}];md.canvas={width:720,height:960};
+ f.setFetch(async()=>({ok:true,json:async()=>md}));m.config={...m.config,adapter:'layered_canvas_v1',layered_metadata:'/new-model/meta.json'};
+ m.canvasElement={style:{},getContext:()=>f.context};m.initializeLayeredToggleState=()=>{};m.startLayeredBlinkLoop=()=>{};
+ m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ m.container={classList:{add(){},remove(){}},style:{}};
+ for(const method of ['detachDragListeners','clearEmotion','preloadImages','attachSpeechListeners','attachDragListeners','syncLayeredSpeechSlot','syncGlobalConfig','setupFloatingButtons','setupHTMLLockIcon'])m[method]=()=>{};
+ m.layeredAnimationStart=1000;f.advance(6000);const previous=m._trackedPlayback;
+ let finish;m.prepareReviewedEntry=()=>new Promise(resolve=>finish=resolve);
+ const loading=completion==='setup'?m.setupLayeredAdapter():m.load(m.config);await flushReviewed();f.images.at(-1).onload();await flushReviewed();
+ assert.equal(m.layeredAnimationStart,0,'preparation time must not count as playback');
+ f.advance(6150);finish([{image:{}}]);assert.equal(await loading,true);
+ assert.notEqual(m._trackedPlayback,previous);assert.equal(m.layeredAnimationStart,6150);
+ if(completion==='load-show'){f.advance(6200);m.show();assert.equal(m.layeredAnimationStart,6150);}
+});
+
 test('loop emotion defaults to a finite return while explicit zero holds it',async t=>{
  const f=timedReviewedFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());
  m.layeredMetadata.tracked_animations[2].playback='loop';m.reviewedPick=()=>2;

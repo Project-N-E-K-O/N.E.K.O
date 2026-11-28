@@ -100,6 +100,12 @@ class PNGTuberDownloads:
             installed_hash = installed.read_text(encoding="utf-8").strip().lower()
         except FileNotFoundError:
             installed_hash = None
+        if (installed_hash != row["package"]["archive_sha256"].lower()
+                or not (installed.parent / "model.json").is_file()):
+            installed_hash = None
+        # A completed user download is invalid even if a builtin fallback exists.
+        if job.get("state") == "complete" and installed_hash is None:
+            job = {}
         location = "user"
         if installed_hash is None and self.builtin_root is not None:
             legacy = self.builtin_root / row["package"]["folder"]
@@ -111,8 +117,6 @@ class PNGTuberDownloads:
                 installed_hash = legacy_hash
                 installed_folder = row["package"]["folder"]
                 location = "builtin"
-        if job.get("state") == "complete" and installed_hash is None:
-            job = {}
         return {
             "id": model_id,
             "name": row["name"],

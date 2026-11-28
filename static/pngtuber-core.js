@@ -944,6 +944,9 @@
             if (!isCurrentLoad()) return false;
             this.cancelReviewedRequests(true);
             this.clearLayeredTimers();
+            // A new model owns a new timeline. Leave it unstarted until its
+            // entry is ready; an action committed during preparation sets its own clock.
+            this.layeredAnimationStart = 0;
             this.detachLayeredHotkeys();
             this.detachLayeredPlayEvent();
             this.detachLayeredPointerTracking();
