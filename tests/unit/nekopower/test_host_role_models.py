@@ -1646,6 +1646,42 @@ async def test_a_tier_that_is_gone_by_the_time_it_is_read_again_leaves_the_prese
     assert (choice.name, choice.fallback) == ("agent-model", "host_api_not_configured")
 
 
+@pytest.mark.parametrize(
+    ("slot", "tier", "address", "expected_slot", "fallback"),
+    [
+        (SMALL_SLOT, "agent_small", "ws://new.test/v1", AGENT_SLOT, "host_api_unsupported"),
+        (SMALL_SLOT, "agent_small", "ftp://new.test/v1", AGENT_SLOT, "host_api_unsupported"),
+        (SMALL_SLOT, "agent_small", "https://new.test/v1", SMALL_SLOT, ""),
+        (AGENT_SLOT, "agent", "ws://new.test/v1", AGENT_SLOT, ""),
+    ],
+    ids=["small-ws", "small-ftp", "small-https", "agent-ws"],
+)
+async def test_session_uses_the_address_read_after_resolving_a_followed_slot(
+    hosts, tmp_path, monkeypatch, slot, tier, address, expected_slot, fallback
+):
+    small = {"model": "small-model", "base_url": "http://small.test/v1"}
+    manager = _manager(tmp_path, _default_slots(), agent_small=small)
+    host = _host(hosts, tmp_path, lambda spec: ScriptedLLM(), manager)
+    await host.set_role_model("general", slot)
+    session = await host.ledger.create_session(lanlan_name="Lan", name="s", kind="single")
+    slots = host.task_agents.role_models.slots
+    resolve = slots.resolve
+
+    async def resolve_then_edit(slot_id):
+        resolved = await resolve(slot_id)
+        if slot_id == slot:
+            manager.tiers[tier]["base_url"] = address
+        return resolved
+
+    monkeypatch.setattr(slots, "resolve", resolve_then_edit)
+    choice = await host.task_agents.session_model(session)
+
+    assert (choice.slot, choice.fallback) == (expected_slot, fallback)
+    assert choice.config["base_url"] == (AGENT_TIER["base_url"] if fallback else address)
+    row = await host.ledger.get_session(session.id)
+    assert (row.model_slot, row.model_fallback) == (expected_slot, fallback)
+
+
 async def test_the_settings_are_read_once_for_all_the_presets_shown(hosts, tmp_path, monkeypatch):
     manager = _manager(tmp_path, _default_slots())
     host = _host(hosts, tmp_path, lambda spec: ScriptedLLM(), manager)
