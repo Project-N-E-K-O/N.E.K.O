@@ -19,10 +19,12 @@ retried on replacement workers until the job ceiling. The flag has a gap: when
 a worker dies before it has reported its collection (an access violation in a
 native import, out of memory, a runner hiccup), xdist schedules nothing, records
 no crashed test and only shuts down. pytest then exits 0 when another worker had
-reported a non-empty collection, or 5 ("no tests collected") otherwise; the
-related shards in unit-tests.yml map 5 to success. Either way the job is green
-with no test run, and the JUnit report has no ``crashed while running`` entry
-for the cut-short check of the ``--lf`` re-run to find.
+reported a non-empty collection, or 5 ("no tests collected") otherwise. The
+related shards in unit-tests.yml map 5 to success, so that job is green with no
+test run either way; the unit-fast / runtime lanes of unit-test-shards.yml
+would pass on 0 and report 5 as an empty marker instead of a crash. The JUnit
+report has no ``crashed while running`` entry for the cut-short check of the
+``--lf`` re-run to find.
 
 These hooks turn that into exit 1 (tests failed). They only act when restarts
 are disabled, a worker went down with an error, and pytest was about to exit 0
@@ -30,8 +32,9 @@ or 5; every other run keeps its exit status. ``pytest_testnodedown`` is an
 xdist hook, hence ``optionalhook=True``: without it ``-p no:xdist`` fails with
 "unknown hook". Imported by tests/conftest.py and plugin/tests/conftest.py, which
 the current CI invocations all load (``pytest tests/unit``, the related shards'
-``@file`` lists of tests/unit paths, ``pytest plugin/tests``). A run that
-collects both directories registers the hooks twice; the guard acts once.
+``@file`` lists of tests/unit paths in unit-tests.yml and unit-test-shards.yml,
+``pytest plugin/tests``). A run that collects both directories registers the
+hooks twice; the guard acts once.
 """
 
 from __future__ import annotations

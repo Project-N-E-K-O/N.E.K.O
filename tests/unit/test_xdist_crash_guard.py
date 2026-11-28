@@ -42,20 +42,22 @@ from tests.xdist_crash_guard import pytest_sessionfinish, pytest_testnodedown  #
 
 _CRASH = {crash!r}
 _WAIT_FOR = {wait_for!r}
+_MARKERS = Path({markers!r})
 
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_xdist_node_collection_finished(node, ids):
     # Controller side: the collection of this worker has been received.
-    Path(f"collected-{{node.gateway.id}}").touch()
+    (_MARKERS / f"collected-{{node.gateway.id}}").touch()
 
 
 def pytest_collection(session):
-    # Runs on the controller too; PYTEST_XDIST_WORKER is only set on workers.
+    # Only workers get here: on the controller, xdist's own pytest_collection
+    # runs first and returns True. PYTEST_XDIST_WORKER is set by xdist per worker.
     if os.environ.get("PYTEST_XDIST_WORKER") not in _CRASH:
         return
     deadline = time.monotonic() + 60
-    while _WAIT_FOR and not Path(f"collected-{{_WAIT_FOR}}").exists():
+    while _WAIT_FOR and not (_MARKERS / f"collected-{{_WAIT_FOR}}").exists():
         if time.monotonic() > deadline:
             raise RuntimeError(f"{{_WAIT_FOR}} did not report its collection")
         time.sleep(0.05)
@@ -74,10 +76,12 @@ def test_b():
 
 def _run(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, crash: tuple[str, ...], wait_for: str = ""):
     monkeypatch.setenv("PYTHONPATH", str(REPO_ROOT))
+    # Set when this test itself runs on an outer xdist worker.
+    monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     # An ini file of its own stops the rootdir search here: CI puts --basetemp
     # inside the checkout, where the repository's pytest.ini would apply.
     pytester.makeini("[pytest]\n")
-    pytester.makeconftest(_CONFTEST.format(crash=crash, wait_for=wait_for))
+    pytester.makeconftest(_CONFTEST.format(crash=crash, wait_for=wait_for, markers=str(pytester.path)))
     pytester.makepyfile(test_guarded=_TESTS)
     # -p no:randomly / no:cacheprovider: keep the inner run independent of the
     # plugins this repository's pytest.ini configures for the outer run.
@@ -107,3 +111,20 @@ def test_a_run_without_a_crash_keeps_exit_0(pytester, monkeypatch):
     assert result.ret == pytest.ExitCode.OK, result.stdout.str()
     result.assert_outcomes(passed=2)
     assert "crashed with --max-worker-restart 0" not in result.stdout.str()
+
+
+def test_the_guard_is_registered_by_tests_conftest(request):
+    # The runs above import the guard through their own conftest; the CI runs
+    # get it only through the import in tests/conftest.py. Both hooks must be
+    # registered from there, as the very functions of tests/xdist_crash_guard.py.
+    from tests import xdist_crash_guard
+
+    conftest = (REPO_ROOT / "tests" / "conftest.py").resolve()
+    plugins = [
+        plugin
+        for plugin in request.config.pluginmanager.get_plugins()
+        if Path(getattr(plugin, "__file__", "") or "").resolve() == conftest
+    ]
+    assert len(plugins) == 1
+    assert plugins[0].pytest_testnodedown is xdist_crash_guard.pytest_testnodedown
+    assert plugins[0].pytest_sessionfinish is xdist_crash_guard.pytest_sessionfinish

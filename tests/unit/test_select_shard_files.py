@@ -33,6 +33,7 @@ REPO_ROOT = Path(__file__).resolve().parents[2]
 SCRIPT = REPO_ROOT / "scripts" / "ci" / "select_shard_files.py"
 SHARDS_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "unit-test-shards.yml"
 UNIT_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "unit-tests.yml"
+RANDOM_ORDER_WORKFLOW = REPO_ROOT / ".github" / "workflows" / "random-order-tests.yml"
 
 
 def _load_selector():
@@ -143,6 +144,22 @@ def test_xdist_shards_do_not_restart_crashed_workers():
     for entry in parallel:
         assert "--max-worker-restart 0" in entry["pytest_args"], entry["name"]
 
+
+def test_random_order_parallel_step_uses_four_workers_without_restarts():
+    # -n auto starts only 2 workers on windows-latest (physical cores; #4176),
+    # too few for the nightly suite to finish within the step limit.
+    text = RANDOM_ORDER_WORKFLOW.read_text(encoding="utf-8")
+    steps = yaml.safe_load(text)["jobs"]["random-order-pytest"]["steps"]
+    marker_expr = '-m "not integration_serial and not frontend_contract"'
+    parallel = [step for step in steps if marker_expr in step.get("run", "")]
+    assert len(parallel) == 1
+    pytest_line = next(line for line in parallel[0]["run"].splitlines() if "uv run pytest" in line)
+    for option in ("-n 4", "--dist loadfile", "--no-loadscope-reorder", "--max-worker-restart 0"):
+        assert option in pytest_line, option
+    assert "-n auto" not in pytest_line
+    # The parallel repro command in the header must match the step.
+    repro = [line for line in text.splitlines() if line.startswith("#") and " -n " in line and marker_expr in line]
+    assert repro and all("-n 4 --dist loadfile --no-loadscope-reorder" in line for line in repro)
 
 def test_shard_job_runs_only_the_selection_with_the_marker_filter():
     workflow = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))
