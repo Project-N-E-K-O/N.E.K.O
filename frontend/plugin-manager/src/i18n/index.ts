@@ -146,8 +146,11 @@ export async function ensurePluginConsentMessages(): Promise<void> {
           i18n.global.mergeLocaleMessage(locale, { pluginConsent: messages })
       })
   )
-  const failed = results.find((result) => result.status === 'rejected')
-  if (failed) throw failed.reason
+  const reasons = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
+  // A timeout is retried later (retryConsentMessages), a failed import is
+  // not: report a timeout when one language timed out, whatever the other did.
+  const timeout = reasons.find((reason) => reason instanceof OptionalModuleError && !reason.reloadRequired)
+  if (reasons.length) throw timeout ?? reasons[0]
 }
 /** Returns the key once its words are there: the consent words load on
  * demand. Await it before a one-shot message (ElMessage, a notification

@@ -182,6 +182,37 @@ describe('missing handler', () => {
     expect(load.mock.calls.filter(([locale]) => locale === 'ja').length).toBeGreaterThanOrEqual(2)
   })
 
+  it('still retries by itself when one language timed out and the other failed to import', async () => {
+    const mod = await freshI18n()
+    await mod.setLocale('ja')
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const { OptionalModuleError } = await import('@/utils/retryableModule')
+    const real = bundles.loadPluginConsentMessages
+    let first = true
+    const load = vi.spyOn(bundles, 'loadPluginConsentMessages').mockImplementation((locale) => {
+      if (locale === 'ja') return Promise.reject(new OptionalModuleError(new Error('import failed'), true))
+      if (first) {
+        first = false
+        return Promise.reject(new OptionalModuleError('Optional module loading timed out', false))
+      }
+      return real(locale)
+    })
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      t(mod)(PROBE)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(loaded(mod, 'zh-CN')).toBe(false)
+      await vi.advanceTimersByTimeAsync(10_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    // The fallback words recover; the shown text follows them.
+    await vi.waitFor(() => expect(loaded(mod, 'zh-CN')).toBe(true))
+    expect(t(mod)(PROBE)).toBe(words('zh-CN'))
+    expect(load.mock.calls.filter(([locale]) => locale === 'zh-CN').length).toBeGreaterThanOrEqual(2)
+  })
+
   it('does not try a failed import again by itself: only a reload recovers it', async () => {
     const mod = await freshI18n()
     await mod.setLocale('ja')
