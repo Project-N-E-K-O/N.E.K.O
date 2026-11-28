@@ -602,3 +602,17 @@ def test_a_task_started_after_another_install_finished_does_nothing(uv, plugin_d
     asyncio.run(deps._execute(task, install=False))
 
     assert task.state == "completed" and len(uv.commands) == commands
+
+
+@pytest.mark.parametrize("damage", ["missing", "garbled"])
+def test_an_unreadable_declaration_is_not_reported_as_installed(uv, plugin_dir, damage):
+    if damage == "missing":
+        (plugin_dir / "pyproject.toml").unlink()
+    else:
+        (plugin_dir / "pyproject.toml").write_text("[project\nname = ", encoding="utf-8")
+    task = deps._Task("demo", plugin_dir)
+
+    asyncio.run(deps._execute(task, install=False))
+
+    assert task.state == "failed" and task.error_code == "lock_invalid"
+    assert uv.commands == []

@@ -291,6 +291,16 @@ async def _prepare_runtime(task: _Task, timeout: float) -> ToolRuntime:
         raise _Failure("canceled" if exc.code == "canceled" else "tools_failed", _redact(exc.detail)) from exc
 
 
+def _require_declaration(plugin_dir: Path) -> None:
+    """pyproject.toml exists and parses, as _snapshot requires; else lock_invalid."""
+    try:
+        declaration = load_pyproject_toml(plugin_dir)
+    except (OSError, ValueError) as exc:
+        raise _Failure("lock_invalid", f"pyproject.toml cannot be read: {exc}") from exc
+    if declaration is None:
+        raise _Failure("lock_invalid", "pyproject.toml is missing")
+
+
 def _precheck(task: _Task) -> None:
     """Refuse before any tool is prepared or run: not lock-installable, or non-index sources."""
     if not lock_install_applies(task.plugin_dir):
@@ -493,6 +503,10 @@ async def _refresh_registry(plugin_id: str) -> None:
 async def _execute(task: _Task, *, install: bool) -> None:
     try:
         if not await asyncio.to_thread(dependencies_pending, task.plugin_dir):
+            # dependencies_pending() reads an unreadable or missing
+            # pyproject.toml as "nothing pending": say so rather than report
+            # an install that never happened.
+            await asyncio.to_thread(_require_declaration, task.plugin_dir)
             # Another request installed them between this one's check and its
             # task starting: nothing to plan, download or swap again.
             task.state, task.phase = "completed", None
