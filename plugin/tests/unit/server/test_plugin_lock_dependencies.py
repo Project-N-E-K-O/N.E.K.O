@@ -616,3 +616,48 @@ def test_an_unreadable_declaration_is_not_reported_as_installed(uv, plugin_dir, 
 
     assert task.state == "failed" and task.error_code == "lock_invalid"
     assert uv.commands == []
+
+
+@pytest.mark.parametrize("damage", ["missing", "garbled"])
+def test_status_and_request_report_an_unreadable_declaration_as_pending(uv, plugin_dir, damage):
+    if damage == "missing":
+        (plugin_dir / "pyproject.toml").unlink()
+    else:
+        (plugin_dir / "pyproject.toml").write_text("[project\nname = ", encoding="utf-8")
+
+    status = asyncio.run(deps.get_dependency_status("demo"))
+    requested = asyncio.run(deps.request_dependency_install("demo"))
+
+    # pending stays true, so the start gate opens the dialog instead of starting the plugin.
+    for result in (status, requested):
+        assert result["pending"] is True
+        assert result["state"] == "failed" and result["error_code"] == "lock_invalid"
+    assert "demo" not in deps._tasks and uv.commands == []
+
+
+def test_a_lock_removed_before_the_task_runs_is_not_reported_as_installed(uv, plugin_dir):
+    # The request saw "pending"; then uv.lock went away before the task ran.
+    (plugin_dir / "uv.lock").unlink()
+    task = deps._Task("demo", plugin_dir)
+
+    asyncio.run(deps._execute(task, install=False))
+
+    assert task.state == "failed" and task.error_code == "not_applicable"
+    assert uv.commands == []
+
+
+def test_a_failure_publishes_its_reason_before_the_failed_state(uv, plugin_dir, monkeypatch):
+    seen: list[tuple[object, object]] = []
+
+    class Recording(deps._Task):
+        def __setattr__(self, name, value):
+            if name == "state" and value == "failed":
+                seen.append((self.error_code, self.error_detail))
+            super().__setattr__(name, value)
+
+    monkeypatch.setattr(deps, "_precheck", lambda _task: (_ for _ in ()).throw(deps._Failure("network", "offline")))
+    task = Recording("demo", plugin_dir)
+
+    asyncio.run(deps._execute(task, install=False))
+
+    assert seen == [("network", "offline")]

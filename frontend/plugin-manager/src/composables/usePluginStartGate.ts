@@ -71,14 +71,20 @@ export function usePluginStartGate() {
   /**
    * A plugin that ships uv.lock instead of vendor/ installs its Python
    * dependencies first, after the user confirms the list. False when the
-   * dialog was closed before they were installed. A failed status read never
-   * blocks: the start itself then reports what is wrong.
+   * dialog was closed before they were installed. A failed or slow status read
+   * never blocks: the start itself then reports what is wrong.
    */
   async function ensureDependencies(pluginId: string) {
     let pending = false
     try {
       // Silent: this probe runs before every manual start; the start reports real problems.
-      pending = (await getPythonDependencies(pluginId, { suppressErrorMessage: true })).pending === true
+      // Bounded like the permission reads: a slow server never holds the
+      // start; the server's own start gate still refuses a pending plugin.
+      const status = await withTimeout(
+        getPythonDependencies(pluginId, { suppressErrorMessage: true }),
+        START_REVIEW_TIMEOUT_MS,
+      )
+      pending = status?.pending === true
     } catch {
       return true
     }

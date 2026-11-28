@@ -301,6 +301,27 @@ def _require_declaration(plugin_dir: Path) -> None:
         raise _Failure("lock_invalid", "pyproject.toml is missing")
 
 
+def _declaration_failure(plugin_id: str, plugin_dir: Path) -> dict[str, object] | None:
+    """A lock-installable plugin whose pyproject.toml is missing or unreadable.
+
+    dependencies_pending() cannot tell what such a plugin needs and reads it
+    as "nothing pending"; reported as lock_invalid instead, so the start gate
+    never takes it for installed.
+    """
+    try:
+        if not lock_install_applies(plugin_dir):
+            return None
+        _require_declaration(plugin_dir)
+    except _Failure as exc:
+        return {
+            "plugin_id": plugin_id, "state": "failed", "pending": True,
+            "error_code": exc.code, "error_detail": exc.detail,
+        }
+    except OSError:
+        return None
+    return None
+
+
 def _precheck(task: _Task) -> None:
     """Refuse before any tool is prepared or run: not lock-installable, or non-index sources."""
     if not lock_install_applies(task.plugin_dir):
@@ -507,6 +528,10 @@ async def _execute(task: _Task, *, install: bool) -> None:
             # pyproject.toml as "nothing pending": say so rather than report
             # an install that never happened.
             await asyncio.to_thread(_require_declaration, task.plugin_dir)
+            if not await asyncio.to_thread(lock_install_applies, task.plugin_dir):
+                # uv.lock went away (or a vendor/ was shipped) since the
+                # request: nothing was installed, so never report it was.
+                raise _Failure("not_applicable", "The plugin has no uv.lock, or ships its own vendor/")
             # Another request installed them between this one's check and its
             # task starting: nothing to plan, download or swap again.
             task.state, task.phase = "completed", None
@@ -537,17 +562,20 @@ async def _execute(task: _Task, *, install: bool) -> None:
         task.phase = "verifying"
         await _refresh_registry(task.plugin_id)
         task.state, task.phase = "completed", None
+    # The reason is written before "failed" is published: a status read
+    # (as_dict reads the state first) never sees failed without its reason.
     except _Failure as exc:
-        task.state, task.phase = "failed", None
         task.error_code, task.error_detail = exc.code, exc.detail
+        task.state, task.phase = "failed", None
         logger.warning("plugin dependency install failed plugin_id={} code={}", task.plugin_id, exc.code)
     except asyncio.CancelledError:
         task.cancel.set()
-        task.state, task.phase, task.error_code, task.error_detail = "failed", None, "canceled", None
+        task.error_code, task.error_detail = "canceled", None
+        task.state, task.phase = "failed", None
         raise
     except Exception as exc:
-        task.state, task.phase = "failed", None
         task.error_code, task.error_detail = "internal_error", _redact(f"{type(exc).__name__}: {exc}")
+        task.state, task.phase = "failed", None
         logger.exception("plugin dependency install failed unexpectedly plugin_id={}", task.plugin_id)
 
 
@@ -558,7 +586,13 @@ async def _execute(task: _Task, *, install: bool) -> None:
 def _status_for(plugin_id: str, plugin_dir: Path) -> dict[str, object]:
     with _tasks_lock:
         task = _tasks.get(plugin_id)
-    if task is not None and task.plugin_dir == plugin_dir:
+    active = task is not None and task.plugin_dir == plugin_dir
+    if not active or task.runner is None or task.runner.done():
+        invalid = _declaration_failure(plugin_id, plugin_dir)
+        if invalid is not None:
+            return invalid
+    if active:
+        assert task is not None
         return {**task.as_dict(), "pending": dependencies_pending(plugin_dir)}
     return {"plugin_id": plugin_id, "state": None, "pending": dependencies_pending(plugin_dir)}
 
@@ -592,7 +626,8 @@ async def request_dependency_install(plugin_id: str, *, confirm_lock_sha256: str
             return task.as_dict()
     pending = await asyncio.to_thread(dependencies_pending, plugin_dir)
     if not pending:
-        return {"plugin_id": plugin_id, "state": None, "pending": False}
+        invalid = await asyncio.to_thread(_declaration_failure, plugin_id, plugin_dir)
+        return invalid or {"plugin_id": plugin_id, "state": None, "pending": False}
     if await asyncio.to_thread(_plugin_running, plugin_id):
         # It runs on its vendor/ right now: never swap it underneath. Said as
         # such, so the dialog does not take it for installed and start it.

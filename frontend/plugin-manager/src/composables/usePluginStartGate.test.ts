@@ -238,6 +238,17 @@ describe('dependencies locked in uv.lock', () => {
     expect(pluginStore.start).toHaveBeenCalledWith('demo')
   })
 
+  it('a slow status read is given up after the same short time as the permission reads', async () => {
+    vi.useFakeTimers()
+    pluginsApi.getPythonDependencies.mockReturnValue(new Promise(() => {}))
+    const started = usePluginStartGate().startWithReview('demo')
+    await vi.advanceTimersByTimeAsync(START_REVIEW_TIMEOUT_MS)
+
+    expect(await started).toBe(true)
+    expect(pluginStore.start).toHaveBeenCalledWith('demo')
+    expect(usePluginDependencyInstall().active).toBeNull()
+  })
+
   it('the probe is silent: it runs before every manual start', async () => {
     pluginsApi.getPythonDependencies.mockResolvedValue({ plugin_id: 'demo', state: null, pending: false })
     await usePluginStartGate().startWithReview('demo')
