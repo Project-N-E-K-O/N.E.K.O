@@ -377,10 +377,27 @@ def _resolve_local_ref(ref: str, root: dict[str, Any]) -> dict[str, Any] | None:
 
 
 _SCHEMA_FLATTEN_MAX_STEPS = 256
+_SCHEMA_MAX_SERIALIZED_NODES = 16_384
 _SCHEMA_LITERAL_KEYS = frozenset({"enum", "const", "default", "examples"})
 _SCHEMA_MAP_KEYS = frozenset({"properties", "patternProperties", "$defs", "definitions", "dependentSchemas"})
 _UNSAFE_FLATTENED_REF_EXACT = frozenset({"#/allOf", "#/anyOf", "#/oneOf", "#/properties"})
 _UNSAFE_FLATTENED_REF_PREFIXES = ("#/allOf/", "#/anyOf/", "#/oneOf/", "#/properties/")
+
+
+def _within_serialized_node_limit(value: Any, *, max_nodes: int = _SCHEMA_MAX_SERIALIZED_NODES) -> bool:
+    """Return True if the expanded JSON tree size (without DAG deduplication) stays bounded."""
+    stack: list[Any] = [value]
+    nodes = 0
+    while stack:
+        cur = stack.pop()
+        nodes += 1
+        if nodes > max_nodes:
+            return False
+        if isinstance(cur, dict):
+            stack.extend(cur.values())
+        elif isinstance(cur, list):
+            stack.extend(cur)
+    return True
 
 
 def _references_dropped_combinator(value: Any, *, max_nodes: int = 4096) -> bool:
@@ -413,10 +430,19 @@ def _references_dropped_combinator(value: Any, *, max_nodes: int = 4096) -> bool
                     or ref.startswith(_UNSAFE_FLATTENED_REF_PREFIXES)
                 ):
                     return True
+                # Push $defs/definitions first so LIFO pops and scans active properties before large def tables.
+                deferred: list[tuple[Any, bool]] = []
+                priority: list[tuple[Any, bool]] = []
                 for key, child in cur.items():
                     if key in _SCHEMA_LITERAL_KEYS or not isinstance(child, (dict, list)):
                         continue
-                    stack.append((child, key in _SCHEMA_MAP_KEYS))
+                    item = (child, key in _SCHEMA_MAP_KEYS)
+                    if key in ("$defs", "definitions"):
+                        deferred.append(item)
+                    else:
+                        priority.append(item)
+                stack.extend(deferred)
+                stack.extend(priority)
         else:
             for item in cur:
                 if isinstance(item, (dict, list)):
@@ -603,7 +629,7 @@ def _schema(entry: dict[str, Any]) -> dict[str, Any]:
         for extra_key in ("$defs", "definitions", "additionalProperties", "patternProperties", "description", "title"):
             if extra_key in schema:
                 flattened[extra_key] = schema[extra_key]
-        if _references_dropped_combinator(flattened):
+        if not _within_serialized_node_limit(flattened) or _references_dropped_combinator(flattened):
             if schema.get("type") == "object":
                 return schema
             return {"type": "object", "properties": {}}

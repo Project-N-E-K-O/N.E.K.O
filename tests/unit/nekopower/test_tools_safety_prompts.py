@@ -1615,16 +1615,33 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
     assert catchall["properties"]["mode"] == {}
 
     # 8) Wrapper value flags (sudo -u) still detect destructive rm, while command -v query mode does not,
-    #    and GNU env optional signal flags (--ignore-signal without =) do not consume the following command.
+    #    GNU env optional signal flags (--ignore-signal) do not consume the command, and env -S expands its operand.
     assert is_destructive_command('sudo -u root rm -rf "$HOME"', shell="bash") is not None
     assert is_destructive_command('env --ignore-signal rm -rf "$HOME"', shell="bash") is not None
+    assert is_destructive_command("env -S 'rm -rf \"${HOME}\"'", shell="bash") is not None
+    assert is_destructive_command("env --split-string='rm -rf \"${HOME}\"'", shell="bash") is not None
     assert is_destructive_command("command -v rm -rf /", shell="bash") is None
 
-    # 9) Direction-2 edit_file preserves JSON control/quote/backslash \\uXXXX escapes in replacement text.
+    # 9) Direction-2 edit_file preserves JSON control/quote/backslash \\uXXXX escapes and decodes UTF-16 surrogate pairs.
     jfile = tmp_path / "ctrl.json"
     jfile.write_text('{"x":"é"}\n', encoding="utf-8")
     edit_file(jfile, r'{"x":"\u00e9"}', r'{"x":"\u000a"}', replace_all=False)
     assert jfile.read_text(encoding="utf-8") == r'{"x":"\u000a"}' + "\n"
+    emoji_file = tmp_path / "emoji.json"
+    emoji_file.write_text('{"e":"😀"}\n', encoding="utf-8")
+    edit_file(emoji_file, r'{"e":"\ud83d\ude00"}', r'{"e":"\ud83d\ude01"}', replace_all=False)
+    assert emoji_file.read_text(encoding="utf-8") == '{"e":"😁"}\n'
+
+    # 9b) Exponential DAG property intersection falls back cleanly instead of exploding json.dumps().
+    exp_defs: dict[str, Any] = {"B0": {"type": "object", "properties": {"p": {"allOf": [{"minimum": 0}]}}}}
+    for i in range(1, 20):
+        exp_defs[f"B{i}"] = {
+            "properties": {"p": {"allOf": [{"minimum": i}]}},
+            "allOf": [{"$ref": f"#/$defs/B{i - 1}"}, {"$ref": f"#/$defs/B{i - 1}"}],
+        }
+    exp_raw = {"type": "object", "$defs": exp_defs, "allOf": [{"$ref": "#/$defs/B19"}]}
+    exp_expected = copy.deepcopy(exp_raw)
+    assert _schema({"input_schema": exp_raw}) == exp_expected
 
     # 10) Failed unregister during MCP router tool update keeps old details pending so next sync retries.
     from types import SimpleNamespace

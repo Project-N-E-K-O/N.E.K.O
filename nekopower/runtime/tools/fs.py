@@ -788,6 +788,10 @@ def _try_unicode_escape_edit(
                 return EditOutcome("".join(pieces), len(matches), "unicode_escape")
     # Direction 2: model passed \uXXXX escapes, file contains literal Unicode chars.
     if "\\u" in old and _UNICODE_ESCAPE_RE.search(old):
+        pair_or_single_re = re.compile(
+            r"\\u([dD][89aAbB][0-9a-fA-F]{2})\\u([dD][c-fC-F][0-9a-fA-F]{2})|\\u([0-9a-fA-F]{4})"
+        )
+
         def _unescape_unicode_parity(text: str, *, preserve_syntax_escapes: bool = False) -> str:
             def _repl(match: re.Match[str]) -> str:
                 backslashes = 0
@@ -797,12 +801,19 @@ def _try_unicode_escape_edit(
                     idx -= 1
                 if backslashes % 2 == 1:
                     return match.group(0)
-                codepoint = int(match.group(1), 16)
+                if match.group(1) is not None and match.group(2) is not None:
+                    hi = int(match.group(1), 16)
+                    lo = int(match.group(2), 16)
+                    return chr(0x10000 + ((hi - 0xD800) << 10) + (lo - 0xDC00))
+                codepoint = int(match.group(3), 16)
+                if 0xD800 <= codepoint <= 0xDFFF:
+                    # Never emit lone surrogates that fail strict UTF-8 encoding.
+                    return match.group(0)
                 if preserve_syntax_escapes and (codepoint < 0x20 or codepoint in (0x22, 0x5C, 0x7F)):
                     return match.group(0)
                 return chr(codepoint)
 
-            return _UNICODE_ESCAPE_RE.sub(_repl, text)
+            return pair_or_single_re.sub(_repl, text)
 
         unescaped_old = _unescape_unicode_parity(old)
         if unescaped_old != old:

@@ -179,10 +179,8 @@ _WRAPPER_VALUE_FLAGS: dict[str, frozenset[str]] = {
         {
             "-u",
             "-C",
-            "-S",
             "--unset",
             "--chdir",
-            "--split-string",
         }
     ),
 }
@@ -223,9 +221,11 @@ def _is_broad_delete_target(raw_target: str, resolved_home: str | None) -> bool:
     return False
 
 
-def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None) -> bool:
+def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None, *, posix: bool = True) -> bool:
     if not tokens:
         return False
+    tokens = list(tokens)
+    split_budget = 4
     idx = 0
     while idx < len(tokens):
         tok = tokens[idx]
@@ -249,6 +249,30 @@ def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None) -> 
                 ):
                     # ``command -v`` / ``command -V`` only queries command resolution.
                     return False
+                if wrapper == "env" and split_budget > 0:
+                    split_arg: str | None = None
+                    consume = 0
+                    if next_tok in ("-S", "--split-string"):
+                        if idx + 1 < len(tokens):
+                            split_arg = tokens[idx + 1]
+                            consume = 2
+                    elif next_tok.startswith("--split-string="):
+                        split_arg = next_tok.split("=", 1)[1]
+                        consume = 1
+                    elif next_tok.startswith("-") and not next_tok.startswith("--") and "S" in next_tok[1:]:
+                        s_pos = next_tok.index("S", 1)
+                        tail = next_tok[s_pos + 1 :]
+                        if tail:
+                            split_arg = tail
+                            consume = 1
+                        elif idx + 1 < len(tokens):
+                            split_arg = tokens[idx + 1]
+                            consume = 2
+                    if split_arg is not None:
+                        split_budget -= 1
+                        expanded = _split_segment_tokens(split_arg, posix=posix)
+                        tokens = [*tokens[:idx], *expanded, *tokens[idx + consume :]]
+                        continue
                 if next_tok in value_flags:
                     idx += 2
                     continue
@@ -328,7 +352,9 @@ def _destructive_rm_reason(command: str, *, shell: str | None = None) -> str | N
             stripped = segment.strip()
             if not stripped:
                 continue
-            if _segment_is_destructive_rm(_split_segment_tokens(stripped, posix=posix_mode), resolved_home):
+            if _segment_is_destructive_rm(
+                _split_segment_tokens(stripped, posix=posix_mode), resolved_home, posix=posix_mode
+            ):
                 return "recursive force deletion targeting root, drive, home, or wildcard"
     return None
 

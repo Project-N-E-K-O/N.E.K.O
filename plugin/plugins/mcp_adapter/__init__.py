@@ -2488,7 +2488,10 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
            connection stalls; roll back unconfirmed registrations
         """
         if self._route_engine:
-            await self._route_engine.register_server_tools(server_name, client)
+            if hasattr(self._route_engine, "sync_server_tools"):
+                await self._route_engine.sync_server_tools(server_name, client)
+            else:
+                await self._route_engine.register_server_tools(server_name, client)
         async with self._chat_tools_lock:
             await self._confirm_pending_chat_tools_locked(server_name)
 
