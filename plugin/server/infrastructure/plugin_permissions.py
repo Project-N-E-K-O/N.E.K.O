@@ -152,11 +152,12 @@ LEGACY_DENIED = "legacy_denied"
 # approved, possibly with no permission at all (e.g. an incomplete analysis);
 # it grants nothing by itself. Never set together with LEGACY_DENIED.
 LEGACY_APPROVED = "legacy_approved"
-# Set next to LEGACY_DENIED while the user has granted a permission of the
-# plugin here (decide; dropped again when decide / clear leave none
-# granted): the whole-plugin decision no longer reads denied,
-# while the permissions LEGACY_DENIED covers still do. Cleared with the other
-# markers by the next consent flow decision.
+# Set next to LEGACY_DENIED once the user grants a permission of the plugin
+# here (decide): the whole-plugin decision no longer reads denied, while the
+# permissions LEGACY_DENIED covers still do. Dropped again only when decide /
+# clear change a permission that was granted and none is granted afterwards;
+# grants dropped by a source change keep it. Cleared with the other markers
+# by the next consent flow decision.
 LEGACY_DENIAL_SUPERSEDED = "legacy_denial_superseded"
 _PLUGIN_MARKERS = (LEGACY_DENIED, LEGACY_APPROVED, LEGACY_DENIAL_SUPERSEDED)
 
@@ -830,8 +831,8 @@ class PluginPermissionStore:
 
         The decision replaces any previous one, including an imported
         ``legacy_any`` grant. A grant marks a ``legacy_denied`` record
-        ``LEGACY_DENIAL_SUPERSEDED``; a refusal that leaves no permission
-        granted removes that mark again.
+        ``LEGACY_DENIAL_SUPERSEDED``; refusing a permission that was granted,
+        when no other permission stays granted, removes that mark again.
         """
         if not plugin_id:
             raise ValueError("plugin_id is required")
@@ -897,8 +898,8 @@ class PluginPermissionStore:
         :meth:`decide`. An id outside the vocabulary is accepted only when the
         record already holds it (e.g. an id the vocabulary has since
         dropped), and its entry is removed. Like a refusal in :meth:`decide`,
-        a clear that leaves no permission granted removes
-        ``LEGACY_DENIAL_SUPERSEDED``.
+        clearing a permission that was granted, when no other permission
+        stays granted, removes ``LEGACY_DENIAL_SUPERSEDED``.
         """
         known_id = normalize_permission(permission_id)
         if known_id is None and not (isinstance(permission_id, str) and permission_id):
