@@ -1706,7 +1706,7 @@ def test_agent_uvicorn_config_bounds_connection_drain_so_browser_kill_timer_fire
     root = Path(__file__).resolve().parents[2]
     # Verify both multiprocess launcher and direct __main__ entry set timeout_graceful_shutdown.
     for rel_path, func_name in (
-        ("launcher_core/runtime.py", "run_agent_server"),
+        ("launcher_core/_runtime_servers.py", "run_agent_server"),
         ("app/agent_server/__main__.py", None),
     ):
         tree = ast.parse((root / rel_path).read_text(encoding="utf-8"))

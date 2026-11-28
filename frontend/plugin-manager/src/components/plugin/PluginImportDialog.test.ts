@@ -7,6 +7,7 @@ import { uploadPluginPackage, planPluginInstall, installPluginPackage, discardUp
 const notify = vi.hoisted(() => ({ success: vi.fn(), warning: vi.fn(), error: vi.fn(), info: vi.fn() }))
 const confirm = vi.hoisted(() => vi.fn())
 vi.mock('element-plus', () => ({ ElMessage: notify, ElMessageBox: { confirm } }))
+vi.mock('@/i18n', () => ({ messageKeyReady: vi.fn(async (key: string) => key) }))
 vi.mock('vue-i18n', () => ({ useI18n: () => ({ t: (key: string, params?: unknown) => key + (params ? JSON.stringify(params) : '') }) }))
 vi.mock('@/utils/request', () => ({ formatHttpError: (error: unknown) => String(error) }))
 vi.mock('@/api/pluginCli', () => ({ uploadPluginPackage: vi.fn(), planPluginInstall: vi.fn(), installPluginPackage: vi.fn(), discardUploadedPluginPackage: vi.fn() }))

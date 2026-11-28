@@ -798,7 +798,7 @@ def test_server_shutdown_hooks_wire_warm_pool_and_decision_cleanup():
         "app/main_server/__init__.py",
         "app/memory_server/runtime.py",
         "app/agent_server/api_runtime.py",
-        "launcher_core/runtime.py",
+        "launcher_core/_runtime_servers.py",
     ):
         src = (root / rel).read_text(encoding="utf-8")
         assert "close_warm_chat_llms" in src, f"{rel} missing close_warm_chat_llms"
@@ -842,7 +842,7 @@ def test_server_shutdown_hooks_wire_warm_pool_and_decision_cleanup():
         assert "deadline_monotonic" in kw_names, f"{fn_name} step() must pass explicit deadline_monotonic"
 
     # Merged-mode teardown warnings must use _teardown_print so BrokenPipeError cannot abort cleanup.
-    launcher_src = (root / "launcher_core/runtime.py").read_text(encoding="utf-8")
+    launcher_src = (root / "launcher_core/_runtime_servers.py").read_text(encoding="utf-8")
     assert '_teardown_print(f"[Merged] Warning: failed to close llm_warm_pool:' in launcher_src
     assert '_teardown_print(f"[Merged] Warning: failed to close decision_http_client:' in launcher_src
 

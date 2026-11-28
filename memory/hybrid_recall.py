@@ -1198,7 +1198,7 @@ def _tag_tier(
     # filtering entirely, so user-disputed negatively scored reflections still reach recall_memory
     # and inject original text into context against system-prompt bans.
     #
-    # Stage-2 signal pool (memory/facts.py:_aload_signal_targets) already does this
+    # Stage-2 signal pool (memory/facts/signals.py:_aload_signal_targets) already does this
     # (``'score': evidence_score(r, now)`` at assembly); filtering there always
     # worked. Align semantics here so both recall surfaces agree.
     #

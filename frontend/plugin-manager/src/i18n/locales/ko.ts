@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/ko'
 import modelApiMessages from '../model-api/ko'
 import modelBindingsMessages from '../model-bindings/ko'
 import marketFeedbackMessages from '../market-feedback/ko'
@@ -9,7 +8,6 @@ import powerMessages from '../power/ko'
  * 한국어 언어 팩
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: '사이드바 펼치기',
     dashboard: '대시보드',
     plugins: '플러그인 관리',
+    privacy: '개인정보',
     metrics: '성능 지표',
     logs: '로그',
     runs: '실행 기록',
