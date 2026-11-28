@@ -25,6 +25,7 @@ from __future__ import annotations
 
 import asyncio
 import codecs
+import contextlib
 import hashlib
 import io
 import os
@@ -450,11 +451,10 @@ def _read_stream_window(
                         any_line_truncated = True
                     selected.append((total, clean))
             finally:
-                # Detach so closing the wrapper does not close raw_handle prematurely.
-                try:
+                # Detach so closing the wrapper does not close raw_handle prematurely;
+                # ignore ValueError when the wrapper is already detached or closed.
+                with contextlib.suppress(ValueError):
                     bounded_text.detach()
-                except ValueError:
-                    pass
         except UnicodeDecodeError as exc:
             raise ToolError(f'cannot read "{display}": invalid {encoding} text') from exc
     if not truncated and offset > total and not (total == 0 and offset == 1):
