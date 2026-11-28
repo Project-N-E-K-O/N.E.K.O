@@ -1688,3 +1688,12 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
     # Second sync with identical t_v2 retries unregister, succeeds, and registers t_v2.
     assert await engine.sync_server_tools("s", SimpleNamespace(tools=[t_v2])) == 1
     assert registered_schemas[-1] == t_v2.input_schema
+
+    # JSON-aware equality distinguishes const False from const 0 during sync updates.
+    unreg_results.extend([True, True])
+    t_false = MCPTool(name="demo", description="d", input_schema={"type": "object", "properties": {"v": {"const": False}}}, server_name="s")
+    t_zero = MCPTool(name="demo", description="d", input_schema={"type": "object", "properties": {"v": {"const": 0}}}, server_name="s")
+    assert await engine.sync_server_tools("s", SimpleNamespace(tools=[t_false])) == 1
+    assert await engine.sync_server_tools("s", SimpleNamespace(tools=[t_zero])) == 1
+    assert registered_schemas[-1]["properties"]["v"]["const"] == 0
+    assert type(registered_schemas[-1]["properties"]["v"]["const"]) is int

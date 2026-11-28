@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 from typing import TYPE_CHECKING, Callable, Awaitable, Optional
 
 from plugin.sdk.adapter import Ok, Result, TransportError
@@ -20,6 +21,39 @@ if TYPE_CHECKING:
 # Tool registration callback type: (tool_id, display_name, description, schema, server_name, tool_name)
 ToolRegisterCallback = Callable[[str, str, str, Optional[dict], str, str], Awaitable[bool]]
 ToolUnregisterCallback = Callable[[str], Awaitable[bool]]
+
+
+def _json_equal(
+    left: object,
+    right: object,
+    _seen: set[tuple[int, int]] | None = None,
+) -> bool:
+    """JSON-aware structural equality distinguishing booleans from numbers (``False != 0``)."""
+    if left is right:
+        return True
+    if isinstance(left, bool) != isinstance(right, bool):
+        return False
+    if isinstance(left, dict) and isinstance(right, dict):
+        if left.keys() != right.keys():
+            return False
+        if _seen is None:
+            _seen = set()
+        pair = (id(left), id(right))
+        if pair in _seen:
+            return True
+        _seen.add(pair)
+        return all(_json_equal(left[k], right[k], _seen) for k in left)
+    if isinstance(left, list) and isinstance(right, list):
+        if len(left) != len(right):
+            return False
+        if _seen is None:
+            _seen = set()
+        pair = (id(left), id(right))
+        if pair in _seen:
+            return True
+        _seen.add(pair)
+        return all(_json_equal(a, b, _seen) for a, b in zip(left, right))
+    return left == right
 
 
 class MCPRouteEngine:
@@ -125,7 +159,7 @@ class MCPRouteEngine:
             tool_details = {
                 "name": tool.name,
                 "description": tool.description,
-                "schema": tool.input_schema,
+                "schema": copy.deepcopy(tool.input_schema),
                 "server": server_name,
             }
 
@@ -210,7 +244,7 @@ class MCPRouteEngine:
             tool_details = {
                 "name": tool.name,
                 "description": tool.description,
-                "schema": tool.input_schema,
+                "schema": copy.deepcopy(tool.input_schema),
                 "server": server_name,
             }
             if tool_id in self._tool_index:
@@ -222,7 +256,7 @@ class MCPRouteEngine:
                         tool.name,
                     )
                     continue
-                if self._tool_details.get(tool_id) == tool_details:
+                if _json_equal(self._tool_details.get(tool_id), tool_details):
                     continue
                 unregister_ok = True
                 if self._on_tool_unregister:
