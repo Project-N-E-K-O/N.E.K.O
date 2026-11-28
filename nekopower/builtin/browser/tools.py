@@ -99,6 +99,10 @@ CLOSED_BY_USER = (
     "The browser was closed by the user. Nothing was done. Call the tool again when you still need the browser: "
     "the user is then asked whether it may be opened again."
 )
+NO_LONGER_OPEN = (
+    "The browser is no longer open. Nothing was done. Call the tool again when you still need the browser: "
+    "the user is then asked before it is opened."
+)
 _STOPPED_TAKING_INPUT = "the page stopped taking input (it opened a dialog, or closed)"
 _NOT_PRESSED = f"was NOT pressed: {_STOPPED_TAKING_INPUT} before the key could be sent."
 _NOT_COMPLETED = f"was NOT completed: {_STOPPED_TAKING_INPUT} before the button was pressed and released."
@@ -154,6 +158,7 @@ class BrowserTools:
         *,
         refused: Callable[[], str | None] | None = None,
         reopen_agreement: int | None = None,
+        require_open: bool = False,
     ) -> BuiltinOutcome:
         """Carry out one call and return its answer; failures come back as text for the model.
 
@@ -161,6 +166,9 @@ class BrowserTools:
         it is not to be carried out after all, or None. ``reopen_agreement``
         is the user's agreement to this call opening a browser they closed
         (``reopen_agreed``); without it such a browser stays closed.
+        ``require_open`` is set when permission was granted only to reuse an
+        already-open visible browser window: if no such window is open when
+        the call's turn comes, it does not start or attach a browser.
         """
         handler = self._handlers.get(tool_name[len(TOOL_PREFIX) :] if tool_name.startswith(TOOL_PREFIX) else "")
         if handler is None:
@@ -174,6 +182,8 @@ class BrowserTools:
                 # came without their agreement (the browser was closed after
                 # the host looked, or the agreement is another call's).
                 return BuiltinOutcome(False, CLOSED_BY_USER)
+            if require_open and not self._session.has_open_window:
+                return BuiltinOutcome(False, NO_LONGER_OPEN)
             try:
                 await self._session.start()
                 outcome = await handler(arguments)
@@ -257,6 +267,10 @@ class BrowserTools:
     def shows_a_window(self) -> bool:
         """Whether stopping the tasks leaves the browser as it is; see ``BrowserSession.shows_a_window``."""
         return self._session.shows_a_window
+
+    def has_open_window(self) -> bool:
+        """Whether a visible browser window is already open or attached; see ``BrowserSession.has_open_window``."""
+        return self._session.has_open_window
 
     # -- building answers --------------------------------------------------
 

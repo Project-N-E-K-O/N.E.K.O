@@ -244,6 +244,7 @@ const messages = {
         open_beside: 'NekoPower starts another familiar that can change files',
       },
       notes: {
+        browser: 'Asked once when opening or attaching a browser; an open window is reused without asking again, and each task asks at most once. Without a window, asked once per task.',
         plugin_entry: 'Each plugin has its own switch.',
         managed_delivery: 'Asked per recipient even when allowed.',
         other: 'Allowed without asking; can be set to ask every time or to deny.',

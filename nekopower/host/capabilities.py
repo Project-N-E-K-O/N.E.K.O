@@ -461,14 +461,15 @@ class CapabilityRegistry:
 
     async def run_builtin(
         self, capability: Capability, *, commission_id: str, arguments: dict[str, Any], reopen_agreement: Any = None,
-        still_allowed: Callable[[], bool] | None = None,
+        still_allowed: Callable[[], bool] | None = None, require_open: bool = False,
     ) -> BuiltinOutcome:
         """Carry out one call of a built-in tool through the provider.
 
         ``reopen_agreement`` is what the provider called the user's
         agreement to this call opening a browser they closed
         (``browser_reopen_agreed``); only a provider that gave one is handed
-        it back.
+        it back. ``require_open`` asks the provider not to start or attach a
+        new browser if an already-open visible window went away meanwhile.
         """
         if self._builtins is None:
             return BuiltinOutcome(False, "this capability is not offered by this process")
@@ -477,7 +478,20 @@ class CapabilityRegistry:
             options["still_allowed"] = still_allowed
         if reopen_agreement is not None:
             options["reopen_agreement"] = reopen_agreement
+        if require_open:
+            options["require_open"] = True
         return await self._builtins.run(capability, commission_id=commission_id, arguments=arguments, **options)
+
+    def browser_open_for_reuse(self) -> bool:
+        """Whether a visible browser window is already open or attached and ready to reuse. Must not block."""
+        probe = getattr(self._builtins, "browser_open_for_reuse", None)
+        if probe is None:
+            return False
+        try:
+            return bool(probe())
+        except Exception:  # noqa: BLE001 - not known: fall back to asking
+            logger.warning("asking whether a browser window is already open failed", exc_info=True)
+            return False
 
     def browser_closed_by_user(self) -> bool:
         """Whether the user closed the browser the built-in tools started and it has no window since. Must not block."""

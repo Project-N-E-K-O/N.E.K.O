@@ -192,11 +192,14 @@ class BuiltinToolProvider:
         arguments: dict[str, Any],
         reopen_agreement: int | None = None,
         still_allowed: Callable[[], bool] | None = None,
+        require_open: bool = False,
     ) -> BuiltinOutcome:
         """Carry out one call, rechecking authorization inside the device queue. Cancelling it stops work.
 
         ``reopen_agreement``: the user's agreement to this call opening a
         browser they closed (``browser_reopen_agreed``).
+        ``require_open``: refuse instead of starting or attaching a browser
+        if no visible window is still open when the call's turn comes.
         """
         group = capability.group
         ready, reason = self._ready(group or "")
@@ -206,7 +209,13 @@ class BuiltinToolProvider:
             return BuiltinOutcome(False, f"unknown tool {capability.tool_name}")
         if group == BUILTIN_GROUP_KEYBOARD_MOUSE:
             return await self._run_desktop(dict(arguments or {}), still_allowed)
-        return await self._run_browser(capability.tool_name, dict(arguments or {}), reopen_agreement, still_allowed)
+        return await self._run_browser(
+            capability.tool_name,
+            dict(arguments or {}),
+            reopen_agreement,
+            still_allowed,
+            require_open=require_open,
+        )
 
     async def _run_desktop(self, arguments: dict[str, Any], still_allowed: Callable[[], bool] | None = None) -> BuiltinOutcome:
         from nekopower.builtin.desktop import DesktopActionError, DesktopStopped
@@ -260,7 +269,7 @@ class BuiltinToolProvider:
 
     async def _run_browser(
         self, tool_name: str, arguments: dict[str, Any], reopen_agreement: int | None = None,
-        still_allowed: Callable[[], bool] | None = None,
+        still_allowed: Callable[[], bool] | None = None, *, require_open: bool = False,
     ) -> BuiltinOutcome:
         def still_on() -> str | None:
             # Asked when the call's turn has come: the browser may have been
@@ -289,12 +298,12 @@ class BuiltinToolProvider:
             while under_way := self._kills_under_way():
                 # Not stopped along with this call, should it be stopped.
                 await asyncio.wait(under_way)
-            if reopen_agreement is None:
-                outcome = await self.browser().call(tool_name, arguments, refused=still_on)
-            else:
-                outcome = await self.browser().call(
-                    tool_name, arguments, refused=still_on, reopen_agreement=reopen_agreement
-                )
+            options: dict[str, Any] = {"refused": still_on}
+            if reopen_agreement is not None:
+                options["reopen_agreement"] = reopen_agreement
+            if require_open:
+                options["require_open"] = True
+            outcome = await self.browser().call(tool_name, arguments, **options)
         finally:
             self._end(BUILTIN_GROUP_BROWSER)
         self._tell_window()
@@ -398,6 +407,10 @@ class BuiltinToolProvider:
         window, the user's own, one whose connection is lost, none at all.
         """
         return self._browser is not None and self._browser.shows_a_window()
+
+    def browser_open_for_reuse(self) -> bool:
+        """Whether a visible browser window is already open or attached and ready to reuse without asking again."""
+        return self._browser is not None and self._browser.has_open_window()
 
     def kill_browser(self) -> None:
         """Kill the browser this process started without waiting for anything. Blocking.

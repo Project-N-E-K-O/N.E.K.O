@@ -141,6 +141,14 @@ _START_TIMEOUT_SECONDS = 10.0
 # What a plugin's request for confirmation was answered with by a button of a
 # page, as the task agent that called the plugin is told it.
 CONFIRMATION_ANSWERS = {"yes": "Yes, go ahead.", "no": "No, do not do it."}
+_BROWSER_CLOSED_BY_USER = (
+    "The browser was closed by the user. Nothing was done. Call the tool again when you still need the browser: "
+    "the user is then asked whether it may be opened again."
+)
+_BROWSER_NO_LONGER_OPEN = (
+    "The browser is no longer open. Nothing was done. Call the tool again when you still need the browser: "
+    "the user is then asked before it is opened."
+)
 
 _SEARCH_TOOL_DEFINITION = {
     "name": SEARCH_TOOL,
@@ -204,6 +212,8 @@ class _Cleared:
     # Drops it when it has waited for its call long enough.
     expiry: asyncio.TimerHandle | None = None
     device_group: str | None = None
+    # True when ``auto`` allowed this call solely because a visible browser window was already open.
+    reused_open_browser: bool = False
 
 
 def _call_key(capability_id: str, arguments: dict[str, Any]) -> tuple[str, str]:
@@ -1171,6 +1181,7 @@ class CapabilityGateway:
 
     async def _permit(self, commission: Commission, capability: Capability) -> _Cleared:
         """Decide whether a call may be carried out, asking the user where the settings say so."""
+        is_browser = capability.kind == KIND_BUILTIN and capability.group == BUILTIN_GROUP_BROWSER
         decision = await self._permissions.check(
             commission.id,
             capability.permission,
@@ -1178,6 +1189,7 @@ class CapabilityGateway:
             scope=GrantScope(capability.kind, capability.group or capability.id),
             hold_once=True,
             detail={"tool": capability.tool_name, "capability": capability.id, "title": capability.title},
+            allow_on_auto=self._registry.browser_open_for_reuse if is_browser else None,
         )
         if not decision.allow:
             await self._ledger.append_event(
@@ -1185,7 +1197,7 @@ class CapabilityGateway:
             )
             reason = {DENIED_BY_SETTINGS: "settings", DENIED_BY_USER: "user"}.get(decision.reason, "no_approval")
             return _Cleared(refusal=_text(decision.reason or "permission denied", error=True), reason=reason)
-        if capability.kind == KIND_BUILTIN and capability.group == BUILTIN_GROUP_BROWSER:
+        if is_browser:
             try:
                 refusal, agreement = await self._ask_before_reopening(commission, capability, just_asked=decision.asked)
             except BaseException:
@@ -1193,7 +1205,7 @@ class CapabilityGateway:
                 raise
             return _Cleared(
                 refusal=refusal, agreement=agreement, reason="browser_reopen" if refusal else None,
-                grant_id=decision.grant_id,
+                grant_id=decision.grant_id, reused_open_browser=decision.reused and agreement is None,
             )
         return _Cleared(grant_id=decision.grant_id)
 
@@ -1223,6 +1235,15 @@ class CapabilityGateway:
         finally:
             self._permissions.release_grant(permitted.grant_id)
 
+    def _refuse_if_browser_closed(self, record: call_audit.Call) -> dict[str, Any] | None:
+        if self._registry.browser_open_for_reuse():
+            return None
+        if self._registry.browser_closed_by_user():
+            record.status, record.reason = "denied", "browser_reopen"
+            return _text(_BROWSER_CLOSED_BY_USER, error=True)
+        record.status, record.reason = "denied", "browser_closed"
+        return _text(_BROWSER_NO_LONGER_OPEN, error=True)
+
     async def _run_permitted(
         self, commission: Commission, capability: Capability, arguments: dict[str, Any],
         record: call_audit.Call, permitted: _Cleared,
@@ -1243,6 +1264,10 @@ class CapabilityGateway:
         if permitted.refusal is not None:
             record.status, record.reason = "denied", permitted.reason
             return permitted.refusal
+        if permitted.reused_open_browser:
+            closed = self._refuse_if_browser_closed(record)
+            if closed is not None:
+                return closed
 
         if capability.kind == KIND_BUILTIN:
             if permitted.agreement is not None:
@@ -1258,7 +1283,10 @@ class CapabilityGateway:
                     # (stopped, or the browser stayed in use by another
                     # task): the agreement ends with it.
                     self._registry.browser_reopen_agreement_over(permitted.agreement)
-            return await self._call_builtin(commission, capability, arguments, record, permitted.grant_id)
+            return await self._call_builtin(
+                commission, capability, arguments, record, permitted.grant_id,
+                require_open=permitted.reused_open_browser,
+            )
 
         async def run_created(run_id: str) -> None:
             await self._ledger.append_event(
@@ -1396,7 +1424,8 @@ class CapabilityGateway:
 
     async def _call_builtin(
         self, commission: Commission, capability: Capability, arguments: dict[str, Any],
-        record: call_audit.Call, grant_id: str | None, *, reopen_agreement: Any = None
+        record: call_audit.Call, grant_id: str | None, *, reopen_agreement: Any = None,
+        require_open: bool = False,
     ) -> dict[str, Any]:
         """Carry out one call of a built-in tool for a commission.
 
@@ -1433,6 +1462,10 @@ class CapabilityGateway:
             if not self._permissions.grant_active(grant_id):
                 record.status, record.reason = "denied", "settings"
                 return _text(DENIED_BY_SETTINGS, error=True)
+            if require_open:
+                closed = self._refuse_if_browser_closed(record)
+                if closed is not None:
+                    return closed
             keep = True
             try:
                 grant = self._by_commission.get(commission.id)
@@ -1441,6 +1474,7 @@ class CapabilityGateway:
                 outcome = await self._registry.run_builtin(
                     capability, commission_id=commission.id, arguments=arguments, reopen_agreement=reopen_agreement,
                     still_allowed=lambda: self._permissions.grant_active(grant_id),
+                    require_open=require_open,
                 )
             except asyncio.CancelledError:
                 # The device may have started. Its run returns the lease once the worker stops.
@@ -1451,6 +1485,9 @@ class CapabilityGateway:
             if not outcome.success and outcome.text == "permission denied":
                 keep = False
                 record.status, record.reason = "denied", "settings"
+            elif not outcome.success and outcome.text == _BROWSER_NO_LONGER_OPEN:
+                keep = False
+                record.status, record.reason = "denied", "browser_closed"
         finally:
             if self._leases is not None and group:
                 self._leases.finish_claim(group, commission.id, claim, keep=keep)

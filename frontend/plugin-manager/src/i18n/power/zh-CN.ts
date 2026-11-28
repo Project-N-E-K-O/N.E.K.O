@@ -237,6 +237,7 @@ const messages: PowerMessages = {
         open_beside: '喵能力另开会改文件的使魔',
       },
       notes: {
+        browser: '打开或接管浏览器时问一次，已打开的窗口复用不重问；一件委托最多问一次。不开窗口模式按每件委托问一次。',
         plugin_entry: '插件各有自己的开关。',
         managed_delivery: '即使允许，也按接收方询问。',
         other: '直接放行；可以改成每次都问或禁止。',

@@ -585,15 +585,15 @@ async def test_an_always_answer_that_cannot_be_saved_holds_for_this_request_only
     assert decision.allow and decision.asked
     assert any("browser" in r.getMessage() and "OSError" in r.getMessage() for r in caplog.records)
     assert await store.mode("browser") == before
-    # Kept as an answer of "once": it covers the rest of this run, not this session.
-    assert gate.run_grants("c1") == {("browser", None)} and not gate.session_grants("c1")
+    # Kept as an answer of "once": for the browser it covers this commission only, never saved.
+    assert gate.session_grants("c1") == {("browser", None)} and not gate.run_grants("c1")
     assert (await gate.check("c1", "browser")).allow and asked == ["c1"]
     assert (await gate.check("c2", "browser")).allow and asked == ["c1", "c2"]
 
     monkeypatch.undo()
     assert (await gate.check("c3", "browser")).allow and asked == ["c1", "c2", "c3"]
     assert await store.mode("browser") == "allow"
-    assert not gate.run_grants("c3")
+    assert not gate.run_grants("c3") and not gate.session_grants("c3")
 
 
 async def test_a_scoped_always_answer_that_cannot_be_saved_holds_for_this_request_only(tmp_path, monkeypatch):

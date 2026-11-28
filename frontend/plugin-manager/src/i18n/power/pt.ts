@@ -237,6 +237,7 @@ const messages: PowerMessages = {
         open_beside: 'NekoPower chama outro familiar que pode alterar arquivos',
       },
       notes: {
+        browser: 'Pergunta uma vez ao abrir ou conectar o navegador; uma janela já aberta é reutilizada sem perguntar de novo, e cada tarefa pergunta no máximo uma vez. Sem janela, pergunta uma vez por tarefa.',
         plugin_entry: 'Cada plugin tem o próprio interruptor.',
         managed_delivery: 'Mesmo quando permitido, pergunta para cada destinatário.',
         other: 'Permitido sem perguntar; você pode mudar para perguntar sempre ou para negar.',

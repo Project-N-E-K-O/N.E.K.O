@@ -1293,6 +1293,44 @@ async def test_the_tools_say_whether_stopping_the_tasks_leaves_the_browser_open(
     assert world.closed == []
 
 
+async def test_has_open_window_tracks_windowed_attach_and_headless_browsers_and_require_open_guards_start(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    assert tools.has_open_window() is False
+    # require_open refuses instead of launching a new browser when none is open.
+    refused = await tools.call("browser_list_pages", {}, require_open=True)
+    assert refused.success is False and refused.text == tools_module.NO_LONGER_OPEN
+    assert world.launched == [] and world.connected == []
+
+    # Owned windowed browser: open for reuse once started, stays open across released(), stops once unwanted.
+    await on_the_order_form(tools)
+    assert tools.has_open_window() is True
+    assert (await tools.call("browser_list_pages", {}, require_open=True)).success is True
+    await tools.released()
+    assert tools.has_open_window() is True
+    tools.no_longer_wanted()
+    assert tools.has_open_window() is False
+    refused_unwanted = await tools.call("browser_list_pages", {}, require_open=True)
+    assert refused_unwanted.success is False and refused_unwanted.text == tools_module.NO_LONGER_OPEN
+    await tools.aclose()
+
+    # Headless browser has no visible window, so it is never treated as open for reuse.
+    world.settings(headless=True)
+    await on_the_order_form(tools)
+    assert tools.session.connected and tools.shows_a_window() is False and tools.has_open_window() is False
+    await tools.aclose()
+
+    # Attached user browser has a visible window while connected even though shows_a_window() is False.
+    world.settings(mode="attach", headless=False)
+    assert (await call(tools, "list_pages")).success is True
+    assert tools.shows_a_window() is False and tools.has_open_window() is True
+    assert (await tools.call("browser_list_pages", {}, require_open=True)).success is True
+    await tools.aclose()
+    assert tools.has_open_window() is False
+    refused_detached = await tools.call("browser_list_pages", {}, require_open=True)
+    assert refused_detached.success is False and refused_detached.text == tools_module.NO_LONGER_OPEN
+
+
 async def test_a_browser_is_not_one_to_leave_open_from_the_moment_its_closing_is_asked_for(
     tools: BrowserTools, world: BrowserWorld
 ) -> None:

@@ -3843,11 +3843,13 @@ async def _once(commission_id: str, ask: Any) -> str:
 
 
 async def _uses_the_browser(host: Any, commission_id: str) -> None:
-    """Leave a commission as its first browser step does: allowed "once", and occupying the browser."""
+    """Leave a commission with an active desktop run grant, browser commission grant, and browser lease."""
     host.permissions.set_asker(_once)
+    assert (await host.permissions.check(commission_id, "keyboard_mouse")).allow
     assert (await host.permissions.check(commission_id, "browser")).allow
     assert await asyncio.wait_for(host.leases.acquire("browser", commission_id), 5) is None
-    assert host.permissions.run_grants(commission_id) == {("browser", None)}
+    assert host.permissions.run_grants(commission_id) == {("keyboard_mouse", None)}
+    assert host.permissions.session_grants(commission_id) == {("browser", None)}
 
 
 async def _status(host: Any, commission_id: str) -> str:
@@ -3873,6 +3875,7 @@ async def test_a_run_that_ends_lets_go_of_the_browser_and_of_what_was_allowed_on
     assert await _status(host, commission.id) == status
     assert host.leases.occupied() == {}
     assert host.permissions.run_grants(commission.id) == frozenset()
+    assert host.permissions.session_grants(commission.id) == frozenset()
 
 
 @pytest.mark.parametrize(
@@ -3998,10 +4001,12 @@ async def test_a_session_closed_under_a_commission_that_goes_on_ends_its_run_too
     # A runtime with nothing to do closes its idle sessions.
     runtime.say(commission.id, "ended", reason="closed")
 
-    # The commission did not end, so nothing but the end of the run lets go.
+    # The commission did not end, so nothing but the end of the run lets go;
+    # the browser's commission grant stays for the rest of this commission.
     assert await _status(host, commission.id) == "working"
     assert host.leases.occupied() == {}
     assert host.permissions.run_grants(commission.id) == frozenset()
+    assert host.permissions.session_grants(commission.id) == {("browser", None)}
 
 
 async def test_a_lead_whose_run_ended_while_its_task_agent_works_leaves_the_browser_to_it(hosts, tmp_path):
@@ -4018,17 +4023,21 @@ async def test_a_lead_whose_run_ended_while_its_task_agent_works_leaves_the_brow
     )
     await host.ledger.transition(child.id, "working")
     await _uses_the_browser(host, lead.id)
-    await _uses_the_browser(host, child.id)
+    assert (await host.permissions.check(child.id, "keyboard_mouse")).allow
+    assert (await host.permissions.check(child.id, "browser")).allow
+    assert await asyncio.wait_for(host.leases.acquire("browser", child.id), 5) is None
 
     runtime.say(lead.id, "ended", reason="completed", inputs=1, text="waiting for the trains")
 
     # Not done: its task agent's result starts its next run. Its own hold on
-    # the browser and its own approval end with its run; the task agent's stay.
+    # the browser and its own run approval end with its run; the task agent's
+    # and the shared browser commission grant stay.
     assert await _status(host, lead.id) == "working"
     held = host.leases.holder("browser")
     assert (held.team, held.members) == (lead.id, {child.id})
     assert host.permissions.run_grants(lead.id) == frozenset()
-    assert host.permissions.run_grants(child.id) == {("browser", None)}
+    assert host.permissions.run_grants(child.id) == {("keyboard_mouse", None)}
+    assert host.permissions.session_grants(lead.id) == {("browser", None)}
 
 
 async def test_the_end_of_a_run_that_another_run_follows_lets_go_of_nothing(hosts, tmp_path):
@@ -4044,7 +4053,8 @@ async def test_the_end_of_a_run_that_another_run_follows_lets_go_of_nothing(host
 
     assert await _status(host, commission.id) == "working"
     assert host.leases.occupied() == {"browser": commission.id}
-    assert host.permissions.run_grants(commission.id) == {("browser", None)}
+    assert host.permissions.run_grants(commission.id) == {("keyboard_mouse", None)}
+    assert host.permissions.session_grants(commission.id) == {("browser", None)}
 
     # The run that took both texts is the one whose end lets go.
     runtime.say(commission.id, "ended", reason="completed", inputs=2, text="tidied and dusted")
@@ -4052,6 +4062,7 @@ async def test_the_end_of_a_run_that_another_run_follows_lets_go_of_nothing(host
     assert await _status(host, commission.id) == "done"
     assert host.leases.occupied() == {}
     assert host.permissions.run_grants(commission.id) == frozenset()
+    assert host.permissions.session_grants(commission.id) == frozenset()
 
 
 async def test_a_run_that_ended_with_a_question_has_to_be_allowed_again_in_the_next(hosts, tmp_path):
@@ -4065,8 +4076,11 @@ async def test_a_run_that_ended_with_a_question_has_to_be_allowed_again_in_the_n
     assert host.leases.occupied() == {}
     runtime.say(commission.id, "ended", reason="completed", inputs=1, text="")
 
+    # Desktop's run grant ends with the run; the browser's commission grant stays so
+    # the commission does not ask again when the next run continues.
     assert await _status(host, commission.id) == "waiting_user"
     assert host.permissions.run_grants(commission.id) == frozenset()
+    assert host.permissions.session_grants(commission.id) == {("browser", None)}
 
 
 async def test_a_task_agent_model_is_taken_to_see_pictures_unless_it_is_known_not_to(hosts, tmp_path):
