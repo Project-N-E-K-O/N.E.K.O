@@ -69,8 +69,34 @@ export const localeLoadState = reactive<{
 
 const CONSENT_PREFIX = 'pluginConsent.'
 const CONSENT_RETRY_MS = 10_000
+const CONSENT_AUTO_RETRIES = 3
 let consentRetrying = false
 let consentRetryAfter = 0
+let consentAutoRetries = 0
+// One attempt at a time; after a failure none for a while, with a single
+// warning. A timed-out load is tried again by itself once the pause ends (a
+// few times), so text already on screen recovers without a re-render; a failed
+// import is not, as the browser keeps failing it until the page reloads.
+function retryConsentMessages() {
+  if (consentRetrying || Date.now() < consentRetryAfter) return
+  consentRetrying = true
+  ensurePluginConsentMessages()
+    .then(() => {
+      consentAutoRetries = 0
+    })
+    .catch((error) => {
+      consentRetryAfter = Date.now() + CONSENT_RETRY_MS
+      console.warn('[i18n] plugin consent words failed to load', error)
+      const timedOut = error instanceof OptionalModuleError && !error.reloadRequired
+      if (timedOut && consentAutoRetries < CONSENT_AUTO_RETRIES) {
+        consentAutoRetries++
+        setTimeout(retryConsentMessages, CONSENT_RETRY_MS)
+      }
+    })
+    .finally(() => {
+      consentRetrying = false
+    })
+}
 export const i18n = createI18n({
   legacy: false,
   locale: DEFAULT_LOCALE as string,
@@ -82,20 +108,7 @@ export const i18n = createI18n({
   // (the plugin pages and actions load them first, see
   // ensurePluginConsentMessages): load them, and the reactive text follows.
   missing: (locale, key) => {
-    if (key.startsWith(CONSENT_PREFIX) && !hasConsentMessages(locale)) {
-      // A render asks for many consent keys at once: one attempt at a time,
-      // and after a failure none for a while, with a single warning.
-      if (consentRetrying || Date.now() < consentRetryAfter) return
-      consentRetrying = true
-      ensurePluginConsentMessages()
-        .catch((error) => {
-          consentRetryAfter = Date.now() + CONSENT_RETRY_MS
-          console.warn('[i18n] plugin consent words failed to load', error)
-        })
-        .finally(() => {
-          consentRetrying = false
-        })
-    }
+    if (key.startsWith(CONSENT_PREFIX) && !hasConsentMessages(locale)) retryConsentMessages()
     // A missing handler replaces vue-i18n's own not-found warning.
     else if (import.meta.env.DEV) console.warn(`[i18n] Not found '${key}' key in '${locale}' locale messages.`)
   },

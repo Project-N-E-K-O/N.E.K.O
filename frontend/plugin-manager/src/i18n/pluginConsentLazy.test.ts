@@ -158,6 +158,49 @@ describe('missing handler', () => {
     expect(load.mock.calls.filter(([locale]) => locale === 'ja')).toHaveLength(1)
   })
 
+  it('tries a timed-out load again by itself once the pause ends, so shown text recovers', async () => {
+    const mod = await freshI18n()
+    await mod.setLocale('ja')
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const { OptionalModuleError } = await import('@/utils/retryableModule')
+    const real = bundles.loadPluginConsentMessages
+    const load = vi
+      .spyOn(bundles, 'loadPluginConsentMessages')
+      .mockRejectedValueOnce(new OptionalModuleError('Optional module loading timed out', false))
+      .mockImplementation(real)
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      t(mod)(PROBE)
+      await vi.advanceTimersByTimeAsync(0)
+      expect(loaded(mod, 'ja')).toBe(false)
+      await vi.advanceTimersByTimeAsync(10_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    await vi.waitFor(() => expect(loaded(mod, 'ja')).toBe(true))
+    expect(load.mock.calls.filter(([locale]) => locale === 'ja').length).toBeGreaterThanOrEqual(2)
+  })
+
+  it('does not try a failed import again by itself: only a reload recovers it', async () => {
+    const mod = await freshI18n()
+    await mod.setLocale('ja')
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const { OptionalModuleError } = await import('@/utils/retryableModule')
+    const load = vi
+      .spyOn(bundles, 'loadPluginConsentMessages')
+      .mockRejectedValue(new OptionalModuleError(new Error('import failed'), true))
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout', 'Date'] })
+    try {
+      t(mod)(PROBE)
+      await vi.advanceTimersByTimeAsync(60_000)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(load.mock.calls.filter(([locale]) => locale === 'ja')).toHaveLength(1)
+  })
+
   it('leaves other missing keys alone, still warning about them', async () => {
     const mod = await freshI18n()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
