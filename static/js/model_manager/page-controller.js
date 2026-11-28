@@ -1490,6 +1490,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 会在请求返回后以「最新链」的身份预览角色模型 A，反向顶掉用户刚选的 B，
     // 且后续保存的就是 A。
     let userModelSelectionGeneration = 0;
+    let pngtuberModelListSequence = 0;
 
     async function previewPNGTuberConfig(pngtuberConfig, modelInfo = {}, options = {}) {
         if (!pngtuberConfig || !pngtuberConfig.idle_image) return false;
@@ -1829,6 +1830,21 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 保存模型设置到角色的函数（全面升级版）
     function createModelSaveResult(status, message, details = {}) {
         return { status, message, details };
+    }
+
+    function optionalPNGTuberSelectionReadyToSave() {
+        const option = modelSelect?.options[modelSelect.selectedIndex];
+        if (!option?.dataset.optionalId) return true;
+        if (option.dataset.optionalUnavailable === 'true' || pendingPNGTuberPreview) return false;
+        try {
+            const selected = JSON.parse(option.getAttribute('data-pngtuber') || '{}');
+            const current = currentModelInfo?.pngtuber;
+            const runtime = window.pngtuberManager?.config;
+            return Boolean(selected.idle_image && current?.idle_image === selected.idle_image
+                && runtime?.idle_image === selected.idle_image);
+        } catch (_) {
+            return false;
+        }
     }
 
     function mergePNGTuberConfigForSave(selectedConfig, currentConfig, runtimeConfig) {
@@ -3315,7 +3331,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         const selection = userModelSelectionGeneration;
         const display = modelDisplaySwitchGeneration;
         const isStale = () => currentModelType !== 'pngtuber' || selection !== userModelSelectionGeneration || display !== modelDisplaySwitchGeneration;
-        await loadPNGTuberModels({ isStale });
+        if (await loadPNGTuberModels({ isStale }) === false) return;
         if (!isStale()) {
             const options=Array.from(modelSelect?.options || []);
             const restore=options.find(option=>option.value===previous) || options.find(option=>previousOptionalId && option.dataset.optionalId===previousOptionalId);
@@ -3330,7 +3346,9 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 的刷新不传参，也至少受类型复查保护）：本加载器直接改写共享的 modelSelect/
         // 按钮/下拉，过期的列表返回不得把其他类型视图的下拉换成 PNGTuber 选项，
         // fetch 失败路径同理。
-        const isStale = () => currentModelType !== 'pngtuber'
+        const sequence = ++pngtuberModelListSequence;
+        const isStale = () => sequence !== pngtuberModelListSequence
+            || currentModelType !== 'pngtuber'
             || (typeof options.isStale === 'function' && options.isStale());
         try {
             const data = await RequestHelper.fetchJson('/api/model/pngtuber/models');
@@ -3357,6 +3375,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
             updateLive2DModelDropdown();
             updateLive2DModelSelectButtonText();
+            return true;
         } catch (error) {
             if (isStale()) return false;
             console.error('加载 PNGTuber 模型列表失败:', error);
@@ -3366,6 +3385,7 @@ document.addEventListener('DOMContentLoaded', async () => {
             updateLive2DModelDropdown();
             updateLive2DModelSelectButtonText();
             showStatus(t('live2d.loadError', `错误: ${error.message}`, { error: error.message }), 5000);
+            return false;
         }
     }
 
@@ -7805,8 +7825,8 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     savePositionBtn.addEventListener('click', async () => {
         if (savingInProgress) return;
-        if(currentModelType === 'pngtuber' && modelSelect?.options[modelSelect.selectedIndex]?.dataset.optionalUnavailable === 'true') {
-            showStatus('请先下载模型并完成校验，再保存设置。',3000);
+        if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
+            showStatus('请先下载并选中模型，等待加载完成后再保存设置。',3000);
             return;
         }
 

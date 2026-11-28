@@ -142,9 +142,11 @@
             if(type?.value!=='pngtuber'){paintSelection();return;}
             const old=selected(),oldId=old?.dataset.optionalId,oldValue=select.value;
             for(const model of models){
-                const options=Array.from(select.options),base=model.folder||model.id;
-                let real=options.find(option=>option.getAttribute('data-folder')===model.installed_folder);
-                let option=real||options.find(option=>option.dataset.optionalId===model.id)||options.find(option=>option.getAttribute('data-folder')===base);
+                const options=Array.from(select.options);
+                const verified=Boolean(model.installed&&!model.update_available);
+                const real=verified?options.find(option=>option.getAttribute('data-folder')===model.installed_folder):null;
+                // Local packages remain independent; only a synthetic entry is unavailable.
+                let option=real||options.find(option=>option.value===`optional:${model.id}`);
                 if(!option){option=document.createElement('option');option.value=`optional:${model.id}`;option.setAttribute('data-model-type','pngtuber');option.setAttribute('data-pngtuber','{}');select.appendChild(option);}
                 const ready=Boolean(model.installed&&!model.update_available&&real);
                 option.dataset.optionalId=model.id;option.dataset.optionalReady=String(ready);option.dataset.optionalUnavailable=String(!ready);
@@ -152,9 +154,9 @@
                 option.textContent=hint?`${model.name}（${hint}）`:model.name;
                 for(const duplicate of options){
                     if(duplicate===option)continue;
-                    if(duplicate.dataset.optionalId===model.id || (real&&duplicate.getAttribute('data-folder')===base))duplicate.remove();
+                    if(duplicate.value===`optional:${model.id}`)duplicate.remove();
                 }
-                if(oldId===model.id || (oldValue&&old?.getAttribute('data-folder')===base))select.value=option.value;
+                if(oldId===model.id || oldValue===`optional:${model.id}`)select.value=option.value;
             }
             if(notifyChange)notify();
             paintSelection();

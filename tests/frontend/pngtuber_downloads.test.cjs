@@ -112,3 +112,56 @@ for(const scenario of ['optional','suppressed','invalid','other-type','valid'])t
  vm.runInNewContext(src.slice(start,end)+'    });',box);await handler({target});
  assert.equal(box.userModelSelectionGeneration,['optional','valid'].includes(scenario)?1:0);assert.equal(previews,scenario==='valid'?1:0);
 });
+
+
+const pageSource=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/page-controller.js'),'utf8');
+function pageBlock(start,end){const a=pageSource.indexOf(start),b=pageSource.indexOf(end,a);assert.ok(a>=0&&b>a);return pageSource.slice(a,b);}
+for(const scenario of ['old-loaded','old-runtime','loading','failed','ready','ordinary','missing','invalid'])test(`optional Save requires the selected model to be loaded (${scenario})`,()=>{
+ const option={dataset:scenario==='ordinary'?{}:{optionalId:'yui',optionalUnavailable:scenario==='missing'?'true':'false'},getAttribute:()=>scenario==='invalid'?'bad':'{"idle_image":"yui.png"}'};
+ const box={modelSelect:{options:[option],selectedIndex:0},pendingPNGTuberPreview:scenario==='loading'?{}:null,currentModelInfo:{pngtuber:{idle_image:scenario==='old-loaded'?'old.png':'yui.png'}},window:{pngtuberManager:{config:{idle_image:scenario==='old-runtime'?'old.png':'yui.png'}}}};
+ if(scenario==='failed')box.currentModelInfo=null;
+ vm.runInNewContext(pageBlock('    function optionalPNGTuberSelectionReadyToSave()', '    function mergePNGTuberConfigForSave('),box);
+ assert.equal(box.optionalPNGTuberSelectionReadyToSave(),['ready','ordinary'].includes(scenario));
+ const handler=pageBlock("    savePositionBtn.addEventListener('click', async () => {",'        savingInProgress = true;');assert.ok(handler.includes('!optionalPNGTuberSelectionReadyToSave()'));
+});
+
+for(const failure of [false,true])test(`late model list ${failure?'failure':'success'} cannot overwrite newer installed list`,async()=>{
+ const requests=[],select={innerHTML:'',options:[],appendChild(o){this.options.push(o);}};let writes=0,status=0;
+ const box={pngtuberModelListSequence:0,currentModelType:'pngtuber',RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},modelSelect:select,live2dModelSelectBtn:{},document:{createElement:()=>({setAttribute(){}})},updateLive2DModelDropdown:()=>writes++,updateLive2DModelSelectButtonText:()=>writes++,showStatus:()=>status++,t:()=>'',console};
+ vm.runInNewContext(pageBlock('    async function loadPNGTuberModels(', '    function clearPNGTuberPreviewControls('),box);
+ const old=box.loadPNGTuberModels(),fresh=box.loadPNGTuberModels();
+ requests[1].resolve({success:true,models:[{folder:'installed-yui',name:'YUI',pngtuber:{idle_image:'new.png'}}]});assert.equal(await fresh,true);const before=writes;
+ if(failure)requests[0].reject(Error('old offline'));else requests[0].resolve({success:true,models:[{folder:'old'}]});
+ assert.equal(await old,false);assert.equal(writes,before);assert.equal(status,0);assert.equal(select.options.length,1);assert.equal(select.options[0].value,'installed-yui');
+});
+
+test('superseded install list refresh cannot restore selection',async()=>{
+ let listener;const box={window:{addEventListener:(name,fn)=>listener=fn},currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,modelSelect:{value:'new-choice',selectedIndex:0,options:[{value:'stale',dataset:{optionalId:'yui'}}]},loadPNGTuberModels:async()=>false,updateLive2DModelDropdown:()=>assert.fail('stale completion updated dropdown'),updateLive2DModelSelectButtonText:()=>assert.fail('stale completion updated button')};
+ vm.runInNewContext(pageBlock("    window.addEventListener('pngtuber-optional-installed', async () => {",'    async function loadPNGTuberModels('),box);await listener();assert.equal(box.modelSelect.value,'new-choice');
+});
+
+function selectorFixture(localFolders=[]){
+ class Element{
+  constructor(){this.children=[];this.dataset={};this.attrs={};this.events={};this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.value='';}
+  setAttribute(k,v){this.attrs[k]=v;if(k.startsWith('data-'))this.dataset[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=v;}
+  getAttribute(k){return this.attrs[k]??null;} removeAttribute(k){delete this.attrs[k];}
+  appendChild(e){this.children.push(e);e.parent=this;}remove(){this.parent.children=this.parent.children.filter(x=>x!==this);}addEventListener(k,f){this.events[k]=f;}querySelector(){return this.icon;}
+ }
+ const select=new Element();Object.defineProperty(select,'options',{get:()=>select.children});Object.defineProperty(select,'selectedIndex',{get:()=>select.children.findIndex(o=>o.value===select.value)});
+ const nodes={};for(const id of ['model-select','model-type-select','pngtuber-resource-action','pngtuber-resource-status','pngtuber-model-picker','live2d-model-select-text','live2d-model-select-btn'])nodes[id]=id==='model-select'?select:new Element();
+ nodes['model-type-select'].value='pngtuber';nodes['pngtuber-resource-action'].icon=new Element();
+ function add(folder){const o=new Element();o.value=folder;o.textContent=folder;o.setAttribute('data-folder',folder);o.setAttribute('data-model-type','pngtuber');o.setAttribute('data-pngtuber',JSON.stringify({idle_image:folder+'.png'}));select.appendChild(o);return o;}
+ for(const f of localFolders)add(f);select.value=localFolders[0]||'';
+ const root={};vm.runInNewContext(source,root);const controller=root.createPNGTuberResourceSelector({document:{getElementById:id=>nodes[id],createElement:()=>new Element()},performAction:()=>{},onDelete:()=>{},notify:()=>{}});
+ return {controller:{...controller,setModels:rows=>controller.setModels(rows,{error:'',operationErrors:new Map(),pending:new Set()})},select,add,nodes};
+}
+for(const status of [{installed:false},{installed:true,update_available:true}])test(`usable same-folder local model stays independent (${JSON.stringify(status)})`,()=>{
+ const f=selectorFixture(['yui-chibi']),local=f.select.options[0];
+ f.controller.setModels([{id:'yui-chibi',folder:'yui-chibi',name:'YUI',installed_folder:'yui-chibi-version',download_size:100,state:'idle',...status}]);
+ assert.equal(f.select.value,'yui-chibi');assert.equal(local.dataset.optionalUnavailable,undefined);assert.equal(local.dataset.optionalId,undefined);assert.equal(f.select.options.length,2);assert.equal(f.select.options[1].dataset.optionalUnavailable,'true');
+ f.controller.setModels([{id:'yui-chibi',folder:'yui-chibi',name:'YUI',installed_folder:'yui-chibi-version',download_size:100,state:'idle',...status}]);assert.equal(f.select.options.length,2);
+});
+test('completed install replaces only placeholder and preserves local package',()=>{
+ const f=selectorFixture(['yui-chibi']);const model={id:'yui-chibi',folder:'yui-chibi',name:'YUI',installed_folder:'yui-chibi-version',download_size:100,state:'idle',installed:false};f.controller.setModels([model]);f.select.value='optional:yui-chibi';f.add('yui-chibi-version');f.controller.setModels([{...model,state:'complete',installed:true}]);
+ assert.equal(f.select.value,'yui-chibi-version');assert.equal(f.select.options.length,2);assert.ok(f.select.options.some(o=>o.value==='yui-chibi'&&!o.dataset.optionalId));assert.equal(f.select.options.find(o=>o.value==='yui-chibi-version').dataset.optionalUnavailable,'false');
+});
