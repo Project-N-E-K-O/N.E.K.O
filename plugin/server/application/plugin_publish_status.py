@@ -108,7 +108,7 @@ def push_command(state: RepoState) -> str | None:
     return f"git push origin {argument}" if argument else None
 
 
-def _literal_argument(value: str) -> str | None:
+def literal_argument(value: str) -> str | None:
     """``value`` as one shell argument, None when no quoting keeps it literal."""
     from plugin.neko_plugin_cli.commands.release_cmd import _shell_argument
 
@@ -124,7 +124,8 @@ def repository_status(state: RepoState) -> dict[str, object]:
     return {
         **asdict(state),
         "push_command": push_command(state),
-        "branch_argument": _literal_argument(state.branch) if state.branch else None,
+        "branch_argument": literal_argument(state.branch) if state.branch else None,
+        "upstream_argument": literal_argument(state.upstream) if state.upstream else None,
     }
 
 
@@ -134,7 +135,7 @@ def plugin_dir_status(source_dir: Path) -> dict[str, object]:
     None when no quoting keeps the path literal: the guide then asks to move
     or rename the folder.
     """
-    return {"plugin_dir_argument": _literal_argument(str(source_dir))}
+    return {"plugin_dir_argument": literal_argument(str(source_dir))}
 
 
 def read_local_status(project_id: str) -> LocalStatus:

@@ -257,6 +257,8 @@ const messages: AuthoringMessages = {
   publishRepoDetached: 'HEAD отсоединён; сначала переключитесь на ветку.',
   publishRepoNoUpstream: 'У ветки {branch} нет upstream; выполните {command}.',
   publishRepoUpstreamNotOrigin: 'Ветка {branch} отслеживает {upstream}, а не origin; выполните {command}.',
+  publishRepoNoUpstreamUnnamed: 'У текущей ветки нет upstream; выполните {command}.',
+  publishRepoUpstreamNotOriginUnnamed: 'Текущая ветка не отслеживает ветку на origin; выполните {command}.',
   publishRepoTagElsewhere: 'Локальный тег {tag} уже указывает на другой коммит; повысьте версию.',
   publishRepoReleaseWorkflow: '.github/workflows/release.yml устарел; выполните neko-plugin setup-repo --upgrade-github-actions, затем сделайте коммит и push.',
   publishVerifyFailed: 'Проверочный workflow завершился с ошибкой на этом коммите; откройте GitHub Actions, чтобы узнать причину.',

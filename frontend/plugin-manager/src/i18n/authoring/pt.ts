@@ -257,6 +257,8 @@ const messages: AuthoringMessages = {
   publishRepoDetached: 'O HEAD está desanexado; faça checkout de um branch primeiro.',
   publishRepoNoUpstream: 'O branch {branch} não tem upstream; execute {command}.',
   publishRepoUpstreamNotOrigin: 'O branch {branch} acompanha {upstream}, não origin; execute {command}.',
+  publishRepoNoUpstreamUnnamed: 'O branch atual não tem upstream; execute {command}.',
+  publishRepoUpstreamNotOriginUnnamed: 'O branch atual não acompanha um branch do origin; execute {command}.',
   publishRepoTagElsewhere: 'A tag local {tag} já aponta para outro commit; aumente a versão.',
   publishRepoReleaseWorkflow: '.github/workflows/release.yml não está atualizado; execute neko-plugin setup-repo --upgrade-github-actions e depois faça commit e push.',
   publishVerifyFailed: 'O workflow de verificação falhou neste commit; abra o GitHub Actions para ver o motivo.',

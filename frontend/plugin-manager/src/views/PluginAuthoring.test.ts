@@ -169,6 +169,7 @@ function publishStatus(overrides: {
       head_pushed: true,
       push_command: null,
       branch_argument: 'main',
+      upstream_argument: 'origin/main',
       worktree_clean: true,
       dirty_paths: [],
       tag_exists: false,
@@ -1086,15 +1087,16 @@ describe('authoring workbench backed by the server project list', () => {
     await openPublish(container)
     const figures = [...page('repository').querySelectorAll('.authoring-guide-command')]
     const byCommand = (command: string) => figures.find((node) => node.querySelector('code')!.textContent === command)!
-    expect(byCommand('git init -b main').querySelector('.authoring-guide-command__note')!.textContent).toBe(
+    // A name to rename only exists in a repository, so the note sits on the push.
+    expect(byCommand('git push -u origin HEAD').querySelector('.authoring-guide-command__note')!.textContent).toBe(
       en.publishGuideBranchUnsafe
     )
+    expect(byCommand('git init -b main').querySelector('.authoring-guide-command__note')).toBeNull()
     expect(
       byCommand('uv run neko-plugin setup-repo "<plugin directory>" --upgrade-github-actions').querySelector(
         '.authoring-guide-command__note'
       )!.textContent
     ).toBe(en.publishGuideDirUnsafe)
-    expect(byCommand('git push -u origin HEAD').querySelector('.authoring-guide-command__note')).toBeNull()
     expect(page('repository').querySelector('.authoring-guide')!.textContent).not.toContain('calc')
   })
 
@@ -1193,17 +1195,56 @@ describe('authoring workbench backed by the server project list', () => {
     [
       'the branch has no upstream',
       // The command comes from the server; HEAD stands for the branch.
+      // Names beside the command are the server-quoted ones.
       publishStatus({
-        repository: { branch: 'feat;$(x)', upstream: null, head_pushed: null, push_command: 'git push -u origin HEAD' },
+        repository: {
+          branch: 'feat;$(x)',
+          branch_argument: "'feat;$(x)'",
+          upstream: null,
+          upstream_argument: null,
+          head_pushed: null,
+          push_command: 'git push -u origin HEAD',
+        },
       }),
-      'Branch feat;$(x) has no upstream; run git push -u origin HEAD.',
+      "Branch 'feat;$(x)' has no upstream; run git push -u origin HEAD.",
+    ],
+    [
+      'the branch has no upstream and a name no quoting keeps literal',
+      publishStatus({
+        repository: {
+          branch: 'a%PATH%&calc&',
+          branch_argument: null,
+          upstream: null,
+          upstream_argument: null,
+          head_pushed: null,
+          push_command: 'git push -u origin HEAD',
+        },
+      }),
+      'The current branch has no upstream; run git push -u origin HEAD.',
     ],
     [
       'the upstream is not on origin',
       publishStatus({
-        repository: { upstream: 'fork/main', head_pushed: false, push_command: 'git push -u origin HEAD' },
+        repository: {
+          upstream: 'fork/main',
+          upstream_argument: 'fork/main',
+          head_pushed: false,
+          push_command: 'git push -u origin HEAD',
+        },
       }),
       'Branch main tracks fork/main, not origin; run git push -u origin HEAD.',
+    ],
+    [
+      'the upstream is not on origin and has a name no quoting keeps literal',
+      publishStatus({
+        repository: {
+          upstream: 'fork/$(calc)',
+          upstream_argument: null,
+          head_pushed: false,
+          push_command: 'git push -u origin HEAD',
+        },
+      }),
+      'The current branch does not track a branch on origin; run git push -u origin HEAD.',
     ],
     [
       'the origin branch name cannot be quoted',

@@ -40,6 +40,7 @@ function status(
       head_pushed: true,
       push_command: null,
       branch_argument: 'main',
+      upstream_argument: 'origin/main',
       worktree_clean: true,
       dirty_paths: [],
       tag_exists: false,

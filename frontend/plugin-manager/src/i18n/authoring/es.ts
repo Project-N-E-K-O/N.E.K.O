@@ -256,6 +256,8 @@ const messages: AuthoringMessages = {
   publishRepoDetached: 'HEAD está separado; cambia primero a una rama.',
   publishRepoNoUpstream: 'La rama {branch} no tiene upstream; ejecuta {command}.',
   publishRepoUpstreamNotOrigin: 'La rama {branch} sigue a {upstream}, no a origin; ejecuta {command}.',
+  publishRepoNoUpstreamUnnamed: 'La rama actual no tiene upstream; ejecuta {command}.',
+  publishRepoUpstreamNotOriginUnnamed: 'La rama actual no sigue a una rama de origin; ejecuta {command}.',
   publishRepoTagElsewhere: 'La etiqueta local {tag} ya apunta a otro commit; sube la versión.',
   publishRepoReleaseWorkflow: '.github/workflows/release.yml no está actualizado; ejecuta neko-plugin setup-repo --upgrade-github-actions y después haz commit y push.',
   publishVerifyFailed: 'El flujo de verificación falló en este commit; abre GitHub Actions para ver el motivo.',

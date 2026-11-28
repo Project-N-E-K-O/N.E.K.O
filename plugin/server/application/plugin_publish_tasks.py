@@ -34,6 +34,7 @@ from plugin.server.application.plugin_projects import source_repo_root
 from plugin.server.application.plugin_publish_status import (
     LocalStatus,
     RemoteGithubState,
+    literal_argument,
     plugin_dir_status,
     push_command,
     read_local_status,
@@ -137,11 +138,24 @@ def _push_blockers(state: RepoState) -> list[str]:
         if command
         else "push to an origin branch whose name a terminal can take literally"
     )
+    # Names beside the command are quoted too; one no quoting keeps literal is
+    # left out of the sentence, as the publish page does.
+    branch_arg = literal_argument(branch) if branch else None
+    upstream_arg = literal_argument(state.upstream) if state.upstream else None
     if state.upstream is None:
-        return [f"branch {branch} has no upstream; {run}"]
+        if branch_arg is None:
+            return [f"the current branch has no upstream; {run}"]
+        return [f"branch {branch_arg} has no upstream; {run}"]
     if not state.upstream.startswith("origin/"):
-        return [f"branch {branch} tracks {state.upstream}, which is not on origin; {run}"]
-    return [f"HEAD is not pushed to {state.upstream}; {run}"]
+        if branch_arg is None or upstream_arg is None:
+            return [f"the current branch does not track a branch on origin; {run}"]
+        return [f"branch {branch_arg} tracks {upstream_arg}, which is not on origin; {run}"]
+    if command is None:
+        # No command to paste beside the name, which says what to rename.
+        return [f"HEAD is not pushed to {state.upstream}; {run}"]
+    if upstream_arg is None:
+        return [f"HEAD is not pushed yet; {run}"]
+    return [f"HEAD is not pushed to {upstream_arg}; {run}"]
 
 
 def _release_blockers(local: LocalStatus) -> list[str]:

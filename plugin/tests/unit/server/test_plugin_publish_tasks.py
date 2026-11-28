@@ -520,6 +520,46 @@ def test_the_gate_never_puts_an_unquotable_name_next_to_its_command(monkeypatch,
     )
 
 
+
+@pytest.mark.parametrize(
+    ("state", "expected"),
+    [
+        (
+            {"branch": "a%PATH%&calc&", "upstream": None, "head_pushed": None},
+            "the current branch has no upstream; run git push -u origin HEAD",
+        ),
+        (
+            {"branch": "$(calc)", "upstream": "fork/main", "head_pushed": False},
+            "the current branch does not track a branch on origin; run git push -u origin HEAD",
+        ),
+        (
+            {"upstream": "fork/$(calc)", "head_pushed": False},
+            "the current branch does not track a branch on origin; run git push -u origin HEAD",
+        ),
+        (
+            # Same name on origin: git push origin HEAD needs no name, so the
+            # sentence must not carry it either.
+            {"branch": "a%PATH%&calc&", "upstream": "origin/a%PATH%&calc&", "head_pushed": False},
+            "HEAD is not pushed yet; run git push origin HEAD",
+        ),
+        (
+            {"branch": "feat x", "upstream": None, "head_pushed": None},
+            'branch "feat x" has no upstream; run git push -u origin HEAD',
+        ),
+    ],
+)
+def test_the_gate_leaves_an_unquotable_name_out_of_the_push_hint(monkeypatch, tmp_path, state, expected):
+    from plugin.neko_plugin_cli.commands import release_cmd
+
+    # Pasting the whole sentence must not run anything either: names beside
+    # the command are quoted, and one no Windows quoting keeps literal is left out.
+    monkeypatch.setattr(release_cmd, "_WINDOWS_SHELL", True)
+    _ready_gate(monkeypatch, tmp_path, **state)
+    with pytest.raises(ServerDomainError) as caught:
+        tasks._local_gate("p", "github")
+    assert caught.value.message.endswith(expected)
+    assert "calc" not in caught.value.message
+
 @pytest.mark.parametrize(
     ("state", "expected"),
     [

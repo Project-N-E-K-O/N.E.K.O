@@ -259,6 +259,8 @@ const messages = {
   publishRepoDetached: 'HEAD is detached; check out a branch first.',
   publishRepoNoUpstream: 'Branch {branch} has no upstream; run {command}.',
   publishRepoUpstreamNotOrigin: 'Branch {branch} tracks {upstream}, not origin; run {command}.',
+  publishRepoNoUpstreamUnnamed: 'The current branch has no upstream; run {command}.',
+  publishRepoUpstreamNotOriginUnnamed: 'The current branch does not track a branch on origin; run {command}.',
   publishRepoTagElsewhere: 'Local tag {tag} already points at another commit; bump the version.',
   publishRepoReleaseWorkflow: '.github/workflows/release.yml is not current; run neko-plugin setup-repo --upgrade-github-actions, then commit and push.',
   publishVerifyFailed: 'The verify workflow failed on this commit; open GitHub Actions to see why.',

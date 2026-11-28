@@ -248,6 +248,8 @@ const messages: AuthoringMessages = {
   publishRepoDetached: 'HEAD 處於分離狀態，請先切換到一個分支。',
   publishRepoNoUpstream: '分支 {branch} 沒有上游，請執行 {command}。',
   publishRepoUpstreamNotOrigin: '分支 {branch} 追蹤的是 {upstream}，不是 origin，請執行 {command}。',
+  publishRepoNoUpstreamUnnamed: '目前分支沒有上游，請執行 {command}。',
+  publishRepoUpstreamNotOriginUnnamed: '目前分支追蹤的不是 origin 上的分支，請執行 {command}。',
   publishRepoTagElsewhere: '本機 tag {tag} 已指向另一個提交，請提升版本號。',
   publishRepoReleaseWorkflow: '.github/workflows/release.yml 不是最新版本，請執行 neko-plugin setup-repo --upgrade-github-actions，然後提交並推送。',
   publishVerifyFailed: '驗證工作流程在此提交上失敗，請開啟 GitHub Actions 查看原因。',

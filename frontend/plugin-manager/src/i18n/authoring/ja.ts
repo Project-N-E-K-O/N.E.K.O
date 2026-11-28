@@ -258,6 +258,8 @@ const messages: AuthoringMessages = {
   publishRepoDetached: 'HEAD が切り離されています。先にブランチをチェックアウトしてください。',
   publishRepoNoUpstream: 'ブランチ {branch} に upstream がありません。{command} を実行してください。',
   publishRepoUpstreamNotOrigin: 'ブランチ {branch} は origin ではなく {upstream} を追跡しています。{command} を実行してください。',
+  publishRepoNoUpstreamUnnamed: '現在のブランチに upstream がありません。{command} を実行してください。',
+  publishRepoUpstreamNotOriginUnnamed: '現在のブランチは origin のブランチを追跡していません。{command} を実行してください。',
   publishRepoTagElsewhere: 'ローカルのタグ {tag} は別のコミットを指しています。バージョンを上げてください。',
   publishRepoReleaseWorkflow: '.github/workflows/release.yml が最新ではありません。neko-plugin setup-repo --upgrade-github-actions を実行してから、コミットしてプッシュしてください。',
   publishVerifyFailed: 'このコミットで検証ワークフローが失敗しました。GitHub Actions で原因を確認してください。',

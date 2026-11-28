@@ -254,6 +254,8 @@ const messages: AuthoringMessages = {
   publishRepoDetached: 'HEAD가 분리되어 있습니다. 먼저 브랜치를 체크아웃하세요.',
   publishRepoNoUpstream: '브랜치 {branch}에 upstream이 없습니다. {command}을(를) 실행하세요.',
   publishRepoUpstreamNotOrigin: '브랜치 {branch}가 origin이 아닌 {upstream}을(를) 추적합니다. {command}을(를) 실행하세요.',
+  publishRepoNoUpstreamUnnamed: '현재 브랜치에 upstream이 없습니다. {command}을(를) 실행하세요.',
+  publishRepoUpstreamNotOriginUnnamed: '현재 브랜치가 origin의 브랜치를 추적하지 않습니다. {command}을(를) 실행하세요.',
   publishRepoTagElsewhere: '로컬 태그 {tag}가 이미 다른 커밋을 가리킵니다. 버전을 올리세요.',
   publishRepoReleaseWorkflow: '.github/workflows/release.yml이 최신이 아닙니다. neko-plugin setup-repo --upgrade-github-actions를 실행한 뒤 커밋하고 푸시하세요.',
   publishVerifyFailed: '이 커밋에서 검증 워크플로가 실패했습니다. GitHub Actions에서 원인을 확인하세요.',

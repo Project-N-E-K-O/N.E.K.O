@@ -133,8 +133,13 @@ export interface PublishRepositoryState {
    * name cannot be quoted literally.
    */
   push_command: string | null
-  /** The branch quoted as one shell argument (`git init -b`); null without a branch or when no quoting keeps it literal. */
+  /**
+   * The branch quoted as one shell argument, for `git init -b` and the push
+   * hints; null without a branch or when no quoting keeps it literal.
+   */
   branch_argument: string | null
+  /** The upstream (`remote/branch`) quoted the same way, for the push hints; null likewise. */
+  upstream_argument: string | null
   /** Same definition as the CLI publish gate. */
   worktree_clean: boolean | null
   /** The first changed paths when the worktree is not clean. */
