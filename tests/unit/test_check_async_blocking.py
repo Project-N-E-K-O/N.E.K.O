@@ -365,6 +365,63 @@ def test_disk_reexport_cycle_does_not_poison_cache(tmp_path, monkeypatch):
     assert cache["dead_b"] is False
 
 
+def test_class_body_atomic_alias_is_flagged_without_leaking_to_methods():
+    """A class body inside an ``async def`` (or sync helper) executes eagerly,
+    so class-local aliases must be checked in the class body without leaking
+    into methods or sibling scopes."""
+    out = _violations("""
+    async def handler(path, buf):
+        class Eager:
+            from utils.file_utils import atomic_write_json as write
+            write(path, {})
+
+            async def method(self):
+                write(buf)
+
+        write(buf)
+
+    def sync_with_class(path):
+        class SyncEager:
+            from utils.file_utils import atomic_write_json as write
+            write(path, {})
+
+    async def call_sync(path):
+        sync_with_class(path)
+    """)
+    assert len(out) == 2
+    msgs = [msg for _, _, msg in out]
+    assert any("atomic_write_json" in m and "sync_with_class" not in m for m in msgs)
+    assert any("sync_with_class" in m for m in msgs)
+
+
+def test_global_and_nonlocal_atomic_aliases_target_owning_scope():
+    """Imports bound via ``global`` or ``nonlocal`` must land in the scope
+    that owns the name (and still not leak from ``nonlocal`` to siblings)."""
+    out = _violations("""
+    def setup_global():
+        global g_write
+        from utils.file_utils import atomic_write_json as g_write
+
+    async def uses_global(path, payload):
+        g_write(path, payload)
+
+    async def outer_nonlocal(path, payload):
+        nl_write = None
+        async def mid():
+            def bind():
+                nonlocal nl_write
+                from utils.file_utils import atomic_write_json as nl_write
+            bind()
+        await mid()
+        nl_write(path, payload)
+
+    async def unrelated_sibling(buf):
+        nl_write(buf)
+    """)
+    assert len(out) == 2
+    assert all("atomic_write_json" in msg for _, _, msg in out)
+
+
 def test_the_offloaded_form_is_not_flagged():
     out = _violations('''
     def save_storage_policy(policy):

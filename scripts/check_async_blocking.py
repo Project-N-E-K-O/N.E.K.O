@@ -444,6 +444,8 @@ def _collect_atomic_write_aliases(
     module_direct: dict[str, str] = {}
     module_modules: set[str] = set()
     by_scope: dict[int, AtomicAliasPair] = {}
+    annotations_run = not _annotations_are_postponed(tree)
+    scope_cache: dict[int, tuple[ScopeVerdicts, dict[str, bool], dict[str, bool]]] = {}
 
     def _bucket(scope: ast.AST) -> AtomicAliasPair:
         if scope is tree:
@@ -454,36 +456,67 @@ def _collect_atomic_write_aliases(
             by_scope[id(scope)] = pair
         return pair
 
-    def _walk(node: ast.AST, scope: ast.AST) -> None:
+    def _owner_scope(
+        name: str,
+        scope: ast.AST,
+        enclosing_funcs: tuple[ast.AST, ...],
+    ) -> ast.AST:
+        if scope is tree:
+            return tree
+        verdict = _scope_info(scope, annotations=annotations_run, cache=scope_cache)[0].get(name)
+        if verdict == _DECLARED_GLOBAL:
+            return tree
+        if verdict == _DECLARED_NONLOCAL:
+            for enc in reversed(enclosing_funcs):
+                enc_verdict = _scope_info(enc, annotations=annotations_run, cache=scope_cache)[0].get(name)
+                if enc_verdict is None or enc_verdict == _DECLARED_NONLOCAL:
+                    continue
+                if enc_verdict == _DECLARED_GLOBAL:
+                    return tree
+                return enc
+        return scope
+
+    def _walk(
+        node: ast.AST,
+        scope: ast.AST,
+        enclosing_funcs: tuple[ast.AST, ...],
+    ) -> None:
         if isinstance(node, ast.ImportFrom):
             src_mod = _resolve_import_from(mod_name, is_pkg_init, node.level, node.module)
             if _is_atomic_module(src_mod):
                 for alias in node.names:
                     label = _ATOMIC_WRITE_LABELS.get(alias.name)
                     if label is not None:
-                        _bucket(scope)[0][alias.asname or alias.name] = label
+                        bound = alias.asname or alias.name
+                        _bucket(_owner_scope(bound, scope, enclosing_funcs))[0][bound] = label
             for alias in node.names:
                 if alias.name == "*":
                     continue
                 imported_mod = f"{src_mod}.{alias.name}" if src_mod else alias.name
                 if _is_atomic_module(imported_mod):
-                    _bucket(scope)[1].add(alias.asname or alias.name)
+                    bound = alias.asname or alias.name
+                    _bucket(_owner_scope(bound, scope, enclosing_funcs))[1].add(bound)
             return
         if isinstance(node, ast.Import):
             for alias in node.names:
                 if _is_atomic_module(alias.name) and alias.asname:
-                    _bucket(scope)[1].add(alias.asname)
+                    bound = alias.asname
+                    _bucket(_owner_scope(bound, scope, enclosing_funcs))[1].add(bound)
             return
-        next_scope = (
-            node
-            if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda))
-            else scope
-        )
+        if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.ClassDef, ast.Lambda)):
+            child_enclosing = (
+                (*enclosing_funcs, scope)
+                if isinstance(scope, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda))
+                else enclosing_funcs
+            )
+            for child in ast.iter_child_nodes(node):
+                _walk(child, node, child_enclosing)
+            return
         for child in ast.iter_child_nodes(node):
-            _walk(child, next_scope)
+            _walk(child, scope, enclosing_funcs)
 
     for stmt in tree.body:
-        _walk(stmt, tree)
+        _walk(stmt, tree, ())
     return ScopedAtomicAliases(module=(module_direct, module_modules), by_scope=by_scope)
 
 # Exclude overly generic helper names from depth-1 risk index.
@@ -660,27 +693,38 @@ def _sync_body_has_blocking_call(
     atomic_aliases: AtomicAliases | None = None,
 ) -> str | None:
     """Scan ``func``'s body for a known-blocking call, descending into
-    control-flow (if/for/with/try) but NOT into nested functions or
-    lambdas — a nested function's code only runs when invoked, which by
-    definition won't happen just because the outer helper is called.
-    Returns a short reason string, or ``None``.
+    control-flow (if/for/with/try) and class bodies (which execute eagerly)
+    but NOT into nested functions or lambdas — a nested function's code only
+    runs when invoked, which by definition won't happen just because the outer
+    helper is called. Returns a short reason string, or ``None``.
     """
-    resolved_aliases: AtomicAliasPair | None = (
+    base_aliases: AtomicAliasPair | None = (
         atomic_aliases.for_chain((func,))
         if isinstance(atomic_aliases, ScopedAtomicAliases)
         else atomic_aliases
     )
-    stack: list[ast.AST] = list(func.body)
+    stack: list[tuple[ast.AST, AtomicAliasPair | None]] = [(stmt, base_aliases) for stmt in func.body]
     while stack:
-        node = stack.pop()
+        node, active_aliases = stack.pop()
         if isinstance(node, (ast.FunctionDef, ast.AsyncFunctionDef, ast.Lambda)):
             continue  # prune nested scope
+        if isinstance(node, ast.ClassDef):
+            for expr in _definition_time_exprs(node, annotations=True):
+                stack.append((expr, active_aliases))
+            class_aliases = (
+                atomic_aliases.for_chain((func, node))
+                if isinstance(atomic_aliases, ScopedAtomicAliases)
+                else active_aliases
+            )
+            for stmt in node.body:
+                stack.append((stmt, class_aliases))
+            continue
         if isinstance(node, ast.Call):
-            reason = _describe_blocking_call(node, resolved_aliases)
+            reason = _describe_blocking_call(node, active_aliases)
             if reason is not None:
                 return reason
         for child in ast.iter_child_nodes(node):
-            stack.append(child)
+            stack.append((child, active_aliases))
     return None
 
 
@@ -1150,12 +1194,17 @@ class AsyncBlockingChecker(ast.NodeVisitor):
 
     def visit_ClassDef(self, node: ast.ClassDef) -> None:
         # Decorators, bases and keywords run in the enclosing scope; the
-        # body runs in the class namespace.
+        # body runs in the class namespace (visible to direct statements in
+        # the class body, not to methods inside it).
         for expr in _definition_time_exprs(node, annotations=self._annotations_run):
             self.visit(expr)
         self._task_owner_scopes.append((self._verdicts(node), True))
+        prev_aliases = self._active_atomic_aliases
+        if isinstance(self._atomic_aliases, ScopedAtomicAliases):
+            self._active_atomic_aliases = self._atomic_aliases.for_chain((*self._enclosing_funcs, node))
         for stmt in node.body:
             self.visit(stmt)
+        self._active_atomic_aliases = prev_aliases
         self._task_owner_scopes.pop()
 
     def visit_AsyncFunctionDef(self, node: ast.AsyncFunctionDef) -> None:
