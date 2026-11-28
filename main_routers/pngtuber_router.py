@@ -406,7 +406,8 @@ def _optional_manager():
     key = (str(config.project_root), str(config.pngtuber_dir))
     if key not in _optional_downloads:
         _optional_downloads[key] = PNGTuberDownloads(
-            config.project_root / "static/pngtuber-catalog.json", config.pngtuber_dir
+            config.project_root / "static/pngtuber-catalog.json", config.pngtuber_dir,
+            builtin_root=config.project_root / "static/pngtuber"
         )
     return _optional_downloads[key]
 

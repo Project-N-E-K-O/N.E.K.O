@@ -90,3 +90,25 @@ test('a status request failing after pagehide cannot revive polling or replace i
  f.controller.destroy();const children=f.panel.children.slice();reject(Error('offline after close'));await flush();
  assert.deepEqual(f.panel.children,children);assert.equal(f.pendingTimers.size,0);assert.equal(f.calls.length,1);
 });
+
+for(const result of [
+ {state:'complete',installed:true,expected:''},
+ {state:'idle',installed:false,expected:'offline'},
+ {state:'failed',installed:false,error:'real install failure',expected:'real install failure'},
+ {state:'complete',installed:true,error:'real server error',expected:'real server error'},
+ {state:'complete',installed:true,update_available:true,expected:'offline'}
+])test(`a lost action response clears only when the requested installation is confirmed (${JSON.stringify(result)})`,async()=>{
+ const f=fixture();await flush();const row=f.panel.children[0];f.setFail(true);await row.children[1].events.click();assert.equal(row.children[2].textContent,'offline');
+ f.setFail(false);f.setData(result);await f.controller.refresh();assert.equal(row.children[2].textContent,result.expected);assert.equal(row.children[2].hidden,!result.expected);
+});
+
+for(const scenario of ['optional','suppressed','invalid','other-type','valid'])test(`optional selection records intent without previewing missing assets while ordinary guards remain (${scenario})`,async()=>{
+ const src=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/page-controller.js'),'utf8');
+ const start=src.indexOf("    modelSelect.addEventListener('change', async (e) => {");const end=src.indexOf('        // 检查语音模式状态',start);assert.ok(start>=0&&end>start);
+ let handler,previews=0;const option={dataset:{modelType:scenario==='other-type'?'live2d':'pngtuber',optionalUnavailable:['optional','suppressed','other-type'].includes(scenario)?'true':'false'},getAttribute:()=>scenario==='valid'?'{"idle_image":"idle.png"}':'{}'};
+ const target={0:option,selectedIndex:0,value:'choice'};
+ const box={modelSelect:{addEventListener:(name,fn)=>handler=fn},currentModelType:'pngtuber',userModelSelectionGeneration:0,window:{},
+ updateLive2DModelSelectButtonText:()=>{},isSuppressedModelManagerChangeEvent:()=>scenario==='suppressed',loadSelectedPNGTuberOption:async()=>{if(scenario==='valid')previews++;}};
+ vm.runInNewContext(src.slice(start,end)+'    });',box);await handler({target});
+ assert.equal(box.userModelSelectionGeneration,['optional','valid'].includes(scenario)?1:0);assert.equal(previews,scenario==='valid'?1:0);
+});

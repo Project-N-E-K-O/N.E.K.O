@@ -39,9 +39,10 @@ class DownloadCancelled(Exception):
 
 
 class PNGTuberDownloads:
-    def __init__(self, catalog: Path, output_root: Path, *, open_url=None):
+    def __init__(self, catalog: Path, output_root: Path, *, open_url=None, builtin_root=None):
         self.catalog = catalog
         self.output_root = output_root
+        self.builtin_root = builtin_root
         self._open_url = open_url or build_opener(_SafeRedirect()).open
         self._lock = threading.Lock()
         self._jobs: dict[str, dict] = {}
@@ -84,6 +85,17 @@ class PNGTuberDownloads:
             installed_hash = installed.read_text(encoding="utf-8").strip().lower()
         except FileNotFoundError:
             installed_hash = None
+        location = "user"
+        if installed_hash is None and self.builtin_root is not None:
+            legacy = self.builtin_root / row["package"]["folder"]
+            try:
+                legacy_hash = (legacy / ".builtin-pack-sha256").read_text(encoding="utf-8").strip().lower()
+            except FileNotFoundError:
+                legacy_hash = None
+            if legacy_hash == row["package"]["archive_sha256"].lower() and (legacy / "model.json").is_file():
+                installed_hash = legacy_hash
+                installed_folder = row["package"]["folder"]
+                location = "builtin"
         if job.get("state") == "complete" and installed_hash is None:
             job = {}
         return {
@@ -91,6 +103,8 @@ class PNGTuberDownloads:
             "name": row["name"],
             "version": row["version"],
             "installed_folder": installed_folder,
+            "folder": row["package"]["folder"],
+            "installed_location": location,
             "published": row.get("published") is True,
             "download_size": sum(
                 p["archive_size"] for p in _archive_parts(row["package"])

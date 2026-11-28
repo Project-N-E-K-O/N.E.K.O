@@ -807,7 +807,8 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     assert.ok(pngBranchBlock.includes("JSON.parse(selectedOption.getAttribute('data-pngtuber')"),
         'pngtuber 分支自增前必须解析选项配置');
     const idleGateIdx = pngBranchBlock.indexOf('if (optionHasIdleImage) {');
-    const bumpIdxInBranch = pngBranchBlock.indexOf('userModelSelectionGeneration += 1;');
+    // Explicit optional-download choices have a separate intent-only guard; ordinary invalid packages still cannot advance it.
+    const bumpIdxInBranch = pngBranchBlock.indexOf('userModelSelectionGeneration += 1;', idleGateIdx);
     assert.ok(idleGateIdx > 0 && bumpIdxInBranch > idleGateIdx,
         '自增必须位于 idle_image 有效性门槛之内');
     // live2d 路径：自增必须在语音检查之后、且选择成功匹配到有效 Live2D 模型之后

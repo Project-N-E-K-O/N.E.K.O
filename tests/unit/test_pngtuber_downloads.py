@@ -282,3 +282,24 @@ def test_status_uses_one_marker_read_and_treats_concurrent_deletion_as_uninstall
     assert result["installed"] is (not delete_during_read)
     assert result["update_available"] is False
     assert result["state"] == ("idle" if delete_during_read else "complete")
+
+
+@pytest.mark.parametrize("marker,has_config,expected", [("matching", True, True), ("old", True, False), ("missing", True, False), ("matching", False, False)])
+def test_verified_legacy_builtin_is_already_installed(tmp_path, marker, has_config, expected):
+    manager, row, calls, _ = make_manager(tmp_path)
+    manager.builtin_root = tmp_path / "builtin"
+    local = manager.builtin_root / row["package"]["folder"]
+    local.mkdir(parents=True)
+    if marker != "missing":
+        (local / ".builtin-pack-sha256").write_text(row["package"]["archive_sha256"] if marker == "matching" else "old")
+    if has_config:
+        (local / "model.json").write_text("{}")
+    status = manager.status("test")
+    assert status["installed"] is expected
+    if expected:
+        assert status["installed_location"] == "builtin"
+        assert status["installed_folder"] == row["package"]["folder"]
+        manager.start("test")
+        assert wait(manager)["installed_location"] == "user"
+    else:
+        assert not calls

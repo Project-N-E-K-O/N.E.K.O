@@ -475,6 +475,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         console.log('[updateLive2DModelSelectButtonText] 被调用, live2dModelManager:', live2dModelManager);
         if (live2dModelManager) {
             live2dModelManager.updateButtonText();
+            window.pngtuberOptionalSelector?.paintSelection();
         } else {
             console.warn('[updateLive2DModelSelectButtonText] live2dModelManager 未初始化');
         }
@@ -484,6 +485,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 更新Live2D模型下拉菜单（使用统一管理器）
     function updateLive2DModelDropdown() {
         if (live2dModelManager) {
+            window.pngtuberOptionalSelector?.syncOptions({ notifyChange: false });
             live2dModelManager.updateDropdown();
         }
     }
@@ -1633,6 +1635,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function loadSelectedPNGTuberOption(selectedOption, options = {}) {
         if (!selectedOption || selectedOption.dataset.modelType !== 'pngtuber') return false;
+        if(selectedOption.dataset.optionalUnavailable === 'true') return false;
         let pngtuberConfig = {};
         try {
             pngtuberConfig = JSON.parse(selectedOption.getAttribute('data-pngtuber') || '{}');
@@ -2248,7 +2251,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
         currentModelType = type;
         const optionalPanel = document.getElementById('pngtuber-optional-models');
-        if (optionalPanel) optionalPanel.hidden = type !== 'pngtuber';
+        if (optionalPanel) optionalPanel.hidden = true;
         if (type === 'pngtuber') window.dispatchEvent(new CustomEvent('pngtuber-optional-refresh'));
         window._modelManagerCurrentAvatarType = type;
         if (type === 'live3d') {
@@ -3295,15 +3298,28 @@ document.addEventListener('DOMContentLoaded', async () => {
         }
     }
 
+    window.refreshOptionalPNGTuberDropdown = () => {
+        if(currentModelType !== 'pngtuber' || !live2dModelManager)return;
+        const options=Array.from(modelSelect.options).filter(option=>!live2dModelManager.config.shouldSkipOption(option));
+        const items=Array.from(live2dModelDropdown.querySelectorAll('.dropdown-item'));
+        if(items.length===options.length && items.every((item,i)=>item.dataset.value===options[i].value)) {
+            items.forEach((item,i)=>{const label=item.querySelector('.dropdown-item-text');if(label){label.textContent=options[i].textContent;label.setAttribute('data-text',label.textContent);}});
+        } else updateLive2DModelDropdown();
+        updateLive2DModelSelectButtonText();
+    };
+
     window.addEventListener('pngtuber-optional-installed', async () => {
         if (currentModelType !== 'pngtuber') return;
         const previous = modelSelect?.value;
+        const previousOptionalId = modelSelect?.options[modelSelect.selectedIndex]?.dataset?.optionalId;
         const selection = userModelSelectionGeneration;
         const display = modelDisplaySwitchGeneration;
         const isStale = () => currentModelType !== 'pngtuber' || selection !== userModelSelectionGeneration || display !== modelDisplaySwitchGeneration;
         await loadPNGTuberModels({ isStale });
-        if (!isStale() && Array.from(modelSelect?.options || []).some(option => option.value === previous)) {
-            modelSelect.value = previous;
+        if (!isStale()) {
+            const options=Array.from(modelSelect?.options || []);
+            const restore=options.find(option=>option.value===previous) || options.find(option=>previousOptionalId && option.dataset.optionalId===previousOptionalId);
+            if(restore)modelSelect.value=restore.value;
             updateLive2DModelDropdown();
             updateLive2DModelSelectButtonText();
         }
@@ -7119,6 +7135,11 @@ document.addEventListener('DOMContentLoaded', async () => {
         const selectedOption = e.target[e.target.selectedIndex];
 
         if (currentModelType === 'pngtuber') {
+            if(selectedOption?.dataset.modelType === 'pngtuber' && selectedOption.dataset.optionalUnavailable === 'true') {
+                if(!isSuppressedModelManagerChangeEvent(e))userModelSelectionGeneration += 1;
+                window.pngtuberOptionalSelector?.paintSelection();
+                return;
+            }
             // 选择确实会被接受才计为「用户手动选择」。拒绝路径共三条，均不得自增：
             // ①程序化 dispatch（suppress，链内动作）；②类型切换过渡窗口里下拉残留
             // 旧 live2d 选项，被 dataset 拒绝；③选项确为 pngtuber 但配置无效——
@@ -7784,6 +7805,10 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     savePositionBtn.addEventListener('click', async () => {
         if (savingInProgress) return;
+        if(currentModelType === 'pngtuber' && modelSelect?.options[modelSelect.selectedIndex]?.dataset.optionalUnavailable === 'true') {
+            showStatus('请先下载模型并完成校验，再保存设置。',3000);
+            return;
+        }
 
         savingInProgress = true;
         const wasSaveButtonDisabled = savePositionBtn.disabled;
@@ -8933,14 +8958,19 @@ document.addEventListener('DOMContentLoaded', async () => {
     // 删除模型功能
     var selectedDeleteModels = new Set();
 
-    function showDeleteModelModal() {
+    function showDeleteModelModal(preselectFolder) {
         if (deleteModelModal) {
             deleteModelModal.classList.add('show');
             selectedDeleteModels.clear();
             updateConfirmDeleteButton();
-            loadUserModels();
+            return loadUserModels().then(() => {
+                if(typeof preselectFolder !== 'string' || !deleteModelModal.classList.contains('show'))return;
+                const checkbox=Array.from(userModelList.querySelectorAll('input[type="checkbox"]')).find(input=>input.getAttribute('data-type')==='pngtuber' && input.getAttribute('data-delete-key')===preselectFolder);
+                if(checkbox && !checkbox.disabled){checkbox.checked=true;checkbox.dispatchEvent(new Event('change',{bubbles:true}));}
+            });
         }
     }
+    window.openOptionalPNGTuberDelete = folder => showDeleteModelModal(folder);
 
     function hideDeleteModelModal() {
         if (deleteModelModal) {
