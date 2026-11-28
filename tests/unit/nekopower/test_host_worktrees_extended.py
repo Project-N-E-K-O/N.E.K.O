@@ -3683,6 +3683,33 @@ async def test_round19_greptile_copy_fixes(tmp_path: Path, monkeypatch: pytest.M
     assert (proj_rb / "b.txt").read_text(encoding="utf-8") == "b-user-v3\n"
     await mgr.remove(wt_rb)
 
+    # 6b. Replacing file `d` with `d/a` then user editing `d/a` before a later file drifts:
+    #     rollback must NOT restore old file `d` over directory `d/` (preserving newer `d/a` + backup).
+    proj_rb_anc = tmp_path / "rb_anc_proj"
+    _write(proj_rb_anc / "d", "old-file-d\n")
+    _write(proj_rb_anc / "z.txt", "z-v1\n")
+    wt_rb_anc = await mgr.create(proj_rb_anc, tmp_path / "wt" / "rb_anc1")
+    (wt_rb_anc.path / "d").unlink()
+    _write(wt_rb_anc.path / "d" / "a", "new-d-a-v2\n")
+    _write(wt_rb_anc.path / "z.txt", "z-v2\n")
+    injected_anc = {"done": False}
+
+    def edit_da_and_z_before_z(project_dir: Path, expected: Any) -> list[str]:
+        if not injected_anc["done"] and list(expected.keys()) == ["z.txt"]:
+            injected_anc["done"] = True
+            _write(project_dir / "d" / "a", "user-newer-d-a-v3\n")
+            _write(project_dir / "z.txt", "z-user-v3\n")
+        return orig_verify(project_dir, expected)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "verify_project_unchanged", edit_da_and_z_before_z)
+        rb_anc_res = await mgr.merge_back(wt_rb_anc)
+    assert rb_anc_res.status == "failed" and rb_anc_res.kept_copies
+    assert "d/a" in rb_anc_res.left_changed and "d" in rb_anc_res.left_changed
+    assert (proj_rb_anc / "d" / "a").read_text(encoding="utf-8") == "user-newer-d-a-v3\n"
+    assert (proj_rb_anc / "z.txt").read_text(encoding="utf-8") == "z-user-v3\n"
+    await mgr.remove(wt_rb_anc)
+
     # 7. forget_gone allows cleanup when landing_intent.json is already finalized in base_manifest.json,
     #    and _remove_what_is_left returns False (incomplete) when copy_matches_identity returns "unknown".
     proj_fin = tmp_path / "fin_intent_proj"
@@ -3854,4 +3881,322 @@ async def test_round19_coderabbit_git_and_tree_work_fixes(
         assert right_target["status"] == "landed", right_target
         assert _git(local, "show", "feat/r19-cf:a.txt") == orig_a
     finally:
+        await host.shutdown()
+
+
+@pytest.mark.skipif(REAL_GIT_TOO_OLD, reason="git >= 2.38 required")
+async def test_round20_pending_conflict_strategy_remote_and_restart_reconcile(tmp_path: Path) -> None:
+    """Verify pending explicit conflict guards strategy/remote/base and survives restart reconcile when target version is chosen."""
+    local, bare, _other = _make_repo_with_remote(tmp_path / "r20_pr_cf")
+    upstream_bare = tmp_path / "r20_upstream.git"
+    _git(tmp_path, "init", "-q", "--bare", str(upstream_bare))
+    _git(local, "remote", "add", "upstream", str(upstream_bare))
+    _git(local, "push", "-q", "upstream", "main")
+    _git(upstream_bare, "symbolic-ref", "HEAD", "refs/heads/main")
+
+    data_dir = tmp_path / "data_r20_cf"
+    host = make_host(data_dir, None, task_agent_model=fake_model, decision_llm=FakeDecisionLLM())
+    try:
+        # 1. PR conflict on an owned local branch -> user picks target branch's exact version (no diff left).
+        wt = await host.task_agents.worktrees.create(
+            local, host.paths.worktree_dir("r20prcf"), RemoteDefaultBranch(fetch=False)
+        )
+        _write(wt.path / "a.txt", "branch-v1\nline2\nline3\nline4\nline5\n")
+        assert (
+            await host.task_agents.worktrees.merge_back(wt, BranchCommit(branch="feat/r20-pr", message="v1"))
+        ).status == "landed"
+        ext = tmp_path / "ext_r20_pr"
+        _git(local, "worktree", "add", "-q", str(ext), "feat/r20-pr")
+        target_text = "branch-v2\nline2\nline3\nline4\nline5\n"
+        _write(ext / "a.txt", target_text)
+        _git(ext, "add", "a.txt")
+        _git(ext, "commit", "-q", "--no-gpg-sign", "-m", "ext v2")
+        _git(local, "worktree", "remove", "--force", str(ext))
+        _write(wt.path / "a.txt", "wt-v2\nline2\nline3\nline4\nline5\n")
+        await host.ledger.add_tree(
+            id=wt.id,
+            project="R20",
+            project_dir=str(local),
+            repo_root=str(wt.repo_root),
+            path=str(wt.path),
+            workdir=str(wt.workdir),
+            token=wt.token,
+            state="unlanded",
+            reason="conflict",
+            lanlan_name="Lan",
+        )
+        host.task_agents._tree_handles[wt.id] = wt
+
+        pr_calls: list[PRRequest] = []
+
+        async def create_pr_ok(req: PRRequest) -> PRInfo:
+            pr_calls.append(req)
+            return PRInfo(url="https://example.test/org/repo/pull/20", number=20)
+
+        pr_target = PullRequest(
+            title="R20 PR",
+            branch="feat/r20-pr",
+            remote="origin",
+            base_branch="main",
+            create_pr=create_pr_ok,
+        )
+        cf_ans = await host.land_worktree(wt.id, landing=pr_target)
+        assert cf_ans["status"] == "conflict" and cf_ans["resolving"] is False
+
+        # Resolve conflict by choosing the target branch's exact content: has_changes becomes False.
+        _write(wt.path / "a.txt", target_text)
+        assert await host.task_agents.worktrees.has_changes(wt) is False
+        assert await host.task_agents.worktrees.has_pending_delivery(wt) is True
+
+        # Restart reconciliation AND expiry MUST keep the worktree instead of deleting it!
+        rec = await host.task_agents.reconcile_trees()
+        assert wt.id in rec["kept"] and wt.id not in rec["removed"]
+        assert wt.path.is_dir()
+        exp = await host.task_agents.expire_tree(wt.id, until=time.time() + 3600)
+        assert exp == {"expired": False, "reason": "pending_delivery"}
+        assert wt.path.is_dir()
+
+        # Retrying with same branch under wrong strategy, remote, or base MUST be refused.
+        for bad_landing in (
+            None,
+            BranchCommit(branch="feat/r20-pr", message="local downgrade"),
+            BranchCommit(branch="feat/r20-pr", remote="origin", message="branch downgrade"),
+            PullRequest(
+                title="R20 PR",
+                branch="feat/r20-pr",
+                remote="upstream",
+                base_branch="main",
+                create_pr=create_pr_ok,
+            ),
+            PullRequest(
+                title="R20 PR",
+                branch="feat/r20-pr",
+                remote="origin",
+                base_branch="release",
+                create_pr=create_pr_ok,
+            ),
+        ):
+            refused = await host.land_worktree(wt.id, landing=bad_landing)
+            assert refused["status"] == "failed", (bad_landing, refused)
+            assert "feat/r20-pr" in refused["detail"], (bad_landing, refused)
+            assert wt.path.is_dir()
+        assert not pr_calls
+
+        # Retrying with the original PullRequest target pushes the branch, creates the PR, and cleans up.
+        ok = await host.land_worktree(wt.id, landing=pr_target)
+        assert ok["status"] == "landed" and ok["pr_url"] == "https://example.test/org/repo/pull/20", ok
+        assert len(pr_calls) == 1 and pr_calls[0].remote == "origin" and pr_calls[0].branch == "feat/r20-pr"
+        assert _git(bare, "show", "refs/heads/feat/r20-pr:a.txt") == target_text
+        assert not wt.path.exists()
+
+        # 2. When no branch existed yet (synthetic dirty CurrentState vs HEAD conflict) and user picks HEAD,
+        #    restart reconcile keeps the worktree and retrying the original PR target cleanly clears pending state.
+        head_a = (local / "a.txt").read_text(encoding="utf-8")
+        _write(local / "a.txt", "dirty-local\nline2\nline3\nline4\nline5\n")
+        wt2 = await host.task_agents.worktrees.create(local, host.paths.worktree_dir("r20dirtcf"))
+        _write(wt2.path / "a.txt", "wt-from-dirty\nline2\nline3\nline4\nline5\n")
+        await host.ledger.add_tree(
+            id=wt2.id,
+            project="R20",
+            project_dir=str(local),
+            repo_root=str(wt2.repo_root),
+            path=str(wt2.path),
+            workdir=str(wt2.workdir),
+            token=wt2.token,
+            state="unlanded",
+            reason="conflict",
+            lanlan_name="Lan",
+        )
+        host.task_agents._tree_handles[wt2.id] = wt2
+        pr_target2 = PullRequest(
+            title="R20 Dirty PR",
+            branch="feat/r20-dirty",
+            remote="origin",
+            base_branch="main",
+            create_pr=create_pr_ok,
+        )
+        cf2 = await host.land_worktree(wt2.id, landing=pr_target2)
+        assert cf2["status"] == "conflict" and cf2["resolving"] is False
+        _write(wt2.path / "a.txt", head_a)
+        assert await host.task_agents.worktrees.has_changes(wt2) is False
+        assert await host.task_agents.worktrees.has_pending_delivery(wt2) is True
+        rec2 = await host.task_agents.reconcile_trees()
+        assert wt2.id in rec2["kept"] and wt2.path.is_dir()
+        ok2 = await host.land_worktree(wt2.id, landing=pr_target2)
+        assert ok2["status"] == "unchanged" and not ok2.get("pending_delivery"), ok2
+        assert not wt2.path.exists()
+    finally:
+        await host.shutdown()
+
+
+async def test_round20_codex_copy_rollback_hardlink_structural_and_console_resolve(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Codex Round-20 fixes: rollback preserves concurrent dir descendants, hard links stay isolated, structural clashes block landing, and console/sidecar binary resolution works."""
+    mgr = WorktreeManager()
+
+    # 1. File `d` replaced by `d/a`, concurrent user file `d/user-data` created before failure:
+    #    rollback must remove `d/a` but preserve `d/user-data`, report `d` in left_changed, and keep backup.
+    proj_conc = tmp_path / "r20_conc_dir"
+    _write(proj_conc / "d", "orig-d\n")
+    _write(proj_conc / "z.txt", "orig-z\n")
+    wt_conc = await mgr.create(proj_conc, tmp_path / "copies" / "r20_conc")
+    (wt_conc.path / "d").unlink()
+    _write(wt_conc.path / "d" / "a", "new-a\n")
+    _write(wt_conc.path / "z.txt", "new-z\n")
+
+    orig_apply = _copy_trees.apply_copy_changes
+
+    def fail_after_dir_write(project_dir: Path, changes: Any, merged_entries: Any, merged_contents: Any, **kw: Any) -> None:
+        changes_list = list(changes)
+        first = [c for c in changes_list if c[0] != "z.txt"]
+        orig_apply(project_dir, first, merged_entries, merged_contents, **kw)
+        _write(project_dir / "d" / "user-data", "concurrent-user-file\n")
+        raise OSError("simulated late write failure")
+
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "apply_copy_changes", fail_after_dir_write)
+        rb_res = await mgr.merge_back(wt_conc)
+    assert rb_res.status == "failed"
+    assert "d" in rb_res.left_changed and rb_res.kept_copies
+    assert not (proj_conc / "d" / "a").exists()
+    assert (proj_conc / "d" / "user-data").read_text(encoding="utf-8") == "concurrent-user-file\n"
+    await mgr.remove(wt_conc)
+
+    # 2. Hard-linked project files: editing only `a.txt` in copy must replace `a.txt` atomically
+    #    without modifying its hard-linked sibling `b.txt`.
+    proj_hl = tmp_path / "r20_hardlink"
+    _write(proj_hl / "a.txt", "shared-v1\n")
+    os.link(proj_hl / "a.txt", proj_hl / "b.txt")
+    wt_hl = await mgr.create(proj_hl, tmp_path / "copies" / "r20_hl")
+    _write(wt_hl.path / "a.txt", "edited-only-a\n")
+    hl_res = await mgr.merge_back(wt_hl)
+    assert hl_res.status == "landed"
+    assert (proj_hl / "a.txt").read_text(encoding="utf-8") == "edited-only-a\n"
+    assert (proj_hl / "b.txt").read_text(encoding="utf-8") == "shared-v1\n"
+    assert os.stat(proj_hl / "a.txt").st_ino != os.stat(proj_hl / "b.txt").st_ino
+    await mgr.remove(wt_hl)
+
+    # 3. Structural clash: project adds file `d` while copy adds `d/a`.
+    #    prepare_conflicts must preserve project's `d` as `d.nekopower-conflict` and block immediate retry.
+    proj_st = tmp_path / "r20_structural"
+    _write(proj_st / "base.txt", "ok\n")
+    wt_st = await mgr.create(proj_st, tmp_path / "copies" / "r20_st")
+    _write(proj_st / "d", "project-file-d\n")
+    _write(wt_st.path / "d" / "a", "copy-file-da\n")
+    st_cf = await mgr.merge_back(wt_st)
+    assert st_cf.status == "conflict" and "d" in st_cf.conflicts and "d/a" in st_cf.conflicts
+    wt_st = await mgr.prepare_conflicts(wt_st, st_cf)
+    assert (wt_st.path / "d.nekopower-conflict").read_text(encoding="utf-8") == "project-file-d\n"
+    assert (wt_st.path / "d" / "a").read_text(encoding="utf-8") == "copy-file-da\n"
+    # Immediate retry without resolving MUST stay blocked and must NOT delete project's `d`.
+    st_retry = await mgr.merge_back(wt_st)
+    assert st_retry.status == "conflict" and "d" in st_retry.conflicts
+    assert (proj_st / "d").read_text(encoding="utf-8") == "project-file-d\n"
+    # Choosing project's file `d` refuses if an unowned file exists under `d/`, then succeeds once clean.
+    _write(wt_st.path / "d" / "unowned.txt", "keep-me\n")
+    with pytest.raises(WorktreeError, match="unowned entry"):
+        await mgr.resolve_conflict(wt_st, "d", choose="project")
+    assert (wt_st.path / "d" / "unowned.txt").is_file() and (wt_st.path / "d" / "a").is_file()
+    (wt_st.path / "d" / "unowned.txt").unlink()
+    await mgr.resolve_conflict(wt_st, "d", choose="project")
+    assert (wt_st.path / "d").read_text(encoding="utf-8") == "project-file-d\n"
+    assert not (wt_st.path / "d.nekopower-conflict").exists()
+    st_done = await mgr.merge_back(wt_st)
+    assert st_done.status == "unchanged" and (proj_st / "d").read_text(encoding="utf-8") == "project-file-d\n"
+    await mgr.remove(wt_st)
+
+    # 3b. Structural clash resolved in favor of copy's `d/a` by deleting `d.nekopower-conflict` sidecar.
+    proj_st2 = tmp_path / "r20_structural_wt"
+    _write(proj_st2 / "base.txt", "ok\n")
+    wt_st2 = await mgr.create(proj_st2, tmp_path / "copies" / "r20_st2")
+    _write(proj_st2 / "d", "project-file-d\n")
+    _write(wt_st2.path / "d" / "a", "copy-file-da\n")
+    wt_st2 = await mgr.prepare_conflicts(wt_st2, await mgr.merge_back(wt_st2))
+    (wt_st2.path / "d.nekopower-conflict").unlink()
+    st2_done = await mgr.merge_back(wt_st2)
+    assert st2_done.status == "landed"
+    assert (proj_st2 / "d" / "a").read_text(encoding="utf-8") == "copy-file-da\n"
+    assert not (proj_st2 / "d.nekopower-conflict").exists()
+    await mgr.remove(wt_st2)
+
+    # 4. Binary conflict resolution via BOTH console endpoint (`POST /console/worktrees/{id}/resolve-conflict`)
+    #    AND task-agent sidecar removal (keeping copy's exact binary bytes without modifying them).
+    from fastapi import FastAPI
+    from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+
+    proj_bin = tmp_path / "r20_bin_console"
+    (proj_bin / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_bin / "img.bin").write_bytes(b"\x00\x01base")
+    host = make_host(tmp_path / "data_r20_bin", None, task_agent_model=fake_model, decision_llm=FakeDecisionLLM())
+    token = "r20-console-token"
+    headers = {TOKEN_HEADER: token}
+    app = FastAPI()
+    app.include_router(build_console_router(lambda: asyncio.sleep(0, result=host), lambda: token))
+    client = httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test")
+    try:
+        # 4a. Console API resolves binary conflict choosing `worktree` and then `/land` succeeds.
+        wt_b1 = await host.task_agents.worktrees.create(proj_bin, host.paths.worktree_dir("r20bin1"))
+        (proj_bin / "img.bin").write_bytes(b"\x00\x02project")
+        (wt_b1.path / "img.bin").write_bytes(b"\x00\x03worktree")
+        clash1 = await host.task_agents.worktrees.merge_back(wt_b1)
+        assert clash1.status == "conflict"
+        wt_b1 = await host.task_agents.worktrees.prepare_conflicts(wt_b1, clash1)
+        assert (wt_b1.path / "img.bin.nekopower-conflict").read_bytes() == b"\x00\x02project"
+        await host.ledger.add_tree(
+            id=wt_b1.id,
+            project="R20Bin",
+            project_dir=str(proj_bin),
+            repo_root=str(wt_b1.repo_root),
+            path=str(wt_b1.path),
+            workdir=str(wt_b1.workdir),
+            token=wt_b1.token,
+            state="unlanded",
+            reason="conflict",
+            conflicts=("img.bin",),
+            lanlan_name="Lan",
+        )
+        host.task_agents._tree_handles[wt_b1.id] = wt_b1
+        # Rewriting identical copy bytes while `.nekopower-conflict` remains is still blocked.
+        (wt_b1.path / "img.bin").write_bytes(b"\x00\x03worktree")
+        still = await client.post(f"/console/worktrees/{wt_b1.id}/land", headers=headers)
+        assert still.status_code == 200 and still.json()["status"] == "conflict"
+        # Invalid choice returns 400.
+        bad = await client.post(
+            f"/console/worktrees/{wt_b1.id}/resolve-conflict",
+            headers=headers,
+            json={"path": "img.bin", "choose": "invalid"},
+        )
+        assert bad.status_code == 400 and bad.json()["detail"]["code"] == "bad_resolution"
+        # Valid console resolution chooses `worktree`, removes sidecar, clears conflicts, and lands cleanly.
+        res_api = await client.post(
+            f"/console/worktrees/{wt_b1.id}/resolve-conflict",
+            headers=headers,
+            json={"path": "img.bin", "choose": "worktree"},
+        )
+        assert res_api.status_code == 200, res_api.text
+        assert res_api.json()["resolved"] is True and res_api.json()["conflicts"] == []
+        assert not (wt_b1.path / "img.bin.nekopower-conflict").exists()
+        landed1 = await client.post(f"/console/worktrees/{wt_b1.id}/land", headers=headers)
+        assert landed1.status_code == 200 and landed1.json()["status"] == "landed", landed1.text
+        assert (proj_bin / "img.bin").read_bytes() == b"\x00\x03worktree"
+        assert not (proj_bin / "img.bin.nekopower-conflict").exists()
+
+        # 4b. Task-agent flow: deleting `.nekopower-conflict` sidecar explicitly accepts the unchanged
+        #     copy binary without requiring modifying the binary file's bytes.
+        wt_b2 = await host.task_agents.worktrees.create(proj_bin, host.paths.worktree_dir("r20bin2"))
+        (proj_bin / "img.bin").write_bytes(b"\x00\x04project2")
+        (wt_b2.path / "img.bin").write_bytes(b"\x00\x05worktree2")
+        wt_b2 = await host.task_agents.worktrees.prepare_conflicts(
+            wt_b2, await host.task_agents.worktrees.merge_back(wt_b2)
+        )
+        assert (wt_b2.path / "img.bin.nekopower-conflict").read_bytes() == b"\x00\x04project2"
+        (wt_b2.path / "img.bin.nekopower-conflict").unlink()
+        landed2 = await host.task_agents.worktrees.merge_back(wt_b2)
+        assert landed2.status == "landed"
+        assert (proj_bin / "img.bin").read_bytes() == b"\x00\x05worktree2"
+        assert not (proj_bin / "img.bin.nekopower-conflict").exists()
+        await host.task_agents.worktrees.remove(wt_b2)
+    finally:
+        await client.aclose()
         await host.shutdown()

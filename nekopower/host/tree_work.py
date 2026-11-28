@@ -55,7 +55,7 @@ import stat
 import time
 from pathlib import Path
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, Literal
 
 from nekopower.host.ledger import (
     ACTIVE_STATUSES,
@@ -1862,14 +1862,10 @@ class TreeWork:
             async with quiet_cm:
                 if unless is not None and unless():
                     return None
-                if touches_working_files and await self._has_pending_delivery(row, handle):
-                    return MergeResult(
-                        "failed",
-                        detail=(
-                            "a pushed branch in this worktree still has a pending pull request delivery; "
-                            "retry PullRequest delivery or discard this worktree"
-                        ),
-                    )
+                if touches_working_files:
+                    pending_detail = await self._pending_delivery_detail(row, handle)
+                    if pending_detail is not None:
+                        return MergeResult("failed", detail=pending_detail)
                 try:
                     result = await (
                         self.worktrees.merge_back(handle, landing)
@@ -1940,7 +1936,8 @@ class TreeWork:
                 # when that run is over.
                 await self._ledger.update_tree(row.id, state="active")
                 return "again"
-            pending_delivery = await self._has_pending_delivery(row, handle)
+            pending_detail = await self._pending_delivery_detail(row, handle)
+            pending_delivery = pending_detail is not None
             if self._stale(commission_id, done):
                 # More was said to it while checking delivery state: it is at work in its worktree.
                 await self._ledger.update_tree(row.id, state="active")
@@ -1957,7 +1954,7 @@ class TreeWork:
                 pr_url=getattr(result, "pr_url", ""),
             )
             if pending_delivery:
-                pending_note = "A pushed branch in this worktree still has a pending pull request delivery; the worktree was kept."
+                pending_note = f"{pending_detail}; the worktree was kept."
                 told = f"{told}\n\n{pending_note}" if told else pending_note
                 shown = f"{shown}\n\n{pending_note}" if shown else pending_note
             text = "\n\n".join(part for part in (done.text, told) if part)
@@ -2057,7 +2054,7 @@ class TreeWork:
         )
 
     async def _has_pending_delivery(self, row: Tree, handle: Any) -> bool:
-        """Return whether ``handle`` still has a pushed branch awaiting PR creation (fail-closed on errors)."""
+        """Return whether ``handle`` has a pending PR delivery or prepared explicit-delivery conflict (fail-closed)."""
         if handle is None:
             return False
         check_pending = getattr(self.worktrees, "has_pending_delivery", None)
@@ -2070,6 +2067,25 @@ class TreeWork:
         except Exception:  # noqa: BLE001 - fail-closed: keep worktree when delivery state cannot be read
             logger.warning("whether worktree %s has a pending delivery could not be told; it is kept", row.id, exc_info=True)
             return True
+
+    async def _pending_delivery_detail(self, row: Tree, handle: Any) -> str | None:
+        """Return a human-readable reason why ``handle`` has a pending explicit delivery, or None."""
+        if not await self._has_pending_delivery(row, handle):
+            return None
+        fallback = (
+            "this worktree still has a pending pull request delivery or prepared explicit-delivery conflict; "
+            "retry that delivery or discard this worktree"
+        )
+        detail_fn = getattr(self.worktrees, "pending_delivery_detail", None)
+        if detail_fn is None:
+            return fallback
+        try:
+            detail = await detail_fn(handle)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail-closed: return fallback reason
+            return fallback
+        return str(detail) if detail else fallback
 
     async def _seen_to_once_landed(self, row: Tree, handle: Any, result: Any) -> None:
         """Remove a worktree whose changes are landed, or keep it for what was never carried over."""
@@ -2525,10 +2541,10 @@ class TreeWork:
                 await self._note_tree_event(
                     row.commission_id, "landed", {**self._landed_payload(row, result, outside), "by": "user"}
                 )
-            if await self._has_pending_delivery(row, handle):
-                detail = "a pushed branch in this worktree still has a pending pull request delivery"
+            pending_detail = await self._pending_delivery_detail(row, handle)
+            if pending_detail is not None:
                 answer["pending_delivery"] = True
-                answer["detail"] = f"{answer['detail']}; {detail}" if answer["detail"] else detail
+                answer["detail"] = f"{answer['detail']}; {pending_detail}" if answer["detail"] else pending_detail
                 await self._ledger.update_tree(
                     row.id,
                     state="kept" if was_kept else "unlanded",
@@ -2757,6 +2773,39 @@ class TreeWork:
             raise
         except Exception:  # noqa: BLE001 - the status is for showing
             logger.warning("noting where a session stands failed", exc_info=True)
+
+    async def resolve_tree_conflict(
+        self,
+        tree_id: str,
+        path: str,
+        *,
+        choose: Literal["worktree", "project"] = "worktree",
+    ) -> dict[str, Any]:
+        """Explicitly settle a recorded non-text or structural conflict in a left-over working copy."""
+        from nekopower.host import _copy_trees
+
+        if not isinstance(path, str) or not path.strip() or choose not in ("worktree", "project"):
+            raise ValueError("bad_resolution")
+        async with self._tree_in_hand(tree_id, TREE_STATES_LEFT) as row:
+            handle = await self._handle_of(row)
+            if handle is None:
+                gone = await self._tree_is_gone(row) or await self._repository_gone(row)
+                raise ValueError("gone" if gone else "not_opened")
+            await self.worktrees.resolve_conflict(handle, path, choose=choose)
+            root = Path(handle.path)
+            unresolved = (
+                await asyncio.to_thread(_copy_trees.unresolved_non_marker_conflicts, root)
+                if getattr(handle, "kind", "git") == "copy"
+                else ()
+            )
+            markers = (
+                await asyncio.to_thread(lambda: tuple(name for name in row.conflicts if _has_markers(root / name)))
+                if row.conflicts
+                else ()
+            )
+            remaining = tuple(dict.fromkeys([*(name for name in unresolved if name), *markers]))
+            await self._ledger.update_tree(row.id, conflicts=remaining)
+            return {"resolved": True, "path": path, "choose": choose, "conflicts": list(remaining)}
 
     async def discard_tree(self, tree_id: str) -> dict[str, Any]:
         """Remove a worktree the user decides on, with what it holds, as the user asks; returns ``{"removed": bool}``.

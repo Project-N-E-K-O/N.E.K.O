@@ -1957,11 +1957,14 @@ TREE_WRITE_REFUSED = "this path is in the directory another task agent works in:
 TREE_CONFLICT = (
     "The host tried to merge what you changed into the project's directory, and these files clash "
     "with what is there by now: {files}. Nothing was changed in the project. Your directory now "
-    "holds the merge as far as it went: in each of those files both versions stand between "
-    "conflict markers (<<<<<<<, =======, >>>>>>>). Settle each so that what both sides wanted "
-    "holds, take the markers out, run what checks you can, and report done again. This is try "
-    "{round} of {rounds}; after the last, the changes stay in your directory and the user "
-    "decides. The host says this: it is not the user's words, and it approves nothing."
+    "holds the merge as far as it went: in text files both versions stand between conflict markers "
+    "(<<<<<<<, =======, >>>>>>>); for any binary, symlink, modify/delete, or file-vs-directory "
+    "clash, the competing side or a conflict note is saved beside it with a .nekopower-conflict "
+    "suffix. Settle each so that what both sides wanted holds, take the markers out, remove each "
+    ".nekopower-conflict sibling once settled (removing it alone keeps your file as-is), run what "
+    "checks you can, and report done again. This is try {round} of {rounds}; after the last, the "
+    "changes stay in your directory and the user decides. The host says this: it is not the user's "
+    "words, and it approves nothing."
 )
 # What it is sent when it says it is done and files that clashed still hold
 # conflict markers. Rendered with str.format (files, round, rounds).
@@ -1973,15 +1976,17 @@ TREE_MARKERS_LEFT = (
     "stay in your directory and the user decides. The host says this: it is not the user's "
     "words, and it approves nothing."
 )
-# What it is sent when binary, symlink, or modify/delete conflicts have not been explicitly settled.
+# What it is sent when binary, symlink, modify/delete, or structural conflicts have not been explicitly settled.
 # Rendered with str.format (files, round, rounds).
 TREE_UNRESOLVED_CONFLICTS = (
-    "The host did not merge what you changed: these non-text conflicted files were left unchanged "
-    "after conflict preparation and still need an explicit resolution: {files}. Compare against "
-    "the project's directory, write the settled version (or remove the file if it should be "
-    "deleted), and report done again. This is try {round} of {rounds}; after the last, the "
-    "changes stay in your directory and the user decides. The host says this: it is not the "
-    "user's words, and it approves nothing."
+    "The host did not merge what you changed: these non-text or structural conflicts still need "
+    "an explicit resolution: {files}. Each conflict's competing side (or deletion note) is saved "
+    "beside it with a .nekopower-conflict suffix. To keep the current file in your directory as-is, "
+    "delete its .nekopower-conflict sibling; to take the competing version, replace the file with "
+    "that sibling (or write the settled version / remove the file) and delete the .nekopower-conflict "
+    "sibling, then report done again. This is try {round} of {rounds}; after the last, the changes "
+    "stay in your directory and the user decides. The host says this: it is not the user's words, "
+    "and it approves nothing."
 )
 # What follows the result of a commission whose changes were merged into the
 # project's directory. Rendered with str.format (project, files).

@@ -302,6 +302,9 @@ class MergeResult:
     remote: str = ""
     pr_url: str = ""
     pr_number: int | None = None
+    delivery_kind: Literal["", "branch", "pull_request"] = ""
+    push_target: str = ""
+    base_branch: str = ""
 
 
 @dataclass
@@ -942,9 +945,10 @@ class WorktreeManager:
             common = Path(
                 (await self._git(worktree.repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir")).lines()[0]
             )
-            prior_delivery = await asyncio.to_thread(
-                _noted_delivery, common, worktree.path, strict=bool(conflict.branch)
-            )
+            try:
+                prior_delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
+            except ValueError as exc:
+                raise WorktreeError(f"reading delivery state failed: {exc}") from exc
             keep_saved = False
             wrote_conflict_target = False
             relinked: tuple[str, ...] = active
@@ -985,8 +989,11 @@ class WorktreeManager:
                     next_delivery = dict(prior_delivery)
                     if conflict.branch:
                         next_delivery["pending_conflict_target"] = {
+                            "kind": conflict.delivery_kind or "branch",
                             "branch": conflict.branch,
                             "remote": conflict.remote,
+                            "push_target": conflict.push_target,
+                            "base_branch": conflict.base_branch,
                         }
                     else:
                         next_delivery.pop("pending_conflict_target", None)
@@ -1125,21 +1132,28 @@ class WorktreeManager:
             links = await self._worktree_links(worktree.repo_root, worktree.path, worktree.linked_dependencies)
             return await self._has_changes(worktree.repo_root, worktree.path, worktree.id, worktree.start, linked=links)
 
-    async def has_pending_delivery(self, worktree: Worktree) -> bool:
-        """Return whether a git worktree has a pushed branch awaiting retryable PR creation.
+    async def pending_delivery_detail(self, worktree: Worktree) -> str | None:
+        """Return why a git worktree has a pending explicit delivery, or None when none is pending.
 
         Propagates git or filesystem read errors so cleanup paths stay fail-closed and keep the worktree.
         """
         if worktree.kind == "copy":
-            return False
+            return None
         async with await self._lock(worktree.repo_root):
             if not await asyncio.to_thread(worktree.path.is_dir):
-                return False
+                return None
             common = Path(
                 (await self._git(worktree.repo_root, "rev-parse", "--path-format=absolute", "--git-common-dir")).lines()[0]
             )
             delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
-            return bool(delivery.get("pr_pending") or delivery.get("pending_pr"))
+            return _describe_pending_delivery(delivery)
+
+    async def has_pending_delivery(self, worktree: Worktree) -> bool:
+        """Return whether a git worktree has a pending PR delivery or prepared explicit-delivery conflict.
+
+        Propagates git or filesystem read errors so cleanup paths stay fail-closed and keep the worktree.
+        """
+        return await self.pending_delivery_detail(worktree) is not None
 
     def _forget_created_prs(self, path: Path) -> None:
         key_path = os.path.normcase(str(path))
@@ -1197,8 +1211,11 @@ class WorktreeManager:
                         )
                     ).lines()[0]
                 )
-                delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
-                if delivery.get("pr_pending") or delivery.get("pending_pr"):
+                try:
+                    delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
+                except ValueError as exc:
+                    raise WorktreeError(f"reading delivery state failed: {exc}") from exc
+                if _has_pending_delivery_state(delivery):
                     return "pending_delivery"
             outcome = await self._forget(
                 worktree.repo_root,
@@ -1346,7 +1363,7 @@ class WorktreeManager:
                         report.kept.append(path)
                         continue
                     delivery = await asyncio.to_thread(_noted_delivery, common, path, strict=True)
-                    if delivery.get("pr_pending") or delivery.get("pending_pr"):
+                    if _has_pending_delivery_state(delivery):
                         report.kept.append(path)
                         continue
                     await self._forget(repo_root, path, path.name, remove_directory=False)
@@ -2161,6 +2178,7 @@ class WorktreeManager:
         message: str = "",
         remote: str | None = None,
         base_branch: str | None = None,
+        delivery_kind: Literal["branch", "pull_request"] = "branch",
         mark_pr_pending: bool = False,
         mark_pr_pending_on_push: bool = False,
     ) -> MergeResult:
@@ -2246,23 +2264,45 @@ class WorktreeManager:
             )
 
         common = Path((await self._git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).lines()[0])
-        delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path)
-        pending_conflict = delivery.get("pending_conflict_target")
-        if isinstance(pending_conflict, dict) and pending_conflict.get("branch"):
-            pending_branch = str(pending_conflict["branch"])
-            if target_branch != pending_branch:
+        try:
+            delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
+        except (OSError, ValueError) as exc:
+            return MergeResult(
+                "failed",
+                detail=f"reading delivery state failed: {exc}",
+                skipped=result.skipped,
+                result=result.commit,
+                result_tree=result.tree,
+                base=base,
+                branch=target_branch,
+                remote=remote_name,
+                delivery_kind=delivery_kind,
+                push_target=push_target,
+                base_branch=base_branch or "",
+            )
+        pending_conflict = _pending_conflict_target(delivery)
+        if pending_conflict is not None:
+            mismatch = _pending_conflict_mismatch(
+                pending_conflict,
+                delivery_kind=delivery_kind,
+                target_branch=target_branch,
+                remote_name=remote_name,
+                push_target=push_target,
+                base_branch=base_branch or "",
+            )
+            if mismatch is not None:
                 return MergeResult(
                     "failed",
-                    detail=(
-                        f"conflicts in this worktree were prepared for branch {pending_branch!r}; "
-                        "retry that branch or discard this worktree"
-                    ),
+                    detail=mismatch,
                     skipped=result.skipped,
                     result=result.commit,
                     result_tree=result.tree,
                     base=base,
                     branch=target_branch,
                     remote=remote_name,
+                    delivery_kind=delivery_kind,
+                    push_target=push_target,
+                    base_branch=base_branch or "",
                 )
         ref_name = f"refs/heads/{target_branch}"
         existing_tip = await self._try_resolve(root, ref_name)
@@ -2528,6 +2568,25 @@ class WorktreeManager:
                         commit=existing_tip,
                         remote=remote_name,
                     )
+            elif delivery.get("pending_conflict_target"):
+                cleaned_delivery = dict(delivery)
+                cleaned_delivery.pop("pending_conflict_target", None)
+                try:
+                    await _to_the_end(asyncio.to_thread(_note_delivery, common, worktree.path, cleaned_delivery))
+                except OSError as exc:
+                    return MergeResult(
+                        "failed",
+                        detail=f"recording delivery state failed: {exc}",
+                        skipped=result.skipped,
+                        current=current_commit,
+                        result=result.commit,
+                        result_tree=result.tree,
+                        merged_tree=merged_tree_oid,
+                        base=base,
+                        branch=target_branch,
+                        commit=existing_tip or "",
+                        remote=remote_name,
+                    )
             if advance_start_to_result:
                 await self._git(root, "update-ref", _start_ref(worktree.id), result.commit)
             return MergeResult(
@@ -2633,6 +2692,9 @@ class WorktreeManager:
                     base=base,
                     branch=target_branch,
                     remote=remote_name,
+                    delivery_kind=delivery_kind,
+                    push_target=push_target,
+                    base_branch=base_branch or "",
                 )
             target_base_tree = await self._resolve_commit(root, f"{target_base}^{{tree}}", kind="tree")
             if merged_tree == target_base_tree:
@@ -2884,7 +2946,22 @@ class WorktreeManager:
 
         target_branch = pr.branch.strip() or f"nekopower/{worktree.id}"
         common = Path((await self._git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).lines()[0])
-        delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path)
+        try:
+            delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
+        except (OSError, ValueError) as exc:
+            return MergeResult(
+                "failed",
+                detail=f"reading delivery state failed: {exc}",
+                skipped=result.skipped,
+                result=result.commit,
+                result_tree=result.tree,
+                base=base,
+                branch=target_branch,
+                remote=remote_name,
+                delivery_kind="pull_request",
+                push_target=push_target,
+                base_branch=base_branch,
+            )
         same_push_target = (
             str(delivery.get("push_target") or "") == push_target
             if delivery.get("push_target")
@@ -2947,6 +3024,7 @@ class WorktreeManager:
             message=pr.commit_message or title,
             remote=remote_name,
             base_branch=base_branch,
+            delivery_kind="pull_request",
             mark_pr_pending=not bool(existing_pr_url),
             mark_pr_pending_on_push=can_verify_pr,
         )
@@ -3591,7 +3669,7 @@ class WorktreeManager:
             def _restore_owned_mutations() -> list[str]:
                 mutated_set = set(mutated_paths)
                 completed_set = set(completed_paths)
-                to_restore: list[_Saved] = []
+                candidates: list[_Saved] = []
                 skipped_user_edited: list[str] = []
                 for entry in saved:
                     if entry.name not in mutated_set:
@@ -3608,8 +3686,23 @@ class WorktreeManager:
                             # user's newer version and report it as not restored.
                             skipped_user_edited.append(entry.name)
                             continue
+                    candidates.append(entry)
+                # Also protect ancestors and descendants of any preserved user-edited path so
+                # restoring an old file `d` never wipes directory `d/` holding newer `d/a` (and
+                # restoring `d/a` never collides with newer file `d`).
+                preserved_set = set(skipped_user_edited)
+                protected_ancestors = {
+                    up for name in preserved_set for up in _copy_trees._parents(name)
+                }
+                to_restore: list[_Saved] = []
+                for entry in candidates:
+                    if entry.name in protected_ancestors or any(
+                        up in preserved_set for up in _copy_trees._parents(entry.name)
+                    ):
+                        skipped_user_edited.append(entry.name)
+                        continue
                     to_restore.append(entry)
-                failed_restore = _restore(project_dir, to_restore)
+                failed_restore = _restore(project_dir, to_restore, preserve_nonempty_dirs=True)
                 return [*skipped_user_edited, *failed_restore]
 
             try:
@@ -3810,7 +3903,7 @@ class WorktreeManager:
         common = Path((await self._git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")).lines()[0])
         try:
             delivery = await asyncio.to_thread(_noted_delivery, common, worktree.path, strict=True)
-        except OSError as exc:
+        except (OSError, ValueError) as exc:
             return MergeResult(
                 "failed",
                 detail=f"reading delivery state failed: {exc}",
@@ -3819,26 +3912,11 @@ class WorktreeManager:
                 result_tree=result.tree,
                 base=base,
             )
-        if delivery.get("pr_pending") or delivery.get("pending_pr"):
+        pending_detail = _describe_pending_delivery(delivery)
+        if pending_detail is not None:
             return MergeResult(
                 "failed",
-                detail=(
-                    "a pushed branch in this worktree still has a pending pull request delivery; "
-                    "retry PullRequest delivery or discard this worktree"
-                ),
-                skipped=result.skipped,
-                result=result.commit,
-                result_tree=result.tree,
-                base=base,
-            )
-        pending_conflict = delivery.get("pending_conflict_target")
-        if isinstance(pending_conflict, dict) and pending_conflict.get("branch"):
-            return MergeResult(
-                "failed",
-                detail=(
-                    f"conflicts in this worktree were prepared for branch {pending_conflict['branch']!r}; "
-                    "retry BranchCommit or PullRequest for that branch instead of WorkingFiles"
-                ),
+                detail=pending_detail,
                 skipped=result.skipped,
                 result=result.commit,
                 result_tree=result.tree,
@@ -4989,6 +5067,83 @@ def _noted_delivery(common_dir: Path, path: Path, *, strict: bool = False) -> di
     return raw
 
 
+def _pending_conflict_target(delivery: Mapping[str, Any]) -> dict[str, str] | None:
+    raw = delivery.get("pending_conflict_target")
+    if not isinstance(raw, dict):
+        return None
+    branch = str(raw.get("branch") or "").strip()
+    if not branch:
+        return None
+    return {
+        "kind": str(raw.get("kind") or "").strip(),
+        "branch": branch,
+        "remote": str(raw.get("remote") or "").strip(),
+        "push_target": str(raw.get("push_target") or "").strip(),
+        "base_branch": str(raw.get("base_branch") or "").strip(),
+    }
+
+
+def _describe_pending_conflict(pending: Mapping[str, str]) -> str:
+    kind = pending.get("kind") or ""
+    branch = pending["branch"]
+    remote = pending.get("remote") or ""
+    base_branch = pending.get("base_branch") or ""
+    if kind == "pull_request":
+        extra = f" on remote {remote!r}" if remote else ""
+        if base_branch:
+            extra += f" (base {base_branch!r})"
+        return (
+            f"conflicts in this worktree were prepared for pull request delivery on branch {branch!r}{extra}; "
+            "retry PullRequest for that target or discard this worktree"
+        )
+    extra = f" on remote {remote!r}" if remote else " (local only)"
+    return (
+        f"conflicts in this worktree were prepared for branch {branch!r}{extra}; "
+        "retry BranchCommit for that target or discard this worktree"
+    )
+
+
+def _describe_pending_delivery(delivery: Mapping[str, Any]) -> str | None:
+    if delivery.get("pr_pending") or delivery.get("pending_pr"):
+        return (
+            "a pushed branch in this worktree still has a pending pull request delivery; "
+            "retry PullRequest delivery or discard this worktree"
+        )
+    pending_conflict = _pending_conflict_target(delivery)
+    if pending_conflict is not None:
+        return _describe_pending_conflict(pending_conflict)
+    return None
+
+
+def _has_pending_delivery_state(delivery: Mapping[str, Any]) -> bool:
+    return _describe_pending_delivery(delivery) is not None
+
+
+def _pending_conflict_mismatch(
+    pending: Mapping[str, str],
+    *,
+    delivery_kind: str,
+    target_branch: str,
+    remote_name: str,
+    push_target: str,
+    base_branch: str,
+) -> str | None:
+    pending_branch = pending["branch"]
+    pending_kind = pending.get("kind") or ""
+    pending_remote = pending.get("remote") or ""
+    pending_push_target = pending.get("push_target") or ""
+    pending_base_branch = pending.get("base_branch") or ""
+    if (
+        target_branch != pending_branch
+        or (pending_kind and delivery_kind != pending_kind)
+        or remote_name != pending_remote
+        or (pending_push_target and push_target != pending_push_target)
+        or (pending_base_branch and base_branch != pending_base_branch)
+    ):
+        return _describe_pending_conflict(pending)
+    return None
+
+
 def _directory_identity(path: Path) -> dict[str, int] | None:
     """Return what tells this directory from one made later at the same path, or None when nothing does.
 
@@ -5129,7 +5284,7 @@ def _back_up(root: Path, names: list[str], backup: Path) -> list[_Saved]:
     return saved
 
 
-def _restore(root: Path, saved: list[_Saved]) -> list[str]:
+def _restore(root: Path, saved: list[_Saved], *, preserve_nonempty_dirs: bool = False) -> list[str]:
     """Put every saved file back as it was; return the ones that could not be."""
     left: list[str] = []
     for entry in saved:
@@ -5145,7 +5300,7 @@ def _restore(root: Path, saved: list[_Saved]) -> list[str]:
         with contextlib.suppress(OSError):
             os.rmdir(_fs(root / name))
     for entry in saved:
-        if entry.copy is not None and not _restore_one(root, entry):
+        if entry.copy is not None and not _restore_one(root, entry, preserve_nonempty_dirs=preserve_nonempty_dirs):
             left.append(entry.name)
         elif entry.was_directory:
             try:
@@ -5155,9 +5310,10 @@ def _restore(root: Path, saved: list[_Saved]) -> list[str]:
     return sorted(set(left))
 
 
-def _restore_one(root: Path, entry: _Saved) -> bool:
+def _restore_one(root: Path, entry: _Saved, *, preserve_nonempty_dirs: bool = False) -> bool:
     assert entry.copy is not None
-    target = _fs(root / entry.name)
+    target_path = root / entry.name
+    target = _fs(target_path)
     copy = _fs(entry.copy)
     try:
         # Untouched by the failed write (it may be the file that stopped it,
@@ -5174,7 +5330,13 @@ def _restore_one(root: Path, entry: _Saved) -> bool:
         # copying would follow, or that a link would not replace.
         if os.path.lexists(target) and (os.path.islink(target) or os.path.islink(copy) or not os.path.isfile(target)):
             if os.path.isdir(target) and not os.path.islink(target):
-                shutil.rmtree(target)
+                if preserve_nonempty_dirs:
+                    if _copy_trees.is_dir_link(target_path):
+                        return False
+                    # Only remove an empty directory; never wipe concurrent user files under it.
+                    os.rmdir(target)
+                else:
+                    shutil.rmtree(target)
             else:
                 os.remove(target)
         os.makedirs(os.path.dirname(target), exist_ok=True)

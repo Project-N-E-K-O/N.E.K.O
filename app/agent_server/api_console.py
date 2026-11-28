@@ -1234,6 +1234,30 @@ def build_console_router(
             raise tree_refused(exc) from None
         return {"success": True, **landed}
 
+    @router.post("/worktrees/{tree_id}/resolve-conflict")
+    async def resolve_worktree_conflict(
+        tree_id: str, payload: dict[str, Any] | None = Body(default=None)
+    ) -> dict[str, Any]:
+        """Explicitly settle a non-text or structural conflict in a working copy by choosing ``worktree`` or ``project``."""
+        from nekopower.host.worktrees import WorktreeError
+
+        if not isinstance(payload, dict):
+            raise _refuse(400, "bad_resolution")
+        path = payload.get("path")
+        choose = payload.get("choose")
+        if not isinstance(path, str) or not path.strip() or choose not in ("worktree", "project"):
+            raise _refuse(400, "bad_resolution")
+        host = await get_host()
+        try:
+            resolved = await host.resolve_worktree_conflict(tree_id, path, choose=choose)
+        except (LookupError, ValueError) as exc:
+            if isinstance(exc, ValueError) and str(exc) == "bad_resolution":
+                raise _refuse(400, "bad_resolution") from None
+            raise tree_refused(exc) from None
+        except WorktreeError as exc:
+            raise _refuse(409, "conflict_resolution_failed", detail=str(exc)) from None
+        return {"success": True, **resolved}
+
     @router.post("/worktrees/{tree_id}/discard")
     async def discard_worktree(tree_id: str) -> dict[str, Any]:
         """Remove a worktree with what it holds; ``removed`` False when its directory is removed when the host next starts."""
