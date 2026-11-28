@@ -41,6 +41,7 @@ from __future__ import annotations
 import asyncio
 import os
 import re
+import shlex
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
@@ -86,22 +87,6 @@ NO_APPROVER_REASON = (
 # patterns that should never be silently bypassed by broad allow rules.
 _DESTRUCTIVE_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     (
-        re.compile(
-            r"(?:^|[;&|]\s*)rm\s+(?:-[a-zA-Z]*r[a-zA-Z]*f[a-zA-Z]*|-[a-zA-Z]*f[a-zA-Z]*r[a-zA-Z]*|"
-            r"--recursive\s+--force|--force\s+--recursive)\s+(?:--\s+)?(?:/(?:\s|$|\*)|~(?:/|\s|$)|\$HOME(?:/|\s|$)|\*(?:\s|$))",
-            re.IGNORECASE,
-        ),
-        "recursive force deletion targeting root, home, or wildcard",
-    ),
-    (
-        re.compile(
-            r"\b(?:Remove-Item|ri|rm|del)\b(?=[^\n;|&]*-Recurse)(?=[^\n;|&]*-Force)[^\n;|&]*"
-            r"(?:['\"]?(?:[a-zA-Z]:[/\\]|/|~|\$HOME|\*)\s*(?:['\"]|$))",
-            re.IGNORECASE,
-        ),
-        "recursive force deletion targeting a root, drive, home, or wildcard path",
-    ),
-    (
         re.compile(r"\b(?:mkfs(?:\.[a-z0-9]+)?|Clear-Disk|Format-Volume)\b|\bdd\b[^\n;|&]*\bof=/dev/|\bformat\s+[a-zA-Z]:", re.IGNORECASE),
         "disk or filesystem formatting command",
     ),
@@ -127,7 +112,123 @@ _DESTRUCTIVE_COMMAND_PATTERNS: tuple[tuple[re.Pattern[str], str], ...] = (
     ),
 )
 
+_SHELL_SEGMENT_SPLIT_RE = re.compile(r"(?:\r?\n|&&|\|\||[;|&])+")
+_BROAD_RM_EXACT_TARGETS: frozenset[str] = frozenset(
+    {
+        "/",
+        "/*",
+        "~",
+        "~/",
+        "~/*",
+        "$home",
+        "${home}",
+        "$home/",
+        "${home}/",
+        "$home/*",
+        "${home}/*",
+        "$env:userprofile",
+        "$env:userprofile\\",
+        "$env:userprofile/",
+        "$env:userprofile\\*",
+        "$env:userprofile/*",
+        "%userprofile%",
+        "%userprofile%\\",
+        "%userprofile%\\*",
+        "*",
+        ".",
+        "./",
+        "./*",
+        "..",
+        "../",
+        "../*",
+        "..\\",
+        "..\\*",
+    }
+)
+_DRIVE_ROOT_RE = re.compile(r"^[a-zA-Z]:[/\\]\*?$")
+_RM_CMD_NAMES: frozenset[str] = frozenset({"rm", "remove-item", "ri", "del", "rd", "rmdir"})
+_CMD_PREFIX_WRAPPERS: frozenset[str] = frozenset({"sudo", "env", "command", "builtin", "nohup"})
 _SENSITIVE_HOME_DIRS: tuple[str, ...] = (".ssh", ".aws", ".gnupg")
+
+
+def _split_segment_tokens(segment: str) -> list[str]:
+    try:
+        return shlex.split(segment, posix=True)
+    except ValueError:
+        return [tok.strip("\"'") for tok in segment.split() if tok.strip("\"'")]
+
+
+def _is_broad_delete_target(raw_target: str, resolved_home: str | None) -> bool:
+    cleaned = raw_target.strip().strip("\"'")
+    if not cleaned:
+        return False
+    lowered = cleaned.lower()
+    if lowered in _BROAD_RM_EXACT_TARGETS or _DRIVE_ROOT_RE.match(cleaned):
+        return True
+    if resolved_home is not None:
+        normalized = os.path.normcase(os.path.normpath(cleaned.rstrip("*")))
+        if cleaned.endswith(("/*", "\\*")):
+            base = os.path.normcase(os.path.normpath(cleaned[:-2]))
+            if base == resolved_home:
+                return True
+        if normalized == resolved_home:
+            return True
+    return False
+
+
+def _destructive_rm_reason(command: str) -> str | None:
+    try:
+        resolved_home = os.path.normcase(os.path.realpath(Path.home()))
+    except (RuntimeError, OSError):
+        resolved_home = None
+    for segment in _SHELL_SEGMENT_SPLIT_RE.split(command):
+        tokens = _split_segment_tokens(segment.strip())
+        if not tokens:
+            continue
+        idx = 0
+        while idx < len(tokens):
+            tok = tokens[idx]
+            low = tok.lower()
+            if low in _CMD_PREFIX_WRAPPERS:
+                idx += 1
+                continue
+            if "=" in tok and not tok.startswith("-"):
+                idx += 1
+                continue
+            break
+        if idx >= len(tokens):
+            continue
+        cmd = os.path.basename(tokens[idx]).lower()
+        if cmd.endswith(".exe"):
+            cmd = cmd[:-4]
+        if cmd not in _RM_CMD_NAMES:
+            continue
+        args = tokens[idx + 1 :]
+        recursive = False
+        force = False
+        targets: list[str] = []
+        end_of_flags = False
+        for arg in args:
+            if not end_of_flags and arg == "--":
+                end_of_flags = True
+                continue
+            if not end_of_flags and arg.startswith("-"):
+                low = arg.lower()
+                if low in ("--recursive", "-recurse", "-r"):
+                    recursive = True
+                elif low in ("--force", "-force", "-f"):
+                    force = True
+                elif low.startswith("-") and not low.startswith("--") and not low.startswith("-path") and not low.startswith("-literalpath"):
+                    flags = low[1:]
+                    if "r" in flags:
+                        recursive = True
+                    if "f" in flags:
+                        force = True
+                continue
+            targets.append(arg)
+        if recursive and force and any(_is_broad_delete_target(target, resolved_home) for target in targets):
+            return "recursive force deletion targeting root, drive, home, or wildcard"
+    return None
 
 
 def is_destructive_command(command: str) -> str | None:
@@ -135,6 +236,9 @@ def is_destructive_command(command: str) -> str | None:
     text = command.strip()
     if not text:
         return None
+    rm_reason = _destructive_rm_reason(text)
+    if rm_reason is not None:
+        return rm_reason
     for pattern, reason in _DESTRUCTIVE_COMMAND_PATTERNS:
         if pattern.search(text):
             return reason

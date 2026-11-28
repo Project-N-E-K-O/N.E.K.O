@@ -58,6 +58,7 @@ class LoadedImage:
     height: int
     data: bytes
     original_size: tuple[int, int] | None
+    exif_rotated: bool = False
 
 
 def sniff_media_type(data: bytes) -> str | None:
@@ -126,20 +127,25 @@ def load_image(path: Path) -> LoadedImage:
     except failures as exc:
         raise ToolError(undecodable) from exc
 
-    # Normalize EXIF orientation (e.g. rotated phone photos) so vision models see upright images.
+    # Normalize EXIF orientation for single-frame images so vision models see
+    # upright photos. Preserve multi-frame animations untouched when they already
+    # fit within the pixel and byte budgets.
+    is_animated = bool(getattr(image, "is_animated", False)) or int(getattr(image, "n_frames", 1)) > 1
+    fits_limits = width * height <= NORMALIZED_MAX_PIXELS and len(raw) <= NORMALIZED_MAX_BYTES
     exif_rotated = False
-    try:
-        exif = image.getexif()
-        orientation = exif.get(274) if exif else None
-        if isinstance(orientation, int) and orientation in (2, 3, 4, 5, 6, 7, 8):
-            image = ImageOps.exif_transpose(image)
-            width, height = image.size
-            exif_rotated = True
-    except Exception:  # noqa: BLE001 - malformed EXIF never fails image loading
-        pass
+    if not (is_animated and fits_limits):
+        try:
+            exif = image.getexif()
+            orientation = exif.get(274) if exif else None
+            if isinstance(orientation, int) and orientation in (2, 3, 4, 5, 6, 7, 8):
+                image = ImageOps.exif_transpose(image)
+                width, height = image.size
+                exif_rotated = True
+        except Exception:  # noqa: BLE001 - malformed EXIF never fails image loading
+            pass
 
     if not exif_rotated and width * height <= NORMALIZED_MAX_PIXELS and len(raw) <= NORMALIZED_MAX_BYTES:
-        return LoadedImage(declared, width, height, raw, None)
+        return LoadedImage(declared, width, height, raw, None, exif_rotated=False)
 
     # Animated images are reduced to their first frame once they need resizing.
     frame = image.convert("RGBA" if "A" in image.getbands() or image.mode == "P" else "RGB")
@@ -162,7 +168,7 @@ def load_image(path: Path) -> LoadedImage:
         data = buffer.getvalue()
         if len(data) <= NORMALIZED_MAX_BYTES:
             original = (width, height) if new_size != (width, height) else None
-            return LoadedImage(media_type, new_size[0], new_size[1], data, original)
+            return LoadedImage(media_type, new_size[0], new_size[1], data, original, exif_rotated=exif_rotated)
         scale *= 0.7
     raise ToolError(
         f'cannot read "{display}": the image cannot be stored within the byte limits; downscale '
@@ -170,7 +176,7 @@ def load_image(path: Path) -> LoadedImage:
     )
 
 
-def format_image_output(display: str, image: LoadedImage) -> str:
+def format_image_output(display: str, image: LoadedImage, *, repeated_note: str | None = None) -> str:
     scaled = ""
     if image.original_size is not None:
         x = f"{image.original_size[0] / image.width:.2f}"
@@ -180,13 +186,19 @@ def format_image_output(display: str, image: LoadedImage) -> str:
             if x == y
             else f"multiply x coordinates by {x} and y coordinates by {y}"
         )
+        coord_space = (
+            "the EXIF-oriented image (apply the inverse EXIF transform for raw unrotated file pixels)"
+            if image.exif_rotated
+            else "the original file"
+        )
         scaled = (
             f" (downscaled from {image.original_size[0]}x{image.original_size[1]} px; {advice} "
-            "to locate features in the original file)"
+            f"to locate features in {coord_space})"
         )
+    note_line = f"\n{repeated_note}" if repeated_note else ""
     return (
         f"<path>{display}</path>\n<type>image</type>\n<content>\n"
-        f"{image.media_type} image, {image.width}x{image.height} px, {len(image.data)} bytes{scaled}\n"
+        f"{image.media_type} image, {image.width}x{image.height} px, {len(image.data)} bytes{scaled}{note_line}\n"
         "</content>"
     )
 
@@ -204,14 +216,15 @@ def build_image_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         image = await asyncio.to_thread(load_image, path)
         digest = hashlib.sha256(image.data).hexdigest()
         seen_count = ctx.file_state.record_image_read(path, digest)
-        if seen_count >= 3:
-            raise ToolError(
-                f'image "{path}" has already been read {seen_count} times unchanged in this session; '
-                "rely on your earlier inspection instead of re-reading the same image in a loop"
-            )
+        repeated_note = (
+            f"(Note: this unchanged image has been read {seen_count} times in this session; "
+            "avoid re-reading it in a loop unless earlier context was compacted.)"
+            if seen_count >= 3
+            else None
+        )
         return AgentToolResult(
             content=[
-                TextContent(text=format_image_output(str(path), image)),
+                TextContent(text=format_image_output(str(path), image, repeated_note=repeated_note)),
                 ImageContent(
                     data=base64.b64encode(image.data).decode("ascii"), mime_type=image.media_type
                 ),

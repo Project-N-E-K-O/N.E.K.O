@@ -2128,6 +2128,7 @@ class TaskAgentSession(SessionInbox):
                     if (
                         not self.spec.top_level
                         and not subagent_empty_retried
+                        and (self.spec.limits.max_turns is None or requests < self.spec.limits.max_turns)
                         and last is not None
                         and last.stop_reason == "stop"
                         and not last.text.strip()

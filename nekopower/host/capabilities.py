@@ -229,21 +229,80 @@ def gateway_tool_name(prefix: str, first: str, second: str) -> str:
     return f"{name[: TOOL_NAME_MAX_LENGTH - 9]}_{digest}"
 
 
+def _merge_union_property(existing: Any, incoming: Any) -> Any:
+    """Merge two alternative definitions for the same property across ``anyOf``/``oneOf`` branches."""
+    if existing == incoming:
+        return existing
+    if not isinstance(existing, dict) or not isinstance(incoming, dict):
+        return existing
+    # Collapse compatible const/enum variants into a single enum where possible.
+    if set(existing.keys()) <= {"const", "enum", "type", "description"} and set(incoming.keys()) <= {
+        "const",
+        "enum",
+        "type",
+        "description",
+    }:
+        if existing.get("type") == incoming.get("type") or not (existing.get("type") and incoming.get("type")):
+            vals: list[Any] = []
+            for item in (existing, incoming):
+                if "const" in item and item["const"] not in vals:
+                    vals.append(item["const"])
+                elif isinstance(item.get("enum"), list):
+                    for v in item["enum"]:
+                        if v not in vals:
+                            vals.append(v)
+            if vals:
+                merged: dict[str, Any] = {}
+                if existing.get("type") or incoming.get("type"):
+                    merged["type"] = existing.get("type") or incoming.get("type")
+                merged["enum"] = vals
+                if existing.get("description"):
+                    merged["description"] = existing["description"]
+                return merged
+    variants: list[Any] = []
+    for item in (existing, incoming):
+        if isinstance(item, dict) and isinstance(item.get("anyOf"), list) and set(item.keys()) == {"anyOf"}:
+            for sub in item["anyOf"]:
+                if sub not in variants:
+                    variants.append(sub)
+        elif item not in variants:
+            variants.append(item)
+    return {"anyOf": variants}
+
+
+def _merge_intersection_property(existing: Any, incoming: Any) -> Any:
+    """Merge two intersecting definitions for the same property across ``allOf`` branches."""
+    if existing == incoming:
+        return existing
+    if not isinstance(existing, dict) or not isinstance(incoming, dict):
+        return {"allOf": [existing, incoming]}
+    # Combine non-conflicting keywords directly; wrap conflicting constraints in allOf.
+    overlap = {k for k in existing.keys() & incoming.keys() if existing[k] != incoming[k]}
+    if not overlap:
+        return {**existing, **incoming}
+    return {"allOf": [existing, incoming]}
+
+
 def _schema(entry: dict[str, Any]) -> dict[str, Any]:
     """Return an object JSON schema safe for strict OpenAI/Gemini tool validators.
 
     Top-level ``oneOf``/``anyOf``/``allOf`` combinators are rejected by several
-    LLM providers; flatten their object branches into merged ``properties``.
+    LLM providers; flatten their object branches into merged ``properties``
+    while preserving ``$defs``/``definitions`` and property-level union vs
+    intersection semantics.
     """
     schema = entry.get("input_schema")
     if not isinstance(schema, dict):
         return {"type": "object", "properties": {}}
-    combinators = ("anyOf", "oneOf", "allOf")
+    combinators = ("allOf", "anyOf", "oneOf")
     if any(key in schema for key in combinators):
-        merged_props: dict[str, Any] = dict(schema.get("properties") or {}) if isinstance(schema.get("properties"), dict) else {}
+        merged_props: dict[str, Any] = (
+            dict(schema.get("properties") or {}) if isinstance(schema.get("properties"), dict) else {}
+        )
         required: list[str] = []
         if isinstance(schema.get("required"), list):
             required.extend(str(r) for r in schema["required"])
+        # Apply allOf (intersection) first, then anyOf/oneOf (alternatives).
         for key in combinators:
             branches = schema.get(key)
             if not isinstance(branches, list):
@@ -254,7 +313,12 @@ def _schema(entry: dict[str, Any]) -> dict[str, Any]:
                 bprops = branch.get("properties")
                 if isinstance(bprops, dict):
                     for pname, pdef in bprops.items():
-                        merged_props.setdefault(pname, pdef)
+                        if pname not in merged_props:
+                            merged_props[pname] = pdef
+                        elif key == "allOf":
+                            merged_props[pname] = _merge_intersection_property(merged_props[pname], pdef)
+                        else:
+                            merged_props[pname] = _merge_union_property(merged_props[pname], pdef)
                 if key == "allOf" and isinstance(branch.get("required"), list):
                     for req in branch["required"]:
                         if str(req) not in required:
@@ -262,6 +326,10 @@ def _schema(entry: dict[str, Any]) -> dict[str, Any]:
         flattened: dict[str, Any] = {"type": "object", "properties": merged_props}
         if required:
             flattened["required"] = required
+        # Preserve referenced sub-schema definitions and other non-combinator root metadata.
+        for extra_key in ("$defs", "definitions", "additionalProperties", "description", "title"):
+            if extra_key in schema:
+                flattened[extra_key] = schema[extra_key]
         return flattened
     if schema.get("type") == "object":
         return schema

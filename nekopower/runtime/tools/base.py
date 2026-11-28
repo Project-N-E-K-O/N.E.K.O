@@ -26,6 +26,7 @@ import threading
 from collections import deque
 from collections.abc import Awaitable, Callable, Mapping
 from dataclasses import dataclass, field
+from decimal import Decimal, InvalidOperation
 from pathlib import Path
 from typing import TYPE_CHECKING, Any, TypeVar
 
@@ -123,6 +124,29 @@ class SpillStore:
             self.directory.mkdir(parents=True, exist_ok=True)
         except OSError:
             return None
+        if scope is None:
+            scope = OUTPUT_SCOPE.get()
+        if scope is None:
+            # Reserve an exclusive path on disk so concurrent SpillStore instances
+            # targeting the same directory never collide on ``NNNN-label.txt``.
+            for _attempt in range(1024):
+                with self._lock:
+                    if self._closed:
+                        return None
+                    if self._counter is None:
+                        self._counter = self._highest_number()
+                    self._counter += 1
+                    number = self._counter
+                candidate = self.directory / f"{number:04d}-{safe}{suffix}"
+                try:
+                    fd = os.open(candidate, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+                except FileExistsError:
+                    continue
+                except OSError:
+                    return None
+                os.close(fd)
+                return candidate
+            return None
         with self._lock:
             if self._closed:
                 return None
@@ -130,10 +154,6 @@ class SpillStore:
                 self._counter = self._highest_number()
             self._counter += 1
             number = self._counter
-        if scope is None:
-            scope = OUTPUT_SCOPE.get()
-        if scope is None:
-            return self.directory / f"{number:04d}-{safe}{suffix}"
         path = self.directory / f"{number:04d}-{scope.receipt}-{safe}{suffix}"
         try:
             with self._lock:
@@ -242,21 +262,32 @@ class FileStateTracker:
     @staticmethod
     def _hash_file(path: Path) -> tuple[int, int, str] | None:
         try:
-            st = path.stat()
             digest = hashlib.sha256()
             with path.open("rb") as handle:
+                st = os.fstat(handle.fileno())
                 while chunk := handle.read(65536):
                     digest.update(chunk)
             return st.st_mtime_ns, st.st_size, digest.hexdigest()
         except OSError:
             return None
 
-    def record_read(self, path: Path, *, raw: bytes | None = None, is_partial: bool = False) -> None:
+    def record_read(
+        self,
+        path: Path,
+        *,
+        raw: bytes | None = None,
+        stat_result: os.stat_result | None = None,
+        sha256: str | None = None,
+        is_partial: bool = False,
+    ) -> None:
         key = self._key(path)
-        if raw is not None:
+        digest_hex = sha256 if sha256 is not None else (hashlib.sha256(raw).hexdigest() if raw is not None else None)
+        if digest_hex is not None and stat_result is not None:
+            state = FileState(stat_result.st_mtime_ns, stat_result.st_size, digest_hex, is_partial=is_partial)
+        elif digest_hex is not None:
             try:
                 st = path.stat()
-                state = FileState(st.st_mtime_ns, st.st_size, hashlib.sha256(raw).hexdigest(), is_partial=is_partial)
+                state = FileState(st.st_mtime_ns, st.st_size, digest_hex, is_partial=is_partial)
             except OSError:
                 return
         else:
@@ -272,8 +303,18 @@ class FileStateTracker:
                 state = FileState(state.mtime_ns, state.size, state.sha256, is_partial=False)
             self._files[key] = state
 
-    def record_write(self, path: Path, *, raw: bytes | None = None) -> None:
-        self.record_read(path, raw=raw, is_partial=False)
+    def record_write(
+        self, path: Path, *, raw: bytes | None = None, stat_result: os.stat_result | None = None
+    ) -> None:
+        self.record_read(path, raw=raw, stat_result=stat_result, is_partial=False)
+
+    def record_edit(
+        self, path: Path, *, raw: bytes | None = None, stat_result: os.stat_result | None = None
+    ) -> None:
+        """Update the snapshot after a targeted edit while preserving prior read completeness."""
+        existing = self.get(path)
+        preserve_partial = existing.is_partial if existing is not None else False
+        self.record_read(path, raw=raw, stat_result=stat_result, is_partial=preserve_partial)
 
     def get(self, path: Path) -> FileState | None:
         with self._lock:
@@ -283,12 +324,6 @@ class FileStateTracker:
         """Return True if ``path`` was read/written earlier in this session and changed on disk since."""
         recorded = self.get(path)
         if recorded is None:
-            return False
-        try:
-            st = path.stat()
-        except OSError:
-            return False
-        if st.st_mtime_ns == recorded.mtime_ns and st.st_size == recorded.size:
             return False
         measured = self._hash_file(path)
         if measured is None:
@@ -301,6 +336,11 @@ class FileStateTracker:
         with self._lock:
             self._image_reads.append(entry)
             return sum(1 for item in self._image_reads if item == entry)
+
+    def clear_image_reads(self) -> None:
+        """Reset recent image-read counts (e.g. after context compaction removes earlier images)."""
+        with self._lock:
+            self._image_reads.clear()
 
 
 @dataclass(slots=True)
@@ -428,6 +468,27 @@ _SAFE_ARGUMENT_ALIASES: dict[str, str] = {
 }
 
 
+def _reject_non_finite_json_constant(token: str) -> Any:
+    raise ValueError(f"non-finite JSON constant: {token}")
+
+
+def _contains_non_finite(value: object) -> bool:
+    if isinstance(value, float):
+        return not math.isfinite(value)
+    if isinstance(value, list):
+        return any(_contains_non_finite(item) for item in value)
+    if isinstance(value, dict):
+        return any(_contains_non_finite(v) for v in value.values())
+    return False
+
+
+def _loads_strict_json(text: str) -> object:
+    parsed = json.loads(text, parse_constant=_reject_non_finite_json_constant)
+    if _contains_non_finite(parsed):
+        raise ValueError("non-finite numeric literal")
+    return parsed
+
+
 def _coerce_value(schema: Mapping[str, Any], value: object) -> object:
     expected = schema.get("type")
     if not isinstance(expected, str) or value is None:
@@ -453,15 +514,21 @@ def _coerce_value(schema: Mapping[str, Any], value: object) -> object:
         except ValueError:
             try:
                 parsed_float = float(stripped)
-            except ValueError:
+                orig_dec = Decimal(stripped)
+            except (ValueError, InvalidOperation):
                 return value
-            return parsed_float if math.isfinite(parsed_float) else value
+            if not math.isfinite(parsed_float):
+                return value
+            # Reject strings whose numeric value would silently change via IEEE-754 rounding.
+            if Decimal(str(parsed_float)) != orig_dec:
+                return value
+            return parsed_float
         return parsed_int if str(parsed_int) == stripped else value
     if expected == "array" and isinstance(value, str):
         stripped = value.strip()
         if stripped.startswith("[") and stripped.endswith("]"):
             try:
-                parsed = json.loads(stripped)
+                parsed = _loads_strict_json(stripped)
             except ValueError:
                 return value
             if isinstance(parsed, list):
@@ -474,7 +541,7 @@ def _coerce_value(schema: Mapping[str, Any], value: object) -> object:
         stripped = value.strip()
         if stripped.startswith("{") and stripped.endswith("}"):
             try:
-                parsed = json.loads(stripped)
+                parsed = _loads_strict_json(stripped)
             except ValueError:
                 return value
             if isinstance(parsed, dict):

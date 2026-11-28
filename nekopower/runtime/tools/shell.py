@@ -55,6 +55,10 @@ _PS_HEADER_RE = re.compile(
     r"^(?:param\s*\(|using\s+(?:namespace|module|assembly)\b|#requires\b|(?:begin|process|end|clean|dynamicparam)\s*\{)",
     re.IGNORECASE,
 )
+_PS_TOP_LEVEL_ONLY_HEADER_RE = re.compile(
+    r"^(?:using\s+(?:namespace|module|assembly)\b|#requires\b)",
+    re.IGNORECASE,
+)
 _BARE_CD_RE = re.compile(
     r"^\s*(?:cd|chdir|pushd|set-location|sl)\s+[^\n;|&]+$",
     re.IGNORECASE,
@@ -140,7 +144,14 @@ def resolve_powershell() -> str:
 
 def shell_argv(kind: str, command: str) -> list[str]:
     if kind == "pwsh":
-        payload = command if has_ps_header_statement(command) else f"{ENCODING_PREAMBLE}{command}"
+        stripped = _strip_ps_leading_comments(command)
+        if _PS_TOP_LEVEL_ONLY_HEADER_RE.match(stripped):
+            payload = command
+        elif _PS_HEADER_RE.match(stripped):
+            # Invoke scriptblock with param()/begin/process/end intact after applying UTF-8 settings.
+            payload = f"{ENCODING_PREAMBLE}& {{\n{command}\n}}"
+        else:
+            payload = f"{ENCODING_PREAMBLE}{command}"
         return [
             resolve_powershell(),
             "-NoLogo",

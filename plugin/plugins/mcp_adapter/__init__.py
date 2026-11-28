@@ -954,6 +954,23 @@ class MCPClient:
         ) as resp:
             if resp.status >= 400:
                 raise Exception(f"HTTP {resp.status}: {await resp.text()}")
+        self._http_needs_reinit = False
+
+    async def _ensure_http_session_reinitialized(
+        self,
+        session: object,
+        *,
+        timeout: float = 30.0,
+    ) -> None:
+        """Serialize Streamable HTTP session re-initialization across concurrent callers."""
+        lock = getattr(self, "_http_reinit_lock", None)
+        if lock is None:
+            lock = asyncio.Lock()
+            self._http_reinit_lock = lock
+        async with lock:
+            if not getattr(self, "_http_needs_reinit", False) and getattr(self, "_http_session_id", None):
+                return
+            await self._reinitialize_http_session(session, timeout=timeout)
 
     async def _do_http_request(
         self,
@@ -967,6 +984,9 @@ class MCPClient:
         """Perform the actual HTTP request"""
         import aiohttp
         
+        if getattr(self, "_http_needs_reinit", False):
+            await self._ensure_http_session_reinitialized(session, timeout=min(timeout, 30.0))
+
         self._request_id += 1
         request_id = self._request_id
         
@@ -986,10 +1006,11 @@ class MCPClient:
             "Accept": "application/json, text/event-stream",
             "Content-Type": "application/json",
         }
-        had_session_id = bool(getattr(self, "_http_session_id", None))
+        sent_session_id = getattr(self, "_http_session_id", None)
+        had_session_id = bool(sent_session_id)
         # Add the session ID if present.
         if had_session_id:
-            headers["mcp-session-id"] = self._http_session_id
+            headers["mcp-session-id"] = sent_session_id
         
         async with session.post(
             url,
@@ -999,15 +1020,21 @@ class MCPClient:
         ) as resp:
             if resp.status == 404 and had_session_id:
                 body_text = await resp.text()
-                self._http_session_id = None
-                # Streamable HTTP session expired: re-initialize and retry ONCE for
-                # idempotent metadata methods only; never auto-retry side-effectful tools/call.
+                # Only clear the session ID if no concurrent request has already
+                # re-initialized a newer session since this request was sent.
+                stale_current = getattr(self, "_http_session_id", None) == sent_session_id
+                if stale_current:
+                    self._http_session_id = None
+                    self._http_needs_reinit = True
+                # Streamable HTTP session expired: re-initialize so subsequent
+                # calls do not get stuck without a session ID, and retry ONCE
+                # for idempotent metadata methods only (never side-effectful tools/call).
                 if not _retried_session and method in self._IDEMPOTENT_HTTP_METHODS:
                     if self.logger:
                         self.logger.info(
                             f"MCP HTTP session expired (404) for '{self.config.name}' on {method}; re-initializing"
                         )
-                    await self._reinitialize_http_session(session, timeout=min(timeout, 30.0))
+                    await self._ensure_http_session_reinitialized(session, timeout=min(timeout, 30.0))
                     return await self._do_http_request(
                         session,
                         method,
@@ -1015,6 +1042,17 @@ class MCPClient:
                         timeout=timeout,
                         _retried_session=True,
                     )
+                if stale_current:
+                    try:
+                        await self._ensure_http_session_reinitialized(session, timeout=min(timeout, 30.0))
+                    except Exception as reinit_exc:
+                        # Keep _http_needs_reinit=True so the next independent
+                        # request tries to recover cleanly.
+                        self._http_needs_reinit = True
+                        if self.logger:
+                            self.logger.warning(
+                                f"MCP HTTP session recovery after 404 on {method} deferred: {reinit_exc}"
+                            )
                 raise Exception(
                     f"HTTP 404 (MCP session expired; not retried for {method}): {body_text}"
                 )
@@ -2536,11 +2574,17 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
         await self.adapter_shutdown()
     
     async def _on_server_tools_changed(self, server_name: str, client: MCPClient) -> None:
-        """Re-register tools when a connected MCP server notifies ``notifications/tools/list_changed``."""
+        """Reconcile tools when a connected MCP server notifies ``notifications/tools/list_changed``."""
         if self._shutdown or self._clients.get(server_name) is not client or not client.connected:
             return
         try:
-            await self._register_mcp_tools(server_name, client)
+            if self._route_engine and hasattr(self._route_engine, "sync_server_tools"):
+                await self._route_engine.sync_server_tools(server_name, client)
+                async with self._chat_tools_lock:
+                    await self._confirm_pending_chat_tools_locked(server_name)
+            else:
+                await self._unregister_mcp_tools(server_name)
+                await self._register_mcp_tools(server_name, client)
             self._server_states[server_name] = {
                 **self._server_states.get(server_name, {}),
                 "connected": True,
@@ -2679,7 +2723,8 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
             
             # Set the disconnect and tools-changed callbacks.
             client.set_disconnect_callback(self._on_server_disconnect)
-            client.set_tools_changed_callback(self._on_server_tools_changed)
+            if hasattr(client, "set_tools_changed_callback"):
+                client.set_tools_changed_callback(self._on_server_tools_changed)
             
             if await client.connect(timeout=timeout):
                 if server_name not in self._servers_config:

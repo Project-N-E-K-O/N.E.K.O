@@ -112,9 +112,9 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                 seen_texts.add(norm_q)
                 options = item.get("options")
                 if options is not None:
-                    if not isinstance(options, list) or len(options) < 2:
+                    if not isinstance(options, list) or len(options) < 1:
                         raise ToolError(
-                            f'question "{qid}" options must contain at least 2 choices when provided'
+                            f'question "{qid}" options must contain at least 1 choice when provided'
                         )
                     seen_labels: set[str] = set()
                     for opt_idx, opt in enumerate(options):

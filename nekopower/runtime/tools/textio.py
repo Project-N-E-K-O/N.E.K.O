@@ -24,6 +24,7 @@ identified with confidence, which matters for GBK files on Chinese Windows.
 from __future__ import annotations
 
 import codecs
+import hashlib
 import os
 import stat
 import uuid
@@ -158,41 +159,71 @@ def split_lines(text: str) -> list[str]:
     return [line[:-1] if line.endswith("\r") else line for line in lines]
 
 
+def read_bytes_with_stat(
+    path: Path,
+    *,
+    verb: str,
+    display: str,
+    max_bytes: int | None = None,
+    limit_message: str | None = None,
+) -> tuple[bytes, os.stat_result]:
+    """Read a regular file and return ``(bytes, fstat)`` from the same open file handle."""
+    try:
+        with path.open("rb") as handle:
+            info = os.fstat(handle.fileno())
+            if not stat.S_ISREG(info.st_mode):
+                raise ToolError(f'cannot {verb} "{display}": not a regular file')
+            if max_bytes is not None and info.st_size > max_bytes:
+                raise ToolError(
+                    limit_message
+                    or f'cannot {verb} "{display}": {info.st_size} bytes exceeds the {max_bytes}-byte limit'
+                )
+            if max_bytes is None:
+                raw = handle.read()
+            else:
+                raw = handle.read(max_bytes + 1)
+                if len(raw) > max_bytes:
+                    raise ToolError(
+                        limit_message or f'cannot {verb} "{display}": exceeds the {max_bytes}-byte limit'
+                    )
+            return raw, info
+    except ToolError:
+        raise
+    except (FileNotFoundError, NotADirectoryError) as exc:
+        raise ToolError(f'cannot {verb} "{display}": not found') from exc
+    except IsADirectoryError as exc:
+        raise ToolError(f'cannot {verb} "{display}": not a regular file') from exc
+    except PermissionError as exc:
+        raise ToolError(f'cannot {verb} "{display}": permission denied') from exc
+    except OSError as exc:
+        raise ToolError(f'cannot {verb} "{display}": {exc.strerror or exc}') from exc
+
+
 def read_bytes(path: Path, *, verb: str, display: str, max_bytes: int | None = None,
                limit_message: str | None = None) -> bytes:
     """Read a regular file, mapping the usual failures to model-facing errors."""
-    try:
-        info = path.stat()
-    except (FileNotFoundError, NotADirectoryError) as exc:
-        raise ToolError(f'cannot {verb} "{display}": not found') from exc
-    except PermissionError as exc:
-        raise ToolError(f'cannot {verb} "{display}": permission denied') from exc
-    except OSError as exc:
-        raise ToolError(f'cannot {verb} "{display}": {exc.strerror or exc}') from exc
-    if not stat.S_ISREG(info.st_mode):
-        raise ToolError(f'cannot {verb} "{display}": not a regular file')
-    if max_bytes is not None and info.st_size > max_bytes:
-        raise ToolError(limit_message or f'cannot {verb} "{display}": {info.st_size} bytes exceeds the {max_bytes}-byte limit')
-    try:
-        if max_bytes is None:
-            return path.read_bytes()
-        with path.open("rb") as handle:
-            raw = handle.read(max_bytes + 1)
-        if len(raw) > max_bytes:
-            raise ToolError(limit_message or f'cannot {verb} "{display}": exceeds the {max_bytes}-byte limit')
-        return raw
-    except PermissionError as exc:
-        raise ToolError(f'cannot {verb} "{display}": permission denied') from exc
-    except OSError as exc:
-        raise ToolError(f'cannot {verb} "{display}": {exc.strerror or exc}') from exc
+    raw, _info = read_bytes_with_stat(
+        path, verb=verb, display=display, max_bytes=max_bytes, limit_message=limit_message
+    )
+    return raw
 
 
-def write_bytes_atomic(path: Path, data: bytes, *, display: str) -> None:
+def write_bytes_atomic(
+    path: Path,
+    data: bytes,
+    *,
+    display: str,
+    expected_sha256: str | None = None,
+) -> None:
     """Replace ``path`` with ``data`` through a temporary file in the same directory.
 
     Missing parent directories are created. An existing file keeps its
     permission bits. A symbolic link is written through: the file it points to
     is replaced and the link itself stays, matching how the file was read.
+    When ``expected_sha256`` is supplied, the current file digest is re-checked
+    immediately before ``os.replace`` to narrow the TOCTOU window (note that
+    standard filesystem replace cannot eliminate an OS race between the final
+    re-check and ``os.replace``).
     """
     if path.is_symlink():
         # os.replace would swap the link itself for a regular file.
@@ -213,7 +244,25 @@ def write_bytes_atomic(path: Path, data: bytes, *, display: str) -> None:
             os.fsync(handle.fileno())
         if mode is not None:
             os.chmod(temporary, mode)
+        if expected_sha256 is not None:
+            digest = hashlib.sha256()
+            try:
+                with path.open("rb") as current_handle:
+                    while chunk := current_handle.read(65536):
+                        digest.update(chunk)
+                current_hex = digest.hexdigest()
+            except FileNotFoundError:
+                current_hex = ""
+            if current_hex != expected_sha256:
+                _discard(temporary)
+                raise ToolError(
+                    f'cannot write "{display}": file was modified externally before replacing it; '
+                    "read it again before overwriting"
+                )
         os.replace(temporary, path)
+    except ToolError:
+        _discard(temporary)
+        raise
     except PermissionError as exc:
         _discard(temporary)
         raise ToolError(f'cannot write "{display}": permission denied') from exc

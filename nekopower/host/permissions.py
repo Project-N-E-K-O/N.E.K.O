@@ -824,8 +824,11 @@ class PermissionGate:
         mode = await self._store.native_mode(category)
         if not live():
             return PermissionDecision(False, DENIED_NO_ANSWER)
-        if mode in ("allow", "deny"):
-            return PermissionDecision(mode == "allow", DENIED_BY_SETTINGS if mode == "deny" else None)
+        if mode == "deny":
+            return PermissionDecision(False, DENIED_BY_SETTINGS)
+        high_risk = detail.get("high_risk_reason")
+        if mode == "allow" and not (isinstance(high_risk, str) and high_risk.strip()):
+            return PermissionDecision(True, None)
         decision = await self.ask_each_time(commission_id, category, detail=detail)
         if not live():
             return PermissionDecision(False, DENIED_NO_ANSWER)

@@ -150,6 +150,95 @@ class MCPRouteEngine:
             server_name,
         )
         return count
+
+    async def sync_server_tools(self, server_name: str, client: "MCPClient") -> int:
+        """Reconcile a server's registered tools against ``client.tools``.
+
+        Unregisters removed tools, updates changed descriptions/schemas (by
+        unregistering and re-registering their dynamic/chat entries), and
+        registers newly added tools.
+        """
+        new_by_id = {f"mcp_{server_name}_{tool.name}": tool for tool in client.tools}
+        existing_ids = [
+            tool_id for tool_id, srv in self._tool_index.items()
+            if srv == server_name
+        ]
+        # 1. Remove tools no longer exposed by the server.
+        for tool_id in existing_ids:
+            if tool_id not in new_by_id:
+                callback_ok = True
+                if self._on_tool_unregister:
+                    try:
+                        callback_result = await self._on_tool_unregister(tool_id)
+                        callback_ok = callback_result is not False
+                    except Exception:
+                        callback_ok = False
+                        self._logger.exception(
+                            "Tool unregister callback failed during sync: tool_id={}, server='{}'",
+                            tool_id,
+                            server_name,
+                        )
+                if callback_ok:
+                    self._tool_index.pop(tool_id, None)
+                    self._tool_details.pop(tool_id, None)
+
+        # 2. Add new tools and refresh tools whose description or schema changed.
+        registered_or_updated = 0
+        for tool_id, tool in new_by_id.items():
+            tool_details = {
+                "name": tool.name,
+                "description": tool.description,
+                "schema": tool.input_schema,
+                "server": server_name,
+            }
+            if tool_id in self._tool_index:
+                if self._tool_index[tool_id] != server_name:
+                    self._logger.error(
+                        "Duplicate MCP tool_id detected across servers: {} (server='{}', tool='{}'), skip",
+                        tool_id,
+                        server_name,
+                        tool.name,
+                    )
+                    continue
+                if self._tool_details.get(tool_id) == tool_details:
+                    continue
+                if self._on_tool_unregister:
+                    try:
+                        await self._on_tool_unregister(tool_id)
+                    except Exception:
+                        self._logger.exception(
+                            "Tool unregister callback failed before update: tool_id={}, server='{}'",
+                            tool_id,
+                            server_name,
+                        )
+                self._tool_index.pop(tool_id, None)
+                self._tool_details.pop(tool_id, None)
+
+            callback_ok = True
+            if self._on_tool_register:
+                try:
+                    callback_result = await self._on_tool_register(
+                        tool_id,
+                        f"[{server_name}] {tool.name}",
+                        tool.description or f"MCP tool from {server_name}",
+                        tool.input_schema,
+                        server_name,
+                        tool.name,
+                    )
+                    callback_ok = callback_result is not False
+                except Exception:
+                    callback_ok = False
+                    self._logger.exception(
+                        "Tool register callback failed during sync: tool_id={}, server='{}'",
+                        tool_id,
+                        server_name,
+                    )
+            if not callback_ok:
+                continue
+            self._tool_index[tool_id] = server_name
+            self._tool_details[tool_id] = tool_details
+            registered_or_updated += 1
+        return registered_or_updated
     
     async def unregister_server_tools(self, server_name: str) -> int:
         """

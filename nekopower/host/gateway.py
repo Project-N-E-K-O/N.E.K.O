@@ -1431,7 +1431,21 @@ class CapabilityGateway:
                 omitted_count = len(blocks) - idx
                 break
             if not packed and block_tokens > GATEWAY_RESULT_MAX_TOKENS:
-                packed.append(truncate_to_tokens(block, GATEWAY_RESULT_MAX_TOKENS))
+                item = matches[idx]
+                if not isinstance(item, str):
+                    # Emit a valid compact JSON summary instead of slicing the JSON mid-object.
+                    full_def = _definition(item)
+                    compact_obj = {
+                        "name": full_def.get("name", ""),
+                        "description": truncate_to_tokens(str(full_def.get("description", "")), max(32, GATEWAY_RESULT_MAX_TOKENS // 3)),
+                        "inputSchema_omitted": True,
+                        "note": "Full inputSchema exceeded search result budget; call with minimal required args or inspect source.",
+                    }
+                    compact_block = json.dumps(compact_obj, ensure_ascii=False)
+                else:
+                    compact_block = truncate_to_tokens(block, GATEWAY_RESULT_MAX_TOKENS)
+                packed.append(compact_block)
+                used += count_tokens(compact_block)
                 omitted_count = len(blocks) - idx - 1
                 break
             packed.append(block)

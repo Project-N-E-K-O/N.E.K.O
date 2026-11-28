@@ -2800,8 +2800,8 @@ def test_a_task_agent_is_told_what_to_file_and_how_to_read_what_was_filed():
     reading = texts.SPACE_BRIEF_NOTE
     for said in (
         "A note says what held when it was written",
-        "check that the files and commands it names are still there",
-        "go by what you find and submit a correction",
+        "verify that the files, symbols, and commands it names still match the current workspace",
+        "trust current reality and submit a correction",
     ):
         assert said in reading
     # How it is known and the files that show it are asked for with the tool itself.

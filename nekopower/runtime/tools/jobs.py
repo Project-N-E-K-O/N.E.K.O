@@ -154,15 +154,18 @@ class PendingNotice:
 
 
 # Read-only search/diff commands where exit code 1 means "no match / diff found",
-# not a crash. Only applies to single non-compound commands.
+# not a crash. Only applies to single non-compound commands on POSIX shells where
+# the native exit code is preserved (PowerShell collapses non-zero native codes like 2 to 1).
 _SAFE_EXIT_ONE_CMD_RE = re.compile(
-    r"^\s*(?:grep|egrep|fgrep|rg|findstr|diff|cmp|git\s+diff\b[^\n]*--exit-code)\b",
+    r"^\s*(?:grep|egrep|fgrep|rg|findstr|diff|cmp|git\s+diff\b[^\n]*(?:--exit-code|--no-index))\b",
     re.IGNORECASE,
 )
 
 
-def _is_safe_exit_one(label: str) -> bool:
-    if any(sep in label for sep in (";", "&&", "||", "|", "\n")):
+def _is_safe_exit_one(label: str, *, kind: str = "bash") -> bool:
+    if kind != "bash":
+        return False
+    if any(sep in label for sep in (";", "&", "|", "\n")):
         return False
     return bool(_SAFE_EXIT_ONE_CMD_RE.match(label))
 
@@ -221,7 +224,7 @@ class JobRegistry:
             if code == 0:
                 job.status = "completed"
                 job.detail = "exit code: 0"
-            elif code == 1 and _is_safe_exit_one(job.label):
+            elif code == 1 and _is_safe_exit_one(job.label, kind=job.kind):
                 job.status = "completed"
                 job.detail = "exit code: 1 (no matches)"
             else:

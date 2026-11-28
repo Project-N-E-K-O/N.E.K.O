@@ -441,6 +441,7 @@ class GrepMatch:
 
 class GrepMatches(list[GrepMatch]):
     incomplete: bool = False
+    multiline_skipped_large: bool = False
     timed_out: bool = False
     output_capped: bool = False
     binary_skipped: bool = False
@@ -602,20 +603,31 @@ def _search_file_multiline(
     allow_partial: bool = False,
 ) -> int:
     """Match a multiline regex across an entire bounded file."""
+    from nekopower.runtime.tools import textio
+
     added = 0
     try:
         with (protected.reader() if protected is not None else open(path, "rb")) as source:
             sample = source.peek(BINARY_SAMPLE_BYTES)[:BINARY_SAMPLE_BYTES]
-            if not sample.startswith(
-                (codecs.BOM_UTF32_LE, codecs.BOM_UTF32_BE, codecs.BOM_UTF16_LE, codecs.BOM_UTF16_BE)
-            ) and _NUL in sample:
-                out.binary_skipped = True
-                return 0
+            bom_encoding = "utf-8"
+            bom_len = 0
+            for mark, enc in textio._BOMS:
+                if sample.startswith(mark):
+                    bom_encoding = enc
+                    bom_len = len(mark)
+                    break
+            else:
+                if _NUL in sample:
+                    out.binary_skipped = True
+                    return 0
             raw = source.read(_MULTILINE_MAX_FILE_BYTES + 1)
             if len(raw) > _MULTILINE_MAX_FILE_BYTES:
-                out.incomplete = True
-                raw = raw[:_MULTILINE_MAX_FILE_BYTES]
-            text = raw.decode("utf-8", errors="replace").replace("\r\n", "\n")
+                # Skip rather than truncating at an artificial EOF where anchors
+                # like \Z / $ could produce false matches.
+                out.multiline_skipped_large = True
+                return 0
+            payload = raw[bom_len:] if bom_len else raw
+            text = payload.decode(bom_encoding, errors="replace").replace("\r\n", "\n")
             line_starts = [0]
             pos = 0
             while True:
@@ -746,6 +758,11 @@ def _search_file(
                                 out.append(GrepMatch(shown, number, display, 0, is_context=True))
                                 emitted_lines.add(number)
                                 added += len(display.encode("utf-8", errors="replace")) + _MATCH_LABEL_BYTES
+                                if added > SEARCH_RAW_OUTPUT_MAX_BYTES or len(out) > SEARCH_MAX_MATCHES:
+                                    if allow_partial:
+                                        out.output_capped = True
+                                        return added
+                                    raise _too_much_output()
                             after_remaining -= 1
                         before_buf.append((number, line if valid else "(line is not valid UTF-8)"))
                     continue
@@ -887,20 +904,22 @@ def format_grep_output(matches: list[GrepMatch], spill_path: Path | None) -> str
         GrepMatch(m.path, m.line_number, preview_line(m.line, match_start=m.match_start), is_context=m.is_context)
         for m in matches
     ]
+    total_actual = sum(1 for m in previewed if not m.is_context)
     seen = len(previewed)
     if seen <= GREP_MAX_MATCHES:
-        noun = "match" if seen == 1 else "matches"
-        body = f"Found {seen} {noun}\n\n{format_grep_matches(previewed)}"
+        noun = "match" if total_actual == 1 else "matches"
+        body = f"Found {total_actual} {noun}\n\n{format_grep_matches(previewed)}"
         if spill_path is not None:
             body += f"\n\n(Full grep result stored at: {spill_path}. {SPILL_HINT})"
         return body
     kept = previewed[:GREP_MAX_MATCHES]
+    kept_actual = sum(1 for m in kept if not m.is_context)
     recovery = (
         f"Full grep result stored at: {spill_path}. {SPILL_HINT}"
         if spill_path is not None
         else "The complete result could not be saved; narrow pattern, path, or include to see more."
     )
-    return f"Found {len(kept)} of {seen} matches\n\n{format_grep_matches(kept)}\n\n({recovery})"
+    return f"Found {kept_actual} of {total_actual} matches\n\n{format_grep_matches(kept)}\n\n({recovery})"
 
 
 # ---------------------------------------------------------------------------
@@ -1027,6 +1046,11 @@ def build_search_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> 
         if matches.incomplete:
             warnings.append(
                 "Very long lines were skipped for this pattern. Use a literal keyword to search them."
+            )
+        if matches.multiline_skipped_large:
+            warnings.append(
+                f"One or more files exceeded the {_MULTILINE_MAX_FILE_BYTES // (1024 * 1024)} MiB "
+                "multiline search limit and were skipped; use single-line grep or read with offset/limit."
             )
         if matches.timed_out:
             warnings.append(

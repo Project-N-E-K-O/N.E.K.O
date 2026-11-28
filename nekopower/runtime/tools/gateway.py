@@ -433,5 +433,9 @@ async def connect_gateway(
 ) -> tuple[GatewayClient, list[AgentTool]]:
     """Connect to the gateway and return the client with its tools."""
     client = GatewayClient(url, token)
-    definitions = await client.connect()
-    return client, build_gateway_tools(client, definitions, reserved=reserved, disabled=disabled)
+    try:
+        definitions = await client.connect()
+        return client, build_gateway_tools(client, definitions, reserved=reserved, disabled=disabled)
+    except BaseException:
+        await client.aclose()
+        raise

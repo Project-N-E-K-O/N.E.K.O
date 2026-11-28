@@ -239,18 +239,34 @@ async def test_coerce_arguments_lossless_and_validation_hints() -> None:
 
 
 def test_load_image_applies_exif_orientation(tmp_path: Path) -> None:
-    # Create a 40x20 JPEG with EXIF Orientation=6 (90 deg CW -> becomes 20x40 after transpose).
-    img = Image.new("RGB", (40, 20), color=(255, 0, 0))
+    # Create an asymmetric 40x20 JPEG with a bright red top-left quadrant and
+    # bright blue bottom-right quadrant, plus EXIF Orientation=6 (90 deg CW).
+    # After 90 deg CW transposition to 20x40, top-left (red) moves to top-right
+    # and bottom-right (blue) moves to bottom-left.
+    img = Image.new("RGB", (40, 20), color=(255, 255, 255))
+    for x in range(20):
+        for y in range(10):
+            img.putpixel((x, y), (255, 0, 0))
+    for x in range(20, 40):
+        for y in range(10, 20):
+            img.putpixel((x, y), (0, 0, 255))
     exif = img.getexif()
-    exif[274] = 6  # Orientation tag
+    exif[274] = 6  # Orientation tag (Rotate 90 CW)
     p = tmp_path / "rotated.jpg"
     img.save(p, format="JPEG", exif=exif)
 
     loaded = load_image(p)
     assert loaded.media_type == "image/jpeg"
+    assert loaded.exif_rotated is True
     assert (loaded.width, loaded.height) == (20, 40)
-    decoded = Image.open(BytesIO(loaded.data))
+    decoded = Image.open(BytesIO(loaded.data)).convert("RGB")
     assert decoded.size == (20, 40)
+    # Top-right quadrant should be red (allowing JPEG compression tolerance),
+    # distinguishing 90 CW from 90 CCW (which would put red at bottom-left).
+    tr_r, tr_g, tr_b = decoded.getpixel((15, 5))
+    assert tr_r > 180 and tr_g < 80 and tr_b < 80
+    bl_r, bl_g, bl_b = decoded.getpixel((5, 35))
+    assert bl_b > 180 and bl_r < 80 and bl_g < 80
 
 
 # ---------------------------------------------------------------------------
@@ -286,16 +302,18 @@ async def test_grep_optional_params_and_binary_notice(tmp_path: Path) -> None:
     assert "a.py" in res_files.text
     assert "b.py" not in res_files.text
 
-    # context=1 includes surrounding lines
+    # context=1 includes surrounding lines and counts only actual matches (not context lines)
     res_ctx = await grep_tool.execute(
         "g3",
         {"pattern": "middle", "context": 1},
         None,
         None,
     )
+    assert "Found 1 match\n" in res_ctx.text
     assert "start" in res_ctx.text and "end" in res_ctx.text
 
-    # multiline matches across lines
+    # multiline matches across lines (including UTF-16 LE with BOM)
+    (tmp_path / "utf16.txt").write_bytes("start\nend\n".encode("utf-16"))
     res_multi = await grep_tool.execute(
         "g4",
         {"pattern": r"start\nmiddle", "multiline": True},
@@ -303,8 +321,15 @@ async def test_grep_optional_params_and_binary_notice(tmp_path: Path) -> None:
         None,
     )
     assert "b.py" in res_multi.text
+    res_u16 = await grep_tool.execute(
+        "g4b",
+        {"pattern": r"start\nend", "path": "utf16.txt", "multiline": True},
+        None,
+        None,
+    )
+    assert "utf16.txt" in res_u16.text
 
-    # offset skips leading matches
+    # offset skips leading matches: line 2 'Beta' omitted, line 4 'BETA' retained
     res_off = await grep_tool.execute(
         "g5",
         {"pattern": "beta", "case_insensitive": True, "offset": 1},
@@ -312,6 +337,8 @@ async def test_grep_optional_params_and_binary_notice(tmp_path: Path) -> None:
         None,
     )
     assert "offset 1" in res_off.text
+    assert "Line 4: BETA" in res_off.text
+    assert "Line 2: Beta" not in res_off.text
 
     # Explicit binary single-file notice
     res_bin = await grep_tool.execute(
@@ -355,12 +382,15 @@ async def test_shell_ps_header_bare_cd_env_and_job_exit_classification() -> None
 
     assert ENV_OVERRIDES.get("GIT_TERMINAL_PROMPT") == "0"
 
-    # TOOL-12: benign exit-1 classification
-    assert _is_safe_exit_one("grep foo bar.py") is True
-    assert _is_safe_exit_one("rg foo src/") is True
-    assert _is_safe_exit_one("git diff --exit-code") is True
-    assert _is_safe_exit_one("grep foo bar.py && rm -f x") is False
-    assert _is_safe_exit_one("pytest tests/") is False
+    # TOOL-12: benign exit-1 classification (POSIX bash only; PowerShell collapses exit 2 -> 1)
+    assert _is_safe_exit_one("grep foo bar.py", kind="bash") is True
+    assert _is_safe_exit_one("rg foo src/", kind="bash") is True
+    assert _is_safe_exit_one("git diff --exit-code", kind="bash") is True
+    assert _is_safe_exit_one("git diff --no-index a.txt b.txt", kind="bash") is True
+    assert _is_safe_exit_one("grep foo bar.py && rm -f x", kind="bash") is False
+    assert _is_safe_exit_one("grep foo bar.py & false", kind="bash") is False
+    assert _is_safe_exit_one("rg foo src/", kind="pwsh") is False
+    assert _is_safe_exit_one("pytest tests/", kind="bash") is False
 
     class _FakeProc:
         def __init__(self, code: int) -> None:
@@ -373,13 +403,16 @@ async def test_shell_ps_header_bare_cd_env_and_job_exit_classification() -> None
 
     done_events: list[str] = []
     reg = JobRegistry(on_finished=lambda job: done_events.append(job.id))
-    j_fail = reg.start("shell", "pytest", _FakeProc(1), foreground=False)  # type: ignore[arg-type]
-    j_grep = reg.start("shell", "grep needle a.txt", _FakeProc(1), foreground=False)  # type: ignore[arg-type]
+    j_fail = reg.start("bash", "pytest", _FakeProc(1), foreground=False)  # type: ignore[arg-type]
+    j_grep = reg.start("bash", "grep needle a.txt", _FakeProc(1), foreground=False)  # type: ignore[arg-type]
+    j_pwsh = reg.start("pwsh", "rg '[' a.txt", _FakeProc(1), foreground=False)  # type: ignore[arg-type]
     await asyncio.sleep(0.05)
     assert j_fail.status == "failed"
     assert j_fail.detail == "exit code: 1"
     assert j_grep.status == "completed"
     assert j_grep.detail == "exit code: 1 (no matches)"
+    assert j_pwsh.status == "failed"
+    assert j_pwsh.detail == "exit code: 1"
 
 
 # ---------------------------------------------------------------------------
@@ -538,12 +571,62 @@ async def test_mcp_adapter_pagination_server_requests_list_changed_and_404_reini
         ("tools/list", "fresh-sid"),
     ]
 
-    # tools/call on 404 must NOT retry!
+    # tools/call on 404 must NOT replay tools/call, but MUST re-initialize the
+    # session so subsequent independent requests recover cleanly.
     posts.clear()
     with pytest.raises(Exception, match="not retried for tools/call"):
         await http_client._do_http_request(_FakeSession(), "tools/call", {"name": "write", "arguments": {}})
-    assert posts == [("tools/call", "fresh-sid")]
-    assert http_client._http_session_id is None
+    assert posts == [
+        ("tools/call", "fresh-sid"),
+        ("initialize", None),
+        ("notifications/initialized", "fresh-sid"),
+    ]
+    assert http_client._http_session_id == "fresh-sid"
+    assert http_client._http_needs_reinit is False
+
+    # 5) MCPRouteEngine.sync_server_tools reconciles removed, changed, and added tools.
+    from types import SimpleNamespace
+
+    from plugin.plugins.mcp_adapter import MCPTool
+    from plugin.plugins.mcp_adapter.router import MCPRouteEngine
+
+    registered: list[tuple[str, dict[str, Any]]] = []
+    unregistered: list[str] = []
+
+    async def on_reg(tid: str, _dn: str, _desc: str, schema: dict[str, Any], _srv: str, _name: str) -> bool:
+        registered.append((tid, schema))
+        return True
+
+    async def on_unreg(tid: str) -> bool:
+        unregistered.append(tid)
+        return True
+
+    router = MCPRouteEngine(
+        {},
+        logger=SimpleNamespace(info=lambda *a: None, warning=lambda *a: None, error=lambda *a: None, exception=lambda *a: None),
+        on_tool_register=on_reg,
+        on_tool_unregister=on_unreg,
+    )
+    fake_client = SimpleNamespace(
+        tools=[
+            MCPTool(name="a", description="v1", input_schema={"type": "object", "properties": {"x": {"type": "string"}}}, server_name="srv"),
+            MCPTool(name="b", description="old", input_schema={"type": "object", "properties": {}}, server_name="srv"),
+        ]
+    )
+    await router.register_server_tools("srv", fake_client)  # type: ignore[arg-type]
+    registered.clear()
+    unregistered.clear()
+    # Update tool 'a', drop tool 'b', add tool 'c'.
+    fake_client.tools = [
+        MCPTool(name="a", description="v2", input_schema={"type": "object", "properties": {"y": {"type": "integer"}}}, server_name="srv"),
+        MCPTool(name="c", description="new", input_schema={"type": "object", "properties": {}}, server_name="srv"),
+    ]
+    await router.sync_server_tools("srv", fake_client)  # type: ignore[arg-type]
+    assert "mcp_srv_b" in unregistered
+    assert "mcp_srv_a" in unregistered
+    assert [tid for tid, _ in registered] == ["mcp_srv_a", "mcp_srv_c"]
+    assert "mcp_srv_b" not in router._tool_index
+    assert router._tool_details["mcp_srv_a"]["description"] == "v2"
 
 
 # ---------------------------------------------------------------------------
@@ -581,13 +664,28 @@ async def test_ask_user_question_local_precheck(tmp_path: Path) -> None:
         )
     assert not called
 
-    # Single option (< 2) rejected locally.
-    with pytest.raises(ToolError, match="2|option"):
+    # Empty options list and duplicate option labels rejected locally.
+    with pytest.raises(ToolError, match="1|option"):
         await ask.execute(
             "a2",
             {
                 "questions": [
-                    {"id": "q1", "question": "Pick?", "options": [{"label": "Only one"}]},
+                    {"id": "q1", "question": "Pick?", "options": []},
+                ]
+            },
+            None,
+            None,
+        )
+    with pytest.raises(ToolError, match="duplicate"):
+        await ask.execute(
+            "a3",
+            {
+                "questions": [
+                    {
+                        "id": "q1",
+                        "question": "Pick?",
+                        "options": [{"label": "Yes"}, {"label": "yes"}],
+                    },
                 ]
             },
             None,
@@ -723,3 +821,145 @@ def test_batch4_prompts_and_tool_schemas_invariants() -> None:
     assert "refuse it" in session_texts.SESSION_NOTE_FRAME
     assert "self-scheduled" in session_texts.WAKE_TIMER_NOTICE
     assert "rubber-stamp" in preset_texts.PRESET_BODIES["inspector"]
+
+
+# ---------------------------------------------------------------------------
+# PR #4227 Round 1 review regressions
+# ---------------------------------------------------------------------------
+
+
+async def test_round1_security_desktop_fs_schema_and_image_regressions(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from nekopower.host.task_agents.callbacks import CallbacksMixin
+    from nekopower.host.task_agents.types import RUNTIME_BUILTIN
+    from nekopower.runtime.tools.base import FileStateTracker, SpillStore, coerce_arguments
+    from nekopower.runtime.tools.fs import edit_file, read_file, write_file
+    from nekopower.runtime.tools.gateway import connect_gateway
+    from nekopower.runtime.tools.image import build_image_tool
+
+    # 1) Newline, split flags, quoted $HOME caught; ordinary ~/repo/node_modules NOT flagged.
+    assert is_destructive_command("pwd\nrm -rf ~") is not None
+    assert is_destructive_command("rm -r -f ~") is not None
+    assert is_destructive_command('rm -rf "$HOME"') is not None
+    assert is_destructive_command("rm -rf ~/repo/node_modules") is None
+    assert is_destructive_command("rm -rf /home/alice/repo/node_modules") is None
+
+    # 2) Runtime-to-host callback preserves high_risk_reason through _rule_on_permission.
+    asks: list[Any] = []
+
+    async def ask_deny(_cid: str, ask: Any) -> str:
+        asks.append(ask)
+        return "deny"
+
+    store = PermissionStore(tmp_path / "cb_perms.json")
+    await store.set_mode("run_command", "allow")
+    gate = PermissionGate(store, asker=ask_deny)
+
+    class _DummyMgr(CallbacksMixin):
+        def __init__(self) -> None:
+            self._permissions = gate
+            self._space = None
+            self._sessions: dict[str, Any] = {"c-risk": SimpleNamespace(runtime_name=RUNTIME_BUILTIN)}
+
+        def _at_work_in(self, sid: str) -> str:
+            return sid
+
+        async def _rule_on_tree_write(self, _sid: str, _path: str) -> None:
+            return None
+
+    mgr = _DummyMgr()
+    req = classify("bash", {"command": "git reset --hard HEAD~1"}, workdir=tmp_path)
+    assert req is not None and req.high_risk_reason
+    ruled = await mgr._rule_on_permission("c-risk", req.to_json())
+    assert len(asks) == 1
+    assert ruled["allow"] is False
+
+    # 3) Desktop guards target coordinate window & allows VS Code editing keepass-migration.md.
+    assert _protected_window_reason(("Code.exe", "keepass-migration.md - Visual Studio Code")) is None
+
+    class _FakeGui:
+        def size(self) -> tuple[int, int]:
+            return (1000, 1000)
+
+        def click(self, *_a: Any, **_kw: Any) -> None:
+            raise AssertionError("click must not hit inactive visible password manager")
+
+    desk = Desktop(
+        backend=_FakeGui(),
+        capture=lambda _ev=None: Image.new("RGB", (100, 100)),
+        settle_seconds=0.0,
+        active_window_fn=lambda: ("notepad.exe", "notes.txt - Notepad"),
+        window_at_point_fn=lambda _x, _y: ("KeePassXC.exe", "KeePassXC"),
+    )
+    with pytest.raises(DesktopActionError, match="protected window"):
+        desk.act("click", {"x": 500, "y": 500})
+
+    # 4) Shortened long single-line read is partial; edit preserves partial; same-mtime change detected.
+    tracker = FileStateTracker()
+    long_line = tmp_path / "long.txt"
+    long_line.write_text("x" * 2500 + "\n", encoding="utf-8")
+    read_file(long_line, offset=1, limit=100, file_state=tracker)
+    assert tracker.get(long_line) is not None and tracker.get(long_line).is_partial is True
+    with pytest.raises(ToolError, match="only read part"):
+        write_file(long_line, "replaced", file_state=tracker)
+
+    two_lines = tmp_path / "two.txt"
+    two_lines.write_text("first\nsecond\n", encoding="utf-8")
+    read_file(two_lines, offset=1, limit=1, file_state=tracker)
+    assert tracker.get(two_lines).is_partial is True
+    edit_file(two_lines, "first", "FIRST", replace_all=False, file_state=tracker)
+    assert tracker.get(two_lines).is_partial is True
+    with pytest.raises(ToolError, match="only read part"):
+        write_file(two_lines, "overwrite all", file_state=tracker)
+
+    # Same size + preserved mtime still detected by check_stale via content digest.
+    same_mt = tmp_path / "same_mt.txt"
+    same_mt.write_text("aaaa", encoding="utf-8")
+    read_file(same_mt, offset=1, limit=10, file_state=tracker)
+    st_before = same_mt.stat()
+    same_mt.write_text("bbbb", encoding="utf-8")
+    os.utime(same_mt, ns=(st_before.st_atime_ns, st_before.st_mtime_ns))
+    assert tracker.check_stale(same_mt) is True
+
+    # 5) SpillStore concurrent instances reserve distinct paths via O_EXCL.
+    out_dir = tmp_path / "spills"
+    s1, s2 = SpillStore(out_dir), SpillStore(out_dir)
+    p1, p2 = s1.reserve("cap"), s2.reserve("cap")
+    assert p1 is not None and p2 is not None and p1 != p2
+
+    # 6) coerce_arguments rejects Infinity in JSON containers and precision-losing floats.
+    arr_schema = {"properties": {"nums": {"type": "array", "items": {"type": "number"}}, "x": {"type": "number"}}}
+    coerced = coerce_arguments(arr_schema, {"nums": "[Infinity]", "x": "9007199254740993.0"})
+    assert coerced["nums"] == "[Infinity]"
+    assert coerced["x"] == "9007199254740993.0"
+
+    # 7) _schema preserves $defs and merges conflicting anyOf property consts into enum.
+    union_schema = _schema(
+        {
+            "input_schema": {
+                "$defs": {"Item": {"type": "string"}},
+                "anyOf": [
+                    {"type": "object", "properties": {"action": {"const": "read"}, "item": {"$ref": "#/$defs/Item"}}},
+                    {"type": "object", "properties": {"action": {"const": "write"}}},
+                ],
+            }
+        }
+    )
+    assert "$defs" in union_schema
+    assert union_schema["properties"]["action"]["enum"] == ["read", "write"]
+
+    # 8) read_image returns image + reminder on 3rd unchanged read instead of raising ToolError.
+    png_path = tmp_path / "dot.png"
+    Image.new("RGB", (8, 8), color=(0, 128, 0)).save(png_path, format="PNG")
+    img_ctx = _make_ctx(tmp_path)
+    img_tool = build_image_tool(img_ctx, tool_texts.DSH_TOOL_SCHEMAS)[0]
+    for _ in range(2):
+        await img_tool.execute("i", {"file_path": str(png_path)}, None, None)
+    third = await img_tool.execute("i3", {"file_path": str(png_path)}, None, None)
+    assert "3 times" in third.text
+    assert any(getattr(b, "mime_type", None) == "image/png" for b in third.content)
+
+    # 9) connect_gateway closes its client on startup failure.
+    with pytest.raises(Exception):
+        await connect_gateway("http://127.0.0.1:1/mcp", "bad-tok")

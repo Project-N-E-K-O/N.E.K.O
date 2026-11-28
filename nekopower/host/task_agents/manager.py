@@ -3936,7 +3936,15 @@ class TaskAgentManager(
                             )
                             return str(saved) if saved is not None else None
 
-                        saved_path = await asyncio.to_thread(_spill_child)
+                        try:
+                            saved_path = await asyncio.to_thread(_spill_child)
+                        except OSError:
+                            logger.warning(
+                                "task agent %s: saving oversized child output failed; delivering truncated text",
+                                commission.id,
+                                exc_info=True,
+                            )
+                            saved_path = None
                 if saved_path is not None:
                     total_bytes = len(body.encode("utf-8", errors="replace"))
                     sample = runtime_texts.spill_notice(total_bytes, saved_path)
