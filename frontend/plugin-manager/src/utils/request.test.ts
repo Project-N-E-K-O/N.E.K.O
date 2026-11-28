@@ -300,6 +300,24 @@ describe('hosted panel error suppression', () => {
     consoleError.mockRestore()
   })
 
+  it('waits for the permission-store words only when it shows them', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { messageKeyReady } = await import('@/i18n')
+    vi.mocked(messageKeyReady).mockClear()
+    const failure = (status: number) => ({
+      message: `Request failed with status code ${status}`,
+      response: { status, data: { detail: { code: 'PLUGIN_PERMISSIONS_CORRUPT' } } },
+    })
+
+    await expect(rejectWith(failure(404))).rejects.toThrow('404')
+    await expect(rejectWith(failure(500), { suppressErrorMessage: true } as AxiosRequestConfig)).rejects.toThrow('500')
+    expect(messageKeyReady).not.toHaveBeenCalled()
+
+    await expect(rejectWith(failure(500))).rejects.toThrow('500')
+    expect(messageKeyReady).toHaveBeenCalledWith('pluginConsent.errors.corrupt')
+    consoleError.mockRestore()
+  })
+
   it('does not repeat a network error when shared probe waiters are already disconnected', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
     const healthProbe = vi.spyOn(axios, 'get').mockRejectedValue(new Error('health unavailable'))

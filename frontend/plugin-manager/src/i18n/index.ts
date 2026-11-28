@@ -68,6 +68,9 @@ export const localeLoadState = reactive<{
 }>({ pending: null, error: null, failedSetting: null, reloadRequired: false })
 
 const CONSENT_PREFIX = 'pluginConsent.'
+const CONSENT_RETRY_MS = 10_000
+let consentRetrying = false
+let consentRetryAfter = 0
 export const i18n = createI18n({
   legacy: false,
   locale: DEFAULT_LOCALE as string,
@@ -79,10 +82,20 @@ export const i18n = createI18n({
   // (the plugin pages and actions load them first, see
   // ensurePluginConsentMessages): load them, and the reactive text follows.
   missing: (locale, key) => {
-    if (key.startsWith(CONSENT_PREFIX) && !hasConsentMessages(locale))
-      ensurePluginConsentMessages().catch((error) =>
-        console.warn('[i18n] plugin consent words failed to load', error)
-      )
+    if (key.startsWith(CONSENT_PREFIX) && !hasConsentMessages(locale)) {
+      // A render asks for many consent keys at once: one attempt at a time,
+      // and after a failure none for a while, with a single warning.
+      if (consentRetrying || Date.now() < consentRetryAfter) return
+      consentRetrying = true
+      ensurePluginConsentMessages()
+        .catch((error) => {
+          consentRetryAfter = Date.now() + CONSENT_RETRY_MS
+          console.warn('[i18n] plugin consent words failed to load', error)
+        })
+        .finally(() => {
+          consentRetrying = false
+        })
+    }
     // A missing handler replaces vue-i18n's own not-found warning.
     else if (import.meta.env.DEV) console.warn(`[i18n] Not found '${key}' key in '${locale}' locale messages.`)
   },

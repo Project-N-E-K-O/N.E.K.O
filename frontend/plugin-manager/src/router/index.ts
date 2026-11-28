@@ -191,13 +191,24 @@ router.beforeEach((to, from, next) => {
 
 // Pages that show the plugins' consent words (`meta.pluginConsent`) open once
 // those words have loaded; they are not part of the first screen.
+// The wait is bounded: a slow or failing load never holds a page for long; the
+// words still merge when they arrive, and the reactive text follows.
+const CONSENT_GATE_MS = 3000
 router.beforeResolve(async (to) => {
   if (!to.matched.some((record) => record.meta.pluginConsent)) return
+  let timer: ReturnType<typeof setTimeout> | undefined
   try {
-    await ensurePluginConsentMessages()
+    await Promise.race([
+      ensurePluginConsentMessages(),
+      new Promise<void>((resolve) => {
+        timer = setTimeout(resolve, CONSENT_GATE_MS)
+      }),
+    ])
   } catch (error) {
     // The page still opens; the i18n missing handler retries the words.
     console.warn('[router] plugin consent words failed to load', error)
+  } finally {
+    clearTimeout(timer)
   }
 })
 

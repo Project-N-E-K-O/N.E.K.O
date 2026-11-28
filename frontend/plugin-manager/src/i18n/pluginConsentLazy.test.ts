@@ -141,6 +141,23 @@ describe('missing handler', () => {
     expect(t(mod)(PROBE)).toBe(words('ru'))
   })
 
+  it('asks once for a whole render, and not again right after a failure', async () => {
+    const mod = await freshI18n()
+    await mod.setLocale('ja')
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const load = vi.spyOn(bundles, 'loadPluginConsentMessages').mockRejectedValue(new Error('offline'))
+    const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
+    const keys = ['privacy.title', 'privacy.subtitle', 'privacy.loading', 'saveFailed'].map((k) => `pluginConsent.${k}`)
+    keys.forEach((key) => t(mod)(key))
+    await flushPromises()
+    expect(load.mock.calls.filter(([locale]) => locale === 'ja')).toHaveLength(1)
+    expect(warn.mock.calls.filter(([text]) => String(text).includes('consent words failed'))).toHaveLength(1)
+    // Within the cool-down a later render does not ask again.
+    keys.forEach((key) => t(mod)(key))
+    await flushPromises()
+    expect(load.mock.calls.filter(([locale]) => locale === 'ja')).toHaveLength(1)
+  })
+
   it('leaves other missing keys alone, still warning about them', async () => {
     const mod = await freshI18n()
     const warn = vi.spyOn(console, 'warn').mockImplementation(() => {})
@@ -228,6 +245,24 @@ describe('plugin pages', () => {
     await flushPromises()
     expect(loaded(mod, 'en-US')).toBe(false)
     expect(loaded(mod, 'zh-CN')).toBe(false)
+  })
+
+  it('a slow load holds a plugin page for a bounded time only', async () => {
+    const { mod, router } = await freshRouter('en-US')
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockReturnValue(new Promise(() => {}))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      const navigation = router.push('/plugins/_privacy')
+      await vi.advanceTimersByTimeAsync(2900)
+      expect(router.currentRoute.value.path).not.toBe('/plugins/_privacy')
+      await vi.advanceTimersByTimeAsync(200)
+      await navigation
+      expect(router.currentRoute.value.path).toBe('/plugins/_privacy')
+      expect(loaded(mod, 'en-US')).toBe(false)
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('a plugin page still opens when the words fail to load', async () => {

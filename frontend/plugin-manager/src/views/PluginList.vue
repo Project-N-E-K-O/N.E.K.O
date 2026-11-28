@@ -522,6 +522,7 @@ import { Refresh, RefreshRight, Box, Connection, Finished, Sort, CircleClose, Cl
 import { ElMessage, ElMessageBox } from 'element-plus'
 import { usePluginStartGate } from '@/composables/usePluginStartGate'
 import { usePluginConsentNotices } from '@/composables/pluginConsentNotices'
+import { messageKeyReady } from '@/i18n'
 import { usePluginStore } from '@/stores/plugin'
 import { useMetricsStore } from '@/stores/metrics'
 import { useMarketVersionsStore, type MarketVersionTarget } from '@/stores/marketVersions'
@@ -1275,7 +1276,7 @@ async function handleBatchStart() {
       allowed = prepared.allowed
       consentConfirmed = prepared.confirmed
     } catch {
-      ElMessage.error(t('pluginConsent.loadFailed'))
+      ElMessage.error(t(await messageKeyReady('pluginConsent.loadFailed')))
       return
     }
   }

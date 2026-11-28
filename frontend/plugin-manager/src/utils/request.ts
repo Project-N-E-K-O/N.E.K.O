@@ -418,6 +418,7 @@ service.interceptors.response.use(
     }
 
     let message = i18n.global.t('messages.requestFailed')
+    let permissionMessageKey: string | null = null
     let confirmedDisconnected = false
 
     // A failed token bootstrap (404 from a proxy without the route, 403,
@@ -473,7 +474,7 @@ service.interceptors.response.use(
       }
       // Permission-store failures (e.g. on uninstall) get a message that says what to do.
       const permissionKey = permissionErrorKey(readErrorCode(error))
-      if (permissionKey) message = i18n.global.t(await messageKeyReady(permissionKey))
+      if (permissionKey) permissionMessageKey = permissionKey
     } else if (error.request && isRequestTimeout(error)) {
       // Axios 超时只说明当前请求未按时完成，不能据此标记服务器断连。
       const timeoutMessageKey = (error.config as ErrorDisplayRequestConfig | undefined)
@@ -519,6 +520,8 @@ service.interceptors.response.use(
     }
 
     if (!suppressErrorMessage) {
+      // Waited for only here, where it is shown: its words load on demand.
+      if (permissionMessageKey) message = i18n.global.t(await messageKeyReady(permissionMessageKey))
       ElMessage.error(message)
     }
     return Promise.reject(error)

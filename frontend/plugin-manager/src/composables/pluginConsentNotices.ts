@@ -1,6 +1,6 @@
 import { computed, getCurrentInstance, h, onMounted, onUnmounted, watch } from 'vue'
 import { ElNotification, type NotificationHandle } from 'element-plus'
-import { i18n, localeLoadState } from '@/i18n'
+import { i18n, localeLoadState, messageKeyReady } from '@/i18n'
 import { getPluginConsentNotices, type PluginConsentNotice } from '@/api/pluginConsent'
 import { usePluginConsentState } from '@/stores/pluginConsentState'
 import { usePluginStore } from '@/stores/plugin'
@@ -67,7 +67,11 @@ export function usePluginConsentNotices() {
       const fetched = await getPluginConsentNotices()
       if (stopped || sequence !== refreshSequence) return
       if (fetched.some((notice) => !handledIds.has(notice.plugin_id))) {
-        await import('element-plus/theme-chalk/el-notification.css')
+        // The title is a one-shot string: its words load on demand.
+        await Promise.all([
+          import('element-plus/theme-chalk/el-notification.css'),
+          messageKeyReady('pluginConsent.noticesTitle'),
+        ])
         if (stopped || sequence !== refreshSequence) return
       }
       if (localeLoadState.pending !== null) {

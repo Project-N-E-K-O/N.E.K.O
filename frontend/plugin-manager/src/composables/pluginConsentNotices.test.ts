@@ -38,6 +38,7 @@ vi.mock('@/api/config', () => ({
 vi.mock('@/i18n', async () => {
   const { reactive } = await import('vue')
   return {
+    messageKeyReady: async (key: string) => key,
     getLocale: () => 'en-US',
     i18n: { global: { t: (key: string) => key } },
     localeLoadState: reactive({ pending: null as string | null }),
