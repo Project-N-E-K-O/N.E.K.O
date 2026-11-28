@@ -178,6 +178,8 @@ async def test_a_leader_is_never_shelved_and_only_its_own_session_dismisses_or_r
     child = await ledger.create_session(name="helper", lanlan_name="Lan", kind="child", parent_id=leader.id)
     ledger.clock.now += LIFETIME * 5
     assert await ledger.session_alive(leader) and await ledger.shelved(leader) == ""
+    # Asked of its row as the board asks it, as well.
+    assert (await ledger.agent_of(leader.id)).shelved(leader, ledger.clock.now, LIFETIME) == ""
     for session in (leader, child):
         with pytest.raises(ValueError, match="not_dismissable"):
             await ledger.dismiss_agent(session.id)
@@ -734,6 +736,10 @@ async def test_a_task_agent_is_told_of_the_commissions_it_finished_last_and_of_n
     led = await _job(ledger, leader, "handed out")
     later = await _job(ledger, leader, "handed out again", status="working")
 
+    # A question another session asked a copy of it, answered last of all: none of its own.
+    copy = await ledger.create_session(name="copy", lanlan_name="Lan", kind="fork", project="Shop", forked_from=member.id)
+    ledger.clock.now += 10
+    await _job(ledger, copy, "asked by another", parent_id=jobs[0].id, source="ask")
     opens = _opens(ledger)
     told = await opens._past_said(under_way, await ledger.get_session(member.id))
     assert [line.strip() for line in told.splitlines() if line.strip().startswith("- ")] == [
