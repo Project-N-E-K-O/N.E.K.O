@@ -2206,3 +2206,43 @@ async def test_breaker_allows_single_bounded_overflow_compaction_only(
         assert calls == [False, False, True, False]
     finally:
         await session.close()
+
+
+async def test_activity_only_chunk_followed_by_connection_reset_retries_cleanly(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    monkeypatch.setattr(settings, "TASK_AGENT_STREAM_BACKOFF_BASE_SECONDS", 0.0)
+    monkeypatch.setattr(settings, "TASK_AGENT_STREAM_MAX_RETRIES", 2)
+
+    attempts = 0
+
+    class _ActivityDropClient:
+        async def astream(self, _messages: Any, **_kwargs: Any) -> Any:
+            nonlocal attempts
+            attempts += 1
+            if attempts == 1:
+                # Activity-only keepalive chunk (e.g. Anthropic thinking_delta / ping)
+                # never sets builder.emitted_output; a subsequent ConnectionResetError
+                # must still use the bounded pre-output retry path.
+                yield LLMStreamChunk(content="")
+                raise ConnectionResetError("connection reset during extended thinking")
+            yield LLMStreamChunk(content="recovered after thinking drop")
+            yield LLMStreamChunk(content="", finish_reason="stop")
+
+    async def factory() -> _ActivityDropClient:
+        return _ActivityDropClient()
+
+    provider = LLMClientProvider(
+        ModelConfig(model="claude-sonnet-4-6", provider_type="anthropic"),
+        client_factory=factory,
+    )
+    events = [
+        e
+        async for e in provider.stream_response(
+            model="claude-sonnet-4-6", system="S", messages=[UserMessage(content="go")], tools=[]
+        )
+    ]
+    assert attempts == 2
+    assert isinstance(events[-1], AssistantDoneEvent)
+    assert events[-1].reason == "stop"
+    assert events[-1].message.text == "recovered after thinking drop"

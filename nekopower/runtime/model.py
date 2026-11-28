@@ -1516,10 +1516,16 @@ class LLMClientProvider:
                             yield event
                         break
 
-                    # Pre-output HTTP 529 overloaded or idle stream timeout: retry with backoff.
+                    # Pre-output HTTP 529 overloaded, idle stream timeout, or transient transport
+                    # drop after stream activity (e.g. Anthropic thinking/ping keepalive chunks):
+                    # retry with backoff since no visible text or tool calls were emitted yet.
                     if (
                         not builder.emitted_output
-                        and (_is_overloaded_529(exc) or isinstance(exc, _StreamIdleTimeoutError))
+                        and (
+                            _is_overloaded_529(exc)
+                            or isinstance(exc, _StreamIdleTimeoutError)
+                            or (received_chunk and _is_transient_stream_drop(exc))
+                        )
                         and stream_retries < max_stream_retries
                     ):
                         delay = _retry_delay(stream_retries, exc)
