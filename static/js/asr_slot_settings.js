@@ -22,6 +22,9 @@ let _asrSlotVendors = {};
 // moved while its saved key is still masked.
 let _asrSlotSaved = { url: '', transport: '' };
 let _asrSlotTestGeneration = 0;
+// The request the shown (or pending) test result answers; '' when none.
+let _asrSlotTestSignature = '';
+let _asrSlotStaleResultListening = false;
 
 function asrSlotText(key, fallback, params = null) {
     if (window.t) {
@@ -206,6 +209,15 @@ function onAsrSlotProviderChange({ loading = false } = {}) {
     clearAsrSlotTestResult();
     updateAsrSlotHint();
     syncProviderSelectDropdowns(select);
+    refreshAsrModelPicker();
+}
+
+// The ASR card is outside MODEL_TYPES, so none of the per-slot listeners in
+// api_key_settings.js refresh its model picker. Every path that changes what
+// resolveAsrModelPickerRequest reads (provider, URL, key) calls this instead.
+// Key Book edits already refresh every picker through invalidateModelLists.
+function refreshAsrModelPicker() {
+    if (typeof scheduleModelIdHintsRefresh === 'function') scheduleModelIdHintsRefresh(['asr']);
 }
 
 function loadAsrSlotSettings(data) {
@@ -227,6 +239,7 @@ function loadAsrSlotSettings(data) {
         onAsrSlotProviderChange({ loading: true });
     } else {
         updateAsrSlotHint();
+        refreshAsrModelPicker();
     }
     renderAsrSlotStatus(data);
 }
@@ -370,6 +383,7 @@ function setAsrSlotTestResult(text, state) {
 
 function clearAsrSlotTestResult() {
     _asrSlotTestGeneration += 1;
+    _asrSlotTestSignature = '';
     const button = asrSlotElement('asrSlotTestBtn');
     if (button) button.disabled = false;
     setAsrSlotTestResult('', '');
@@ -390,6 +404,19 @@ function asrSlotTestRequestBody() {
     };
 }
 
+function asrSlotTestRequestSignature() {
+    return asrSlotElement('asrModelProvider') ? JSON.stringify(asrSlotTestRequestBody()) : '';
+}
+
+// A result belongs to the request that produced it. A vendor's key lives in
+// the Key Book, outside this card, and can also be written there from other
+// key inputs, so compare the request itself instead of listening to fields.
+function dropStaleAsrSlotTestResult() {
+    if (_asrSlotTestSignature && asrSlotTestRequestSignature() !== _asrSlotTestSignature) {
+        clearAsrSlotTestResult();
+    }
+}
+
 async function testAsrSlotConnectivity() {
     const select = asrSlotElement('asrModelProvider');
     const button = asrSlotElement('asrSlotTestBtn');
@@ -402,6 +429,8 @@ async function testAsrSlotConnectivity() {
         return;
     }
     const generation = ++_asrSlotTestGeneration;
+    const signature = asrSlotTestRequestSignature();
+    _asrSlotTestSignature = signature;
     if (button) button.disabled = true;
     setAsrSlotTestResult(asrSlotText('api.asrSlot.testing', '正在测试…'), 'testing');
     const controller = typeof AbortController === 'function' ? new AbortController() : null;
@@ -411,7 +440,7 @@ async function testAsrSlotConnectivity() {
         const response = await fetch('/api/config/test_asr_connectivity', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
-            body: JSON.stringify(asrSlotTestRequestBody()),
+            body: signature,
             signal: controller ? controller.signal : undefined,
         });
         result = response.ok ? await response.json() : { success: false, error_code: 'backend_unavailable' };
@@ -421,6 +450,11 @@ async function testAsrSlotConnectivity() {
         if (timer) clearTimeout(timer);
     }
     if (generation !== _asrSlotTestGeneration) return;
+    // Changed without an event on the way (a key written programmatically).
+    if (asrSlotTestRequestSignature() !== signature) {
+        clearAsrSlotTestResult();
+        return;
+    }
     if (button) button.disabled = false;
     if (result && result.success) {
         setAsrSlotTestResult(asrSlotText('api.asrSlot.testOk', '连接成功，可以识别'), 'ok');
@@ -440,10 +474,20 @@ function initAsrSlotSettings() {
     ['asrModelUrl', 'asrModelId', 'asrModelApiKey'].forEach(id => {
         const input = asrSlotElement(id);
         if (input && !input.dataset.asrSlotInputAttached) {
-            input.addEventListener('input', () => { clearAsrSlotTestResult(); hideAsrSlotStatus(); });
+            input.addEventListener('input', () => {
+                clearAsrSlotTestResult();
+                hideAsrSlotStatus();
+                refreshAsrModelPicker();
+            });
             input.dataset.asrSlotInputAttached = 'true';
         }
     });
+    if (!_asrSlotStaleResultListening) {
+        // Bubbling listeners run after the field's own handlers have stored the new key.
+        document.addEventListener('input', dropStaleAsrSlotTestResult);
+        document.addEventListener('change', dropStaleAsrSlotTestResult);
+        _asrSlotStaleResultListening = true;
+    }
     updateAsrSlotHint();
 }
 

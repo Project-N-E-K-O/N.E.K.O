@@ -30,20 +30,21 @@ function selectElement() {
     });
 }
 
-function setup({ restricted = [], book = {}, fetchResult = { success: true } } = {}) {
+function setup({ restricted = [], book = {}, fetchResult = { success: true }, fetchGate = null } = {}) {
     const elements = {
         asrModelProvider: selectElement(),
         asrModelUrl: element(), asrModelId: element(), asrModelApiKey: element(),
         'asr-endpoint-fields': element(), 'asr-slot-hint': element(), 'asr-slot-status': element({ hidden: true }),
         asrSlotTestBtn: element(), asrSlotTestResult: element(),
     };
-    const calls = { keyBookLinks: [], removedLinks: 0, fetches: [] };
+    const calls = { keyBookLinks: [], removedLinks: 0, fetches: [], pickerRefreshes: [] };
+    const documentListeners = {};
     const context = vm.createContext({
         URL, AbortController, setTimeout, clearTimeout, JSON, Array, Object, Number, String,
         window: { addEventListener() {} },
         document: {
             readyState: 'complete',
-            addEventListener() {},
+            addEventListener(type, fn) { (documentListeners[type] ||= []).push(fn); },
             getElementById: id => elements[id] || null,
             createElement: () => ({}),
         },
@@ -59,15 +60,21 @@ function setup({ restricted = [], book = {}, fetchResult = { success: true } } =
         getEffectiveAssistKey: vendor => book[vendor] || '',
         buildCustomModelListRequest: (url, apiKey, modelType) => ({ body: { url, api_key: apiKey, model_type: modelType } }),
         buildProviderModelListRequest: (provider, apiKey) => ({ body: { provider_key: provider, api_key: apiKey } }),
+        scheduleModelIdHintsRefresh: types => calls.pickerRefreshes.push(types),
         fetch: async (url, init) => {
             calls.fetches.push({ url, body: JSON.parse(init.body) });
+            if (fetchGate) await fetchGate;
             return { ok: true, json: async () => fetchResult };
         },
     });
     vm.runInContext(source, context);
     context.populateAsrSlotVendors(VENDORS);
-    return { elements, context, calls };
+    // An event anywhere on the page, after the field's own handlers ran.
+    const fireOnPage = type => (documentListeners[type] || []).forEach(fn => fn({ type }));
+    return { elements, context, calls, fireOnPage };
 }
+
+const typeInto = (env, id) => (env.elements[id].listeners.input || []).forEach(fn => fn({ type: 'input' }));
 
 const plain = value => JSON.parse(JSON.stringify(value));
 const choose = (env, vendor) => {
@@ -195,4 +202,75 @@ test('a test result that arrives after the slot changed is dropped', async () =>
     choose(env, 'qwen');
     await pending;
     assert.equal(env.elements.asrSlotTestResult.textContent, '');
+});
+
+// The ASR card is outside MODEL_TYPES, so nothing else refreshes its picker.
+test('every change the ASR model picker depends on refreshes that picker', () => {
+    const env = setup();
+    const refreshedSince = mark => env.calls.pickerRefreshes.length > mark;
+    let mark = env.calls.pickerRefreshes.length;
+
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'follow_core' });
+    assert.ok(refreshedSince(mark), 'loading the saved slot');
+    assert.equal(env.context.resolveAsrModelPickerRequest().reason, 'follow');
+
+    mark = env.calls.pickerRefreshes.length;
+    choose(env, 'qwen');
+    assert.ok(refreshedSince(mark), 'follow -> named vendor');
+    assert.ok(env.context.resolveAsrModelPickerRequest().body);
+
+    choose(env, 'custom');
+    mark = env.calls.pickerRefreshes.length;
+    env.elements.asrModelUrl.value = 'http://lan:8081';
+    typeInto(env, 'asrModelUrl');
+    assert.ok(refreshedSince(mark), 'typing the custom URL');
+    mark = env.calls.pickerRefreshes.length;
+    env.elements.asrModelApiKey.value = 'k';
+    typeInto(env, 'asrModelApiKey');
+    assert.ok(refreshedSince(mark), 'typing the custom key');
+
+    mark = env.calls.pickerRefreshes.length;
+    env.context.resetAsrSlotSettings();
+    assert.ok(refreshedSince(mark), 'resetting to follow');
+
+    mark = env.calls.pickerRefreshes.length;
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'retired_vendor' });
+    assert.ok(refreshedSince(mark), 'loading a provider the server no longer lists');
+
+    // Only the ASR picker: the other slots keep their own refresh rules.
+    assert.deepEqual(plain(env.calls.pickerRefreshes), env.calls.pickerRefreshes.map(() => ['asr']));
+});
+
+test('a test result goes away when the Key Book key it used changes', async () => {
+    const book = { qwen: 'key-1' };
+    const env = setup({ book, fetchResult: { success: true } });
+    choose(env, 'qwen');
+    await env.context.testAsrSlotConnectivity();
+    const result = env.elements.asrSlotTestResult;
+    assert.equal(result.dataset.state, 'ok');
+
+    // Unrelated edits elsewhere on the page keep it.
+    env.fireOnPage('input');
+    env.fireOnPage('change');
+    assert.equal(result.dataset.state, 'ok');
+
+    book.qwen = 'key-2';
+    env.fireOnPage('input');
+    assert.equal(result.textContent, '');
+    assert.equal(result.dataset.state, '');
+});
+
+test('a test answer for a key that changed while it was pending is dropped', async () => {
+    let release;
+    const fetchGate = new Promise(resolve => { release = resolve; });
+    const book = { qwen: 'key-1' };
+    const env = setup({ book, fetchResult: { success: true }, fetchGate });
+    choose(env, 'qwen');
+    const pending = env.context.testAsrSlotConnectivity();
+    // Written without any event, as syncKeyToBook does for another key input.
+    book.qwen = 'key-2';
+    release();
+    await pending;
+    assert.equal(env.elements.asrSlotTestResult.textContent, '');
+    assert.equal(env.elements.asrSlotTestBtn.disabled, false);
 });

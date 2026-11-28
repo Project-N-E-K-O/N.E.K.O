@@ -94,3 +94,83 @@ def test_asr_slot_real_page_round_trip(mock_page, running_server):
     mock_page.evaluate("confirmClearCustomApi()")
     assert mock_page.evaluate("asrSlotSettingsPayload().asrModelProvider") == "follow_core"
     assert json.loads(json.dumps(posts)) == []
+
+
+_FOLLOW_SLOT = {
+    "success": True, "coreApi": "free", "assistApi": "free",
+    "api_key": "free-access", "enableCustomApi": True,
+    "asrModelProvider": "follow_core", "asrModelTransport": "request",
+    "asrModelUrl": "", "asrModelId": "", "asrModelApiKey": "",
+}
+
+
+def _choose_asr_vendor(mock_page, vendor):
+    mock_page.evaluate("""vendor => {
+        const select = document.getElementById('asrModelProvider');
+        select.value = vendor;
+        select.dispatchEvent(new Event('change', {bubbles: true}));
+    }""", vendor)
+
+
+def _type_asr_url(mock_page, value):
+    mock_page.evaluate("""value => {
+        const url = document.getElementById('asrModelUrl');
+        url.value = value;
+        url.dispatchEvent(new Event('input', {bubbles: true}));
+    }""", value)
+
+
+def _wait_asr_picker(mock_page, *, enabled):
+    # The real picker button that initModelIdPicker built next to #asrModelId.
+    mock_page.wait_for_function("""enabled => {
+        const picker = document.getElementById('asrModelId').closest('.model-id-picker');
+        const button = picker && picker.querySelector(':scope > button');
+        return !!button && button.disabled === !enabled;
+    }""", arg=enabled, timeout=5000)
+
+
+@pytest.mark.frontend
+def test_asr_model_picker_follows_the_slot_on_the_real_page(mock_page, running_server):
+    _open(mock_page, running_server, _FOLLOW_SLOT)
+    mock_page.wait_for_function("document.getElementById('asrModelProvider').options.length > 1")
+    _wait_asr_picker(mock_page, enabled=False)
+
+    _choose_asr_vendor(mock_page, "qwen")
+    _wait_asr_picker(mock_page, enabled=True)
+    _choose_asr_vendor(mock_page, "follow_core")
+    _wait_asr_picker(mock_page, enabled=False)
+
+    _choose_asr_vendor(mock_page, "custom")
+    _wait_asr_picker(mock_page, enabled=False)
+    _type_asr_url(mock_page, "http://lan-box:8081/v1")
+    _wait_asr_picker(mock_page, enabled=True)
+    _type_asr_url(mock_page, "")
+    _wait_asr_picker(mock_page, enabled=False)
+
+
+@pytest.mark.frontend
+def test_asr_test_result_goes_away_when_its_key_book_key_changes(mock_page, running_server):
+    tests = []
+    mock_page.route(
+        "**/api/config/test_asr_connectivity",
+        lambda route: tests.append(json.loads(route.request.post_data)) or route.fulfill(json={"success": True}),
+    )
+    _open(mock_page, running_server, _FOLLOW_SLOT)
+    mock_page.wait_for_selector("#keyBookInput_qwen", state="attached", timeout=10000)
+    mock_page.wait_for_selector("#keyBookInput_openai", state="attached", timeout=10000)
+    mock_page.evaluate("setMaskedInput(document.getElementById('keyBookInput_qwen'), 'sk-qwen-old')")
+    _choose_asr_vendor(mock_page, "qwen")
+
+    mock_page.evaluate("testAsrSlotConnectivity()")
+    result = mock_page.locator("#asrSlotTestResult")
+    expect(result).to_have_attribute("data-state", "ok")
+    assert tests[-1]["api_key"] == "sk-qwen-old"
+
+    mock_page.evaluate("expandAndScrollToKeyBook({providerKey: 'qwen'})")
+    # Another vendor's key is not the one this result was for.
+    mock_page.locator("#keyBookInput_openai").fill("sk-openai")
+    expect(result).to_have_attribute("data-state", "ok")
+
+    mock_page.locator("#keyBookInput_qwen").fill("sk-qwen-new")
+    expect(result).to_have_attribute("data-state", "")
+    expect(result).to_have_text("")
