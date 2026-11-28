@@ -3263,7 +3263,12 @@ def run(root: Path) -> list[Violation]:
                 "core/asr_runtime.py must define _set_microphone_route()",
             ))
 
-    for path in (*asr_bridge_paths, asr_component_path):
+    asr_component_helper_paths = (
+        sorted(asr_client_dir.glob("_runtime_*.py"))
+        if asr_client_dir.exists()
+        else []
+    )
+    for path in (*asr_bridge_paths, asr_component_path, *asr_component_helper_paths):
         if not path.exists():
             continue
         for node in ast.walk(parse(path)):
@@ -3319,18 +3324,18 @@ def run(root: Path) -> list[Violation]:
                 "ASR_LAYERING",
                 "IndependentAsrRuntime must be a plain composed object, not a mixin subclass",
             ))
+        forbidden_fields = {
+            "_asr_route_mode",
+            "_asr_required",
+            "_voice_lease_connection_id",
+            "_voice_lease_generation",
+            "_voice_lease_synchronized",
+            "_voice_lease_owner",
+            "_voice_lease_hard_muted",
+            "_voice_lease_focus_suppressed",
+            "_voice_input_suppressed",
+        }
         if component_class is not None:
-            forbidden_fields = {
-                "_asr_route_mode",
-                "_asr_required",
-                "_voice_lease_connection_id",
-                "_voice_lease_generation",
-                "_voice_lease_synchronized",
-                "_voice_lease_owner",
-                "_voice_lease_hard_muted",
-                "_voice_lease_focus_suppressed",
-                "_voice_input_suppressed",
-            }
             forbidden_methods = {
                 "activate_native_route",
                 "deactivate_audio_route",
@@ -3397,17 +3402,35 @@ def run(root: Path) -> list[Violation]:
                             "ASR_LAYERING",
                             f"unexpected IndependentAsrRuntime public method {node.name}()",
                         ))
-            for node in ast.walk(component_tree):
+        component_guard_trees = [
+            (asr_component_path, component_tree),
+            *((helper_path, parse(helper_path)) for helper_path in asr_component_helper_paths),
+        ]
+        for guard_path, guard_tree in component_guard_trees:
+            for node in ast.walk(guard_tree):
                 if (
                     isinstance(node, ast.Name)
                     and node.id == "VoiceInputAudioPipeline"
                 ):
                     violations.append(Violation(
-                        asr_component_path,
+                        guard_path,
                         node.lineno,
                         node.col_offset,
                         "ASR_LAYERING",
                         "IndependentAsrRuntime must not own the Core PCM pipeline",
+                    ))
+                if guard_path != asr_component_path and (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "self"
+                    and node.attr in forbidden_fields
+                ):
+                    violations.append(Violation(
+                        guard_path,
+                        node.lineno,
+                        node.col_offset,
+                        "ASR_LAYERING",
+                        f"IndependentAsrRuntime must not mirror Core state {node.attr}",
                     ))
 
         callbacks_class = next(
@@ -3439,34 +3462,35 @@ def run(root: Path) -> list[Violation]:
                     "ASR_LAYERING",
                     f"{callback_name} must receive immutable {event_name}",
                 ))
-        for node in ast.walk(component_tree):
-            if isinstance(node, ast.ClassDef) and node.name.endswith("Mixin"):
-                violations.append(Violation(
-                    asr_component_path,
-                    node.lineno,
-                    node.col_offset,
-                    "ASR_LAYERING",
-                    "asr_client/runtime.py must not define a manager mixin",
-                ))
-            if (
-                isinstance(node, ast.Attribute)
-                and isinstance(node.value, ast.Name)
-                and node.value.id == "self"
-                and node.attr
-                in {
-                    "session",
-                    "handle_new_message",
-                    "handle_input_transcript",
-                    "send_status",
-                }
-            ):
-                violations.append(Violation(
-                    asr_component_path,
-                    node.lineno,
-                    node.col_offset,
-                    "ASR_LAYERING",
-                    f"IndependentAsrRuntime must not access Core attribute self.{node.attr}",
-                ))
+        for guard_path, guard_tree in component_guard_trees:
+            for node in ast.walk(guard_tree):
+                if isinstance(node, ast.ClassDef) and node.name.endswith("Mixin"):
+                    violations.append(Violation(
+                        guard_path,
+                        node.lineno,
+                        node.col_offset,
+                        "ASR_LAYERING",
+                        f"{guard_path.relative_to(asr_client_dir.parent).as_posix()} must not define a manager mixin",
+                    ))
+                if (
+                    isinstance(node, ast.Attribute)
+                    and isinstance(node.value, ast.Name)
+                    and node.value.id == "self"
+                    and node.attr
+                    in {
+                        "session",
+                        "handle_new_message",
+                        "handle_input_transcript",
+                        "send_status",
+                    }
+                ):
+                    violations.append(Violation(
+                        guard_path,
+                        node.lineno,
+                        node.col_offset,
+                        "ASR_LAYERING",
+                        f"IndependentAsrRuntime must not access Core attribute self.{node.attr}",
+                    ))
 
     if streaming_path.exists():
         streaming_tree = parse(streaming_path)

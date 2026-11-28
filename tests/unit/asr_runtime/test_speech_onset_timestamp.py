@@ -16,11 +16,20 @@ def test_speech_onset_is_stamped_at_the_transition_not_after_delivery() -> None:
     between.
     """
     import inspect
+    from pathlib import Path
 
     from main_logic.asr_client import lifecycle as asr_lifecycle_module
     from main_logic.asr_client import runtime as asr_runtime_module
 
-    source = inspect.getsource(asr_runtime_module).splitlines()
+    runtime_dir = Path(asr_runtime_module.__file__).resolve().parent
+    runtime_files = [
+        (path.name, path.read_text(encoding="utf-8").splitlines())
+        for path in (
+            runtime_dir / "runtime.py",
+            *sorted(runtime_dir.glob("_runtime_*.py")),
+        )
+    ]
+    source: list[str] = [line for _, lines in runtime_files for line in lines]
 
     # ⚠ This guard initially scanned only runtime.py's literal
     # `lifecycle.transition(VoiceLifecycleEvent.SPEECH_CONFIRMED)`, missing
@@ -121,26 +130,31 @@ def test_speech_onset_is_stamped_at_the_transition_not_after_delivery() -> None:
     # (the preceding rule ensures before any await); rereading the clock in DRAINING excludes frames captured
     # between entry and this line from the utterance, yet this field later supplies
     # _asr_turn_onset_at in begin_pending_turn.
-    for index, line in enumerate(source):
-        stripped = line.strip()
-        if not stripped.startswith("self._asr_pending_turn_onset_at = "):
-            continue
-        rhs = stripped.split(" = ", 1)[1]
-        if rhs == "None":
-            continue
-        captures_detected_at = False
-        for back in range(index, -1, -1):
-            # Stop only at **method** definitions (four-space indentation). Nested defs such as
-            # event_is_current / wake_is_current occur between detected_at and DRAINING;
-            # stopping at any def ends too soon and disables both checks.
-            if source[back].startswith(("    def ", "    async def ")):
-                break
-            if source[back].strip() == "detected_at = time.monotonic()":
-                captures_detected_at = True
-                break
-        if not captures_detected_at:
-            continue
-        assert rhs == "detected_at", (
-            f"line {index + 1}: the pending turn onset must carry the entry "
-            f"timestamp its function already captured, got: {rhs!r}"
+    for filename, file_lines in runtime_files:
+        fn_prefixes = (
+            ("    def ", "    async def ")
+            if filename == "runtime.py"
+            else ("def ", "async def ")
         )
+        for index, line in enumerate(file_lines):
+            stripped = line.strip()
+            if not stripped.startswith("self._asr_pending_turn_onset_at = "):
+                continue
+            rhs = stripped.split(" = ", 1)[1]
+            if rhs == "None":
+                continue
+            captures_detected_at = False
+            for back in range(index, -1, -1):
+                # Stop only at top-level runtime methods/functions, never nested helpers
+                # such as event_is_current / wake_is_current between detected_at and DRAINING.
+                if file_lines[back].startswith(fn_prefixes):
+                    break
+                if file_lines[back].strip() == "detected_at = time.monotonic()":
+                    captures_detected_at = True
+                    break
+            if not captures_detected_at:
+                continue
+            assert rhs == "detected_at", (
+                f"{filename}:{index + 1}: the pending turn onset must carry the entry "
+                f"timestamp its function already captured, got: {rhs!r}"
+            )

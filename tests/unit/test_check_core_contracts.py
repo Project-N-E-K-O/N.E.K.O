@@ -1051,6 +1051,38 @@ def test_run_flags_asr_layering_violations_in_bridge_owner_submodules(
     assert "Core must not read IndependentAsrRuntime.lifecycle" in messages
 
 
+@pytest.mark.unit
+def test_run_flags_asr_layering_violations_in_runtime_helper_modules(
+    contract_checker,
+    tmp_path,
+) -> None:
+    _write_minimal_core_layout(tmp_path)
+    asr_dir = tmp_path / "main_logic" / "asr_client"
+    asr_dir.mkdir(parents=True, exist_ok=True)
+    (asr_dir / "runtime.py").write_text(
+        '"""runtime."""\n\n'
+        "class IndependentAsrRuntime:\n"
+        "    pass\n",
+        encoding="utf-8",
+    )
+    helper = asr_dir / "_runtime_turns.py"
+    helper.write_text(
+        '"""runtime helper."""\n\n'
+        "def _bad(self):\n"
+        "    return self._asr_route_mode, self.session\n",
+        encoding="utf-8",
+    )
+
+    messages = [
+        violation.message
+        for violation in contract_checker.run(tmp_path)
+        if violation.path == helper and violation.code == "ASR_LAYERING"
+    ]
+
+    assert "IndependentAsrRuntime must not mirror Core state _asr_route_mode" in messages
+    assert "IndependentAsrRuntime must not access Core attribute self.session" in messages
+
+
 def _chokepoint_core_dir(tmp_path: Path, probe_source: str) -> Path:
     """A minimal core package: the canonical chokepoint plus one probe module."""
 
