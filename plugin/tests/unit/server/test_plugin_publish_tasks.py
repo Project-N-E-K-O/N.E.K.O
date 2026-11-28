@@ -861,7 +861,11 @@ def test_the_status_quotes_the_plugin_directory_for_the_guide(monkeypatch, name)
     source_dir = Path("C:/work") / name
     monkeypatch.setattr(release_cmd, "_WINDOWS_SHELL", True)
     assert plugin_dir_status(source_dir) == {"plugin_dir_argument": None}
-    assert plugin_dir_status(Path("C:/work/demo")) == {"plugin_dir_argument": "C:/work/demo"}
+    # A plain path stays usable; on Windows str() gives C:\work\demo, which
+    # gets double quotes (the backslash is not in the bare-word set).
+    demo = Path("C:/work/demo")
+    plain = str(demo) if str(demo) == "C:/work/demo" else f'"{demo}"'
+    assert plugin_dir_status(demo) == {"plugin_dir_argument": plain}
 
     # POSIX single quotes keep both literal.
     monkeypatch.setattr(release_cmd, "_WINDOWS_SHELL", False)
