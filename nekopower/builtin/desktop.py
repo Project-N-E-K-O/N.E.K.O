@@ -802,6 +802,8 @@ def _window_info_from_hwnd(hwnd: int) -> tuple[str, str] | None:
                 proc_name = psutil.Process(pid.value).name() or ""
             except Exception:  # noqa: BLE001 - best-effort process lookup
                 proc_name = ""
+        if not proc_name and not title:
+            return None
         return proc_name, title
     except Exception:  # noqa: BLE001 - never break desktop input if OS query fails
         return None

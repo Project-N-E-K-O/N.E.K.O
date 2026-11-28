@@ -1585,7 +1585,9 @@ class MCPAdapterPlugin(NekoAdapterPlugin):
     async def _on_tool_unregister(self, tool_id: str) -> bool:
         """Gateway Core tool unregistration callback - remove the dynamic entry and chat injection."""
         async with self._chat_tools_lock:
-            await self._unregister_chat_tool_locked(tool_id)
+            chat_outcome = await self._unregister_chat_tool_locked(tool_id)
+        if chat_outcome == "failed":
+            return False
         return self.unregister_dynamic_entry(tool_id)
 
     # ------------------------------------------------------------------

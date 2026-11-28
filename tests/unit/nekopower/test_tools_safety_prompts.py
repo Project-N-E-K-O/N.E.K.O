@@ -1532,6 +1532,7 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
     assert "Line 1 (context): HIT1" in lines
     assert "Line 2: HIT2" in lines
     assert "Line 3 (context): tail" in lines
+    assert [line for line in lines if line.startswith("Line ") and "(context)" not in line] == ["Line 2: HIT2"]
 
     # 2) oneOf containing True alongside another satisfiable branch preserves original schema instead of dropping exclusivity.
     oneof_true = {
@@ -1539,7 +1540,8 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
         "properties": {"n": {"type": "integer"}},
         "oneOf": [True, {"properties": {"n": {"minimum": 1}}}],
     }
-    assert _schema({"input_schema": oneof_true}) == copy.deepcopy(oneof_true)
+    oneof_expected = copy.deepcopy(oneof_true)
+    assert _schema({"input_schema": oneof_true}) == oneof_expected
 
     # 3) Deep DAG $ref graph expands linearly via memoization instead of exponentially.
     defs: dict[str, Any] = {"B0": {"type": "object", "properties": {"leaf": {"type": "string"}}}}
@@ -1559,7 +1561,7 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
     )
     assert req_res["required"] == ["path"]
 
-    # 5) $ref targeting a dropped combinator path falls back to the original object schema.
+    # 5) $ref targeting a dropped combinator path or rewritten property falls back to the original object schema.
     dangling = {
         "type": "object",
         "allOf": [
@@ -1569,4 +1571,90 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
             }
         ],
     }
-    assert _schema({"input_schema": dangling}) == copy.deepcopy(dangling)
+    dangling_expected = copy.deepcopy(dangling)
+    assert _schema({"input_schema": dangling}) == dangling_expected
+    prop_ref = {
+        "type": "object",
+        "properties": {"x": {"type": "string"}, "y": {"$ref": "#/properties/x"}},
+        "allOf": [{"properties": {"x": {"maxLength": 1}}}],
+    }
+    prop_ref_expected = copy.deepcopy(prop_ref)
+    assert _schema({"input_schema": prop_ref}) == prop_ref_expected
+
+    # 6) Large enum (> 2,048 items) without root type does not wipe tool arguments.
+    big_enum_schema = _schema(
+        {
+            "input_schema": {
+                "properties": {"path": {"type": "string", "enum": [f"v{i}" for i in range(2100)]}},
+                "allOf": [{}],
+            }
+        }
+    )
+    assert "path" in big_enum_schema["properties"]
+
+    # 7) anyOf with unconstrained catch-all {} relaxes branch-only property constraint.
+    catchall = _schema(
+        {
+            "input_schema": {
+                "type": "object",
+                "anyOf": [{"properties": {"mode": {"enum": ["auto"]}}}, {}],
+            }
+        }
+    )
+    assert catchall["properties"]["mode"] == {}
+
+    # 8) Wrapper value flags (sudo -u) still detect destructive rm, while command -v query mode does not.
+    assert is_destructive_command('sudo -u root rm -rf "$HOME"', shell="bash") is not None
+    assert is_destructive_command("command -v rm -rf /", shell="bash") is None
+
+    # 9) Direction-2 edit_file preserves JSON control/quote/backslash \\uXXXX escapes in replacement text.
+    jfile = tmp_path / "ctrl.json"
+    jfile.write_text('{"x":"é"}\n', encoding="utf-8")
+    edit_file(jfile, r'{"x":"\u00e9"}', r'{"x":"\u000a"}', replace_all=False)
+    assert jfile.read_text(encoding="utf-8") == r'{"x":"\u000a"}' + "\n"
+
+    # 10) Failed unregister during MCP router tool update keeps old details pending so next sync retries.
+    from types import SimpleNamespace
+
+    from plugin.plugins.mcp_adapter import MCPTool
+    from plugin.plugins.mcp_adapter.router import MCPRouteEngine
+
+    unreg_results = [False, True]
+    registered_schemas: list[dict[str, Any]] = []
+
+    async def fake_reg(_tid: str, _disp: str, _desc: str, schema: dict[str, Any], _srv: str, _name: str) -> bool:
+        registered_schemas.append(schema)
+        return True
+
+    async def fake_unreg(_tid: str) -> bool:
+        return unreg_results.pop(0)
+
+    class _DummyLogger:
+        def info(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        def warning(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        def error(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+        def exception(self, *_a: Any, **_k: Any) -> None:
+            pass
+
+    engine = MCPRouteEngine(
+        mcp_clients={},
+        logger=_DummyLogger(),
+        on_tool_register=fake_reg,
+        on_tool_unregister=fake_unreg,
+    )
+    t_v1 = MCPTool(name="demo", description="d", input_schema={"type": "object", "required": ["old"]}, server_name="s")
+    t_v2 = MCPTool(name="demo", description="d", input_schema={"type": "object", "required": ["new"]}, server_name="s")
+    await engine.register_server_tools("s", SimpleNamespace(tools=[t_v1]))
+    assert len(registered_schemas) == 1
+    # First update fails unregister -> stays pending (does not cache t_v2 or re-register yet).
+    assert await engine.sync_server_tools("s", SimpleNamespace(tools=[t_v2])) == 0
+    assert len(registered_schemas) == 1
+    # Second sync with identical t_v2 retries unregister, succeeds, and registers t_v2.
+    assert await engine.sync_server_tools("s", SimpleNamespace(tools=[t_v2])) == 1
+    assert registered_schemas[-1] == t_v2.input_schema

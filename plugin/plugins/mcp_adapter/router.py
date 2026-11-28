@@ -224,15 +224,25 @@ class MCPRouteEngine:
                     continue
                 if self._tool_details.get(tool_id) == tool_details:
                     continue
+                unregister_ok = True
                 if self._on_tool_unregister:
                     try:
-                        await self._on_tool_unregister(tool_id)
+                        unregister_result = await self._on_tool_unregister(tool_id)
+                        unregister_ok = unregister_result is not False
                     except Exception:
+                        unregister_ok = False
                         self._logger.exception(
                             "Tool unregister callback failed before update: tool_id={}, server='{}'",
                             tool_id,
                             server_name,
                         )
+                if not unregister_ok:
+                    self._logger.warning(
+                        "Tool unregister callback rejected update cleanup for MCP tool '{}' from server '{}'; will retry on next sync",
+                        tool_id,
+                        server_name,
+                    )
+                    continue
                 self._tool_index.pop(tool_id, None)
                 self._tool_details.pop(tool_id, None)
 

@@ -229,14 +229,36 @@ def gateway_tool_name(prefix: str, first: str, second: str) -> str:
     return f"{name[: TOOL_NAME_MAX_LENGTH - 9]}_{digest}"
 
 
-def _json_equal(left: Any, right: Any) -> bool:
+def _json_equal(
+    left: Any,
+    right: Any,
+    _seen: set[tuple[int, int]] | None = None,
+) -> bool:
     """JSON-aware structural equality that distinguishes booleans from numbers (``False != 0``)."""
+    if left is right:
+        return True
     if isinstance(left, bool) != isinstance(right, bool):
         return False
     if isinstance(left, dict) and isinstance(right, dict):
-        return left.keys() == right.keys() and all(_json_equal(left[k], right[k]) for k in left)
+        if left.keys() != right.keys():
+            return False
+        if _seen is None:
+            _seen = set()
+        pair = (id(left), id(right))
+        if pair in _seen:
+            return True
+        _seen.add(pair)
+        return all(_json_equal(left[k], right[k], _seen) for k in left)
     if isinstance(left, list) and isinstance(right, list):
-        return len(left) == len(right) and all(_json_equal(a, b) for a, b in zip(left, right))
+        if len(left) != len(right):
+            return False
+        if _seen is None:
+            _seen = set()
+        pair = (id(left), id(right))
+        if pair in _seen:
+            return True
+        _seen.add(pair)
+        return all(_json_equal(a, b, _seen) for a, b in zip(left, right))
     return left == right
 
 
@@ -355,27 +377,41 @@ def _resolve_local_ref(ref: str, root: dict[str, Any]) -> dict[str, Any] | None:
 
 
 _SCHEMA_FLATTEN_MAX_STEPS = 256
+_SCHEMA_LITERAL_KEYS = frozenset({"enum", "const", "default", "examples"})
+_UNSAFE_FLATTENED_REF_EXACT = frozenset({"#/allOf", "#/anyOf", "#/oneOf", "#/properties"})
+_UNSAFE_FLATTENED_REF_PREFIXES = ("#/allOf/", "#/anyOf/", "#/oneOf/", "#/properties/")
 
 
-def _references_dropped_combinator(value: Any, *, max_nodes: int = 2048) -> bool:
-    """Return True if any ``$ref`` inside ``value`` targets root combinator subtrees."""
+def _references_dropped_combinator(value: Any, *, max_nodes: int = 4096) -> bool:
+    """Return True if any confirmed ``$ref`` targets dropped root combinators or rewritten properties."""
     stack: list[Any] = [value]
+    seen_ids: set[int] = set()
     visited = 0
     while stack:
+        cur = stack.pop()
+        if not isinstance(cur, (dict, list)):
+            continue
+        obj_id = id(cur)
+        if obj_id in seen_ids:
+            continue
+        seen_ids.add(obj_id)
         visited += 1
         if visited > max_nodes:
-            return True
-        cur = stack.pop()
+            return False
         if isinstance(cur, dict):
             ref = cur.get("$ref")
             if isinstance(ref, str) and (
-                ref in ("#/allOf", "#/anyOf", "#/oneOf")
-                or ref.startswith(("#/allOf/", "#/anyOf/", "#/oneOf/"))
+                ref in _UNSAFE_FLATTENED_REF_EXACT
+                or ref.startswith(_UNSAFE_FLATTENED_REF_PREFIXES)
             ):
                 return True
-            stack.extend(cur.values())
-        elif isinstance(cur, list):
-            stack.extend(cur)
+            for key, child in cur.items():
+                if key not in _SCHEMA_LITERAL_KEYS and isinstance(child, (dict, list)):
+                    stack.append(child)
+        else:
+            for item in cur:
+                if isinstance(item, (dict, list)):
+                    stack.append(item)
     return False
 
 
@@ -470,6 +506,7 @@ def _flatten_object_schema(
         prop_branch_counts: dict[str, int] = {}
         satisfiable_branches = 0
         has_true_branch = False
+        has_catchall_branch = False
         branch_required: list[list[str]] = []
         for branch in branches:
             if branch is False:
@@ -482,6 +519,14 @@ def _flatten_object_schema(
                 return None
             satisfiable_branches += 1
             bprops, breq = flattened_branch
+            if branch is True or (
+                isinstance(branch, dict)
+                and not bprops
+                and not breq
+                and branch.get("additionalProperties") is not False
+                and "patternProperties" not in branch
+            ):
+                has_catchall_branch = True
             branch_required.append(breq)
             for pname, pdef in bprops.items():
                 prop_branch_counts[pname] = prop_branch_counts.get(pname, 0) + 1
@@ -496,7 +541,15 @@ def _flatten_object_schema(
             return None
         for pname, pdef in group_props.items():
             if pname not in merged_props:
-                merged_props[pname] = pdef
+                if has_catchall_branch and prop_branch_counts.get(pname, 0) < satisfiable_branches:
+                    # A catch-all alternative (``{}`` or ``true``) accepts arbitrary values for this property.
+                    merged_props[pname] = (
+                        {k: v for k, v in pdef.items() if k in ("description", "title")}
+                        if isinstance(pdef, dict)
+                        else {}
+                    )
+                else:
+                    merged_props[pname] = pdef
             elif prop_branch_counts.get(pname, 0) == satisfiable_branches:
                 # Only intersect with an existing root/allOf property constraint
                 # when EVERY satisfiable alternative constrains this property; if

@@ -252,8 +252,8 @@ def read_pdf(
             extracted = (reader.pages[page_num - 1].extract_text() or "").strip()
         except Exception as exc:  # noqa: BLE001 - per-page extraction error
             extracted = f"[could not extract text from page {page_num}: {exc}]"
-        if not extracted:
-            empty_pages += 1
+        is_empty = not extracted
+        if is_empty:
             extracted = "(no extractable text on this page)"
         section = f"--- Page {page_num} of {total_pages} ---\n{extracted}"
         size = len(section.encode("utf-8", errors="replace")) + 2
@@ -266,10 +266,14 @@ def read_pdf(
             )
             sections.append(clipped + "\n... (page text truncated)")
             shown_pages.append(page_num)
+            if is_empty:
+                empty_pages += 1
             truncated = True
             break
         sections.append(section)
         shown_pages.append(page_num)
+        if is_empty:
+            empty_pages += 1
         used += size
 
     if file_state is not None:
@@ -280,7 +284,7 @@ def read_pdf(
     notes: list[str] = [f"(PDF pages shown: {_format_page_ranges(shown_pages)} of {total_pages})"]
     if empty_pages == len(shown_pages) and shown_pages:
         notes.append(
-            "(No extractable text layer was found on the selected pages — this may be a scanned/image PDF.)"
+            "(No extractable text layer was found on the returned pages — this may be a scanned/image PDF.)"
         )
     if truncated:
         notes.append("(Output capped; request fewer pages per call with the pages parameter.)")
@@ -784,7 +788,7 @@ def _try_unicode_escape_edit(
                 return EditOutcome("".join(pieces), len(matches), "unicode_escape")
     # Direction 2: model passed \uXXXX escapes, file contains literal Unicode chars.
     if "\\u" in old and _UNICODE_ESCAPE_RE.search(old):
-        def _unescape_unicode_parity(text: str) -> str:
+        def _unescape_unicode_parity(text: str, *, preserve_syntax_escapes: bool = False) -> str:
             def _repl(match: re.Match[str]) -> str:
                 backslashes = 0
                 idx = match.start() - 1
@@ -793,7 +797,10 @@ def _try_unicode_escape_edit(
                     idx -= 1
                 if backslashes % 2 == 1:
                     return match.group(0)
-                return chr(int(match.group(1), 16))
+                codepoint = int(match.group(1), 16)
+                if preserve_syntax_escapes and (codepoint < 0x20 or codepoint in (0x22, 0x5C, 0x7F)):
+                    return match.group(0)
+                return chr(codepoint)
 
             return _UNICODE_ESCAPE_RE.sub(_repl, text)
 
@@ -803,7 +810,7 @@ def _try_unicode_escape_edit(
             if count > 1 and not replace_all:
                 raise _ambiguous(count, display)
             if count >= 1:
-                unescaped_new = _unescape_unicode_parity(new)
+                unescaped_new = _unescape_unicode_parity(new, preserve_syntax_escapes=True)
                 return EditOutcome(content.replace(unescaped_old, unescaped_new), count, "unicode_escape")
     return None
 

@@ -148,6 +148,47 @@ _BROAD_RM_EXACT_TARGETS: frozenset[str] = frozenset(
 _DRIVE_ROOT_RE = re.compile(r"^[a-zA-Z]:[/\\]\*?$")
 _RM_CMD_NAMES: frozenset[str] = frozenset({"rm", "remove-item", "ri", "del", "rd", "rmdir"})
 _CMD_PREFIX_WRAPPERS: frozenset[str] = frozenset({"sudo", "env", "command", "builtin", "nohup"})
+_WRAPPER_VALUE_FLAGS: dict[str, frozenset[str]] = {
+    "sudo": frozenset(
+        {
+            "-u",
+            "-g",
+            "-h",
+            "-C",
+            "-p",
+            "-r",
+            "-t",
+            "-U",
+            "-T",
+            "-D",
+            "-R",
+            "--user",
+            "--group",
+            "--host",
+            "--prompt",
+            "--role",
+            "--type",
+            "--other-user",
+            "--chroot",
+            "--chdir",
+            "--close-from",
+            "--command-timeout",
+        }
+    ),
+    "env": frozenset(
+        {
+            "-u",
+            "-C",
+            "-S",
+            "--unset",
+            "--chdir",
+            "--split-string",
+            "--block-signal",
+            "--default-signal",
+            "--ignore-signal",
+        }
+    ),
+}
 _SENSITIVE_HOME_DIRS: tuple[str, ...] = (".ssh", ".aws", ".gnupg")
 
 
@@ -193,14 +234,27 @@ def _segment_is_destructive_rm(tokens: list[str], resolved_home: str | None) -> 
         tok = tokens[idx]
         low = tok.lower()
         if low in _CMD_PREFIX_WRAPPERS:
+            wrapper = low
             idx += 1
-            # Consume wrapper flags (e.g. ``command -p``, ``env -i``, ``sudo -n``)
+            value_flags = _WRAPPER_VALUE_FLAGS.get(wrapper, frozenset())
+            # Consume wrapper flags (and option-arguments like ``sudo -u root``)
             # before inspecting the wrapped executable name.
             while idx < len(tokens):
                 next_tok = tokens[idx]
                 if next_tok == "--":
                     idx += 1
                     break
+                if (
+                    wrapper == "command"
+                    and next_tok.startswith("-")
+                    and not next_tok.startswith("--")
+                    and ("v" in next_tok[1:] or "V" in next_tok[1:])
+                ):
+                    # ``command -v`` / ``command -V`` only queries command resolution.
+                    return False
+                if next_tok in value_flags:
+                    idx += 2
+                    continue
                 if next_tok.startswith("-"):
                     idx += 1
                     continue
