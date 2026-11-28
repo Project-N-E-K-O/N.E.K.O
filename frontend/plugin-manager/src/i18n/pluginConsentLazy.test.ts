@@ -152,6 +152,41 @@ describe('ensurePluginConsentMessages', () => {
     expect(t(mod)(PROBE)).toBe(words('ru'))
   })
 
+  it('commits words that came after the gate but before the language pack', async () => {
+    const mod = await freshI18n()
+    await mod.ensurePluginConsentMessages()
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const packs = await import('@/i18n/localeBundles')
+    const realWords = bundles.loadPluginConsentMessages
+    const realPack = packs.loadLocaleBundle
+    let releaseWords!: () => void
+    let releasePack!: () => void
+    const words_ = new Promise<void>((resolve) => { releaseWords = resolve })
+    const pack = new Promise<void>((resolve) => { releasePack = resolve })
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockImplementation((locale) =>
+      locale === 'es' ? words_.then(() => realWords(locale)) : realWords(locale)
+    )
+    vi.spyOn(packs, 'loadLocaleBundle').mockImplementation((locale) =>
+      locale === 'es' ? pack.then(() => realPack(locale)) : realPack(locale)
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let switched: Promise<boolean>
+    try {
+      switched = mod.setLocale('es')
+      await vi.advanceTimersByTimeAsync(3100)
+    } finally {
+      vi.useRealTimers()
+    }
+    releaseWords()
+    await flushPromises()
+    expect(mod.i18n.global.locale.value).toBe('zh-CN')
+    releasePack()
+    await expect(switched).resolves.toBe(true)
+    // In the same commit: no missing handler or retry involved.
+    expect(loaded(mod, 'es')).toBe(true)
+    expect(t(mod)(PROBE)).toBe(words('es'))
+  })
+
   it('does not merge late words into a language switched away from', async () => {
     const mod = await freshI18n()
     await mod.ensurePluginConsentMessages()
