@@ -1156,15 +1156,16 @@ class PermissionGate:
         scope: GrantScope,
         still_valid: Callable[[], bool] | None = None,
     ) -> bool:
-        """Cover the rest of a commission's run for a category the user just turned on, if it asks once.
+        """Cover follow-up calls for a category the user just turned on, if it asks once.
 
-        For the keyboard and mouse (``RUN_SCOPED_CATEGORIES``) and the browser
-        (``COMMISSION_SCOPED_CATEGORIES``): a task agent asked the user to turn
-        the group on and was allowed, and asking again at its very next call
-        would put the same question twice. Only a category on ``first_ask`` is
-        covered; ``deny`` and ``always_ask`` stay as the settings say, and a
-        setting tightened afterwards withdraws what is granted here like any
-        run loan.
+        For the keyboard and mouse (``RUN_SCOPED_CATEGORIES``) this grants a
+        ``"run"`` loan for ``commission_id``; for the browser
+        (``COMMISSION_SCOPED_CATEGORIES``) this grants a ``"session"`` loan on
+        ``sharing_root`` with the same commission-wide lifetime and branch
+        isolation rules as any other browser approval. Only a category on
+        ``first_ask`` is covered; ``deny`` and ``always_ask`` stay as the
+        settings say, and a setting tightened afterwards withdraws what is
+        granted here like any loan.
 
         ``still_valid`` is what the caller took before it asked the user
         (``PermissionGate.current_run`` and ``current_rules``): nothing is
@@ -1181,11 +1182,12 @@ class PermissionGate:
         lookup = object()
         ended = self._lineage_lookups[lookup] = set()
         slot = _slot(category, None)
+        received: set[str] = set()
         try:
             if await self._store.mode(category) != "first_ask":
                 return False
             revision = self._store.revision(*slot)
-            lineage = await self._lineage(commission_id, set(), verified=True)
+            lineage = await self._lineage(commission_id, received, verified=True)
             if await self._store.mode(category) != "first_ask" or self._store.revision(*slot) != revision:
                 return False
         finally:
@@ -1199,7 +1201,12 @@ class PermissionGate:
         ):
             return False
         branch = tuple(lineage)
-        self._record_loan(commission_id, branch[-1], slot, scope, "run", branch=branch)
+        if category in COMMISSION_SCOPED_CATEGORIES:
+            sharing_root = self._sharing_lineage(lineage, received)[-1]
+            ancestors = branch[branch.index(sharing_root):]
+            self._record_loan(sharing_root, branch[-1], slot, scope, "session", branch=ancestors)
+        else:
+            self._record_loan(commission_id, branch[-1], slot, scope, "run", branch=branch)
         return True
 
     async def _decide_again(self, category: str, key: str | None) -> PermissionDecision:
