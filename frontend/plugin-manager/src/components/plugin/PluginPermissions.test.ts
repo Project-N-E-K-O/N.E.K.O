@@ -56,7 +56,9 @@ vi.mock('./PluginPermissionDialog.vue', async () => {
   }
 })
 vi.mock('@/stores/plugin', () => ({ usePluginStore: () => pluginStore }))
+const knownWord = vi.hoisted(() => (key: string) => !key.includes('system_example_future'))
 vi.mock('@/i18n', () => ({
+  hasConsentWord: knownWord,
   messageKeyReady: async (key: string) => key,
   ensurePluginConsentMessages: async () => {},
   i18n: { global: { t: (key: string) => key } },
@@ -66,7 +68,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, unknown>) =>
       params ? `${key} ${JSON.stringify(params)}` : key,
-    te: (key: string) => !key.includes('system_example_future'),
+    te: knownWord,
   }),
 }))
 

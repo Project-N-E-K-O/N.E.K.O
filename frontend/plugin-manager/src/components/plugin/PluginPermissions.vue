@@ -318,7 +318,7 @@
 import { computed, defineComponent, h, onBeforeUnmount, onMounted, reactive, ref, watch } from 'vue'
 import type { PropType } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { messageKeyReady } from '@/i18n'
+import { hasConsentWord, messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
 import '@/assets/styles/permissionPalette.css'
 import {
@@ -372,7 +372,7 @@ import {
 } from '@/utils/permissionTab'
 
 const props = defineProps<{ pluginId: string }>()
-const { t, te } = useI18n()
+const { t } = useI18n()
 const store = usePluginStore()
 const stopAction = usePluginStopAction()
 const startDialog = usePermissionStartDialog()
@@ -527,7 +527,7 @@ onBeforeUnmount(() => {
 
 function label(permission: string) {
   const key = capabilityMessageKey(permission, 'title')
-  return te(key) ? t(key) : permission
+  return hasConsentWord(key) ? t(key) : permission
 }
 function leftDeclared(row: PanelRow) {
   return controlSide(row, panel.value!.manifest) === 'left'
@@ -555,7 +555,7 @@ function spotText(types: Record<string, number>) {
     .filter(([, n]) => n > 0)
     .map(([kind, n]) => {
       const key = `pluginConsent.tab.blindSpots.types.${kind}`
-      return te(key) ? t(key, { n }) : `${kind} × ${n}`
+      return hasConsentWord(key) ? t(key, { n }) : `${kind} × ${n}`
     })
     .join(t('pluginConsent.tab.listSeparator'))
 }
@@ -593,7 +593,7 @@ const notices = computed(() => {
 const scanWarnings = computed(() =>
   (scan.value?.analysis.warnings ?? []).map((warning) => {
     const key = `pluginConsent.warnings.${warning.code}`
-    const text = te(key) ? t(key) : warning.code
+    const text = hasConsentWord(key) ? t(key) : warning.code
     return warning.file ? `${text} (${warning.file})` : text
   }),
 )

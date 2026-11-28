@@ -92,6 +92,19 @@ describe('ensurePluginConsentMessages', () => {
     }
   )
 
+  it('does not wait for the fallback words once the current language has its own', async () => {
+    const mod = await freshI18n()
+    await mod.setLocale('en-US')
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const real = bundles.loadPluginConsentMessages
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockImplementation((locale) =>
+      locale === 'zh-CN' ? new Promise(() => {}) : real(locale)
+    )
+    await mod.ensurePluginConsentMessages()
+    expect(t(mod)(PROBE)).toBe(words('en-US'))
+    expect(loaded(mod, 'zh-CN')).toBe(false)
+  })
+
   it('covers a language switch that was already loading when the words were asked for', async () => {
     const mod = await freshI18n()
     const switching = mod.setLocale('ja')
@@ -108,6 +121,47 @@ describe('ensurePluginConsentMessages', () => {
     const load = vi.spyOn(bundles, 'loadPluginConsentMessages').mockRejectedValue(new Error('offline'))
     await expect(mod.setLocale('ja')).resolves.toBe(true)
     expect(load.mock.calls.filter(([locale]) => locale === 'ja')).toHaveLength(1)
+  })
+
+  it('holds a language switch back for a bounded time only when its consent words stall', async () => {
+    const mod = await freshI18n()
+    await mod.ensurePluginConsentMessages()
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const real = bundles.loadPluginConsentMessages
+    let release!: () => void
+    const stalled = new Promise<void>((resolve) => { release = resolve })
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockImplementation((locale) =>
+      locale === 'ru' ? stalled.then(() => real(locale)) : real(locale)
+    )
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    let switched: Promise<boolean>
+    try {
+      switched = mod.setLocale('ru')
+      await vi.advanceTimersByTimeAsync(2900)
+      expect(mod.i18n.global.locale.value).toBe('zh-CN')
+      await vi.advanceTimersByTimeAsync(200)
+      await expect(switched).resolves.toBe(true)
+    } finally {
+      vi.useRealTimers()
+    }
+    expect(mod.i18n.global.locale.value).toBe('ru')
+    expect(loaded(mod, 'ru')).toBe(false)
+    // The same load arrives later; a shown word takes it in.
+    release()
+    t(mod)(PROBE)
+    await vi.waitFor(() => expect(loaded(mod, 'ru')).toBe(true))
+    expect(t(mod)(PROBE)).toBe(words('ru'))
+  })
+
+  it('keeps the words a dictionary already has when a switch back to it cannot load them', async () => {
+    const mod = await freshI18n()
+    await mod.ensurePluginConsentMessages()
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockRejectedValue(new Error('offline'))
+    await expect(mod.setLocale('en-US')).resolves.toBe(true)
+    await expect(mod.setLocale('zh-CN')).resolves.toBe(true)
+    expect(loaded(mod, 'zh-CN')).toBe(true)
+    expect(t(mod)(PROBE)).toBe(words('zh-CN'))
   })
 
   it('does not hold a language switch back when its consent words fail to load', async () => {
@@ -242,6 +296,48 @@ describe('missing handler', () => {
   })
 })
 
+describe('hasConsentWord', () => {
+  it('asks for missing words, which te() alone never does', async () => {
+    const mod = await freshI18n()
+    await mod.setLocale('pt')
+    expect(mod.hasConsentWord(PROBE)).toBe(false)
+    await vi.waitFor(() => expect(loaded(mod, 'pt')).toBe(true))
+    expect(mod.hasConsentWord(PROBE)).toBe(true)
+    expect(mod.hasConsentWord('pluginConsent.capabilities.unknown.title')).toBe(false)
+  })
+
+  it('asks for the current language\'s words even when the fallback has the word', async () => {
+    const mod = await freshI18n()
+    await mod.ensurePluginConsentMessages()
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const real = bundles.loadPluginConsentMessages
+    const load = vi.spyOn(bundles, 'loadPluginConsentMessages')
+    // The switch went on without its words (a stalled load, or one that failed).
+    load.mockRejectedValueOnce(new Error('offline'))
+    await expect(mod.setLocale('en-US')).resolves.toBe(true)
+    expect(loaded(mod, 'en-US')).toBe(false)
+    load.mockImplementation(real)
+    expect(mod.hasConsentWord(PROBE)).toBe(true)
+    await vi.waitFor(() => expect(loaded(mod, 'en-US')).toBe(true))
+    expect(t(mod)(PROBE)).toBe(words('en-US'))
+  })
+
+  it('counts the fallback words, which t() shows', async () => {
+    const mod = await freshI18n()
+    await mod.setLocale('ko')
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    const real = bundles.loadPluginConsentMessages
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockImplementation((locale) =>
+      locale === 'ko' ? Promise.reject(new Error('offline')) : real(locale)
+    )
+    vi.spyOn(console, 'warn').mockImplementation(() => {})
+    await mod.ensurePluginConsentMessages().catch(() => {})
+    expect(loaded(mod, 'ko')).toBe(false)
+    expect(mod.hasConsentWord(PROBE)).toBe(true)
+    expect(t(mod)(PROBE)).toBe(words('zh-CN'))
+  })
+})
+
 describe('permission dialog', () => {
   it('preloads without waiting for the words, so a start never skips the dialog', async () => {
     await freshI18n()
@@ -289,6 +385,26 @@ describe('messageKeyReady', () => {
     releaseFallback()
     await expect(ready).resolves.toBe(key)
     expect(t(mod)(key)).toBe(allPluginConsentMessages['zh-CN'].errors.writeFailed)
+  })
+
+  it('waits for slow words for a bounded time only', async () => {
+    const mod = await freshI18n()
+    const bundles = await import('@/i18n/pluginConsentBundles')
+    vi.spyOn(bundles, 'loadPluginConsentMessages').mockReturnValue(new Promise(() => {}))
+    vi.useFakeTimers({ toFake: ['setTimeout', 'clearTimeout'] })
+    try {
+      let done = false
+      const ready = mod.messageKeyReady('pluginConsent.saveFailed').then((key) => {
+        done = true
+        return key
+      })
+      await vi.advanceTimersByTimeAsync(2900)
+      expect(done).toBe(false)
+      await vi.advanceTimersByTimeAsync(200)
+      await expect(ready).resolves.toBe('pluginConsent.saveFailed')
+    } finally {
+      vi.useRealTimers()
+    }
   })
 
   it('still resolves when the words fail to load', async () => {

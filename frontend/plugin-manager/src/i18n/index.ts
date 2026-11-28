@@ -128,36 +128,70 @@ let consentWanted = false
 function hasConsentMessages(locale: string) {
   return Object.hasOwn(i18n.global.getLocaleMessage(locale), 'pluginConsent')
 }
-/** Loads the consent words of the current language and of the fallback
- * language. Await it before showing a consent word outside a plugin page. */
+/** Loads the consent words of the current language (and, in the background,
+ * of the fallback language). Await it before showing a consent word outside
+ * a plugin page. */
 export async function ensurePluginConsentMessages(): Promise<void> {
   consentWanted = true
-  const locales = [...new Set([i18n.global.locale.value as AppLocale, DEFAULT_LOCALE])]
+  const current = i18n.global.locale.value as AppLocale
+  const loads = new Map(
+    [...new Set([current, DEFAULT_LOCALE])]
+      .filter((locale) => !hasConsentMessages(locale))
+      .map((locale) => [locale, mergeConsentMessages(locale)] as const)
+  )
+  // A load not awaited below must not end as an unhandled rejection.
+  for (const load of loads.values()) load.catch(() => {})
+  // The current language's words are all a page needs; the fallback words
+  // only stand in for them, so they are waited for only when those failed.
+  const own = loads.get(current)
+  if (!own || (await own.then(() => true, () => false))) return
   // Settle every language before failing: the fallback words may still
   // arrive after the current language's failed, and a one-shot message
   // (messageKeyReady) should then show them rather than the key.
-  const results = await Promise.allSettled(
-    locales
-      .filter((locale) => !hasConsentMessages(locale))
-      .map(async (locale) => {
-        const messages = await loadPluginConsentMessages(locale)
-        // A language switch may have committed this dictionary meanwhile.
-        if (!hasConsentMessages(locale))
-          i18n.global.mergeLocaleMessage(locale, { pluginConsent: messages })
-      })
-  )
+  const results = await Promise.allSettled(loads.values())
   const reasons = results.flatMap((result) => (result.status === 'rejected' ? [result.reason] : []))
   // A timeout is retried later (retryConsentMessages), a failed import is
   // not: report a timeout when one language timed out, whatever the other did.
   const timeout = reasons.find((reason) => reason instanceof OptionalModuleError && !reason.reloadRequired)
   if (reasons.length) throw timeout ?? reasons[0]
 }
-/** Returns the key once its words are there: the consent words load on
- * demand. Await it before a one-shot message (ElMessage, a notification
- * title) translates a key that may name a consent word. */
+async function mergeConsentMessages(locale: AppLocale) {
+  const messages = await loadPluginConsentMessages(locale)
+  // A language switch may have committed this dictionary meanwhile.
+  if (!hasConsentMessages(locale)) i18n.global.mergeLocaleMessage(locale, { pluginConsent: messages })
+}
+/** How long anything waits for the consent words before going on without
+ * them: the plugin pages (router), one-shot messages and a language switch.
+ * The load itself goes on, and the missing handler fills the words in. */
+export const CONSENT_GATE_MS = 3000
+export async function withinConsentGate<T>(work: Promise<T>, otherwise: T): Promise<T> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  try {
+    return await Promise.race([
+      work,
+      new Promise<T>((resolve) => {
+        timer = setTimeout(() => resolve(otherwise), CONSENT_GATE_MS)
+      }),
+    ])
+  } finally {
+    clearTimeout(timer)
+  }
+}
+/** Returns the key once its words are there, or after CONSENT_GATE_MS: the
+ * consent words load on demand. Await it before a one-shot message
+ * (ElMessage, a notification title) translates a key that may name a
+ * consent word. */
 export async function messageKeyReady(key: string): Promise<string> {
-  if (key.startsWith(CONSENT_PREFIX)) await ensurePluginConsentMessages().catch(() => {})
+  if (key.startsWith(CONSENT_PREFIX))
+    await withinConsentGate(ensurePluginConsentMessages().catch(() => {}), undefined)
   return key
+}
+/** te() for a consent word, for labels that fall back to a raw id. te() never
+ * calls the missing handler, so the current language's words are asked for
+ * here, even when te() finds the word in the fallback language. */
+export function hasConsentWord(key: string): boolean {
+  if (!hasConsentMessages(i18n.global.locale.value)) retryConsentMessages()
+  return i18n.global.te(key)
 }
 async function applySetting(setting: LocaleSetting, persist: boolean): Promise<boolean> {
   if (setting !== 'auto' && !SUPPORTED_LOCALES.includes(setting)) return false
@@ -168,9 +202,10 @@ async function applySetting(setting: LocaleSetting, persist: boolean): Promise<b
   localeLoadState.failedSetting = null
   localeLoadState.reloadRequired = false
   try {
-    // A failed consent load does not hold the language back: the dictionary
-    // is committed without those words and the missing handler retries them.
-    const consentFor = () => loadPluginConsentMessages(target).catch(() => null)
+    // A failed or slow consent load does not hold the language back: the
+    // dictionary is committed without those words and the missing handler
+    // loads them (the same load, still on its way) afterwards.
+    const consentFor = () => withinConsentGate(loadPluginConsentMessages(target).catch(() => null), null)
     const triedConsent = consentWanted
     const [bundle, firstConsent] = await Promise.all([
       target === DEFAULT_LOCALE
@@ -182,12 +217,14 @@ async function applySetting(setting: LocaleSetting, persist: boolean): Promise<b
     // The consent words may have been asked for while the pack was loading.
     // No await unless they were: one would let that request slip past. A load
     // that already failed is not repeated here (the missing handler retries),
-    // so a switch waits for at most one consent timeout.
+    // so a switch waits for at most one consent gate.
     let consent = firstConsent
     if (!triedConsent && consentWanted) {
       consent = await consentFor()
       if (seq !== generation) return false
     }
+    // Without fresh words, keep the ones this dictionary may already have.
+    consent ??= (i18n.global.getLocaleMessage(target) as { pluginConsent?: typeof consent }).pluginConsent ?? null
     const messages = consent ? { ...bundle.messages, pluginConsent: consent } : { ...bundle.messages }
     // One synchronous commit. No visible locale changes before BOTH app and
     // Element dictionaries are ready; Vue batches their reactive consumers.

@@ -11,7 +11,9 @@ import { allPluginConsentMessages } from '@/i18n/plugin-consent/testing'
 
 const api = vi.hoisted(() => ({ decidePermission: vi.fn(), getPermissionPanel: vi.fn() }))
 vi.mock('@/api/pluginPermissions', () => api)
+const knownWord = vi.hoisted(() => () => true)
 vi.mock('@/i18n', () => ({
+  hasConsentWord: knownWord,
   messageKeyReady: async (key: string) => key,
   ensurePluginConsentMessages: async () => {},
   i18n: { global: { t: (key: string) => key } },
@@ -21,7 +23,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, unknown>) =>
       params ? `${key} ${JSON.stringify(params)}` : key,
-    te: () => true,
+    te: knownWord,
   }),
 }))
 

@@ -171,7 +171,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { messageKeyReady } from '@/i18n'
+import { hasConsentWord, messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
 import '@/assets/styles/permissionPalette.css'
 import {
@@ -215,7 +215,7 @@ import {
   type PluginLine,
 } from '@/utils/privacyPage'
 
-const { t, te } = useI18n()
+const { t } = useI18n()
 const pluginStore = usePluginStore()
 
 const overview = ref<PrivacyOverview | null>(null)
@@ -312,7 +312,7 @@ function toggleTier(tier: RiskTier) {
 
 function label(permission: string) {
   const key = capabilityMessageKey(permission, 'title')
-  return te(key) ? t(key) : permission
+  return hasConsentWord(key) ? t(key) : permission
 }
 function groupPermissions(group: string | null): string[] {
   return catalog.value?.privacy_groups.find((item) => item.group === group)?.permissions ?? []
@@ -320,13 +320,13 @@ function groupPermissions(group: string | null): string[] {
 /** Personal data has a name of its own; the other groups are their permissions. */
 function groupName(group: string) {
   const key = `pluginConsent.privacy.groups.${group}`
-  if (te(key)) return t(key)
+  if (hasConsentWord(key)) return t(key)
   const permissions = groupPermissions(group)
   return permissions.length ? permissions.map(label).join(t('pluginConsent.privacy.nameSeparator')) : group
 }
 function readName(permission: string) {
   const group = catalog.value?.permissions[permission]?.privacy_group
-  return group && te(`pluginConsent.privacy.groups.${group}`) ? t(`pluginConsent.privacy.groups.${group}`) : label(permission)
+  return group && hasConsentWord(`pluginConsent.privacy.groups.${group}`) ? t(`pluginConsent.privacy.groups.${group}`) : label(permission)
 }
 function nameOf(pluginId: string) {
   return names.value.get(pluginId)

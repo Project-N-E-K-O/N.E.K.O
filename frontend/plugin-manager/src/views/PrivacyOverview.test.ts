@@ -22,7 +22,9 @@ const pluginStore = vi.hoisted(() => ({
   fetchPluginSummaries: vi.fn().mockResolvedValue(undefined),
 }))
 vi.mock('@/stores/plugin', () => ({ usePluginStore: () => pluginStore }))
+const knownWord = vi.hoisted(() => (key: string) => /^pluginConsent\.privacy\.groups\.(memory|conversations)$/.test(key) || key.startsWith('pluginConsent.capabilities.'))
 vi.mock('@/i18n', () => ({
+  hasConsentWord: knownWord,
   messageKeyReady: async (key: string) => key,
   ensurePluginConsentMessages: async () => {},
   i18n: { global: { t: (key: string) => key } },
@@ -33,8 +35,7 @@ vi.mock('vue-i18n', () => ({
   useI18n: () => ({
     t: (key: string, params?: Record<string, unknown>) =>
       params ? `${key} ${JSON.stringify(params)}` : key,
-    te: (key: string) =>
-      /^pluginConsent\.privacy\.groups\.(memory|conversations)$/.test(key) || key.startsWith('pluginConsent.capabilities.'),
+    te: knownWord,
   }),
 }))
 
