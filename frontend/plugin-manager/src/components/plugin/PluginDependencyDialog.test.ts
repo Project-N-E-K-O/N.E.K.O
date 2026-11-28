@@ -152,7 +152,7 @@ describe('PluginDependencyDialog', () => {
 
   it('closing resolves false without stopping anything', async () => {
     api.requestPythonDependencyInstall.mockResolvedValue(awaiting)
-    const { root, store, result } = mount()
+    const { root, result } = mount()
     await flush()
 
     buttons(root)[0]!.click()
@@ -220,7 +220,7 @@ describe('PluginDependencyDialog', () => {
   it('closing before the first status read returns never starts a plan', async () => {
     let resolveStatus!: (value: PythonDependencyStatus) => void
     api.getPythonDependencies.mockImplementationOnce(() => new Promise((resolve) => { resolveStatus = resolve }))
-    const { root, store, result } = mount()
+    const { root, result } = mount()
     await flush()
 
     buttons(root)[0]!.click()  // Close while the status is still loading
