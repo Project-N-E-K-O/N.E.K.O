@@ -414,15 +414,18 @@ def _optional_manager():
 
 @router.get("/optional")
 async def optional_pngtuber_models():
-    manager = _optional_manager()
-    return {"success": True, "models": [manager.status(row["id"]) for row in manager.entries()]}
+    try:
+        manager = _optional_manager()
+        return {"success": True, "models": [manager.status(row["id"]) for row in manager.entries()]}
+    except (ValueError, KeyError, TypeError) as error:
+        return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
 
 
 @router.get("/optional/{model_id}")
 async def optional_pngtuber_status(model_id: str):
     try:
         return {"success": True, "model": _optional_manager().status(model_id)}
-    except ValueError as error:
+    except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
 
 
@@ -435,7 +438,7 @@ async def download_optional_pngtuber(model_id: str, request: Request):
         manager = _optional_manager()
         manager.start(model_id)
         return {"success": True, "model": manager.status(model_id)}
-    except ValueError as error:
+    except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
 
 
@@ -448,5 +451,5 @@ async def cancel_optional_pngtuber(model_id: str, request: Request):
         if not _optional_manager().cancel(model_id):
             return JSONResponse(status_code=409, content={"success": False, "error": "Download is not cancellable during installation"})
         return {"success": True}
-    except ValueError as error:
+    except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})

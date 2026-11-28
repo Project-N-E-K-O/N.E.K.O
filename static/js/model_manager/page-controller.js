@@ -2389,7 +2389,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 // 填充了下拉，PNGTuber 选项被选中会令 currentModelInfo 被清成 null）
                 // The observer below handles the active job; obsolete failures stay detached.
                 void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});
-                if (!await waitForLatestPNGTuberModelList(chainStale)) return false;
+                await waitForLatestPNGTuberModelList(chainStale);
                 // 切换链过期复查：列表 await 期间用户可能已切走再切回并选了新模型，
                 // 旧链此刻再发起 preferredConfig 预览会拿到更新的预览世代号、反向
                 // 覆盖用户刚做的选择——链已过期则整条放弃（return 触发 finally 的

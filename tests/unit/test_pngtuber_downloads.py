@@ -59,7 +59,7 @@ def test_download_installs_exact_bytes_and_removes_download_cache(tmp_path):
     assert manager.start("test")
     status = wait(manager)
     assert status["state"] == "complete", status
-    assert status["installed"] and not status["update_available"]
+    assert status["installed"] and "update_available" not in status
     assert (
         manager.output_root / manager.installation_folder(row) / "layers/layer.png"
     ).read_bytes() == b"png"
@@ -280,7 +280,7 @@ def test_status_uses_one_marker_read_and_treats_concurrent_deletion_as_uninstall
     result = manager.status("test")
     assert len(reads) == 1
     assert result["installed"] is (not delete_during_read)
-    assert result["update_available"] is False
+    assert "update_available" not in result
     assert result["state"] == ("idle" if delete_during_read else "complete")
 
 
@@ -303,3 +303,75 @@ def test_verified_legacy_builtin_is_already_installed(tmp_path, marker, has_conf
         assert wait(manager)["installed_location"] == "user"
     else:
         assert not calls
+
+
+def test_next_download_removes_interrupted_cache_but_keeps_other_user_files(tmp_path):
+    manager, _, _, _ = make_manager(tmp_path)
+    stale = tmp_path / ".pngtuber-download-interrupted"
+    stale.mkdir()
+    (stale / "partial.zip").write_bytes(b"partial download")
+    unrelated = tmp_path / "user-files"
+    unrelated.mkdir()
+    (unrelated / "keep.zip").write_bytes(b"keep")
+    assert manager.start("test")
+    assert wait(manager)["state"] == "complete"
+    assert not stale.exists()
+    assert (unrelated / "keep.zip").read_bytes() == b"keep"
+
+
+def test_another_manager_cannot_remove_a_live_download_cache(tmp_path):
+    manager, _, _, healthy = make_manager(tmp_path)
+    started, release = threading.Event(), threading.Event()
+
+    def blocked(request, **kwargs):
+        started.set()
+        assert release.wait(5)
+        return healthy(request, **kwargs)
+
+    manager._open_url = blocked
+    assert manager.start("test")
+    try:
+        assert started.wait(3)
+        caches = list(tmp_path.glob(".pngtuber-download-*"))
+        assert len(caches) == 1
+        second = downloads.PNGTuberDownloads(manager.catalog, manager.output_root, open_url=healthy)
+        assert second.start("test")
+        assert wait(second)["state"] == "failed"
+        assert caches[0].is_dir()
+    finally:
+        release.set()
+    assert wait(manager)["state"] == "complete"
+    assert not list(tmp_path.glob(".pngtuber-download-*"))
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("error", [ValueError("bad catalog"), KeyError("id"), TypeError("bad models")])
+@pytest.mark.parametrize("endpoint", ["optional_pngtuber_models", "optional_pngtuber_status", "download_optional_pngtuber", "cancel_optional_pngtuber"])
+async def test_optional_endpoints_report_catalog_errors_as_client_errors(monkeypatch, error, endpoint):
+    from main_routers import pngtuber_router as router
+
+    def broken():
+        raise error
+
+    monkeypatch.setattr(router, "_optional_manager", broken)
+    monkeypatch.setattr(router, "_validate_local_mutation_request", lambda *a, **kw: None)
+    args = [] if endpoint == "optional_pngtuber_models" else ["test"]
+    if endpoint in {"download_optional_pngtuber", "cancel_optional_pngtuber"}:
+        args.append(None)
+    result = await getattr(router, endpoint)(*args)
+    assert result.status_code == 400
+    assert json.loads(result.body)["success"] is False
+
+
+def test_optional_status_does_not_advertise_an_unimplemented_update_action(tmp_path):
+    manager, row, _, _ = make_manager(tmp_path)
+    old = manager.output_root / (row["package"]["folder"] + "-" + "a" * 16)
+    old.mkdir(parents=True)
+    (old / ".builtin-pack-sha256").write_text("a" * 64)
+    (old / "model.json").write_text("{}")
+    status = manager.status("test")
+    assert status["installed"] is False
+    assert "update_available" not in status
+    assert manager.start("test")
+    assert wait(manager)["installed"] is True
+    assert (old / "model.json").is_file()

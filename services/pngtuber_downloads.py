@@ -16,6 +16,7 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
+from scripts.pngtuber_publish import publication_lock
 from scripts.unpack_builtin_pngtuber import _archive_parts, unpack_model
 
 _ACTIVE = {"downloading", "verifying", "installing", "cancelling"}
@@ -110,8 +111,6 @@ class PNGTuberDownloads:
                 p["archive_size"] for p in _archive_parts(row["package"])
             ),
             "installed": installed_hash is not None,
-            "update_available": installed_hash is not None
-            and installed_hash != row["package"]["archive_sha256"].lower(),
             "state": "idle",
             "received": 0,
             **job,
@@ -172,6 +171,25 @@ class PNGTuberDownloads:
             self._jobs[model_id].update(values)
 
     def _run(self, row, event):
+        try:
+            # Hold the same OS lock for cleanup and the whole download. Another
+            # process/manager must never mistake an active cache for crash debris.
+            with publication_lock(self.output_root.parent, "optional-download", timeout=0):
+                parent = self.output_root.parent.resolve()
+                for stale in parent.glob(".pngtuber-download-*"):
+                    if stale.is_symlink() or not stale.is_dir():
+                        continue
+                    # Also reject Windows junctions and paths outside this root.
+                    if stale.resolve() != stale.absolute():
+                        continue
+                    stale.resolve().relative_to(parent)
+                    shutil.rmtree(stale)
+                outcome = self._download(row, event)
+            self._update(row["id"], **outcome)
+        except Exception as error:
+            self._update(row["id"], state="failed", error=str(error))
+
+    def _download(self, row, event):
         model_id = row["id"]
         package = dict(row["package"], folder=self.installation_folder(row))
         temporary = None
@@ -244,4 +262,4 @@ class PNGTuberDownloads:
         finally:
             if temporary is not None:
                 shutil.rmtree(temporary, ignore_errors=True)
-            self._update(model_id, **outcome)
+        return outcome

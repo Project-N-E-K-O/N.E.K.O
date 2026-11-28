@@ -2273,8 +2273,8 @@
             ctx.restore();
         }
 
-        drawTrackedPlayback(ctx, timestamp, snapshot = false) {
-            if (!snapshot) this.reviewedPlaybackTick(timestamp);
+        drawTrackedPlayback(ctx, timestamp, snapshot = false, playbackTicked = false) {
+            if (!snapshot && !playbackTicked) this.reviewedPlaybackTick(timestamp);
             const playback = this._trackedPlayback;
             const data = playback.data;
             const bodyTimestamp = this._reviewedBodyFrozenAt ?? timestamp;
@@ -3500,9 +3500,11 @@
                 Number(renderTarget?.scaleY ?? this.layeredCanvasScaleY) || 1
             );
             const playback = this._trackedPlayback;
+            let playbackTicked = false;
             if (!renderTarget && this.hasReviewedActions() && playback?.idleResource
                 && !this.isSpeaking && playback.openness === 0 && !this._reviewedTransition) {
                 this.reviewedPlaybackTick(timestamp);
+                playbackTicked = true;
                 const selection = this.trackedLoopSelection(playback.data, Math.max(0, timestamp - this.layeredAnimationStart));
                 const last = playback.lastCanvasDraw;
                 if (this._trackedPlayback === playback && selection.mix === 0 && last
@@ -3517,7 +3519,7 @@
             ctx.clearRect(0, 0, canvas.width, canvas.height);
             ctx.setTransform(renderScaleX, 0, 0, renderScaleY, 0, 0);
             if (this._trackedPlayback) {
-                const drawn = this.drawTrackedPlayback(ctx, timestamp, Boolean(renderTarget));
+                const drawn = this.drawTrackedPlayback(ctx, timestamp, Boolean(renderTarget), playbackTicked);
                 const active = this._trackedPlayback;
                 if (!renderTarget && drawn && active) active.lastCanvasDraw = {
                     index: active.lastSelection?.mix ? null : active.lastIndex,

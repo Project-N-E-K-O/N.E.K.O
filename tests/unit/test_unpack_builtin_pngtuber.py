@@ -337,3 +337,40 @@ def test_multipart_uppercase_hashes_are_accepted_without_mutating_manifest(tmp_p
     unpack_builtin_pngtuber.unpack_model(model, packs, output)
     assert model == before
     assert (target / "layers/layer.png").read_bytes() == b"png"
+
+
+def test_frontend_unpack_prunes_only_obsolete_optional_output(tmp_path, monkeypatch):
+    packs = tmp_path / "packs"
+    package = _write_valid_pack(packs)
+    manifest = packs / "manifest.json"
+    manifest.write_text(json.dumps({"version": 1, "models": [package]}))
+    static = tmp_path / "static"
+    output = static / "pngtuber"
+    stale = output / "yui-chibi"
+    stale.mkdir(parents=True)
+    (stale / "old.webp").write_bytes(b"old build")
+    keep = output / "custom-model"
+    keep.mkdir()
+    catalog = static / "pngtuber-catalog.json"
+    catalog.write_text(json.dumps({"version": 1, "models": [{"package": {"folder": "yui-chibi"}}]}))
+    monkeypatch.setattr(unpack_builtin_pngtuber, "PROJECT_ROOT", tmp_path)
+    monkeypatch.setattr(unpack_builtin_pngtuber, "PACKS_ROOT", packs)
+    monkeypatch.setattr(unpack_builtin_pngtuber, "MANIFEST_PATH", manifest)
+    monkeypatch.setattr(unpack_builtin_pngtuber, "OUTPUT_ROOT", output)
+    unpack_builtin_pngtuber.main()
+    assert not stale.exists()
+    assert keep.is_dir()
+    assert (output / package["folder"] / "model.json").is_file()
+    unpack_builtin_pngtuber.main()  # Repeated builds remain safe.
+
+
+@pytest.mark.parametrize("folder", ["../outside", "builtin"])
+def test_optional_build_cleanup_rejects_unsafe_or_builtin_folders(tmp_path, folder):
+    output = tmp_path / "pngtuber"
+    keep = output / "builtin"
+    keep.mkdir(parents=True)
+    catalog = tmp_path / "catalog.json"
+    catalog.write_text(json.dumps({"version": 1, "models": [{"package": {"folder": folder}}]}))
+    with pytest.raises(ValueError):
+        unpack_builtin_pngtuber.prune_optional_builtins(catalog, output, [{"folder": "builtin"}])
+    assert keep.is_dir()

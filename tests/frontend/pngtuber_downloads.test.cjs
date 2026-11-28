@@ -95,8 +95,7 @@ for(const result of [
  {state:'complete',installed:true,expected:''},
  {state:'idle',installed:false,expected:'offline'},
  {state:'failed',installed:false,error:'real install failure',expected:'real install failure'},
- {state:'complete',installed:true,error:'real server error',expected:'real server error'},
- {state:'complete',installed:true,update_available:true,expected:'offline'}
+ {state:'complete',installed:true,error:'real server error',expected:'real server error'}
 ])test(`a lost action response clears only when the requested installation is confirmed (${JSON.stringify(result)})`,async()=>{
  const f=fixture();await flush();const row=f.panel.children[0];f.setFail(true);await row.children[1].events.click();assert.equal(row.children[2].textContent,'offline');
  f.setFail(false);f.setData(result);await f.controller.refresh();assert.equal(row.children[2].textContent,result.expected);assert.equal(row.children[2].hidden,!result.expected);
@@ -155,7 +154,7 @@ function selectorFixture(localFolders=[]){
  const root={};vm.runInNewContext(source,root);const controller=root.createPNGTuberResourceSelector({document:{getElementById:id=>nodes[id],createElement:()=>new Element()},performAction:()=>{},onDelete:()=>{},notify:()=>{}});
  return {controller:{...controller,setModels:rows=>controller.setModels(rows,{error:'',operationErrors:new Map(),pending:new Set()})},select,add,nodes};
 }
-for(const status of [{installed:false},{installed:true,update_available:true}])test(`usable same-folder local model stays independent (${JSON.stringify(status)})`,()=>{
+for(const status of [{installed:false},{installed:true}])test(`usable same-folder local model stays independent (${JSON.stringify(status)})`,()=>{
  const f=selectorFixture(['yui-chibi']),local=f.select.options[0];
  f.controller.setModels([{id:'yui-chibi',folder:'yui-chibi',name:'YUI',installed_folder:'yui-chibi-version',download_size:100,state:'idle',...status}]);
  assert.equal(f.select.value,'yui-chibi');assert.equal(local.dataset.optionalUnavailable,undefined);assert.equal(local.dataset.optionalId,undefined);assert.equal(f.select.options.length,2);assert.equal(f.select.options[1].dataset.optionalUnavailable,'true');
@@ -170,7 +169,7 @@ test('completed install replaces only placeholder and preserves local package',(
 function concurrentSwitchFixture() {
  const requests=[],previews=[],events=[];let installed;
  const select={options:[{value:'live2d-old',dataset:{modelType:'live2d'}}],value:'live2d-old',get selectedIndex(){return this.options.findIndex(o=>o.value===this.value);},set innerHTML(value){this.options=[];this.value='';},appendChild(option){this.options.push(option);if(!this.value)this.value=option.value;}};
- const box={pngtuberModelListSequence:0,pngtuberModelListJob:null,currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,stale:false,modelSelect:select,live2dModelSelectBtn:{},window:{addEventListener:(name,fn)=>installed=fn},RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},document:{createElement:()=>({dataset:{},setAttribute(key,value){if(key==='data-model-type')this.dataset.modelType=value;this[key]=value;}})},updateLive2DModelDropdown:()=>events.push('dropdown'),updateLive2DModelSelectButtonText:()=>events.push('label'),showStatus:()=>events.push('error'),t:()=>'',console:{error(){}},selectAndPreviewFirstPNGTuberModelAfterModeSwitch:async preferred=>{assert.ok(select.options.some(o=>o.dataset.modelType==='pngtuber'));previews.push({preferred,folder:select.options[0].value});}};
+ const box={pngtuberModelListSequence:0,pngtuberModelListJob:null,currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,stale:false,modelSelect:select,live2dModelSelectBtn:{},window:{addEventListener:(name,fn)=>installed=fn},RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},document:{createElement:()=>({dataset:{},setAttribute(key,value){if(key==='data-model-type')this.dataset.modelType=value;this[key]=value;}})},updateLive2DModelDropdown:()=>events.push('dropdown'),updateLive2DModelSelectButtonText:()=>events.push('label'),showStatus:()=>events.push('error'),t:()=>'',console:{error(){}},selectAndPreviewFirstPNGTuberModelAfterModeSwitch:async preferred=>{previews.push({preferred,folder:select.options.find(o=>o.dataset.modelType==='pngtuber')?.value});}};
  vm.runInNewContext(pageBlock("    window.addEventListener('pngtuber-optional-installed', async () => {",'    function clearPNGTuberPreviewControls('),box);
  const start=pageSource.indexOf('                void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});');assert.ok(start>0);const end=pageSource.indexOf('            } catch (error) {',start);
  vm.runInNewContext('async function switching(){const chainStale=()=>stale;const options={preferredPNGTuberConfig:{idle_image:"preferred.png"}};'+pageSource.slice(start,end)+'}',box);
@@ -192,8 +191,15 @@ for(const cancellation of ['type-switch','new-user-selection'])test(`winning dow
  if(cancellation==='type-switch'){f.box.currentModelType='live2d';f.box.modelDisplaySwitchGeneration++;}else f.box.userModelSelectionGeneration++;
  f.reply(1);await install;assert.equal(await switching,false);assert.equal(f.previews.length,0);f.reply(0);await flush();assert.equal(f.previews.length,0);
 });
-test('winning list failure does not preview stale options', {timeout:2000},async()=>{
- const f=concurrentSwitchFixture();const switching=f.box.switching(),install=f.install();f.requests[1].reject(Error('new failed'));await install;assert.equal(await switching,false);assert.equal(f.previews.length,0);assert.ok(f.events.includes('error'));f.reply(0);await flush();assert.equal(f.select.options.length,0);
+for(const superseded of [false,true])test(`failed list still reaches preferred-config preview fallback (superseded=${superseded})`, {timeout:2000},async()=>{
+ const f=concurrentSwitchFixture();
+ f.box.localStorage={getItem:()=>null};f.box.findPNGTuberOptionByConfig=()=>null;
+ f.box.previewPNGTuberConfig=async preferred=>{f.previews.push({preferred,folder:undefined});return true;};
+ vm.runInNewContext(pageBlock('    async function selectAndPreviewFirstPNGTuberModelAfterModeSwitch(', '    function rememberSelectedPNGTuberModel('),f.box);
+ const switching=f.box.switching();const install=superseded?f.install():null;
+ f.requests[superseded?1:0].reject(Error('list offline'));if(install)await install;await switching;
+ assert.equal(f.previews.length,1);assert.equal(f.previews[0].preferred.idle_image,'preferred.png');assert.equal(f.previews[0].folder,undefined);
+ assert.ok(f.events.includes('error'));if(superseded){f.reply(0);await flush();assert.equal(f.previews.length,1);}
 });
 test('ordinary model switch previews once after its own list completes', {timeout:2000},async()=>{
  const f=concurrentSwitchFixture();const switching=f.box.switching();f.reply(0,'ordinary');await switching;assert.equal(f.previews.length,1);assert.equal(f.previews[0].folder,'ordinary');

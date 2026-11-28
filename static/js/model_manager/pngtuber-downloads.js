@@ -12,14 +12,14 @@
         panel.replaceChildren();
         function update(view, model) {
             view.model = model;
-            if(model.state === 'complete' && model.installed && !model.update_available) view.operationError = '';
+            if(model.state === 'complete' && model.installed) view.operationError = '';
             const size = (model.download_size / 1048576).toFixed(1);
-            let status = model.update_available ? '可更新' : model.installed ? '已安装' : states[model.state] || model.state;
+            let status = model.installed ? '已安装' : states[model.state] || model.state;
             if (!model.published && !model.installed) status = '资源待发布';
             if (working(model) && model.total) status += ` ${Math.min(100, Math.floor(model.received / model.total * 100))}%`;
             view.label.textContent = `${model.name} · ${size} MiB · ${status}`;
-            view.button.textContent = working(model) ? '取消下载' : model.update_available ? '更新模型' : model.installed ? '已安装' : model.state === 'failed' ? '重试下载' : '下载模型';
-            view.button.disabled = view.pending || (model.installed && !model.update_available) || !model.published || ['installing','cancelling'].includes(model.state);
+            view.button.textContent = working(model) ? '取消下载' : model.installed ? '已安装' : model.state === 'failed' ? '重试下载' : '下载模型';
+            view.button.disabled = view.pending || (model.installed) || !model.published || ['installing','cancelling'].includes(model.state);
             view.error.textContent = model.error || view.operationError || '';
             view.error.hidden = !view.error.textContent;
         }
@@ -106,7 +106,7 @@
             if(details.pending.has(model.id)&&!working(model))return 'downloading';
             if(working(model))return model.state;
             if(details.pending.has(model.id))return 'downloading';
-            if(model.installed&&!model.update_available)return option?.dataset.optionalReady==='true'?'installed':'verifying';
+            if(model.installed)return option?.dataset.optionalReady==='true'?'installed':'verifying';
             return 'download';
         }
         function caption(model,mode) {
@@ -143,12 +143,12 @@
             const old=selected(),oldId=old?.dataset.optionalId,oldValue=select.value;
             for(const model of models){
                 const options=Array.from(select.options);
-                const verified=Boolean(model.installed&&!model.update_available);
+                const verified=Boolean(model.installed);
                 const real=verified?options.find(option=>option.getAttribute('data-folder')===model.installed_folder):null;
                 // Local packages remain independent; only a synthetic entry is unavailable.
                 let option=real||options.find(option=>option.value===`optional:${model.id}`);
                 if(!option){option=document.createElement('option');option.value=`optional:${model.id}`;option.setAttribute('data-model-type','pngtuber');option.setAttribute('data-pngtuber','{}');select.appendChild(option);}
-                const ready=Boolean(model.installed&&!model.update_available&&real);
+                const ready=Boolean(model.installed&&real);
                 option.dataset.optionalId=model.id;option.dataset.optionalReady=String(ready);option.dataset.optionalUnavailable=String(!ready);
                 const mode=state(model,option),hint=caption(model,mode);
                 option.textContent=hint?`${model.name}（${hint}）`:model.name;

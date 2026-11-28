@@ -2786,3 +2786,19 @@ test('silence snapping leaves active speech smoothing, snapshots and legacy mode
     m.isSpeaking=true;m.speakingMouthOpen=true;p.openness=.5;m.drawTrackedPlayback(context,133);assert.ok(p.openness>.5&&p.openness<.7);
     m.isSpeaking=false;m.hasReviewedActions=()=>false;p.openness=.0005;p.lastDraw=133;m.drawTrackedPlayback(context,166);assert.ok(p.openness>0&&p.openness<.0005);
 });
+
+
+test('reviewed idle redraw, cache reuse, speech, transition and snapshot each tick at most once', () => {
+    const {manager:m,context}=longIdleFixture();delete m.drawLayeredState;
+    m.canvasElement={width:576,height:768,getContext:()=>context};
+    m.layeredCanvasScaleX=m.layeredCanvasScaleY=1;m.layeredAnimationStart=100;
+    m.drawTrackedMouth=()=>{};
+    m._trackedPlayback.data.frames.forEach((_,i)=>m._trackedPlayback.cache.set(i,{}));
+    let ticks=0;m.reviewedPlaybackTick=()=>ticks++;
+    for(const time of [100,120]){const before=ticks;m.drawLayeredState('idle',time);assert.equal(ticks-before,1);}
+    m.isSpeaking=true;let before=ticks;m.drawLayeredState('idle',125);assert.equal(ticks-before,1);
+    m.isSpeaking=false;m._reviewedTransition={at:130,canvas:m.canvasElement};
+    before=ticks;m.drawLayeredState('idle',140);assert.equal(ticks-before,1);
+    m._reviewedTransition=null;before=ticks;
+    m.drawLayeredState('idle',145,{canvas:m.canvasElement,scaleX:1,scaleY:1});assert.equal(ticks,before);
+});
