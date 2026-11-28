@@ -404,19 +404,19 @@ def unpack_model(model: dict, packs_root: Path = PACKS_ROOT, output_root: Path =
         return _install_entry(model, packs_root, output_root)
 
 
-def prune_optional_builtins(catalog: Path, output_root: Path, builtin_models: list[dict]) -> None:
-    """Remove obsolete build outputs now shipped only as optional downloads."""
+def check_optional_build_outputs(catalog: Path, output_root: Path, builtin_models: list[dict]) -> None:
+    """Reject optional source assets without deleting local models or edits."""
     if not catalog.is_file():
         return
     rows = _manifest_models(catalog)
-    builtin_folders = {model["folder"] for model in builtin_models}
+    builtin_folders = {model["folder"].casefold() for model in builtin_models}
     root = output_root.resolve()
     targets = []
     for row in rows:
         folder = row["package"]["folder"]
         if not isinstance(folder, str) or not re.fullmatch(r"[A-Za-z0-9_-]+", folder):
             raise ValueError("invalid optional PNGTuber folder")
-        if folder in builtin_folders:
+        if folder.casefold() in builtin_folders:
             raise ValueError("optional PNGTuber overlaps built-in model")
         target = root / folder
         if target.is_symlink() or target.resolve() != target.absolute():
@@ -424,8 +424,13 @@ def prune_optional_builtins(catalog: Path, output_root: Path, builtin_models: li
         target.resolve().relative_to(root)
         targets.append(target)
     for target in targets:
-        if target.is_dir():
-            shutil.rmtree(target)
+        if target.exists():
+            raise ValueError(
+                f"Optional PNGTuber source resources preserved at {target}. "
+                "Move them outside static/pngtuber (for example, to the user PNGTuber "
+                "resource directory), and update any character references before rebuilding. "
+                "The build will not delete local model files automatically."
+            )
 
 
 def main() -> None:
@@ -433,9 +438,9 @@ def main() -> None:
     with publication_lock(PACKS_ROOT, "publish"):
         recover_publication(PACKS_ROOT)
         models = _manifest_models(MANIFEST_PATH)
+        check_optional_build_outputs(OUTPUT_ROOT.parent / "pngtuber-catalog.json", OUTPUT_ROOT, models)
         for model in models:
             _install_entry(model, PACKS_ROOT, OUTPUT_ROOT)
-        prune_optional_builtins(OUTPUT_ROOT.parent / "pngtuber-catalog.json", OUTPUT_ROOT, models)
 
 
 if __name__ == "__main__":
