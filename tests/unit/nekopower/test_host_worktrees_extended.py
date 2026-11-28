@@ -24,6 +24,7 @@ import errno
 import json
 import os
 import shutil
+import stat
 import subprocess
 import sys
 import threading
@@ -876,8 +877,8 @@ async def test_branch_three_way_preserves_shared_files_local_to_pr_and_remote_pr
     assert [req.base_branch for req in pr_requests] == ["main", "release"]
 
     # Remote URL parsing for `gh --repo`.
-    assert WorktreeManager._github_repo_from_remote_url("git@github.com:Project-N-E-K-O/N.E.K.O.git") == "Project-N-E-K-O/N.E.K.O"
-    assert WorktreeManager._github_repo_from_remote_url("https://github.com/acme/widget.git") == "acme/widget"
+    assert WorktreeManager._github_repo_from_remote_url("git@github.com:Project-N-E-K-O/N.E.K.O.git") == "github.com/Project-N-E-K-O/N.E.K.O"
+    assert WorktreeManager._github_repo_from_remote_url("https://github.com/acme/widget.git") == "github.com/acme/widget"
     assert WorktreeManager._github_repo_from_remote_url("https://ghe.corp.local/team/app.git") == "ghe.corp.local/team/app"
     assert WorktreeManager._github_repo_from_remote_url(r"C:\tmp\bare.git") is None
 
@@ -995,7 +996,7 @@ async def test_copy_binary_conflict_preserves_both_versions_and_cancel_waits_for
     fail_once = {"done": False}
 
     def flaky_copyfile(src: str, dst: str, *args: Any, **kwargs: Any) -> Any:
-        if not fail_once["done"] and str(dst).endswith("img.bin"):
+        if not fail_once["done"] and ".nekopower-" in str(dst) and str(dst).endswith(".tmp"):
             fail_once["done"] = True
             raise OSError("simulated ENOSPC")
         return orig_copyfile(src, dst, *args, **kwargs)
@@ -4332,3 +4333,184 @@ async def test_round20_codex_copy_rollback_hardlink_structural_and_console_resol
     finally:
         await client.aclose()
         await host.shutdown()
+
+
+async def test_round22_coderabbit_and_codex_copy_and_gh_fixes(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Verify Round-22 fixes: hard-link-safe conflict prep, incomplete-write rollback guard, incompatible child rejection, deferred backup cleanup, dir-link staging, and host-qualified gh selectors."""
+    mgr = WorktreeManager()
+
+    # 1. Hard-linked file in working copy stays isolated from external hard link during prepare_conflicts.
+    proj_hl = tmp_path / "r22_prep_hl"
+    _write(proj_hl / "a.txt", "base\n")
+    wt_hl = await mgr.create(proj_hl, tmp_path / "copies" / "r22_hl")
+    _write(proj_hl / "a.txt", "project-edit\n")
+    _write(wt_hl.path / "a.txt", "copy-edit\n")
+    ext_link = tmp_path / "r22_external_hardlink.txt"
+    os.link(wt_hl.path / "a.txt", ext_link)
+    cf_hl = await mgr.merge_back(wt_hl)
+    assert cf_hl.status == "conflict" and "a.txt" in cf_hl.conflicts
+    wt_hl = await mgr.prepare_conflicts(wt_hl, cf_hl)
+    assert "<<<<<<<" in (wt_hl.path / "a.txt").read_text(encoding="utf-8")
+    assert ext_link.read_text(encoding="utf-8") == "copy-edit\n"
+    assert os.stat(wt_hl.path / "a.txt").st_ino != os.stat(ext_link).st_ino
+    await mgr.remove(wt_hl)
+
+    # 2. Incomplete write failure (PermissionError at os.replace + concurrent user save) preserves
+    #    the user's newer content instead of overwriting it with stale backup.
+    proj_inc = tmp_path / "r22_incomplete_write"
+    _write(proj_inc / "a.txt", "baseline-a\n")
+    wt_inc = await mgr.create(proj_inc, tmp_path / "copies" / "r22_inc")
+    _write(wt_inc.path / "a.txt", "copy-a\n")
+    orig_replace = os.replace
+    injected_perm = {"done": False}
+
+    def save_and_fail_replace(src: Any, dst: Any) -> None:
+        if not injected_perm["done"] and str(dst).endswith(os.sep + "a.txt") and ".tmp" in str(src):
+            injected_perm["done"] = True
+            _write(proj_inc / "a.txt", "user-concurrent-save\n")
+            raise PermissionError("simulated locked destination")
+        orig_replace(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "replace", save_and_fail_replace)
+        inc_res = await mgr.merge_back(wt_inc)
+    assert injected_perm["done"] is True
+    assert inc_res.status == "failed"
+    assert (proj_inc / "a.txt").read_text(encoding="utf-8") == "user-concurrent-save\n"
+
+    # 2b. Even if a partial mutation WAS recorded in mutated_paths without reaching completed_paths
+    #     (e.g. failed after mutating or custom worker), _restore_owned_mutations verifies ownership
+    #     and preserves a concurrent user save in left_changed + kept_copies.
+    def partial_mutated_then_user_save(
+        project_dir: Path,
+        changes: Any,
+        merged_entries: Any,
+        merged_contents: Any,
+        **kw: Any,
+    ) -> None:
+        mutated = kw.get("mutated_paths")
+        if mutated is not None:
+            mutated.append("a.txt")
+        _write(project_dir / "a.txt", "user-newer-during-partial\n")
+        raise PermissionError("simulated mid-write error")
+
+    _write(proj_inc / "a.txt", "baseline-a\n")
+    with monkeypatch.context() as mp:
+        mp.setattr(_copy_trees, "apply_copy_changes", partial_mutated_then_user_save)
+        inc_res2 = await mgr.merge_back(wt_inc)
+    assert inc_res2.status == "failed"
+    assert "a.txt" in inc_res2.left_changed and inc_res2.kept_copies
+    assert (proj_inc / "a.txt").read_text(encoding="utf-8") == "user-newer-during-partial\n"
+    shutil.rmtree(inc_res2.kept_copies, ignore_errors=True)
+    await mgr.remove(wt_inc)
+
+    # 3. Structural conflict resolution rejects incompatible existing child entry type (e.g. empty dir
+    #    where a file is expected) without clearing unresolved.json.
+    proj_incompat = tmp_path / "r22_incompat_child"
+    _write(proj_incompat / "d" / "a.txt", "base-a\n")
+    _write(proj_incompat / "d" / "b.txt", "base-b\n")
+    wt_incompat = await mgr.create(proj_incompat, tmp_path / "copies" / "r22_incompat")
+    _write(proj_incompat / "d" / "a.txt", "proj-a-v2\n")
+    shutil.rmtree(wt_incompat.path / "d")
+    _write(wt_incompat.path / "d", "copy-file-d\n")
+    cf_inc = await mgr.merge_back(wt_incompat)
+    assert cf_inc.status == "conflict"
+    wt_incompat = await mgr.prepare_conflicts(wt_incompat, cf_inc)
+    (wt_incompat.path / "d" / "b.txt").unlink()
+    (wt_incompat.path / "d" / "b.txt").mkdir()
+    with pytest.raises(WorktreeError, match="incompatible non-file entry"):
+        await mgr.resolve_conflict(wt_incompat, "d", choose="project")
+    assert _copy_trees.unresolved_non_marker_conflicts(wt_incompat.path)
+    assert (wt_incompat.path / "d.nekopower-conflict").is_file()
+    (wt_incompat.path / "d" / "b.txt").rmdir()
+
+    # 4. Failed unresolved.json commit after replacing structural directory restores the original
+    #    directory (including manual edits) and sidecar instead of deleting the staged backup.
+    _write(wt_incompat.path / "d" / "a.txt", "manual-edit-a\n")
+    orig_unlink = os.unlink
+
+    def fail_unresolved_unlink(path: Any, *args: Any, **kwargs: Any) -> None:
+        if str(path).endswith("unresolved.json"):
+            raise OSError("simulated unresolved.json commit failure")
+        orig_unlink(path, *args, **kwargs)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "unlink", fail_unresolved_unlink)
+        with pytest.raises(WorktreeError, match="simulated unresolved.json commit failure"):
+            await mgr.resolve_conflict(wt_incompat, "d", choose="worktree")
+    assert (wt_incompat.path / "d").is_dir()
+    assert (wt_incompat.path / "d" / "a.txt").read_text(encoding="utf-8") == "manual-edit-a\n"
+    assert (wt_incompat.path / "d.nekopower-conflict").read_text(encoding="utf-8") == "copy-file-d\n"
+    assert _copy_trees.unresolved_non_marker_conflicts(wt_incompat.path)
+    # Retry cleanly once unresolved.json commit succeeds.
+    await mgr.resolve_conflict(wt_incompat, "d", choose="worktree")
+    assert (wt_incompat.path / "d").read_text(encoding="utf-8") == "copy-file-d\n"
+    assert not (wt_incompat.path / "d.nekopower-conflict").exists()
+    await mgr.remove(wt_incompat)
+
+    # 5. Replacing a directory link (junction/symlink) in resolve_conflict renames the link aside so
+    #    replacement failure restores the link intact, and success removes only the link without
+    #    harming the external target directory.
+    proj_dl = tmp_path / "r22_dir_link_resolve"
+    ext_dir = tmp_path / "r22_ext_dir"
+    _write(ext_dir / "keep.txt", "external-data\n")
+    (proj_dl / "img.bin").parent.mkdir(parents=True, exist_ok=True)
+    (proj_dl / "img.bin").write_bytes(b"\x00base")
+    wt_dl = await mgr.create(proj_dl, tmp_path / "copies" / "r22_dl")
+    (proj_dl / "img.bin").write_bytes(b"\x00proj")
+    (wt_dl.path / "img.bin").write_bytes(b"\x00copy")
+    wt_dl = await mgr.prepare_conflicts(wt_dl, await mgr.merge_back(wt_dl))
+    (wt_dl.path / "img.bin").unlink()
+    _copy_trees.make_dir_link(ext_dir, wt_dl.path / "img.bin")
+
+    def fail_replace_img(src: Any, dst: Any) -> None:
+        if str(dst).endswith(os.sep + "img.bin") and ".tmp" in str(src):
+            raise OSError("simulated dir-link replace failure")
+        orig_replace(src, dst)
+
+    with monkeypatch.context() as mp:
+        mp.setattr(os, "replace", fail_replace_img)
+        with pytest.raises(WorktreeError, match="simulated dir-link replace failure"):
+            await mgr.resolve_conflict(wt_dl, "img.bin", choose="project")
+    assert _copy_trees.is_dir_link(wt_dl.path / "img.bin")
+    assert (ext_dir / "keep.txt").read_text(encoding="utf-8") == "external-data\n"
+    await mgr.resolve_conflict(wt_dl, "img.bin", choose="project")
+    assert (wt_dl.path / "img.bin").read_bytes() == b"\x00proj"
+    assert (ext_dir / "keep.txt").read_text(encoding="utf-8") == "external-data\n"
+    await mgr.remove(wt_dl)
+
+    # 6. _github_repo_from_remote_url always preserves host (including github.com) so inherited
+    #    GH_HOST for Enterprise never hijacks github.com PR operations.
+    assert WorktreeManager._github_repo_from_remote_url("git@GITHUB.COM:Org/Repo.git") == "github.com/Org/Repo"
+    assert WorktreeManager._github_repo_from_remote_url("https://GITHUB.COM/Org/Repo.git") == "github.com/Org/Repo"
+    assert WorktreeManager._github_repo_from_remote_url("ssh://git@github.com:22/Org/Repo.git") == "github.com/Org/Repo"
+    assert WorktreeManager._github_repo_from_remote_url("git@GHE.Corp.Local:Team/App.git") == "ghe.corp.local/Team/App"
+
+    # 7. On POSIX, tightening file permissions (0644 -> 0600) while apply_copy_changes stages a
+    #    temp file triggers CopyProjectDrifted before os.replace instead of re-widening permissions.
+    if sys.platform != "win32":
+        proj_perm = tmp_path / "r22_posix_perm"
+        _write(proj_perm / "secret.txt", "v1\n")
+        os.chmod(proj_perm / "secret.txt", 0o644)
+        wt_perm = await mgr.create(proj_perm, tmp_path / "copies" / "r22_perm")
+        _write(wt_perm.path / "secret.txt", "v2\n")
+        orig_fdopen = os.fdopen
+        tightened = {"done": False}
+
+        def tighten_mode_during_write(fd: int, mode: str = "r", *args: Any, **kwargs: Any) -> Any:
+            fh = orig_fdopen(fd, mode, *args, **kwargs)
+            if not tightened["done"] and mode == "wb":
+                tightened["done"] = True
+                os.chmod(proj_perm / "secret.txt", 0o600)
+            return fh
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os, "fdopen", tighten_mode_during_write)
+            perm_res = await mgr.merge_back(wt_perm)
+        assert tightened["done"] is True
+        assert perm_res.status == "failed" and "changed" in perm_res.detail
+        assert stat.S_IMODE(os.lstat(proj_perm / "secret.txt").st_mode) == 0o600
+        assert (proj_perm / "secret.txt").read_text(encoding="utf-8") == "v1\n"
+        await mgr.remove(wt_perm)

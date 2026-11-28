@@ -3258,7 +3258,7 @@ class WorktreeManager:
 
     @staticmethod
     def _github_repo_from_remote_url(url: str) -> str | None:
-        """Parse a git remote URL into a ``gh --repo`` selector (``OWNER/REPO`` or ``HOST/OWNER/REPO``)."""
+        """Parse a git remote URL into a ``gh --repo`` selector (``HOST/OWNER/REPO``)."""
         raw = url.strip()
         if not raw:
             return None
@@ -3269,7 +3269,7 @@ class WorktreeManager:
             # Exclude Windows drive paths like C:\foo or C:/foo.
             if len(host) == 1 and host.isalpha():
                 return None
-            return path if host.lower() == "github.com" else f"{host}/{path}"
+            return f"{host.lower()}/{path}"
         # URL syntax: https://github.com/owner/repo.git or ssh://git@host/owner/repo.git
         url_match = re.match(
             r"^(?:https?|ssh)://(?:[^@/\s]+@)?([A-Za-z0-9._-]+)(?::\d+)?/([^/\s]+/[^/\s]+?)(?:\.git)?/?$",
@@ -3277,7 +3277,7 @@ class WorktreeManager:
         )
         if url_match:
             host, path = url_match.group(1), url_match.group(2)
-            return path if host.lower() == "github.com" else f"{host}/{path}"
+            return f"{host.lower()}/{path}"
         return None
 
     async def _gh_repo_selector(self, repo_root: Path, remote: str) -> str | None:
@@ -3681,8 +3681,8 @@ class WorktreeManager:
                 for entry in saved:
                     if entry.name not in mutated_set:
                         continue
+                    change_item = change_by_path.get(entry.name)
                     if entry.name in completed_set:
-                        change_item = change_by_path.get(entry.name)
                         if change_item is not None and not _copy_trees.verify_copy_changes(
                             project_dir,
                             [change_item],
@@ -3693,6 +3693,42 @@ class WorktreeManager:
                             # user's newer version and report it as not restored.
                             skipped_user_edited.append(entry.name)
                             continue
+                    else:
+                        # Incomplete mutation (e.g. failed mid-operation before completed_paths):
+                        # only restore if the destination is currently absent (removed by our
+                        # partial step) or already holds our landed version. If it still matches
+                        # the untouched pre-landing state (including full POSIX mode), skip writing;
+                        # otherwise preserve the user's concurrent edit.
+                        target_fs = _copy_trees.fs_path(project_dir / entry.name)
+                        if os.path.lexists(target_fs):
+                            matches_landed = change_item is not None and _copy_trees.verify_copy_changes(
+                                project_dir,
+                                [change_item],
+                                computed["merged_entries"],
+                                computed["merged_contents"],
+                            )
+                            if not matches_landed:
+                                matches_prelanding = False
+                                if entry.name in expected_current:
+                                    exp = expected_current[entry.name]
+                                    if not _copy_trees.verify_project_unchanged(project_dir, {entry.name: exp}):
+                                        matches_prelanding = True
+                                        if (
+                                            sys.platform != "win32"
+                                            and isinstance(exp, Mapping)
+                                            and exp.get("kind") == "file"
+                                            and "mode" in exp
+                                        ):
+                                            try:
+                                                live_mode = stat.S_IMODE(os.lstat(target_fs).st_mode)
+                                            except OSError:
+                                                matches_prelanding = False
+                                            else:
+                                                matches_prelanding = live_mode == int(exp["mode"])
+                                if matches_prelanding:
+                                    continue
+                                skipped_user_edited.append(entry.name)
+                                continue
                     candidates.append(entry)
                 # Also protect ancestors and descendants of any preserved user-edited path so
                 # restoring an old file `d` never wipes directory `d/` holding newer `d/a` (and

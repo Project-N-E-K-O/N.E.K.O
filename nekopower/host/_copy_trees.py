@@ -722,6 +722,56 @@ def _atomic_write_json(path: Path, payload: Any) -> None:
     _atomic_write_bytes(path, data)
 
 
+def _atomic_write_file_bytes(dst_path: Path, data: bytes, *, mode: int | None = None) -> None:
+    """Stage ``data`` in a short sibling temp file and atomically replace ``dst_path`` (isolating hard links)."""
+    parent_fs = fs_path(dst_path.parent)
+    os.makedirs(parent_fs, exist_ok=True)
+    tmp_fd, tmp_fs = tempfile.mkstemp(prefix=".nekopower-", suffix=".tmp", dir=parent_fs)
+    try:
+        handle = os.fdopen(tmp_fd, "wb")
+        tmp_fd = -1
+        with handle:
+            handle.write(data)
+        if sys.platform != "win32" and mode is not None:
+            os.chmod(tmp_fs, mode)
+        os.replace(tmp_fs, fs_path(dst_path))
+    except BaseException:
+        if tmp_fd >= 0:
+            with contextlib.suppress(OSError):
+                os.close(tmp_fd)
+        with contextlib.suppress(OSError):
+            if os.path.lexists(tmp_fs):
+                os.unlink(tmp_fs)
+        raise
+
+
+def _atomic_copy_file(
+    src_fs: str,
+    dst_path: Path,
+    *,
+    mode: int | None = None,
+    preserve_metadata: bool = False,
+) -> None:
+    """Stage a copy of ``src_fs`` in a short sibling temp file and atomically replace ``dst_path``."""
+    parent_fs = fs_path(dst_path.parent)
+    os.makedirs(parent_fs, exist_ok=True)
+    tmp_fd, tmp_fs = tempfile.mkstemp(prefix=".nekopower-", suffix=".tmp", dir=parent_fs)
+    os.close(tmp_fd)
+    try:
+        if preserve_metadata:
+            shutil.copy2(src_fs, tmp_fs, follow_symlinks=False)
+        else:
+            shutil.copyfile(src_fs, tmp_fs)
+        if sys.platform != "win32" and mode is not None:
+            os.chmod(tmp_fs, mode)
+        os.replace(tmp_fs, fs_path(dst_path))
+    except BaseException:
+        with contextlib.suppress(OSError):
+            if os.path.lexists(tmp_fs):
+                os.unlink(tmp_fs)
+        raise
+
+
 def _store_blob_file(src: Path, sha: str, blobs_dir: Path) -> None:
     blobs_dir.mkdir(parents=True, exist_ok=True)
     dst = blobs_dir / sha
@@ -1458,14 +1508,12 @@ def compute_copy_merge(
     # and requires explicit resolution before landing.
     type_clashes = _path_type_conflicts(merged_entries.keys())
     if type_clashes:
-        clash_roots = {
-            path for path in type_clashes if any(other.startswith(path + "/") for other in type_clashes)
-        }
+        clash_roots = type_clashes & {up for path in type_clashes for up in _parents(path)}
         expanded_clashes = set(type_clashes)
-        for root_rel in sorted(clash_roots):
-            prefix = root_rel + "/"
+        if clash_roots:
             for desc_rel in sorted({*current_scan.files, *result_scan.files}):
-                if not desc_rel.startswith(prefix):
+                _check_cancelled(cancel_event)
+                if not any(up in clash_roots for up in _parents(desc_rel)):
                     continue
                 expanded_clashes.add(desc_rel)
                 if desc_rel not in merged_entries:
@@ -1684,10 +1732,10 @@ def apply_copy_changes(
         if has_link_ancestor(project_dir, rel):
             raise OSError(f"refusing to delete through directory link: {rel}")
         _assert_not_drifted(rel)
-        touched.append(rel)
         target = fs_path(project_dir / rel)
         if os.path.islink(target) or os.path.isfile(target):
             os.remove(target)
+            touched.append(rel)
         # Prune newly emptied directories inside project_dir.
         parent = (project_dir / rel).parent
         while parent != project_dir and relative_posix(parent, project_dir):
@@ -1712,7 +1760,6 @@ def apply_copy_changes(
         target = fs_path(target_path)
         os.makedirs(fs_path(target_path.parent), exist_ok=True)
         if entry.get("kind") == "symlink":
-            touched.append(rel)
             if os.path.lexists(target):
                 if os.path.isdir(target) and not is_dir_link(target_path):
                     # Only remove an empty directory; never wipe a non-empty user directory.
@@ -1721,7 +1768,11 @@ def apply_copy_changes(
                     remove_dir_link(target_path)
                 else:
                     os.remove(target)
-            os.symlink(str(entry["target"]), target)
+                touched.append(rel)
+                os.symlink(str(entry["target"]), target)
+            else:
+                os.symlink(str(entry["target"]), target)
+                touched.append(rel)
             if done is not None:
                 done.append(rel)
             continue
@@ -1732,12 +1783,14 @@ def apply_copy_changes(
         data = merged_contents[rel]
         # Stage in a short owner-only temp file (avoiding >255-byte component names and wider
         # permissions), apply desired mode before publishing, re-verify the target did not drift
-        # while writing, then atomically replace so newer user saves and hard links stay safe.
+        # (including full POSIX mode) while writing, then atomically replace so newer user saves
+        # and hard links stay safe.
         tmp_fd, tmp_fs = tempfile.mkstemp(prefix=".nekopower-", suffix=".tmp", dir=fs_path(target_path.parent))
         try:
-            with os.fdopen(tmp_fd, "wb") as handle:
-                handle.write(data)
+            handle = os.fdopen(tmp_fd, "wb")
             tmp_fd = -1
+            with handle:
+                handle.write(data)
             if sys.platform != "win32":
                 if "mode" in entry:
                     desired_mode = _merged_file_mode(existing_mode, int(entry["mode"]))
@@ -1751,7 +1804,13 @@ def apply_copy_changes(
             if has_link_ancestor(project_dir, rel):
                 raise OSError(f"refusing to write through directory link: {rel}")
             _assert_not_drifted(rel)
-            touched.append(rel)
+            if sys.platform != "win32" and existing_mode is not None:
+                try:
+                    live_st = os.lstat(target)
+                except OSError as exc:
+                    raise CopyProjectDrifted([rel], touched) from exc
+                if not stat.S_ISREG(live_st.st_mode) or stat.S_IMODE(live_st.st_mode) != existing_mode:
+                    raise CopyProjectDrifted([rel], touched)
             if os.path.lexists(target) and (os.path.islink(target) or os.path.isdir(target)):
                 if os.path.isdir(target) and not is_dir_link(target_path):
                     # Only remove an empty directory; never wipe a non-empty user directory.
@@ -1760,7 +1819,11 @@ def apply_copy_changes(
                     remove_dir_link(target_path)
                 else:
                     os.remove(target)
-            os.replace(tmp_fs, target)
+                touched.append(rel)
+                os.replace(tmp_fs, target)
+            else:
+                os.replace(tmp_fs, target)
+                touched.append(rel)
         except BaseException:
             if tmp_fd >= 0:
                 with contextlib.suppress(OSError):
@@ -2173,10 +2236,11 @@ def prepare_copy_conflicts_sync(
                     remove_dir_link(target_path)
                 else:
                     os.remove(target)
-            shutil.copyfile(fs_path(blob), target)
-            if sys.platform != "win32" and "mode" in entry:
-                with contextlib.suppress(OSError):
-                    os.chmod(target, int(entry["mode"]))
+            _atomic_copy_file(
+                fs_path(blob),
+                target_path,
+                mode=int(entry["mode"]) if "mode" in entry else None,
+            )
 
         # Write competing-side or deletion-note sidecars for structural and non-text conflicts.
         for _rel, dst_rel, side_entry, note_text in sidecar_writes:
@@ -2187,20 +2251,19 @@ def prepare_copy_conflicts_sync(
             dst = fs_path(dst_path)
             os.makedirs(fs_path(dst_path.parent), exist_ok=True)
             if side_entry is None:
-                with open(dst, "wb") as handle:
-                    handle.write(note_text.encode("utf-8", errors="backslashreplace"))
+                _atomic_write_file_bytes(dst_path, note_text.encode("utf-8", errors="backslashreplace"))
                 continue
             if side_entry.get("kind") == "symlink":
                 link_target = str(side_entry["target"])
                 try:
                     os.symlink(link_target, dst)
                 except OSError:
-                    with open(dst, "wb") as handle:
-                        handle.write(
-                            f"nekopower conflict symlink target: {link_target}\n".encode(
-                                "utf-8", errors="backslashreplace"
-                            )
-                        )
+                    _atomic_write_file_bytes(
+                        dst_path,
+                        f"nekopower conflict symlink target: {link_target}\n".encode(
+                            "utf-8", errors="backslashreplace"
+                        ),
+                    )
                 continue
             sha = str(side_entry["sha256"])
             blob = pending_blobs / sha
@@ -2208,10 +2271,11 @@ def prepare_copy_conflicts_sync(
                 blob = meta_dir / _BLOBS_DIR / sha
             if not os.path.isfile(fs_path(blob)):
                 continue
-            shutil.copyfile(fs_path(blob), dst)
-            if sys.platform != "win32" and "mode" in side_entry:
-                with contextlib.suppress(OSError):
-                    os.chmod(dst, int(side_entry["mode"]))
+            _atomic_copy_file(
+                fs_path(blob),
+                dst_path,
+                mode=int(side_entry["mode"]) if "mode" in side_entry else None,
+            )
 
         # Advance baseline to current project snapshot and preserve both sides of binary/symlink conflicts.
         blobs_dir = meta_dir / _BLOBS_DIR
@@ -2333,7 +2397,7 @@ def prepare_copy_conflicts_sync(
                             os.rmdir(dst)
                         else:
                             os.remove(dst)
-                    shutil.copy2(fs_path(prep_backup_dir / payload), dst, follow_symlinks=False)
+                    _atomic_copy_file(fs_path(prep_backup_dir / payload), dst_path, preserve_metadata=True)
             except OSError as rb_err:
                 rollback_failed = True
                 exc.add_note(f"rollback failed to restore {rel}: {rb_err}")
@@ -2570,16 +2634,26 @@ def resolve_copy_conflict_sync(
     if has_link_ancestor(copy_path, norm_rel):
         raise ValueError(f"refusing to resolve conflict through directory link: {norm_rel}")
 
-    def _remove_sidecar(sidecar_rel: Any) -> None:
+    def _stage_sidecar(sidecar_rel: Any) -> tuple[Path, Path] | None:
+        """Move a conflict sidecar aside so it is only deleted once unresolved.json commits."""
         if not isinstance(sidecar_rel, str) or not sidecar_rel:
-            return
+            return None
         if has_link_ancestor(copy_path, sidecar_rel):
-            return
+            return None
         cc_path = copy_path / sidecar_rel
         cc_fs = fs_path(cc_path)
-        if os.path.islink(cc_fs) or os.path.isfile(cc_fs):
-            with contextlib.suppress(FileNotFoundError):
-                os.remove(cc_fs)
+        if not (os.path.islink(cc_fs) or os.path.isfile(cc_fs)):
+            return None
+        pending_root = meta_dir / _PENDING_DIR
+        pending_root.mkdir(parents=True, exist_ok=True)
+        staged = pending_root / f"resolve-sidecar-{uuid.uuid4().hex}"
+        try:
+            os.rename(cc_fs, fs_path(staged))
+            return cc_path, staged
+        except OSError:
+            sibling = cc_path.parent / f".nekopower-{uuid.uuid4().hex[:12]}.bak"
+            os.rename(cc_fs, fs_path(sibling))
+            return cc_path, sibling
 
     def _prune_empty_parents(start_parent: Path, *, stop_at: Path) -> None:
         parent = start_parent
@@ -2603,8 +2677,70 @@ def resolve_copy_conflict_sync(
     target_path = copy_path / norm_rel
     target = fs_path(target_path)
 
-    def _materialize_missing_children(children_rels: Iterable[str]) -> None:
-        """Restore any missing structural-conflict child files/symlinks for ``choose`` without touching existing user content."""
+    def _move_target_aside(*, allow_nonempty_dir: bool) -> Path | None:
+        """Atomically rename an existing directory/link/file at ``target`` aside so failure restores it intact."""
+        if not os.path.lexists(target):
+            return None
+        if (
+            os.path.isdir(target)
+            and not os.path.islink(target)
+            and not is_dir_link(target_path)
+            and not allow_nonempty_dir
+        ):
+            with os.scandir(target) as it:
+                if any(True for _ in it):
+                    raise OSError(f"cannot replace non-empty directory {norm_rel!r}")
+        pending_root = meta_dir / _PENDING_DIR
+        pending_root.mkdir(parents=True, exist_ok=True)
+        staged = pending_root / f"resolve-bak-{uuid.uuid4().hex}"
+        try:
+            os.rename(target, fs_path(staged))
+            return staged
+        except OSError:
+            sibling = target_path.parent / f".nekopower-{uuid.uuid4().hex[:12]}.bak"
+            os.rename(target, fs_path(sibling))
+            return sibling
+
+    def _restore_staged_path(dest_path: Path, staged: Path | None) -> bool:
+        if staged is None:
+            return True
+        staged_fs = fs_path(staged)
+        if not os.path.lexists(staged_fs):
+            return True
+        dest_fs = fs_path(dest_path)
+        if os.path.lexists(dest_fs):
+            return False
+        try:
+            os.makedirs(fs_path(dest_path.parent), exist_ok=True)
+            os.rename(staged_fs, dest_fs)
+            return True
+        except OSError:
+            return False
+
+    def _cleanup_staged(staged: Path | None) -> None:
+        if staged is None:
+            return
+        staged_fs = fs_path(staged)
+        if not os.path.lexists(staged_fs):
+            return
+        with contextlib.suppress(OSError):
+            if is_dir_link(staged):
+                remove_dir_link(staged)
+            elif os.path.isdir(staged_fs) and not os.path.islink(staged_fs):
+                remove_tree_safe(staged)
+            else:
+                os.unlink(staged_fs)
+
+    def _undo_created_children(created: list[Path]) -> None:
+        for c_path in reversed(created):
+            with contextlib.suppress(OSError):
+                c_fs = fs_path(c_path)
+                if os.path.islink(c_fs) or os.path.isfile(c_fs):
+                    os.remove(c_fs)
+            _prune_empty_parents(c_path.parent, stop_at=copy_path)
+
+    def _materialize_missing_children(children_rels: Iterable[str]) -> list[Path]:
+        """Restore missing structural-conflict child files/symlinks for ``choose`` and verify existing entry types."""
         created: list[Path] = []
         try:
             for child_rel in children_rels:
@@ -2618,188 +2754,181 @@ def resolve_copy_conflict_sync(
                     raise ValueError(f"refusing to restore conflict entry through directory link: {child_rel}")
                 child_path = copy_path / child_rel
                 child_fs = fs_path(child_path)
+                child_kind = child_chosen.get("kind")
                 if os.path.lexists(child_fs):
+                    if child_kind == "symlink":
+                        if not os.path.islink(child_fs):
+                            raise ValueError(
+                                f"cannot settle structural conflict: {child_rel!r} exists as an incompatible non-symlink entry"
+                            )
+                    elif child_kind == "file":
+                        if not os.path.isfile(child_fs) or os.path.islink(child_fs):
+                            raise ValueError(
+                                f"cannot settle structural conflict: {child_rel!r} exists as an incompatible non-file entry"
+                            )
+                    else:
+                        raise ValueError(f"unsupported conflict entry for {child_rel!r}: {child_chosen!r}")
                     continue
                 os.makedirs(fs_path(child_path.parent), exist_ok=True)
-                if child_chosen.get("kind") == "symlink":
+                if child_kind == "symlink":
                     os.symlink(str(child_chosen["target"]), child_fs)
                     created.append(child_path)
-                elif child_chosen.get("kind") == "file":
+                elif child_kind == "file":
                     c_sha = str(child_chosen["sha256"])
                     c_blob = meta_dir / _BLOBS_DIR / c_sha
                     if not os.path.isfile(fs_path(c_blob)):
                         raise ValueError(f"saved blob {c_sha} for {child_rel!r} ({choose}) is missing")
-                    c_fd, c_tmp = tempfile.mkstemp(prefix=".nekopower-", suffix=".tmp", dir=fs_path(child_path.parent))
-                    os.close(c_fd)
-                    try:
-                        shutil.copyfile(fs_path(c_blob), c_tmp)
-                        if sys.platform != "win32" and "mode" in child_chosen:
-                            os.chmod(c_tmp, int(child_chosen["mode"]))
-                        os.replace(c_tmp, child_fs)
-                    except BaseException:
-                        with contextlib.suppress(OSError):
-                            if os.path.lexists(c_tmp):
-                                os.unlink(c_tmp)
-                        raise
+                    _atomic_copy_file(
+                        fs_path(c_blob),
+                        child_path,
+                        mode=int(child_chosen["mode"]) if "mode" in child_chosen else None,
+                    )
                     created.append(child_path)
-        except BaseException:
-            for c_path in reversed(created):
-                with contextlib.suppress(OSError):
-                    c_fs = fs_path(c_path)
-                    if os.path.islink(c_fs) or os.path.isfile(c_fs):
-                        os.remove(c_fs)
-                _prune_empty_parents(c_path.parent, stop_at=copy_path)
-            raise
-
-    if is_structural and info.get("conflict_copy") and chosen is None:
-        # Choosing the directory side of a structural file-vs-dir clash keeps the directory and any
-        # unowned user content in place, materializes any missing side children, removes the
-        # competing file sidecar, and settles its structural descendants.
-        _materialize_missing_children(structural_children)
-        _remove_sidecar(info.get("conflict_copy"))
-        to_pop.update(structural_children)
-    elif chosen is None:
-        if os.path.islink(target) or os.path.isfile(target):
-            os.remove(target)
-        _prune_empty_parents(target_path.parent, stop_at=copy_path)
-        _remove_sidecar(info.get("conflict_copy"))
-    elif isinstance(chosen, dict) and chosen.get("kind") in ("symlink", "file"):
-        # If replacing a structural directory with the competing file/symlink side, verify no
-        # unowned files exist under that directory BEFORE deleting any structural descendants.
-        removable_children: list[str] = []
-        if is_structural and info.get("conflict_copy") and os.path.isdir(target) and not is_dir_link(target_path):
-            removable_children = [
-                child_rel
-                for child_rel in structural_children
-                if isinstance(versions.get(child_rel), dict) and versions[child_rel].get(choose) is None
-            ]
-            allowed_rel = set(removable_children)
-            allowed_dirs = {up for child_rel in allowed_rel for up in _parents(child_rel)}
-            stack: list[tuple[Path, str]] = [(target_path, norm_rel)]
-            while stack:
-                cur_dir, cur_rel = stack.pop()
-                with os.scandir(fs_path(cur_dir)) as it:
-                    for entry_it in it:
-                        child_path = cur_dir / entry_it.name
-                        child_rel = f"{cur_rel}/{entry_it.name}"
-                        if entry_it.is_symlink() or is_dir_link(child_path):
-                            if child_rel not in allowed_rel:
-                                raise ValueError(
-                                    f"cannot replace directory {norm_rel!r} with a file while link {child_rel!r} exists"
-                                )
-                        elif entry_it.is_dir(follow_symlinks=False):
-                            if child_rel not in allowed_dirs:
-                                raise ValueError(
-                                    f"cannot replace directory {norm_rel!r} with a file while subdirectory {child_rel!r} exists"
-                                )
-                            stack.append((child_path, child_rel))
-                        elif child_rel not in allowed_rel:
-                            raise ValueError(
-                                f"cannot replace directory {norm_rel!r} with a file while unowned entry {child_rel!r} exists"
-                            )
-
-        def _move_target_aside() -> Path | None:
-            """Atomically rename an existing directory/entry at ``target`` aside so failure restores it intact."""
-            if not os.path.lexists(target):
-                return None
-            if is_dir_link(target_path):
-                remove_dir_link(target_path)
-                return None
-            if os.path.isdir(target) and not os.path.islink(target) and not (is_structural and info.get("conflict_copy")):
-                with os.scandir(target) as it:
-                    if any(True for _ in it):
-                        raise OSError(f"cannot replace non-empty directory {norm_rel!r}")
-            pending_root = meta_dir / _PENDING_DIR
-            pending_root.mkdir(parents=True, exist_ok=True)
-            staged = pending_root / f"resolve-bak-{uuid.uuid4().hex}"
-            try:
-                os.rename(target, fs_path(staged))
-                return staged
-            except OSError:
-                sibling = target_path.parent / f".nekopower-{uuid.uuid4().hex[:12]}.bak"
-                os.rename(target, fs_path(sibling))
-                return sibling
-
-        def _restore_staged(staged: Path | None) -> None:
-            if staged is None:
-                return
-            staged_fs = fs_path(staged)
-            if os.path.lexists(staged_fs) and not os.path.lexists(target):
-                with contextlib.suppress(OSError):
-                    os.rename(staged_fs, target)
-
-        def _cleanup_staged(staged: Path | None) -> None:
-            if staged is None:
-                return
-            staged_fs = fs_path(staged)
-            if not os.path.lexists(staged_fs):
-                return
-            with contextlib.suppress(OSError):
-                if os.path.isdir(staged_fs) and not os.path.islink(staged_fs):
-                    remove_tree_safe(staged)
                 else:
-                    os.unlink(staged_fs)
+                    raise ValueError(f"unsupported conflict entry for {child_rel!r}: {child_chosen!r}")
+        except BaseException:
+            _undo_created_children(created)
+            raise
+        return created
 
-        if chosen.get("kind") == "symlink":
-            os.makedirs(fs_path(target_path.parent), exist_ok=True)
-            staged_backup: Path | None = None
-            try:
-                staged_backup = _move_target_aside()
-                os.symlink(str(chosen["target"]), target)
-            except BaseException:
-                _restore_staged(staged_backup)
-                raise
-            _cleanup_staged(staged_backup)
-        else:
-            sha = str(chosen["sha256"])
-            blob = meta_dir / _BLOBS_DIR / sha
-            if not os.path.isfile(fs_path(blob)):
-                raise ValueError(f"saved blob {sha} for {norm_rel!r} ({choose}) is missing")
-            os.makedirs(fs_path(target_path.parent), exist_ok=True)
-            tmp_fd, tmp_fs = tempfile.mkstemp(prefix=".nekopower-", suffix=".tmp", dir=fs_path(target_path.parent))
-            os.close(tmp_fd)
-            staged_backup = None
-            try:
-                shutil.copyfile(fs_path(blob), tmp_fs)
-                if sys.platform != "win32" and "mode" in chosen:
-                    os.chmod(tmp_fs, int(chosen["mode"]))
-                if os.path.lexists(target) and (os.path.islink(target) or os.path.isdir(target)):
-                    staged_backup = _move_target_aside()
-                os.replace(tmp_fs, target)
-            except BaseException:
-                with contextlib.suppress(OSError):
-                    if os.path.lexists(tmp_fs):
-                        os.unlink(tmp_fs)
-                _restore_staged(staged_backup)
-                raise
-            _cleanup_staged(staged_backup)
-        _remove_sidecar(info.get("conflict_copy"))
-        to_pop.update(removable_children)
-        if structural_parent:
-            parent_info = entries.get(structural_parent)
-            parent_versions = versions.get(structural_parent)
-            if (
-                isinstance(parent_info, dict)
-                and isinstance(parent_versions, dict)
-                and parent_versions.get(choose) is None
-            ):
-                siblings = [
-                    sib_rel
-                    for sib_rel, sib_info in sorted(entries.items())
-                    if isinstance(sib_info, dict)
-                    and sib_info.get("structural_parent") == structural_parent
-                    and sib_rel != norm_rel
+    staged_backup: Path | None = None
+    staged_sidecars: list[tuple[Path, Path]] = []
+    created_children: list[Path] = []
+    replaced_target = False
+    try:
+        if is_structural and info.get("conflict_copy") and chosen is None:
+            # Choosing the directory side of a structural file-vs-dir clash keeps the directory and any
+            # unowned user content in place, materializes any missing side children, removes the
+            # competing file sidecar, and settles its structural descendants.
+            if os.path.lexists(target) and (not os.path.isdir(target) or is_dir_link(target_path)):
+                raise ValueError(f"cannot settle structural conflict: {norm_rel!r} is not a directory")
+            created_children.extend(_materialize_missing_children(structural_children))
+            staged_sc = _stage_sidecar(info.get("conflict_copy"))
+            if staged_sc is not None:
+                staged_sidecars.append(staged_sc)
+            to_pop.update(structural_children)
+        elif chosen is None:
+            if os.path.islink(target) or os.path.isfile(target):
+                staged_backup = _move_target_aside(allow_nonempty_dir=False)
+            _prune_empty_parents(target_path.parent, stop_at=copy_path)
+            staged_sc = _stage_sidecar(info.get("conflict_copy"))
+            if staged_sc is not None:
+                staged_sidecars.append(staged_sc)
+        elif isinstance(chosen, dict) and chosen.get("kind") in ("symlink", "file"):
+            # If replacing a structural directory with the competing file/symlink side, verify no
+            # unowned files exist under that directory BEFORE moving anything aside.
+            removable_children: list[str] = []
+            if is_structural and info.get("conflict_copy") and os.path.isdir(target) and not is_dir_link(target_path):
+                removable_children = [
+                    child_rel
+                    for child_rel in structural_children
+                    if isinstance(versions.get(child_rel), dict) and versions[child_rel].get(choose) is None
                 ]
-                _materialize_missing_children(siblings)
-                _remove_sidecar(parent_info.get("conflict_copy"))
-                to_pop.add(structural_parent)
-                to_pop.update(siblings)
-    else:
-        raise ValueError(f"unsupported conflict entry for {norm_rel!r}: {chosen!r}")
-    for key in to_pop:
-        entries.pop(key, None)
-    if entries:
-        _atomic_write_json(unresolved_file, {"entries": entries})
-    else:
-        with contextlib.suppress(FileNotFoundError):
-            os.unlink(fs_path(unresolved_file))
+                allowed_rel = set(removable_children)
+                allowed_dirs = {up for child_rel in allowed_rel for up in _parents(child_rel)}
+                stack: list[tuple[Path, str]] = [(target_path, norm_rel)]
+                while stack:
+                    cur_dir, cur_rel = stack.pop()
+                    with os.scandir(fs_path(cur_dir)) as it:
+                        for entry_it in it:
+                            child_path = cur_dir / entry_it.name
+                            child_rel = f"{cur_rel}/{entry_it.name}"
+                            if entry_it.is_symlink() or is_dir_link(child_path):
+                                if child_rel not in allowed_rel:
+                                    raise ValueError(
+                                        f"cannot replace directory {norm_rel!r} with a file while link {child_rel!r} exists"
+                                    )
+                            elif entry_it.is_dir(follow_symlinks=False):
+                                if child_rel not in allowed_dirs:
+                                    raise ValueError(
+                                        f"cannot replace directory {norm_rel!r} with a file while subdirectory {child_rel!r} exists"
+                                    )
+                                stack.append((child_path, child_rel))
+                            elif child_rel not in allowed_rel:
+                                raise ValueError(
+                                    f"cannot replace directory {norm_rel!r} with a file while unowned entry {child_rel!r} exists"
+                                )
+
+            allow_structural_dir = bool(is_structural and info.get("conflict_copy"))
+            if chosen.get("kind") == "symlink":
+                os.makedirs(fs_path(target_path.parent), exist_ok=True)
+                staged_backup = _move_target_aside(allow_nonempty_dir=allow_structural_dir)
+                os.symlink(str(chosen["target"]), target)
+                replaced_target = True
+            else:
+                sha = str(chosen["sha256"])
+                blob = meta_dir / _BLOBS_DIR / sha
+                if not os.path.isfile(fs_path(blob)):
+                    raise ValueError(f"saved blob {sha} for {norm_rel!r} ({choose}) is missing")
+                os.makedirs(fs_path(target_path.parent), exist_ok=True)
+                tmp_fd, tmp_fs = tempfile.mkstemp(prefix=".nekopower-", suffix=".tmp", dir=fs_path(target_path.parent))
+                os.close(tmp_fd)
+                try:
+                    shutil.copyfile(fs_path(blob), tmp_fs)
+                    if sys.platform != "win32" and "mode" in chosen:
+                        os.chmod(tmp_fs, int(chosen["mode"]))
+                    if os.path.lexists(target):
+                        staged_backup = _move_target_aside(allow_nonempty_dir=allow_structural_dir)
+                    os.replace(tmp_fs, target)
+                    replaced_target = True
+                except BaseException:
+                    with contextlib.suppress(OSError):
+                        if os.path.lexists(tmp_fs):
+                            os.unlink(tmp_fs)
+                    raise
+            to_pop.update(removable_children)
+            sidecars_to_stage: list[Any] = [info.get("conflict_copy")]
+            if structural_parent:
+                parent_info = entries.get(structural_parent)
+                parent_versions = versions.get(structural_parent)
+                if (
+                    isinstance(parent_info, dict)
+                    and isinstance(parent_versions, dict)
+                    and parent_versions.get(choose) is None
+                ):
+                    siblings = [
+                        sib_rel
+                        for sib_rel, sib_info in sorted(entries.items())
+                        if isinstance(sib_info, dict)
+                        and sib_info.get("structural_parent") == structural_parent
+                        and sib_rel != norm_rel
+                    ]
+                    created_children.extend(_materialize_missing_children(siblings))
+                    sidecars_to_stage.append(parent_info.get("conflict_copy"))
+                    to_pop.add(structural_parent)
+                    to_pop.update(siblings)
+            for sc_rel in sidecars_to_stage:
+                staged_sc = _stage_sidecar(sc_rel)
+                if staged_sc is not None:
+                    staged_sidecars.append(staged_sc)
+        else:
+            raise ValueError(f"unsupported conflict entry for {norm_rel!r}: {chosen!r}")
+
+        for key in to_pop:
+            entries.pop(key, None)
+        if entries:
+            _atomic_write_json(unresolved_file, {"entries": entries})
+        else:
+            with contextlib.suppress(FileNotFoundError):
+                os.unlink(fs_path(unresolved_file))
+    except BaseException as exc:
+        if created_children:
+            _undo_created_children(created_children)
+        for orig_sc, staged_sc in reversed(staged_sidecars):
+            if not _restore_staged_path(orig_sc, staged_sc) and os.path.lexists(fs_path(staged_sc)):
+                exc.add_note(f"conflict resolution failed; sidecar backup kept at {staged_sc}")
+        if staged_backup is not None:
+            if replaced_target and os.path.lexists(target):
+                with contextlib.suppress(OSError):
+                    if is_dir_link(target_path):
+                        remove_dir_link(target_path)
+                    elif os.path.islink(target) or os.path.isfile(target):
+                        os.unlink(target)
+            if not _restore_staged_path(target_path, staged_backup) and os.path.lexists(fs_path(staged_backup)):
+                exc.add_note(f"conflict resolution failed; original target backup kept at {staged_backup}")
+        raise
+
+    # Commit point reached: unresolved.json is durably updated; clean up staged backups now.
+    _cleanup_staged(staged_backup)
+    for _orig_sc, staged_sc in staged_sidecars:
+        _cleanup_staged(staged_sc)
