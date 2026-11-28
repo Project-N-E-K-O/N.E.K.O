@@ -19,13 +19,10 @@ from main_logic.voice_input.activation import (
     OutputCommit,
     OutputOrigin,
 )
-from main_logic.voice_input.preview import preview_isolation_registry
-from .voice_readiness import VoiceReadinessControl
 from main_logic.voice_input.wake_word.transcript import _WakeNameCorrection
 from main_logic.voice_turn.contracts import PreserveUnsentPrefix
 from main_logic.voice_input.activation.wiring import VoiceSessionActivationRouteContext
 from main_logic.voice_input.interception import (
-    ActiveSessionInterceptionBridge,
     InterceptionDecision,
     InterceptionInstallationState,
     InterceptionResult,
@@ -54,8 +51,10 @@ if TYPE_CHECKING:
 
 
 async def _handle_voice_identity_control(self, message: dict, *, connection_id: str) -> dict:
+    from . import asr_runtime as _asr_facade
+
     self._ensure_asr_runtime_state()
-    return await VoiceReadinessControl.handle(self, message, connection_id=connection_id)
+    return await _asr_facade.VoiceReadinessControl.handle(self, message, connection_id=connection_id)
 
 
 async def set_voice_input_suppressed(
@@ -158,7 +157,9 @@ async def set_active_session_interception_factory(
             installation.state = InterceptionInstallationState.INSTALLED
         return True
     try:
-        self._active_session_interception_bridge = ActiveSessionInterceptionBridge(
+        from . import asr_runtime as _asr_facade
+
+        self._active_session_interception_bridge = _asr_facade.ActiveSessionInterceptionBridge(
             factory,
             required=interception_required,
             # Once ASR delivery owns a capture, failures end that capture;
@@ -1145,7 +1146,7 @@ async def _route_voice_session_activation_output(
     from . import asr_runtime as _asr_facade
 
     if (
-        preview_isolation_registry.is_manager_isolated(self)
+        _asr_facade.preview_isolation_registry.is_manager_isolated(self)
         or frame.generation != generation
         or self._capture_voice_session_activation_generation() != generation
     ):

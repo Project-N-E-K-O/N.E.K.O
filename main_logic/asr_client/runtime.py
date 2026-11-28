@@ -338,6 +338,7 @@ class IndependentAsrRuntime:
         *,
         activation_generation: str,
     ) -> bool:
+        """Hot-replace Owner verification without restarting independent ASR."""
         return await _runtime_speaker.set_speaker_verifier_factory(self, factory, activation_generation=activation_generation)
 
     async def _set_speaker_verifier_factory_locked(
@@ -354,6 +355,7 @@ class IndependentAsrRuntime:
         *,
         activation_generation: str,
     ) -> bool:
+        """Schedule one advisory rejection while retaining task ownership."""
         return _runtime_speaker.request_speaker_candidate_rejection(self, candidate, activation_generation=activation_generation)
 
     def _mark_speaker_verifier_degraded(self) -> None:
@@ -1687,6 +1689,7 @@ class IndependentAsrRuntime:
     def invalidate_protected_prefix(
         self, prefix: PreserveUnsentPrefix, *, stop: bool = True,
     ) -> bool:
+        """Synchronously fence a revoked batch before asynchronous transport close."""
         return _runtime_detector.invalidate_protected_prefix(self, prefix, stop=stop)
 
     async def _wait_for_prefix_capacity(
@@ -1698,9 +1701,17 @@ class IndependentAsrRuntime:
     async def discontinue_input(
         self, *, ingress_token: VoiceIngressToken, deadline: float,
     ) -> None:
+        """Apply an explicit input hole/end without fabricating VAD silence.
+
+        Manual endpointing can seal the accepted prefix and keep its final.
+        Provider-VAD routes must supply a real boundary capability before they
+        can support this operation; their no-op activity hint is insufficient.
+        The Core writer serializes this operation with subsequent input.
+        """
         return await _runtime_detector.discontinue_input(self, ingress_token=ingress_token, deadline=deadline)
 
     async def wait_input_settled(self, *, ingress_token: VoiceIngressToken, deadline: float) -> None:
+        """Join an explicitly ended input's final before its lease is revoked."""
         return await _runtime_detector.wait_input_settled(self, ingress_token=ingress_token, deadline=deadline)
 
     async def submit(

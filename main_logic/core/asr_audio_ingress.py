@@ -15,7 +15,6 @@ import struct
 from dataclasses import replace
 from websockets import exceptions as web_exceptions
 from main_logic.voice_input.activation import ActivationDecision, ActivationState, AudioFrame, OutputCommit
-from main_logic.voice_input.preview import preview_isolation_registry
 from main_logic.voice_turn.contracts import AsrStatusEvent, AsrSubmitStatus
 from main_logic.voice_turn.audio_input import ProcessedVoiceFrame
 from main_logic.voice_input.activation.wiring import VoiceSessionActivationRouteContext
@@ -23,6 +22,7 @@ from main_logic.voice_input.interception import InterceptionDeliveryStage
 
 if TYPE_CHECKING:
     from typing import Callable, Collection
+    from main_logic.voice_turn.audio_input import VoiceInputAudioPipeline
     from main_logic.voice_turn.contracts import PreserveUnsentPrefix, VoiceIngressToken, VoiceTurnToken
     from main_logic.voice_turn.activity_evidence import RnnoiseEvidence
     from main_logic.voice_input.interception import ActiveSessionInterceptionBridge
@@ -999,7 +999,7 @@ async def _route_microphone_audio(
 ) -> bool:
     from . import asr_runtime as _asr_facade
 
-    if preview_isolation_registry.is_manager_isolated(self):
+    if _asr_facade.preview_isolation_registry.is_manager_isolated(self):
         return True
     if os.environ.get("NEKO_VOICE_REGRESSION_TRACE") == "1":
         self._voice_regression_trace_frames = (

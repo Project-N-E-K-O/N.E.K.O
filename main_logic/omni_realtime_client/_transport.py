@@ -17,9 +17,14 @@
 Domain methods are split across internal mixins (``_transport_ingress``,
 ``_transport_media``, ``_transport_lifecycle``) composed into ``_TransportMixin``.
 Extracted mixins resolve patchable module symbols lazily via function-local
-``from . import _transport as _transport_facade`` imports so monkeypatches on
-``main_logic.omni_realtime_client._transport`` remain effective without creating
-circular top-level imports.
+``from . import _transport as _transport_facade`` imports (including
+``OMNI_WS_FRAME_LIMIT_BYTES``, ``_TransportMixin._WS_FRAME_LIMIT``,
+``IMAGE_IDLE_RATE_MULTIPLIER``, ``NATIVE_IMAGE_MIN_INTERVAL``,
+``VISION_ANALYSIS_MAX_TOKENS``, ``calculate_text_similarity``,
+``schedule_conversation_fact_observed_best_effort``, ``time``, ``uuid``,
+``websockets``, and ``logger``) so monkeypatches on
+``main_logic.omni_realtime_client._transport`` remain effective without
+creating circular top-level imports.
 """
 
 from ._shared import (

@@ -19,7 +19,7 @@ Patchable symbols on ``_transport`` are resolved lazily via function-local
 ``from . import _transport as _transport_facade`` imports.
 """
 
-from ._shared import base64, time
+from ._shared import base64
 
 
 class _TransportIngressMixin:
@@ -444,6 +444,8 @@ class _TransportIngressMixin:
         ordinary microphone path deliberately keeps the BASE return value of
         ``None`` even when the transport reports a definitive result.
         """
+        from . import _transport as _transport_facade
+
         # Return immediately after fatal errors.
         if self._fatal_error_occurred:
             return False if require_output_commit else None
@@ -451,7 +453,7 @@ class _TransportIngressMixin:
         audio_timeline_at = (
             float(captured_at)
             if isinstance(captured_at, (int, float)) and captured_at > 0
-            else time.time()
+            else _transport_facade.time.time()
         )
 
         # Local volume detection uses raw-input RMS, preventing mistaken buffer clearing during VAD delay.
@@ -504,7 +506,7 @@ class _TransportIngressMixin:
         async with self._ensure_turn_admission_lock():
             if self._fatal_error_occurred:
                 return False
-            admitted_at = time.time()
+            admitted_at = _transport_facade.time.time()
 
             # Unified VAD update (priority: server VAD > RNNoise > RMS).
             if (

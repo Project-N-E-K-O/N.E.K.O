@@ -1083,6 +1083,29 @@ def test_run_flags_asr_layering_violations_in_runtime_helper_modules(
     assert "IndependentAsrRuntime must not access Core attribute self.session" in messages
 
 
+@pytest.mark.unit
+def test_def_time_facade_reads_flags_top_level_owner_function_defaults(
+    contract_checker,
+) -> None:
+    import ast
+
+    bad_tree = ast.parse(
+        "from main_logic import core as _core_facade\n"
+        "def helper(value=_core_facade.target):\n"
+        "    return value\n"
+    )
+    ok_tree = ast.parse(
+        "from main_logic import core as _core_facade\n"
+        "def helper():\n"
+        "    return _core_facade.target\n"
+    )
+    bad_aliases = contract_checker.module_alias_paths(bad_tree, "main_logic.core")
+    ok_aliases = contract_checker.module_alias_paths(ok_tree, "main_logic.core")
+
+    assert contract_checker.def_time_facade_reads(bad_tree, bad_aliases, "target") == [(2, 17)]
+    assert contract_checker.def_time_facade_reads(ok_tree, ok_aliases, "target") == []
+
+
 def _chokepoint_core_dir(tmp_path: Path, probe_source: str) -> Path:
     """A minimal core package: the canonical chokepoint plus one probe module."""
 

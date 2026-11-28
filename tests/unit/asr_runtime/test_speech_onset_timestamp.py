@@ -65,7 +65,7 @@ def test_speech_onset_is_stamped_at_the_transition_not_after_delivery() -> None:
                 f"SPEECH_CONFIRMED, so its caller must stamp the onset; got: "
                 f"{window!r}"
             )
-    transition = "lifecycle.transition(VoiceLifecycleEvent.SPEECH_CONFIRMED)"
+    transition = ".transition(VoiceLifecycleEvent.SPEECH_CONFIRMED)"
     stamp = "self._asr_turn_onset_at ="
     sites = [i for i, line in enumerate(source) if transition in line]
 

@@ -19,16 +19,7 @@ Patchable symbols on ``_transport`` are resolved lazily via function-local
 ``from . import _transport as _transport_facade`` imports.
 """
 
-from ._shared import (
-    Any,
-    Callable,
-    _IMAGE_ANALYSIS_PENDING_DESCRIPTION,
-    asyncio,
-    calculate_text_similarity,
-    json,
-    time,
-    uuid,
-)
+from ._shared import Any, Callable, _IMAGE_ANALYSIS_PENDING_DESCRIPTION, asyncio, json
 from ._protocol_capabilities import _response_id_text
 
 _ATTACHED_TRANSPORT = object()
@@ -49,7 +40,7 @@ class _TransportLifecycleMixin:
         # Compare similarity against recent replies.
         high_similarity_count = 0
         for recent in self._recent_responses:
-            similarity = calculate_text_similarity(response, recent)
+            similarity = _transport_facade.calculate_text_similarity(response, recent)
             if similarity >= self._repetition_threshold:
                 high_similarity_count += 1
 
@@ -310,7 +301,7 @@ class _TransportLifecycleMixin:
                 "turn_id": observation.get("turn_id"),
                 "character": self.lanlan_name, "text": None,
                 "origin": observation["origin"], "audio_expected": None,
-                "text_state": "closed", "close_reason": reason, "occurred_at": time.time(),
+                "text_state": "closed", "close_reason": reason, "occurred_at": _transport_facade.time.time(),
             },
         )
 
@@ -346,6 +337,8 @@ class _TransportLifecycleMixin:
 
     def _begin_response_lifecycle(self, response_id: Any) -> None:
         """Apply the host-side state shared by all accepted start evidence."""
+        from . import _transport as _transport_facade
+
 
         # Supersession ends the observation, but does not prove cancellation.
         self._close_realtime_conversation_observation("unknown")
@@ -367,7 +360,7 @@ class _TransportLifecycleMixin:
         elif source in ("external_asr", "external_asr_multimodal"):
             origin = {"kind": "user_interaction", "is_proactive": False, "plugin_id": None, "task_id": None}
         self._realtime_conversation_observation = ({
-            "reply_id": uuid.uuid4().hex, "origin": origin,
+            "reply_id": _transport_facade.uuid.uuid4().hex, "origin": origin,
             "started": False, "closed": False, "lifecycle": "realtime",
         } if response_id else None)
         self._is_responding = True

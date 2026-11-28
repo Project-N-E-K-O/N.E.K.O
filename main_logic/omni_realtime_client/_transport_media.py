@@ -23,18 +23,13 @@ from ._shared import (
     Any,
     Callable,
     Dict,
-    IMAGE_IDLE_RATE_MULTIPLIER,
     ImageStageResult,
-    NATIVE_IMAGE_MIN_INTERVAL,
     Optional,
     VisualDeliveryMode,
-    VISION_ANALYSIS_MAX_TOKENS,
     _IMAGE_ANALYSIS_PENDING_DESCRIPTION,
     asyncio,
     base64,
     json,
-    time,
-    uuid,
 )
 
 
@@ -225,7 +220,7 @@ class _TransportMediaMixin:
 
             description = await analyze_image_with_vision_model(
                 image_b64=image_b64,
-                max_completion_tokens=VISION_ANALYSIS_MAX_TOKENS
+                max_completion_tokens=_transport_facade.VISION_ANALYSIS_MAX_TOKENS
             )
 
             if (
@@ -370,6 +365,8 @@ class _TransportMediaMixin:
         fences any in-flight ``prompt_ephemeral`` snapshot: a late visual
         rejection can no longer re-arm the discarded frame.
         """
+        from . import _transport as _transport_facade
+
 
         self._visual_context_discard_epoch = (
             getattr(self, "_visual_context_discard_epoch", 0) + 1
@@ -381,7 +378,7 @@ class _TransportMediaMixin:
         # Frames still validating when consent was revoked carry an earlier
         # ingress time; this floor makes stage_multimodal_frame and
         # stream_image drop them.
-        self._visual_context_discard_at = time.monotonic()
+        self._visual_context_discard_at = _transport_facade.time.monotonic()
         self._latest_image_captured_at = self._visual_context_discard_at
         self._latest_image_source = "unknown"
         self._latest_image_request_id = None
@@ -401,6 +398,8 @@ class _TransportMediaMixin:
         captured_at: float | None = None,
     ) -> ImageStageResult:
         """Cache a raw frame without sending it or invoking image analysis."""
+        from . import _transport as _transport_facade
+
 
         from utils.screenshot_utils import MAX_BASE64_SIZE
 
@@ -427,7 +426,7 @@ class _TransportMediaMixin:
         )
         has_ingress_order = isinstance(captured_at, (int, float))
         frame_captured_at = (
-            float(captured_at) if has_ingress_order else time.monotonic()
+            float(captured_at) if has_ingress_order else _transport_facade.time.monotonic()
         )
         # Compare against the last discard too: a visual-route switch resets
         # the cache ordering time, which must not readmit frames captured
@@ -477,10 +476,10 @@ class _TransportMediaMixin:
         from . import _transport as _transport_facade
 
 
-        now = time.time()
+        now = _transport_facade.time.time()
         if not isinstance(captured_at, (int, float)):
             return now
-        age = time.monotonic() - float(captured_at)
+        age = _transport_facade.time.monotonic() - float(captured_at)
         if not 0.0 <= age <= _transport_facade._FRAME_BUS_MAX_CAPTURE_AGE_SECONDS:
             return now
         return now - age
@@ -803,7 +802,7 @@ class _TransportMediaMixin:
                         getattr(self, "_latest_image_generation", 0) + 1
                     )
                     self._latest_image_b64 = image_b64
-                    self._latest_image_captured_at = time.monotonic()
+                    self._latest_image_captured_at = _transport_facade.time.monotonic()
                     self._latest_image_source = str(source or "unknown")
                     self._latest_image_request_id = request_id
                     self._proactive_image_consumed = False
@@ -836,7 +835,7 @@ class _TransportMediaMixin:
                     getattr(self, "_latest_image_generation", 0) + 1
                 )
                 self._latest_image_b64 = image_b64
-                self._latest_image_captured_at = time.monotonic()
+                self._latest_image_captured_at = _transport_facade.time.monotonic()
                 self._latest_image_source = str(source or "unknown")
                 self._latest_image_request_id = request_id
                 self._proactive_image_consumed = False
@@ -846,12 +845,12 @@ class _TransportMediaMixin:
             # so it's never silently dropped. The timestamp is updated only
             # after the provider confirms that the frame was sent.
             if self._supports_native_image:
-                current_time = time.time()
+                current_time = _transport_facade.time.time()
                 if not bypass_rate_limit:
                     elapsed = current_time - self._last_native_image_time
-                    min_interval = NATIVE_IMAGE_MIN_INTERVAL
+                    min_interval = _transport_facade.NATIVE_IMAGE_MIN_INTERVAL
                     if not self._client_vad_active:
-                        min_interval *= IMAGE_IDLE_RATE_MULTIPLIER
+                        min_interval *= _transport_facade.IMAGE_IDLE_RATE_MULTIPLIER
                     if elapsed < min_interval:
                         # Skip this image frame due to rate limiting
                         return ImageStageResult(
@@ -924,7 +923,7 @@ class _TransportMediaMixin:
                 )
 
             if on_rejected is not None and self._supports_native_image:
-                event_id = event_id or f"event_callback_image_{uuid.uuid4().hex}"
+                event_id = event_id or f"event_callback_image_{_transport_facade.uuid.uuid4().hex}"
                 rejection_event_id = event_id
                 self._inject_rejection_handlers[event_id] = on_rejected
                 self._fire_task(

@@ -853,46 +853,61 @@ def owner_module_reads(tree: ast.Module, alias_paths: dict[str, str], owner_info
     return sites
 
 
-def def_time_facade_reads(tree: ast.Module, alias_paths: dict[str, str], attr: str):
-    """(line, col) of facade reads of ``attr`` evaluated at class-creation.
+def _func_def_time_nodes(stmt: ast.FunctionDef | ast.AsyncFunctionDef) -> list[ast.AST]:
+    """Sub-expressions of a function definition evaluated when the def runs."""
+    a = stmt.args
+    nodes: list[ast.AST] = list(stmt.decorator_list)
+    nodes += [d for d in a.defaults if d is not None]
+    nodes += [d for d in a.kw_defaults if d is not None]
+    for arg in (
+        a.posonlyargs
+        + a.args
+        + a.kwonlyargs
+        + ([a.vararg] if a.vararg else [])
+        + ([a.kwarg] if a.kwarg else [])
+    ):
+        if arg.annotation is not None:
+            nodes.append(arg.annotation)
+    if stmt.returns is not None:
+        nodes.append(stmt.returns)
+    return nodes
 
-    Class decorators, method decorators, defaults, evaluated annotations and
-    class-level constant values run ONCE at import time; a facade read there
-    (attribute ``_core_facade.<attr>`` or ``getattr(_core_facade, "<attr>")``)
-    freezes the value, so later facade patches no longer reach it — the read
-    must live in the method body.
+
+def def_time_facade_reads(tree: ast.Module, alias_paths: dict[str, str], attr: str):
+    """(line, col) of facade reads of ``attr`` evaluated at import/class-creation.
+
+    Class decorators, method/top-level function decorators, defaults, evaluated
+    annotations and class-level constant values run ONCE at import time; a
+    facade read there (attribute ``_core_facade.<attr>`` or
+    ``getattr(_core_facade, "<attr>")``) freezes the value, so later facade
+    patches no longer reach it — the read must live in the function body.
     """
+    def_time_nodes: list[ast.AST] = []
+    for top_stmt in tree.body:
+        if isinstance(top_stmt, ast.ClassDef):
+            def_time_nodes.extend(top_stmt.decorator_list)
+            for stmt in top_stmt.body:
+                if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+                    def_time_nodes.extend(_func_def_time_nodes(stmt))
+                elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
+                    # Class-level constants (allowed in manager.py) evaluate at
+                    # class creation too — a facade read there freezes the value.
+                    if stmt.value is not None:
+                        def_time_nodes.append(stmt.value)
+        elif isinstance(top_stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
+            def_time_nodes.extend(_func_def_time_nodes(top_stmt))
     sites = []
-    for klass in (n for n in tree.body if isinstance(n, ast.ClassDef)):
-        def_time_nodes = list(klass.decorator_list)  # the class's own decorators
-        for stmt in klass.body:
-            if isinstance(stmt, (ast.FunctionDef, ast.AsyncFunctionDef)):
-                a = stmt.args
-                def_time_nodes += stmt.decorator_list
-                def_time_nodes += [d for d in a.defaults if d is not None]
-                def_time_nodes += [d for d in a.kw_defaults if d is not None]
-                for arg in (a.posonlyargs + a.args + a.kwonlyargs
-                            + ([a.vararg] if a.vararg else []) + ([a.kwarg] if a.kwarg else [])):
-                    if arg.annotation is not None:
-                        def_time_nodes.append(arg.annotation)
-                if stmt.returns is not None:
-                    def_time_nodes.append(stmt.returns)
-            elif isinstance(stmt, (ast.Assign, ast.AnnAssign)):
-                # Class-level constants (allowed in manager.py) evaluate at
-                # class creation too — a facade read there freezes the value.
-                if stmt.value is not None:
-                    def_time_nodes.append(stmt.value)
-        for sub in def_time_nodes:
-            for node in ast.walk(sub):
-                chain = None
-                if isinstance(node, ast.Attribute) and node.attr == attr:
-                    chain = attr_value_chain(node)
-                elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
-                      and node.func.id == "getattr" and len(node.args) >= 2
-                      and isinstance(node.args[1], ast.Constant) and node.args[1].value == attr):
-                    chain = dotted_node_path(node.args[0])
-                if chain and resolve_chain(chain, alias_paths) == "main_logic.core":
-                    sites.append((node.lineno, node.col_offset))
+    for sub in def_time_nodes:
+        for node in ast.walk(sub):
+            chain = None
+            if isinstance(node, ast.Attribute) and node.attr == attr:
+                chain = attr_value_chain(node)
+            elif (isinstance(node, ast.Call) and isinstance(node.func, ast.Name)
+                  and node.func.id == "getattr" and len(node.args) >= 2
+                  and isinstance(node.args[1], ast.Constant) and node.args[1].value == attr):
+                chain = dotted_node_path(node.args[0])
+            if chain and resolve_chain(chain, alias_paths) == "main_logic.core":
+                sites.append((node.lineno, node.col_offset))
     return sites
 
 

@@ -1127,6 +1127,7 @@ class AsrRuntimeMixin:
         *,
         suppressed: bool,
     ) -> None:
+        """Apply an application-level PCM gate without becoming a consumer."""
         return await _asr_activation.set_voice_input_suppressed(self, reason, suppressed=suppressed)
 
     async def set_speaker_verifier_factory(
@@ -1135,6 +1136,7 @@ class AsrRuntimeMixin:
         *,
         activation_generation: str,
     ) -> bool | VoiceIdentityActivationResult:
+        """Update future and active independent-ASR speaker verification."""
         return await _asr_activation.set_speaker_verifier_factory(self, factory, activation_generation=activation_generation)
 
     async def set_active_session_interception_factory(
@@ -1144,12 +1146,34 @@ class AsrRuntimeMixin:
         interception_required: bool = True,
         installation: InterceptionInstallation | None = None,
     ) -> bool:
+        """Install the fail-closed ACTIVE-session PCM interception bridge.
+
+        The factory is deliberately separate from Owner activation and from
+        endpointing's advisory speaker shadow.  A configured bridge is the
+        only path that may release ACTIVE PCM to either ASR route.  Replacing
+        it retires the previous session runtime before the new factory can
+        observe audio.
+        """
         return await _asr_activation.set_active_session_interception_factory(self, factory, interception_required=interception_required, installation=installation)
 
     def require_active_session_interception(self) -> int:
+        """Synchronously revoke the current interception authority.
+
+        App lifecycle code calls this before replacing profile/model
+        authority.  Clearing the bridge and setting the policy bit happen
+        before the next audio frame can be accepted; retirement of the old
+        session runtime is scheduled separately and therefore cannot reopen
+        the raw outlet while an async close is pending.
+        """
         return _asr_activation.require_active_session_interception(self)
 
     def active_session_interception_policy_token(self) -> int:
+        """Read the explicit revocation fence, separate from runtime retirement.
+
+        Bridge replacement and temporary route invalidation do not grant or
+        revoke application authority. Both synchronous authority-require
+        interfaces advance this token before they revoke output.
+        """
         return _asr_activation.active_session_interception_policy_token(self)
 
     async def _intercept_active_session_frame(
@@ -1165,9 +1189,18 @@ class AsrRuntimeMixin:
         *,
         activation_generation: str,
     ) -> int:
+        """Synchronously close microphone output while authority is replaced.
+
+        This operation only tightens the common PCM gate.  It deliberately has
+        no await so a newer required policy can invalidate an older factory
+        replacement even while that replacement is waiting on a session lock.
+        Reopening the route remains the responsibility of the serialized async
+        setter below.
+        """
         return _asr_activation.require_voice_session_activation(self, activation_generation=activation_generation)
 
     def voice_session_activation_policy_token(self) -> int:
+        """Return the synchronous fence required by an async authority write."""
         return _asr_activation.voice_session_activation_policy_token(self)
 
     async def set_voice_session_activation_factory(
@@ -1178,6 +1211,7 @@ class AsrRuntimeMixin:
         activation_required: bool = False,
         expected_policy_revision: int | None = None,
     ) -> VoiceIdentityActivationResult:
+        """Replace the Owner activation authority for future microphone PCM."""
         return await _asr_activation.set_voice_session_activation_factory(self, factory, activation_generation=activation_generation, activation_required=activation_required, expected_policy_revision=expected_policy_revision)
 
     def _capture_voice_session_activation_generation(
@@ -2223,6 +2257,11 @@ class AsrRuntimeMixin:
         self, *, generation: ActivationGeneration,
         context: VoiceSessionActivationRouteContext,
     ) -> OutputCommit:
+        """Explicit normal capture end, before permission/route revocation.
+
+        The caller first stops capture and drains the activation writer. Mute,
+        cancellation and authority replacement use immediate retirement instead.
+        """
         return await _asr_activation.finish_active_session_interception(self, generation=generation, context=context)
 
     async def _finish_normal_microphone_capture(self) -> bool:
