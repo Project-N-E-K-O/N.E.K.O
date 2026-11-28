@@ -132,6 +132,18 @@ def test_shard_markers_match_the_workflows():
     assert set(re.findall(r"not (\w+)", expr)) == set(sel.SHARD_MARKERS)
 
 
+def test_xdist_shards_do_not_restart_crashed_workers():
+    # Windows has only pytest-timeout's thread method, which ends the worker;
+    # a replacement worker would run the hung test's file again. The crash
+    # guard (tests/xdist_crash_guard.py) only acts when restarts are off.
+    workflow = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))
+    matrix = workflow["jobs"]["python-shard"]["strategy"]["matrix"]["include"]
+    parallel = [entry for entry in matrix if not re.search(r"(^| )-n 0( |$)", entry["pytest_args"])]
+    assert {entry["marker"] for entry in parallel} == {"unit_fast", "runtime"}
+    for entry in parallel:
+        assert "--max-worker-restart 0" in entry["pytest_args"], entry["name"]
+
+
 def test_shard_job_runs_only_the_selection_with_the_marker_filter():
     workflow = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))
     steps = workflow["jobs"]["python-shard"]["steps"]
