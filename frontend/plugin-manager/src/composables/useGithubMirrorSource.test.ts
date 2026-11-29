@@ -180,6 +180,27 @@ describe('server download preferences', () => {
     expect(mirror.specifiedPypiSourceId.value).toBe('pypi-ustc')
   })
 
+  it('blocks installation when the resend after an unreadable setting fails too', async () => {
+    const unreadable = {
+      ok: false,
+      status: 503,
+      json: async () => ({ detail: { code: 'download_preferences_unreadable' } }),
+    } as Response
+    vi.mocked(fetchBridge)
+      .mockResolvedValueOnce(reply(preferences))
+      .mockResolvedValueOnce(unreadable)
+      .mockResolvedValue(null)
+    const mirror = await loadComposable()
+
+    mirror.setMode('direct')
+
+    // Neither readable nor writable: as on main, a setting that cannot be
+    // saved stops the install.
+    await expect(mirror.ensureDownloadPreferences()).rejects.toThrow('download_preferences_save_failed')
+    expect(mirror.saveFailed.value).toBe(true)
+    expect(putBodies()[1]).toEqual({ mode: 'direct', specified_source_id: 'gh-proxy-com', specified_pypi_source_id: 'pypi-tuna' })
+  })
+
   it('still blocks installation on any other 503', async () => {
     const unavailable = { ok: false, status: 503, json: async () => ({ detail: 'busy' }) } as Response
     vi.mocked(fetchBridge).mockResolvedValueOnce(reply(preferences)).mockResolvedValue(unavailable)
