@@ -515,10 +515,11 @@ class CallbacksMixin:
         does not ask again.
 
         The web search asks with plugin entries set to be asked about.
-        ``hand_over`` and ``start_team`` ask before a task agent that
-        changes files is opened: the tool is gone through up to what it
-        asks and no further (``ahead``), and whatever else is wrong with
-        the call, the call says.
+        ``hand_over`` and ``start_team`` ask before a new member is
+        opened or a team is started, and ``more_tools`` before a change
+        to who works on a project: the tool is gone through up to what
+        it asks and no further (``ahead``), and whatever else is wrong
+        with the call, the call says.
         """
         from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
 
