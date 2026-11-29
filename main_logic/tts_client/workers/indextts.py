@@ -244,6 +244,13 @@ _SCENE_RULES = (
     ("cheering", re.compile(r"加油|冲鸭|冲啊|干杯|万岁|赢了|我们赢|好耶|耶！")),
     ("sighing", re.compile(r"^\s*(唉|哎|嗐|害)[，。…\s]|叹气|唉……|哎……")),
     ("sleepy", re.compile(r"好困|困了|好累|哈欠|呵欠|眼皮|迷迷糊糊|想睡|睡不醒")),
+    # 御姐：从容、慵懒、带点压迫感或宠溺的成熟语气（排在可爱前面：「乖孩子」不是撒娇）
+    ("onee", re.compile(r"小家伙|乖孩子|听话|姐姐|不许|我允许|^\s*呵[，。]|呵呵|真拿你没办法|想要的话|求我|"
+                        r"就这点本事|别闹|小笨蛋|嗯哼|还不错嘛|算你|我说了算|过来[，。吧]")),
+    # 可爱：撒娇 / 卖萌 / 得意求夸
+    ("cute_meow", re.compile(r"喵|nya|咕噜|嗷呜")),
+    ("cute_proud", re.compile(r"厉害吧|快夸我|夸夸我|本(喵|小姐|宝宝)|我超棒|看我的")),
+    ("cute_beg", re.compile(r"嘛[～~！!。，]?\s*$|好不好嘛|求求你|拜托啦|抱抱|摸摸头|亲亲|贴贴|陪我嘛|人家(想|要|不要)")),
     ("teasing", re.compile(r"略略略|哼哼|笨蛋～|才不告诉你|你猜|嘿嘿～")),
     ("calling", re.compile(r"^\s*(喂+|欸+|诶+|哎+)[，！!～~]|你在哪|快过来|回来啦|我回来了")),
     # 句子里一堆「～」拖音、别的都没命中时，按哼唱处理（「～」单独出现很常见，所以排最后）
@@ -264,6 +271,10 @@ _INTERJECTION_FIXES = (
     (re.compile(r"\s*[～~]+\s*"), "，"),          # 拖长音交给语速 / 尾音，不留符号让模型乱念
     (re.compile(r"——+"), "，"),
     (re.compile(r"(唉|哎)……"), r"\1，"),
+    (re.compile(r"喵{3,}"), "喵喵"),               # 「喵喵喵」三连会念乱；单个「喵，」开头又会被吞掉，留两个
+    (re.compile(r"嘛{2,}"), "嘛"),
+    (re.compile(r"^哼{2,}"), "哼"),                # 句首「哼哼」会把后面整句带糊（实测念对 3/8，单个「哼」6/8）
+    (re.compile(r"呵{3,}"), "呵呵"),
     (re.compile(r"，+"), "，"),
     (re.compile(r"，([。！？])"), r"\1"),
 )
@@ -288,6 +299,15 @@ _SCENE_PROSODY = {
     "teasing":  {"pitch_st": 0.5, "range": 1.2, "speed": 1.03, "end_rise_st": 1.5},
     # 喊人：开头扬起、尾音上挑
     "calling":  {"pitch_st": 0.6, "range": 1.15, "speed": 1.0, "end_rise_st": 1.4},
+    # 撒娇：调子高一点、慢一点、尾音软软往上拐
+    # 可爱类只轻推音高：短句里音高 + 起伏一起拉大，字会糊（实测「厉害吧」→「一海拔」）
+    "cute_beg":   {"pitch_st": 0.6, "range": 1.1, "speed": 0.95, "end_rise_st": 1.6},
+    # 卖萌（喵/嗷呜）：高、起伏大、尾音上翘、带一点俏皮颤音
+    "cute_meow":  {"pitch_st": 0.6, "range": 1.15, "speed": 0.97, "end_rise_st": 1.5},
+    # 得意求夸：高、快一点、尾音上扬
+    "cute_proud": {"pitch_st": 0.5, "range": 1.1, "speed": 0.98, "end_rise_st": 1.4},
+    # 御姐：低一点、慢、起伏收着、句尾往下落（不上扬），从容压得住
+    "onee":       {"pitch_st": -1.0, "range": 0.88, "speed": 0.9, "end_drop_st": 1.0},
 }
 
 # 场景对情绪向量的影响：有些场景本身就带情绪（危险 → 紧张；唱歌、大笑 → 开心）
@@ -299,6 +319,11 @@ _SCENE_EMOTION = {
     "sighing":  {"sad": 0.3, "calm": 0.2},
     "sleepy":   {"calm": 0.45, "melancholic": 0.1},
     "teasing":  {"happy": 0.35, "surprised": 0.1},
+    # 可爱类情绪给轻：happy 太浓时短句的字会被「笑」糊掉
+    "cute_beg":   {"happy": 0.2, "calm": 0.15},
+    "cute_meow":  {"happy": 0.25, "calm": 0.1},
+    "cute_proud": {"happy": 0.25, "calm": 0.1},
+    "onee":       {"calm": 0.5, "happy": 0.1},
 }
 
 

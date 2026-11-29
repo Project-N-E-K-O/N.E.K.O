@@ -299,3 +299,22 @@ def test_scene_overrides_prosody_and_adds_emotion():
     sad_pros = indextts_module._prosody_for("对不起，我好难过。")
     _, merged, _, scene = indextts_module._apply_scene("唉，对不起，我好难过。", sad_pros, None)
     assert scene == "sighing" and merged.get("end_drop_st", 0) > 0 and "end_rise_st" not in merged
+
+
+def test_cute_and_onee_personas():
+    cases = {
+        "陪我玩一会儿嘛～好不好嘛": "cute_beg",
+        "喵喵喵～主人回来啦，抱抱～": "cute_meow",
+        "哼哼～厉害吧，快夸我！": "cute_proud",
+        "小家伙，过来，乖乖听话。": "onee",
+        "呵，就这点本事吗？": "onee",
+        "真拿你没办法，过来吧，宝贝。": "onee",
+    }
+    for text, scene in cases.items():
+        assert indextts_module._detect_scene(text) == scene, text
+    assert indextts_module._fix_interjections("喵喵喵～主人") == "喵喵，主人"
+    assert indextts_module._fix_interjections("哼哼～厉害吧") == "哼，厉害吧"
+    _, cute, _, _ = indextts_module._apply_scene("陪我玩嘛～好不好嘛", None, None)
+    _, onee, _, _ = indextts_module._apply_scene("小家伙，乖乖听话。", None, None)
+    assert cute["pitch_st"] > 0 and cute.get("end_rise_st", 0) > 0
+    assert onee["pitch_st"] < 0 and onee["speed"] < 1 and onee.get("end_drop_st", 0) > 0
