@@ -1973,12 +1973,21 @@ def builtins(monkeypatch: Any) -> Any:
     monkeypatch.setattr(
         _shared.Modules,
         "agent_flags",
-        {"computer_use_enabled": True, "browser_use_enabled": True, "user_plugin_enabled": True},
+        {
+            "computer_use_enabled": True,
+            "browser_use_enabled": True,
+            "headless_browser_enabled": True,
+            "user_plugin_enabled": True,
+        },
     )
     monkeypatch.setattr(
         _shared.Modules,
         "capability_cache",
-        {"computer_use": {"ready": True, "reason": ""}, "browser_use": {"ready": True, "reason": ""}},
+        {
+            "computer_use": {"ready": True, "reason": ""},
+            "browser_use": {"ready": True, "reason": ""},
+            "headless_browser": {"ready": True, "reason": ""},
+        },
     )
     monkeypatch.setattr(_shared.Modules, "agent_bridge", bridge)
     monkeypatch.setattr(_shared.Modules, "_background_tasks", set())
@@ -1986,6 +1995,7 @@ def builtins(monkeypatch: Any) -> Any:
     # Neither a desktop nor a browser exists in a test run.
     monkeypatch.setattr(nekopower_builtins.provider, "_desktop", None)
     monkeypatch.setattr(nekopower_builtins.provider, "_browser", None)
+    monkeypatch.setattr(nekopower_builtins.provider, "_headless_browser", None)
     # A use is counted in the usage statistics; a test run must not add to them.
     counted: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr("utils.instrument.counter", lambda name, value=1, **dims: counted.append((name, dims)))
@@ -2007,7 +2017,7 @@ def builtins(monkeypatch: Any) -> Any:
     nekopower_mount.hud.clear()
 
 
-KEYBOARD, BROWSER = "keyboard_mouse", "browser"
+KEYBOARD, BROWSER, HEADLESS_BROWSER = "keyboard_mouse", "browser", "headless_browser"
 
 
 def test_a_group_is_available_while_both_switches_are_on_and_its_check_passed(builtins):
@@ -2082,7 +2092,7 @@ def test_something_that_is_not_a_group_is_not_available(builtins):
 
 
 def test_the_provider_lists_the_computer_tool_and_the_seventeen_browser_tools(builtins):
-    from config.prompts.prompts_nekopower_builtin import BROWSER_TOOL_NAMES
+    from config.prompts.prompts_nekopower_builtin import BROWSER_TOOL_NAMES, HEADLESS_BROWSER_TOOL_NAMES
     from nekopower.builtin.provider import BuiltinToolProvider
 
     assert isinstance(builtins.provider, BuiltinToolProvider)
@@ -2090,13 +2100,22 @@ def test_the_provider_lists_the_computer_tool_and_the_seventeen_browser_tools(bu
     listed = builtins.provider.available()
 
     assert len(BROWSER_TOOL_NAMES) == 17 and all(name.startswith("browser_") for name in BROWSER_TOOL_NAMES)
-    assert [(item.id, item.group) for item in listed] == [("builtin:keyboard_mouse:computer", KEYBOARD)] + [
-        (f"builtin:browser:{name}", BROWSER) for name in BROWSER_TOOL_NAMES
-    ]
-    assert [item.tool_name for item in listed] == ["computer", *BROWSER_TOOL_NAMES]
+    assert len(HEADLESS_BROWSER_TOOL_NAMES) == 17 and all(
+        name.startswith("headless_") for name in HEADLESS_BROWSER_TOOL_NAMES
+    )
+    assert [(item.id, item.group) for item in listed] == (
+        [("builtin:keyboard_mouse:computer", KEYBOARD)]
+        + [(f"builtin:browser:{name}", BROWSER) for name in BROWSER_TOOL_NAMES]
+        + [(f"builtin:headless_browser:{name}", HEADLESS_BROWSER) for name in HEADLESS_BROWSER_TOOL_NAMES]
+    )
+    assert [item.tool_name for item in listed] == ["computer", *BROWSER_TOOL_NAMES, *HEADLESS_BROWSER_TOOL_NAMES]
     assert all(item.available and item.unavailable_reason == "" for item in listed)
     # The ones that work from a picture, for a model that can see it.
-    assert [item.tool_name for item in listed if item.needs_images] == ["computer", "browser_take_screenshot"]
+    assert [item.tool_name for item in listed if item.needs_images] == [
+        "computer",
+        "browser_take_screenshot",
+        "headless_take_screenshot",
+    ]
 
 
 def test_the_listed_tools_carry_the_state_of_their_group_as_it_is_right_now(builtins, monkeypatch):
@@ -2114,11 +2133,26 @@ def test_the_listed_tools_carry_the_state_of_their_group_as_it_is_right_now(buil
     assert by_group == {
         KEYBOARD: {(False, "switched off")},
         BROWSER: {(False, "not ready (AGENT_BROWSER_NOT_FOUND)")},
+        HEADLESS_BROWSER: {(False, "switched off")},
     }
 
     # Nothing is remembered: the next listing reads the switches again.
-    monkeypatch.setattr(builtins.modules, "agent_flags", {"computer_use_enabled": True, "browser_use_enabled": True})
+    monkeypatch.setattr(
+        builtins.modules,
+        "agent_flags",
+        {"computer_use_enabled": True, "browser_use_enabled": True, "headless_browser_enabled": True},
+    )
+    monkeypatch.setattr(
+        builtins.modules,
+        "capability_cache",
+        {
+            "computer_use": {"ready": True},
+            "browser_use": {"ready": False, "reason": "AGENT_BROWSER_NOT_FOUND"},
+            "headless_browser": {"ready": True},
+        },
+    )
     assert {item.available for item in builtins.provider.available() if item.group == KEYBOARD} == {True}
+    assert {item.available for item in builtins.provider.available() if item.group == HEADLESS_BROWSER} == {True}
 
 
 async def test_a_call_of_a_group_that_is_switched_off_is_refused_without_touching_anything(builtins, monkeypatch):
@@ -2310,7 +2344,7 @@ async def test_the_host_is_given_the_tools_and_tells_this_process_who_uses_them(
     assert [item.tool_name for item in host.registry.builtins()] == [
         item.tool_name for item in builtins.provider.available()
     ]
-    assert len(host.registry.builtins()) == 18
+    assert len(host.registry.builtins()) == 35
 
     # A commission that occupies a group is known here, and the banner is told.
     assert await host.leases.acquire(BROWSER, commission.id, title="订票") is None
@@ -2821,9 +2855,9 @@ async def test_changing_the_browser_settings_saves_them_and_closes_the_browser_t
         "headless": False,
     }
     assert (await browser_settings.runtime.get_browser_settings())["settings"]["mode"] == "attach"
-    # The next call starts a browser anew, with the new settings. What the
-    # switch shows is not touched.
-    assert await browser_settings.closed() == [{"update_capability": False}]
+    # The next call starts the visible browser anew, with the new settings, leaving headless alone.
+    # What the switches show is not touched.
+    assert await browser_settings.closed() == [{"track": "browser", "update_capability": False}]
 
 
 async def test_a_change_of_one_setting_keeps_the_others(browser_settings, tmp_path):

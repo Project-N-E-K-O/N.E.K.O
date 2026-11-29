@@ -45,6 +45,10 @@ from config.prompts.prompts_nekopower_builtin import (
     COMPUTER_TOOL,
     COMPUTER_TOOL_NAME,
     BUILTIN_GROUP_FIRST_CALLS,
+    HEADLESS_BROWSER_SCREENSHOT_TOOL_NAME,
+    HEADLESS_BROWSER_SNAPSHOT_TOOL_NAME,
+    HEADLESS_BROWSER_TOOL_NAMES,
+    HEADLESS_BROWSER_TOOLS,
     TOOL_GROUP_ARGUMENT,
     TOOL_GROUP_FIRST_CALL,
     TOOL_GROUP_FIRST_RESULT,
@@ -57,6 +61,7 @@ from config.prompts.prompts_nekopower_builtin import (
 from config.prompts.prompts_nekopower_tools import DSH_TOOL_SCHEMAS, NEKOPOWER_TOOL_SCHEMAS
 from nekopower.host.capabilities import (
     BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
     BUILTIN_GROUP_KEYBOARD_MOUSE,
     BUILTIN_GROUPS,
     builtin_tool,
@@ -77,10 +82,10 @@ from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
 from tests.unit.nekopower.plugin_server_fake import FakePluginServer
 from utils.tokenize import count_tokens
 
-DEFINITIONS: tuple[dict[str, Any], ...] = (COMPUTER_TOOL, *BROWSER_TOOLS)
+DEFINITIONS: tuple[dict[str, Any], ...] = (COMPUTER_TOOL, *BROWSER_TOOLS, *HEADLESS_BROWSER_TOOLS)
 NAMES: list[str] = [definition["name"] for definition in DEFINITIONS]
 # The shipped tools of each group, by the name a model is given for the group.
-SHIPPED = {"browser": BROWSER_TOOLS, "desktop": (COMPUTER_TOOL,)}
+SHIPPED = {"browser": BROWSER_TOOLS, "headless": HEADLESS_BROWSER_TOOLS, "desktop": (COMPUTER_TOOL,)}
 # What every request of a task agent may carry of the two groups: the search
 # and the call tool, with the line about each group. Measured at 329 when
 # this was written; before the groups were loaded on demand the definitions
@@ -106,6 +111,14 @@ class ShippedTools:
                     needs_images=definition["name"] == BROWSER_SCREENSHOT_TOOL_NAME,
                 )
                 for definition in BROWSER_TOOLS
+            ),
+            *(
+                builtin_tool(
+                    BUILTIN_GROUP_HEADLESS_BROWSER,
+                    definition,
+                    needs_images=definition["name"] == HEADLESS_BROWSER_SCREENSHOT_TOOL_NAME,
+                )
+                for definition in HEADLESS_BROWSER_TOOLS
             ),
         ]
 
@@ -222,17 +235,20 @@ async def test_no_shipped_tool_is_listed_and_every_request_carries_one_line_abou
         "capability_call also returns the group's tools and guidance.",
         f"- browser: {BUILTIN_GROUP_SUMMARIES['browser']} First call: browser_navigate_page, "
         'arguments {"url": "..."}.',
+        f"- headless: {BUILTIN_GROUP_SUMMARIES['headless_browser']} First call: headless_navigate_page, "
+        'arguments {"url": "..."}.',
         f"- desktop: {BUILTIN_GROUP_SUMMARIES['keyboard_mouse']} First call: computer, "
         'arguments {"action": "screenshot"}.',
     ]
     assert listed[0]["inputSchema"]["properties"]["group"] == {"type": "string", "description": TOOL_GROUP_ARGUMENT}
     # Not one shipped tool is defined or described in it, nor is there a
-    # word of how a group is used. The one browser tool that is named is
-    # the call the group is started with.
+    # word of how a group is used. The one tool of each browser group that is
+    # named is the call the group is started with.
     sent = json.dumps(listed)
     assert not [name for name in NAMES if f'"name": "{name}"' in sent]
     assert not [item["name"] for item in DEFINITIONS if item["description"] in sent]
     assert [name for name in BROWSER_TOOL_NAMES if name in sent] == ["browser_navigate_page"]
+    assert [name for name in HEADLESS_BROWSER_TOOL_NAMES if name in sent] == ["headless_navigate_page"]
     for guidance in BUILTIN_GROUP_GUIDANCE.values():
         assert guidance[:60] not in sent
 
@@ -278,7 +294,10 @@ async def test_a_shipped_group_is_loaded_whole_within_its_cap(host, group):
     )
 
 
-@pytest.mark.parametrize(("group", "tool"), [("browser", "browser_click"), ("desktop", COMPUTER_TOOL_NAME)])
+@pytest.mark.parametrize(
+    ("group", "tool"),
+    [("browser", "browser_click"), ("headless", "headless_click"), ("desktop", COMPUTER_TOOL_NAME)],
+)
 async def test_a_group_handed_over_in_place_of_a_call_is_whole_too(host, group, tool):
     grant = await _grant(host, images=True)
 
@@ -301,7 +320,7 @@ async def test_a_loaded_group_is_small_enough_never_to_lose_its_middle_to_the_ru
 
     assert GATEWAY_TOOL_GROUP_MAX_TOKENS <= policy.prune_threshold_tokens
     assert GATEWAY_TOOL_GROUP_MAX_TOKENS <= policy.result_cap
-    for group, tool in (("browser", "browser_click"), ("desktop", COMPUTER_TOOL_NAME)):
+    for group, tool in (("browser", "browser_click"), ("headless", "headless_click"), ("desktop", COMPUTER_TOOL_NAME)):
         refused = await host.gateway.call_tool(await _grant(host, images=True), tool, {})
         assert count_tokens(refused["content"][0]["text"]) <= policy.prune_threshold_tokens, group
 
@@ -336,7 +355,7 @@ async def test_a_group_arrives_whole_in_the_smallest_window_there_is_however_it_
     )
     assert GATEWAY_TOOL_GROUP_MAX_TOKENS + said <= policy.prune_threshold_tokens
 
-    for group, tool in (("browser", "browser_click"), ("desktop", COMPUTER_TOOL_NAME)):
+    for group, tool in (("browser", "browser_click"), ("headless", "headless_click"), ("desktop", COMPUTER_TOOL_NAME)):
         loaded = await _loaded(host, group, images=True)
         refused = await host.gateway.call_tool(await _grant(host, images=True), tool, {})
         for text in (loaded, refused["content"][0]["text"]):
@@ -368,9 +387,17 @@ def test_names_are_ones_a_model_may_call_and_no_two_are_alike():
     assert len(set(NAMES)) == len(NAMES)
     assert COMPUTER_TOOL["name"] == COMPUTER_TOOL_NAME
     assert BROWSER_TOOL_NAMES == tuple(definition["name"] for definition in BROWSER_TOOLS)
-    # The browser tools are told from everything else by their prefix.
+    assert HEADLESS_BROWSER_TOOL_NAMES == tuple(definition["name"] for definition in HEADLESS_BROWSER_TOOLS)
+    # The two browser tool groups are told apart cleanly by their prefix and mirror 1-to-1.
     assert all(name.startswith("browser_") for name in BROWSER_TOOL_NAMES)
+    assert all(name.startswith("headless_") for name in HEADLESS_BROWSER_TOOL_NAMES)
+    assert tuple(name.removeprefix("headless_") for name in HEADLESS_BROWSER_TOOL_NAMES) == tuple(
+        name.removeprefix("browser_") for name in BROWSER_TOOL_NAMES
+    )
     assert {BROWSER_SNAPSHOT_TOOL_NAME, BROWSER_SCREENSHOT_TOOL_NAME} <= set(BROWSER_TOOL_NAMES)
+    assert {HEADLESS_BROWSER_SNAPSHOT_TOOL_NAME, HEADLESS_BROWSER_SCREENSHOT_TOOL_NAME} <= set(
+        HEADLESS_BROWSER_TOOL_NAMES
+    )
 
 
 async def test_no_shipped_tool_has_the_name_of_a_tool_the_runtime_or_the_gateway_has_itself(host):
@@ -443,7 +470,11 @@ def test_every_group_has_a_name_a_line_and_how_it_is_used():
 
 
 def test_the_first_call_of_each_group_is_a_shipped_tool_called_the_way_it_is_defined():
-    shipped = {BUILTIN_GROUP_BROWSER: BROWSER_TOOLS, BUILTIN_GROUP_KEYBOARD_MOUSE: (COMPUTER_TOOL,)}
+    shipped = {
+        BUILTIN_GROUP_BROWSER: BROWSER_TOOLS,
+        BUILTIN_GROUP_HEADLESS_BROWSER: HEADLESS_BROWSER_TOOLS,
+        BUILTIN_GROUP_KEYBOARD_MOUSE: (COMPUTER_TOOL,),
+    }
 
     assert set(BUILTIN_GROUP_FIRST_CALLS) == set(BUILTIN_GROUPS)
     for group, first in BUILTIN_GROUP_FIRST_CALLS.items():
@@ -480,7 +511,7 @@ def test_how_a_group_is_used_is_no_longer_a_paragraph_of_the_system_prompt():
     sections = {name for name, _triggers, _text in texts.TOOL_GUIDANCE_SECTIONS}
     triggers = {trigger for _name, names, _text in texts.TOOL_GUIDANCE_SECTIONS for trigger in names}
 
-    assert not sections & {"computer", "browser"}
+    assert not sections & {"computer", "browser", "headless"}
     assert not triggers & set(NAMES)
     # Whatever tools a session is offered, the shipped ones included by
     # mistake, its system prompt says nothing of how a group is used.

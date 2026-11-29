@@ -35,7 +35,11 @@ Nothing else calls the tools: they are not channels the task brain routes to.
 from typing import Any, Dict, Optional
 
 from nekopower.builtin.provider import BuiltinToolProvider
-from nekopower.host.capabilities import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_KEYBOARD_MOUSE
+from nekopower.host.capabilities import (
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+    BUILTIN_GROUP_KEYBOARD_MOUSE,
+)
 
 from . import _shared
 from ._shared import logger
@@ -44,8 +48,14 @@ from ._shared import logger
 _FLAG_OF = {
     BUILTIN_GROUP_KEYBOARD_MOUSE: ("computer_use_enabled", "computer_use"),
     BUILTIN_GROUP_BROWSER: ("browser_use_enabled", "browser_use"),
+    BUILTIN_GROUP_HEADLESS_BROWSER: ("headless_browser_enabled", "headless_browser"),
 }
-_COUNTED_AS = {BUILTIN_GROUP_KEYBOARD_MOUSE: "cua", BUILTIN_GROUP_BROWSER: "browser"}
+_COUNTED_AS = {
+    BUILTIN_GROUP_KEYBOARD_MOUSE: "cua",
+    BUILTIN_GROUP_BROWSER: "browser",
+    BUILTIN_GROUP_HEADLESS_BROWSER: "headless_browser",
+}
+_SHARED_GROUPS = frozenset({BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER})
 
 ACTIVITY_EVENT = "builtin_activity"
 
@@ -170,17 +180,21 @@ def on_builtin_activity(group: str, state: str, commission_id: str) -> None:
     """Told by the host when a commission begins (``started``) or stops (``ended``) occupying a group.
 
     Runs on the event loop and must not block: the event is sent from a task.
+    The headless browser runs silently without showing a desktop banner, while
+    still tracking active occupants so stopping/cancelling can target it cleanly.
     """
     active = _as_list(_in_use.get(group))
+    has_banner = group != BUILTIN_GROUP_HEADLESS_BROWSER
     if state == "started":
-        if group == BUILTIN_GROUP_BROWSER:
+        if group in _SHARED_GROUPS:
             if commission_id not in active:
                 active.append(commission_id)
             _in_use[group] = active
         else:
             _in_use[group] = [commission_id]
         _count(group)
-        _send_activity(group, state, commission_id)
+        if has_banner:
+            _send_activity(group, state, commission_id)
         return
     was_latest = bool(active and active[-1] == commission_id)
     active = [item for item in active if item != commission_id]
@@ -188,11 +202,12 @@ def on_builtin_activity(group: str, state: str, commission_id: str) -> None:
         _in_use[group] = active
     else:
         _in_use.pop(group, None)
-    _send_activity(group, state, commission_id)
-    if group == BUILTIN_GROUP_BROWSER and was_latest and active:
-        # Re-announce a remaining active occupant so single-slot consumers
-        # (such as the desktop overlay banner) keep tracking the browser.
-        _send_activity(group, "started", active[-1])
+    if has_banner:
+        _send_activity(group, state, commission_id)
+        if group == BUILTIN_GROUP_BROWSER and was_latest and active:
+            # Re-announce a remaining active occupant so single-slot consumers
+            # (such as the desktop overlay banner) keep tracking the browser.
+            _send_activity(group, "started", active[-1])
 
 
 def _send_activity(group: str, state: str, commission_id: str) -> None:

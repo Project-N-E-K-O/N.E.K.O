@@ -1712,10 +1712,15 @@ beyond it stay reachable through the gateway's search tool."""
 
 # Explicit device tasks start with the matching tools; set 0 to keep discovery-only routing.
 FIRST_TURN_DEVICE_TOOLS = os.getenv("NEKOPOWER_FIRST_TURN_DEVICE_TOOLS", "1").strip().lower() in {"1", "true", "yes", "on"}
-# Each group name is also its permission category and exclusive device lease.
+# Each group name is also its permission category and group device lease.
 BUILTIN_GROUP_KEYBOARD_MOUSE = "keyboard_mouse"
 BUILTIN_GROUP_BROWSER = "browser"
-BUILTIN_GROUPS: tuple[str, ...] = (BUILTIN_GROUP_KEYBOARD_MOUSE, BUILTIN_GROUP_BROWSER)
+BUILTIN_GROUP_HEADLESS_BROWSER = "headless_browser"
+BUILTIN_GROUPS: tuple[str, ...] = (
+    BUILTIN_GROUP_KEYBOARD_MOUSE,
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+)
 
 GATEWAY_COMMISSION_TOOL_META_KEY = "nekopower/commissionTool"
 """MCP metadata marking tools declared for this commission only."""
@@ -1921,6 +1926,10 @@ BROWSER_CLOSE_AT_END_ALL_SECONDS = 4.0
 stops every task (``end_all``); killed after that. Asking it to close has
 several steps that each have a time of their own and add up to more than the
 page waits for an answer to that request (5 seconds)."""
+
+HEADLESS_BROWSER_IDLE_CLOSE_SECONDS = 180.0
+"""Close the background headless browser after this many idle seconds so it does
+not linger in memory between tasks; the next headless call cold-starts anew."""
 
 SPACE_KEEPER_CLOSE_WAIT_SECONDS = 1.0
 """How long shutting down waits for what the task agent space does in the

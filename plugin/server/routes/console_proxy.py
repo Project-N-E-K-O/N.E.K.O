@@ -139,7 +139,7 @@ def _main_base() -> str:
 
 # The keys of the switches a console page may set besides the one for all of
 # it. The plugins' switch is not among them: it follows the one for all.
-_SWITCH_KEYS = frozenset({"computer_use_enabled", "browser_use_enabled"})
+_SWITCH_KEYS = frozenset({"computer_use_enabled", "browser_use_enabled", "headless_browser_enabled"})
 # Not a capability: whether the main page shows the task HUD (``app.agent_task_hud``).
 _TASK_HUD_KEY = "task_hud_visible"
 

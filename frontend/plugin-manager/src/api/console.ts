@@ -196,7 +196,7 @@ export interface Switches {
   task_hud_visible?: boolean
 }
 
-export type DeviceSwitch = 'computer_use_enabled' | 'browser_use_enabled'
+export type DeviceSwitch = 'computer_use_enabled' | 'browser_use_enabled' | 'headless_browser_enabled'
 /** What a console page may switch besides the one for all of it. */
 export type ConsoleSwitch = DeviceSwitch | 'task_hud_visible'
 
