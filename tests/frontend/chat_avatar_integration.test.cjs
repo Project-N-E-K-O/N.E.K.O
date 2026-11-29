@@ -4751,9 +4751,9 @@ test('a PMX completed after watchdog must not enter the scene or publish loaded'
         {ok:true,json:async()=>({success:true,settings:{physics:{enabled:false}}})};
     h.load('static/mmd/mmd-core.js');h.load('static/mmd/mmd-manager.js');
     h.load('static/mmd/mmd-init.js');h.load('static/app/app-character.js');
-    const manager=new w.MMDManager(), request=deferred(), scene=[], events=[], loads=[], data={mesh:{}};
+    const manager=new w.MMDManager(), request=deferred(), scene=[], sceneAdds=[], events=[], loads=[], data={mesh:{}};
     w.THREE={LoadingManager:class{}};
-    manager.scene={add(mesh){scene.push(mesh);},remove(mesh){const i=scene.indexOf(mesh);if(i>=0)scene.splice(i,1);}};
+    manager.scene={add(mesh){sceneAdds.push(mesh);scene.push(mesh);},remove(mesh){const i=scene.indexOf(mesh);if(i>=0)scene.splice(i,1);}};
     manager.renderer={};manager._shouldRender=true;manager.enablePhysics=false;
     manager.core._getMMDModule=async()=>({MMDLoader:class{
         load(path,onLoad){loads.push(path);request.resolve(onLoad);}
@@ -4778,7 +4778,8 @@ test('a PMX completed after watchdog must not enter the scene or publish loaded'
     complete(data);
     assert.equal(await switching,false);
     assert.equal(manager.currentModel,null,'late expired mesh must never become currentModel');
-    assert.deepEqual(scene,[],'late expired mesh must never enter the scene');
+    assert.deepEqual(sceneAdds, [], 'the expired mesh must never be added, even transiently');
+    assert.deepEqual(scene, [], 'no expired mesh may remain in the scene');
     assert.deepEqual(events,[],'expired load cannot publish success or request fallback');
 });
 
