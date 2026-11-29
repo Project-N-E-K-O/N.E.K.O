@@ -33,7 +33,7 @@ CARD_KEYS = {
     "id", "agent_id", "shelved", "name", "kind", "lanlan_name", "runtime", "workdir",
     "preset", "preset_was", "avatar", "label", "description",
     "title", "title_by", "duty", "duty_by", "summary", "summary_by",
-    "doing", "state", "leader", "parent", "team", "model", "model_fallback",
+    "doing", "state", "leader", "parent", "team", "model", "model_fallback", "model_set",
     "usage", "context_tokens", "last_active_at", "tree", "commission",
 }
 PROJECT_KEYS = {"name", "description", "description_by", "workdir", "archived", "done_today", "members"}
@@ -149,7 +149,7 @@ async def test_sessions_are_grouped_by_project_with_every_field_of_a_card(host):
         "title": "记账管家", "title_by": "user", "duty": "add a chart", "duty_by": "creator",
         "summary": "Made the table.", "summary_by": "review",
         "doing": "add a chart", "state": "asleep", "leader": True, "parent": None, "team": None,
-        "model": "fake-model", "model_fallback": None,
+        "model": "fake-model", "model_fallback": None, "model_set": None,
         "usage": {
             "requests": 1, "tokens_in": 100, "tokens_out": 20, "tokens_cache_read": 0, "tokens_cache_write": 0,
             "tokens": 120,

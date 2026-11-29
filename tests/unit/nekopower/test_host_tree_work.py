@@ -54,6 +54,7 @@ from nekopower.host.worktrees import (
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
+    allow_leaders,
     fake_model,
     make_host,
     scripted_runtime,
@@ -232,6 +233,8 @@ def _host(hosts: list[Any], tmp_path: Path, pick: Any, **kwargs: Any) -> tuple[A
         return False
 
     host.task_agents.families._probe = nowhere
+    # (Asked of the user first, who says yes here: no rule makes a leader by itself.)
+    allow_leaders(host)
     hosts.append(host)
     return host, trees
 
@@ -1348,8 +1351,8 @@ async def test_a_member_that_only_reads_gets_no_worktree_beside_another(hosts, t
     done = await wait_status(host, two.commission_id, "done")
 
     scout = await host.ledger.get_session(done.session_id)
-    # (Made as one that only reads, and on record as that.)
-    assert (scout.preset, scout.seat) == ("scout", "reads") and trees.made == [] and done.workdir == str(workdir)
+    # (Made as one that only reads: in the project's directory, where it is nobody to wait for.)
+    assert (scout.preset, scout.seat) == ("scout", "") and trees.made == [] and done.workdir == str(workdir)
     assert await _events(host, two.commission_id, "tree_not_made") == []
 
 
@@ -2510,39 +2513,6 @@ async def test_a_project_that_cannot_be_given_another_directory_after_all_says_w
     with pytest.raises(ProjectBusy, match="tree_not_landed"):
         await host.set_project_workdir("Shop site", str(elsewhere))
     assert (await host.space.get_project("Shop site")).workdir == str(workdir)
-
-
-async def test_a_member_made_as_one_that_only_reads_is_on_record_as_that_with_its_session(hosts, tmp_path, monkeypatch):
-    host, trees, workdir, one, two, _members = await _two_members(hosts, tmp_path, second=[_report("links repaired")])
-    host.release.set()
-    await wait_status(host, one.commission_id, "done")
-    await wait_status(host, two.commission_id, "done")
-    manager = host.task_agents
-    answers = [False, True]
-    asked: list[str] = []
-
-    async def check(commission_id: str, _category: str, detail: Any = None) -> Any:
-        asked.append(detail["preset"])
-        return types.SimpleNamespace(allow=answers.pop(0), reason="")
-
-    monkeypatch.setattr(manager._permissions, "check", check)
-    commission = await host.ledger.get(two.commission_id)
-    # One made as a writer, which the user was asked about then (or made before such a record was kept): not asked about.
-    await manager._ask_about_member(commission, await _session_of(host, one.commission_id))
-    assert asked == []
-    # One made as a reader, with nothing else on record of it (the hand-over that made it was cut off): asked about.
-    made = await host.ledger.create_session(
-        name="Shop site/scout", lanlan_name="Lan", kind="line", project="Shop site", workdir=str(workdir),
-        preset="scout", duty="looks things up", seat="reads",
-    )
-    with pytest.raises(RuntimeError, match="did not allow"):
-        await manager._ask_about_member(commission, made)
-    # Refused, it is still one that only reads: asked about again with the next commission, and not after it was allowed.
-    assert (await host.ledger.get_session(made.id)).seat == "reads"
-    await manager._ask_about_member(commission, await host.ledger.get_session(made.id))
-    assert asked == ["scout", "scout"] and (await host.ledger.get_session(made.id)).seat == ""
-    await manager._ask_about_member(commission, await host.ledger.get_session(made.id))
-    assert asked == ["scout", "scout"]
 
 
 async def test_conflict_markers_are_not_told_of_under_a_run_that_began_meanwhile(hosts, tmp_path, monkeypatch):

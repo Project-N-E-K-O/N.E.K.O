@@ -151,15 +151,19 @@ PRESET_CHANGERS: tuple[str, ...] = ("user", "session", "host")
 # project. Not a task agent another one started (it is over with its part), not a
 # copy (it is the session it was copied from, once more).
 AGENT_KINDS: tuple[str, ...] = ("project", "line", "single")
-# Those of them that are shelved and recalled: a leader is neither (whether a
-# project has one is not a matter of one task agent).
+# Those of them that are shelved for having been out of use for long: a leader
+# is not (an old one is cleaned up, and the next commission starts over in it).
+# Any of ``AGENT_KINDS`` is dismissed and recalled, a leader as well: its
+# project is then without one until the user recalls it or has another made.
 SHELVED_KINDS: frozenset[str] = frozenset({"line", "single"})
 # How a task agent that takes no work stands (``Agent.shelved``): ``dismissed``
 # by the user; ``idle`` for one whose last commission was over long ago
 # (``SESSION_SINGLE_LIFETIME_DAYS``). "" for one that takes work.
 SHELVED: tuple[str, ...] = ("", "idle", "dismissed")
-# What is on record of a task agent itself (``agent_events``).
-AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled")
+# What is on record of a task agent itself (``agent_events``). ``model_set``:
+# the user set which model it is sent to, or took that away again.
+# ``merged``: it took over what another did, which is no task agent any more.
+AGENT_EVENT_KINDS: tuple[str, ...] = ("duty_changed", "dismissed", "recalled", "model_set", "merged")
 # The kinds her commissions of a project are worked on in, one after the other.
 PROJECT_KINDS: tuple[str, ...] = ("project", "line")
 # The preset a session has when whoever makes it names none, by its kind
@@ -224,11 +228,16 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # record. 10: a session's preset can be changed, and what its conversation
 # was last under is on record. 11: a task agent that lasts is a row of its own,
 # which its sessions belong to. 12: sessions track space brief marks and taint,
-# and built-in periodic cron jobs are persisted in ``cron_jobs``.)
-_SCHEMA_VERSION = 12
+# and built-in periodic cron jobs are persisted in ``cron_jobs``. 13: the user
+# may set which model one task agent is sent to; nothing of an earlier ledger
+# is rewritten for it.)
+_SCHEMA_VERSION = 13
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
+# The first version in which no session is on record as one that only reads (``seat``
+# ``reads``): those of a ledger of an earlier one work in their project's directory.
+_NO_READS_SINCE_VERSION = 13
 # The first version in which the session of kind ``project`` is a project's
 # leader, which hands work out and does none. In a ledger of an earlier one
 # it was the project's one session, which did the work: those are members
@@ -348,7 +357,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     space_index_mark TEXT,
     space_tainted INTEGER NOT NULL DEFAULT 0,
     agent_id TEXT,
-    forked_event_rowid INTEGER
+    forked_event_rowid INTEGER,
+    model_set TEXT NOT NULL DEFAULT ''
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -764,6 +774,13 @@ class Session:
     # Exact ledger ``events.rowid`` watermark recorded when this fork session was
     # created so pre-fork lineage taint checks do not rely on equal timestamps.
     forked_event_rowid: int | None = None
+    # The slot of the model panel the user set this one task agent to be sent to
+    # (``Ledger.set_model``); "" for one that goes by its preset. While it is
+    # set, a change of its preset leaves the model it is sent to alone, and it
+    # goes along into a session its task agent is recalled into. Kept as the
+    # user set it also where that slot cannot be used any more and the
+    # preset's default is (``model_fallback`` says why): the user takes it away.
+    model_set: str = ""
 
     @property
     def tokens(self) -> int:
@@ -796,22 +813,38 @@ class Agent:
         """Return how it stands as the task agent of ``session`` with nothing under way there (``SHELVED``).
 
         ``dismissed`` also for a session it works in no longer: nothing
-        is given to that one. A leader is never shelved.
+        is given to that one. A leader is dismissed like any, and is
+        never ``idle``.
         """
-        if session.kind not in SHELVED_KINDS:
+        if session.kind not in AGENT_KINDS:
             return ""
         if self.session_id != session.id or self.dismissed_at is not None:
             return "dismissed"
+        if session.kind not in SHELVED_KINDS:
+            return ""
         return "idle" if now - max(session.last_active_at, self.recalled_at or 0.0) >= lifetime else ""
 
 
 _AGENT_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Agent))
 
 
-# (``reads``: a member a leader made as one that only reads, which the user was
-# not asked about; asked about when it first starts with tools that change files.)
+# (``reads``: a member a leader made as one that only reads, in a build that asked the
+# user about a new member only where it could change files. None is made so by now: every
+# new member is asked about as it is made, and the rows of a ledger of that build are
+# changed to "" as it is opened, ``_NO_READS_SINCE_VERSION``.)
 SEATS: tuple[str, ...] = ("", "tree", "own", "reads")
 _SESSION_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Session))
+# Whether a session (``s``) is the one its task agent (``a``, its row of ``agents``) works in
+# and was not dismissed from. (One with no task agent on record counts: none of a kind that
+# has one is without, in a ledger of this build.)
+_IN_POST = "(a.id IS NULL OR (a.session_id = s.id AND a.dismissed_at IS NULL))"
+# The leader a project has for one character: the session of that kind its task agent works
+# in and was not dismissed from. One the user dismissed leads nothing until it is recalled,
+# and the project is one without a leader meanwhile.
+_LEADER_OF = (
+    "SELECT s.* FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id "
+    f"WHERE s.lanlan_name = ? AND s.project = ? AND s.kind = 'project' AND {_IN_POST} "
+)
 # Columns of ``sessions`` that its first schema did not have; see ``_ADDED_COLUMNS``.
 _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("forked_at", "TEXT"),
@@ -842,6 +875,7 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("space_tainted", "INTEGER NOT NULL DEFAULT 0"),
     ("agent_id", "TEXT"),
     ("forked_event_rowid", "INTEGER"),
+    ("model_set", "TEXT NOT NULL DEFAULT ''"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")
@@ -856,15 +890,16 @@ _SESSION_UPDATABLE: frozenset[str] = (
     frozenset(_SESSION_COLUMNS)
     - {
         "id", "lanlan_name", "kind", "created_at", "forked_from", "forked_at", "forked_event_rowid",
-        "context_tokens", "preset", "preset_told", "model_was", "agent_id",
+        "context_tokens", "preset", "preset_told", "model_was", "agent_id", "model_set",
     }
     - frozenset(_USAGE_COLUMNS)
     - _CARD_COLUMNS
 )
 # What whoever makes a session may say of it (``create_session``, ``project_session``): any
 # column but which task agent it is a session of. One of a kind that has one is made with
-# its own, and only a recall gives a task agent a session more (``recall_agent``).
-_SESSION_GIVEN: frozenset[str] = frozenset(_SESSION_COLUMNS) - {"agent_id"}
+# its own, and only a recall gives a task agent a session more (``recall_agent``). Nor
+# which model the user set it to: that is set of one that is there (``set_model``).
+_SESSION_GIVEN: frozenset[str] = frozenset(_SESSION_COLUMNS) - {"agent_id", "model_set"}
 # How long the name of a preset may be: that of a template (``templates.py``).
 _PRESET_NAME_MAX = 64
 
@@ -1719,6 +1754,13 @@ class Ledger:
                 # The sessions a build without task agents of their own made: each that is one's
                 # own is that of a task agent of its id and name. (One made above has its already.)
                 self._give_agents(conn)
+            if version < _NO_READS_SINCE_VERSION:
+                # A build before this one put a leader's new member that only read on record as
+                # that (``seat`` ``reads``), to ask the user about it once it could change files.
+                # Every new member is asked about as it is made by now, and none is put on record
+                # so: such a row works in its project's directory like any member there, and is
+                # seated and takes its turn by the tools it starts with.
+                conn.execute("UPDATE sessions SET seat = '' WHERE seat = 'reads'")
             conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
             # Where the file stands, before this process writes to it.
             high = conn.execute(
@@ -2561,6 +2603,7 @@ class Ledger:
         row["space_tainted"] = 0
         row["agent_id"] = None
         row["forked_event_rowid"] = None
+        row["model_set"] = ""
         row.update(values)
         if row.get("forked_from"):
             if row.get("forked_event_rowid") is None:
@@ -2694,6 +2737,10 @@ class Ledger:
     async def project_session(self, lanlan_name: str, project: str, **values: Any) -> tuple[Session, bool]:
         """Return the leader of a project for one character, made now when there is none; and whether it was.
 
+        One the user dismissed is none (``_LEADER_OF``): another is made
+        beside it, under a name of its own, and the dismissed one is not
+        recalled while that one leads (``recall_agent``).
+
         A project has one leader for each character at most, to which the
         commissions filed under it come one after the other. Looking and
         making are one transaction, so two commissions of a project that
@@ -2708,8 +2755,7 @@ class Ledger:
         def work(conn: sqlite3.Connection) -> tuple[Session, bool]:
             found = _session(
                 conn.execute(
-                    "SELECT * FROM sessions WHERE lanlan_name = ? AND project = ? AND kind = 'project' "
-                    "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    _LEADER_OF + "ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
                     (lanlan_name, project),
                 ).fetchone()
             )
@@ -2725,26 +2771,101 @@ class Ledger:
         return await self.run(
             lambda conn: _session(
                 conn.execute(
-                    "SELECT * FROM sessions WHERE lanlan_name = ? AND project = ? AND kind = 'project' "
-                    "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                    _LEADER_OF + "ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
                     (lanlan_name, project),
                 ).fetchone()
             )
         )
 
+    async def leader_dismissed(self, lanlan_name: str, project: str) -> bool:
+        """Whether a project has a leader, for one character, that the user dismissed and did not recall.
+
+        Its session of that kind whose task agent works in it and was
+        dismissed. (One that leads again, or another that leads by now,
+        is found by ``lead_session``; whoever asks this found none.)
+        """
+        return await self.run(
+            lambda conn: conn.execute(
+                "SELECT 1 FROM sessions s JOIN agents a ON a.id = s.agent_id WHERE s.lanlan_name = ? AND s.project = ? "
+                "AND s.kind = 'project' AND a.session_id = s.id AND a.dismissed_at IS NOT NULL LIMIT 1",
+                (lanlan_name, project),
+            ).fetchone()
+            is not None
+        )
+
+    async def staffing_declined(self, lanlan_name: str, project: str, action: str, *, since: float, member: str = "") -> bool:
+        """Whether the user declined a change to who works on a project since ``since`` (``staffing`` events).
+
+        ``action`` is what was asked (``leader``, ``merge``, ...) and
+        ``member`` whom it was about, where it was about one. On record
+        with the commission the question was asked under, of the same
+        character; which project it was about is in the event itself
+        (the commission may be filed under it only later, or not at all).
+        """
+
+        def work(conn: sqlite3.Connection) -> bool:
+            rows = conn.execute(
+                "SELECT e.payload FROM events e JOIN commissions c ON c.id = e.commission_id "
+                "WHERE e.type = 'staffing' AND e.ts >= ? AND c.lanlan_name = ? ORDER BY e.ts DESC",
+                (since, lanlan_name),
+            ).fetchall()
+            for row in rows:
+                said = _load(row["payload"])
+                if (
+                    said.get("outcome") == "declined"
+                    and said.get("action") == action
+                    and said.get("project") == project
+                    and str(said.get("member") or "") == member
+                ):
+                    return True
+            return False
+
+        return await self.run(work)
+
+    async def staffing_asked(
+        self, lanlan_name: str, project: str | None, *, since: float, commission_id: str = "", action: str = ""
+    ) -> int:
+        """Return how many changes to who works on a project its task agents put to the user since ``since``.
+
+        Those a task agent proposed (``by`` ``session``), allowed or
+        declined (``staffing`` events). Of ``commission_id`` alone when
+        one is given, and of one ``action`` when one is.
+        """
+
+        def work(conn: sqlite3.Connection) -> int:
+            where, params = "e.type = 'staffing' AND e.ts >= ? AND c.lanlan_name = ?", [since, lanlan_name]
+            if commission_id:
+                where += " AND e.commission_id = ?"
+                params.append(commission_id)
+            rows = conn.execute(
+                f"SELECT e.payload FROM events e JOIN commissions c ON c.id = e.commission_id WHERE {where}", params
+            ).fetchall()
+            found = 0
+            for row in rows:
+                said = _load(row["payload"])
+                if said.get("by") != "session" or said.get("project") != project:
+                    continue
+                if action and said.get("action") != action:
+                    continue
+                found += 1
+            return found
+
+        return await self.run(work)
+
     async def leaders(self, lanlan_name: str) -> dict[str, str]:
         """Return the leader of every project that has one for one character: its session's id, by project.
 
-        All of them, however long ago one was in use: a leader does not
-        end (``session_alive``). The one ``lead_session`` returns, for
-        each project.
+        All of them, however long ago one was in use: a leader is not
+        shelved for being out of use (``session_alive``). Not one the
+        user dismissed. The one ``lead_session`` returns, for each project.
         """
 
         def read(conn: sqlite3.Connection) -> dict[str, str]:
             found: dict[str, str] = {}
             for row in conn.execute(
-                "SELECT id, project FROM sessions WHERE lanlan_name = ? AND kind = 'project' AND project IS NOT NULL "
-                "ORDER BY created_at DESC, rowid DESC",
+                "SELECT s.id, s.project FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id "
+                f"WHERE s.lanlan_name = ? AND s.kind = 'project' AND s.project IS NOT NULL AND {_IN_POST} "
+                "ORDER BY s.created_at DESC, s.rowid DESC",
                 (lanlan_name,),
             ).fetchall():
                 found.setdefault(str(row["project"]), str(row["id"]))
@@ -2817,8 +2938,7 @@ class Ledger:
             if session is None and kind == "project" and commission.project:
                 session = _session(
                     conn.execute(
-                        "SELECT * FROM sessions WHERE lanlan_name = ? AND project = ? AND kind = 'project' "
-                        "ORDER BY created_at DESC, rowid DESC LIMIT 1",
+                        _LEADER_OF + "ORDER BY s.created_at DESC, s.rowid DESC LIMIT 1",
                         (commission.lanlan_name, commission.project),
                     ).fetchone()
                 )
@@ -3315,7 +3435,7 @@ class Ledger:
 
     async def change_preset(
         self, session_id: str, preset: str, *, by: str, was: str | None = None, seat: str | None = None,
-        without_trees: bool = False, model: dict[str, Any] | None = None,
+        without_trees: bool = False, model: dict[str, Any] | None = None, model_set: str | None = None,
     ) -> tuple[Session | None, str, str | None]:
         """Change the preset of a session and put the change on record.
 
@@ -3329,7 +3449,9 @@ class Ledger:
         under way in it), and ``ValueError("changed_meanwhile")`` when
         ``was`` is given and is not the preset it has by now (whoever
         asks looked at the session a while before, and what it found
-        allowed is of that preset). ``seat`` is written with it when
+        allowed is of that preset), or ``model_set`` is given and is
+        not what the user set its model to by now (``model`` was chosen
+        by that). ``seat`` is written with it when
         given. ``by`` says who changes it (``PRESET_CHANGERS``). With
         ``without_trees``, raises ``ValueError("tree_not_landed")`` while
         a git worktree of the session holds work that is not landed
@@ -3387,6 +3509,11 @@ class Ledger:
                 raise ValueError("changed_meanwhile")
             if current.preset == preset:
                 return current, current.preset, None
+            if model_set is not None and current.model_set != model_set:
+                # The model it is sent to was chosen by whether the user set one for it, as
+                # whoever asks read that a while before: set or taken away since, what was
+                # chosen is the model of neither.
+                raise ValueError("changed_meanwhile")
             if without_trees:
                 marks = ", ".join("?" for _ in TREE_STATES_PENDING)
                 if conn.execute(
@@ -3437,7 +3564,7 @@ class Ledger:
 
         return await self.run(work)
 
-    async def keep_model(self, session_id: str, preset: str, **columns: Any) -> bool:
+    async def keep_model(self, session_id: str, preset: str, *, model_set: str = "", **columns: Any) -> bool:
         """Write which model a session is sent to, as it was chosen for ``preset``; returns whether it was written.
 
         ``columns`` are those that say so (``role_models.Choice.columns``).
@@ -3445,7 +3572,11 @@ class Ledger:
         read the preset a while before, and one chosen for a preset the
         session has no longer is not written over what was settled for
         the one it has (``change_preset``, and the model settled anew
-        with it). Looked at and written in one statement.
+        with it). And only while the user has set it to what it was
+        chosen by (``model_set``: the slot the user set it to as it was
+        read, "" for none): one chosen before the user set another, or
+        took the setting away, is not written over that
+        (``set_model``). Looked at and written in one statement.
         """
         allowed = {*_MODEL_TEXT_COLUMNS, "model_free"}
         unknown = set(columns) - allowed
@@ -3455,9 +3586,102 @@ class Ledger:
 
         def work(conn: sqlite3.Connection) -> bool:
             done = conn.execute(
-                f"UPDATE sessions SET {assignments} WHERE id = ? AND preset = ?", [*columns.values(), session_id, preset]
+                f"UPDATE sessions SET {assignments} WHERE id = ? AND preset = ? AND model_set = ?",
+                [*columns.values(), session_id, preset, model_set],
             )
             return done.rowcount > 0
+
+        return await self.run(work)
+
+    async def set_model(
+        self, session_id: str, slot: str, *, was: str | None = None, by: str = "user", preset: str | None = None, **columns: Any
+    ) -> tuple[Session | None, str]:
+        """Set which model one task agent is sent to, or take that away; returns its session and what was set before.
+
+        ``slot`` is the slot of the model panel the user set it to, ""
+        for none: it goes by its preset again. ``columns`` are what its
+        row says it is sent to from here on (``role_models.Choice.columns``):
+        the slot's model, or its preset's where the setting is taken
+        away; none given leaves the row's as they are (no model could
+        be told just now). A run under way goes on with the model it
+        was opened with; where its task agent last ran is kept until a
+        start sends it to the new one (``model_was``, as in
+        ``change_preset``).
+
+        For a task agent that lasts (``AGENT_KINDS``), by the session
+        it works in: raises ``ValueError("not_settable")`` for any
+        other kind, ``ValueError("ended")`` for a session its task
+        agent works in no longer or was dismissed from (with nothing
+        under way in it), and ``ValueError("changed_meanwhile")`` when
+        ``was`` is given and is not what is set by now, or ``preset``
+        is given and is not the preset it has by now (the columns of
+        one whose setting is taken away were chosen by that). Looked at
+        and written in one transaction; on record with the task agent
+        (``agent_events``). ``(None, "")`` for a session that is not
+        on record; one set to ``slot`` already is returned as it stands.
+        """
+        if by not in PRESET_CHANGERS:
+            raise ValueError(f"unknown setter of a task agent's model {by!r}")
+        if not isinstance(slot, str) or slot != slot.strip():
+            raise ValueError(f"a model slot is named by its id, not {slot!r}")
+        unknown = set(columns) - {*_MODEL_TEXT_COLUMNS, "model_free"}
+        if unknown:
+            raise ValueError(f"not the columns of a session's model: {sorted(unknown)}")
+
+        def work(conn: sqlite3.Connection) -> tuple[Session | None, str]:
+            current = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+            if current is None:
+                return None, ""
+            if current.kind not in AGENT_KINDS:
+                raise ValueError("not_settable")
+            agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (current.agent_id,)).fetchone())
+            if agent is None:
+                raise ValueError("not_settable")
+            if agent.session_id != current.id or (
+                agent.dismissed_at is not None and not self._under_way_in(conn, current.id)
+            ):
+                raise ValueError("ended")
+            if was is not None and current.model_set != was:
+                raise ValueError("changed_meanwhile")
+            if current.model_set == slot:
+                sent_to = columns.get("model_ident")
+                again: dict[str, Any] = {
+                    name: value for name, value in columns.items() if getattr(current, name) != value
+                }
+                if slot and sent_to and again:
+                    # Set to the same slot again, and on record otherwise than it resolves to by
+                    # now: the slot could not be used for good at some start (it was gone, say)
+                    # and can be again. All of what it resolves to is written (the model may be
+                    # the same and the slot, its key or why it fell back another); nothing new
+                    # is on record of what the user set.
+                    if (
+                        sent_to != current.model_ident
+                        and current.session_dir and current.model_ident and not current.model_was
+                    ):
+                        again["model_was"] = current.model_ident
+                    assignments = ", ".join(f"{name} = ?" for name in again)
+                    conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", [*again.values(), session_id])
+                    current = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+                return current, slot
+            if preset is not None and current.preset != preset:
+                # What it is sent to without a setting of its own was chosen by the preset
+                # whoever asks read: it has another by now, whose model that is not.
+                raise ValueError("changed_meanwhile")
+            changes: dict[str, Any] = {"model_set": slot, **columns}
+            if (
+                current.session_dir
+                and current.model_ident
+                and not current.model_was
+                and columns.get("model_ident") not in (None, current.model_ident)
+            ):
+                changes["model_was"] = current.model_ident
+            assignments = ", ".join(f"{name} = ?" for name in changes)
+            conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", [*changes.values(), session_id])
+            self._agent_event(
+                conn, agent.id, session_id, "model_set", {"from": current.model_set, "to": slot, "by": by}
+            )
+            kept = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+            return kept, current.model_set
 
         return await self.run(work)
 
@@ -3568,7 +3792,8 @@ class Ledger:
         """Return the sessions that are on the board, each with the commission in hand and its latest tool calls.
 
         Not every session there ever was: the leader of every project (of
-        ``project`` alone, when one is named), and those of its members in
+        ``project`` alone, when one is named; not one the user
+        dismissed, unless something is under way in it), and those of its members in
         which a commission is under way, which were in use since
         ``recent_since``, or which was the last in use there for its
         character (a project is shown with who works in it, however long
@@ -3619,11 +3844,15 @@ class Ledger:
             of_project = " AND project = ?" if project is not None else ""
             named = [project] if project is not None else []
             # A leader before the members of its project.
-            leads = sessions_of(
-                f"SELECT * FROM sessions WHERE kind = 'project'{who}{of_project} ORDER BY last_active_at DESC, rowid DESC",
-                [*whose, *named],
-            )
             of_project_s = " AND s.project = ?" if project is not None else ""
+            # (One the user dismissed, like a member: only while something is under way in it.)
+            leads = sessions_of(
+                "SELECT s.* FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id "
+                f"WHERE s.kind = 'project'{who_s}{of_project_s} AND ({in_post.format('a', 's')} OR EXISTS ("
+                f"SELECT 1 FROM commissions WHERE commissions.session_id = s.id AND commissions.status IN ({marks}))) "
+                "ORDER BY s.last_active_at DESC, s.rowid DESC",
+                [*whose, *named, *under_way],
+            )
             leads += sessions_of(
                 "SELECT * FROM (SELECT s.*, s.rowid AS number, EXISTS (SELECT 1 FROM commissions "
                 f"WHERE commissions.session_id = s.id AND commissions.status IN ({marks})) AS under_way, "
@@ -3896,8 +4125,9 @@ class Ledger:
         sessions write to it, what a request of it used, and the host
         summing it up do not move it. A shelved task agent takes work
         again once the user recalls it (``recall_agent``). The leader of
-        a project is never shelved (an old one is cleaned up, and the
-        next commission starts over in it); the sessions of task agents
+        a project is not shelved for being out of use (an old one is
+        cleaned up, and the next commission starts over in it), and
+        takes none once the user dismissed it; the sessions of task agents
         another one started, and copies, have their own rules and are
         reported alive here. No session is not alive.
 
@@ -3910,7 +4140,7 @@ class Ledger:
 
         if session is None:
             return False
-        if session.kind not in SHELVED_KINDS:
+        if session.kind not in AGENT_KINDS:
             return True
         at = self._clock() if now is None else now
         lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
@@ -3987,11 +4217,11 @@ class Ledger:
         One with no task agent on record (none of a kind that has one
         is without, in a ledger of this build) goes by its own age.
         """
-        if session.kind not in SHELVED_KINDS:
+        if session.kind not in AGENT_KINDS:
             return ""
         agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (session.agent_id,)).fetchone())
         if agent is None:
-            return "idle" if now - session.last_active_at >= lifetime else ""
+            return "idle" if session.kind in SHELVED_KINDS and now - session.last_active_at >= lifetime else ""
         return agent.shelved(session, now, lifetime)
 
     def _agent_event(
@@ -4063,7 +4293,7 @@ class Ledger:
         """
         from config.nekopower_settings import SESSION_SINGLE_LIFETIME_DAYS
 
-        if session is None or session.kind not in SHELVED_KINDS:
+        if session is None or session.kind not in AGENT_KINDS:
             return ""
         at = self._clock() if now is None else now
         lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
@@ -4079,9 +4309,11 @@ class Ledger:
     async def dismiss_agent(self, session_id: str, *, by: str = "user") -> tuple[Session | None, Agent | None, bool]:
         """Dismiss the task agent of a session: it takes no work until it is recalled. Returns it, and whether it was.
 
-        For a member of a project and a task agent of one commission
-        (``SHELVED_KINDS``), by the session it works in. Nothing of it
-        is removed. Raises ``ValueError`` with a code:
+        For a project's leader, a member of a project and a task agent
+        of one commission (``AGENT_KINDS``), by the session it works in.
+        Nothing of it is removed. A project whose leader is dismissed
+        has none from here on (``lead_session``): its commissions go to
+        its members. Raises ``ValueError`` with a code:
         ``not_dismissable`` (its kind, or a session its task agent works
         in no longer), ``at_work`` while a commission is under way in it
         or in a copy made of its session (``UNDER_WAY_STATUSES``:
@@ -4110,7 +4342,7 @@ class Ledger:
             if session is None:
                 return None, None, False
             agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (session.agent_id,)).fetchone())
-            if session.kind not in SHELVED_KINDS or agent is None or agent.session_id != session.id:
+            if session.kind not in AGENT_KINDS or agent is None or agent.session_id != session.id:
                 raise ValueError("not_dismissable")
             if agent.dismissed_at is not None:
                 return session, agent, False
@@ -4130,6 +4362,182 @@ class Ledger:
 
         return await self.run(work)
 
+    async def merge_agents(
+        self, session_id: str, into_session_id: str, *, by: str = "user", told: bool = False
+    ) -> tuple[Session | None, Session | None, tuple[str, ...]]:
+        """Merge one member of a project into another: the one that stays takes over all the other was and had.
+
+        Returns the session of the one that stays, the session the
+        other worked in, and the commissions that passed from the one
+        to the other (their ids, in the order they wait in).
+        ``(None, None, ())`` when either session is not on record.
+
+        The other is no task agent of its own from here on (the owner,
+        2026-11-29): it is not shelved, and nobody recalls it. Every
+        session it worked in, with the commissions that were worked on
+        there, and what is on record of it (``agent_events``), are the
+        one's that stays; so what that one has done (``resume``) is
+        what both did. The commissions queued for the other that were
+        never started pass to the one that stays, behind what waits for
+        it already. What was said in the other's sessions stays where
+        it is, read only (``read_session``): no conversation is joined
+        to another. The card of the one that stays says in its summary
+        what the other took and did, where no one but a review wrote
+        that line, within the line's cap.
+
+        Both are members of the same project of one character, each by
+        the session it works in. Raises ``ValueError`` with a code:
+        ``not_mergeable`` (a kind that is not a member's, a session its
+        task agent works in no longer, another project, or the same
+        task agent twice), ``ended`` (the one that is to stay takes no
+        work), ``at_work`` (a commission of the other was started and
+        is under way, in its session or in a copy of it: that is seen
+        through or stopped first), ``tree_not_landed`` (a git worktree
+        of the other holds work that is not landed: the user sees to
+        that first).
+
+        Looked at and written in one transaction. On record with the
+        task agent that stays (``merged``; ``told`` says that it knows,
+        being the one that asked for it) and with the commission last
+        filed in its session where there is one.
+        """
+        if by not in PRESET_CHANGERS:
+            raise ValueError(f"unknown merger of task agents {by!r}")
+        from config.nekopower_settings import CARD_SUMMARY_MAX_TOKENS, SESSION_SINGLE_LIFETIME_DAYS
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
+
+        def work(conn: sqlite3.Connection) -> tuple[Session | None, Session | None, tuple[str, ...]]:
+            gone = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+            stays = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (into_session_id,)).fetchone())
+            if gone is None or stays is None:
+                return None, None, ()
+            theirs = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (gone.agent_id,)).fetchone())
+            mine = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (stays.agent_id,)).fetchone())
+            if (
+                gone.kind != "line"
+                or stays.kind != "line"
+                or theirs is None
+                or mine is None
+                or theirs.id == mine.id
+                or theirs.session_id != gone.id
+                or mine.session_id != stays.id
+                or gone.lanlan_name != stays.lanlan_name
+                or not gone.project
+                or gone.project != stays.project
+            ):
+                raise ValueError("not_mergeable")
+            if not self._under_way_in(conn, stays.id) and self._shelved(conn, stays, self._clock(), lifetime):
+                raise ValueError("ended")
+            # Under way and begun, in its session or a copy of it: its own to see through.
+            marks = ", ".join("?" for _ in UNDER_WAY_STATUSES)
+            begun = conn.execute(
+                "SELECT 1 FROM commissions WHERE session_id IN (WITH RECURSIVE its(id) AS (SELECT ? UNION "
+                "SELECT f.id FROM sessions f JOIN its ON f.forked_from = its.id WHERE f.kind = 'fork') SELECT id FROM its) "
+                f"AND status IN ({marks}) AND NOT (status = 'queued' AND started_at IS NULL AND session_id = ?) LIMIT 1",
+                (gone.id, *sorted(UNDER_WAY_STATUSES), gone.id),
+            ).fetchone()
+            if begun is not None:
+                raise ValueError("at_work")
+            pending = ", ".join("?" for _ in TREE_STATES_PENDING)
+            if conn.execute(
+                f"SELECT 1 FROM worktrees WHERE session_id = ? AND state IN ({pending}) LIMIT 1",
+                (gone.id, *sorted(TREE_STATES_PENDING)),
+            ).fetchone():
+                raise ValueError("tree_not_landed")
+            passed = tuple(
+                str(row["id"])
+                for row in conn.execute(
+                    "SELECT id FROM commissions WHERE session_id = ? AND status = 'queued' AND started_at IS NULL "
+                    "ORDER BY created_at, rowid",
+                    (gone.id,),
+                ).fetchall()
+            )
+            for commission_id in passed:
+                self._set_session(conn, commission_id, stays.id)
+                self._event(conn, commission_id, "merged", {"from": gone.id, "to": stays.id, "name": gone.name, "by": by})
+            # All it worked in, and all that is on record of it, are the other's from here on.
+            conn.execute("UPDATE sessions SET agent_id = ? WHERE agent_id = ?", (mine.id, theirs.id))
+            conn.execute("UPDATE agent_events SET agent_id = ? WHERE agent_id = ?", (mine.id, theirs.id))
+            conn.execute("DELETE FROM agents WHERE id = ?", (theirs.id,))
+            if _CARD_STANDING.get(stays.summary_by, 0) <= _CARD_STANDING["review"]:
+                took = " ".join(part for part in (gone.duty, gone.summary) if part)
+                if took:
+                    more = truncate_to_tokens(f"{gone.name}: {took}", CARD_SUMMARY_MAX_TOKENS // 2)
+                    kept = truncate_to_tokens(stays.summary, max(CARD_SUMMARY_MAX_TOKENS - count_tokens(more) - 2, 0))
+                    summary = _card_line("summary", f"{kept} / {more}" if kept else more)
+                    conn.execute(
+                        "UPDATE sessions SET summary = ?, summary_by = ? WHERE id = ?",
+                        (summary, stays.summary_by or "review", stays.id),
+                    )
+            noted = {
+                "from_agent": theirs.id, "from_session": gone.id, "name": gone.name, "title": gone.title,
+                "duty": gone.duty, "summary": gone.summary, "commissions": len(passed), "by": by, "told": bool(told),
+            }
+            self._agent_event(conn, mine.id, stays.id, "merged", noted)
+            if not passed:
+                # (With those that passed it is on record already, each with its own.)
+                self._event_of_session(
+                    conn, stays.id, "merged", {"from": gone.id, "to": stays.id, "name": gone.name, "by": by}
+                )
+            now = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (stays.id,)).fetchone())
+            was = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (gone.id,)).fetchone())
+            return now, was, passed
+
+        return await self.run(work)
+
+    async def merged_since(self, session_id: str) -> list[dict[str, Any]]:
+        """Return the task agents that were merged into a session's and that it was not told of yet, the earliest first.
+
+        Each is on record with it (``merged``); one it asked for
+        itself, or was told of since (``merged_told``), is left out
+        (``told``). Each with the row it is on record as
+        (``event_id``), by which it is noted as told. Empty for a
+        session that is no task agent's own.
+        """
+
+        def work(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            row = conn.execute("SELECT agent_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if row is None or not row["agent_id"]:
+                return []
+            found = []
+            for event in conn.execute(
+                "SELECT id, payload FROM agent_events WHERE agent_id = ? AND session_id = ? AND type = 'merged' ORDER BY id",
+                (row["agent_id"], session_id),
+            ).fetchall():
+                said = _load(event["payload"])
+                if not said.get("told"):
+                    found.append({**said, "event_id": int(event["id"])})
+            return found
+
+        return await self.run(work)
+
+    async def merged_told(self, event_ids: Iterable[int]) -> None:
+        """Note that a task agent was told of those merged into it (rows ``merged_since`` returned): none is told again.
+
+        Written once the message that told of them was taken: a start
+        that failed before it leaves them to be told with the next.
+        """
+        wanted = [int(item) for item in event_ids]
+        if not wanted:
+            return
+
+        def work(conn: sqlite3.Connection) -> None:
+            for event_id in wanted:
+                row = conn.execute(
+                    "SELECT payload FROM agent_events WHERE id = ? AND type = 'merged'", (event_id,)
+                ).fetchone()
+                if row is None:
+                    continue
+                said = _load(row["payload"])
+                if said.get("told"):
+                    continue
+                said["told"] = True
+                conn.execute("UPDATE agent_events SET payload = ? WHERE id = ?", (_dump(said), event_id))
+
+        await self.run(work)
+
     async def recall_agent(
         self, session_id: str, *, by: str = "user", into: dict[str, Any] | None = None, now: float | None = None,
         seat: str | None = None,
@@ -4138,7 +4546,10 @@ class Ledger:
 
         By the session it works in (``Agent.session_id``); raises
         ``ValueError("not_recallable")`` for any other session, and for
-        a kind that is never shelved. One that takes work as it stands
+        a kind that is never shelved. A leader the user dismissed is
+        recalled to lead its project again and nothing else (a session
+        of that project and kind, where ``into`` is given), and not
+        while another leads it: ``ValueError("leader_there")``. One that takes work as it stands
         (not shelved, or with a commission under way) is returned as it
         is, with False. ``(None, None, False)`` for a session that is
         not on record.
@@ -4176,7 +4587,7 @@ class Ledger:
             unknown = set(given) - {"kind", "project", "workdir", "seat", "parent_id"}
             if unknown:
                 raise ValueError(f"not what a recalled task agent's session is given: {sorted(unknown)}")
-            if given.get("kind") not in SHELVED_KINDS:
+            if given.get("kind") not in AGENT_KINDS:
                 raise ValueError(f"unknown kind of a recalled task agent's session {given.get('kind')!r}")
         if seat is not None and seat not in SEATS:
             raise ValueError(f"unknown seat of a recalled task agent's session {seat!r}")
@@ -4191,10 +4602,22 @@ class Ledger:
             if session is None:
                 return None, None, False
             agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (session.agent_id,)).fetchone())
-            if session.kind not in SHELVED_KINDS or agent is None or agent.session_id != session.id:
+            if session.kind not in AGENT_KINDS or agent is None or agent.session_id != session.id:
+                raise ValueError("not_recallable")
+            if given is not None and (
+                (given.get("kind") == "project") != (session.kind == "project")
+                or (session.kind == "project" and given.get("project") != session.project)
+            ):
+                # A leader goes back to its project's lead and nowhere else, and no other task
+                # agent is made a leader by being recalled: said whether or not it is shelved.
                 raise ValueError("not_recallable")
             if self._under_way_in(conn, session.id) or not agent.shelved(session, at, lifetime):
                 return session, agent, False
+            if session.kind == "project" and conn.execute(
+                _LEADER_OF + "AND s.id != ? LIMIT 1", (session.lanlan_name, session.project, session.id)
+            ).fetchone():
+                # Another leads its project by now: it is not recalled beside that one.
+                raise ValueError("leader_there")
             noted = {"by": by, "from_session": session.id, "from_project": session.project}
             if given is None:
                 conn.execute("UPDATE agents SET dismissed_at = NULL, recalled_at = ? WHERE id = ?", (at, agent.id))
@@ -4234,6 +4657,8 @@ class Ledger:
                     "parent_id": given.get("parent_id"),
                     "preset": session.preset,
                     "agent_id": agent.id,
+                    # Which model the user set it to goes with it, as its card does.
+                    "model_set": session.model_set,
                     "created_at": at,
                     "last_active_at": at,
                     **{name: getattr(session, name) for name in sorted(_CARD_COLUMNS)},
@@ -4300,7 +4725,8 @@ class Ledger:
         over long ago (``Agent.shelved``), with nothing under way: the
         ones ``recall_agent`` recalls. Of every character unless
         ``lanlan_name`` names one. The members of ``project`` when one
-        is named; those of one commission that belong to no project
+        is named, and a leader of it the user dismissed; those of one
+        commission that belong to no project
         with ``loose``; all of both otherwise. ``limit`` of them from
         ``offset`` on. One transaction.
         """
@@ -4313,12 +4739,12 @@ class Ledger:
             clauses.append("s.lanlan_name = ?")
             params.append(lanlan_name)
         if project is not None:
-            clauses.append("s.kind = 'line' AND s.project = ?")
+            clauses.append("s.kind IN ('line', 'project') AND s.project = ?")
             params.append(project)
         elif loose:
             clauses.append("s.kind = 'single'")
         else:
-            clauses.append("s.kind IN ('line', 'single')")
+            clauses.append("s.kind IN ('line', 'single', 'project')")
         marks = ", ".join("?" for _ in UNDER_WAY_STATUSES)
 
         def work(conn: sqlite3.Connection) -> tuple[list[ShelvedRow], int]:
@@ -4326,7 +4752,9 @@ class Ledger:
             source = (
                 "FROM agents a JOIN sessions s ON s.id = a.session_id WHERE " + " AND ".join(clauses) + " "
                 f"AND NOT EXISTS (SELECT 1 FROM commissions c WHERE c.session_id = s.id AND c.status IN ({marks})) "
-                "AND (a.dismissed_at IS NOT NULL OR ? - MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= ?)"
+                # (A leader is there once it was dismissed, and never for being out of use.)
+                "AND (a.dismissed_at IS NOT NULL OR "
+                "(s.kind != 'project' AND ? - MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) >= ?))"
             )
             given = [*params, *sorted(UNDER_WAY_STATUSES), at, lifetime]
             total = int(conn.execute(f"SELECT COUNT(*) AS found {source}", given).fetchone()["found"])

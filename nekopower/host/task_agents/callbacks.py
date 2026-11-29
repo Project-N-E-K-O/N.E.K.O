@@ -535,10 +535,11 @@ class CallbacksMixin:
         does not ask again.
 
         The web search asks with plugin entries set to be asked about.
-        ``hand_over`` and ``start_team`` ask before a task agent that
-        changes files is opened: the tool is gone through up to what it
-        asks and no further (``ahead``), and whatever else is wrong with
-        the call, the call says.
+        ``hand_over`` and ``start_team`` ask before a new member is
+        opened or a team is started, and ``more_tools`` before a change
+        to who works on a project: the tool is gone through up to what
+        it asks and no further (``ahead``), and whatever else is wrong
+        with the call, the call says.
         """
         from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
 
@@ -551,6 +552,23 @@ class CallbacksMixin:
                     await ask(commission.session_id, arguments if isinstance(arguments, dict) else {}, ahead=True)
                 except RuntimeError:
                     # Not a call that goes through, as the call itself is answered.
+                    pass
+        if payload.get("tool") == "more_tools" and session_id in self._sessions:
+            # A change to who works on a project that it proposes (the group ``staff``): the
+            # user is asked now, and the call is answered by what they said.
+            commission = await self._ledger.get(session_id)
+            arguments = payload.get("arguments")
+            wanted = arguments if isinstance(arguments, dict) else {}
+            if commission is not None and commission.session_id and wanted.get("tool"):
+                try:
+                    await self._cb_staff(
+                        commission.session_id,
+                        {"tool": wanted.get("tool"), "arguments": wanted.get("arguments")},
+                        ahead=True,
+                    )
+                except RuntimeError:
+                    # Not one that is put to the user (refused, or not a change the caller can
+                    # propose): the call itself is answered with why.
                     pass
         if payload.get("tool") == "web_search":
             commission = await self._ledger.get(session_id)

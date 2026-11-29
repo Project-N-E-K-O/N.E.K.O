@@ -146,13 +146,12 @@ def _wording(question: dict[str, Any]) -> str:
         # question says what a plugin may do, around the whole command.
         if adds_plugin(str(detail.get("command") or "")):
             return "dsh_plugin_add"
-    if category == "open_session":
-        # A team of several, or one that changes files in a git worktree of its own:
-        # said as that, with what becomes of what they change.
-        if detail.get("members"):
-            return "open_session_team"
-        if detail.get("tree"):
-            return "open_session_tree"
+    if category == "staffing":
+        # A change to who works on a project, by what is to be changed (``permissions.STAFFING``).
+        return f"staffing_{detail.get('action')}"
+    if category == "open_session" and detail.get("members"):
+        # A team of several: said as that.
+        return "open_session_team"
     return category
 
 
@@ -176,7 +175,13 @@ def permission_kind(question: dict[str, Any]) -> str:
         return "call a plugin" if wording == "plugin_entry" else "use a tool"
     detail = question.get("detail") if isinstance(question.get("detail"), dict) else {}
     amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
-    words = categories[wording].format(detail="", **amounts)
+    # (Whom it names is what a task agent wrote, or goes by a name it chose: left out as well.
+    # Which preset is the host's own word.)
+    from config.prompts.prompts_nekopower_brain import ROLE_NAMES
+
+    preset = str(detail.get("preset") or "")
+    names = {"by": "a task agent", "member": "a member", "into": "another", "role": ROLE_NAMES["en"].get(preset, "task agent")}
+    words = categories[wording].format(detail="", **amounts, **names)
     # No gap, empty brackets or bare colon where it stood.
     words = re.sub(r"\s*\(\s*\)", "", words)
     words = re.sub(r"\s+([,;:])", r"\1", words)
@@ -214,7 +219,14 @@ def _permission_subject_cut(question: dict[str, Any], lang: str, max_tokens: int
     # What a question about usage states: how much was used, and how much more is asked for.
     # (And how many a team has that is asked about.)
     amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
-    action = categories.get(category, categories["other"]).format(detail=specific, **amounts).strip()
+    # Whom a question about task agents names: the one that asks, the ones it is about, and
+    # what the user calls the preset one is to have (its key, for a template of the user's).
+    from config.prompts.prompts_nekopower_brain import ROLE_NAMES
+
+    preset = str(detail.get("preset") or "")
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names["role"] = _loc(ROLE_NAMES, lang).get(preset, preset)
+    action = categories.get(category, categories["other"]).format(detail=specific, **amounts, **names).strip()
     if detail.get("content_to"):
         recipient = str(detail["content_to"])
         if count_tokens(recipient) > max_tokens // 2:
