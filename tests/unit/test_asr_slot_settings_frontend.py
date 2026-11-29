@@ -25,6 +25,8 @@ URLS = [
     "", "lan-box:8081", "ftp://lan-box/v1", "ws://lan-box:8081/v1", "http://:8081", "http://user@:8081",
     "http:///v1", "http://lan-box:0", "http://lan-box:99999", "http://lan-box:abc", "http://[::1",
     "http://lan box:8081", "http://lan-box:8081/v 1",
+    # Out-of-range IPv4: URL() and httpx both refuse it.
+    "http://256.1.1.1:8081",
     "http://lan-box:8081/v1\x00", "http://lan-box:8081/v\x7f1", "\x00http://lan-box:8081",
 ]
 SPELLED_DIFFERENTLY = [

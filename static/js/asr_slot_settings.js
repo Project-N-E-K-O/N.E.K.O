@@ -325,7 +325,10 @@ function validateAsrSlotSettings() {
         );
     }
     const key = getRealKey(asrSlotElement('asrModelApiKey'));
-    if (isMaskedAsrKey(key) && !sameAsrEndpoint(_asrSlotSaved.url, url)) {
+    // An unchanged address (even an empty or half-filled draft) keeps the key
+    // where it was; the server compares the same way, without blanks.
+    const urlUnchanged = url.trim() === String(_asrSlotSaved.url || '').trim();
+    if (isMaskedAsrKey(key) && !urlUnchanged && !sameAsrEndpoint(_asrSlotSaved.url, url)) {
         return asrSlotText(
             'api.asrSlot.keyRetype',
             '语音识别的地址改了，已保存的 Key 不会带到新地址。请重新填写 Key，或清空它。'

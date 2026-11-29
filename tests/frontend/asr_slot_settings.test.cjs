@@ -193,6 +193,12 @@ test('a half-filled draft with its key saves again until its URL changes', () =>
     assert.equal(env.context.validateAsrSlotSettings(), null);
     env.elements.asrModelUrl.value = '192.168.1.5:9090';
     assert.match(env.context.validateAsrSlotSettings(), /Key/);
+
+    // An empty address is a draft too: unchanged, it keeps the key.
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'custom', asrModelUrl: '', asrModelId: '', asrModelApiKey: MASK });
+    assert.equal(env.context.validateAsrSlotSettings(), null);
+    env.elements.asrModelUrl.value = 'lan-box:8081';
+    assert.match(env.context.validateAsrSlotSettings(), /Key/);
 });
 
 test('a saved provider is matched the way the server reads it', () => {
