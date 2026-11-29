@@ -156,15 +156,24 @@ async function recall() {
   // Where it is recalled to, as it stood when this was asked: what is chosen in the dialog
   // meanwhile is not what the answer is about.
   const target = where.value
+  // And whose library this was: another project may be shown by the time the answer is here.
+  const project = props.project
   try {
     const answer = await recallFamiliar(item.session_id, target || undefined)
+    if (props.project !== project) {
+      // It was recalled all the same. Nothing of it is said or chosen among the familiars of
+      // the project shown now, whose library is read on its own.
+      busy.value = ''
+      return
+    }
     recalling.value = false
     said.value = t(answer.anew ? 'power.space.library.recalledAnew' : 'power.space.library.recalled', { name: item.name })
     await load()
     // Into another project it is not among the familiars shown here.
     if (!target) emit('recalled', answer.session_id)
   } catch (failure) {
-    recallError.value = describe(failure)
+    // (Why it was not, for the dialog it was asked in: that one is closed when another project is shown.)
+    if (props.project === project) recallError.value = describe(failure)
   }
   busy.value = ''
 }

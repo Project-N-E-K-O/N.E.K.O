@@ -1013,4 +1013,33 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     expect(container.querySelector('[data-job="c1"]')?.textContent).toContain('Set up')
     expect(byTest('resume-more')).toBeNull()
   })
+
+  it('says and selects nothing of a recall that is answered once another project is shown', async () => {
+    api.getLibrary.mockImplementation((project: string | null) =>
+      Promise.resolve(project === 'Ledger tool' ? { familiars: [shelved()], total: 1 } : { familiars: [], total: 0 }))
+    let answer: (value: unknown) => void = () => {}
+    api.recallFamiliar.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const recalled = vi.fn()
+    const { container, state } = await mount(LibraryPane, { project: 'Ledger tool', onRecalled: recalled })
+    await click(container.querySelector('[data-testid="library-recall"]'))
+    await click(byTest('recall-confirm'))
+    expect(api.recallFamiliar).toHaveBeenCalledWith('s7', undefined)
+
+    state.props = { ...state.props, project: 'Blog' }
+    await flush()
+    answer({ session_id: 's7', agent_id: 's7', was: 's7', project: 'Ledger tool', changed: true, anew: false })
+    await flush()
+    // The one recalled is the other project's: not chosen among this one's, and nothing is said of it here.
+    expect(recalled).not.toHaveBeenCalled()
+    expect(byTest('library-said')).toBeNull()
+    expect(api.getLibrary).toHaveBeenLastCalledWith('Blog', 0, 50)
+
+    // Back in its own project, one recalled there is chosen as before.
+    state.props = { ...state.props, project: 'Ledger tool' }
+    await flush()
+    api.recallFamiliar.mockResolvedValue({ session_id: 's7', agent_id: 's7', was: 's7', project: 'Ledger tool', changed: true, anew: false })
+    await click(container.querySelector('[data-testid="library-recall"]'))
+    await click(byTest('recall-confirm'))
+    expect(recalled).toHaveBeenCalledWith('s7')
+  })
 })
