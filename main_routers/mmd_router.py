@@ -996,10 +996,12 @@ def _count_and_rmtree(path: Path) -> int:
     return count
 
 
-async def _delete_managed_mmd(config_mgr, path, model_name):
+async def _delete_managed_mmd(config_mgr, path, model_name, *, missing=False):
     """Delete a trusted model and its existing mapping under one lifecycle fence."""
     from services.model_workshop import runtime
-    captured = await _drain_sync(lambda: runtime.snapshot_for_mutation(config_mgr).mutation_record_for(path))
+    captured = await _drain_sync(
+        lambda: runtime.snapshot_for_mutation(config_mgr).mutation_record_for(path, missing=missing)
+    )
     if captured is None:
         return None
     def auxiliary():
@@ -1171,6 +1173,10 @@ async def delete_mmd_model(request: Request):
             return JSONResponse(status_code=400, content={"success": False, "error": error})
 
         if not safe_path.exists():
+            if safe_path.suffix.lower() in ALLOWED_MODEL_EXTENSIONS:
+                managed = await _delete_managed_mmd(config_mgr, safe_path, safe_path.stem, missing=True)
+                if managed is not None:
+                    return JSONResponse(content=managed)
             return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
 
         model_parent = safe_path.parent

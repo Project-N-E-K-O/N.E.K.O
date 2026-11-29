@@ -2129,13 +2129,14 @@ def delete_model(model_name: str):
         if not _is_valid_live2d_model_name(model_name):
             return JSONResponse(status_code=400, content={"success": False, "error": "非法模型名称"})
 
+        from services.model_workshop import runtime as model_workshop
+        config_mgr = get_config_manager()
         # Find model directory.
         model_dir, _url_prefix = _resolve_safe_model_directory(model_name)
         
         # If find_model_directory fails, search user-import directory directly as deletion fallback.
         if not model_dir or not os.path.exists(model_dir):
             try:
-                config_mgr = get_config_manager()
                 config_mgr.ensure_live2d_directory()
                 fallback_dir = config_mgr.live2d_dir / model_name
                 if fallback_dir.exists():
@@ -2153,6 +2154,10 @@ def delete_model(model_name: str):
                 logger.warning(f"降级查找用户模型时出错: {e}")
         
         if not model_dir or not os.path.exists(model_dir):
+            state = model_workshop.snapshot_for_mutation(config_mgr)
+            captured = state.mutation_record_for(config_mgr.live2d_dir / model_name, missing=True)
+            if captured is not None:
+                return model_workshop.remove_managed_model(config_mgr, captured)
             return JSONResponse(status_code=404, content={"success": False, "error": f"模型 {model_name} 不存在"})
         
         # Only user-imported models deletable, never builtins.
@@ -2161,7 +2166,6 @@ def delete_model(model_name: str):
 
         # Check user documents, including CFA fallback/original Documents.
         try:
-            config_mgr = get_config_manager()
             config_mgr.ensure_live2d_directory()
             model_dir_real = os.path.realpath(model_dir)
 
@@ -2199,20 +2203,16 @@ def delete_model(model_name: str):
                 "error": f"模型 {model_name} 位于受Windows安全策略保护的目录中，无法自动删除。请在文件资源管理器中手动删除: {model_dir}"
             })
 
-        # Recheck path existence.
+        # A trusted managed directory uses the same delete intent, under the
+        # installation lifecycle lock. No prefix-based claim or second uninstall API.
+        captured = model_workshop.snapshot_for_mutation(config_mgr).mutation_record_for(model_dir)
+        if captured is not None:
+            return model_workshop.remove_managed_model(config_mgr, captured)
+
+        # Recheck path existence before the ordinary fallback.
         if not os.path.exists(model_dir):
             logger.info(f"模型目录不存在，视为已删除: {model_name}")
             return {"success": True, "message": f"模型 {model_name} 已成功删除"}
-
-        # A trusted managed directory uses the same delete intent, under the
-        # installation lifecycle lock. No prefix-based claim or second uninstall API.
-        from services.model_workshop import runtime as model_workshop
-        try:
-            captured = model_workshop.snapshot_for_mutation(config_mgr).mutation_record_for(model_dir)
-            if captured is not None:
-                return model_workshop.remove_managed_model(config_mgr, captured)
-        except model_workshop.WorkshopError as exc:
-            return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
 
         # Recursively delete model directory.
         import shutil
@@ -2225,6 +2225,8 @@ def delete_model(model_name: str):
         else:
             logger.info(f"已删除Live2D模型: {model_name}")
             return {"success": True, "message": f"模型 {model_name} 已成功删除"}
+    except WorkshopError as exc:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
     except Exception as e:
         logger.error(f"删除模型失败: {e}")
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})

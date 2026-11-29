@@ -31,6 +31,10 @@ _gate = threading.RLock()
 _services: dict[str, WorkshopTasks] = {}
 _stopped = False
 _UNCAPTURED = object()
+_WORKSHOP_TARGET = re.compile(
+    r"^(?:(?:live2d|mmd)/neko_model_[0-9a-f]{64}(?:/|$)|vrm/neko_model_[0-9a-f]{64}\.vrm$)",
+    re.IGNORECASE,
+)
 
 
 @dataclass(frozen=True)
@@ -92,16 +96,19 @@ class Snapshot:
             (row for row in self.records if self.matches(path, row["target"])), None
         )
 
-    def mutation_record_for(self, path) -> dict | None:
+    def mutation_record_for(self, path, *, missing=False) -> dict | None:
         row = self.record_for(path)
+        if missing:
+            # A retry can use the recorded identity even after removal, but a
+            # nonexistent file somewhere under the target does not name it.
+            if row is not None and self.relative(path) in (row["target"], row["local_entrypoint"]):
+                return row
+            return None
         if row is None:
             relative = self.relative(path)
             # A stale request for a retired installation must not fall back to
             # an ordinary writer or delete a concurrent reinstall.
-            if relative and re.match(
-                r"(?i)^(?:(?:live2d|mmd)/neko_model_[0-9a-f]{64}(?:/|$)|vrm/neko_model_[0-9a-f]{64}\.vrm$)",
-                relative,
-            ):
+            if relative and _WORKSHOP_TARGET.match(relative):
                 raise WorkshopError("model_workshop_unavailable")
         return row
 
@@ -442,6 +449,14 @@ def remove_managed_model(config, captured, auxiliary=None):
         snapshot(config).require(service.paths.root / row["local_entrypoint"])
         target = service.paths.checked(row["target"])
         try:
+            # Retire leftover completed journals while the installation is
+            # still registered and before removing its resources.
+            for journal in installer.registry.journals():
+                if journal["phase"] == "committing" and journal["record"]["package_sha256"] == digest:
+                    installer.cleanup_private_stage(journal)
+        except (OSError, WorkshopError) as exc:
+            raise WorkshopError("model_workshop_delete_partial") from exc
+        try:
             if os.path.lexists(target):
                 if identity(target)[2] == stat.S_IFDIR:
                     # Refuse injected links before removing the one owned model tree.
@@ -451,22 +466,27 @@ def remove_managed_model(config, captured, auxiliary=None):
                     shutil.rmtree(target)
                 else:
                     target.unlink()
+            if target.parent.is_dir():
                 sync_directory(target.parent)
             if auxiliary is not None and auxiliary() is False:
                 raise OSError("associated configuration cleanup incomplete")
         except OSError as exc:
             raise WorkshopError("model_workshop_delete_partial") from exc
         try:
-            # A completed row is the evidence that a leftover committing
-            # journal must not recover. Retire those journals before the row.
-            for journal in installer.registry.journals():
-                if journal["phase"] == "committing" and journal["record"]["package_sha256"] == digest:
-                    installer.cleanup_private_stage(journal)
             del state["installed"][digest]
             del state["attempts"][digest]
             installer.registry.save(state["installed"], state["attempts"])
-        except (OSError, WorkshopError) as exc:
-            # A partial delete remains registered until cleanup can finish.
+        except OSError as exc:
+            # A directory sync can fail after the atomic replacement. Verify
+            # the live registration before reporting that the delete needs retry.
+            try:
+                if installer.registry.read() == state:
+                    sync_directory(service.paths.private)
+                    return dict(success=True, deleted=True)
+            except (OSError, WorkshopError):
+                pass
+            raise WorkshopError("model_workshop_delete_partial") from exc
+        except WorkshopError as exc:
             raise WorkshopError("model_workshop_delete_partial") from exc
         return dict(success=True, deleted=True)
 
@@ -526,11 +546,14 @@ def filter_catalog(config, items, *, url_encoded=True):
 
 
 def write_managed_json(
-    config, path, data, *, kind=None, name=None, indent=2, captured=_UNCAPTURED
+    config, path, data, *, kind=None, name=None, model_path=None, indent=2, captured=_UNCAPTURED
 ):
     """Serialize existing local edits with managed install/delete; ordinary writers stay unchanged."""
     state = snapshot_for_mutation(config)
-    current = state.identifier(kind, name) if kind else state.record_for(path)
+    if model_path is not None:
+        current = state.mutation_record_for(model_path)
+    else:
+        current = state.identifier(kind, name) if kind else state.record_for(path)
     if captured is not _UNCAPTURED:
         # A read/modify/write request captures its attempt before awaiting the
         # read. Never apply its old contents to a replacement installed meanwhile.
@@ -540,7 +563,7 @@ def write_managed_json(
             raise WorkshopError("model_workshop_install_conflict")
     captured = current
     if captured is None:
-        if kind in ("vrm", "mmd") and state.paths is not None and isinstance(name, str):
+        if model_path is None and kind in ("vrm", "mmd") and state.paths is not None and isinstance(name, str):
             if re.fullmatch(r"(?i)neko_model_[0-9a-f]{64}", name):
                 raise WorkshopError("model_workshop_unavailable")
         state.mutation_record_for(path)
@@ -587,7 +610,15 @@ def write_managed_json(
 
 def reject_managed_upload(config, path):
     """Old raw-upload entry points must not replace a managed model through a second writer."""
-    if snapshot_for_mutation(config).mutation_record_for(path) is not None:
+    state = snapshot_for_mutation(config)
+    relative = state.relative(path)
+    if state.paths is None and (root := getattr(config, "app_docs_dir", None)) is not None:
+        candidate = Path(os.path.abspath(path))
+        for directory in (Path(os.path.abspath(root)), Path(root).resolve()):
+            if candidate.is_relative_to(directory):
+                relative = candidate.relative_to(directory).as_posix()
+                break
+    if state.record_for(path) is not None or (relative and _WORKSHOP_TARGET.match(relative)):
         raise WorkshopError("model_workshop_install_conflict")
 
 

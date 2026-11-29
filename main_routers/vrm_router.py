@@ -133,7 +133,8 @@ async def _handle_vrm_file_upload(
                     "success": False,
                     "error": f"无效的模型名称: {model_name!r}"
                 })
-            builtin_dir = get_config_manager().project_root / 'static' / 'vrm'
+            config_mgr = get_config_manager()
+            builtin_dir = config_mgr.project_root / 'static' / 'vrm'
             if _vrm_model_stem_exists(model_name, (builtin_dir, target_dir)):
                 unreachable = _uncheckable_vrm_link_taking_name(model_name, (builtin_dir, target_dir), target_dir)
                 if unreachable is not None:
@@ -156,6 +157,13 @@ async def _handle_vrm_file_upload(
                 "success": False,
                 "error": path_error
             })
+        if allowed_extension == '.vrm':
+            from services.model_workshop.runtime import reject_managed_upload
+            try:
+                await _drain_sync(lambda: reject_managed_upload(config_mgr, target_file_path))
+            except WorkshopError as exc:
+                await file.close()
+                return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
         
         # Stream reads into writes without loading the entire file into memory.
         total_size = 0
@@ -639,14 +647,15 @@ async def delete_vrm_model(request: Request):
         if not target.is_relative_to(vrm_dir.resolve()):
             return JSONResponse(status_code=400, content={"success": False, "error": "路径越界"})
         found = _file_check(target)
+        missing = not found
         if entry.is_symlink() and (found or _is_unverifiable_vrm_link(entry)):
             # Remove the link itself, never its target.
             target = entry
-        elif not found:
-            return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
-
-        if await _delete_managed_vrm(config_mgr, target):
+            missing = False
+        if await _delete_managed_vrm(config_mgr, target, missing=missing):
             return {"success": True, "deleted": True}
+        if missing:
+            return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
         target.unlink()
         await _cleanup_vrm_model_configs(target.stem)
         logger.info(f"已删除 VRM 模型: {target.name}")
@@ -978,10 +987,12 @@ async def _cleanup_vrm_model_configs(model_name: str):
         logger.warning(f"删除模型配置失败: {e}")
 
 
-async def _delete_managed_vrm(config_mgr, target):
+async def _delete_managed_vrm(config_mgr, target, *, missing=False):
     """Keep the original deletion entry points, but fence all managed cleanup together."""
     from services.model_workshop import runtime
-    captured = await _drain_sync(lambda: runtime.snapshot_for_mutation(config_mgr).mutation_record_for(target))
+    captured = await _drain_sync(
+        lambda: runtime.snapshot_for_mutation(config_mgr).mutation_record_for(target, missing=missing)
+    )
     if captured is None:
         return False
     model_name = target.stem
@@ -1050,6 +1061,8 @@ async def delete_vrm_model(model_name: str):
             # Only when no checkable model matches; this is the link, not its target.
             vrm_path = _find_unverifiable_vrm_link(vrm_dir, model_name)
         if vrm_path is None:
+            if await _delete_managed_vrm(config_mgr, vrm_dir / f"{model_name}.vrm", missing=True):
+                return {"success": True, "deleted": True}
             return JSONResponse(status_code=404, content={"success": False, "error": f"未在用户目录中找到模型 {model_name}，可能是内置模型，无法删除"})
 
         if await _delete_managed_vrm(config_mgr, vrm_path):
@@ -1195,7 +1208,9 @@ async def update_emotion_mapping(model_name: str, request: Request):
 
         # Serialize this existing local edit with managed delete/reinstall.
         from services.model_workshop.runtime import write_managed_json
-        if not await _drain_sync(lambda: write_managed_json(get_config_manager(), config_path, normalized_data, kind='vrm', name=model_name)):
+        if not await _drain_sync(lambda: write_managed_json(
+            get_config_manager(), config_path, normalized_data, kind='vrm', model_path=model_path,
+        )):
             await atomic_write_json_async(config_path, normalized_data, ensure_ascii=False, indent=2)
 
         logger.info(f"已保存VRM模型 {model_name} 的情感映射配置")

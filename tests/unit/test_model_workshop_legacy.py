@@ -4,10 +4,11 @@ import asyncio
 import json
 import threading
 from concurrent.futures import ThreadPoolExecutor
+from io import BytesIO
 from unittest.mock import AsyncMock
 
 import pytest
-from fastapi import FastAPI
+from fastapi import FastAPI, UploadFile
 from fastapi.testclient import TestClient
 
 from app import monitor, monitor_auth
@@ -144,8 +145,9 @@ def test_unfinished_model_cannot_escape_catalog_or_named_config_fallbacks(
 @pytest.mark.parametrize(
     "kind,route", [("live2d", "name"), ("vrm", "name"), ("vrm", "url"), ("pmx", "url")]
 )
+@pytest.mark.parametrize("failure", [None, "before_replace", "after_replace"])
 def test_original_delete_endpoints_coordinate_model_and_auxiliary_config(
-    legacy, tmp_path, kind, route
+    legacy, tmp_path, monkeypatch, kind, route, failure
 ):
     client, config, service = legacy
     package, _ = bundle_path(tmp_path, kind)
@@ -167,10 +169,10 @@ def test_original_delete_endpoints_coordinate_model_and_auxiliary_config(
     if mapping:
         mapping.write_text('{"happy":["smile"]}')
     prefix = "/api/live2d" if kind == "live2d" else "/api/model/" + actual_kind
-    if route == "name":
-        response = client.delete(prefix + "/model/" + name)
-    else:
-        response = client.request(
+    def delete():
+        if route == "name":
+            return client.delete(prefix + "/model/" + name)
+        return client.request(
             "DELETE",
             prefix + "/model",
             json={
@@ -180,10 +182,68 @@ def test_original_delete_endpoints_coordinate_model_and_auxiliary_config(
                 + Path(row["local_entrypoint"]).relative_to(actual_kind).as_posix()
             },
         )
+    if failure is None:
+        response = delete()
+    else:
+        registry = service.installer.registry
+        save = registry.save
+
+        def interrupted(*args, **kwargs):
+            if failure == "after_replace":
+                save(*args, **kwargs)
+            raise OSError("injected registration write failure")
+
+        with monkeypatch.context() as fault:
+            fault.setattr(registry, "save", interrupted)
+            response = delete()
+        if failure == "before_replace":
+            assert response.status_code == 409, response.text
+            assert response.json()["error_code"] == "model_workshop_delete_partial"
+            assert registry.load()[row["package_sha256"]]["install_id"] == row["install_id"]
+            assert not (service.paths.root / row["target"]).exists()
+            if kind == "pmx":
+                wrong_url = "/user_mmd/" + Path(row["target"]).relative_to("mmd").as_posix() + "/missing.pmx"
+                assert client.request("DELETE", prefix + "/model", json={"url": wrong_url}).status_code == 404
+                assert row["package_sha256"] in registry.load()
+            response = delete()
     assert response.status_code == 200, response.text
     assert not (service.paths.root / row["target"]).exists()
     assert service.installer.registry.read() == {"installed": {}, "attempts": {}}
     assert mapping is None or not mapping.exists()
+
+
+@pytest.mark.asyncio
+async def test_legacy_vrm_upload_reserves_workshop_names_before_writing(legacy):
+    _, config, service = legacy
+    filename = f"neko_model_{'a' * 64}.vrm"
+    assert service.installer.registry.load() == {}
+    bad = await vrm_router._handle_vrm_file_upload(
+        UploadFile(BytesIO(b"copy"), filename=filename), config.vrm_dir, ".vrm", "VRM",
+    )
+    assert bad.status_code == 409
+    assert json.loads(bad.body)["error_code"] == "model_workshop_install_conflict"
+    assert not (config.vrm_dir / filename).exists()
+    good = await vrm_router._handle_vrm_file_upload(
+        UploadFile(BytesIO(b"copy"), filename="ordinary.vrm"), config.vrm_dir, ".vrm", "VRM",
+    )
+    assert good.status_code == 200
+    assert (config.vrm_dir / "ordinary.vrm").read_bytes() == b"copy"
+
+
+@pytest.mark.parametrize("source", ["builtin", "steam"])
+def test_same_named_external_vrm_can_save_its_mapping(legacy, tmp_path, monkeypatch, source):
+    client, config, _ = legacy
+    if source == "builtin":
+        directory = config.project_root / "static" / "vrm"
+    else:
+        directory = tmp_path / "steam"
+        directory.mkdir()
+        monkeypatch.setattr(vrm_router, "_iter_workshop_vrm_dirs", lambda: iter([directory]))
+    name = f"neko_model_{'a' * 64}"
+    (directory / f"{name}.vrm").write_bytes(b"ordinary VRM")
+    response = client.post(f"/api/model/vrm/emotion_mapping/{name}", json={"happy": ["smile"]})
+    assert response.status_code == 200, response.text
+    assert json.loads(vrm_router._get_emotion_config_path(name).read_text()) == {"happy": ["smile"]}
 
 
 def test_vrm_old_delete_after_steam_wait_cannot_delete_new_attempt_or_mapping(
