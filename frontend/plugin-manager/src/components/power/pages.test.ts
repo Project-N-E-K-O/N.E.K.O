@@ -166,7 +166,7 @@ describe('what a familiar asks the user', () => {
     expect(askLines(duty, t, te)[0]).toContain(words.home.presets.scout)
     expect(askFacts(duty, t, te)).toEqual([])
     // One the pages have no sentence for is said by its kind, as any other.
-    expect(askLines({ category: 'staffing', detail: { action: 'later' } }, t, te)).toEqual(['staffing'])
+    expect(askLines({ category: 'staffing', detail: { action: 'later' } }, t, te)).toEqual([words.ask.categories.staffing])
     // Who summons a new familiar is named; which session a name stands for is not shown.
     expect(askFacts({ category: 'open_session', detail: { tool: 'hand_over', title: 'x', preset: 'worker', by: 'Shop', member_id: 's9' } }, t, te).map(fact => fact.name))
       .toEqual(['title', 'preset', 'by'])
