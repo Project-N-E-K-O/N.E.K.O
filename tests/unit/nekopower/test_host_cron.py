@@ -545,6 +545,12 @@ async def test_host_dispatch_cron_job_cancels_commission_when_stop_all_mid_submi
     dispatch_task: asyncio.Task[Any] | None = None
     release_submit = asyncio.Event()
     try:
+        host.cron.kick = lambda: None  # type: ignore[method-assign]
+        wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+        mono = [100.0]
+        host.cron._clock = lambda: wall[0]
+        host.cron._monotonic = lambda: mono[0]
+        host.ledger._clock = lambda: wall[0]
         job = await host.create_cron_job(
             name="Host stop-all race",
             schedule="* * * * *",
@@ -552,6 +558,7 @@ async def test_host_dispatch_cron_job_cancels_commission_when_stop_all_mid_submi
             lanlan_name="Lan",
             jitter_seconds=0.0,
         )
+        assert job.next_run_at is not None
         entered_submit = asyncio.Event()
         orig_submit = host.task_agents.submit
 
@@ -562,14 +569,13 @@ async def test_host_dispatch_cron_job_cancels_commission_when_stop_all_mid_submi
 
         host.task_agents.submit = paused_submit  # type: ignore[method-assign]
 
-        dispatch_task = asyncio.create_task(
-            host._dispatch_cron_job(job, 0, False, still_wanted=lambda: not host.cron.holding)
-        )
+        wall[0] = job.next_run_at + 1.0
+        mono[0] += 61.0
+        dispatch_task = asyncio.create_task(host.cron.tick())
         await asyncio.wait_for(entered_submit.wait(), timeout=5.0)
         async with host.stopping_everything():
             release_submit.set()
-            cid = await asyncio.wait_for(dispatch_task, timeout=5.0)
-        assert cid is None
+            await asyncio.wait_for(dispatch_task, timeout=5.0)
         assert llm.requests == []
         all_comms = await host.ledger.select(limit=10)
         assert len(all_comms) == 1 and all_comms[0].status == "cancelled"
@@ -1229,7 +1235,8 @@ async def test_cron_post_claim_sleep_buffer_restores_and_expiry_in_tx_skips_inse
         assert restored is not None and restored.enabled is True and restored.next_run_at == due_at
         assert restored.claim_token is None
 
-        # Expiry checked inside the ledger transaction prevents inserting any commission row even when wanted=True.
+        ledger.cron_claim = orig_claim  # type: ignore[method-assign]
+        # Expiry checked inside the ledger transaction distinguishes valid claim before expiry from rejection at expiry.
         exp_job = await sched.create_job(
             name="Tx expiry check",
             schedule=str(wall[0] + 30.0),
@@ -1238,9 +1245,26 @@ async def test_cron_post_claim_sleep_buffer_restores_and_expiry_in_tx_skips_inse
             recurring=False,
             expires_at=wall[0] + 60.0,
         )
+        claimed_exp = await ledger.cron_claim(
+            exp_job.id,
+            expected_next_run_at=exp_job.next_run_at,
+            expected_updated_at=exp_job.updated_at,
+            expected_revision=exp_job.revision,
+            claim_token="tok-real-exp",
+            enabled=False,
+            next_run_at=None,
+            last_status="dispatching",
+        )
+        assert claimed_exp is not None
+        # At exact expires_at, the same real claim_token + schedule_revision MUST be rejected.
         expired_comm = await ledger.create_if_wanted(
             wanted=lambda: True,
-            cron_claim_check=(exp_job.id, exp_job.claim_token, exp_job.schedule_revision, lambda: wall[0] + 60.0),
+            cron_claim_check=(
+                claimed_exp.id,
+                claimed_exp.claim_token,
+                claimed_exp.schedule_revision,
+                lambda: wall[0] + 60.0,
+            ),
             lanlan_name="Lan",
             title="Expired in tx",
             dispatch_text="Nope",
@@ -1250,6 +1274,24 @@ async def test_cron_post_claim_sleep_buffer_restores_and_expiry_in_tx_skips_inse
         )
         assert expired_comm is None
         assert await ledger.select(limit=10) == []
+        # Before expires_at, the exact same real claim_token + schedule_revision IS accepted.
+        valid_comm = await ledger.create_if_wanted(
+            wanted=lambda: True,
+            cron_claim_check=(
+                claimed_exp.id,
+                claimed_exp.claim_token,
+                claimed_exp.schedule_revision,
+                lambda: wall[0] + 59.0,
+            ),
+            lanlan_name="Lan",
+            title="Valid before expiry",
+            dispatch_text="Ok",
+            user_text="",
+            source="cron",
+            route="task_agent",
+        )
+        assert valid_comm is not None
+        assert len(await ledger.select(limit=10)) == 1
     finally:
         await sched.close()
         await ledger.close()
@@ -1378,7 +1420,12 @@ async def test_cron_round5_dow_7_7_non_ascii_digits_run_now_switches_and_claim_l
         decision_llm=FakeDecisionLLM(),
         enabled=lambda: enabled_flag[0],
     )
+    wall_r5 = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono_r5 = [100.0]
     host.cron.kick = lambda: None  # type: ignore[method-assign]
+    host.cron._clock = lambda: wall_r5[0]
+    host.cron._monotonic = lambda: mono_r5[0]
+    host.ledger._clock = lambda: wall_r5[0]
     dispatch_task: asyncio.Task[Any] | None = None
     release_submit = asyncio.Event()
     try:
@@ -1389,12 +1436,13 @@ async def test_cron_round5_dow_7_7_non_ascii_digits_run_now_switches_and_claim_l
             lanlan_name="Lan",
             jitter_seconds=0.0,
         )
+        assert j.next_run_at is not None
         enabled_flag[0] = False
         skipped = await host.run_cron_job_now(j.id)
         assert skipped is not None and skipped["status"] == "skipped" and skipped["commission_id"] is None
         assert await host.ledger.select(limit=10) == []
 
-        # Disabling job after create_if_wanted() returns prevents runtime start (Greptile P1).
+        # Disabling a real claimed job after create_if_wanted() returns prevents runtime start (Greptile P1).
         enabled_flag[0] = True
         entered_submit = asyncio.Event()
         orig_submit = host.task_agents.submit
@@ -1405,13 +1453,16 @@ async def test_cron_round5_dow_7_7_non_ascii_digits_run_now_switches_and_claim_l
             return await orig_submit(commission, **kwargs)
 
         host.task_agents.submit = pause_submit  # type: ignore[method-assign]
-        dispatch_task = asyncio.create_task(host._dispatch_cron_job(j, 0, False))
+        wall_r5[0] = j.next_run_at + 1.0
+        mono_r5[0] += 61.0
+        dispatch_task = asyncio.create_task(host.cron.tick())
         await asyncio.wait_for(entered_submit.wait(), timeout=5.0)
         await host.update_cron_job(j.id, enabled=False)
         release_submit.set()
-        res = await asyncio.wait_for(dispatch_task, timeout=5.0)
-        assert res is None
+        await asyncio.wait_for(dispatch_task, timeout=5.0)
         assert llm.requests == []
+        cancelled = await host.ledger.select(limit=10)
+        assert len(cancelled) == 1 and cancelled[0].status == "cancelled"
 
         # Session/project scope validation rejects mismatched project and derives project when unset.
         sess = await host.ledger.create_session(name="alpha-s", lanlan_name="Lan", kind="project", project="alpha")
@@ -1530,5 +1581,183 @@ async def test_cron_round5_dow_7_7_non_ascii_digits_run_now_switches_and_claim_l
                 task.cancel()
                 with contextlib.suppress(asyncio.CancelledError):
                     await task
+        await sched.close()
+        await ledger.close()
+
+
+async def test_cron_round6_queued_launch_cancel_project_preserve_revision_conflict_catchup_and_ledger_err(tmp_path):
+    # 1. Queued cron commission is cancelled (never started) if the job is disabled while waiting for a concurrency slot.
+    wall_q = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono_q = [100.0]
+    release_blocker = asyncio.Event()
+    blocker_started = asyncio.Event()
+    prompts_seen: list[str] = []
+
+    class BlockingThenCountLLM:
+        async def astream(self, messages: list[dict[str, Any]], **_overrides: Any) -> Any:
+            text = " ".join(str(m.get("content", "")) for m in messages if isinstance(m, dict))
+            prompts_seen.append(text)
+            if "occupy slot" in text:
+                blocker_started.set()
+                await release_blocker.wait()
+            for ev in [call("report", {"status": "ready", "summary": "done"}), finish("tool_calls")]:
+                yield ev
+
+    host = make_host(
+        tmp_path / "r6_queued",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: BlockingThenCountLLM()),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    host.task_agents._max_concurrent = 1
+    host.cron.kick = lambda: None  # type: ignore[method-assign]
+    host.cron._clock = lambda: wall_q[0]
+    host.cron._monotonic = lambda: mono_q[0]
+    host.ledger._clock = lambda: wall_q[0]
+    try:
+        # Occupy the sole concurrency slot.
+        r_block = await host.dispatch("occupy slot", lanlan_name="Lan", lang="en")
+        await asyncio.wait_for(blocker_started.wait(), timeout=5.0)
+        # Create and fire a cron job -> queued behind the busy slot.
+        qj = await host.create_cron_job(
+            name="Queued cron",
+            schedule="* * * * *",
+            prompt="SHOULD_NOT_RUN_AFTER_DISABLE",
+            lanlan_name="Lan",
+            jitter_seconds=0.0,
+        )
+        assert qj.next_run_at is not None
+        wall_q[0] = qj.next_run_at + 1.0
+        mono_q[0] += 61.0
+        await host.cron.tick()
+        assert len(host.task_agents.queued) == 1
+        queued_cid = host.task_agents.queued[0]
+        # Disable the cron job while its commission sits in the queue!
+        await host.update_cron_job(qj.id, enabled=False)
+        # Release the blocker -> _start_next() must cancel the queued cron commission instead of launching it.
+        release_blocker.set()
+        await wait_status(host, r_block.commission_id, "done")
+        cancelled_q = await wait_status(host, queued_cid, "cancelled")
+        await host.task_agents.settle()
+        assert cancelled_q is not None and cancelled_q.status == "cancelled"
+        assert not any("SHOULD_NOT_RUN_AFTER_DISABLE" in p for p in prompts_seen)
+    finally:
+        release_blocker.set()
+        await host.shutdown()
+
+    # 2. update_job preserves session-derived project on explicit project=None, retries revision conflict vs concurrent disable,
+    #    unifies catchup_ref for missed_runs + grace window, and shields claim restore on ledger error in unhanded-over finalization.
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    ledger = Ledger(tmp_path / "r6_cron.db", clock=lambda: wall[0])
+    dispatched: list[str] = []
+
+    async def dispatch_cb(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str | None:
+        del missed, manual, still_wanted
+        dispatched.append(job.id)
+        if job.name == "SlowA":
+            # Peer A takes 65s inside the same tick!
+            wall[0] += 65.0
+            mono[0] += 65.0
+            return "c-slow-a"
+        if job.name == "FailLedger":
+            return None
+        return f"c-{job.id}"
+
+    sched = CronScheduler(ledger, dispatch_cb, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        # 2a. Explicit project=None on session-bound job keeps derived session project; unbound job clears project.
+        sess = await ledger.create_session(name="alpha-s", lanlan_name="Lan", kind="project", project="alpha")
+        bound = await sched.create_job(
+            name="Bound", schedule="0 * * * *", prompt="p", lanlan_name="Lan", session_id=sess.id
+        )
+        assert bound.project == "alpha"
+        kept_bound = await sched.update_job(bound.id, project=None)
+        assert kept_bound is not None and kept_bound.project == "alpha"
+        unbound = await sched.create_job(
+            name="Unbound", schedule="0 * * * *", prompt="p", lanlan_name="Lan", project="alpha"
+        )
+        cleared_unbound = await sched.update_job(unbound.id, project=None)
+        assert cleared_unbound is not None and cleared_unbound.project is None
+
+        # 2b. Expiry extension does NOT overwrite a concurrent explicit disable (optimistic revision retry).
+        race_job = await sched.create_job(
+            name="Race disable",
+            schedule="* * * * *",
+            prompt="p",
+            lanlan_name="Lan",
+            jitter_seconds=0.0,
+            expires_at=wall[0] + 90.0,
+        )
+        claimed_race = await ledger.cron_claim(
+            race_job.id,
+            expected_next_run_at=race_job.next_run_at,
+            expected_updated_at=race_job.updated_at,
+            expected_revision=race_job.revision,
+            claim_token="tok-race",
+            enabled=False,
+            next_run_at=None,
+            last_status="dispatching",
+        )
+        assert claimed_race is not None
+        orig_update = ledger.cron_update
+        injected = [False]
+
+        async def racing_update(jid: str, **kwargs: Any) -> CronJob | None:
+            if not injected[0] and jid == race_job.id and kwargs.get("preserve_claim") is True:
+                injected[0] = True
+                # Concurrent explicit disable commits first!
+                await orig_update(jid, enabled=False, next_run_at=None)
+            return await orig_update(jid, **kwargs)
+
+        ledger.cron_update = racing_update  # type: ignore[method-assign]
+        try:
+            res_race = await sched.update_job(race_job.id, expires_at=wall[0] + 7200.0)
+        finally:
+            ledger.cron_update = orig_update  # type: ignore[method-assign]
+        assert res_race is not None and res_race.enabled is False and res_race.claim_token is None
+
+        # 2c. Slow peer A taking 65s in the same tick must NOT flip due-on-time peer B (catch_up=False) into missed_skipped.
+        ja = await sched.create_job(
+            name="SlowA", schedule="* * * * *", prompt="a", lanlan_name="Lan", jitter_seconds=0.0, catch_up=False
+        )
+        jb = await sched.create_job(
+            name="PeerB", schedule="* * * * *", prompt="b", lanlan_name="Lan", jitter_seconds=0.0, catch_up=False
+        )
+        assert ja.next_run_at is not None and jb.next_run_at == ja.next_run_at
+        wall[0] = ja.next_run_at + 5.0
+        mono[0] += 65.0
+        await sched.tick()
+        assert ja.id in dispatched and jb.id in dispatched
+        jb_after = await sched.get_job(jb.id)
+        assert jb_after is not None and jb_after.missed_count == 0 and jb_after.last_status == "dispatched"
+
+        # 2d. Non-cancellation ledger error during unhanded-over finalization shields claim restore for one-shot job.
+        due_err = wall[0] + 60.0
+        j_err = await sched.create_job(
+            name="FailLedger", schedule=str(due_err), prompt="once", lanlan_name="Lan", recurring=False
+        )
+        orig_get = ledger.cron_get
+        boom_once = [False]
+
+        async def flaky_get(jid: str) -> CronJob | None:
+            if not boom_once[0] and jid == j_err.id:
+                boom_once[0] = True
+                raise RuntimeError("transient db blip")
+            return await orig_get(jid)
+
+        ledger.cron_get = flaky_get  # type: ignore[method-assign]
+        try:
+            wall[0] = due_err + 1.0
+            mono[0] += 61.0
+            await sched.tick()
+        finally:
+            ledger.cron_get = orig_get  # type: ignore[method-assign]
+        j_err_after = await sched.get_job(j_err.id)
+        assert j_err_after is not None and j_err_after.enabled is True and j_err_after.next_run_at == due_err
+        assert j_err_after.claim_token is None
+    finally:
         await sched.close()
         await ledger.close()

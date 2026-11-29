@@ -587,13 +587,14 @@ class StorageMixin:
 
     def _usage_for_layer(self, project: str | None) -> dict[str, dict[str, Any]]:
         """Return read-activity stats for one layer (global when ``project`` is None). Blocking."""
+        tombstones = frozenset(self._usage_tombstone)
         raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
         if not raw:
             return {}
         mem_dir = self._paths().memory_dir(project)
         filtered: dict[str, dict[str, Any]] = {}
         for eid, stats in raw.items():
-            if (project, eid) in self._usage_tombstone:
+            if (project, eid) in tombstones:
                 continue
             expected_id = stats.get("identity")
             if expected_id:
@@ -627,6 +628,16 @@ class StorageMixin:
             return parts[1], Path(parts[3]).stem
         return None
 
+    def _entry_read_identity_from_text(
+        self, project: str | None, entry_id: str, text: str
+    ) -> tuple[int, str, str, str]:
+        """Derive a stable identity token from an already-read entry text snapshot."""
+        doc = _parse_document(text)
+        texts_list = _listed(doc, "texts")
+        body_id = texts_list[0] if texts_list else _text_mark(text)
+        gen = self._usage_gen.get((project, entry_id), 0)
+        return (gen, str(doc.get("created") or ""), str(doc.get("name") or ""), body_id)
+
     def _entry_read_identity(self, raw_path: str) -> tuple[int, str, str, str] | None:
         """Return a stable identity token for an existing space entry file, or None if missing. Blocking."""
         located = self._resolve_memory_entry_path(raw_path)
@@ -636,11 +647,7 @@ class StorageMixin:
         text = self._read_text(Path(raw_path))
         if text is None:
             return None
-        doc = _parse_document(text)
-        texts_list = _listed(doc, "texts")
-        body_id = texts_list[0] if texts_list else _text_mark(text)
-        gen = self._usage_gen.get((project, entry_id), 0)
-        return (gen, str(doc.get("created") or ""), str(doc.get("name") or ""), body_id)
+        return self._entry_read_identity_from_text(project, entry_id, text)
 
     async def read_token(self, raw_path: str) -> tuple[int, str, str, str] | None:
         """Capture the current identity token of a space entry before reading it."""
@@ -668,14 +675,12 @@ class StorageMixin:
             located = self._resolve_memory_entry_path(raw_path)
             if located is None:
                 return False
-            current_identity = self._entry_read_identity(raw_path)
-            if current_identity is None:
-                return False
-            if expected_token is not None and current_identity != expected_token:
-                return False
             project, entry_id = located
             raw_text = self._read_text(Path(raw_path))
             if raw_text is None:
+                return False
+            current_identity = self._entry_read_identity_from_text(project, entry_id, raw_text)
+            if expected_token is not None and current_identity != expected_token:
                 return False
             current_tag = self._entry_usage_tag(raw_text)
             scope_key = self._usage_key(project)

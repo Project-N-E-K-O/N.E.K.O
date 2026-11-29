@@ -2023,6 +2023,19 @@ class NekoPowerHost:
                 return False
             return True
 
+        def queued_wanted() -> bool:
+            if self._shut_down:
+                return False
+            if still_wanted is not None and not still_wanted():
+                return False
+            if not self._cron_enabled():
+                return False
+            if manual:
+                return self.ledger.cron_exists_cached(job.id)
+            if self.cron.in_resume_buffer():
+                return False
+            return self.ledger.cron_queued_live(job.id, job.schedule_revision, float(self.cron._clock()))
+
         if not wanted():
             return None
         dispatch_text = job.prompt
@@ -2084,6 +2097,7 @@ class NekoPowerHost:
             submitted = await self.task_agents.submit(
                 commission,
                 still_wanted=wanted,
+                queued_still_wanted=queued_wanted,
                 on_handoff=mark_handed_over,
                 on_launch_result=on_launch_result,
             )

@@ -1507,7 +1507,7 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
         await host.task_agents._tell_parent(child, "ready", "web finding", child_tainted=True)
         assert parent.id not in host.task_agents._tainted_commissions
 
-        # Positive control: a live working parent receiving a tainted child's result IS tainted.
+        # Positive control: tainted child result stays staged until accepted by parent runtime (not persisted while queued in _notes).
         live_parent, _ = await host.ledger.create(
             lanlan_name="Lan",
             title="live parent",
@@ -1530,11 +1530,31 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
                 parent_id=live_parent.id,
             )
             await host.task_agents._tell_parent(child2, "ready", "tainted finding", child_tainted=True)
+            # Still queued in _notes while parent is starting: must NOT persist taint yet.
+            assert live_parent.id not in host.task_agents._tainted_commissions
+            assert "live-s" not in host.task_agents._tainted_sessions
+            queued_notes = host.task_agents._notes.pop(live_parent.id, [])
+            assert len(queued_notes) == 1 and isinstance(queued_notes[0], host.task_agents._TaintedNote)
+
+            # Once sent via _send_text, taint is staged in _pending_input_taint and committed on `taken`.
+            class _FakeRuntime:
+                async def steer(self, sid: str, text: str, **kwargs: Any) -> None:
+                    del sid, text, kwargs
+
+            live_stub.ready = True
+            await host.task_agents._send_text(_FakeRuntime(), live_stub, "steer", queued_notes[0])
+            assert live_parent.id in host.task_agents._pending_input_taint
+            assert host.task_agents.is_commission_tainted(live_parent) is True
+            assert live_parent.id not in host.task_agents._tainted_commissions
+            await host.task_agents._note_space_delivered(live_stub, number=live_stub.sent)
             assert live_parent.id in host.task_agents._tainted_commissions
+            assert "live-s" in host.task_agents._tainted_sessions
         finally:
             host.task_agents._sessions.pop(live_parent.id, None)
             host.task_agents._notes.pop(live_parent.id, None)
+            host.task_agents._pending_input_taint.pop(live_parent.id, None)
             host.task_agents._tainted_commissions.discard(live_parent.id)
+            host.task_agents._tainted_sessions.discard("live-s")
     finally:
         if installed_parent_stub and parent is not None:
             host.task_agents._sessions.pop(parent.id, None)
@@ -1878,7 +1898,10 @@ async def test_round5_json_parser_deferred_retry_tainted_review_and_restored_rul
                 }
             )
 
-    keeper = SpaceKeeper(space=space, ledger=ledger, llm=RetryThenGlobalLLM(), review_delay=0)
+    clock_now = [1000.0]
+    keeper = SpaceKeeper(
+        space=space, ledger=ledger, llm=RetryThenGlobalLLM(), clock=lambda: clock_now[0], review_delay=0
+    )
     try:
         s1 = await ledger.create_session(name="s1", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT)
         s2 = await ledger.create_session(name="s2", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT)
@@ -1899,9 +1922,11 @@ async def test_round5_json_parser_deferred_retry_tainted_review_and_restored_rul
                 await ledger.append_event(cid, "tool_end", {"tool_name": "read", "is_error": False, "text": "ok"})
             await ledger.transition(cid, "done", reason="done", result_summary="ok")
 
-        # c1 hits 429 -> deferred & schedules retry; c2 enters during cooldown -> deferred & also schedules retry!
+        # c1 hits 429 -> deferred & schedules retry; deterministic clock keeps c2 inside
+        # the backoff window regardless of scheduling jitter, then advances for retry.
         assert await keeper.review(c1.id) == "deferred"
         assert await keeper.review(c2.id) == "deferred"
+        clock_now[0] += 1.0
         # Wait for scheduled retries to fire automatically (no manual second review() call).
         deadline = asyncio.get_running_loop().time() + 5.0
         while asyncio.get_running_loop().time() < deadline:
@@ -2042,6 +2067,8 @@ async def test_round5_tainted_ev_recheck_retired_confirm_rollback_parallel_read_
         task_agent_model=fake_model,
         decision_llm=FakeDecisionLLM(),
     )
+    c_par: Any = None
+    installed_par_stub = False
     try:
         ent, _ = await host.space.file_entry(DEFAULT_PROJECT, title="Guide", content="Read me.")
         sp = SpacePaths(host.paths.space().root)
@@ -2052,6 +2079,7 @@ async def test_round5_tainted_ev_recheck_retired_confirm_rollback_parallel_read_
         )
         host.task_agents._sessions[c_par.id] = _Session(commission_id=c_par.id, session_id="s-par")
         host.task_agents._held_by["s-par"] = c_par.id
+        installed_par_stub = True
         host.task_agents._authorized_space_reads[c_par.id] = [(md_path, tok)]
         await host.task_agents._handle(
             {"type": "tool_start", "session_id": "s-par", "tool_call_id": "c-md", "tool_name": "read", "args": {"file_path": md_path}}
@@ -2069,7 +2097,8 @@ async def test_round5_tainted_ev_recheck_retired_confirm_rollback_parallel_read_
         await host.task_agents.settle()
         assert (await host.space.read_usage(DEFAULT_PROJECT)).get(ent.id, {}).get("reads", 0) == 0
 
-        # Hard-link to another session's record must be excluded by _cb_refresh_space_brief filter_reread_paths (#20).
+        # Hard-link to another session's record must be excluded by _cb_refresh_space_brief filter_reread_paths (#20),
+        # and live outside_read permission is re-checked during filtering.
         other_sdir = tmp_path / "other_sess_dir"
         other_sdir.mkdir()
         other_rec = other_sdir / "transcript.jsonl"
@@ -2083,14 +2112,24 @@ async def test_round5_tainted_ev_recheck_retired_confirm_rollback_parallel_read_
         normal_outside.write_text("public info\n", encoding="utf-8")
         hardlink_rec = outside_dir / "alias.txt"
         os.link(other_rec, hardlink_rec)
+        # With default outside_read="ask", outside paths are excluded even in filter_reread_paths.
+        filt_denied = await host.task_agents._cb_refresh_space_brief(
+            "s-par", {"filter_reread_paths": [str(hardlink_rec), str(normal_outside)]}
+        )
+        assert filt_denied.get("reread_outside_allowed") is False
+        assert filt_denied.get("allowed_paths") == []
+        # Once outside_read="allow", normal outside file passes while hard-link to other session is still blocked.
+        await host.permissions._store.set_mode("outside_read", "allow")
         filt = await host.task_agents._cb_refresh_space_brief(
             "s-par", {"filter_reread_paths": [str(hardlink_rec), str(normal_outside)]}
         )
+        assert filt.get("reread_outside_allowed") is True
         assert str(normal_outside) in filt.get("allowed_paths", [])
         assert str(hardlink_rec) not in filt.get("allowed_paths", [])
     finally:
-        host.task_agents._sessions.pop(c_par.id, None)
-        host.task_agents._held_by.pop("s-par", None)
+        if installed_par_stub and c_par is not None:
+            host.task_agents._sessions.pop(c_par.id, None)
+            host.task_agents._held_by.pop("s-par", None)
         await host.shutdown()
 
     # 4. _after_compaction skips ack_token when write_snapshot fails (#22), and _restore recovers reread paths.
@@ -2189,3 +2228,385 @@ async def test_round5_tainted_ev_recheck_retired_confirm_rollback_parallel_read_
             assert r_deliv.status_code == 400
     finally:
         await host_api.shutdown()
+
+
+async def test_round6_taint_clear_fork_descendants_dsh_rules_and_space_invariants(tmp_path):
+    # 1. Cleared-and-reused session does NOT stay tainted by pre-clear events (Greptile P1 / CR Major),
+    #    while post-clear external events DO taint it; forks inherit unpersisted source taint;
+    #    descendant (grandchild) cross-session taint is caught by commission_is_space_tainted(include_descendants=True).
+    now = [1000.0]
+    ledger = Ledger(tmp_path / "r6_ledger.db", clock=lambda: now[0])
+    try:
+        sess = await ledger.create_session(name="reusable", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT)
+        c1, _ = await ledger.create(
+            lanlan_name="Lan",
+            title="pre-clear",
+            dispatch_text="fetch",
+            user_text="",
+            source="dispatch",
+            route="task_agent",
+            project=DEFAULT_PROJECT,
+            session_id=sess.id,
+        )
+        await ledger.append_event(c1.id, "tool_start", {"tool_call_id": "t1", "tool_name": "web_fetch", "args": {"url": "https://x"}})
+        await ledger.append_event(c1.id, "tool_end", {"tool_call_id": "t1", "tool_name": "web_fetch", "is_error": False})
+        # Even without space_tainted=1 persisted, pre-clear session is tainted AND a fork inherits it.
+        assert await ledger.commission_is_space_tainted(c1.id) is True
+        now[0] += 10.0
+        fork_tainted = await ledger.create_session(
+            name="fork-from-tainted", lanlan_name="Lan", kind="fork", project=DEFAULT_PROJECT, forked_from=sess.id
+        )
+        assert bool(fork_tainted.space_tainted) is True
+
+        # Clear session and reuse it for clean work -> must NOT stay tainted!
+        now[0] += 10.0
+        await ledger.mark_session_cleared(sess.id)
+        await ledger.update_session(sess.id, status="running")
+        c2, _ = await ledger.create(
+            lanlan_name="Lan",
+            title="post-clear-clean",
+            dispatch_text="read local",
+            user_text="",
+            source="dispatch",
+            route="task_agent",
+            project=DEFAULT_PROJECT,
+            session_id=sess.id,
+        )
+        await ledger.append_event(c2.id, "tool_start", {"tool_call_id": "t2", "tool_name": "read", "args": {"file_path": "a.py"}})
+        await ledger.append_event(c2.id, "tool_end", {"tool_call_id": "t2", "tool_name": "read", "is_error": False})
+        assert await ledger.commission_is_space_tainted(c2.id) is False
+
+        # Post-clear DSH-wrapped capability_call (local desktop_* excluded, external tainted).
+        await ledger.append_event(
+            c2.id,
+            "tool_start",
+            {"tool_call_id": "t3", "tool_name": "capability_call", "args": {"input": '{"name": "desktop_click"}'}},
+        )
+        await ledger.append_event(c2.id, "tool_end", {"tool_call_id": "t3", "tool_name": "capability_call", "is_error": False})
+        assert await ledger.commission_is_space_tainted(c2.id) is False
+        await ledger.append_event(
+            c2.id,
+            "tool_start",
+            {"tool_call_id": "t4", "tool_name": "capability_call", "args": {"input": '{"name": "web_scraper"}'}},
+        )
+        await ledger.append_event(c2.id, "tool_end", {"tool_call_id": "t4", "tool_name": "capability_call", "is_error": False})
+        assert await ledger.commission_is_space_tainted(c2.id) is True
+
+        # Grandchild taint across distinct sessions caught when include_descendants=True.
+        s_root = await ledger.create_session(name="s-root", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT)
+        s_child = await ledger.create_session(name="s-child", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT)
+        s_grand = await ledger.create_session(name="s-grand", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT)
+        c_root, _ = await ledger.create(
+            lanlan_name="Lan", title="root", dispatch_text="r", user_text="", source="dispatch", route="task_agent", session_id=s_root.id
+        )
+        c_child, _ = await ledger.create(
+            lanlan_name="Lan", title="child", dispatch_text="c", user_text="", source="task_agent", route="task_agent", parent_id=c_root.id, session_id=s_child.id
+        )
+        c_grand, _ = await ledger.create(
+            lanlan_name="Lan", title="grand", dispatch_text="g", user_text="", source="task_agent", route="task_agent", parent_id=c_child.id, session_id=s_grand.id
+        )
+        await ledger.update_session(s_grand.id, space_tainted=1)
+        assert await ledger.commission_is_space_tainted(c_root.id) is False
+        assert await ledger.commission_is_space_tainted(c_root.id, include_descendants=True) is True
+    finally:
+        await ledger.close()
+
+    # 2. Space invariants:
+    #    - Active copy preferred over retired expired copy with same text (_same_note).
+    #    - Duplicate/cased supersede titles retire ONLY the initially resolved entry ID, never another same-titled entry.
+    #    - Tainted pending reuse re-verifies body if externally rewritten (falls back to standalone tainted file).
+    #    - Existing pending without evidence + tainted submission whose local evidence vanishes before write stays pending.
+    #    - brief() visible_ids recognizes (<memory/guide.md>) AND per-layer visibility does not confuse global vs project slugs.
+    space, root = _space(tmp_path / "r6_space")
+    sp = SpacePaths(root)
+    # 2a. Two same-titled active entries: superseding ["Deployment Guide", "deployment guide"] must only retire the first match.
+    d1, _ = await space.file_entry(DEFAULT_PROJECT, title="Deployment Guide", content="Step A old.")
+    d2, _ = await space.file_entry(DEFAULT_PROJECT, title="Other Title", content="Step B.")
+    # Rewrite d2's front-matter name to also be "Deployment Guide" so two files share the exact title.
+    d2_path = sp.memory_dir(DEFAULT_PROJECT) / f"{d2.id}.md"
+    d2_path.write_text(d2_path.read_text(encoding="utf-8").replace("name: Other Title", "name: Deployment Guide"), encoding="utf-8")
+    sup_msg = await space.submit(
+        _commission("c-sup-r6"),
+        {
+            "title": "Deployment Guide V2",
+            "content": "Step A new verified.",
+            "category": "lesson",
+            "confidence": "verified",
+            "supersedes": ["Deployment Guide", "deployment guide"],
+        },
+    )
+    assert sup_msg is not None and f"{d1.id}.md" in sup_msg
+    assert (await space.read_entry(d1.id, DEFAULT_PROJECT)).status == "expired"
+    assert (await space.read_entry(d2.id, DEFAULT_PROJECT)).status == "active"
+
+    # 2b. Active copy preferred over retired expired copy with identical text.
+    a_ret, _ = await space.file_entry(DEFAULT_PROJECT, title="Alpha", content="Shared active text.")
+    await space.submit(
+        _commission("c-ret-a"),
+        {"title": a_ret.id, "content": "", "category": "lesson", "confidence": "verified", "forget": True},
+    )
+    b_act, _ = await space.file_entry(DEFAULT_PROJECT, title="Zeta", content="Shared active text.")
+    assert b_act.status == "active"
+    resub = await space.submit(
+        _commission("c-resub"),
+        {"title": "Zeta", "content": "Shared active text.", "category": "lesson", "confidence": "verified"},
+    )
+    assert resub is not None and not resub.startswith("not kept:")
+
+    # 2c. Tainted pending reuse when externally edited before write saves a standalone tainted pending file instead of appending.
+    p_clean, _ = await space.propose_entry(
+        DEFAULT_PROJECT, title="Pending Clean", content="Original pending text.", kind="lesson", observer="obs-1"
+    )
+    assert p_clean is None
+    pend_list = [e for e in await space.list_entries(DEFAULT_PROJECT) if e.status == "pending"]
+    clean_pend = next(e for e in pend_list if e.title == "Pending Clean")
+    clean_pend_path = sp.memory_dir(DEFAULT_PROJECT) / f"{clean_pend.id}.md"
+    orig_edit_text = space._edit_text
+    tampered_once = [False]
+
+    def tamper_before_edit(path: Path, transform: Any) -> Any:
+        if not tampered_once[0] and path == clean_pend_path:
+            tampered_once[0] = True
+            cur = path.read_text(encoding="utf-8")
+            path.write_text(cur.replace("Original pending text.", "User edited clean body."), encoding="utf-8")
+        return orig_edit_text(path, transform)
+
+    space._edit_text = tamper_before_edit  # type: ignore[method-assign]
+    try:
+        t_res = await space.submit(
+            _commission("c-taint-pend"),
+            {"title": "Pending Clean", "content": "Original pending text.", "category": "lesson", "confidence": "observed"},
+            external_tainted=True,
+        )
+    finally:
+        space._edit_text = orig_edit_text  # type: ignore[method-assign]
+    assert t_res is not None
+    # Clean file must NOT have tainted text appended; a separate tainted pending file must exist.
+    assert "Original pending text." not in clean_pend_path.read_text(encoding="utf-8")
+    pend_after = [e for e in await space.list_entries(DEFAULT_PROJECT) if e.status == "pending"]
+    assert any(e.id != clean_pend.id and e.tainted is True for e in pend_after)
+
+    # 2d. Existing pending without evidence + tainted submission whose local evidence disappears before _file_entry write stays pending (4730265026).
+    wd = tmp_path / "r6_work"
+    wd.mkdir()
+    ev_file = wd / "proof.py"
+    ev_file.write_text("x = 1\n", encoding="utf-8")
+    await space.propose_entry(
+        DEFAULT_PROJECT, title="NoEv Pending", content="Needs proof to activate.", kind="lesson", observer="obs-a"
+    )
+    ev_pend = next(e for e in await space.list_entries(DEFAULT_PROJECT) if e.title == "NoEv Pending")
+    ev_pend_path = sp.memory_dir(DEFAULT_PROJECT) / f"{ev_pend.id}.md"
+    deleted_once = [False]
+
+    def delete_ev_before_edit(path: Path, transform: Any) -> Any:
+        if not deleted_once[0] and path == ev_pend_path and ev_file.exists():
+            deleted_once[0] = True
+            ev_file.unlink()
+        return orig_edit_text(path, transform)
+
+    space._edit_text = delete_ev_before_edit  # type: ignore[method-assign]
+    try:
+        ev_res = await space.submit(
+            _commission("c-taint-ev-race", workdir=str(wd)),
+            {
+                "title": "NoEv Pending",
+                "content": "Needs proof to activate.",
+                "category": "lesson",
+                "confidence": "observed",
+                "evidence": [str(ev_file)],
+            },
+            external_tainted=True,
+        )
+    finally:
+        space._edit_text = orig_edit_text  # type: ignore[method-assign]
+    assert ev_res is not None
+    ev_after = await space.read_entry(ev_pend.id, DEFAULT_PROJECT)
+    assert ev_after is not None and ev_after.status == "pending"
+
+    # 2e. brief() recognizes angle-bracket link (<memory/guide.md>) as visible (not overflowed).
+    space_b, root_b = _space(tmp_path / "r6_brief")
+    sp_b = SpacePaths(root_b)
+    await space_b.file_entry(DEFAULT_PROJECT, title="Guide", content="Angle link test.")
+    idx_b = sp_b.index(DEFAULT_PROJECT)
+    idx_b.write_text("- [Guide](<memory/guide.md>) — angle link\n", encoding="utf-8")
+    rendered_b, fp_b = await space_b.brief_with_fingerprint(DEFAULT_PROJECT)
+    assert "memory/guide.md" in rendered_b
+    assert fp_b is not None and "guide" not in (fp_b.get("overflowed_by_scope") or {}).get(DEFAULT_PROJECT, set())
+
+    # 3. SpaceKeeper rules reconciliation retry exhaustion preserves pending tracking even when rules_checked is empty (4730234224).
+    space_k, root_k = _space(tmp_path / "r6_keeper")
+    await space_k.write_rules("Always use uv.", project=DEFAULT_PROJECT)
+    ek, _ = await space_k.file_entry(DEFAULT_PROJECT, title="RuleA", content="Body v1.")
+    ledger_k = Ledger(tmp_path / "r6_keeper.db")
+    ok_mode = [True]
+
+    class ToggleLLM:
+        async def complete(self, tier: str, messages: list[dict[str, Any]], **kwargs: Any) -> str:
+            del tier, messages, kwargs
+            return json.dumps({"operations": []}) if ok_mode[0] else "not valid json"
+
+    keeper_k = SpaceKeeper(space=space_k, ledger=ledger_k, llm=ToggleLLM(), review_delay=0)
+    try:
+        # Round 1 succeeds -> rules_mark=R, rules_checked=[ek.id].
+        await keeper_k._consolidate(1000.0, await space_k.read_state())
+        st1 = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        assert st1.get("rules_mark") and st1.get("rules_checked") == [ek.id]
+        # Edit entry body -> A2; subsequent rounds fail JSON parsing until retries exhaust.
+        ek_path = SpacePaths(root_k).memory_dir(DEFAULT_PROJECT) / f"{ek.id}.md"
+        ek_path.write_text(ek_path.read_text(encoding="utf-8").replace("Body v1.", "Body v2."), encoding="utf-8")
+        ok_mode[0] = False
+        await keeper_k._consolidate(2000.0, await space_k.read_state())
+        await keeper_k._consolidate(3000.0, await space_k.read_state())
+        st_fail = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        assert st_fail.get("rules_pending_mark") == st1["rules_mark"]
+        assert st_fail.get("rules_checked") == []
+        assert st_fail.get("rules_mark") != st1["rules_mark"]
+    finally:
+        await keeper_k.aclose()
+        await ledger_k.close()
+
+    # 4. Runtime session _restore chronological order + non-list paths safety + fstat swap rejection on compaction reread.
+    from nekopower.runtime.loop.messages import AssistantMessage, CustomMessage, ToolCall, ToolResultMessage
+
+    s_dir = tmp_path / "r6_rt_s"
+    s_work = tmp_path / "r6_rt_w"
+    s_dir.mkdir()
+    s_work.mkdir()
+    f_old = s_work / "old.txt"
+    f_new = s_work / "new.txt"
+    f_old.write_text("old\n", encoding="utf-8")
+    f_new.write_text("new\n", encoding="utf-8")
+    spec_r6 = TaskAgentSpec(
+        session_id="r6-chrono",
+        workdir=str(s_work),
+        session_dir=str(s_dir),
+        model=ModelConfig(model="fake", context_window=32000, max_output_tokens=2000),
+    )
+    seed_sess = await TaskAgentSession.open(
+        spec_r6, HostCallbacks(), lambda _e: None, model=ScriptedLLM([])
+    )
+    try:
+        seed_sess._record(
+            CustomMessage(
+                custom_type="notice:compaction_reread",
+                content="reread old",
+                display=False,
+                details={"paths": [str(f_old)]},
+            )
+        )
+        seed_sess._record(
+            CustomMessage(
+                custom_type="notice:compaction_reread",
+                content="corrupt details",
+                display=False,
+                details={"paths": 123},
+            )
+        )
+        seed_sess._record(
+            AssistantMessage(
+                content=[ToolCall(id="rc1", name="read", arguments={"file_path": str(f_new)})],
+                stop_reason="toolUse",
+            )
+        )
+        seed_sess._record(ToolResultMessage(tool_call_id="rc1", tool_name="read", content="new", is_error=False))
+    finally:
+        await seed_sess.close()
+    restored = await TaskAgentSession.open(
+        spec_r6, HostCallbacks(), lambda _e: None, model=ScriptedLLM([])
+    )
+    try:
+        assert restored._file_state is not None
+        recent = [os.path.normcase(str(p)) for p in restored._file_state.recent_reads()]
+        # Chronological order: f_new (read AFTER reread) must be MORE recent than f_old!
+        assert recent.index(os.path.normcase(str(f_new.resolve()))) < recent.index(os.path.normcase(str(f_old.resolve())))
+    finally:
+        await restored.close()
+
+    # 4b. fstat identity check skips a candidate whose file was replaced with a different inode during host filter await.
+    swap_dir = tmp_path / "r6_swap_s"
+    swap_work = tmp_path / "r6_swap_w"
+    swap_dir.mkdir()
+    swap_work.mkdir()
+    victim = swap_work / "victim.txt"
+    victim.write_text("original content\n", encoding="utf-8")
+
+    async def swap_during_filter(_sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if isinstance(payload.get("filter_reread_paths"), list):
+            # Replace victim.txt with a brand-new file (distinct inode) while host filter awaits.
+            tmp_rep = swap_work / "replacement.tmp"
+            tmp_rep.write_text("SWAPPED_SECRET_CONTENT\n", encoding="utf-8")
+            os.replace(tmp_rep, victim)
+            return {
+                "allowed_paths": list(payload["filter_reread_paths"]),
+                "reread_managed_allowed": True,
+                "reread_workdir_allowed": True,
+                "reread_outside_allowed": False,
+            }
+        return {
+            "instructions": "New brief",
+            "reread_managed_allowed": True,
+            "reread_workdir_allowed": True,
+            "reread_outside_allowed": False,
+            "reread_filter_supported": True,
+        }
+
+    spec_swap = TaskAgentSpec(
+        session_id="r6-swap",
+        workdir=str(swap_work),
+        session_dir=str(swap_dir),
+        model=ModelConfig(model="fake", context_window=32000, max_output_tokens=2000),
+    )
+    swap_sess = await TaskAgentSession.open(
+        spec_swap, HostCallbacks(refresh_space_brief=swap_during_filter), lambda _e: None, model=ScriptedLLM([])
+    )
+    try:
+        assert swap_sess._file_state is not None
+        swap_sess._file_state.record_read(victim)
+        await swap_sess._reread_after_compaction(
+            workdir_allowed=True,
+            outside_allowed=False,
+            filter_supported=True,
+            managed_host=True,
+        )
+        reread_msgs = [
+            m for m in swap_sess.harness.message_list
+            if isinstance(m, CustomMessage) and m.custom_type == "notice:compaction_reread"
+        ]
+        assert not any("SWAPPED_SECRET_CONTENT" in str(m.content) for m in reread_msgs)
+    finally:
+        await swap_sess.close()
+
+    # 5. read_token returning None skips recording unverified read telemetry (4730126863).
+    host_tok = make_host(
+        tmp_path / "r6_tok_host",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: ScriptedLLM([])),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    c_tok: Any = None
+    try:
+        ent_t, _ = await host_tok.space.file_entry(DEFAULT_PROJECT, title="TokNote", content="Tok body.")
+        md_t = str(SpacePaths(host_tok.paths.space().root).memory_dir(DEFAULT_PROJECT) / f"{ent_t.id}.md")
+        c_tok, _ = await host_tok.ledger.create(
+            lanlan_name="Lan", title="tok", dispatch_text="go", user_text="", source="dispatch", route="task_agent"
+        )
+        from nekopower.host.task_agents.types import _Session
+
+        host_tok.task_agents._sessions[c_tok.id] = _Session(commission_id=c_tok.id, session_id="s-tok")
+        host_tok.task_agents._held_by["s-tok"] = c_tok.id
+        # Simulate read_token() having returned None during authorization.
+        host_tok.task_agents._authorized_space_reads[c_tok.id] = [(md_t, None)]
+        await host_tok.task_agents._handle(
+            {"type": "tool_start", "session_id": "s-tok", "tool_call_id": "c-t1", "tool_name": "read", "args": {"file_path": md_t}}
+        )
+        await host_tok.task_agents._handle(
+            {"type": "tool_end", "session_id": "s-tok", "tool_call_id": "c-t1", "tool_name": "read", "is_error": False, "text": "ok"}
+        )
+        await host_tok.task_agents.settle()
+        assert (await host_tok.space.read_usage(DEFAULT_PROJECT)).get(ent_t.id, {}).get("reads", 0) == 0
+    finally:
+        if c_tok is not None:
+            host_tok.task_agents._sessions.pop(c_tok.id, None)
+            host_tok.task_agents._held_by.pop("s-tok", None)
+        await host_tok.shutdown()

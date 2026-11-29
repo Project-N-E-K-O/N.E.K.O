@@ -681,20 +681,37 @@ class CallbacksMixin:
             return {}
         filter_paths = payload.get("filter_reread_paths") if isinstance(payload, dict) else None
         if isinstance(filter_paths, list):
+            reread_managed = not await self._permissions.forbidden("managed_delivery")
+            reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
+            reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
             allowed_paths: list[str] = []
             workdir_raw = self._session_workdirs.get(commission.id) or commission.workdir
             workdir_path = Path(workdir_raw) if workdir_raw else None
-            for item in filter_paths:
-                if not isinstance(item, str) or not item:
-                    continue
-                inside = bool(workdir_path is not None and is_inside(Path(item), workdir_path))
-                ruled = await self._rule_on_other_session(
-                    commission.id, item, writes=False, names_only=False, inside=inside
-                )
-                if ruled is not None and not ruled.get("allow", False):
-                    continue
-                allowed_paths.append(item)
-            return {"allowed_paths": allowed_paths}
+            space_root_path = self._paths.space().root if self._space is not None else None
+            if reread_managed and (reread_workdir or reread_outside):
+                for item in filter_paths:
+                    if not isinstance(item, str) or not item:
+                        continue
+                    item_path = Path(item)
+                    in_space = bool(space_root_path is not None and is_inside(item_path, space_root_path))
+                    inside = bool(workdir_path is not None and is_inside(item_path, workdir_path))
+                    if in_space or inside:
+                        if not reread_workdir:
+                            continue
+                    elif not reread_outside:
+                        continue
+                    ruled = await self._rule_on_other_session(
+                        commission.id, item, writes=False, names_only=False, inside=inside
+                    )
+                    if ruled is not None and not ruled.get("allow", False):
+                        continue
+                    allowed_paths.append(item)
+            return {
+                "allowed_paths": allowed_paths,
+                "reread_managed_allowed": reread_managed,
+                "reread_workdir_allowed": reread_workdir,
+                "reread_outside_allowed": reread_outside,
+            }
         ack_token = payload.get("ack_token") if isinstance(payload, dict) else None
         if isinstance(ack_token, str) and ack_token:
             staged = self._pending_compaction_fp.get(commission.id)

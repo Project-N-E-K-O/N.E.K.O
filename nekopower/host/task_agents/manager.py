@@ -44,6 +44,7 @@ from nekopower.host.ledger import (
     Ledger,
     Session,
     Transition,
+    extract_capability_target,
     is_external_taint_tool,
 )
 from nekopower.host.paths import DEFAULT_PROJECT, HostPaths
@@ -133,6 +134,9 @@ class TaskAgentManager(
     What it does about the git worktrees members of a project work in,
     and about a leader's team, is in ``tree_work.py`` (``TreeWork``).
     """
+
+    class _TaintedNote(str):
+        """A queued parent-bound child result carrying external-content taint until delivery."""
 
     def __init__(
         self,
@@ -519,6 +523,8 @@ class TaskAgentManager(
         self._pending_space_reads: dict[str, dict[str, str]] = {}
         self._authorized_space_reads: dict[str, list[Any]] = {}
         self._space_read_tasks: set[asyncio.Task[Any]] = set()
+        # Optional liveness predicates retained for queued commissions (e.g. cron jobs).
+        self._queued_wanted: dict[str, Callable[[], bool]] = {}
         self._events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
         self._closed = False
@@ -894,8 +900,7 @@ class TaskAgentManager(
             return
         if kind == "tool_start":
             tool_name = str(event.get("tool_name") or "")
-            raw_args = event.get("args")
-            target_name = str(raw_args.get("name") or "") if isinstance(raw_args, dict) else ""
+            target_name = extract_capability_target(event.get("args"))
             if is_external_taint_tool(tool_name, target_name):
                 call_id = str(event.get("tool_call_id") or "")
                 self._pending_external_calls.setdefault(commission_id, {})[call_id] = (
@@ -1019,6 +1024,7 @@ class TaskAgentManager(
         candidate_plugin_ids: Any = (),
         wait: bool = True,
         still_wanted: Callable[[], bool] | None = None,
+        queued_still_wanted: Callable[[], bool] | None = None,
         on_handoff: Callable[[], None] | None = None,
         on_launch_result: Callable[[bool], Awaitable[None]] | None = None,
     ) -> bool:
@@ -1116,6 +1122,8 @@ class TaskAgentManager(
                 return False
             if on_handoff is not None:
                 on_handoff()
+            if queued_still_wanted is not None:
+                self._queued_wanted[commission.id] = queued_still_wanted
             self._queue.append(commission.id)
             queued: dict[str, Any] = {"ahead": len(self._queue) - 1}
             holder = self._held_by.get(self._session_of.get(commission.id, ""))
@@ -1916,6 +1924,8 @@ class TaskAgentManager(
                 # Everything was stopped while this was being set up, and
                 # the stop left a commission that was over alone: it stays
                 # as it was. What it was to be told goes with the stop.
+                if commission.source == "cron" and commission.status not in ENDED_STATUSES:
+                    await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
                 self._notes.pop(commission.id, None)
                 self._discard(commission.id)
                 await self._tree_not_started(commission.id)
@@ -2278,6 +2288,8 @@ class TaskAgentManager(
                         self._pending_space_fp[commission.id] = (next_input, space_fp)
                     if opens and prefetched_keys:
                         self._pending_prefetched[commission.id] = (next_input, list(prefetched_keys))
+                    if any(isinstance(piece, self._TaintedNote) for piece in session.carried):
+                        self._pending_input_taint.setdefault(commission.id, {})[next_input] = session.session_id
                     # (Not sent, the start fails and nothing of it is taken: it is told with the next.)
                     await self._send_text(runtime, session, "prompt", render(text), opening=opens, wakes=riding, human=not nobody)
                 break
@@ -2680,6 +2692,8 @@ class TaskAgentManager(
         session.numbered[serial] = number
         if riding:
             session.handed[number] = riding
+        if isinstance(text, self._TaintedNote):
+            self._pending_input_taint.setdefault(session.commission_id, {})[number] = session.session_id
         session.idle = False
         # A steer to an idle session starts a new run. An answer arriving
         # meanwhile must then wait for that run to end (``held_answer``)
@@ -2793,6 +2807,7 @@ class TaskAgentManager(
         self._pending_space_reads.pop(commission_id, None)
         self._authorized_space_reads.pop(commission_id, None)
         self._session_workdirs.pop(commission_id, None)
+        self._queued_wanted.pop(commission_id, None)
         if self._gateway is not None:
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)
@@ -2967,6 +2982,13 @@ class TaskAgentManager(
                 self._close_answer_receipts(session)
             self._sessions.pop(commission_id, None)
             self._starting_workdirs.pop(commission_id, None)
+            self._pending_space_fp.pop(commission_id, None)
+            self._pending_prefetched.pop(commission_id, None)
+            self._pending_compaction_fp.pop(commission_id, None)
+            self._pending_input_taint.pop(commission_id, None)
+            self._pending_external_calls.pop(commission_id, None)
+            self._pending_space_reads.pop(commission_id, None)
+            self._authorized_space_reads.pop(commission_id, None)
             if (
                 session is not None
                 and session.session_id
@@ -3028,9 +3050,19 @@ class TaskAgentManager(
                 continue
             # (From the looks above to the place being taken below nothing is awaited.)
             self._queue.remove(commission_id)
+            queued_wanted = self._queued_wanted.pop(commission_id, None)
+            if queued_wanted is not None and not queued_wanted():
+                self._resume.pop(commission_id, None)
+                await self._ledger.transition(commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                self._discard(commission_id)
+                continue
             if self._take_place(commission_id):
                 with call_audit.commission_entry():
-                    await self._start(commission_id, prompt=self._resume.pop(commission_id, None))
+                    await self._start(
+                        commission_id,
+                        prompt=self._resume.pop(commission_id, None),
+                        still_wanted=queued_wanted,
+                    )
             else:
                 # Its session is not known, which every way into the queue
                 # sees to: it must not stay queued for nobody.
@@ -3195,6 +3227,7 @@ class TaskAgentManager(
                     auth_paths = self._authorized_space_reads.get(session.commission_id)
                     resolved_read_path: str | None = None
                     expected_read_token: Any = None
+                    matched_auth = False
                     resolved_raw_path: str = raw_read_path
                     if not os.path.isabs(raw_read_path):
                         workdir = self._session_workdirs.get(session.commission_id)
@@ -3208,11 +3241,17 @@ class TaskAgentManager(
                                 auth_paths.pop(idx)
                                 resolved_read_path = cand_path
                                 expected_read_token = cand_token
+                                matched_auth = True
                                 break
                         if not auth_paths:
                             self._authorized_space_reads.pop(session.commission_id, None)
                     if not event.get("is_error") and not self._closed:
-                        candidate_path = resolved_read_path or resolved_raw_path
+                        # If space-read authorization ran but read_token() failed to capture an
+                        # entry identity, skip recording telemetry rather than writing unverified stats.
+                        if matched_auth and expected_read_token is None:
+                            candidate_path = ""
+                        else:
+                            candidate_path = resolved_read_path or resolved_raw_path
                         if candidate_path:
                             read_task = self._spawn(
                                 self._record_space_read(candidate_path, session.commission_id, expected_read_token)
@@ -4452,19 +4491,16 @@ class TaskAgentManager(
             await self._tell_parent(commission, status, text, child_tainted=child_tainted)
             return
         propagate_direct = child_tainted and commission.source != "ask"
-        parent_sid = stands.session_id if stands is not None else self._session_of.get(parent_id)
+        outbound = self._TaintedNote(message) if propagate_direct else message
         parent = self._sessions.get(parent_id)
         if parent is None:
-            if await self._wake_closed_parent(parent_id, message):
-                if propagate_direct:
-                    self._mark_tainted(parent_id, parent_sid)
+            await self._wake_closed_parent(parent_id, outbound)
             return
         if not parent.ready:
             # Its session is being started (taken up again by an earlier
-            # result, say): this one follows its first work.
-            self._notes.setdefault(parent_id, []).append(message)
-            if propagate_direct:
-                self._mark_tainted(parent_id, parent.session_id or parent_sid)
+            # result, say): this one follows its first work, keeping its
+            # taint bound to the message until the runtime accepts delivery.
+            self._notes.setdefault(parent_id, []).append(outbound)
             return
         runtime = self._runtime_of(parent)
         if runtime is None:
@@ -4472,11 +4508,8 @@ class TaskAgentManager(
         # Before the parent's next model request, so a parent that waits for
         # its task agents sees the result as soon as it looks; an idle parent is
         # started by it.
-        if await self._send_text(runtime, parent, "steer", message):
-            if propagate_direct:
-                self._mark_tainted(parent_id, parent.session_id or parent_sid)
-        elif await self._wake_closed_parent(parent_id, message) and propagate_direct:
-            self._mark_tainted(parent_id, parent.session_id or parent_sid)
+        if not await self._send_text(runtime, parent, "steer", outbound):
+            await self._wake_closed_parent(parent_id, outbound)
 
     async def _wake_closed_parent(self, parent_id: str, message: str) -> bool:
         """Take up again a working parent whose idle session was closed, a child's result its next work.

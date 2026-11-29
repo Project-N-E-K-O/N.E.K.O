@@ -60,7 +60,7 @@ _SUPERSEDED_BY = "superseded_by"
 # Front-matter flag written when an entry is explicitly retired via ``forget``
 # or ``supersedes`` so ordinary submissions cannot auto-revive it while console
 # confirmation can still explicitly restore it.
-_RETIRED = "retired"
+ENTRY_RETIRED_KEY = "retired"
 
 # Front-matter note written when consolidation flags an entry as potentially
 # newer than and contradicting AGENTS.md so the user can verify which is current.

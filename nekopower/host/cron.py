@@ -48,7 +48,7 @@ from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
-from nekopower.host.ledger import CronJob, Ledger
+from nekopower.host.ledger import CronJob, CronRevisionConflict, Ledger
 
 logger = logging.getLogger(__name__)
 
@@ -722,127 +722,137 @@ class CronScheduler:
         from config.nekopower_settings import CRON_MAX_JITTER_SECONDS, CRON_PROMPT_MAX_TOKENS
         from utils.tokenize import truncate_to_tokens
 
-        existing = await self._ledger.cron_get(job_id)
-        if existing is None:
-            return None
+        for _attempt in range(8):
+            existing = await self._ledger.cron_get(job_id)
+            if existing is None:
+                return None
 
-        updates: dict[str, Any] = {}
-        if "name" in changes:
-            clean_name = " ".join(str(changes["name"] or "").split())[:120]
-            if not clean_name:
-                raise ValueError("bad_name")
-            updates["name"] = clean_name
-        if "prompt" in changes:
-            clean_prompt = truncate_to_tokens(str(changes["prompt"] or "").strip(), CRON_PROMPT_MAX_TOKENS)
-            if not clean_prompt:
-                raise ValueError("bad_prompt")
-            updates["prompt"] = clean_prompt
-        if "delivery" in changes:
-            if changes["delivery"] not in DELIVERIES:
-                raise ValueError("bad_delivery")
-            updates["delivery"] = changes["delivery"]
-        if "project" in changes:
-            updates["project"] = changes["project"] or None
-        if "session_id" in changes:
-            updates["session_id"] = changes["session_id"] or None
-        if "session_id" in changes or "project" in changes:
-            eff_session = updates.get("session_id", existing.session_id)
-            eff_project = updates.get("project", existing.project)
-            resolved_project = await self._resolve_session_project(eff_session, eff_project)
-            if resolved_project != existing.project:
-                updates["project"] = resolved_project
-        if "catch_up" in changes:
-            updates["catch_up"] = bool(changes["catch_up"])
-        if "expires_at" in changes:
-            raw_expires = changes["expires_at"]
-            if raw_expires is not None:
-                exp_val = float(raw_expires)
-                if not math.isfinite(exp_val):
-                    raise ValueError("bad_number")
-                updates["expires_at"] = exp_val
-            else:
-                updates["expires_at"] = None
+            updates: dict[str, Any] = {}
+            if "name" in changes:
+                clean_name = " ".join(str(changes["name"] or "").split())[:120]
+                if not clean_name:
+                    raise ValueError("bad_name")
+                updates["name"] = clean_name
+            if "prompt" in changes:
+                clean_prompt = truncate_to_tokens(str(changes["prompt"] or "").strip(), CRON_PROMPT_MAX_TOKENS)
+                if not clean_prompt:
+                    raise ValueError("bad_prompt")
+                updates["prompt"] = clean_prompt
+            if "delivery" in changes:
+                if changes["delivery"] not in DELIVERIES:
+                    raise ValueError("bad_delivery")
+                updates["delivery"] = changes["delivery"]
+            if "project" in changes:
+                updates["project"] = changes["project"] or None
+            if "session_id" in changes:
+                updates["session_id"] = changes["session_id"] or None
+            if "session_id" in changes or "project" in changes:
+                eff_session = updates.get("session_id", existing.session_id)
+                eff_project = updates.get("project", existing.project)
+                resolved_project = await self._resolve_session_project(eff_session, eff_project)
+                if "project" in updates or resolved_project != existing.project:
+                    updates["project"] = resolved_project
+            if "catch_up" in changes:
+                updates["catch_up"] = bool(changes["catch_up"])
+            if "expires_at" in changes:
+                raw_expires = changes["expires_at"]
+                if raw_expires is not None:
+                    exp_val = float(raw_expires)
+                    if not math.isfinite(exp_val):
+                        raise ValueError("bad_number")
+                    updates["expires_at"] = exp_val
+                else:
+                    updates["expires_at"] = None
 
-        recurring = bool(changes.get("recurring", existing.recurring))
-        if "recurring" in changes:
-            updates["recurring"] = recurring
-        schedule = existing.schedule
-        if "schedule" in changes or "recurring" in changes:
-            schedule = validate_schedule(str(changes.get("schedule", existing.schedule)), recurring=recurring)
-            updates["schedule"] = schedule
-        jitter = existing.jitter_seconds
-        if "jitter_seconds" in changes:
-            raw_jitter = changes["jitter_seconds"]
-            if raw_jitter is None:
-                jitter = deterministic_jitter(job_id, CRON_MAX_JITTER_SECONDS) if recurring else 0.0
-            else:
-                jitter_val = float(raw_jitter)
-                if not math.isfinite(jitter_val):
-                    raise ValueError("bad_number")
-                jitter = max(0.0, min(jitter_val, CRON_MAX_JITTER_SECONDS))
-            updates["jitter_seconds"] = jitter
-        # Claims can temporarily set enabled=False, next_run_at=None (one-shot
-        # jobs, or recurring jobs whose next run fell past the previous expiry)
-        # while awaiting handoff. Explicit schedule/enabled edits clear
-        # claim_token in Ledger.cron_update(), so an explicit user disable is
-        # never mistaken for a transient claim disable.
-        transient_claim_disable = (
-            "enabled" not in changes
-            and not existing.enabled
-            and existing.claim_token is not None
-        )
-        effective_jitter_change = "jitter_seconds" in changes and (recurring or existing.recurring)
-        schedule_only_keys = any(k in changes for k in ("schedule", "recurring")) or effective_jitter_change
-        enabled = True if (transient_claim_disable and schedule_only_keys) else bool(changes.get("enabled", existing.enabled))
-        if "enabled" in changes or (transient_claim_disable and schedule_only_keys):
-            updates["enabled"] = enabled
+            recurring = bool(changes.get("recurring", existing.recurring))
+            if "recurring" in changes:
+                updates["recurring"] = recurring
+            schedule = existing.schedule
+            if "schedule" in changes or "recurring" in changes:
+                schedule = validate_schedule(str(changes.get("schedule", existing.schedule)), recurring=recurring)
+                updates["schedule"] = schedule
+            jitter = existing.jitter_seconds
+            if "jitter_seconds" in changes:
+                raw_jitter = changes["jitter_seconds"]
+                if raw_jitter is None:
+                    jitter = deterministic_jitter(job_id, CRON_MAX_JITTER_SECONDS) if recurring else 0.0
+                else:
+                    jitter_val = float(raw_jitter)
+                    if not math.isfinite(jitter_val):
+                        raise ValueError("bad_number")
+                    jitter = max(0.0, min(jitter_val, CRON_MAX_JITTER_SECONDS))
+                updates["jitter_seconds"] = jitter
+            # Claims can temporarily set enabled=False, next_run_at=None (one-shot
+            # jobs, or recurring jobs whose next run fell past the previous expiry)
+            # while awaiting handoff. Explicit schedule/enabled edits clear
+            # claim_token in Ledger.cron_update(), so an explicit user disable is
+            # never mistaken for a transient claim disable.
+            transient_claim_disable = (
+                "enabled" not in changes
+                and not existing.enabled
+                and existing.claim_token is not None
+            )
+            effective_jitter_change = "jitter_seconds" in changes and (recurring or existing.recurring)
+            schedule_only_keys = any(k in changes for k in ("schedule", "recurring")) or effective_jitter_change
+            enabled = True if (transient_claim_disable and schedule_only_keys) else bool(changes.get("enabled", existing.enabled))
+            if "enabled" in changes or (transient_claim_disable and schedule_only_keys):
+                updates["enabled"] = enabled
 
-        schedule_changed = schedule_only_keys or "enabled" in changes
-        expires_only = "expires_at" in changes and not schedule_changed
-        preserve_claim = False
-        if schedule_changed or expires_only:
-            now = float(self._clock())
-            expires = updates.get("expires_at", existing.expires_at)
-            if enabled:
-                if expires_only and existing.next_run_at is not None:
-                    # Evaluate current claim validity separately from subsequent next_run_at:
-                    # if already expired now, cancel both; if only next_run_at falls past the
-                    # shortened expiry, keep any active claim alive while disabling future runs.
+            schedule_changed = schedule_only_keys or "enabled" in changes
+            expires_only = "expires_at" in changes and not schedule_changed
+            preserve_claim = False
+            if schedule_changed or expires_only:
+                now = float(self._clock())
+                expires = updates.get("expires_at", existing.expires_at)
+                if enabled:
+                    if expires_only and existing.next_run_at is not None:
+                        # Evaluate current claim validity separately from subsequent next_run_at:
+                        # if already expired now, cancel both; if only next_run_at falls past the
+                        # shortened expiry, keep any active claim alive while disabling future runs.
+                        if expires is not None and now >= expires:
+                            updates["enabled"] = False
+                            updates["next_run_at"] = None
+                        elif expires is not None and existing.next_run_at >= expires:
+                            updates["enabled"] = False
+                            updates["next_run_at"] = None
+                            preserve_claim = True
+                    else:
+                        nxt = next_fire_time(schedule, now, recurring=recurring, jitter_seconds=jitter)
+                        if nxt is None or (expires is not None and nxt >= expires):
+                            updates["enabled"] = False
+                            updates["next_run_at"] = None
+                        else:
+                            updates["next_run_at"] = nxt
+                elif expires_only and transient_claim_disable:
+                    # Updating expiry on a transiently claim-disabled job: cancel if already
+                    # expired now; if recurring and extended, restore future scheduling while
+                    # preserving the active claim.
                     if expires is not None and now >= expires:
                         updates["enabled"] = False
                         updates["next_run_at"] = None
-                    elif expires is not None and existing.next_run_at >= expires:
-                        updates["enabled"] = False
-                        updates["next_run_at"] = None
-                        preserve_claim = True
+                    elif existing.recurring:
+                        anchor = max(now, existing.last_run_at) if existing.last_run_at is not None else now
+                        nxt = next_fire_time(schedule, anchor, recurring=True, jitter_seconds=jitter)
+                        if nxt is not None and (expires is None or nxt < expires):
+                            updates["enabled"] = True
+                            updates["next_run_at"] = nxt
+                            preserve_claim = True
                 else:
-                    nxt = next_fire_time(schedule, now, recurring=recurring, jitter_seconds=jitter)
-                    if nxt is None or (expires is not None and nxt >= expires):
-                        updates["enabled"] = False
-                        updates["next_run_at"] = None
-                    else:
-                        updates["next_run_at"] = nxt
-            elif expires_only and transient_claim_disable:
-                # Updating expiry on a transiently claim-disabled job: cancel if already
-                # expired now; if recurring and extended, restore future scheduling while
-                # preserving the active claim.
-                if expires is not None and now >= expires:
-                    updates["enabled"] = False
                     updates["next_run_at"] = None
-                elif existing.recurring:
-                    anchor = max(now, existing.last_run_at) if existing.last_run_at is not None else now
-                    nxt = next_fire_time(schedule, anchor, recurring=True, jitter_seconds=jitter)
-                    if nxt is not None and (expires is None or nxt < expires):
-                        updates["enabled"] = True
-                        updates["next_run_at"] = nxt
-                        preserve_claim = True
-            else:
-                updates["next_run_at"] = None
 
-        updated = await self._ledger.cron_update(job_id, preserve_claim=preserve_claim, **updates)
-        if updated is not None and updated.enabled:
-            self.kick()
-        return updated
+            try:
+                updated = await self._ledger.cron_update(
+                    job_id,
+                    preserve_claim=preserve_claim,
+                    expected_revision=existing.revision,
+                    **updates,
+                )
+            except CronRevisionConflict:
+                continue
+            if updated is not None and updated.enabled:
+                self.kick()
+            return updated
+        raise RuntimeError("cron_update_conflict")
 
     async def delete_job(self, job_id: str) -> bool:
         """Delete a cron job by id."""
@@ -979,19 +989,19 @@ class CronScheduler:
             return
 
         first_due = job.next_run_at if job.next_run_at is not None else wall_now
+        # Measure both missed count and grace window against tick start so a slow
+        # earlier job in the same tick never turns a due-on-time peer into catch-up.
+        catchup_ref = tick_wall_now if tick_wall_now is not None else wall_now
         missed_total = count_missed_runs(
             job.schedule,
             first_due,
-            wall_now,
+            catchup_ref,
             recurring=job.recurring,
             jitter_seconds=job.jitter_seconds,
         )
         # How many earlier occurrences were missed before the single run we may fire now.
         missed_earlier = max(0, missed_total - 1)
-        # Grace window: within 60s of the scheduled time (measured at tick start so a
-        # slow earlier job in the same tick never penalizes a peer due on time).
-        overdue_ref = tick_wall_now if tick_wall_now is not None else wall_now
-        overdue_seconds = max(0.0, overdue_ref - first_due)
+        overdue_seconds = max(0.0, catchup_ref - first_due)
         is_catchup = missed_earlier > 0 or overdue_seconds > 60.0
 
         # Compute next strictly future run before firing so a single dispatch never loops.
@@ -1114,23 +1124,33 @@ class CronScheduler:
                 status = f"failed:{type(exc).__name__}"
                 dispatch_failed = True
             if commission_id is None:
-                live = await self._ledger.cron_get(job.id)
-                if live is not None and live.expires_at is not None and float(self._clock()) >= live.expires_at:
-                    if await _mark_expired_claim():
+                try:
+                    live = await self._ledger.cron_get(job.id)
+                    if live is not None and live.expires_at is not None and float(self._clock()) >= live.expires_at:
+                        if await _mark_expired_claim():
+                            return
+                        await _restore_interrupted()
                         return
-                    await _restore_interrupted()
-                    return
-                if not dispatch_failed and (
-                    not guard.handed_over or not still_wanted() or self.in_resume_buffer()
-                ):
-                    await _restore_interrupted()
-                    return
-                await self._ledger.cron_update(
-                    job.id,
-                    clear_claim_token=claim_token,
-                    only_if_dispatching_status=True,
-                    last_status=status,
-                )
+                    if not dispatch_failed and (
+                        not guard.handed_over or not still_wanted() or self.in_resume_buffer()
+                    ):
+                        await _restore_interrupted()
+                        return
+                    await self._ledger.cron_update(
+                        job.id,
+                        clear_claim_token=claim_token,
+                        only_if_dispatching_status=True,
+                        last_status=status,
+                    )
+                except Exception:  # noqa: BLE001 - shield claim restore if finalization hits a ledger error
+                    logger.warning(
+                        "finalizing unhanded-over cron job %s failed; attempting shielded claim restore",
+                        job.id,
+                        exc_info=True,
+                    )
+                    if not guard.handed_over:
+                        with contextlib.suppress(Exception):
+                            await asyncio.shield(_restore_interrupted())
                 return
             await self._ledger.cron_update(
                 job.id,

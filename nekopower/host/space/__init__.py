@@ -102,6 +102,7 @@ from .models import (
     ENTRY_ACTIVE,
     ENTRY_PENDING,
     ENTRY_EXPIRED,
+    ENTRY_RETIRED_KEY,
     _OUTDATED,
     _SUPERSEDED_BY,
     _RULE_CONFLICT,

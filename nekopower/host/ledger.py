@@ -1076,7 +1076,12 @@ _CRON_SCHEDULE_FIELDS: frozenset[str] = frozenset(
     {"schedule", "recurring", "enabled", "next_run_at"}
 )
 
-_CAPABILITY_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
+
+class CronRevisionConflict(RuntimeError):
+    """Raised by ``Ledger.cron_update`` when ``expected_revision`` no longer matches."""
+
+
+_CAPABILITY_NAME_RE = re.compile(r'\\?"name\\?"\s*:\s*\\?"([^"\\]+)\\?"')
 
 
 def is_external_taint_tool(tool_name: str, target_name: str = "") -> bool:
@@ -1090,15 +1095,62 @@ def is_external_taint_tool(tool_name: str, target_name: str = "") -> bool:
     )
 
 
-def _extract_capability_target(raw_args: Any) -> str:
+def extract_capability_target(raw_args: Any) -> str:
+    """Extract target capability name from live or persisted ``capability_call`` args.
+
+    Handles plain dicts (``{"name": ...}``), DSH-wrapped non-dict ``rawInput``
+    payloads (``{"input": ...}``), and truncated JSON strings from ledger events.
+    """
     if isinstance(raw_args, dict):
-        return str(raw_args.get("name") or "")
+        direct = raw_args.get("name")
+        if isinstance(direct, str) and direct.strip():
+            return direct.strip()
+        wrapped = raw_args.get("input")
+        if isinstance(wrapped, dict):
+            nested = wrapped.get("name")
+            if isinstance(nested, str) and nested.strip():
+                return nested.strip()
+            return ""
+        if isinstance(wrapped, str) and wrapped.strip():
+            raw_str = wrapped.strip()
+            try:
+                parsed = json.loads(raw_str)
+            except (TypeError, ValueError):
+                parsed = None
+            if isinstance(parsed, dict):
+                nested = parsed.get("name")
+                if isinstance(nested, str) and nested.strip():
+                    return nested.strip()
+                return ""
+            if isinstance(parsed, str) and parsed.strip():
+                return parsed.strip()
+            match = _CAPABILITY_NAME_RE.search(raw_str)
+            if match:
+                return match.group(1)
+            if not any(ch in raw_str for ch in ("{", "}", '"', ":", "\n", " ")):
+                return raw_str
+            return "<truncated>"
+        return ""
     if isinstance(raw_args, str):
-        match = _CAPABILITY_NAME_RE.search(raw_args)
+        raw_str = raw_args.strip()
+        if not raw_str:
+            return ""
+        try:
+            parsed = json.loads(raw_str)
+        except (TypeError, ValueError):
+            parsed = None
+        if isinstance(parsed, dict):
+            return extract_capability_target(parsed)
+        if isinstance(parsed, str) and parsed.strip():
+            return parsed.strip()
+        match = _CAPABILITY_NAME_RE.search(raw_str)
         if match:
             return match.group(1)
         return "<truncated>"
     return ""
+
+
+_extract_capability_target = extract_capability_target
 
 
 def _cron_job(row: sqlite3.Row | None) -> CronJob | None:
@@ -1352,8 +1404,8 @@ class Ledger:
         self._conn: sqlite3.Connection | None = None
         self._open_lock = asyncio.Lock()
         self._closed = False
-        # Latest committed cron claim state per job_id: (claim_token, schedule_revision, expires_at).
-        self._cron_claims: dict[str, tuple[str | None, int, float | None]] = {}
+        # Latest committed cron claim state per job_id: (claim_token, schedule_revision, expires_at, enabled).
+        self._cron_claims: dict[str, tuple[str | None, int, float | None, bool]] = {}
         # Tells this process's rows from those a previous process left behind.
         self.instance = uuid.uuid4().hex
         self.path: Path | None = None
@@ -2238,10 +2290,7 @@ class Ledger:
         row["space_tainted"] = 0
         row.update(values)
         if not row.get("space_tainted") and row.get("forked_from"):
-            src = conn.execute(
-                "SELECT space_tainted, status FROM sessions WHERE id = ?", (row["forked_from"],)
-            ).fetchone()
-            if src is not None and src["space_tainted"] and src["status"] != "cleared":
+            if self._session_is_tainted_conn(conn, str(row["forked_from"])):
                 row["space_tainted"] = 1
         row["space_tainted"] = 1 if row.get("space_tainted") else 0
         if row["seat"] not in SEATS:
@@ -4879,42 +4928,142 @@ class Ledger:
 
         return await self.run(work)
 
-    async def commission_is_space_tainted(self, commission_id: str) -> bool:
-        """Return whether a commission, its active session, or its parent lineage ingested external untrusted content.
+    @staticmethod
+    def _events_have_external_success(rows: list[sqlite3.Row]) -> bool:
+        pending_by_cid: dict[str, dict[str, tuple[str, str]]] = {}
+        for row in rows:
+            cid = str(row["commission_id"] or "")
+            kind = str(row["type"] or "")
+            payload = _load(row["payload"])
+            if not isinstance(payload, dict):
+                continue
+            if kind == "tool_start":
+                tool_name = str(payload.get("tool_name") or "")
+                target_name = extract_capability_target(payload.get("args"))
+                if is_external_taint_tool(tool_name, target_name):
+                    call_id = str(payload.get("tool_call_id") or "")
+                    pending_by_cid.setdefault(cid, {})[call_id] = (tool_name, target_name)
+            elif kind == "tool_end":
+                pending = pending_by_cid.get(cid)
+                if not pending:
+                    continue
+                call_id = str(payload.get("tool_call_id") or "")
+                matched = pending.pop(call_id, None)
+                if matched is None and not call_id:
+                    tool_name = str(payload.get("tool_name") or "")
+                    for key_id, pair in list(pending.items()):
+                        if pair[0] == tool_name:
+                            matched = pending.pop(key_id)
+                            break
+                if matched is not None and not payload.get("is_error"):
+                    return True
+        return False
+
+    @classmethod
+    def _session_is_tainted_conn(
+        cls,
+        conn: sqlite3.Connection,
+        session_id: str,
+        *,
+        seen_sids: set[str] | None = None,
+        max_event_ts: float | None = None,
+    ) -> bool:
+        """Return whether ``session_id`` (or its pre-fork origin) is tainted in its current transcript generation."""
+        visited = seen_sids if seen_sids is not None else set()
+        cur_sid: str | None = session_id
+        ts_bound = max_event_ts
+        for _ in range(16):
+            if not cur_sid or cur_sid in visited:
+                break
+            visited.add(cur_sid)
+            srow = conn.execute(
+                "SELECT status, space_tainted, forked_from, created_at FROM sessions WHERE id = ?",
+                (cur_sid,),
+            ).fetchone()
+            if srow is None:
+                break
+            if ts_bound is None and srow["status"] == "cleared":
+                return False
+            if ts_bound is None and srow["space_tainted"]:
+                return True
+            if ts_bound is None:
+                clean_rows = conn.execute(
+                    "SELECT e.rowid, e.payload FROM events e "
+                    "JOIN commissions c ON c.id = e.commission_id "
+                    "WHERE c.session_id = ? AND e.type = 'session_cleaned' "
+                    "ORDER BY e.rowid DESC",
+                    (cur_sid,),
+                ).fetchall()
+            else:
+                clean_rows = conn.execute(
+                    "SELECT e.rowid, e.payload FROM events e "
+                    "JOIN commissions c ON c.id = e.commission_id "
+                    "WHERE c.session_id = ? AND e.type = 'session_cleaned' AND e.ts <= ? "
+                    "ORDER BY e.rowid DESC",
+                    (cur_sid, ts_bound),
+                ).fetchall()
+            last_clean_rowid: int | None = None
+            for clean_row in clean_rows:
+                payload = _load(clean_row["payload"])
+                target_sid = payload.get("session_id") if isinstance(payload, dict) else None
+                if target_sid in (None, cur_sid):
+                    last_clean_rowid = int(clean_row["rowid"])
+                    break
+            clauses = ["c.session_id = ?", "e.type IN ('tool_start', 'tool_end')"]
+            params: list[Any] = [cur_sid]
+            if last_clean_rowid is not None:
+                clauses.append("e.rowid > ?")
+                params.append(last_clean_rowid)
+            if ts_bound is not None:
+                clauses.append("e.ts <= ?")
+                params.append(ts_bound)
+            ev_rows = conn.execute(
+                "SELECT e.commission_id, e.type, e.payload FROM events e "
+                "JOIN commissions c ON c.id = e.commission_id "
+                f"WHERE {' AND '.join(clauses)} "
+                "ORDER BY e.commission_id, e.seq",
+                params,
+            ).fetchall()
+            if cls._events_have_external_success(ev_rows):
+                return True
+            if last_clean_rowid is not None:
+                # Session transcript was cleared after creation; pre-fork history is gone.
+                break
+            parent_sid = srow["forked_from"]
+            if not parent_sid:
+                break
+            created_at = srow["created_at"]
+            if created_at is not None:
+                ts_bound = float(created_at) if ts_bound is None else min(ts_bound, float(created_at))
+            cur_sid = str(parent_sid)
+        return False
+
+    async def commission_is_space_tainted(
+        self, commission_id: str, *, include_descendants: bool = False
+    ) -> bool:
+        """Return whether a commission, its active session, its parent lineage, or (optionally) descendants ingested external untrusted content.
 
         Checks persisted ``sessions.space_tainted`` flags first and falls back to
-        scanning persisted ``tool_start``/``tool_end`` events for non-cleared
-        sessions so a failed taint write before restart still fails closed.
+        scanning persisted ``tool_start``/``tool_end`` events after the latest
+        ``session_cleaned`` boundary for non-cleared sessions so a failed taint
+        write before restart still fails closed without re-tainting cleared sessions.
         """
 
-        def _events_have_external_success(rows: list[sqlite3.Row]) -> bool:
-            pending_by_cid: dict[str, dict[str, tuple[str, str]]] = {}
-            for row in rows:
-                cid = str(row["commission_id"] or "")
-                kind = str(row["type"] or "")
-                payload = _load(row["payload"])
-                if not isinstance(payload, dict):
-                    continue
-                if kind == "tool_start":
-                    tool_name = str(payload.get("tool_name") or "")
-                    target_name = _extract_capability_target(payload.get("args"))
-                    if is_external_taint_tool(tool_name, target_name):
-                        call_id = str(payload.get("tool_call_id") or "")
-                        pending_by_cid.setdefault(cid, {})[call_id] = (tool_name, target_name)
-                elif kind == "tool_end":
-                    pending = pending_by_cid.get(cid)
-                    if not pending:
-                        continue
-                    call_id = str(payload.get("tool_call_id") or "")
-                    matched = pending.pop(call_id, None)
-                    if matched is None and not call_id:
-                        tool_name = str(payload.get("tool_name") or "")
-                        for key_id, pair in list(pending.items()):
-                            if pair[0] == tool_name:
-                                matched = pending.pop(key_id)
-                                break
-                    if matched is not None and not payload.get("is_error"):
-                        return True
+        def _check_commission_row(
+            conn: sqlite3.Connection, cid: str, crow: sqlite3.Row, seen_sids: set[str]
+        ) -> bool:
+            sid = crow["session_id"]
+            if sid:
+                if self._session_is_tainted_conn(conn, str(sid), seen_sids=seen_sids):
+                    return True
+            else:
+                ev_rows = conn.execute(
+                    "SELECT commission_id, type, payload FROM events "
+                    "WHERE commission_id = ? AND type IN ('tool_start', 'tool_end') ORDER BY seq",
+                    (cid,),
+                ).fetchall()
+                if self._events_have_external_success(ev_rows):
+                    return True
             return False
 
         def work(conn: sqlite3.Connection) -> bool:
@@ -4931,34 +5080,28 @@ class Ledger:
                 ).fetchone()
                 if crow is None:
                     break
-                sid = crow["session_id"]
-                if sid and sid not in seen_sids:
-                    seen_sids.add(sid)
-                    srow = conn.execute(
-                        "SELECT status, space_tainted FROM sessions WHERE id = ?",
-                        (sid,),
-                    ).fetchone()
-                    if srow is not None and srow["status"] != "cleared":
-                        if srow["space_tainted"]:
-                            return True
-                        ev_rows = conn.execute(
-                            "SELECT e.commission_id, e.type, e.payload FROM events e "
-                            "JOIN commissions c ON c.id = e.commission_id "
-                            "WHERE c.session_id = ? AND e.type IN ('tool_start', 'tool_end') "
-                            "ORDER BY e.commission_id, e.seq",
-                            (sid,),
-                        ).fetchall()
-                        if _events_have_external_success(ev_rows):
-                            return True
-                elif not sid:
-                    ev_rows = conn.execute(
-                        "SELECT commission_id, type, payload FROM events "
-                        "WHERE commission_id = ? AND type IN ('tool_start', 'tool_end') ORDER BY seq",
-                        (cur_cid,),
-                    ).fetchall()
-                    if _events_have_external_success(ev_rows):
-                        return True
+                if _check_commission_row(conn, cur_cid, crow, seen_sids):
+                    return True
                 cur_cid = crow["parent_id"]
+            if include_descendants:
+                queue: list[str] = [commission_id]
+                desc_seen: set[str] = {commission_id}
+                visited_desc = 0
+                while queue and visited_desc < 256:
+                    parent = queue.pop(0)
+                    child_rows = conn.execute(
+                        "SELECT id, session_id, parent_id FROM commissions WHERE parent_id = ?",
+                        (parent,),
+                    ).fetchall()
+                    for child in child_rows:
+                        cid = str(child["id"])
+                        if cid in desc_seen:
+                            continue
+                        desc_seen.add(cid)
+                        visited_desc += 1
+                        if _check_commission_row(conn, cid, child, seen_sids):
+                            return True
+                        queue.append(cid)
             return False
 
         return await self.run(work)
@@ -5101,11 +5244,13 @@ class Ledger:
 
     def _note_cron_claim(self, job: CronJob | None) -> None:
         if job is not None:
-            self._cron_claims[job.id] = (job.claim_token, job.schedule_revision, job.expires_at)
+            self._cron_claims[job.id] = (job.claim_token, job.schedule_revision, job.expires_at, bool(job.enabled))
 
     def _seed_cron_claim(self, job: CronJob | None) -> None:
         if job is not None:
-            self._cron_claims.setdefault(job.id, (job.claim_token, job.schedule_revision, job.expires_at))
+            self._cron_claims.setdefault(
+                job.id, (job.claim_token, job.schedule_revision, job.expires_at, bool(job.enabled))
+            )
 
     def cron_claim_live(
         self, job_id: str, claim_token: str | None, schedule_revision: int, now: float
@@ -5114,7 +5259,7 @@ class Ledger:
         state = self._cron_claims.get(job_id)
         if state is None:
             return False
-        cur_token, cur_rev, cur_expires = state
+        cur_token, cur_rev, cur_expires, _cur_enabled = state
         if cur_rev != schedule_revision:
             return False
         if claim_token is not None and cur_token != claim_token:
@@ -5122,6 +5267,16 @@ class Ledger:
         if cur_expires is not None and now >= cur_expires:
             return False
         return True
+
+    def cron_queued_live(self, job_id: str, schedule_revision: int, now: float) -> bool:
+        """Synchronously check whether a handed-over queued cron run is still wanted (not deleted, disabled, or expired)."""
+        state = self._cron_claims.get(job_id)
+        if state is None:
+            return False
+        _cur_token, cur_rev, cur_expires, cur_enabled = state
+        if cur_expires is not None and now >= cur_expires:
+            return False
+        return cur_enabled or cur_rev == schedule_revision
 
     def cron_exists_cached(self, job_id: str) -> bool:
         """Return whether a cron job id is currently present in the committed in-memory cache."""
@@ -5224,9 +5379,14 @@ class Ledger:
         clear_claim_token: str | None = None,
         only_if_dispatching_status: bool = False,
         preserve_claim: bool = False,
+        expected_revision: int | None = None,
         **changes: Any,
     ) -> CronJob | None:
-        """Update allowed fields on a cron job; return the updated job or None if missing."""
+        """Update allowed fields on a cron job; return the updated job or None if missing.
+
+        When ``expected_revision`` is provided, raises ``CronRevisionConflict`` if
+        the row still exists but was modified concurrently.
+        """
         unknown = set(changes) - _CRON_UPDATABLE
         if unknown:
             raise ValueError(f"cron job fields that cannot be updated: {sorted(unknown)}")
@@ -5258,10 +5418,20 @@ class Ledger:
             if schedule_edit:
                 set_clauses.append("schedule_revision = schedule_revision + 1")
             assignments = ", ".join(set_clauses)
-            conn.execute(
-                f"UPDATE cron_jobs SET {assignments} WHERE id = ?",
-                [*set_params, job_id],
-            )
+            if expected_revision is not None:
+                cursor = conn.execute(
+                    f"UPDATE cron_jobs SET {assignments} WHERE id = ? AND revision = ?",
+                    [*set_params, job_id, int(expected_revision)],
+                )
+                if cursor.rowcount != 1:
+                    if conn.execute("SELECT 1 FROM cron_jobs WHERE id = ?", (job_id,)).fetchone() is None:
+                        return None
+                    raise CronRevisionConflict(job_id)
+            else:
+                conn.execute(
+                    f"UPDATE cron_jobs SET {assignments} WHERE id = ?",
+                    [*set_params, job_id],
+                )
             return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
 
         return await self.run(work, written=self._note_cron_claim)

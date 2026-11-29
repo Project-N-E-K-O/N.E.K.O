@@ -47,7 +47,7 @@ from .models import (
     ENTRY_EXPIRED,
     _OUTDATED,
     _SUPERSEDED_BY,
-    _RETIRED,
+    ENTRY_RETIRED_KEY,
     _RULE_CONFLICT,
     _WRITE_ATTEMPTS,
     redact,
@@ -393,7 +393,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             outdated=document.get(_OUTDATED) if _status_of(document) == ENTRY_EXPIRED else "",
             rule_conflict=document.get(_RULE_CONFLICT),
             tainted=document.get("tainted").strip().lower() in ("yes", "true", "1"),
-            retired=document.get(_RETIRED).strip().lower() in ("yes", "true", "1"),
+            retired=document.get(ENTRY_RETIRED_KEY).strip().lower() in ("yes", "true", "1"),
         )
 
     def _entries(self, directory: Path, project: str | None, *, with_content: bool = False) -> list[Entry]:
@@ -463,7 +463,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         Then the pending ones, each with whether it has the text.
         """
         name = _normal(title)
-        there: Entry | None = None
+        there_active: Entry | None = None
+        there_expired: Entry | None = None
+        there_retired: Entry | None = None
         called: Entry | None = None
         waits: list[tuple[Entry, bool]] = []
         try:
@@ -487,9 +489,15 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             if entry.status == ENTRY_PENDING:
                 waits.append((entry, has))
             elif has:
-                there = there or entry
+                if entry.status == ENTRY_ACTIVE:
+                    there_active = there_active or entry
+                elif entry.status == ENTRY_EXPIRED and entry.retired:
+                    there_retired = there_retired or entry
+                else:
+                    there_expired = there_expired or entry
             elif not (entry.status == ENTRY_EXPIRED and entry.retired):
                 called = called or entry
+        there = there_active or there_expired or there_retired
         if there is not None:
             return there, True, waits
         return called, False, waits
@@ -525,6 +533,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         as_marked: list[str] | None = None,
         tainted: bool = False,
         exclude_topic_ids: Collection[str] = (),
+        require_local_evidence: bool = False,
     ) -> tuple[Entry, str]:
         """Keep one entry. Returns it and what became of it: a new file, added to one, or there already.
 
@@ -626,6 +635,24 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     or (tuple(_evidence_in(document)), tuple(_outside_in(document))) != (into.evidence, into.evidence_outside)
                 ):
                     raise _Rewritten("the pending entry says something else by now")
+                if tainted and pending and into is not None and fresh:
+                    raise _Rewritten("the pending entry no longer contains this tainted text")
+                if require_local_evidence and not pending:
+                    ev_source = judged_with if judged_with is not None else known
+                    local_ev = [
+                        ev_path
+                        for ev_path in (ev_source.evidence if ev_source is not None else ())
+                        if ev_path not in (ev_source.outside if ev_source is not None else ())
+                        and ev_path not in (ev_source.untold if ev_source is not None else ())
+                    ]
+                    checked = _space_facade._stood(local_ev) if local_ev else {}
+                    at_write.update(checked)
+                    if not any(checked.get(ev_path) is True for ev_path in local_ev):
+                        raise _Rewritten(
+                            "tainted local evidence disappeared before activation",
+                            told=checked,
+                            of=existing.id,
+                        )
                 if fresh and not may_add:
                     raise _NoPlace("the commission has no place left for a text that would be added")
                 # Made a second time when the file had to be read again: what
@@ -655,7 +682,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # What is known of it beyond its words is kept on the same
                 # terms: only in an entry the host made. One the user wrote
                 # is theirs; it is given no evidence, no count and no state.
-                if not pending and document.get(_RETIRED).strip().lower() in ("yes", "true", "1"):
+                if not pending and document.get(ENTRY_RETIRED_KEY).strip().lower() in ("yes", "true", "1"):
                     raise SpaceError("this entry was explicitly retired; restore it from the console or file updated guidance")
                 try:
                     noted = bool(marks) and _keep_known(
@@ -788,6 +815,22 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             document.set("notice", SPACE_ENTRY_PENDING_NOTICE)
             if tainted:
                 document.set("tainted", "yes")
+        elif require_local_evidence:
+            ev_source = judged_with if judged_with is not None else known
+            local_ev = [
+                ev_path
+                for ev_path in (ev_source.evidence if ev_source is not None else ())
+                if ev_path not in (ev_source.outside if ev_source is not None else ())
+                and ev_path not in (ev_source.untold if ev_source is not None else ())
+            ]
+            checked = _space_facade._stood(local_ev) if local_ev else {}
+            if told is not None:
+                told.update(checked)
+            if not any(checked.get(ev_path) is True for ev_path in local_ev):
+                raise _Rewritten(
+                    "tainted local evidence disappeared before activation",
+                    told=checked,
+                )
         path = directory / f"{name}.md"
         landed = True
         try:
@@ -1138,6 +1181,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         by_text: str | None = None,
         by_files: bool = False,
         told: dict[str, bool | None] | None = None,
+        require_local_evidence: bool = False,
     ) -> tuple[Entry, bool, OSError | None]:
         """Put what a pending entry says into an entry that is not pending, and remove its file.
 
@@ -1194,6 +1238,20 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             raise _Rewritten(
                 "a file the note was judged with does not speak for it by now", told=answers, of=pending.id
             )
+        if require_local_evidence:
+            local_ev = [
+                ev_path
+                for ev_path in known.evidence
+                if ev_path not in known.outside and ev_path not in known.untold
+            ]
+            checked = _space_facade._stood(local_ev) if local_ev else {}
+            answers.update(checked)
+            if not any(checked.get(ev_path) is True for ev_path in local_ev):
+                raise _Rewritten(
+                    "tainted local evidence disappeared before activation",
+                    told=answers,
+                    of=pending.id,
+                )
         if told is not None:
             # For whoever writes what the note brings along after this,
             # and tells what became of the note.
@@ -1236,6 +1294,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     by_files=by_files,
                     told=looked,
                     judged_with=known,
+                    require_local_evidence=require_local_evidence,
                 )
             except _LineNotAdded as exc:
                 # In its file all the same; the rest is still filed.
@@ -1261,7 +1320,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         return target, added, unlisted
 
     def _take_note(
-        self, project: str | None, note: _Note, *, may_use_place: bool = True, allowed: bool = False
+        self,
+        project: str | None,
+        note: _Note,
+        *,
+        may_use_place: bool = True,
+        allowed: bool = False,
+        resolved_supersedes: list[tuple[str, str]] | None = None,
     ) -> _Taken:
         """Judge a note and keep it; see ``_judged``, which does it.
 
@@ -1275,13 +1340,26 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         that happens twice running.
         """
         try:
-            return self._judged(project, note, may_use_place=may_use_place, allowed=allowed)
+            return self._judged(
+                project,
+                note,
+                may_use_place=may_use_place,
+                allowed=allowed,
+                resolved_supersedes=resolved_supersedes,
+            )
         except _Rewritten as exc:
             since = exc
         # With what the last look told (``since``): it holds for every
         # file that is not asked about again as the note is judged.
         try:
-            return self._judged(project, note, may_use_place=may_use_place, allowed=allowed, since=since)
+            return self._judged(
+                project,
+                note,
+                may_use_place=may_use_place,
+                allowed=allowed,
+                since=since,
+                resolved_supersedes=resolved_supersedes,
+            )
         except _Rewritten as exc:
             raise SpaceError("an entry kept changing while the note was judged") from exc
 
@@ -1293,6 +1371,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         may_use_place: bool = True,
         allowed: bool = False,
         since: _Rewritten | None = None,
+        resolved_supersedes: list[tuple[str, str]] | None = None,
     ) -> _Taken:
         """Judge a note and keep it: as an entry in effect when it takes effect, as a pending one when it does not.
 
@@ -1348,15 +1427,19 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         if same is not None and same.status == ENTRY_EXPIRED and same.retired and has_text:
             raise SpaceError("this note was explicitly retired; restore it from the console or file updated guidance")
         superseded_ids: set[str] = set()
+        if resolved_supersedes is not None:
+            resolved_supersedes.clear()
         if note.supersedes_lookups:
             layer_entries = self._entries(directory, project)
             for raw_target in note.supersedes_lookups:
                 matched = self._match_supersede_target(layer_entries, raw_target)
-                if matched is None:
+                if matched is None or matched.id in superseded_ids:
                     continue
                 raw_cand = self._read_text(directory / f"{matched.id}.md")
                 if raw_cand is not None and _listed(_parse_document(raw_cand), "texts"):
                     superseded_ids.add(matched.id)
+                    if resolved_supersedes is not None:
+                        resolved_supersedes.append((raw_target, matched.id))
             if same is not None and same.id in superseded_ids:
                 # A verified correction superseding an entry (even if the old entry
                 # already contained this text alongside stale guidance) must file a
@@ -1497,7 +1580,6 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 if not any(live_local.get(path) is True for path in local_candidates):
                     force_pending = True
                     lead = own
-                    observer = None
                     source = None
                     known = replace(known, confidence=INFERRED, observer=None)
                     if same is None:
@@ -1623,6 +1705,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 by_text=content,
                 by_files=by_files,
                 told=later,
+                require_local_evidence=note.external_tainted and not force_pending,
             )
             waits = [item for item in waits if item[0] is not own]
         elif own is not None or same is not None:
@@ -1681,6 +1764,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # on are asked about once more as it is written.
                 told=later,
                 exclude_topic_ids=superseded_ids,
+                require_local_evidence=note.external_tainted and not force_pending,
             )
         except _LineNotAdded as exc:
             entry, how, unlisted = exc.entry, exc.how, exc
@@ -1805,9 +1889,26 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 SPACE_CONSOLIDATE_REASON_MAX_TOKENS,
             )
             if forget_only and not has_content:
-                # Pure forget with no replacement note: expire immediately, reserving quota upfront.
+                # Pure forget with no replacement note: resolve concrete unique target IDs
+                # upfront so duplicate/cased title lookups never spill onto another entry.
+                def _resolve_forget_targets() -> list[tuple[str, str]]:
+                    directory = self._paths().memory_dir(project)
+                    layer_entries = self._entries(directory, project)
+                    seen_ids: set[str] = set()
+                    resolved_targets: list[tuple[str, str]] = []
+                    for raw_target in lookups:
+                        matched = self._match_supersede_target(layer_entries, raw_target)
+                        if matched is None or matched.id in seen_ids:
+                            continue
+                        raw_cand = self._read_text(directory / f"{matched.id}.md")
+                        if raw_cand is not None and _listed(_parse_document(raw_cand), "texts"):
+                            seen_ids.add(matched.id)
+                            resolved_targets.append((raw_target, matched.id))
+                    return resolved_targets
+
+                resolved_forget = await self._read(_resolve_forget_targets)
                 index_pending: list[str] = []
-                for lookup in lookups:
+                for _raw_target, target_id in resolved_forget:
                     if not self._reserve_supersede(counted, SPACE_SUPERSEDES_PER_COMMISSION):
                         break
                     expired_id: str | None = None
@@ -1816,8 +1917,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     try:
                         expired_id = await self._expire_for_correction(
                             project,
-                            lookup,
+                            target_id,
                             reason=supersede_reason,
+                            exact_id_only=True,
                             committed=did_expire,
                             index_removed=did_unindex,
                         )
@@ -1940,6 +2042,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # What was found of the files it names, before the write took its turn.
         looked: list[tuple[bool, tuple[list[str], list[tuple[str, str]], list[str]]]] = []
         tainted_downgrade: list[bool] = []
+        resolved_supersedes: list[tuple[str, str]] = []
 
         def work(allowed: bool) -> _Taken:
             evidence, others, apart, untold = self._at_its_turn(*looked[0], allowed)
@@ -2000,7 +2103,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 other_files.extend((path, "not found") for path in dropped)
 
             try:
-                taken = self._take_note(project, note, may_use_place=reserved, allowed=allowed)
+                taken = self._take_note(
+                    project,
+                    note,
+                    may_use_place=reserved,
+                    allowed=allowed,
+                    resolved_supersedes=resolved_supersedes,
+                )
             except _LineNotAdded as exc:
                 charged.append(exc.charged)
                 as_judged(exc.gone, exc.spoke)
@@ -2078,24 +2187,33 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     return texts.SPACE_NOTE_HELD.format(why=why, entry=taken.entry.id) + _uncounted(other_files)
                 entry_id, seen = taken.entry.id, taken.entry.seen
                 newly_seen, revived = taken.counted, taken.revived
-            if pending_supersede_lookups and listed:
-                for lookup in pending_supersede_lookups:
-                    if not lookup or reserved_supersedes <= 0:
+            if resolved_supersedes and listed:
+                for raw_lookup, target_id in resolved_supersedes:
+                    if not target_id or reserved_supersedes <= 0:
                         continue
                     reserved_supersedes -= 1
                     expired_id = None
                     did_expire = []
+                    failed_io = False
                     try:
                         expired_id = await self._expire_for_correction(
-                            project, lookup, reason=supersede_reason, exclude_id=entry_id, committed=did_expire
+                            project,
+                            target_id,
+                            reason=supersede_reason,
+                            exclude_id=entry_id,
+                            exact_id_only=True,
+                            committed=did_expire,
                         )
                     except OSError:
-                        failed_supersedes.append(lookup)
-                        logger.warning("superseded entry %s could not be expired after correction", lookup, exc_info=True)
+                        failed_io = True
+                        failed_supersedes.append(raw_lookup)
+                        logger.warning("superseded entry %s could not be expired after correction", target_id, exc_info=True)
                     finally:
                         self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
                     if expired_id is not None:
                         expired_ids.append(expired_id)
+                    elif not failed_io:
+                        failed_supersedes.append(raw_lookup)
         finally:
             release_unused_supersedes()
         if self._ledger is not None:
@@ -2594,31 +2712,42 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         *,
         reason: str,
         exclude_id: str | None = None,
+        exact_id_only: bool = False,
         committed: list[bool] | None = None,
         index_removed: list[bool] | None = None,
     ) -> str | None:
         """Expire one active host-made entry named by id or title for an explicit correction or forget.
 
         User-written entries (without ``texts`` in front matter) are never
-        modified. The file stays on disk as expired for auditability and is
-        removed from the layer index without adding to the user-removed
-        blacklist in ``notes.json``.
+        modified. When ``exact_id_only`` is True, only the exact entry id
+        ``target`` is inspected (no title fallback). The file stays on disk as
+        expired for auditability and is removed from the layer index without
+        adding to the user-removed blacklist in ``notes.json``.
         """
 
         def work() -> str | None:
             paths = self._paths()
             directory = paths.memory_dir(project)
-            matched = self._match_supersede_target(
-                self._entries(directory, project), target, exclude_id=exclude_id
-            )
-            if matched is None:
-                return None
-            path = directory / f"{matched.id}.md"
+            if exact_id_only:
+                clean_id = target.strip()
+                if clean_id.lower().endswith(".md"):
+                    clean_id = clean_id[:-3]
+                if not clean_id or "/" in clean_id or "\\" in clean_id or clean_id == exclude_id:
+                    return None
+                target_id = clean_id
+            else:
+                matched = self._match_supersede_target(
+                    self._entries(directory, project), target, exclude_id=exclude_id
+                )
+                if matched is None:
+                    return None
+                target_id = matched.id
+            path = directory / f"{target_id}.md"
             text = self._read_text(path)
             if text is None:
                 return None
             document = _parse_document(text)
-            if not _listed(document, "texts"):
+            if not _listed(document, "texts") or (document.get("status") or ENTRY_ACTIVE) != ENTRY_ACTIVE:
                 return None
             today = _date(self._clock())
 
@@ -2627,12 +2756,12 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             def expire(raw: str) -> str:
                 nonlocal expired_ok
                 doc = _parse_document(raw)
-                if not _listed(doc, "texts") or doc.get("status") == ENTRY_EXPIRED:
+                if not _listed(doc, "texts") or (doc.get("status") or ENTRY_ACTIVE) != ENTRY_ACTIVE:
                     expired_ok = False
                     return raw
                 doc.set("status", ENTRY_EXPIRED)
                 doc.set("expired", today)
-                doc.set(_RETIRED, "true")
+                doc.set(ENTRY_RETIRED_KEY, "true")
                 doc.drop("notice")
                 doc.drop(_RULE_CONFLICT)
                 doc.set(_OUTDATED, reason)
@@ -2645,14 +2774,14 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             if committed is not None:
                 committed.append(True)
             try:
-                self._index_remove(paths.index(project), f"{paths.MEMORY_DIR}/{matched.id}.md")
+                self._index_remove(paths.index(project), f"{paths.MEMORY_DIR}/{target_id}.md")
                 if index_removed is not None:
                     index_removed.append(True)
             except OSError:
                 if index_removed is not None:
                     index_removed.append(False)
-                logger.warning("expired entry %s could not be removed from index", matched.id, exc_info=True)
-            return matched.id
+                logger.warning("expired entry %s could not be removed from index", target_id, exc_info=True)
+            return target_id
 
         return await self._write(work)
 
@@ -2720,7 +2849,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 doc.drop("expired")
                 doc.drop(_OUTDATED)
                 doc.drop(_SUPERSEDED_BY)
-                doc.drop(_RETIRED)
+                doc.drop(ENTRY_RETIRED_KEY)
                 doc.drop(_RULE_CONFLICT)
                 doc.drop("tainted")
                 return _render_document(doc)
@@ -3090,7 +3219,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         indexes[scope] = self._read_text(paths.index(scope)) or ""
                     return self._index_line_in(indexes[scope], f"{paths.MEMORY_DIR}/{name}.md") is not None
 
-                if expired and (document.get(_OUTDATED) or document.get(_RETIRED)) and _listed(document, "texts"):
+                if expired and (document.get(_OUTDATED) or document.get(ENTRY_RETIRED_KEY)) and _listed(document, "texts"):
                     # Tidying found it out of date (``tidy_entries``): it
                     # does not come back because its files are there, and
                     # whether it rests on any is no matter. Only a line it
@@ -3287,7 +3416,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 and bool(found[0])
                 and bool(_listed(document, "texts"))
                 and _status_of(document) != ENTRY_PENDING
-                and document.get(_RETIRED).strip().lower() not in ("yes", "true", "1")
+                and document.get(ENTRY_RETIRED_KEY).strip().lower() not in ("yes", "true", "1")
                 and (tuple(_evidence_in(document)), tuple(_outside_in(document))) == found
             )
 
@@ -3669,16 +3798,32 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             parts[position] = part(position, max(0, shown[position] - over - _BRIEF_CUT_ROOM))
             brief = whole()
         final_brief = truncate_to_tokens(brief, SPACE_BRIEF_MAX_TOKENS)
+        # Compute each part's character span in ``brief`` and longest shared prefix
+        # with ``final_brief`` so visibility is measured per layer using ``link_re``.
+        part_spans: list[tuple[int, int]] = []
+        cursor = len(note)
+        for rendered_part in parts:
+            cursor += 2
+            start = cursor
+            end = start + len(rendered_part)
+            part_spans.append((start, end))
+            cursor = end
+        if final_brief == brief:
+            kept_len = len(brief)
+        else:
+            limit = min(len(final_brief), len(brief))
+            kept_len = 0
+            while kept_len < limit and final_brief[kept_len] == brief[kept_len]:
+                kept_len += 1
         shown_by_scope: dict[str | None, set[str]] = {}
         overflowed_by_scope: dict[str | None, set[str]] = {}
         for position, (_header, raw_text, _cap, is_index, _usage, scope) in enumerate(kept):
             if not is_index:
                 continue
             all_ids = {m.group(1) for m in link_re.finditer(raw_text)}
-            # Guard against final_brief hard-truncating a part in degenerate tiny budgets.
-            visible_ids = {
-                eid for eid in shown_part_ids.get(position, set()) if f"(memory/{eid}.md)" in final_brief
-            }
+            span_start, span_end = part_spans[position]
+            visible_slice = brief[span_start : min(span_end, kept_len)] if kept_len > span_start else ""
+            visible_ids = {m.group(1) for m in link_re.finditer(visible_slice)} & shown_part_ids.get(position, set())
             shown_by_scope[scope] = visible_ids
             overflowed_by_scope[scope] = all_ids - visible_ids
         return final_brief, shown_by_scope, overflowed_by_scope, fingerprint

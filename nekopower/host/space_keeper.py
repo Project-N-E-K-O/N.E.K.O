@@ -1534,10 +1534,12 @@ class SpaceKeeper:
         bases = await self._space.evidence_bases(commission.workdir, project)
         external_tainted = bool(self._is_tainted is not None and self._is_tainted(commission))
         if not external_tainted:
-            external_tainted = await self._ledger.commission_is_space_tainted(commission.id)
+            external_tainted = await self._ledger.commission_is_space_tainted(
+                commission.id, include_descendants=True
+            )
         if not external_tainted:
             for child_id in children:
-                if await self._ledger.commission_is_space_tainted(child_id):
+                if await self._ledger.commission_is_space_tainted(child_id, include_descendants=True):
                     external_tainted = True
                     break
         for item in (entries if isinstance(entries, list) else [])[: self._entries_allowed(commission)]:
@@ -2128,10 +2130,14 @@ class SpaceKeeper:
                     # as checked — record ``rules_failed_mark`` separately and prune
                     # ``rules_checked`` to IDs still matching their original checked content
                     # so stale IDs are never paired with newly written ``said`` values.
-                    rules_fields = {}
-                    if record.get("rules_mark"):
+                    rules_fields: dict[str, Any] = {}
+                    had_current_rules = bool(look.rules_mark) and (
+                        record.get("rules_pending_mark") == look.rules_mark
+                        or record.get("rules_mark") == look.rules_mark
+                    )
+                    if record.get("rules_mark") and record.get("rules_mark") != look.rules_mark:
                         rules_fields["rules_mark"] = record["rules_mark"]
-                    if record.get("rules_pending_mark") == look.rules_mark:
+                    if had_current_rules:
                         still_valid_checked = sorted(
                             eid
                             for eid in prior_checked
@@ -2139,7 +2145,30 @@ class SpaceKeeper:
                             and after.said.get(eid) == before.get(eid)
                             and remembered.get(eid) == before.get(eid)
                         )
-                        if still_valid_checked:
+                        if record.get("rules_mark") == look.rules_mark and "rules_checked" not in record:
+                            after_live = {
+                                entry.id
+                                for entry in after.entries
+                                if entry.id in after.made and entry.status != ENTRY_EXPIRED
+                            }
+                            if all(
+                                after.said.get(eid) == before.get(eid)
+                                and remembered.get(eid) == before.get(eid)
+                                for eid in after_live
+                            ):
+                                rules_fields["rules_mark"] = look.rules_mark
+                            else:
+                                rules_fields["rules_pending_mark"] = look.rules_mark
+                                rules_fields["rules_checked"] = sorted(
+                                    eid
+                                    for eid in after_live
+                                    if after.said.get(eid) == before.get(eid)
+                                    and remembered.get(eid) == before.get(eid)
+                                )
+                        else:
+                            # Keep pending state even when still_valid_checked is empty so
+                            # modified/new entries stay unchecked for look.rules_mark instead
+                            # of degrading into a legacy record without rules_checked.
                             rules_fields["rules_pending_mark"] = look.rules_mark
                             rules_fields["rules_checked"] = still_valid_checked
                     if look.rules_mark and rules_fields.get("rules_mark") != look.rules_mark:

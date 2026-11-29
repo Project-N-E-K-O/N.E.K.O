@@ -42,6 +42,7 @@ import json
 import logging
 import os
 import re
+import stat
 import sys
 import time
 from collections.abc import AsyncIterator, Callable
@@ -1004,26 +1005,28 @@ class TaskAgentSession(SessionInbox):
                 for message in self.harness.message_list
                 if isinstance(message, ToolResultMessage) and message.tool_name == "read" and not message.is_error
             }
-            for message in replies:
-                for tool_call in message.tool_calls:
-                    if (
-                        tool_call.name != "read"
-                        or tool_call.id not in succeeded_read_ids
-                        or not isinstance(tool_call.arguments, dict)
-                    ):
-                        continue
-                    raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
-                    if isinstance(raw, str) and raw.strip():
-                        self._file_state.record_restored_path(resolve_path(self._workdir, raw))
             for message in self.harness.message_list:
-                if (
+                if isinstance(message, AssistantMessage):
+                    for tool_call in message.tool_calls:
+                        if (
+                            tool_call.name != "read"
+                            or tool_call.id not in succeeded_read_ids
+                            or not isinstance(tool_call.arguments, dict)
+                        ):
+                            continue
+                        raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
+                        if isinstance(raw, str) and raw.strip():
+                            self._file_state.record_restored_path(resolve_path(self._workdir, raw))
+                elif (
                     isinstance(message, CustomMessage)
                     and message.custom_type == "notice:compaction_reread"
                     and isinstance(message.details, dict)
                 ):
-                    for raw_path in message.details.get("paths") or ():
-                        if isinstance(raw_path, str) and raw_path.strip():
-                            self._file_state.record_restored_path(resolve_path(self._workdir, raw_path))
+                    raw_paths = message.details.get("paths")
+                    if isinstance(raw_paths, list):
+                        for raw_path in raw_paths:
+                            if isinstance(raw_path, str) and raw_path.strip():
+                                self._file_state.record_restored_path(resolve_path(self._workdir, raw_path))
 
     # ------------------------------------------------------------------
     # Events and persistence
@@ -1926,9 +1929,9 @@ class TaskAgentSession(SessionInbox):
         if overhead >= available:
             return
 
-        def plan_candidates() -> list[Path]:
-            space_paths: list[Path] = []
-            other_paths: list[Path] = []
+        def plan_candidates() -> list[tuple[Path, str, tuple[int, int] | None]]:
+            space_paths: list[tuple[Path, str, tuple[int, int] | None]] = []
+            other_paths: list[tuple[Path, str, tuple[int, int] | None]] = []
             for path in recent:
                 resolved = Path(os.path.realpath(path))
                 key = os.path.normcase(str(resolved))
@@ -1939,15 +1942,29 @@ class TaskAgentSession(SessionInbox):
                 in_space = space_root is not None and is_inside(resolved, space_root)
                 in_workdir = is_inside(resolved, workdir)
                 if in_space:
-                    if workdir_allowed:
-                        space_paths.append(resolved)
+                    if not workdir_allowed:
+                        continue
+                    bucket, category = space_paths, "space"
                 elif in_workdir:
-                    if workdir_allowed:
-                        other_paths.append(resolved)
+                    if not workdir_allowed:
+                        continue
+                    bucket, category = other_paths, "workdir"
                 elif is_inside(resolved, session_dir):
                     continue
                 elif outside_allowed:
-                    other_paths.append(resolved)
+                    bucket, category = other_paths, "outside"
+                else:
+                    continue
+                try:
+                    st = resolved.stat()
+                except FileNotFoundError:
+                    bucket.append((resolved, category, None))
+                    continue
+                except OSError:
+                    continue
+                if not stat.S_ISREG(st.st_mode):
+                    continue
+                bucket.append((resolved, category, (st.st_dev, st.st_ino)))
             return [*space_paths, *other_paths]
 
         candidates = await asyncio.to_thread(plan_candidates)
@@ -1958,7 +1975,7 @@ class TaskAgentSession(SessionInbox):
                 filtered = await self._host.call(
                     self.session_id,
                     "refresh_space_brief",
-                    {"filter_reread_paths": [str(path) for path in candidates]},
+                    {"filter_reread_paths": [str(path) for path, _cat, _ident in candidates]},
                 )
             except asyncio.CancelledError:
                 raise
@@ -1966,8 +1983,24 @@ class TaskAgentSession(SessionInbox):
                 logger.warning("filtering compaction reread paths failed; skipping reread", exc_info=True)
                 return
             if isinstance(filtered, dict) and isinstance(filtered.get("allowed_paths"), list):
+                live_managed = filtered.get("reread_managed_allowed")
+                live_workdir = filtered.get("reread_workdir_allowed")
+                live_outside = filtered.get("reread_outside_allowed")
+                if live_managed is False:
+                    return
+                eff_workdir = workdir_allowed if live_workdir is None else bool(live_workdir)
+                eff_outside = outside_allowed if live_outside is None else bool(live_outside)
                 allowed_set = {os.path.normcase(str(item)) for item in filtered["allowed_paths"] if isinstance(item, str)}
-                candidates = [path for path in candidates if os.path.normcase(str(path)) in allowed_set]
+                kept_candidates: list[tuple[Path, str, tuple[int, int] | None]] = []
+                for path, category, ident in candidates:
+                    if os.path.normcase(str(path)) not in allowed_set:
+                        continue
+                    if category in ("space", "workdir") and not eff_workdir:
+                        continue
+                    if category == "outside" and not eff_outside:
+                        continue
+                    kept_candidates.append((path, category, ident))
+                candidates = kept_candidates
             elif filter_supported:
                 return
         ordered = candidates[:COMPACTION_REREAD_MAX_FILES]
@@ -1979,9 +2012,22 @@ class TaskAgentSession(SessionInbox):
             reread_paths: list[str] = []
             used = overhead
             max_read_bytes = 262_144
-            for path in ordered:
+            for path, _category, expected_ident in ordered:
+                if expected_ident is None:
+                    if not path.exists():
+                        line = space_texts.COMPACTION_REREAD_DELETED_LINE.format(path=path)
+                        cost = count_tokens(line) + 2
+                        if used + cost <= available:
+                            blocks.append(line)
+                            used += cost
+                        file_state.mark_deleted(path)
+                    continue
                 try:
-                    st = path.stat()
+                    with path.open("rb") as handle:
+                        st = os.fstat(handle.fileno())
+                        if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != expected_ident:
+                            continue
+                        raw = handle.read(max_read_bytes + 1)
                 except FileNotFoundError:
                     line = space_texts.COMPACTION_REREAD_DELETED_LINE.format(path=path)
                     cost = count_tokens(line) + 2
@@ -1990,13 +2036,6 @@ class TaskAgentSession(SessionInbox):
                         used += cost
                     file_state.mark_deleted(path)
                     continue
-                except OSError:
-                    continue
-                if not path.is_file():
-                    continue
-                try:
-                    with path.open("rb") as handle:
-                        raw = handle.read(max_read_bytes + 1)
                 except OSError:
                     continue
                 if b"\x00" in raw[:8192]:
