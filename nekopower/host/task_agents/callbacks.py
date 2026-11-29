@@ -567,6 +567,8 @@ class CallbacksMixin:
                         ahead=True,
                     )
                 except RuntimeError:
+                    # Not one that is put to the user (refused, or not a change the caller can
+                    # propose): the call itself is answered with why.
                     pass
         if payload.get("tool") == "web_search":
             commission = await self._ledger.get(session_id)
