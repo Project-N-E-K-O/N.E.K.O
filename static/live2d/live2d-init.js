@@ -592,6 +592,9 @@ async function _initLive2DModelInner(replacement) {
     // 获取模型路径
     const targetModelPath = configuredInitialLive2DPath();
     const startupName = window.lanlan_config?.lanlan_name || '';
+    const startupManager = window.live2dManager;
+    const committedOwner = () => window.appCharacter?.committedPageModelAttempt?.() ?? null;
+    const startupOwner = committedOwner();
     const stillOwnsMountedReplacement = () => replacement?.manager === window.live2dManager
         && replacement?.mounted === getMountedLive2D()
         && replacement?.name === startupName && replacement?.path === targetModelPath
@@ -601,6 +604,7 @@ async function _initLive2DModelInner(replacement) {
         if (isModelManagerPage) return true;
         const currentPath = configuredInitialLive2DPath();
         return !window.appState?.isSwitchingCatgirl
+            && window.live2dManager === startupManager && committedOwner() === startupOwner
             && (window.lanlan_config?.lanlan_name || '') === startupName
             // switch_revision is a receipt high-water mark, not proof that a
             // successor renderer committed. A failed takeover may raise it
@@ -613,6 +617,11 @@ async function _initLive2DModelInner(replacement) {
         const deadline = Date.now() + 46000;
         while (window.appState?.isSwitchingCatgirl && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 50));
+        }
+        // Stop polling at the deadline, not the surviving startup. The
+        // shared waiter detaches on pagehide and only releases on settlement.
+        while (window.appState?.isSwitchingCatgirl) {
+            if (!await window.appCharacter?.waitForSwitchSettlement?.()) return false;
         }
         return stillOwnsInitialLive2DStartup();
     };
@@ -860,6 +869,9 @@ async function _initLive2DModelInner(replacement) {
             if (!await ownsInitialLive2DStartupAfterSwitchSettlement()) {
                 console.log('[Live2D Init] 初始加载已被角色切换或新配置取代，跳过旧模型:', targetModelPath);
                 return;
+            }
+            while (!stillOwnsInitialLive2DStartup()) {
+                if (!window.appState?.isSwitchingCatgirl || !await ownsInitialLive2DStartupAfterSwitchSettlement()) return;
             }
             // 加载模型（使用事件驱动方式，在常驻表情应用完成后应用参数）
             await window.live2dManager.loadModel(targetModelPath, {

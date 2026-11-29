@@ -5438,3 +5438,158 @@ for (const variant of ['fresh path','unchanged path','newer role','newer revisio
         }
     });
 }
+for (const renderer of ['live2d', 'mmd']) {
+    for (const variant of ['fresh', 'unchanged', 'successor']) {
+        test('ordinary cold snapshot retains a queued ' + renderer + ' asset: ' + variant, { timeout: 5000 }, async () => {
+            const h = setupReviewWindow('/'), w = h.window;
+            const pageEntered = deferred(), pageReply = deferred(), switchEntered = deferred(), switchRelease = deferred();
+            const extension = renderer === 'mmd' ? '.pmx' : '.model3.json';
+            const root = renderer === 'mmd' ? '/static/mmd/' : '/static/';
+            const old = root + 'A-old' + extension, saved = root + 'A-new' + extension, next = root + 'B' + extension;
+            const desired = variant === 'unchanged' ? old : saved;
+            let heldMmd = false;
+            const profile = (name, file, revision) => ({
+                ...desktopAvatarConfig(name, renderer, revision, file),
+                _reserved: { character_uid: name === 'A' ? UID_A : UID_B },
+                ...(renderer === 'mmd' ? { mmd: file } : {}),
+            });
+            const startup = startDesktopAvatarBootstrap(h, null, async url => {
+                if (String(url).startsWith('/api/config/page_config')) {
+                    pageEntered.resolve();
+                    await pageReply.promise;
+                    return { ok: true, json: async () => profile('A', desired, 83) };
+                }
+                if (url === '/api/characters') {
+                    return { ok: true, json: async () => ({ '猫娘': { A: profile('A', old, 83), B: profile('B', next, 84) } }) };
+                }
+                if (url.includes('/current_live2d_model')) {
+                    const isA = url.endsWith('=A');
+                    if (isA) {
+                        switchEntered.resolve();
+                        await switchRelease.promise;
+                    }
+                    return { ok: true, json: async () => ({ success: true, model_info: { path: isA ? old : next } }) };
+                }
+                return { ok: true, json: async () => ({}) };
+            }, renderer === 'live2d', {
+                async mmdInit() {
+                    if (renderer === 'mmd' && !heldMmd) {
+                        heldMmd = true;
+                        switchEntered.resolve();
+                        await switchRelease.promise;
+                    }
+                },
+            });
+            w.location = { pathname: '/', search: '', href: 'https://example.test/' };
+            w.__NEKO_MULTI_WINDOW__ = false;
+            Object.assign(w.lanlan_config, { lanlan_name: '', model_type: '', live3d_sub_type: '' });
+            if (renderer === 'live2d') {
+                const manager = w.live2dManager, native = manager.loadModel;
+                manager.loadModel = async function (input, ...args) {
+                    const model = await native.call(this, input, ...args);
+                    this._lastLoadedModelPath = model.url;
+                    return model;
+                };
+            }
+            await pageEntered.promise;
+            const first = w.handleCatgirlSwitch('A', '', { switchRevision: 83 });
+            await switchEntered.promise;
+            pageReply.resolve();
+            await new Promise(setImmediate);
+            assert.equal(w.appState._pendingCatgirlSwitch?.newCatgirl, 'A');
+            assert.deepEqual(startup.loads, [], 'bootstrap must not compete with the older in-flight owner');
+            if (variant === 'successor') {
+                assert.equal(await w.handleCatgirlSwitch('B', 'A', { switchRevision: 84 }), false);
+            }
+            switchRelease.resolve();
+            await first;
+            const ready = await startup.ready;
+            for (let i = 0; i < 12; i++) await new Promise(setImmediate);
+            const superseded = variant === 'successor';
+            const mounted = renderer === 'mmd' ? w.mmdManager?.currentModel : w.live2dManager?.getCurrentModel();
+            if (!superseded) assert.equal(ready, true);
+            assert.equal(w.lanlan_config.lanlan_name, superseded ? 'B' : 'A');
+            assert.equal(mounted?.url, superseded ? next : desired);
+            if (superseded) {
+                assert.ok(startup.loads.includes(next));
+                assert.ok(!startup.loads.includes(saved));
+            } else {
+                assert.deepEqual(startup.loads, desired === old ? [old] : [old, desired]);
+            }
+        });
+    }
+}
+
+for (const terminal of ['rollback', 'commit', 'pagehide']) {
+    test('cold Live2D startup survives ownership after the 46-second deadline: ' + terminal, { timeout: 5000 }, async () => {
+        const h = setupReviewWindow('/'), w = h.window;
+        const firstPreferences = deferred(), releasePreferences = deferred();
+        const bEntered = deferred(), bReply = deferred(), cEntered = deferred(), cReply = deferred();
+        const alpha = '/A.model3.json', successor = '/C.model3.json';
+        let clock = 100000, prefs = 0, switchReads = 0;
+        h.context.Date = class extends Date { static now() { return clock; } };
+        const startup = startDesktopAvatarBootstrap(h, null, async url => {
+            if (String(url).startsWith('/api/config/page_config')) {
+                return { ok: true, json: async () => desktopAvatarConfig('A', 'live2d', 83, alpha) };
+            }
+            if (url === '/api/characters') {
+                const turn = ++switchReads;
+                if (turn <= 2) {
+                    (turn === 1 ? bEntered : cEntered).resolve();
+                    await (turn === 1 ? bReply : cReply).promise;
+                    if (turn === 1 || terminal !== 'commit') return { ok: false, status: 503 };
+                }
+                return { ok: true, json: async () => ({ '猫娘': { C: desktopAvatarConfig('C', 'live2d', 85, successor) } }) };
+            }
+            if (url.includes('/current_live2d_model')) {
+                return { ok: true, json: async () => ({ success: true, model_info: { path: successor } }) };
+            }
+            return { ok: true, json: async () => ({}) };
+        }, true, {
+            async live2dPreferences() {
+                if (++prefs === 1) {
+                    firstPreferences.resolve();
+                    await releasePreferences.promise;
+                }
+                return [];
+            },
+        });
+        w.location = { pathname: '/', search: '', href: 'https://example.test/' };
+        w.__NEKO_MULTI_WINDOW__ = false;
+        Object.assign(w.lanlan_config, { lanlan_name: '', model_type: '', live3d_sub_type: '' });
+        assert.equal(await startup.ready, true);
+        await firstPreferences.promise;
+        const b = w.handleCatgirlSwitch('B', 'A', { switchRevision: 84 });
+        await bEntered.promise;
+        assert.equal(await w.handleCatgirlSwitch('C', 'B', { switchRevision: 85 }), false);
+        releasePreferences.resolve();
+        await new Promise(setImmediate);
+        assert.ok([...h.timers.values()].some(t => t.delay === 50));
+        clock += 44000;
+        bReply.resolve();
+        assert.equal(await b, false);
+        await cEntered.promise;
+        clock += 3000;
+        for (const [id, timer] of [...h.timers]) {
+            if (timer.delay === 50) {
+                h.timers.delete(id);
+                timer.callback();
+            }
+        }
+        await new Promise(setImmediate);
+        assert.equal(w.appState.isSwitchingCatgirl, true);
+        assert.deepEqual(startup.loads, [], 'no startup model before the queued C settles');
+        if (terminal === 'pagehide') {
+            w.dispatchEvent(Object.assign(new h.context.Event('pagehide'), { persisted: true }));
+            w.dispatchEvent(Object.assign(new h.context.Event('pagehide'), { persisted: false }));
+        }
+        cReply.resolve();
+        for (let i = 0; i < 8; i++) await new Promise(setImmediate);
+        const expected = terminal === 'commit' ? successor : terminal === 'rollback' ? alpha : null;
+        assert.equal(w.lanlan_config.lanlan_name, terminal === 'commit' ? 'C' : 'A');
+        assert.deepEqual(startup.loads, expected ? [expected] : []);
+        assert.equal(w.live2dManager.getCurrentModel()?.url ?? null, expected);
+        assert.equal((h.listeners.get('neko-character-switch-settled') || []).length, 0);
+        assert.equal((h.listeners.get('pagehide') || []).length, 0);
+    });
+}

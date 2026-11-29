@@ -384,14 +384,15 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
             // read. The first authoritative HTTP bootstrap must not turn itself
             // into a live switch merely by publishing its own revision early.
             const snapshotType = String(data.model_type || '').toLowerCase();
-            const snapshotIsVrm = snapshotType === 'vrm'
-                || (snapshotType === 'live3d' && String(data.live3d_sub_type || '').toLowerCase() === 'vrm');
+            const snapshotSubType = String(data.live3d_sub_type || '').toLowerCase();
+            const snapshotHasLocalModel = snapshotType === 'live2d' || snapshotType === 'vrm'
+                || (snapshotType === 'live3d' && ['mmd', 'vrm'].includes(snapshotSubType));
             const snapshotAsset = typeof data.model_path === 'string' ? data.model_path.trim() : '';
             const state = window.appState;
-            const originalVrmAttempt = coldStart && !modelBoot && !expected && !lanlanNameFromUrl
+            const originalModelAttempt = coldStart && !modelBoot && !expected && !lanlanNameFromUrl
                 && switchRevision > 0 && switchRevision === priorHighWater
                 && name === window.lanlan_config?.lanlan_name
-                && snapshotIsVrm && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
+                && snapshotHasLocalModel && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
                 && state?.isSwitchingCatgirl ? state._currentSwitchAttemptId : null;
             const liveSwitch = handoffPageSnapshotToSwitch(name, switchRevision, modelBoot,
                 explicitPreview && data.lanlan_name === name);
@@ -409,18 +410,18 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                     }
                     return true;
                 }
-                // A cold VRM snapshot can carry a freshly saved asset at the
+                // A cold model snapshot can carry a freshly saved asset at the
                 // same revision. A duplicate queued switch commits identity,
                 // not this asset. Apply the validated snapshot only after that
                 // very attempt commits and no successor has superseded it.
-                const keepQueuedVrmSnapshot = originalVrmAttempt != null
+                const keepQueuedModelSnapshot = originalModelAttempt != null
                     && outcome.queued?.revision === switchRevision
                     && await window.appCharacter?.waitForSwitchSettlement?.()
                     && !state.isSwitchingCatgirl && !window.__nekoPageModelConfigPending
                     && latestPageSwitchRevision() === switchRevision
-                    && window.appCharacter?.committedPageModelAttempt?.() === originalVrmAttempt
+                    && window.appCharacter?.committedPageModelAttempt?.() === originalModelAttempt
                     && window.appCharacter?.hasCommittedPageModel?.(name, switchRevision);
-                if (!keepQueuedVrmSnapshot) {
+                if (!keepQueuedModelSnapshot) {
                     if (modelBoot) {
                         modelBoot.handoffQueued = outcome.queued;
                         modelBoot.retryable = !outcome.queued;
