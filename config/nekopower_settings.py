@@ -1113,6 +1113,49 @@ SESSION_NOTICE_TEXT_MAX_TOKENS = 300
 """Cap on what the sender of a note is told of how the turn it began ended:
 the last words of that turn."""
 
+AGENT_PAST_JOBS = 3
+"""How many of the commissions a task agent finished last it is told of where it
+starts in a conversation that holds nothing of what it did before
+(``TaskAgentManager._past_said``): recalled into a new session, or in one whose
+record was removed, being old. 0 tells it nothing."""
+
+AGENT_PAST_TITLE_MAX_TOKENS = 24
+"""Cap on the title of each of them there."""
+
+AGENT_PAST_RESULT_MAX_TOKENS = 60
+"""Cap on how each of them ended, there."""
+
+AGENT_PAST_JOBS_MAX_TOKENS = 160
+"""How much of the cap below those commissions may take, the latest first: the
+latest is told whole whatever it comes to, and the ones before it while all of
+them are within this. The rest of the cap is its card's."""
+
+AGENT_PAST_MAX_TOKENS = 285
+"""Cap on all it is told there of itself: its name, its card and those
+commissions. Where that is more, the commissions are kept (within what is
+theirs, above) and its card is cut, at the end of what it has done so far. The
+note they come with is the host's and is not counted in it; with that and the
+two marker lines it comes to about 400 tokens at most (measured: about 250 for a name, a
+card of ordinary length and three commissions)."""
+
+RESUME_PAGE_ROWS = 30
+"""Commissions in a page of what a task agent has done (``NekoPowerHost.resume``)
+when the caller does not say how many."""
+
+RESUME_PAGE_MAX_ROWS = 100
+"""Most commissions in such a page."""
+
+RESUME_RESULT_MAX_TOKENS = 120
+"""Cap on what such a page says of how one commission ended: the beginning of
+its result as it is on record."""
+
+LIBRARY_PAGE_ROWS = 50
+"""Shelved task agents in a page of the library (``NekoPowerHost.library``) when
+the caller does not say how many."""
+
+LIBRARY_PAGE_MAX_ROWS = 200
+"""Most shelved task agents in such a page."""
+
 TIMELINE_PAGE_ROWS = 200
 """Entries of the timeline of sessions (``NekoPowerHost.timeline``) in a page
 when the caller does not say how many."""

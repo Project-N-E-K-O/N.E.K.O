@@ -702,12 +702,58 @@ class TaskAgentSession(SessionInbox):
                     readable.append(Path(kept_there))
         from nekopower.runtime.execution import managed_tool
 
+        call_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("_nekopower_tool_call_id", default="")
+        base_host = self._host
+
+        class _CallScopedHost:
+            @property
+            def capabilities(self) -> frozenset[str]:
+                return base_host.capabilities
+
+            async def call(self, session_id: str, callback: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+                if (
+                    (
+                        callback == "decide_permission"
+                        or (callback == "execution_action" and payload.get("phase") == "begin")
+                    )
+                    and payload.get("tool") == "read"
+                    and isinstance(payload.get("path"), str)
+                    and payload["path"].lower().endswith(".md")
+                ):
+                    cid = call_id_var.get("")
+                    if cid and "tool_call_id" not in payload:
+                        payload = {**payload, "tool_call_id": cid}
+                return await base_host.call(session_id, callback, payload)
+
+        scoped_host = _CallScopedHost()
+
+        def _bind_read_call_id(wrapped: AgentTool) -> AgentTool:
+            orig_execute = wrapped.execute_fn
+
+            async def execute_with_call_id(
+                tool_call_id: str,
+                arguments: Any,
+                signal: Any = None,
+                on_update: Any = None,
+            ) -> Any:
+                tok = call_id_var.set(str(tool_call_id or ""))
+                try:
+                    return await orig_execute(tool_call_id, arguments, signal, on_update)
+                finally:
+                    call_id_var.reset(tok)
+
+            return dataclasses.replace(wrapped, execute_fn=execute_with_call_id)
+
         builtins = build_tools(tool_context, disabled=spec.disabled_tools)
         executors = [
-            managed_tool(tool, self._host, self.session_id, workdir, tuple(readable), self.jobs,
+            managed_tool(tool, scoped_host, self.session_id, workdir, tuple(readable), self.jobs,  # type: ignore[arg-type]
                          spill=spill, cap=lambda *args: self.context.cap_tool_result(*args)) for tool in builtins
         ]
         self._managed_tools = {wrapped.name for original, wrapped in zip(builtins, executors) if wrapped is not original}
+        executors = [
+            _bind_read_call_id(tool) if tool.name == "read" and tool.name in self._managed_tools else tool
+            for tool in executors
+        ]
         if spec.gateway is not None:
             # Capabilities the host serves (plugin entries, MCP tools) join the
             # built-in tools. The host decides permissions for them itself.
@@ -784,29 +830,9 @@ class TaskAgentSession(SessionInbox):
         there = {tool.name for tool in executors}
         self._tools = [*executors, *(tool for tool in self._wire_tools if tool.name not in there)]
 
-        call_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("_nekopower_tool_call_id", default="")
-        base_host = self._host
-
-        class _CallScopedHost:
-            @property
-            def capabilities(self) -> frozenset[str]:
-                return base_host.capabilities
-
-            async def call(self, session_id: str, callback: str, payload: dict[str, Any]) -> dict[str, Any] | None:
-                if (
-                    callback == "decide_permission"
-                    and payload.get("tool") == "read"
-                    and isinstance(payload.get("path"), str)
-                    and payload["path"].lower().endswith(".md")
-                ):
-                    cid = call_id_var.get("")
-                    if cid and "tool_call_id" not in payload:
-                        payload = {**payload, "tool_call_id": cid}
-                return await base_host.call(session_id, callback, payload)
-
         raw_before_tool_call = make_permission_hook(
             workdir=workdir,
-            host=_CallScopedHost(),  # type: ignore[arg-type]
+            host=scoped_host,  # type: ignore[arg-type]
             session_id=self.session_id,
             is_cancelled=lambda: self.harness.cancelled,
             # Reading back a result kept there is not reading

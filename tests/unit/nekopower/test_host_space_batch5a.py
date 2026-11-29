@@ -3157,3 +3157,96 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         assert attached.reads == 0 and attached.last_read_at == 0.0
     finally:
         await ledger_u.close()
+
+    # 4. Managed built-in `read` propagates real `tool_call_id` through `execution_action` -> `_cb_permission`
+    #    so concurrent out-of-order reads to the same `.md` space note bind exact tokens (4730474887).
+    from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
+
+    seen_auth_payloads: list[dict[str, Any]] = []
+    host_m = make_host(
+        tmp_path / "r8_managed_read_host",
+        None,
+        runtime_factory=scripted_runtime(
+            lambda _spec: ScriptedLLM(
+                [
+                    [
+                        call("read", {"path": str(space_note_path)}, call_id="call-first", index=0),
+                        call("read", {"path": str(space_note_path)}, call_id="call-second", index=1),
+                        finish("tool_calls"),
+                    ],
+                    [call("report", {"status": "ready", "summary": "read done"}), finish("tool_calls")],
+                ]
+            )
+        ),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        ent_m, _ = await host_m.space.file_entry(DEFAULT_PROJECT, title="Managed Read Note", content="Managed body v1.")
+        space_note_path = SpacePaths(host_m.paths.space().root).memory_dir(DEFAULT_PROJECT) / f"{ent_m.id}.md"
+        await host_m.permissions._store.set_mode("workdir_files", "allow")
+        orig_exec = host_m.task_agents._cb_execution_action
+        orig_handle = host_m.task_agents._handle
+        recreated_ev = asyncio.Event()
+        second_ended_ev = asyncio.Event()
+        reads_after_second: list[int] = []
+
+        async def spy_exec(session_id: str, payload: dict[str, Any]) -> Any:
+            if payload.get("phase") == "begin" and payload.get("tool") == "read":
+                seen_auth_payloads.append(dict(payload))
+                cid_tok = payload.get("tool_call_id")
+                if cid_tok == "call-first":
+                    res = await orig_exec(session_id, payload)
+                    # Recreate same-ID file with new generation after call-first's token is staged.
+                    raw_v1 = space_note_path.read_text(encoding="utf-8")
+                    space_note_path.write_text(
+                        raw_v1.replace(f"created: {ent_m.created}", "created: 2027-01-01").replace(
+                            "Managed body v1.", "Managed body v2."
+                        ),
+                        encoding="utf-8",
+                    )
+                    recreated_ev.set()
+                    await asyncio.wait_for(second_ended_ev.wait(), timeout=5.0)
+                    return res
+                if cid_tok == "call-second":
+                    await asyncio.wait_for(recreated_ev.wait(), timeout=5.0)
+                    return await orig_exec(session_id, payload)
+            return await orig_exec(session_id, payload)
+
+        async def spy_handle(event: dict[str, Any]) -> Any:
+            res = await orig_handle(event)
+            if event.get("type") == "tool_end" and event.get("tool_call_id") == "call-second":
+                # Let the spawned _record_space_read task finish before releasing call-first.
+                await asyncio.sleep(0.05)
+                reads_after_second.append(
+                    (await host_m.space.read_usage(DEFAULT_PROJECT)).get(ent_m.id, {}).get("reads", 0)
+                )
+                second_ended_ev.set()
+            return res
+
+        host_m.task_agents._cb_execution_action = spy_exec  # type: ignore[method-assign]
+        host_m.task_agents._handle = spy_handle  # type: ignore[method-assign]
+        try:
+            c_m, _ = await host_m.ledger.create(
+                lanlan_name="Lan", title="mread", dispatch_text="read note", source="dispatch", route="task_agent"
+            )
+            assert await host_m.task_agents.submit(c_m) is True
+            deadline = asyncio.get_running_loop().time() + 10.0
+            while asyncio.get_running_loop().time() < deadline:
+                row_m = await host_m.ledger.get(c_m.id)
+                if row_m is not None and row_m.status in ("done", "failed"):
+                    break
+                await asyncio.sleep(0.02)
+            await host_m.task_agents.settle()
+        finally:
+            recreated_ev.set()
+            second_ended_ev.set()
+            host_m.task_agents._cb_execution_action = orig_exec  # type: ignore[method-assign]
+            host_m.task_agents._handle = orig_handle  # type: ignore[method-assign]
+        call_ids_seen = {p.get("tool_call_id") for p in seen_auth_payloads}
+        assert {"call-first", "call-second"} <= call_ids_seen
+        assert reads_after_second == [1]
+        assert (await host_m.space.read_usage(DEFAULT_PROJECT)).get(ent_m.id, {}).get("reads", 0) == 1
+    finally:
+        await host_m.shutdown()
