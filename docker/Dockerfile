@@ -75,10 +75,12 @@ RUN echo "deb https://mirrors.aliyun.com/debian/ bookworm main non-free non-free
     echo "deb-src https://mirrors.aliyun.com/debian/ bookworm-backports main non-free non-free-firmware contrib" >> /etc/apt/sources.list
 
 # 2. Update system and install base dependencies
+# Acquire::Retries: apt retries a failed download (e.g. a mirror briefly
+# unreachable from the CI runner) with backoff instead of failing the build.
 RUN if [ -n "$HTTP_PROXY" ]; then export http_proxy=$HTTP_PROXY; fi; \
     if [ -n "$HTTPS_PROXY" ]; then export https_proxy=$HTTPS_PROXY; fi; \
-    apt-get update && \
-    apt-get install -y --no-install-recommends \
+    apt-get -o Acquire::Retries=3 update && \
+    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
     wget \
     curl \
     python3.11 \
