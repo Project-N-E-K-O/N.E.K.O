@@ -88,6 +88,21 @@ class DelegationMixin:
             self._open_rulings[commission_id] = (detail, decision, until)
         return decision
 
+    def on_its_way_to(self, session_id: str) -> bool:
+        """Whether a commission is being handed over to a session and is not that session's on record yet.
+
+        Made for it a moment ago (``_hand_over``), handed over by a
+        session that is still at it, or handed on with that session
+        let go of already (``_handed_over``). Such a
+        member is neither merged nor dismissed: the commission would
+        be written into its session all the same.
+        """
+        return (
+            session_id in self._made_for_hand_over
+            or session_id in self._handing_to.values()
+            or any(live.handing_over is not None and live.handing_over[0] == session_id for live in self._sessions.values())
+        )
+
     async def merge(self, session_id: str, into_session_id: str, *, by: str, told: bool = False) -> dict[str, Any]:
         """Merge one member of a project into another (``Ledger.merge_agents``), and have what waited for it wait for the other.
 
@@ -111,9 +126,7 @@ class DelegationMixin:
         """
         if self._held_by.get(session_id) is not None or session_id in self._merging:
             raise ValueError("at_work")
-        if session_id in self._handing_to.values() or any(
-            live.handing_over is not None and live.handing_over[0] == session_id for live in self._sessions.values()
-        ):
+        if self.on_its_way_to(session_id):
             # A commission is on its way to it (handed over, and not there yet): the one that
             # hands it over would write it into this session all the same.
             raise ValueError("at_work")
@@ -302,12 +315,19 @@ class DelegationMixin:
         # Those the user is being asked about this moment count as well: they are on record
         # only once answered, and two members that propose at once are not both let through.
         place = (commission.lanlan_name, str(project or ""))
+        proposing = (commission.id, action)
+        if proposing in self._staff_proposing:
+            # The same is being put to the user for this commission this moment (two calls at
+            # once): not on record yet, and proposed once all the same.
+            raise RuntimeError(texts.STAFF_ONCE.format(tool=action))
         if asked + self._staff_asking.get(place, 0) >= settings.STAFFING_PER_PROJECT_DAILY:
             raise RuntimeError(texts.STAFF_TOO_MANY.format(most=settings.STAFFING_PER_PROJECT_DAILY))
         self._staff_asking[place] = self._staff_asking.get(place, 0) + 1
+        self._staff_proposing.add(proposing)
         try:
             decision = await self._permissions.ask_each_time(commission.id, STAFFING, detail=detail)
         finally:
+            self._staff_proposing.discard(proposing)
             left = self._staff_asking.get(place, 0) - 1
             if left > 0:
                 self._staff_asking[place] = left
@@ -416,6 +436,9 @@ class DelegationMixin:
             return {}
         try:
             async with self.families.placing:
+                if self.on_its_way_to(member.id):
+                    # Handed a commission while the user was asked: it is at work as good as.
+                    raise ValueError("at_work")
                 session, agent, _changed = await self._ledger.dismiss_agent(member.id, by="session")
         except ValueError as exc:
             raise self._staff_refusal(exc, member.name) from None
@@ -758,8 +781,15 @@ class DelegationMixin:
             )
             made = True
             changes = bool(template.changes_files)
-            # The model it is sent to, by its preset: the leader's unless the user set another.
-            await self.settle_model(target)
+            # Made for this commission, which is on its way to it from here on: not merged or
+            # dismissed while its model is settled (``on_its_way_to``). Let go of with nothing
+            # awaited before the mark below is set, which keeps it from then on.
+            self._made_for_hand_over.add(target.id)
+            try:
+                # The model it is sent to, by its preset: the leader's unless the user set another.
+                await self.settle_model(target)
+            finally:
+                self._made_for_hand_over.discard(target.id)
         if ahead:
             # To a member that is there: nothing is asked.
             return {}
@@ -797,26 +827,6 @@ class DelegationMixin:
             except Exception:  # noqa: BLE001 - where the member works, then
                 logger.warning("reading where project %s works failed", member.project, exc_info=True)
         return member.workdir
-
-    async def _seat_reader_that_writes(self, commission: Commission, member: Session) -> None:
-        """Give a member that was put on record as one that only reads, and starts with tools that change files, its seat.
-
-        A build before this one put a leader's new member that only
-        read on record as that (``seat`` ``reads``), to ask the user
-        about it once it could change files. Every new member is asked
-        about as it is made by now, whatever its preset, and nothing
-        more is asked when its preset is another later: that is the
-        user's own doing (a template of theirs, or its preset changed
-        on a page), or was put to them as a change of its preset. What
-        is left to do for such a row is to count it among those that
-        change files in its project: it gets the seat a new member
-        that does would get.
-        """
-        if member.seat != "reads":
-            return
-        seat = await self.seat_of_new_member(str(member.project), but=member.id) if member.project else ""
-        await self._ledger.update_session(member.id, seat=seat)
-        await self._ledger.append_event(commission.id, "member_made", {"session": member.id, "changes_files": True})
 
     async def _close_leader_later(self, session: _Session) -> None:
         """Ask again to close a leader that hands its commission over, as for a copy that hands one back.

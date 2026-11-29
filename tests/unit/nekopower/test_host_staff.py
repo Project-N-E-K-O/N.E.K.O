@@ -342,6 +342,25 @@ async def test_a_ledger_of_the_build_before_is_given_the_column_for_the_model_th
     await again.close()
 
 
+async def test_no_member_of_a_ledger_of_the_build_before_is_left_on_record_as_one_that_only_reads(tmp_path):
+    path = tmp_path / "ledger.db"
+    before = Ledger(path)
+    reader = await before.create_session(name="Shop/scout", lanlan_name="Lan", kind="line", project="Shop", seat="reads")
+    tree = await before.create_session(name="Shop/worker", lanlan_name="Lan", kind="line", project="Shop", seat="tree")
+    await before.close()
+    conn = sqlite3.connect(path)
+    conn.execute("PRAGMA user_version=12")
+    conn.commit()
+    conn.close()
+    after = Ledger(path)
+    try:
+        # It works in its project's directory like any member there, and takes its turn by the
+        # tools it starts with: nothing is left to be seen to once it starts with ones that change files.
+        assert (await after.get_session(reader.id)).seat == "" and (await after.get_session(tree.id)).seat == "tree"
+    finally:
+        await after.close()
+
+
 async def test_the_model_set_for_one_task_agent_is_on_its_row_and_on_record_with_it(ledger):
     member = await _member(ledger)
     columns = {"model_slot": "slot_x", "model_name": "own-model", "model_ident": "ident-own", "model_free": 0,
@@ -356,6 +375,14 @@ async def test_the_model_set_for_one_task_agent_is_on_its_row_and_on_record_with
     assert not await ledger.keep_model(member.id, member.preset, model_name="agent-model", model_ident="ident-agent")
     assert (await ledger.get_session(member.id)).model_name == "own-model"
     assert await ledger.keep_model(member.id, member.preset, model_set="slot_x", model_fallback="slot_changed")
+    # Set to the same slot again, on record as fallen back to another slot of the same model:
+    # all of what the slot resolves to is written, and nothing new is on record of a setting.
+    assert await ledger.keep_model(
+        member.id, member.preset, model_set="slot_x", model_slot="slot_y", model_fallback="slot_changed", model_free=1,
+    )
+    kept, was = await ledger.set_model(member.id, "slot_x", was="slot_x", **columns)
+    assert was == "slot_x" and (kept.model_slot, kept.model_fallback, kept.model_free, kept.model_was) == ("slot_x", "", 0, "")
+    assert len((await ledger.resume(member.id))["events"]) == 1
     # Taken away again.
     kept, was = await ledger.set_model(member.id, "", was="slot_x", model_slot="", model_name="agent-model", model_ident="ident-agent")
     assert was == "slot_x" and (kept.model_set, kept.model_name) == ("", "agent-model")
@@ -1615,6 +1642,37 @@ def _said_in(request: list[dict[str, Any]]) -> str:
     return "\n".join(str(message["content"]) for message in request if message.get("role") == "user")
 
 
+async def test_a_member_made_for_a_commission_is_not_merged_while_it_is_made_ready_for_it(hosts, tmp_path):
+    planner = ScriptedLLM([_more("hand", description="Carries the plan out", brief="Plan: change cart.js."), END])
+    worker = ScriptedLLM([_report("cart fixed")])
+    host, member, _picks = await _planned(hosts, tmp_path, planner, worker)
+    await host.permission_store.set_mode("open_session", "allow")
+    agents = host.task_agents
+    settling = asyncio.Event()
+    go_on = asyncio.Event()
+    settle = agents.settle_model
+
+    async def slow(session: Any) -> None:
+        if session.id != member:
+            settling.set()
+            await go_on.wait()
+        await settle(session)
+
+    agents.settle_model = slow  # type: ignore[method-assign]
+    receipt = await _send(host, "plan and fix the cart of the Shop site")
+    await settling.wait()
+    (made,) = [item for item in await host.ledger.members("Lan", "Shop site") if item.id != member]
+    # Made, and not yet marked as where the commission goes: merged now, the commission would
+    # be handed to a session that is no task agent's own any more.
+    with pytest.raises(ValueError, match="at_work"):
+        await agents.merge(made.id, member, by="user")
+    go_on.set()
+    done = await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    assert done.session_id == made.id and (await host.ledger.agent_of(made.id)).id == made.id
+    assert agents._made_for_hand_over == set() and agents._handing_to == {}
+
+
 async def test_a_member_does_not_hand_a_commission_to_itself_and_a_session_of_no_project_hands_none_over(hosts, tmp_path):
     planner = ScriptedLLM([_more("hand", to="Shop site", description="d", brief="b"), _report("kept")])
     host, _member, _picks = await _planned(hosts, tmp_path, planner)
@@ -1858,6 +1916,56 @@ async def test_as_many_are_proposed_for_a_project_in_a_day_as_may_be_and_no_more
     assert len(await _staffing(host, commission.id)) == 1
     # Nothing is counted as being asked about once it was answered.
     assert host.task_agents._staff_asking == {}
+
+
+async def test_the_same_kind_proposed_twice_at_once_for_a_commission_is_put_to_the_user_once(hosts, tmp_path):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, stays, gone, _llm = await _staffed(hosts, tmp_path, [[wait, *_report("done")]])
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "working")
+    arguments = {"tool": "retire", "arguments": {"member": "Shop site/general", "reason": "its area is gone"}}
+    agents = host.task_agents
+    first = asyncio.ensure_future(agents._cb_staff(stays, arguments))
+    await wait_status(host, commission.id, "waiting_user")
+    # The second comes while the user is asked about the first, of which nothing is on record yet.
+    with pytest.raises(RuntimeError, match="proposed for this commission already|once"):
+        await agents._cb_staff(stays, arguments)
+    assert await host.answer(commission.id, "yes", choice="once")
+    assert "takes no more work from here on" in (await first)["message"]
+    assert len(await _staffing(host, commission.id)) == 1 and agents._staff_proposing == set()
+    release.set()
+    await wait_status(host, commission.id, "done")
+
+
+async def test_a_member_a_commission_is_on_its_way_to_is_not_retired_by_the_user_or_by_another(hosts, tmp_path):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, stays, gone, _llm = await _staffed(hosts, tmp_path, [[wait, *_report("done")]])
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "working")
+    agents = host.task_agents
+    arguments = {"tool": "retire", "arguments": {"member": "Shop site/general", "reason": "its area is gone"}}
+    proposed = asyncio.ensure_future(agents._cb_staff(stays, arguments))
+    await wait_status(host, commission.id, "waiting_user")
+    # A commission is handed over to it while the user is asked: it has none on record yet.
+    agents._handing_to["c-handed"] = gone
+    assert await host.answer(commission.id, "yes", choice="once")
+    with pytest.raises(RuntimeError):
+        await proposed
+    with pytest.raises(ValueError, match="at_work"):
+        await host.dismiss(gone)
+    assert (await host.ledger.agent_of(gone)).dismissed_at is None
+    agents._handing_to.pop("c-handed")
+    assert (await host.dismiss(gone))["changed"] is True
+    release.set()
+    await wait_status(host, commission.id, "done")
 
 
 async def test_what_the_user_is_being_asked_about_counts_towards_how_many_are_proposed_in_a_day(hosts, tmp_path, monkeypatch):

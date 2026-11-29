@@ -1011,19 +1011,16 @@ async def test_not_allowed_no_member_is_opened_and_the_leader_is_told(hosts, tmp
                 and event.payload.get("to") == "waiting_user"] == []
 
 
-async def test_a_member_put_on_record_as_a_reader_gets_its_seat_when_it_starts_with_tools_that_change_files(hosts, tmp_path):
-    # A build before this one asked about a new member only where it could change files, and put one
-    # that only read on record as that (``seat`` ``reads``) to ask once it could. Every new member is
-    # asked about as it is made by now, so nothing more is asked: such a row is counted among those
-    # that change files in its project from the start that finds it so.
+async def test_a_member_made_as_one_that_only_reads_starts_with_tools_that_change_files_without_a_question(hosts, tmp_path):
+    # Every new member is asked about as it is made, whatever its preset: where its preset can
+    # change files by the time it starts (the user's template was changed), nothing more is asked,
+    # and nothing is on record of it to be seen to then. It works in its project's directory.
     kept: dict[str, Any] = {}
 
     async def template_changes() -> None:
         templates = kept["host"].paths.space().templates_dir()
         templates.mkdir(parents=True, exist_ok=True)
         (templates / "scout.md").write_text("---\nname: scout\ndescription: Looks things up and fixes them.\n---\n", encoding="utf-8")
-        (member,) = await kept["host"].ledger.members("Lan", "Shop site")
-        await kept["host"].ledger.update_session(member.id, seat="reads")
 
     hand_over, ends = _hand_over(preset="scout", description="looks things up")
     host, _leader = await _leader_asks(hosts, tmp_path, [hand_over, [template_changes, *ends]], [_report("two fonts")])
@@ -1035,7 +1032,7 @@ async def test_a_member_put_on_record_as_a_reader_gets_its_seat_when_it_starts_w
     await _let_go(host)
     events = await host.ledger.events(receipt.commission_id)
     assert [event for event in events if event.type == "status" and event.payload.get("to") == "waiting_user"] == []
-    assert [event.payload["changes_files"] for event in events if event.type == "member_made"] == [False, True]
+    assert [event.payload["changes_files"] for event in events if event.type == "member_made"] == [False]
     assert (await host.ledger.get_session(done.session_id)).seat == ""
     opened = [event.payload["tools"] for event in events if event.type == "started"]
     assert {"write", "edit"} <= set(opened[-1])

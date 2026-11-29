@@ -516,6 +516,8 @@ class TaskAgentManager(
         # How many changes to who works on a project the user is being asked about this moment,
         # by character and project: counted with those of the day that are on record.
         self._staff_asking: dict[tuple[str, str], int] = {}
+        # The same of one commission, by what is proposed: the same kind is put once for it.
+        self._staff_proposing: set[tuple[str, str]] = set()
         # By commission: whose project the user is being asked about a leader for (character, project).
         self._leader_asks: dict[str, tuple[str, str]] = {}
         self._starting: set[asyncio.Task[Any]] = set()
@@ -525,6 +527,8 @@ class TaskAgentManager(
         # By commission: the session it is being handed over to, from the moment its leader's
         # session is let go of until it is the other's on record (``_handed_over``).
         self._handing_to: dict[str, str] = {}
+        # Members made for a commission that is handed over, while each is made ready for it.
+        self._made_for_hand_over: set[str] = set()
         self._control_settlements: set[asyncio.Task[None]] = set()
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}
         # Commissions and sessions that ingested external untrusted input (for space taint checks).
@@ -2226,9 +2230,6 @@ class TaskAgentManager(
                     from config.prompts.prompts_nekopower_brain import LEADER_AGENT_CHANGES_FILES
 
                     raise RuntimeError(LEADER_AGENT_CHANGES_FILES)
-            if session.changes_files and kept.kind == "line" and kept.parent_id and commission.parent_id is None:
-                # A member put on record as one that only reads can change files by now.
-                await self._seat_reader_that_writes(commission, kept)
             # Noted by the tools it is opened with: its preset was read anew for them, and may
             # say otherwise than when its session was looked at before (a template changed in
             # between). Others of its project wait for it from here on, or wait for it no more.

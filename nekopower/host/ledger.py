@@ -235,6 +235,9 @@ _SCHEMA_VERSION = 13
 # The first version in which a task agent that lasts is a row of its own
 # (``agents``): the sessions of a ledger of an earlier one are given theirs.
 _AGENTS_SINCE_VERSION = 11
+# The first version in which no session is on record as one that only reads (``seat``
+# ``reads``): those of a ledger of an earlier one work in their project's directory.
+_NO_READS_SINCE_VERSION = 13
 # The first version in which the session of kind ``project`` is a project's
 # leader, which hands work out and does none. In a ledger of an earlier one
 # it was the project's one session, which did the work: those are members
@@ -827,8 +830,8 @@ _AGENT_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Agent))
 
 # (``reads``: a member a leader made as one that only reads, in a build that asked the
 # user about a new member only where it could change files. None is made so by now: every
-# new member is asked about as it is made. One left so gets its seat when it first starts
-# with tools that change files, ``TaskAgentManager._seat_reader_that_writes``.)
+# new member is asked about as it is made, and the rows of a ledger of that build are
+# changed to "" as it is opened, ``_NO_READS_SINCE_VERSION``.)
 SEATS: tuple[str, ...] = ("", "tree", "own", "reads")
 _SESSION_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Session))
 # Whether a session (``s``) is the one its task agent (``a``, its row of ``agents``) works in
@@ -1751,6 +1754,13 @@ class Ledger:
                 # The sessions a build without task agents of their own made: each that is one's
                 # own is that of a task agent of its id and name. (One made above has its already.)
                 self._give_agents(conn)
+            if version < _NO_READS_SINCE_VERSION:
+                # A build before this one put a leader's new member that only read on record as
+                # that (``seat`` ``reads``), to ask the user about it once it could change files.
+                # Every new member is asked about as it is made by now, and none is put on record
+                # so: such a row works in its project's directory like any member there, and is
+                # seated and takes its turn by the tools it starts with.
+                conn.execute("UPDATE sessions SET seat = '' WHERE seat = 'reads'")
             conn.execute(f"PRAGMA user_version={_SCHEMA_VERSION}")
             # Where the file stands, before this process writes to it.
             high = conn.execute(
@@ -3635,12 +3645,19 @@ class Ledger:
                 raise ValueError("changed_meanwhile")
             if current.model_set == slot:
                 sent_to = columns.get("model_ident")
-                if slot and sent_to and sent_to != current.model_ident:
-                    # Set to the same slot again, and on record as sent elsewhere: the slot could
-                    # not be used for good at some start (it was gone, say) and can be again. What
-                    # it resolves to now is written; nothing new is on record of what the user set.
-                    again: dict[str, Any] = dict(columns)
-                    if current.session_dir and current.model_ident and not current.model_was:
+                again: dict[str, Any] = {
+                    name: value for name, value in columns.items() if getattr(current, name) != value
+                }
+                if slot and sent_to and again:
+                    # Set to the same slot again, and on record otherwise than it resolves to by
+                    # now: the slot could not be used for good at some start (it was gone, say)
+                    # and can be again. All of what it resolves to is written (the model may be
+                    # the same and the slot, its key or why it fell back another); nothing new
+                    # is on record of what the user set.
+                    if (
+                        sent_to != current.model_ident
+                        and current.session_dir and current.model_ident and not current.model_was
+                    ):
                         again["model_was"] = current.model_ident
                     assignments = ", ".join(f"{name} = ?" for name in again)
                     conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", [*again.values(), session_id])

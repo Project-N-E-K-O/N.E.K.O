@@ -1742,6 +1742,9 @@ class NekoPowerHost:
         # With the locks a commission is placed under: none is filed in it between the look
         # at what is under way there and the write (``Families.settle``).
         async with self._project_lock, self.task_agents.families.placing:
+            if self.task_agents.on_its_way_to(session_id):
+                # A commission is being handed over to it: at work as good as, and not on record yet.
+                raise ValueError("at_work")
             session, agent, changed = await self.ledger.dismiss_agent(session_id, by="user")
         if session is None or agent is None:
             raise LookupError(session_id)
