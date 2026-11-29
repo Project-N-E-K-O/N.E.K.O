@@ -1673,6 +1673,385 @@ class NekoPowerHost:
         async with self._project_lock:
             return await self.task_agents.change_duty(session_id, preset, by="user")
 
+    async def dismiss(self, session_id: str) -> dict[str, Any]:
+        """Dismiss a task agent, as the user asks: it takes no work until the user recalls it.
+
+        For a member of a project and a task agent of one commission,
+        by the session it works in. Nothing of it is removed: what was
+        said in it, where it worked and what it did stay on record, and
+        it is found in ``library()``. Nothing is stopped for it either.
+
+        Returns ``{"session_id", "agent_id", "changed", "dismissed_at"}``;
+        ``changed`` is False for one that was dismissed already. Raises
+        ``LookupError`` for a session that is not on record, and
+        ``ValueError`` with a code: ``not_dismissable`` (a leader, a task
+        agent another one started, a copy, or a session its task agent
+        works in no longer), ``at_work`` (a commission is under way in
+        it or in a copy of its session: stopped first, or waited for)
+        and ``tree_not_landed`` (a git
+        worktree of it holds work that is not landed).
+        """
+        self._first_use()
+        # With the locks a commission is placed under: none is filed in it between the look
+        # at what is under way there and the write (``Families.settle``).
+        async with self._project_lock, self.task_agents.families.placing:
+            session, agent, changed = await self.ledger.dismiss_agent(session_id, by="user")
+        if session is None or agent is None:
+            raise LookupError(session_id)
+        return {
+            "session_id": session.id, "agent_id": agent.id, "changed": changed, "dismissed_at": agent.dismissed_at,
+        }
+
+    async def recall(self, session_id: str, project: str | None = None) -> dict[str, Any]:
+        """Recall a shelved task agent, as the user asks: it takes work again, where it was or in another project.
+
+        By the session it works in. Without ``project`` (or with the
+        one it is a member of) it is back where it was: in the session
+        it has while that was in use not long ago
+        (``SESSION_SINGLE_LIFETIME_DAYS``), which is then gone on with
+        as it stands; in a new session of the same place otherwise,
+        which begins with nothing said and is told who it is with its
+        first commission (``TaskAgentManager``). With another
+        ``project`` it becomes a member of that one, in a new session:
+        it works where the project does, and gets its place among the
+        members as a new one of its preset would (``open_member``). Its
+        name, its card and its preset go with it; the model it is sent
+        to is settled anew. The session it had stays on record, read
+        only.
+
+        Returns ``{"session_id", "agent_id", "was", "project",
+        "changed", "anew"}``: the session it works in from here on,
+        the one it had, and whether that is a new one. ``changed`` is
+        False for one that takes work as it stands. Raises
+        ``LookupError`` for a session, or a project, that is not on
+        record (the project's name is the error's then) and
+        ``ValueError`` with a code: ``not_recallable`` (its kind, or a
+        session its task agent works in no longer), ``project_archived``
+        (the project it was a member of is, and none is named),
+        ``too_many_members`` (``PROJECT_MEMBERS_MAX``), ``bad_preset``
+        (the other project has no preset of its name that can be used)
+        ``tree_not_landed`` (it is to have a new session while a git
+        worktree of the one it has holds work that is not landed) and
+        ``at_work`` (it is to have a new session while a commission is
+        under way in a copy of the one it has).
+        """
+        from config.nekopower_settings import PROJECT_MEMBERS_MAX, SESSION_SINGLE_LIFETIME_DAYS
+        from nekopower.host.ledger import SHELVED_KINDS
+
+        self._first_use()
+        if project is not None and (not isinstance(project, str) or not project.strip() or project == DEFAULT_PROJECT):
+            raise LookupError(str(project))
+        async with self._project_lock, self.task_agents.families.placing:
+            kept = await self.ledger.get_session(session_id)
+            if kept is None:
+                raise LookupError(session_id)
+            agent = await self.ledger.agent_of(kept.id)
+            if kept.kind not in SHELVED_KINDS or agent is None or agent.session_id != kept.id:
+                raise ValueError("not_recallable")
+            if not await self.ledger.shelved(kept):
+                # It takes work as it stands: nothing to recall, wherever it was to go.
+                return {
+                    "session_id": kept.id, "agent_id": agent.id, "was": kept.id, "project": kept.project,
+                    "changed": False, "anew": False,
+                }
+            here = kept.project if kept.kind == "line" else None
+            moving = project is not None and project != here
+            member_of = project if moving else here
+            workdir, seat = kept.workdir, kept.seat
+            # The leader that made it, where it stays that leader's member: a member made as
+            # one that only reads is asked about by that (``_ask_about_member``).
+            made_by = None if moving else kept.parent_id
+            if member_of is not None:
+                known = {item.name: item for item in await self.space.list_projects(include_archived=False)}
+                if member_of not in known:
+                    if moving:
+                        raise LookupError(member_of)
+                    raise ValueError("project_archived")
+                taking = [
+                    member
+                    for member in await self.ledger.members(kept.lanlan_name, member_of)
+                    if member.id != kept.id and await self.ledger.session_alive(member)
+                ]
+                if len(taking) >= PROJECT_MEMBERS_MAX:
+                    raise ValueError("too_many_members")
+                if moving:
+                    if kept.preset == PRESET_OF_KIND["project"]:
+                        # (A member a ledger of long ago left with the leader's preset: no member
+                        # is added to a project as that, ``open_member``.)
+                        raise ValueError("bad_preset")
+                    try:
+                        resolved = await asyncio.to_thread(self.task_agents.templates.resolve, kept.preset, member_of)
+                    except Exception:  # noqa: BLE001 - the project has no preset of that name that can be used
+                        raise ValueError("bad_preset") from None
+                    workdir = known[member_of].workdir
+                    seat = await self.task_agents.seat_of_new_member(member_of) if resolved.changes_files else ""
+                elif kept.seat == "":
+                    # Where it was, in the project's directory: that may be another member's by
+                    # now, one added while this one took no work (``seat_of_new_member`` counts
+                    # those that do), and the two would wait for each other there. Chosen anew,
+                    # as for a member whose kind is changed (``change_duty``).
+                    try:
+                        writes = bool(
+                            (await asyncio.to_thread(self.task_agents.templates.resolve, kept.preset, member_of)).changes_files
+                        )
+                    except Exception:  # noqa: BLE001 - one whose preset cannot be read counts as one that changes files
+                        writes = True
+                    if writes:
+                        seat = await self.task_agents.seat_of_new_member(member_of, but=kept.id)
+            # In use not long ago, it goes on in the session it has (dismissed, and recalled
+            # before it would have been shelved anyway): what was said there is at hand. Longer
+            # ago, a new one: nothing of that is cached with the model's provider any more, and
+            # reading it all again costs more than it is worth by then.
+            lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
+            anew = moving or self.ledger._clock() - kept.last_active_at >= lifetime
+            if anew and not moving and kept.workdir:
+                # Where its files are by now. The data folder may have been moved by hand since
+                # the session it had was kept, and that one is found again by the place its
+                # session is on record at (``_workdir_of``); a new session has no such place, and
+                # would be opened where the files used to be. (A directory elsewhere, a project
+                # of the user's, is where it was, and is written as it was.)
+                tasks = self.task_agents
+                try:
+                    found = await asyncio.to_thread(lambda: tasks._workdir_of(kept, tasks._session_dir_of(kept)))
+                except Exception:  # noqa: BLE001 - recalled all the same, where the record has it working
+                    logger.warning("where session %s works by now could not be looked up", kept.id, exc_info=True)
+                    found = kept.workdir
+                if Path(found) != Path(kept.workdir):
+                    workdir = str(found)
+            into = (
+                {"kind": "line" if member_of is not None else "single", "project": member_of if member_of is not None else kept.project,
+                 "workdir": workdir, "seat": seat, "parent_id": made_by}
+                if anew
+                else None
+            )
+            session, agent, changed = await self.ledger.recall_agent(
+                kept.id, by="user", into=into, seat=seat if into is None and seat != kept.seat else None
+            )
+        if session is None or agent is None:
+            raise LookupError(session_id)
+        made = session.id != kept.id
+        if made:
+            # The model it is sent to, by its preset, as a session that is made.
+            await self.task_agents.settle_model(session)
+        return {
+            "session_id": session.id, "agent_id": agent.id, "was": kept.id, "project": session.project,
+            "changed": changed, "anew": made,
+        }
+
+    async def library(
+        self,
+        project: str | None = None,
+        lanlan_name: str | None = None,
+        *,
+        loose: bool = False,
+        limit: int | None = None,
+        offset: int = 0,
+    ) -> dict[str, Any]:
+        """Return the shelved task agents: those that take no work until the user recalls them (``recall``).
+
+        ``{"familiars": [...], "total": int}``, the one shelved last
+        first. The members of ``project`` when one is named, those of
+        one commission that belong to no project with ``loose``, all of
+        both otherwise; of one character when named. Each:
+        ``session_id`` (what it is dismissed and recalled by),
+        ``agent_id``, ``name``, ``kind``, ``project``, ``lanlan_name``,
+        ``preset``, ``avatar``, ``label``, ``title``, ``duty``,
+        ``summary``, ``shelved`` (``dismissed`` by the user, or ``idle``
+        for one whose last commission was over long ago), ``since``
+        (when it was shelved),
+        ``done`` (how many commissions it has done) and
+        ``last_active_at``. ``limit`` of them from ``offset`` on
+        (``LIBRARY_PAGE_ROWS`` when not said, ``LIBRARY_PAGE_MAX_ROWS``
+        at most); ``total`` counts all of them. Read from the ledger
+        and the template files: no model is asked.
+        """
+        from config.nekopower_settings import LIBRARY_PAGE_MAX_ROWS, LIBRARY_PAGE_ROWS
+        from nekopower.host.templates import SHADOW
+
+        self._first_use()
+        page = LIBRARY_PAGE_ROWS if limit is None else max(1, min(int(limit), LIBRARY_PAGE_MAX_ROWS))
+        rows, total = await self.ledger.library(
+            lanlan_name=lanlan_name, project=project, loose=loose, limit=page, offset=max(int(offset), 0)
+        )
+        wanted = {row.session.project if row.session.project != DEFAULT_PROJECT else None for row in rows}
+
+        def listings() -> dict[str | None, dict[str, Any]]:
+            return {name: {item.name: item for item in self.task_agents.templates.listing(name)} for name in wanted}
+
+        try:
+            templates = await asyncio.to_thread(listings)
+        except Exception:  # noqa: BLE001 - they are listed without what their templates say
+            logger.warning("reading the templates for the library failed", exc_info=True)
+            templates = {}
+        familiars: list[dict[str, Any]] = []
+        for row in rows:
+            session = row.session
+            scope = session.project if session.project != DEFAULT_PROJECT else None
+            listed = templates.get(scope, {}).get(session.preset)
+            found = listed.template if listed is not None else None
+            familiars.append(
+                {
+                    "session_id": session.id,
+                    "agent_id": row.agent.id,
+                    "name": row.agent.name,
+                    "kind": session.kind,
+                    "project": session.project if session.kind == "line" else None,
+                    "lanlan_name": session.lanlan_name,
+                    "preset": session.preset,
+                    "avatar": SHADOW if session.preset == SHADOW else (found.avatar if found is not None else "general"),
+                    "label": found.label if found is not None else "",
+                    "title": session.title,
+                    "duty": session.duty,
+                    "summary": session.summary,
+                    "shelved": row.shelved,
+                    "since": row.since,
+                    "done": row.done,
+                    "last_active_at": session.last_active_at,
+                }
+            )
+        return {"familiars": familiars, "total": total}
+
+    async def resume(
+        self, session_id: str, *, limit: int | None = None, before: int | None = None
+    ) -> dict[str, Any] | None:
+        """Return what a task agent has done so far, from what is on record of it; None for a session that is none's.
+
+        By any session of it. Put together from the ledger
+        (``Ledger.resume``): no model is asked and nothing is written.
+
+        ``{"agent", "sessions", "counts", "usage", "projects", "jobs",
+        "next", "more", "events"}``. ``agent``: ``id``, ``name``,
+        ``lanlan_name``, ``created_at``, ``dismissed_at``,
+        ``recalled_at``, ``session_id`` (the one it works in), and of
+        that one ``kind``, ``project``, ``preset``, ``title``, ``duty``,
+        ``summary`` and ``shelved`` ("" while it takes work).
+        ``sessions``: every session it worked in, the newest first
+        (``id``, ``name``, ``kind``, ``project``, ``created_at``,
+        ``last_active_at``, ``current``). ``counts``: how many
+        commissions it was given (``all``) and how they stand
+        (``done``, ``failed``, ``cancelled``, ``blocked``,
+        ``under_way``). ``usage``: what its sessions used
+        (``requests``, ``input``, ``output``, ``cache_read``,
+        ``cache_write``, ``tokens``). ``projects``: those its
+        commissions were of, the one last worked for first
+        (``project``, None for those that belong to none;
+        ``first_at``, ``last_at``, ``done``, ``commissions``,
+        ``archived``). ``jobs``: the commissions, the newest first
+        (``id``, ``title``, ``project``, ``status``, ``created_at``,
+        ``started_at``, ``ended_at``, ``result``: the beginning of how
+        it ended, ``session_id``), ``limit`` of them
+        (``RESUME_PAGE_ROWS`` when not said) before ``before``, which
+        is the ``next`` of the page before; ``more`` says whether older
+        ones are left. ``events``: what is on record of the task agent
+        itself, the newest first (``at``, ``kind``: ``duty_changed``,
+        ``dismissed`` or ``recalled``; ``session_id``, ``detail``).
+        """
+        from config.nekopower_settings import RESUME_PAGE_MAX_ROWS, RESUME_PAGE_ROWS, RESUME_RESULT_MAX_TOKENS
+        from nekopower.host.ledger import PROJECT_KINDS, UNDER_WAY_STATUSES
+
+        self._first_use()
+        page = RESUME_PAGE_ROWS if limit is None else max(1, min(int(limit), RESUME_PAGE_MAX_ROWS))
+        found = await self.ledger.resume(session_id, limit=page, before=before)
+        if found is None:
+            return None
+        agent, current = found["agent"], found["session"]
+        try:
+            active = {item.name for item in await self.space.list_projects(include_archived=False)}
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - shown without which of them are archived
+            logger.warning("listing the projects for a task agent's record failed", exc_info=True)
+            active = None
+        counts = found["counts"]
+        used = found["usage"]
+        jobs = [
+            {
+                "id": item.id,
+                "title": item.title,
+                "project": item.project if item.project != DEFAULT_PROJECT else None,
+                "status": "resting" if item.resting else item.status,
+                "created_at": item.created_at,
+                "started_at": item.started_at,
+                "ended_at": item.ended_at,
+                "result": item.result_summary or item.status_reason or "",
+                "session_id": item.session_id,
+            }
+            for item in found["jobs"]
+        ]
+
+        def shorten() -> None:
+            from utils.tokenize import truncate_to_tokens
+
+            for job in jobs:
+                job["result"] = truncate_to_tokens(" ".join(str(job["result"]).split()), RESUME_RESULT_MAX_TOKENS)
+
+        # Off the loop, as what the timeline shortens: counting tokens of a hundred results takes a while.
+        await asyncio.to_thread(shorten)
+        projects: dict[str | None, dict[str, Any]] = {}
+        for item in found["projects"]:
+            # Those filed under no project, and under the name commissions without one are filed under, are one.
+            name = item["project"] if item["project"] != DEFAULT_PROJECT else None
+            kept = projects.get(name)
+            if kept is None:
+                projects[name] = {
+                    **item, "project": name,
+                    "archived": bool(name is not None and active is not None and name not in active),
+                }
+            else:
+                kept["first_at"] = min(kept["first_at"], item["first_at"])
+                kept["last_at"] = max(kept["last_at"], item["last_at"])
+                kept["done"] += item["done"]
+                kept["commissions"] += item["commissions"]
+        return {
+            "agent": {
+                "id": agent.id,
+                "name": agent.name,
+                "lanlan_name": agent.lanlan_name,
+                "created_at": agent.created_at,
+                "dismissed_at": agent.dismissed_at,
+                "recalled_at": agent.recalled_at,
+                "session_id": agent.session_id,
+                "kind": current.kind if current is not None else None,
+                # (A leader's and a member's; None for one of a commission that belongs to none.)
+                "project": current.project if current is not None and current.kind in PROJECT_KINDS else None,
+                "preset": current.preset if current is not None else "",
+                "title": current.title if current is not None else "",
+                "duty": current.duty if current is not None else "",
+                "summary": current.summary if current is not None else "",
+                "shelved": found["shelved"],
+            },
+            "sessions": [
+                {
+                    "id": item.id, "name": item.name, "kind": item.kind,
+                    "project": item.project if item.project != DEFAULT_PROJECT else None,
+                    "created_at": item.created_at, "last_active_at": item.last_active_at,
+                    "current": item.id == agent.session_id,
+                }
+                for item in found["sessions"]
+            ],
+            "counts": {
+                "all": sum(counts.values()),
+                "done": counts.get("done", 0),
+                "failed": counts.get("failed", 0),
+                "cancelled": counts.get("cancelled", 0),
+                "blocked": counts.get("blocked", 0),
+                "under_way": sum(counts.get(status, 0) for status in UNDER_WAY_STATUSES),
+            },
+            "usage": {
+                "requests": used["requests"],
+                "input": used["tokens_in"],
+                "output": used["tokens_out"],
+                "cache_read": used["tokens_cache_read"],
+                "cache_write": used["tokens_cache_write"],
+                "tokens": used["tokens_in"] + used["tokens_out"] + used["tokens_cache_read"] + used["tokens_cache_write"],
+            },
+            "projects": list(projects.values()),
+            "jobs": jobs,
+            "next": found["next"],
+            "more": found["more"],
+            "events": found["events"],
+        }
+
     async def worktrees(self, project: str | None = None, lanlan_name: str | None = None) -> list[dict[str, Any]]:
         """Return the git worktrees task agents work in, or left for the user to decide on, the oldest first.
 

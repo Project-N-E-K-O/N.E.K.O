@@ -1905,9 +1905,10 @@ class TaskAgentManager(
                 self._handed_said.pop(commission.id, None)
                 copies = ""
 
-            async def worded(*, cleared: bool, back: bool = False, excerpt: str = "") -> str:
+            async def worded(*, cleared: bool, back: bool = False, excerpt: str = "", past: str = "") -> str:
                 return await self._opening(
-                    commission, cleared=cleared, back=back, excerpt=excerpt, documents=documents, copies=copies
+                    commission, cleared=cleared, back=back, excerpt=excerpt, past=past, documents=documents,
+                    copies=copies,
                 )
 
             # A session that holds nothing in the runtime that takes the
@@ -1916,8 +1917,17 @@ class TaskAgentManager(
             # in it has that to tell what the commission refers to.
             excerpt_as_of = self._times_dropped(commission)
             excerpt = self._excerpt(commission)
+            # And, where its task agent did something before, who it is: a session that
+            # holds nothing may be one it was recalled into, or one whose record was removed.
+            # (Not one whose preset has it start from nothing it noted before, ``memory: none``:
+            # what it did before would colour what it is to judge afresh.)
+            past = await self._past_said(commission, kept) if template.remembers else ""
             onward = await worded(cleared=False)
-            anew = await worded(cleared=True, excerpt=excerpt) if commission.continues or excerpt else onward
+            anew = (
+                await worded(cleared=True, excerpt=excerpt, past=past)
+                if commission.continues or excerpt or past
+                else onward
+            )
             back_at_it = await worded(cleared=False, back=True) if opened and not at_it else onward
 
             def first_message(runtime_name: str) -> tuple[list[str], bool]:
@@ -2047,7 +2057,11 @@ class TaskAgentManager(
                         # whether more was dropped, is looked at once more.
                         excerpt_as_of = self._times_dropped(commission)
                         excerpt = self._excerpt(commission)
-                        anew = await worded(cleared=True, excerpt=excerpt) if commission.continues or excerpt else onward
+                        anew = (
+                            await worded(cleared=True, excerpt=excerpt, past=past)
+                            if commission.continues or excerpt or past
+                            else onward
+                        )
                         text, opens = first_message(runtime_name)
                     # Whether a person's words are in it: what she dispatched or the
                     # user said, told to the session for the first time (the message
@@ -4315,8 +4329,11 @@ class TaskAgentManager(
             # has ended (a session of one commission, over for long), which
             # nothing is given to any more. What was said is then work of
             # its own, as for a commission that was done.
-            if commission.session_id and not await self._ledger.session_alive(
-                await self._ledger.get_session(commission.session_id)
+            # (Asked of the session it would be taken up in, which for one that ended in a copy
+            # it was carried on in is the session the copy was made of, ``_back_from_copy``; and
+            # of that one's task agent, which may have been dismissed: ``Ledger.goes_on_in``.)
+            if commission.session_id and not await self._ledger.goes_on_in(
+                commission.session_id, out_of_copy=_carried_on(commission)
             ):
                 return False
             if still_wanted is not None and not still_wanted():

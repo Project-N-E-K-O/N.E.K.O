@@ -237,6 +237,93 @@ class OpeningMixin:
             ]
         )
 
+    async def _past_said(self, commission: Commission, session: Session) -> str:
+        """Return what a task agent is told of itself where it starts in a conversation that holds nothing of what it did; "" for none.
+
+        For a member of a project and a task agent of one commission
+        that finished a commission before, in this session or in one it
+        had earlier (``Ledger.past_of``): its name, its card, and the commissions
+        it finished last, between two marker lines under a note of the
+        host's (``AGENT_PAST_NOTICE``). It was recalled into a new
+        session, or what was said in its session was removed, being
+        old: without this it would know nothing of the name it is
+        addressed by. Not for a task agent another one started, a copy,
+        or a leader (which is told where its project stands). Said with
+        the wording for a session that holds nothing (``_opening`` with
+        ``cleared``), and with no other. What it cannot be put together
+        from is left out: the commission starts without it.
+        """
+        import secrets
+
+        from config import nekopower_settings as settings
+        from config.prompts import prompts_nekopower_sessions as words
+        from nekopower.host.ledger import SHELVED_KINDS
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        if commission.parent_id is not None or commission.source == "ask" or session.kind not in SHELVED_KINDS:
+            return ""
+        try:
+            jobs = await self._ledger.past_of(session.id, limit=settings.AGENT_PAST_JOBS + 1, skip=commission.id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("reading what the task agent of session %s did before failed", session.id, exc_info=True)
+            return ""
+        # (The one this follows up is told of on its own: ``TASK_AGENT_COMMISSION_CONTINUES_CLEARED``.)
+        jobs = [item for item in jobs if item.id != commission.continues][: settings.AGENT_PAST_JOBS]
+        if not jobs:
+            return ""
+
+        def one_line(text: Any, most: int) -> str:
+            return truncate_to_tokens(" ".join(str(text or "").split()), most)
+
+        def put_together() -> str:
+            # The name other sessions and the user address it by, which a new session has from
+            # its task agent.
+            name = words.AGENT_PAST_NAME.format(name=one_line(session.name, settings.AGENT_PAST_TITLE_MAX_TOKENS))
+            # The commissions it finished last, the latest first: that one whole, whatever it
+            # comes to, and the ones before it while they are within what is theirs of the cap.
+            # They are what it most needs to be told, and are not what a long card is cut at.
+            done: list[str] = []
+            used = 0
+            for item in jobs:
+                title = one_line(item.title, settings.AGENT_PAST_TITLE_MAX_TOKENS)
+                result = one_line(item.result_summary or item.status_reason, settings.AGENT_PAST_RESULT_MAX_TOKENS)
+                wording = words.AGENT_PAST_JOB if result else words.AGENT_PAST_JOB_BARE
+                line = wording.format(title=title, status=item.status, result=result)
+                cost = count_tokens(line)
+                if done and used + cost > settings.AGENT_PAST_JOBS_MAX_TOKENS:
+                    break
+                done.append(line)
+                used += cost
+            finished = "\n".join([words.AGENT_PAST_JOBS, *done])
+            # Then what its card says of it, in what is left of the cap: the line that is cut
+            # where a card is long is the last of them, what it has done so far.
+            card = "\n".join(
+                wording.format(**{field: " ".join(value.split())})
+                for field, wording, value in (
+                    ("title", words.AGENT_PAST_TITLE, session.title),
+                    ("duty", words.AGENT_PAST_DUTY, session.duty),
+                    ("summary", words.AGENT_PAST_SUMMARY, session.summary),
+                )
+                if value.strip()
+            )
+            # (Two more for the lines the three are joined by.)
+            room = settings.AGENT_PAST_MAX_TOKENS - count_tokens(name) - count_tokens(finished) - 2
+            card = truncate_to_tokens(card, room) if card and room > 0 else ""
+            return "\n".join(part for part in (name, card, finished) if part)
+
+        # (Counting tokens takes a while: off the loop, as what a page is shortened for.)
+        try:
+            body = await asyncio.to_thread(put_together)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("what the task agent of session %s is told of itself could not be put together", session.id, exc_info=True)
+            return ""
+        nonce = secrets.token_hex(8)
+        return words.frame(words.AGENT_PAST_NOTICE.format(nonce=nonce), body, nonce)
+
     async def _opening(
         self,
         commission: Commission,
@@ -244,6 +331,7 @@ class OpeningMixin:
         cleared: bool,
         back: bool = False,
         excerpt: str = "",
+        past: str = "",
         documents: str = "",
         copies: str = "",
     ) -> str:
@@ -264,6 +352,8 @@ class OpeningMixin:
         worked on others since. ``excerpt`` is what was said in the main
         dialogue just before the commission (``_excerpt``), for a session
         that holds nothing to tell what the commission refers to.
+        ``past`` is what its task agent is told of itself there
+        (``_past_said``), empty for one that did nothing before.
         ``documents`` is the list of the files the repository it works in
         keeps for agents (``_repository_documents``), empty for none: said
         with every commission, since what was said in the session before
@@ -340,6 +430,8 @@ class OpeningMixin:
             opening += "\n\n" + copies
         if excerpt:
             opening += "\n\n" + excerpt
+        if past:
+            opening += "\n\n" + past
         picked = await self._picked_entries(commission)
         if picked:
             opening += "\n\n" + picked

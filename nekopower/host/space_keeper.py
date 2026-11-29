@@ -934,7 +934,13 @@ class SpaceKeeper:
         }
         written: list[str] = []
         if lines:
-            _kept, done = await self._ledger.write_card(session.id, by="review", **lines)
+            try:
+                _kept, done = await self._ledger.write_card(session.id, by="review", **lines)
+            except ValueError as exc:
+                if str(exc) != "ended":
+                    raise
+                # Its task agent was given another session since the commission ended: none of this is written.
+                done = ()
             written.extend(done)
         about = card.get("description")
         # Only of the project the commission was filed under from the start,
