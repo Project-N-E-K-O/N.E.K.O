@@ -71,7 +71,7 @@ function setup({ restricted = [], book = {}, fetchResult = { success: true }, fe
     vm.runInContext(source, context);
     context.populateAsrSlotVendors(VENDORS);
     // An event anywhere on the page, after the field's own handlers ran.
-    const fireOnPage = type => (documentListeners[type] || []).forEach(fn => fn({ type }));
+    const fireOnPage = (type, detail) => (documentListeners[type] || []).forEach(fn => fn({ type, detail }));
     return { elements, context, calls, fireOnPage };
 }
 
@@ -358,12 +358,37 @@ test('a key written into the Key Book from code clears the result it made stale'
     env.fireOnPage('input');  // typing in the Core key field, not synced yet
     assert.equal(result.dataset.state, 'ok');
     book.openai = 'key-o2';   // another vendor's key synced: not this result's
-    env.fireOnPage('neko:key-book-synced');
+    env.fireOnPage('neko:key-book-synced', { providerKey: 'openai' });
     assert.equal(result.dataset.state, 'ok');
 
     book.qwen = 'key-2';
-    env.fireOnPage('neko:key-book-synced');
+    env.fireOnPage('neko:key-book-synced', { providerKey: 'qwen' });
     assert.equal(result.textContent, '');
+    assert.equal(result.dataset.state, '');
+});
+
+test('a language switch restoring the Key Book keeps a result that still holds', async () => {
+    // The switch rebuilds the Key Book empty and restores it vendor by
+    // vendor; another vendor's restore arrives while this one is still empty.
+    const book = { qwen: 'key-q', openai: 'key-o' };
+    const env = setup({ book, fetchResult: { success: true } });
+    choose(env, 'openai');
+    await env.context.testAsrSlotConnectivity();
+    const result = env.elements.asrSlotTestResult;
+    assert.equal(result.dataset.state, 'ok');
+
+    book.qwen = '';
+    book.openai = '';
+    book.qwen = 'key-q';
+    env.fireOnPage('neko:key-book-synced', { providerKey: 'qwen' });
+    assert.equal(result.dataset.state, 'ok');
+    book.openai = 'key-o';
+    env.fireOnPage('neko:key-book-synced', { providerKey: 'openai' });
+    assert.equal(result.dataset.state, 'ok');
+
+    // The selected vendor's key really changed: the result is stale.
+    book.openai = 'key-o2';
+    env.fireOnPage('neko:key-book-synced', { providerKey: 'openai' });
     assert.equal(result.dataset.state, '');
 });
 

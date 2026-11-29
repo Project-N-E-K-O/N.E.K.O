@@ -443,6 +443,17 @@ function dropStaleAsrSlotTestResult() {
     }
 }
 
+function onAsrSlotKeyBookSynced(event) {
+    // Only the selected vendor's own Key Book write can change the request.
+    // A language switch rebuilds the Key Book empty and restores it one
+    // vendor at a time: another vendor's write can arrive while this one is
+    // still empty, and comparing then would drop a result that still holds.
+    const providerKey = event && event.detail && event.detail.providerKey;
+    const select = asrSlotElement('asrModelProvider');
+    if (providerKey && select && providerKey !== select.value) return;
+    dropStaleAsrSlotTestResult();
+}
+
 async function testAsrSlotConnectivity() {
     const select = asrSlotElement('asrModelProvider');
     const button = asrSlotElement('asrSlotTestBtn');
@@ -519,7 +530,7 @@ function initAsrSlotSettings() {
         document.addEventListener('change', dropStaleAsrSlotTestResult);
         // Keys written into the Key Book from code (the Core key, after its
         // debounce) fire no input event.
-        document.addEventListener('neko:key-book-synced', dropStaleAsrSlotTestResult);
+        document.addEventListener('neko:key-book-synced', onAsrSlotKeyBookSynced);
         _asrSlotStaleResultListening = true;
     }
     updateAsrSlotHint();
