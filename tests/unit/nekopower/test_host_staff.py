@@ -1402,7 +1402,13 @@ async def test_a_merge_under_way_is_gone_through_before_the_host_closes_its_ledg
     finally:
         # Whatever came of it: the merge is let through, and nothing made here is left behind.
         go_on.set()
-        await asyncio.wait([task for task in (asked, closing) if task is not None], timeout=10)
+        ours = [task for task in (asked, closing, *agents._merges) if task is not None]
+        _done, left = await asyncio.wait(ours, timeout=10)
+        for task in left:
+            # (Stuck somewhere else: not left for the host of the test to wait for as it closes.)
+            task.cancel()
+        if left:
+            await asyncio.wait(left, timeout=10)
 
 
 async def test_a_member_whose_commission_is_being_opened_is_at_work_and_is_not_merged(hosts, tmp_path):
