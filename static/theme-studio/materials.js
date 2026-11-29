@@ -1747,21 +1747,38 @@
 
   /**
    * Make the on-disk materials the new baseline.
-   * options.submitted: the snapshot submitted on save (only passed on the save path). If the user
-   * edited materials again while saving / reading back (CURRENT no longer equals the submitted
-   * snapshot), only the baseline is updated and those new edits are kept, never silently overwritten.
+   * - options.submitted: the snapshot submitted on save. If CURRENT changed while saving,
+   *   keep CURRENT and only update BASELINE + untouched custom_presets.
+   * - options.discardBefore: the snapshot captured when a discardEdits Reload began.
+   *   Fields still equal to discardBefore (confirmed for discard) reset to disk, while
+   *   only fields changed while get_theme was in flight are preserved.
    */
   function sync(palette, options) {
     MASTER_ON = !(palette && palette.enabled === false);
     var materials = palette && palette.materials;
     if (!materials || typeof materials !== 'object') return;
+    var discardBefore = (options && Object.prototype.hasOwnProperty.call(options, 'discardBefore') &&
+      options.discardBefore && typeof options.discardBefore === 'object')
+      ? options.discardBefore : null;
     var keepEdits = !!(options && Object.prototype.hasOwnProperty.call(options, 'submitted') &&
       CURRENT && !same(CURRENT, options.submitted));
     var prevBasePresets = (BASELINE && BASELINE.custom_presets && typeof BASELINE.custom_presets === 'object')
       ? BASELINE.custom_presets : {};
     BASELINE_GEN += 1;
     BASELINE = ensureSections(clone(materials));
-    if (keepEdits) {
+    if (discardBefore && CURRENT) {
+      var snapBefore = ensureSections(clone(discardBefore));
+      if (same(CURRENT, snapBefore)) {
+        CURRENT = ensureSections(clone(materials));
+        DIRTY = false;
+        options.discarded = !same(snapBefore, BASELINE);
+      } else {
+        var beforeReconcile = clone(CURRENT);
+        reconcileUntouchedMaterials(snapBefore, BASELINE);
+        DIRTY = !same(CURRENT, BASELINE);
+        options.discarded = !same(beforeReconcile, CURRENT);
+      }
+    } else if (keepEdits) {
       // Reconcile custom_presets that this panel did not edit against the refreshed disk
       // baseline, so a concurrent delete/update from another panel is adopted without
       // discarding edits made locally while the save was in flight.

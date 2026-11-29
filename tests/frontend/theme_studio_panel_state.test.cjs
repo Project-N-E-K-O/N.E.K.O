@@ -257,6 +257,7 @@ function createStudioHarness(initialMaterials, options = {}) {
             version: 1,
             params: [
               { key: 'blur', section: 'global', kind: 'px', min: 0, max: 60, default: 22, label: '模糊半径' },
+              ...(options.extraParams || []),
             ],
             presets: {
               clear: { label: '清透', desc: 'Clear', ...makePresetSpecParams(14) },
@@ -1644,33 +1645,46 @@ test('loader refreshes cached material pointer-follow and delay on host light/da
   assert.equal(scheduledTimers.length, 0);
 });
 
-test('reloadPalette with discardEdits preserves name, palette, and material edits made while get_theme is in flight', async () => {
+test('reloadPalette with preserveInFlight keeps only post-click edits, resets undo/invalid state, and wholesale discardEdits overwrites cleanly', async () => {
   const initialMaterials = makeBaseMaterials(22, {});
-  const harness = createStudioHarness(initialMaterials);
+  initialMaterials.global.opacity = 0.8;
+  initialMaterials.global.saturation = 1.0;
+  const harness = createStudioHarness(initialMaterials, {
+    extraParams: [
+      { key: 'opacity', section: 'global', kind: 'number', min: 0, max: 1, step: 0.05, default: 0.8, label: '不透明度' },
+      { key: 'saturation', section: 'global', kind: 'number', min: 0, max: 2, step: 0.1, default: 1.0, label: '饱和度' },
+    ],
+  });
   mountPanelDomStubs(harness);
   await harness.bootMaterials();
   const { NekoMaterials, __ntsPanel } = harness.window;
+
+  const makeMat = (blur, opacity, saturation) => {
+    const m = makeBaseMaterials(blur, {});
+    m.global.opacity = opacity;
+    m.global.saturation = saturation;
+    return m;
+  };
 
   const baseDiskPalette = {
     name: 'Initial',
     enabled: true,
     vars: { '--nts-accent': '#111111', '--nts-link': '#222222' },
     dark_vars: {},
-    materials: JSON.parse(JSON.stringify(initialMaterials)),
+    materials: makeMat(22, 0.8, 1.0),
     updated_at: '2026-11-29T10:00:00Z',
   };
   __ntsPanel.state.palette = JSON.parse(JSON.stringify(baseDiskPalette));
   __ntsPanel.renderMeta({ discard: true });
   NekoMaterials.sync(baseDiskPalette);
 
-  // Case 1: Clean panel clicks Reload; user edits name, toggle, accent, and blur while get_theme is pending.
   let resolveGetTheme;
   let pendingPalette = {
     name: 'FromDisk',
     enabled: true,
     vars: { '--nts-accent': '#111111', '--nts-link': '#222222' },
     dark_vars: {},
-    materials: makeBaseMaterials(22, {}),
+    materials: makeMat(22, 0.8, 1.0),
     updated_at: '2026-11-29T10:01:00Z',
   };
   harness.setFetchHandler((url) => {
@@ -1686,23 +1700,24 @@ test('reloadPalette with discardEdits preserves name, palette, and material edit
     return Promise.resolve({ ok: true, status: 200, async json() { return { ok: true, result: {} }; } });
   });
 
-  const reloadPromise = __ntsPanel.reloadPalette({ discardEdits: true });
+  const getRanges = () => {
+    const nav = harness.document.getElementById('mt-tabs');
+    nav.children.find((b) => b.textContent === '基础材质').click();
+    const pane = harness.document.getElementById('mt-pane');
+    return harness.findDescendants(pane, (n) => n.tagName === 'INPUT' && n.getAttribute('type') === 'range');
+  };
 
-  // Edit name, enabled toggle, palette accent, and materials blur while get_theme has not returned.
+  // Case 1: Clean panel clicks Reload; user edits name, toggle, accent, and blur while get_theme is pending.
+  const reloadPromise = __ntsPanel.reloadPalette({ discardEdits: true, preserveInFlight: true });
+
   harness.themeNameInput.value = 'EditedDuringReload';
   harness.themeEnabledInput.checked = false;
-  __ntsPanel.state.edited.light['--nts-accent'] = '#abcdef';
+  __ntsPanel.markEdited('--nts-accent', '#abcdef');
 
-  const nav = harness.document.getElementById('mt-tabs');
-  nav.children.find((b) => b.textContent === '基础材质').click();
-  const pane = harness.document.getElementById('mt-pane');
-  const rangeInput = harness.findDescendants(
-    pane,
-    (n) => n.tagName === 'INPUT' && n.getAttribute('type') === 'range',
-  )[0];
-  assert.ok(rangeInput, 'expected blur range input');
-  rangeInput.value = '37';
-  rangeInput.dispatchEvent({ type: 'input' });
+  const [, blurRange1] = getRanges();
+  assert.ok(blurRange1, 'expected blur slider');
+  blurRange1.value = '37';
+  blurRange1.dispatchEvent({ type: 'input' });
 
   resolveGetTheme();
   await reloadPromise;
@@ -1715,35 +1730,119 @@ test('reloadPalette with discardEdits preserves name, palette, and material edit
   assert.equal(NekoMaterials.snapshot().global.blur, 37);
   assert.equal(NekoMaterials.isDirty(), true);
 
-  // Case 2: Pre-reload confirmed drafts are discarded while a new edit made during Reload is preserved.
-  __ntsPanel.state.edited.light['--nts-link'] = '#999999';
+  // Case 2: Confirmed pre-reload drafts (link, name, blur, saturation) are discarded even when other fields
+  // (accent, opacity) are edited in flight; undo stack resets so Ctrl+Z cannot restore discarded link;
+  // in-flight edit matching new disk value is pruned; stats.discarded reflects actual discarded items.
+  __ntsPanel.markEdited('--nts-link', '#999999');
   harness.themeNameInput.value = 'PreReloadDraft';
+  const [, blurPre2, satPre2] = getRanges();
+  blurPre2.value = '40';
+  blurPre2.dispatchEvent({ type: 'input' });
+  satPre2.value = '1.6';
+  satPre2.dispatchEvent({ type: 'input' });
+  assert.equal(NekoMaterials.snapshot().global.blur, 40);
+  assert.equal(NekoMaterials.snapshot().global.saturation, 1.6);
+
   pendingPalette = {
     name: 'DiskSecond',
     enabled: true,
-    vars: { '--nts-accent': '#111111', '--nts-link': '#222222' },
+    vars: { '--nts-accent': '#111111', '--nts-link': '#222222', '--nts-topbar-bg': '#333333' },
     dark_vars: {},
-    materials: makeBaseMaterials(22, {}),
+    materials: makeMat(22, 0.8, 1.0),
     updated_at: '2026-11-29T10:02:00Z',
   };
-  const reloadPromise2 = __ntsPanel.reloadPalette({ discardEdits: true });
-  // Leave --nts-link, theme-name, and materials untouched (all confirmed for discard), but edit --nts-accent in flight.
-  __ntsPanel.state.edited.light['--nts-accent'] = '#fedcba';
+  const stats2 = { discarded: 0 };
+  const reloadPromise2 = __ntsPanel.reloadPalette({ discardEdits: true, preserveInFlight: true, stats: stats2 });
+
+  // Edit --nts-accent (differs from disk), --nts-topbar-bg (matches new disk value), and material opacity in flight.
+  __ntsPanel.markEdited('--nts-accent', '#fedcba');
+  __ntsPanel.markEdited('--nts-topbar-bg', '#333333');
+  const [opacityMid2] = getRanges();
+  opacityMid2.value = '0.5';
+  opacityMid2.dispatchEvent({ type: 'input' });
+
   resolveGetTheme();
   await reloadPromise2;
 
   assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-link'), false);
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-topbar-bg'), false);
   assert.equal(__ntsPanel.state.edited.light['--nts-accent'], '#fedcba');
   assert.equal(harness.themeNameInput.value, 'DiskSecond');
   assert.equal(harness.themeEnabledInput.checked, true);
-  assert.equal(NekoMaterials.snapshot().global.blur, 22);
-  assert.equal(NekoMaterials.isDirty(), false);
+  // Pre-reload blur=40 and saturation=1.6 reset to disk while in-flight opacity=0.5 is preserved.
+  const matAfter2 = NekoMaterials.snapshot();
+  assert.equal(matAfter2.global.blur, 22);
+  assert.equal(matAfter2.global.saturation, 1.0);
+  assert.equal(matAfter2.global.opacity, 0.5);
+  assert.equal(NekoMaterials.isDirty(), true);
+  // Discarded: --nts-link + name + enabled + materials (4 items); --nts-accent was re-edited in flight.
+  assert.equal(stats2.discarded, 4);
+  // Undo stack was reset at the reload boundary: Ctrl+Z must not resurrect discarded --nts-link.
+  assert.equal(__ntsPanel.undoState.past.length, 0);
+  __ntsPanel.undoStep();
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-link'), false);
 
-  // Case 3: With no in-flight edits, discardEdits clears all remaining drafts cleanly.
-  const reloadPromise3 = __ntsPanel.reloadPalette({ discardEdits: true });
+  // Case 3: Invalid text typed into an unset color row during Reload clears both DOM invalid class and invalidRowCount.
+  const fakeRowEl = harness.createNode('div');
+  const fakeHex = harness.createNode('input');
+  const fakeColor = harness.createNode('input');
+  const fakeAlpha = harness.createNode('input');
+  const fakeAlphaVal = harness.createNode('span');
+  __ntsPanel.rowsByKey['--nts-chat-bg'] = {
+    item: { key: '--nts-chat-bg', type: 'color', label: '聊天背景' },
+    rowEl: fakeRowEl,
+    hexInput: fakeHex,
+    colorInput: fakeColor,
+    alpha: fakeAlpha,
+    alphaVal: fakeAlphaVal,
+  };
+  const reloadPromise3 = __ntsPanel.reloadPalette({ discardEdits: true, preserveInFlight: true });
+  fakeHex.value = 'not-a-color';
+  fakeHex.classList.add('is-bad');
+  fakeHex.setAttribute('aria-invalid', 'true');
+  __ntsPanel.markRowInvalid('--nts-chat-bg', true);
+  assert.equal(__ntsPanel.invalidRowCount(), 1);
+
   resolveGetTheme();
   await reloadPromise3;
 
-  assert.deepEqual(Object.keys(__ntsPanel.state.edited.light), []);
+  assert.equal(fakeHex.value, '');
+  assert.equal(fakeHex.classList.contains('is-bad'), false);
+  assert.equal(fakeHex.getAttribute('aria-invalid'), null);
+  assert.equal(__ntsPanel.invalidRowCount(), 0);
+  // Also verify syncRow() directly clears invalid markers on empty color rows outside Reload.
+  fakeHex.value = 'bad-again';
+  fakeHex.classList.add('is-bad');
+  fakeHex.setAttribute('aria-invalid', 'true');
+  __ntsPanel.markRowInvalid('--nts-chat-bg', true);
+  __ntsPanel.syncRow('--nts-chat-bg');
+  assert.equal(fakeHex.value, '');
+  assert.equal(fakeHex.classList.contains('is-bad'), false);
+  assert.equal(fakeHex.getAttribute('aria-invalid'), null);
+  assert.equal(__ntsPanel.invalidRowCount(), 0);
+  delete __ntsPanel.rowsByKey['--nts-chat-bg'];
+
+  // Case 4: Wholesale replacement (discardEdits without preserveInFlight, used by applyLibraryItem / reset / import)
+  // always replaces materials with the new theme even if a slider is touched during readback.
+  pendingPalette = {
+    name: 'SwitchedTheme',
+    enabled: true,
+    vars: { '--nts-accent': '#00aa88' },
+    dark_vars: {},
+    materials: makeMat(35, 0.6, 1.4),
+    updated_at: '2026-11-29T10:03:00Z',
+  };
+  const reloadWholesale = __ntsPanel.reloadPalette({ silent: true, discardEdits: true });
+  const [, blurWholesale] = getRanges();
+  blurWholesale.value = '50';
+  blurWholesale.dispatchEvent({ type: 'input' });
+  resolveGetTheme();
+  await reloadWholesale;
+
+  const matAfterSwitch = NekoMaterials.snapshot();
+  assert.equal(matAfterSwitch.global.blur, 35);
+  assert.equal(matAfterSwitch.global.opacity, 0.6);
+  assert.equal(matAfterSwitch.global.saturation, 1.4);
   assert.equal(NekoMaterials.isDirty(), false);
+  assert.deepEqual(Object.keys(__ntsPanel.state.edited.light), []);
 });

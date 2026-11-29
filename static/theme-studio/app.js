@@ -2905,10 +2905,14 @@ function syncRow(key, opts) {
     } else {
       // Non-colour literals like inherit / empty: show the text as-is and reset the controls to neutral,
       // swatch included — otherwise after clear/reset it still shows the old colour and looks ineffective.
-      ref.hexInput.value = value || '';
+      if (!(opts && opts.keepHex)) {
+        ref.hexInput.value = value || '';
+      }
       if (ref.colorInput) ref.colorInput.value = '#000000';
       ref.alpha.value = '100';
       ref.alphaVal.textContent = '100%';
+      setInputInvalid(ref.hexInput, ref.item, false);
+      markRowInvalid(key, false);
     }
     // transparent / inherit / empty have no current RGB: the slider is only usable with a remembered
     // RGB (dragging reuses the last colour, see rgbMemory()). With no memory it is disabled, otherwise
@@ -6753,23 +6757,28 @@ async function reloadPalette(options) {
   // with no further notice and the panel looks stuck; worse, the next "Apply" would
   // submit values the user thinks were discarded.
   var discardEdits = !!(options && options.discardEdits);
+  var preserveInFlight = !!(discardEdits && options && options.preserveInFlight);
   var keepMaterialDrafts = !!(options && options.keepMaterialDrafts);
-  // Snapshot pre-reload drafts before awaiting get_theme: Reload does not lock
-  // the editor, so only drafts present at click time may be discarded on readback,
-  // while edits entered while get_theme is in flight are preserved.
+  // Snapshot pre-reload drafts before awaiting get_theme on the non-blocking "Reload"
+  // path (preserveInFlight=true): only drafts present at click time are discarded on
+  // readback, while edits entered while get_theme is in flight are preserved.
+  // Wholesale replacements (reset / import / switch library theme) omit preserveInFlight
+  // and always replace the editor and materials cleanly with disk values.
   var preReload = null;
-  if (discardEdits) {
+  if (preserveInFlight) {
     var preNameInput = $('theme-name');
     var preEnabledInput = $('theme-enabled');
     preReload = {
       edited: { light: cloneValueMap(state.edited.light), dark: cloneValueMap(state.edited.dark) },
       cleared: { light: cloneValueMap(state.cleared.light), dark: cloneValueMap(state.cleared.dark) },
-      invalidRows: cloneValueMap(invalidRows),
       name: preNameInput ? preNameInput.value : null,
       enabled: preEnabledInput ? !!preEnabledInput.checked : null,
+      nameDirty: !!(preNameInput && preNameInput.value.trim() !== String(state.metaName || '').trim()),
+      enabledDirty: !!(preEnabledInput && !!preEnabledInput.checked !== !!state.metaEnabled),
       materials: (window.NekoMaterials && typeof window.NekoMaterials.snapshot === 'function')
         ? window.NekoMaterials.snapshot()
-        : null
+        : null,
+      materialsDirty: materialsDirtyCount() > 0
     };
   }
   setLoading(true);
@@ -6781,47 +6790,58 @@ async function reloadPalette(options) {
     var materialsDeferred = keepMaterialDrafts && materialsDirtyCount() > 0;
     externalSyncState.materialsDeferred = materialsDeferred;
     state.palette = palette;
-    if (discardEdits && preReload) {
-      var keptInFlightEdits = false;
-      var discardedKeys = {};
-      ['light', 'dark'].forEach(function (mode) {
-        var nextEd = {};
-        var curEd = state.edited[mode] || {};
-        var snapEd = preReload.edited[mode] || {};
-        Object.keys(curEd).forEach(function (k) {
-          if (!Object.prototype.hasOwnProperty.call(snapEd, k) || curEd[k] !== snapEd[k]) {
-            nextEd[k] = curEd[k];
-            keptInFlightEdits = true;
-          } else {
-            discardedKeys[k] = true;
-          }
-        });
-        state.edited[mode] = nextEd;
+    var discardedCount = 0;
+    if (discardEdits) {
+      if (preserveInFlight && preReload) {
+        var keptInFlightEdits = false;
+        ['light', 'dark'].forEach(function (mode) {
+          var diskBag = (mode === 'dark' ? palette.dark_vars : palette.vars) || {};
+          var nextEd = {};
+          var curEd = state.edited[mode] || {};
+          var snapEd = preReload.edited[mode] || {};
+          Object.keys(curEd).forEach(function (k) {
+            if (!Object.prototype.hasOwnProperty.call(snapEd, k) || curEd[k] !== snapEd[k]) {
+              keptInFlightEdits = true;
+              // Drop preserved draft if another panel already wrote the exact same value on disk.
+              if (!(Object.prototype.hasOwnProperty.call(diskBag, k) && diskBag[k] === curEd[k])) {
+                nextEd[k] = curEd[k];
+              }
+            } else {
+              discardedCount += 1;
+              if (lastRgbByMode[mode]) delete lastRgbByMode[mode][k];
+            }
+          });
+          state.edited[mode] = nextEd;
 
-        var nextCl = {};
-        var curCl = state.cleared[mode] || {};
-        var snapCl = preReload.cleared[mode] || {};
-        Object.keys(curCl).forEach(function (k) {
-          if (!Object.prototype.hasOwnProperty.call(snapCl, k) || curCl[k] !== snapCl[k]) {
-            nextCl[k] = curCl[k];
-            keptInFlightEdits = true;
-          } else {
-            discardedKeys[k] = true;
-          }
+          var nextCl = {};
+          var curCl = state.cleared[mode] || {};
+          var snapCl = preReload.cleared[mode] || {};
+          Object.keys(curCl).forEach(function (k) {
+            if (!Object.prototype.hasOwnProperty.call(snapCl, k) || curCl[k] !== snapCl[k]) {
+              keptInFlightEdits = true;
+              // Drop preserved clear if the variable is already absent on disk.
+              if (Object.prototype.hasOwnProperty.call(diskBag, k)) {
+                nextCl[k] = curCl[k];
+              }
+            } else {
+              discardedCount += 1;
+              if (lastRgbByMode[mode]) delete lastRgbByMode[mode][k];
+            }
+          });
+          state.cleared[mode] = nextCl;
         });
-        state.cleared[mode] = nextCl;
-      });
-      Object.keys(preReload.invalidRows).forEach(function (k) { delete invalidRows[k]; });
-      Object.keys(discardedKeys).forEach(function (k) {
-        if (!Object.prototype.hasOwnProperty.call(state.edited.light, k) &&
-            !Object.prototype.hasOwnProperty.call(state.edited.dark, k)) {
-          delete invalidRows[k];
-        }
-      });
-      if (!keptInFlightEdits) {
+        // syncAll() replaces every row DOM value with the clean edited/disk state below,
+        // so clear all invalid markers (including any unaccepted raw text typed in flight).
+        markAllRowsValid();
+        if (!keptInFlightEdits) clearRgbMemory();
+        // Always reset the undo stack at the reload boundary even when in-flight edits
+        // were preserved: older snapshots still hold drafts the user confirmed discarding.
+        resetUndoHistory();
+      } else {
+        state.edited = { light: {}, dark: {} };
+        state.cleared = { light: {}, dark: {} };
+        markAllRowsValid();
         clearRgbMemory();
-        // Since "Reload" discards unapplied edits, drop the undo stack too: otherwise Ctrl+Z
-        // would bring back the edits just discarded.
         resetUndoHistory();
       }
     }
@@ -6837,8 +6857,12 @@ async function reloadPalette(options) {
     }
     var curNameInput = $('theme-name');
     var curEnabledInput = $('theme-enabled');
-    var nameChangedInFlight = !!(discardEdits && preReload && curNameInput && curNameInput.value !== preReload.name);
-    var enabledChangedInFlight = !!(discardEdits && preReload && curEnabledInput && !!curEnabledInput.checked !== preReload.enabled);
+    var nameChangedInFlight = !!(preserveInFlight && preReload && curNameInput && curNameInput.value !== preReload.name);
+    var enabledChangedInFlight = !!(preserveInFlight && preReload && curEnabledInput && !!curEnabledInput.checked !== preReload.enabled);
+    if (preserveInFlight && preReload) {
+      if (preReload.nameDirty && !nameChangedInFlight) discardedCount += 1;
+      if (preReload.enabledDirty && !enabledChangedInFlight) discardedCount += 1;
+    }
     var metaOpts = {
       discard: discardEdits,
       discardName: discardEdits && !nameChangedInFlight,
@@ -6853,14 +6877,22 @@ async function reloadPalette(options) {
     renderPaletteHint();
     // Refresh the materials subtree from disk: after import/reset/apply the material
     // center's "saved" baseline must update too, or it keeps showing "N pending".
-    // The save path (and discardEdits reload) passes the pre-request material snapshot:
-    // materials edited while waiting only update the baseline and are not overwritten.
+    // Save passes submitted; preserveInFlight reload passes discardBefore (resets
+    // confirmed pre-reload drafts to disk while keeping only fields changed in flight);
+    // wholesale replacements (reset / import / switch theme) pass undefined to overwrite.
     var materialsSyncOptions = (options && Object.prototype.hasOwnProperty.call(options, 'materialsSubmitted'))
       ? { submitted: options.materialsSubmitted }
-      : (discardEdits && preReload && preReload.materials !== null
-        ? { submitted: preReload.materials }
+      : (preserveInFlight && preReload && preReload.materials !== null
+        ? { discardBefore: preReload.materials }
         : undefined);
     if (!materialsDeferred) syncMaterials(palette, materialsSyncOptions);
+    if (preserveInFlight && preReload && preReload.materialsDirty &&
+        materialsSyncOptions && materialsSyncOptions.discarded) {
+      discardedCount += 1;
+    }
+    if (options && options.stats && typeof options.stats === 'object') {
+      options.stats.discarded = discardedCount;
+    }
     syncAll();
     applyFilters();
     renderAudit(true);
@@ -8165,9 +8197,10 @@ function wireEvents() {
     var pending = pendingChangeCount() + materialsDirtyCount();
     if (pending && !window.confirm(tsT('sync.reloadConfirm', '面板里有 {{count}} 项还没应用的改动。\n'
       + '「重新读取」会丢弃它们（不可恢复）。继续？', { count: pending }))) return;
-    reloadPalette({ discardEdits: true }).then(function (palette) {
-      if (palette && pending) {
-        showNotice('warn', tsT('sync.reloadDiscarded', '已重新读取，丢弃了 {{count}} 项未应用的改动。', { count: pending }));
+    var reloadStats = { discarded: 0 };
+    reloadPalette({ discardEdits: true, preserveInFlight: true, stats: reloadStats }).then(function (palette) {
+      if (palette && reloadStats.discarded > 0) {
+        showNotice('warn', tsT('sync.reloadDiscarded', '已重新读取，丢弃了 {{count}} 项未应用的改动。', { count: reloadStats.discarded }));
       }
     });
   });
@@ -8616,6 +8649,10 @@ window.__ntsPanel = window.__ntsPanel || {
   currentMaterialsPayload: currentMaterialsPayload,
   renderMeta: renderMeta,
   applyTheme: applyTheme,
+  markEdited: markEdited,
+  markRowInvalid: markRowInvalid,
+  invalidRowCount: invalidRowCount,
+  syncRow: syncRow,
   contrastFixColor: contrastFixColor,
   auditRowsForMode: auditRowsForMode,
   applyAuditFix: applyAuditFix,
