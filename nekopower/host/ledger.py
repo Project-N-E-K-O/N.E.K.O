@@ -5862,21 +5862,26 @@ class Ledger:
         max_event_rowid: int | None = None,
     ) -> bool:
         """Return whether ``session_id`` (or its pre-fork origin) is tainted in its current transcript generation."""
-        visited = seen_sids if seen_sids is not None else set()
+        cached_unbounded = seen_sids if seen_sids is not None else set()
+        walk_seen: set[str] = set()
         cur_sid: str | None = session_id
         ts_bound = max_event_ts
         rowid_bound = max_event_rowid
         for _ in range(16):
-            if not cur_sid or cur_sid in visited:
+            if not cur_sid or cur_sid in walk_seen:
                 break
-            visited.add(cur_sid)
+            unbounded = rowid_bound is None and ts_bound is None
+            if unbounded and cur_sid in cached_unbounded:
+                break
+            walk_seen.add(cur_sid)
+            if unbounded:
+                cached_unbounded.add(cur_sid)
             srow = conn.execute(
                 "SELECT status, space_tainted, forked_from, forked_event_rowid, created_at FROM sessions WHERE id = ?",
                 (cur_sid,),
             ).fetchone()
             if srow is None:
                 break
-            unbounded = rowid_bound is None and ts_bound is None
             if unbounded and srow["status"] == "cleared":
                 return False
             if unbounded and srow["space_tainted"]:
@@ -6037,8 +6042,10 @@ class Ledger:
                         continue
                     dest = sp.get("to") or sp.get("status")
                     src = sp.get("from")
+                    if dest == "waiting_user" and src == "queued":
+                        continue
                     if dest not in ("working", "waiting_user", "done", "blocked") and not (
-                        dest in ("failed", "stopped") and src in ("working", "waiting_user")
+                        dest in ("failed", "stopped") and src == "working"
                     ):
                         continue
                 elif ev_type == "told":

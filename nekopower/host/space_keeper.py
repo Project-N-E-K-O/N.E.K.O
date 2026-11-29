@@ -769,6 +769,54 @@ class SpaceKeeper:
         }
 
     @staticmethod
+    def _preserve_prior_rules(
+        record: dict[str, Any],
+        after: Layer,
+        before: dict[str, str],
+        written: dict[str, str | None],
+        *,
+        exclude_mark: str | None = None,
+        remembered: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Preserve version-bound prior rules progress without pairing modified bodies with an old mark."""
+        after_live = {
+            entry.id
+            for entry in after.entries
+            if entry.id in after.made and entry.status != ENTRY_EXPIRED
+        }
+
+        def _unchanged(eid: str) -> bool:
+            if eid not in after_live or eid in written:
+                return False
+            if after.said.get(eid) != before.get(eid):
+                return False
+            if remembered is not None and remembered.get(eid) != before.get(eid):
+                return False
+            return True
+
+        prev_mark = record.get("rules_mark")
+        prev_pending = record.get("rules_pending_mark")
+        if prev_pending and prev_pending != exclude_mark:
+            kept_checked = sorted(
+                eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str) and _unchanged(eid)
+            )
+            preserved: dict[str, Any] = {
+                "rules_pending_mark": prev_pending,
+                "rules_checked": kept_checked,
+            }
+            if prev_mark and prev_mark != prev_pending and prev_mark != exclude_mark:
+                preserved["rules_mark"] = prev_mark
+            return preserved
+        if prev_mark and prev_mark != exclude_mark:
+            if "rules_checked" in record:
+                base_ids = {eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str)}
+            else:
+                base_ids = set(before.keys())
+            kept_checked = sorted(eid for eid in base_ids if _unchanged(eid))
+            return {"rules_mark": prev_mark, "rules_checked": kept_checked}
+        return {}
+
+    @staticmethod
     def _rules_progress(
         record: dict[str, Any],
         look: Layer,
@@ -789,46 +837,12 @@ class SpaceKeeper:
             for entry in after.entries
             if entry.id in after.made and entry.status != ENTRY_EXPIRED
         }
-        def _preserve_prior(*, exclude_mark: str | None = None) -> dict[str, Any]:
-            prev_mark = record.get("rules_mark")
-            prev_pending = record.get("rules_pending_mark")
-            if prev_pending and prev_pending != exclude_mark:
-                kept_checked = sorted(
-                    eid
-                    for eid in (record.get("rules_checked") or ())
-                    if isinstance(eid, str)
-                    and eid in after_live
-                    and eid not in written
-                    and after.said.get(eid) == before.get(eid)
-                )
-                preserved: dict[str, Any] = {
-                    "rules_pending_mark": prev_pending,
-                    "rules_checked": kept_checked,
-                }
-                if prev_mark and prev_mark != prev_pending and prev_mark != exclude_mark:
-                    preserved["rules_mark"] = prev_mark
-                return preserved
-            if prev_mark and prev_mark != exclude_mark:
-                if "rules_checked" in record:
-                    base_ids = {eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str)}
-                else:
-                    base_ids = set(before.keys())
-                kept_checked = sorted(
-                    eid
-                    for eid in base_ids
-                    if eid in after_live
-                    and eid not in written
-                    and after.said.get(eid) == before.get(eid)
-                )
-                return {"rules_mark": prev_mark, "rules_checked": kept_checked}
-            return {}
-
         if after.rules_mark != look.rules_mark:
             # Rules changed again while the model ran; preserve only entries whose
             # content stayed unchanged since they were previously checked against the
             # recorded mark so newly written/modified entries are never paired with an
             # old rules_mark.
-            return _preserve_prior()
+            return SpaceKeeper._preserve_prior_rules(record, after, before, written)
         legacy_unchanged: set[str] = set()
         if (
             record.get("rules_mark") == after.rules_mark
@@ -846,8 +860,8 @@ class SpaceKeeper:
             # Rules did not fit whole in the prompt: never mark the full rules file as
             # checked, while preserving version-bound prior progress (including empty
             # rules_checked) so reverting to an earlier rules mark re-checks modified entries.
-            fields = {"rules_truncated_mark": look.rules_mark}
-            fields.update(_preserve_prior(exclude_mark=look.rules_mark))
+            fields: dict[str, Any] = {"rules_truncated_mark": look.rules_mark}
+            fields.update(SpaceKeeper._preserve_prior_rules(record, after, before, written, exclude_mark=look.rules_mark))
             return fields
         prior_verified = {
             eid
@@ -2219,9 +2233,9 @@ class SpaceKeeper:
                         record.get("rules_pending_mark") == look.rules_mark
                         or (not rec_has_pending and record.get("rules_mark") == look.rules_mark)
                     )
-                    if record.get("rules_mark") and record.get("rules_mark") != look.rules_mark:
-                        rules_fields["rules_mark"] = record["rules_mark"]
                     if had_current_rules:
+                        if record.get("rules_mark") and record.get("rules_mark") != look.rules_mark:
+                            rules_fields["rules_mark"] = record["rules_mark"]
                         still_valid_checked = sorted(
                             eid
                             for eid in prior_checked
@@ -2255,6 +2269,20 @@ class SpaceKeeper:
                             # of degrading into a legacy record without rules_checked.
                             rules_fields["rules_pending_mark"] = look.rules_mark
                             rules_fields["rules_checked"] = still_valid_checked
+                    else:
+                        # Preserve prior rules_mark/rules_pending_mark together with explicit
+                        # pruned rules_checked (even when []) so newly written/modified said
+                        # bodies are never paired with an old rules_mark on revert.
+                        rules_fields.update(
+                            self._preserve_prior_rules(
+                                record,
+                                after,
+                                before,
+                                written,
+                                exclude_mark=look.rules_mark,
+                                remembered=remembered,
+                            )
+                        )
                     if look.rules_mark and rules_fields.get("rules_mark") != look.rules_mark:
                         rules_fields["rules_failed_mark"] = look.rules_mark
                 kept[key] = {

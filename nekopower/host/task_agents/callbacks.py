@@ -837,6 +837,8 @@ class CallbacksMixin:
         # Re-check in-memory taint synchronously after the final await so any
         # concurrent external tool completion during ledger lookup cannot be missed.
         tainted = tainted or self._is_externally_tainted(commission)
+        if action is not None:
+            action.require()
         if self._lessons is self._space and self._space is not None:
             message = await self._space.submit(commission, payload, external_tainted=tainted)
         else:

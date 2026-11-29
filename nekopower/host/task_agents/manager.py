@@ -3530,8 +3530,12 @@ class TaskAgentManager(
         if session.untaken_answer is not None and _shows_work_taken(event, session.sent):
             session.untaken_answer = None
         if kind == "taken":
-            await self._on_taken(session, event)
             taken_num = _number(event.get("inputs"))
+            if taken_num is not None:
+                # Commit confirmed input taint synchronously before any await inside
+                # ``_on_taken`` so cancellation during shutdown cannot drop it.
+                self._commit_pending_input_taint(session.commission_id, taken_num)
+            await self._on_taken(session, event)
             if taken_num is not None:
                 await self._note_space_delivered(session, number=taken_num)
             return
@@ -3676,6 +3680,18 @@ class TaskAgentManager(
             else:
                 self._pending_input_taint.pop(commission_id, None)
 
+    def _commit_pending_input_taint(self, commission_id: str, number: int | None) -> None:
+        """Synchronously promote staged input taint up to ``number`` onto the commission and session."""
+        staged_taint = self._pending_input_taint.get(commission_id)
+        if not staged_taint:
+            return
+        delivered_nums = [num for num in staged_taint if number is None or num <= number]
+        for num in delivered_nums:
+            sid = staged_taint.pop(num)
+            self._mark_tainted(commission_id, sid)
+        if not staged_taint:
+            self._pending_input_taint.pop(commission_id, None)
+
     async def _note_space_delivered(self, session: _Session, *, number: int | None = None) -> None:
         """Commit staged space marks, prefetched keys, and answer taint once the runtime accepts their message."""
         staged_fp = self._pending_space_fp.get(session.commission_id)
@@ -3687,14 +3703,7 @@ class TaskAgentManager(
             self._pending_prefetched.pop(session.commission_id, None)
             if staged_pre[1]:
                 self._prefetched_by_session.setdefault(session.session_id, set()).update(staged_pre[1])
-        staged_taint = self._pending_input_taint.get(session.commission_id)
-        if staged_taint:
-            delivered_nums = [num for num in staged_taint if number is None or number >= num]
-            for num in delivered_nums:
-                sid = staged_taint.pop(num)
-                self._mark_tainted(session.commission_id, sid)
-            if not staged_taint:
-                self._pending_input_taint.pop(session.commission_id, None)
+        self._commit_pending_input_taint(session.commission_id, number)
 
     async def _note_opened(self, session: _Session) -> None:
         """Put on record that a commission's opening message is in its session.
@@ -5756,13 +5765,7 @@ class TaskAgentManager(
                     self._settle_call_soon(receipt[0], "failed")
                 _refusal(session, event)
             elif event.get("type") == "taken" and number is not None:
-                staged_taint = self._pending_input_taint.get(session.commission_id)
-                if staged_taint:
-                    for num in [n for n in staged_taint if n <= number]:
-                        sid = staged_taint.pop(num)
-                        self._mark_tainted(session.commission_id, sid)
-                    if not staged_taint:
-                        self._pending_input_taint.pop(session.commission_id, None)
+                self._commit_pending_input_taint(session.commission_id, number)
                 receipt = session.answer_receipts.pop(number, None)
                 if receipt is not None:
                     self._settle_call_soon(receipt[0], "completed")

@@ -2087,15 +2087,16 @@ class TaskAgentSession(SessionInbox):
                 try:
                     open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
                     fd = os.open(path, open_flags)
+                    handle = None
                     try:
                         st = os.fstat(fd)
                         if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != expected_ident:
-                            os.close(fd)
                             continue
                         handle = os.fdopen(fd, "rb")
-                    except BaseException:
-                        os.close(fd)
-                        raise
+                        fd = -1
+                    finally:
+                        if fd >= 0:
+                            os.close(fd)
                     with handle:
                         raw = handle.read(max_read_bytes + 1)
                 except FileNotFoundError:

@@ -3158,30 +3158,37 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
 
         # 2b. Overflow beyond SPACE_CONSOLIDATE_MAX_OPERATIONS (4730556195) and rejected tidy_entries
         #     outcome != "made" (Outside-diff 2288) must NOT commit rules_mark.
+        from config.nekopower_settings import SPACE_CONSOLIDATE_MAX_OPERATIONS
+
         sp_ov = SpacePaths(tmp_path / "r9_overflow_space")
         space_ov = TaskAgentSpace(lambda: sp_ov)
         await space_ov.write_rules("Always verify outputs.", DEFAULT_PROJECT)
-        e_ov1, _ = await space_ov.file_entry(DEFAULT_PROJECT, title="Ov One", content="Body one yesterday.")
-        e_ov2, _ = await space_ov.file_entry(DEFAULT_PROJECT, title="Ov Two", content="Body two yesterday.")
-
-        from config.nekopower_settings import SPACE_CONSOLIDATE_MAX_OPERATIONS
+        ov_entries = []
+        for i in range(SPACE_CONSOLIDATE_MAX_OPERATIONS + 1):
+            ent_i, _ = await space_ov.file_entry(
+                DEFAULT_PROJECT, title=f"Ov Entry {i:02d}", content=f"Body {i:02d} yesterday."
+            )
+            ov_entries.append(ent_i)
 
         class OverflowLLM:
             async def complete(self, _tier: str, _messages: list[dict[str, Any]]) -> str:
-                # Emit SPACE_CONSOLIDATE_MAX_OPERATIONS + 1 valid ops so we can verify
-                # both cap enforcement and that the overflow op is never executed.
+                # Emit SPACE_CONSOLIDATE_MAX_OPERATIONS + 1 distinct valid ops (one per entry)
+                # so every op within the cap succeeds and overflow is the sole rejection reason.
                 ops = [
-                    {"op": "date", "entry": "n1", "old": "yesterday", "new": "2027-01-01"}
-                    for _ in range(SPACE_CONSOLIDATE_MAX_OPERATIONS + 1)
+                    {"op": "date", "entry": f"n{i + 1}", "old": "yesterday", "new": f"2027-01-{i + 1:02d}"}
+                    for i in range(SPACE_CONSOLIDATE_MAX_OPERATIONS + 1)
                 ]
                 return json.dumps({"operations": ops})
 
         orig_ov_tidy = space_ov.tidy_entries
         ov_calls: list[dict[str, Any]] = []
+        ov_outcomes: list[str] = []
 
         async def spy_ov_tidy(proj: Any, op: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
             ov_calls.append(dict(op))
-            return await orig_ov_tidy(proj, op, *args, **kwargs)
+            outcome, now_marks = await orig_ov_tidy(proj, op, *args, **kwargs)
+            ov_outcomes.append(outcome)
+            return outcome, now_marks
 
         space_ov.tidy_entries = spy_ov_tidy  # type: ignore[method-assign]
         try:
@@ -3190,6 +3197,12 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         finally:
             space_ov.tidy_entries = orig_ov_tidy  # type: ignore[method-assign]
         assert len(ov_calls) == SPACE_CONSOLIDATE_MAX_OPERATIONS
+        assert all(out == "made" for out in ov_outcomes)
+        touched_ids = {op["entry"] for op in ov_calls}
+        untouched_entries = [e for e in ov_entries if e.id not in touched_ids]
+        assert len(untouched_entries) == 1
+        ov_untouched_after = await space_ov.read_entry(untouched_entries[0].id, DEFAULT_PROJECT)
+        assert ov_untouched_after is not None and "yesterday" in ov_untouched_after.content
         rec_ov = ((await space_ov.read_state()).get("consolidated") or {}).get("_daily") or {}
         assert rec_ov.get("rules_mark") is None
         assert rec_ov.get("parse_failures") == 1
@@ -3547,6 +3560,10 @@ async def test_round11_review_regressions(tmp_path: Path) -> None:
         with patch("nekopower.host.space_keeper._consolidate_messages_with_meta", side_effect=fake_build):
             res_m = await keeper_m._look_over(layer_m, [e_act.id, e_pend.id], 100.0)
         assert res_m is not None
+        assert res_m[2] is True  # merge succeeded
+        assert e_pend.id in res_m[1] and e_act.id in res_m[1]
+        pend_after_m = await space_k.read_entry(e_pend.id, DEFAULT_PROJECT)
+        assert pend_after_m is not None and pend_after_m.status == "expired"
         assert e_act.id not in res_m[3] and e_pend.id not in res_m[3]
 
         # tidy_now reports unreadable layer in failed_layers.
@@ -3586,11 +3603,11 @@ async def test_round11_review_regressions(tmp_path: Path) -> None:
         race_path = sp_c.memory_dir(DEFAULT_PROJECT) / f"{race_e.id}.md"
         orig_edit = space_c._edit_text
 
-        def racing_edit(path: Path, fn: Any) -> Any:
+        def racing_edit(path: Path, fn: Any, *args: Any, **kwargs: Any) -> Any:
             if path == race_path:
                 raw_now = path.read_text(encoding="utf-8")
                 path.write_text(raw_now.replace("Original body.", "Injected concurrently!"), encoding="utf-8")
-            return orig_edit(path, fn)
+            return orig_edit(path, fn, *args, **kwargs)
 
         space_c._edit_text = racing_edit  # type: ignore[method-assign]
         try:
@@ -3727,14 +3744,17 @@ async def test_round11_review_regressions(tmp_path: Path) -> None:
         host_r11.task_agents._sessions[c_left_ref.id] = sess_ref
         host_r11.task_agents._held_by[s_left_ref.id] = c_left_ref.id
         host_r11.task_agents._pending_input_taint[c_left_ref.id] = {1: s_left_ref.id}
+        # Stop the pump without draining so shutdown() itself must invoke _owe_what_is_left()
+        # and flush confirmed taint while keeping refused taint clean.
+        if host_r11.task_agents._pump is not None:
+            host_r11.task_agents._pump.cancel()
+            await asyncio.gather(host_r11.task_agents._pump, return_exceptions=True)
+            host_r11.task_agents._pump = None
         host_r11.task_agents._events.put_nowait({"type": "taken", "session_id": s_left_ok.id, "inputs": 1})
         host_r11.task_agents._events.put_nowait(
             {"type": "error", "session_id": s_left_ref.id, "command": "steer", "serial": 7}
         )
-        host_r11.task_agents._closed = True
-        host_r11.task_agents._owe_what_is_left()
-        assert s_left_ok.id in host_r11.task_agents._unpersisted_tainted_sessions
-        assert s_left_ref.id not in host_r11.task_agents._unpersisted_tainted_sessions
+        assert s_left_ok.id not in host_r11.task_agents._unpersisted_tainted_sessions
         await host_r11.task_agents.shutdown()
         s_ok_after = await host_r11.ledger.get_session(s_left_ok.id)
         s_ref_after = await host_r11.ledger.get_session(s_left_ref.id)
@@ -3742,3 +3762,245 @@ async def test_round11_review_regressions(tmp_path: Path) -> None:
         assert s_ref_after is not None and s_ref_after.space_tainted == 0
     finally:
         await host_r11.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round12_review_regressions(tmp_path: Path) -> None:
+    """Cover Round 12 fixes: bounded fork walk vs shared seen_sids, queued->waiting_user exclusion, retries-exhausted rules_checked, forget OSError isolation, confirm_entry rollback & stale index cleanup, note_lesson re-authorization, sync taken taint commit, and restored path display update."""
+    from nekopower.host.ledger import Ledger
+    from nekopower.host.paths import SpacePaths
+    from nekopower.host.space import DEFAULT_PROJECT, SpaceError, TaskAgentSpace
+    from nekopower.host.space_keeper import SpaceKeeper
+    from nekopower.host.task_agents.types import _Session
+    from nekopower.runtime.tools.base import FileStateTracker
+    from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
+
+    # 1. Bounded fork scan must NOT skip checking source session's current post-fork taint (4730723888),
+    #    and queued -> waiting_user must NOT count as resuming execution (4730723890).
+    ledger = Ledger(tmp_path / "r12.db")
+    try:
+        c_src, _ = await ledger.create(
+            lanlan_name="Lan", title="src", dispatch_text="src", source="dispatch", route="task_agent"
+        )
+        c_src, s_src = await ledger.give_session(c_src.id, kind="single", name="src", duty="src")
+        s_copy = await ledger.create_session(
+            name="copy", lanlan_name="Lan", kind="fork", project=DEFAULT_PROJECT, forked_from=s_src.id
+        )
+        c_copy, _ = await ledger.create(
+            lanlan_name="Lan", title="copy", dispatch_text="copy", source="dispatch", route="task_agent", session_id=s_copy.id
+        )
+        # Source session becomes tainted AFTER the fork via a second commission.
+        c_src_taint, _ = await ledger.create(
+            lanlan_name="Lan", title="src-t", dispatch_text="t", source="dispatch", route="task_agent", session_id=s_src.id
+        )
+        await ledger.update_session(s_src.id, space_tainted=1)
+        # Standalone fork check stays clean, but a combined query including source session MUST see source taint!
+        assert await ledger.commission_is_space_tainted(c_copy.id) is False
+        assert await ledger.commission_is_space_tainted(c_copy.id, extra_commission_ids=(c_src_taint.id,)) is True
+
+        # queued -> waiting_user without opening transcript must NOT pull Gen-0 into Gen-1 taint.
+        c_q0, _ = await ledger.create(
+            lanlan_name="Lan", title="q0", dispatch_text="q0", source="dispatch", route="task_agent"
+        )
+        c_q0, s_q = await ledger.give_session(c_q0.id, kind="single", name="q-s", duty="q-s")
+        await ledger.mark_session_cleared(s_q.id)
+        await ledger.update_session(s_q.id, status="running", space_tainted=1)
+        await ledger.append_event(c_q0.id, "status", {"from": "queued", "to": "waiting_user"})
+        await ledger.append_event(c_q0.id, "status", {"from": "waiting_user", "to": "cancelled"})
+        assert await ledger.commission_is_space_tainted(c_q0.id) is False
+    finally:
+        await ledger.close()
+
+    # 2. Retries-exhausted consolidation keeps explicit pruned rules_checked (even []) alongside old rules_mark (4730723891).
+    from config.nekopower_settings import SPACE_CONSOLIDATE_MAX_PARSE_FAILURES
+
+    sp_k = SpacePaths(tmp_path / "r12_keeper")
+    ledger_k = Ledger(tmp_path / "r12_keeper.db")
+    space_k = TaskAgentSpace(lambda: sp_k, ledger=ledger_k)
+    try:
+        e_k, _ = await space_k.file_entry(DEFAULT_PROJECT, title="Keep A", content="Body A1.")
+        await space_k.write_rules("Rule R1.", DEFAULT_PROJECT)
+        layer_r1 = await space_k.read_layer(DEFAULT_PROJECT)
+        r1_mark = layer_r1.rules_mark
+        await space_k.write_state(
+            consolidated={
+                DEFAULT_PROJECT: {
+                    "at": 1.0,
+                    "rules_mark": r1_mark,
+                    "said": {e_k.id: layer_r1.said[e_k.id]},
+                }
+            }
+        )
+        # User changes rules to S and edits entry A1 -> A2; model keeps emitting an unapplied op until retries exhaust.
+        await space_k.write_rules("Rule S.", DEFAULT_PROJECT)
+        await space_k.edit_entry(e_k.id, DEFAULT_PROJECT, content="Body A2.")
+
+        class _AlwaysUnappliedLLM:
+            async def complete(self, _tier: str, _messages: list[dict[str, str]]) -> str:
+                return '{"operations":[{"op":"date","entry":"n1","old":"missing phrase","new":"2027-01-01"}]}'
+
+        keeper_k = SpaceKeeper(space=space_k, ledger=ledger_k, llm=_AlwaysUnappliedLLM())
+        for step in range(SPACE_CONSOLIDATE_MAX_PARSE_FAILURES):
+            await keeper_k._consolidate(100.0 + step, await space_k.read_state())
+        rec_after = ((await space_k.read_state()).get("consolidated") or {}).get(DEFAULT_PROJECT) or {}
+        assert rec_after.get("rules_mark") == r1_mark
+        assert rec_after.get("rules_checked") == []
+        assert rec_after.get("rules_failed_mark") != r1_mark
+    finally:
+        await ledger_k.close()
+
+    # 3. Forget batch isolates per-entry OSError (4730723893); confirm_entry preserves user index line (4730723896)
+    #    and filters/cleans rollback-failed stale pending lines (4730723897).
+    sp_s = SpacePaths(tmp_path / "r12_space")
+    ledger_s = Ledger(tmp_path / "r12_space.db")
+    space_s = TaskAgentSpace(lambda: sp_s, ledger=ledger_s)
+    try:
+        fa, _ = await space_s.file_entry(DEFAULT_PROJECT, title="Forget A", content="A.")
+        fb, _ = await space_s.file_entry(DEFAULT_PROJECT, title="Forget B", content="B.")
+        fc, _ = await space_s.file_entry(DEFAULT_PROJECT, title="Forget C", content="C.")
+        orig_exp = space_s._expire_for_correction
+
+        async def fail_b(project: Any, target: str, *args: Any, **kwargs: Any) -> Any:
+            if target == fb.id:
+                raise OSError("disk error on B")
+            return await orig_exp(project, target, *args, **kwargs)
+
+        space_s._expire_for_correction = fail_b  # type: ignore[method-assign]
+        try:
+            c_fb, _ = await ledger_s.create(
+                lanlan_name="Lan", title="fb", dispatch_text="fb", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+            )
+            rep_fb = await space_s.submit(
+                c_fb,
+                {
+                    "title": "Forget batch",
+                    "content": "",
+                    "category": "lesson",
+                    "confidence": "verified",
+                    "forget": True,
+                    "supersedes": [fa.id, fb.id, fc.id],
+                },
+            )
+        finally:
+            space_s._expire_for_correction = orig_exp  # type: ignore[method-assign]
+        assert rep_fb is not None and fa.id in rep_fb and fc.id in rep_fb and fb.id in rep_fb
+
+        # confirm_entry rollback failure queues stale pending line: brief filters it, check_evidence removes it.
+        c_st, _ = await ledger_s.create(
+            lanlan_name="Lan", title="st", dispatch_text="st", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+        )
+        await space_s.submit(
+            c_st, {"title": "Stale Pending", "content": "Orig text.", "category": "lesson", "confidence": "inferred"}
+        )
+        p_st = next(e for e in await space_s.list_entries(DEFAULT_PROJECT) if e.title == "Stale Pending")
+        st_path = sp_s.memory_dir(DEFAULT_PROJECT) / f"{p_st.id}.md"
+        orig_edit_s = space_s._edit_text
+        orig_rm_s = space_s._index_remove
+
+        def race_edit_s(path: Path, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            if path == st_path:
+                path.write_text(path.read_text(encoding="utf-8").replace("Orig text.", "Edited text."), encoding="utf-8")
+            return orig_edit_s(path, fn, *args, **kwargs)
+
+        def fail_rm_s(*args: Any, **kwargs: Any) -> Any:
+            raise OSError("index locked during rollback")
+
+        space_s._edit_text = race_edit_s  # type: ignore[method-assign]
+        space_s._index_remove = fail_rm_s  # type: ignore[method-assign]
+        try:
+            with pytest.raises(SpaceError, match="changed while being confirmed"):
+                await space_s.confirm_entry(p_st.id, DEFAULT_PROJECT)
+        finally:
+            space_s._edit_text = orig_edit_s  # type: ignore[method-assign]
+            space_s._index_remove = orig_rm_s  # type: ignore[method-assign]
+        assert (DEFAULT_PROJECT, p_st.id) in space_s._stale_index_lines
+        brief_filtered = await space_s.brief(DEFAULT_PROJECT)
+        assert p_st.id not in brief_filtered
+        await space_s.check_evidence()
+        assert (DEFAULT_PROJECT, p_st.id) not in space_s._stale_index_lines
+        assert p_st.id not in sp_s.index(DEFAULT_PROJECT).read_text(encoding="utf-8")
+    finally:
+        await ledger_s.close()
+
+    # 4. FileStateTracker.record_restored_path updates display path to latest read (4730723909).
+    p_real = tmp_path / "real_target.md"
+    p_real.write_text("hi", encoding="utf-8")
+    p_alias = tmp_path / "sub" / ".." / "real_target.md"
+    (tmp_path / "sub").mkdir(exist_ok=True)
+    ft = FileStateTracker()
+    ft.record_restored_path(p_alias)
+    ft.record_restored_path(p_real)
+    assert ft.recent_reads() == [p_real]
+
+    # 5. _handle commits _pending_input_taint synchronously before awaiting _on_taken (4730723905)
+    #    and _cb_note_lesson re-checks action.require() before submit (4730723899).
+    host_r12 = make_host(
+        tmp_path / "r12_host",
+        None,
+        runtime_factory=scripted_runtime(
+            lambda _spec: ScriptedLLM([[call("report", {"status": "ready", "summary": "ok"}), finish("tool_calls")]])
+        ),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        c_tk, _ = await host_r12.ledger.create(
+            lanlan_name="Lan", title="tk", dispatch_text="tk", source="dispatch", route="task_agent"
+        )
+        c_tk, s_tk = await host_r12.ledger.give_session(c_tk.id, kind="single", name="tk", duty="tk")
+        sess_tk = _Session(commission_id=c_tk.id, session_id=s_tk.id, sent=1)
+        host_r12.task_agents._sessions[c_tk.id] = sess_tk
+        host_r12.task_agents._held_by[s_tk.id] = c_tk.id
+        host_r12.task_agents._pending_input_taint[c_tk.id] = {1: s_tk.id}
+        entered_on_taken = asyncio.Event()
+        orig_on_taken = host_r12.task_agents._on_taken
+
+        async def slow_on_taken(session: Any, event: dict[str, Any]) -> None:
+            entered_on_taken.set()
+            await asyncio.sleep(60.0)
+
+        host_r12.task_agents._on_taken = slow_on_taken  # type: ignore[method-assign]
+        try:
+            task_h = asyncio.create_task(
+                host_r12.task_agents._handle({"type": "taken", "session_id": s_tk.id, "inputs": 1})
+            )
+            await asyncio.wait_for(entered_on_taken.wait(), timeout=5.0)
+            # Even before _on_taken resumes (and if cancelled mid-await), taint is already committed!
+            assert s_tk.id in host_r12.task_agents._tainted_sessions
+            assert s_tk.id in host_r12.task_agents._unpersisted_tainted_sessions
+            task_h.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await task_h
+        finally:
+            host_r12.task_agents._on_taken = orig_on_taken  # type: ignore[method-assign]
+
+        # _cb_note_lesson re-checks action.require() after taint lookup before submit().
+        c_nl, _ = await host_r12.ledger.create(
+            lanlan_name="Lan", title="nl", dispatch_text="nl", source="dispatch", route="task_agent"
+        )
+        c_nl, s_nl = await host_r12.ledger.give_session(c_nl.id, kind="single", name="nl", duty="nl")
+        host_r12.task_agents._held_by[s_nl.id] = c_nl.id
+        require_calls = [0]
+
+        class _RevokingAction:
+            class _Rec:
+                scope_ref: str | None = None
+
+            record = _Rec()
+
+            def require(self) -> None:
+                require_calls[0] += 1
+                if require_calls[0] >= 2:
+                    raise PermissionError("revoked mid-callback")
+
+        with pytest.raises(PermissionError, match="revoked mid-callback"):
+            await host_r12.task_agents._cb_note_lesson(
+                s_nl.id,
+                {"title": "Revoked Note", "content": "Should not write.", "category": "lesson"},
+                action=_RevokingAction(),
+            )
+        assert require_calls[0] == 2
+        assert all(e.title != "Revoked Note" for e in await host_r12.space.list_entries(DEFAULT_PROJECT))
+    finally:
+        await host_r12.shutdown()

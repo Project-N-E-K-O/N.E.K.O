@@ -193,6 +193,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # merge wrote (``settle_tidied``). Kept while the host runs: after a
         # restart such an entry waits like any other.
         self._unsettled: dict[tuple[str | None, str], str] = {}
+        # Index lines added by ``confirm_entry()`` whose rollback failed with OSError
+        # after activation was refused; filtered from briefs and retried on maintenance.
+        self._stale_index_lines: dict[tuple[str | None, str], str] = {}
         # Lines of an index that tidying changed an entry for and could not
         # write; put right by a later round, by what the entry is then
         # (``settle_tidied``).
@@ -1987,6 +1990,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     expired_id: str | None = None
                     did_expire: list[bool] = []
                     did_unindex: list[bool] = []
+                    failed_io = False
                     try:
                         expired_id = await self._expire_for_correction(
                             project,
@@ -1997,13 +2001,17 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                             committed=did_expire,
                             index_removed=did_unindex,
                         )
+                    except OSError:
+                        failed_io = True
+                        failed_forgets.append(raw_target)
+                        logger.warning("forgotten entry %s could not be expired", target_id, exc_info=True)
                     finally:
                         self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
                     if expired_id is not None:
                         expired_ids.append(expired_id)
                         if did_unindex and not did_unindex[0]:
                             index_pending.append(expired_id)
-                    else:
+                    elif not failed_io:
                         failed_forgets.append(raw_target)
                 if not expired_ids:
                     if capped_forgets and not missing_forgets and not failed_forgets:
@@ -3017,27 +3025,39 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
             target = f"{paths.MEMORY_DIR}/{name}.md"
             index_path = paths.index(project)
-            had_index_line = self._index_line_in(self._read_text(index_path) or "", target) is not None
             # Write the index line before activating the entry file (matching
             # ``_set_standing``): if ``MEMORY.md`` is unwritable, the entry
             # keeps its original pending/expired/tainted metadata intact.
-            self._index_add(index_path, _index_line(title, target, description), target)
+            # Record only the exact line inserted here so rollback never removes
+            # a user-added or concurrently edited link.
+            added_line = self._index_add(index_path, _index_line(title, target, description), target)
+
+            def _rollback_added_line() -> None:
+                if added_line is None:
+                    return
+                try:
+                    self._index_remove(index_path, target, expected_line=added_line)
+                except OSError:
+                    self._stale_index_lines[(project, name)] = added_line
+                    logger.warning(
+                        "rollback of unconfirmed index line for %s failed; queued for maintenance cleanup",
+                        name,
+                        exc_info=True,
+                    )
+
             try:
                 self._edit_text(path, activate)
             except OSError:
-                if not had_index_line:
-                    now_text = self._read_text(path)
-                    if now_text is None or _status_of(_parse_document(now_text)) != ENTRY_ACTIVE:
-                        with contextlib.suppress(OSError):
-                            self._index_remove(index_path, target)
+                now_text = self._read_text(path)
+                if now_text is None or _status_of(_parse_document(now_text)) != ENTRY_ACTIVE:
+                    _rollback_added_line()
                 raise
             if changed:
-                if not had_index_line:
-                    with contextlib.suppress(OSError):
-                        self._index_remove(index_path, target)
+                _rollback_added_line()
                 if changed[0] == "blank":
                     raise SpaceError("an entry needs a text")
                 raise SpaceError("this note changed while being confirmed; refresh and try again")
+            self._stale_index_lines.pop((project, name), None)
             updated_raw = self._read_text(path)
             if updated_raw is None:
                 return None
@@ -3534,7 +3554,26 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 continue
             if changed:
                 outcome["expired" if expire else "restored"] += 1
+        if self._stale_index_lines:
+            for (proj_key, eid_key), stale_line in list(self._stale_index_lines.items()):
+                try:
+                    await self._write(self._cleanup_stale_index_line, proj_key, eid_key, stale_line)
+                except (OSError, ValueError):
+                    logger.warning("stale unconfirmed index line for %s could not be cleaned up", eid_key, exc_info=True)
         return outcome
+
+    def _cleanup_stale_index_line(self, project: str | None, entry_id: str, expected_line: str) -> None:
+        """Remove an index line left by a failed ``confirm_entry()`` rollback if the entry is still not active."""
+        paths = self._paths()
+        path = paths.memory_dir(project) / f"{safe_segment(entry_id)}.md"
+        text = self._read_text(path)
+        if text is not None and _status_of(_parse_document(text)) == ENTRY_ACTIVE:
+            self._stale_index_lines.pop((project, entry_id), None)
+            return
+        self._index_remove(
+            paths.index(project), f"{paths.MEMORY_DIR}/{path.stem}.md", expected_line=expected_line
+        )
+        self._stale_index_lines.pop((project, entry_id), None)
 
     def _drop_pending(self, project: str | None, entry_id: str, oldest: str) -> bool:
         """Remove a pending entry that was last filed before the day ``oldest``. Returns whether it was.
@@ -3822,6 +3861,23 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
     # -- what a task agent is handed --------------------------------------
 
+    def _filter_stale_index_lines(self, project: str | None, index_text: str) -> str:
+        """Exclude tracked unconfirmed rollback-failed lines from rendered briefs until cleaned up. Blocking."""
+        if not index_text or not self._stale_index_lines:
+            return index_text
+        paths = self._paths()
+        blocked: set[str] = set()
+        for (proj_key, eid_key), stale_line in list(self._stale_index_lines.items()):
+            if proj_key != project:
+                continue
+            entry_text = self._read_text(paths.memory_dir(project) / f"{safe_segment(eid_key)}.md")
+            if entry_text is not None and _status_of(_parse_document(entry_text)) == ENTRY_ACTIVE:
+                continue
+            blocked.add(stale_line)
+        if not blocked:
+            return index_text
+        return "\n".join(line for line in index_text.split("\n") if line not in blocked)
+
     def _compose_brief_blocking(
         self,
         project: str | None,
@@ -3863,6 +3919,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 logger.warning("project space index could not be read; preserving rules in brief", exc_info=True)
                 p_index = ""
                 index_readable = False
+            if self._stale_index_lines:
+                g_index = self._filter_stale_index_lines(None, g_index)
+                p_index = self._filter_stale_index_lines(name, p_index)
         fingerprint = self._fingerprint_from_texts(
             paths, name, g_rules, p_rules, g_index, p_index, index_readable=index_readable
         )

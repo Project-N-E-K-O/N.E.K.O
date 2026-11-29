@@ -343,8 +343,8 @@ class FileStateTracker:
         """Record a file path read in an earlier run from transcript history without touching disk."""
         key = self._key(path)
         with self._lock:
-            display = self._recent_reads.pop(key, path)
-            self._recent_reads[key] = display
+            self._recent_reads.pop(key, None)
+            self._recent_reads[key] = path
 
     def recent_reads(self, limit: int | None = None) -> list[Path]:
         """Return recently read file paths, newest first."""

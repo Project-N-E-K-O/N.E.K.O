@@ -267,8 +267,8 @@ class StorageMixin:
 
     # -- the index --------------------------------------------------------
 
-    def _index_add(self, index: Path, line: str, target: str) -> None:
-        """Add a line to an index unless one already points at ``target``. New lines go first."""
+    def _index_add(self, index: Path, line: str, target: str) -> str | None:
+        """Add a line to an index unless one already points at ``target``. Returns the added line, or None."""
         marks = _index_marks(target)
 
         def change(text: str) -> str:
@@ -277,7 +277,7 @@ class StorageMixin:
                 return text
             return _lines_as_text(_with_line_first(lines, line))
 
-        self._edit_text(index, change)
+        return line if self._edit_text(index, change) else None
 
     def _index_swap(self, index: Path, old: str, line: str, new: str, *, below: bool = False) -> None:
         """Put ``line``, which points at ``new``, in the place of the line that points at ``old``: in one write.
@@ -388,26 +388,34 @@ class StorageMixin:
         marks = _index_marks(target)
         return next((item for item in text.split("\n") if _points_at(item, marks)), None)
 
-    def _index_remove(self, index: Path, target: str, *, told: bool = False) -> str | None:
+    def _index_remove(
+        self, index: Path, target: str, *, told: bool = False, expected_line: str | None = None
+    ) -> str | None:
         """Take the lines that point at ``target`` out of an index. Returns the first, as it was when it was taken out, or None.
 
         Told only when ``told`` is given. As it was in the text the last
         write that took it out was made from: a line the user reworded
-        meanwhile is returned as they worded it.
+        meanwhile is returned as they worded it. When ``expected_line`` is
+        given, only lines matching it verbatim are removed so concurrent user
+        edits are preserved.
         """
         marks = _index_marks(target)
         # Of each text a try made, the line it took out.
         tried: dict[str, str] = {}
         removed: list[str] = []
 
+        def _matches(item: str) -> bool:
+            return _points_at(item, marks) and (expected_line is None or item == expected_line)
+
         def change(text: str) -> str:
             if not text:
                 return text
             lines = text.split("\n")
-            gone = [item for item in lines if _points_at(item, marks)]
-            result = "\n".join(item for item in lines if not _points_at(item, marks))
-            if gone:
-                tried[result] = gone[0]
+            gone = [item for item in lines if _matches(item)]
+            if not gone:
+                return text
+            result = "\n".join(item for item in lines if not _matches(item))
+            tried[result] = gone[0]
             return result
 
         if not index.exists():
