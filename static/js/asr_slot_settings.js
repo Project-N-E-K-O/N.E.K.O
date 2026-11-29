@@ -17,7 +17,9 @@ const ASR_SLOT_DEFAULT_TRANSPORT = 'request';
 const ASR_SLOT_TRANSCRIPTIONS_PATH = '/audio/transcriptions';
 const ASR_SLOT_TEST_TIMEOUT_MS = 70000;
 
-let _asrSlotVendors = {};
+// No prototype: a saved provider named like an Object property ('constructor')
+// must read as unknown, not as a registered vendor.
+let _asrSlotVendors = Object.create(null);
 // The values the page loaded, so a save can tell whether the custom endpoint
 // moved while its saved key is still masked.
 let _asrSlotSaved = { url: '', transport: '' };
@@ -48,7 +50,7 @@ function asrSlotVendorLabel(vendor) {
     const translated = window.t ? window.t(translationKey) : '';
     if (translated && translated !== translationKey) return translated;
     const providers = typeof _assistApiProviders === 'object' && _assistApiProviders ? _assistApiProviders : {};
-    return (providers[vendor] && providers[vendor].name) || vendor;
+    return (Object.hasOwn(providers, vendor) && providers[vendor] && providers[vendor].name) || vendor;
 }
 
 // Inside a sentence: the label without its trailing note, e.g. "Qwen (recommended)" -> "Qwen".
@@ -135,7 +137,7 @@ function populateAsrSlotVendors(vendors) {
     const list = Array.isArray(vendors)
         ? vendors.filter(entry => entry && typeof entry.key === 'string' && entry.key)
         : [];
-    _asrSlotVendors = {};
+    _asrSlotVendors = Object.create(null);
     list.forEach(entry => { _asrSlotVendors[entry.key] = entry; });
     const select = asrSlotElement('asrModelProvider');
     if (!select) return;

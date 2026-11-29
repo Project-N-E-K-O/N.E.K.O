@@ -201,6 +201,24 @@ test('a half-filled draft with its key saves again until its URL changes', () =>
     assert.match(env.context.validateAsrSlotSettings(), /Key/);
 });
 
+test('an unknown provider named like an Object property is kept as it was saved', () => {
+    // The page lower-cases a saved provider, as the server does.
+    for (const provider of ['constructor', '__proto__']) {
+        const env = setup();
+        const saved = {
+            asrModelProvider: provider, asrModelTransport: 'stream',
+            asrModelUrl: 'https://x.example/v1', asrModelId: 'm1', asrModelApiKey: MASK,
+        };
+        env.context.loadAsrSlotSettings(saved);
+        env.context.populateAsrSlotVendors(VENDORS);
+        const options = env.elements.asrModelProvider.options.filter(o => o.value === provider);
+        assert.deepEqual(options.map(o => o.textContent), [provider], provider);
+        assert.equal(env.elements.asrModelUrl.readOnly, false, provider);
+        assert.equal(env.elements.asrModelApiKey.disabled, false, provider);
+        assert.deepEqual(plain(env.context.asrSlotSettingsPayload()), saved, provider);
+    }
+});
+
 test('a saved provider is matched the way the server reads it', () => {
     const env = setup();
     env.context.loadAsrSlotSettings({ asrModelProvider: ' CUSTOM ', asrModelUrl: 'lan-box:8081', asrModelId: '', asrModelApiKey: '' });
