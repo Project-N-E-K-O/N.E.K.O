@@ -6,6 +6,8 @@
 # report that no browser was found. Use Dockerfile.full for browser control.
 #
 # Build: docker build -f docker/Dockerfile -t neko:latest .
+#        Needs BuildKit (default since Docker 23, or docker buildx): the
+#        frontend stage uses FROM --platform=$BUILDPLATFORM.
 # Run:   docker run -d --name neko -p 48911:80 -p 48912:443 neko:latest
 #
 # Usage with docker-compose:
@@ -226,7 +228,7 @@ RUN cd /app && \
     if [ -n "$HTTPS_PROXY" ]; then export https_proxy=$HTTPS_PROXY; fi; \
     for attempt in 1 2 3; do \
         uv sync --frozen && break; \
-        if [ "$attempt" = 3 ]; then exit 1; fi; \
+        if [ "$attempt" = 3 ]; then echo "ERROR: uv sync failed after 3 attempts" >&2; exit 1; fi; \
         echo "uv sync failed (attempt $attempt/3), retrying in 15s"; \
         sleep 15; \
     done && \

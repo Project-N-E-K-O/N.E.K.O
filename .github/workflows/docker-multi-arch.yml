@@ -161,6 +161,9 @@ jobs:
     # Each platform builds on a native runner (arm64 on GitHub's free arm
     # runner for public repos), so nothing runs under QEMU emulation. The
     # matrix keeps the `platform` key: tag suffixes below are derived from it.
+    # ubuntu-24.04-arm is only free for public repos: on a private copy the
+    # arm64 job waits in the queue, and queue time does not count toward
+    # timeout-minutes.
     runs-on: ${{ matrix.runner }}
     # Recent successful runs took 4-14 min (arm64 still under QEMU then). The
     # cap leaves room for a cold build cache while stopping a hung build long
@@ -346,6 +349,9 @@ jobs:
     # Each platform builds on a native runner (arm64 on GitHub's free arm
     # runner for public repos), so nothing runs under QEMU emulation. The
     # matrix keeps the `platform` key: tag suffixes below are derived from it.
+    # ubuntu-24.04-arm is only free for public repos: on a private copy the
+    # arm64 job waits in the queue, and queue time does not count toward
+    # timeout-minutes.
     runs-on: ${{ matrix.runner }}
     # Recent successful runs took 4-14 min (arm64 still under QEMU then). The
     # cap leaves room for a cold build cache while stopping a hung build long
@@ -510,6 +516,9 @@ jobs:
   # ============================================================================
   create-manifests:
     needs: [calculate-version, build-standard, build-full]
+    # Standard-only steps below also check needs.build-standard.result, so a
+    # failed standard build skips just its own manifests and the full
+    # manifests are still published; the run stays red either way.
     # 手动触发 (workflow_dispatch) 时跳过仓库检查，允许 fork 构建
     if: (github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && needs.build-full.result == 'success'
     runs-on: ubuntu-latest
@@ -544,7 +553,7 @@ jobs:
           password: ${{ secrets.DOCKERHUB_TOKEN }}
 
       - name: Create and push multi-arch manifest for standard version (GHCR)
-        if: needs.build-standard.outputs.skipped != 'true'
+        if: needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -554,7 +563,7 @@ jobs:
             ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-arm64
 
       - name: Create and push multi-arch manifest for standard version (DockerHub)
-        if: needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -583,7 +592,7 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-full-linux-arm64
 
       - name: Create and push CI short tags - standard (GHCR)
-        if: needs.calculate-version.outputs.is_main_commit == 'true' && needs.build-standard.outputs.skipped != 'true'
+        if: needs.calculate-version.outputs.is_main_commit == 'true' && needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -605,7 +614,7 @@ jobs:
             ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-arm64
 
       - name: Create and push CI short tags - standard (DockerHub)
-        if: needs.calculate-version.outputs.is_main_commit == 'true' && needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: needs.calculate-version.outputs.is_main_commit == 'true' && needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -627,7 +636,7 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-full-linux-arm64
 
       - name: Create and push PR short tags - standard (GHCR)
-        if: github.event_name == 'pull_request' && needs.build-standard.outputs.skipped != 'true'
+        if: github.event_name == 'pull_request' && needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -649,7 +658,7 @@ jobs:
             ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-arm64
 
       - name: Create and push latest manifests - standard (GHCR)
-        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.build-standard.outputs.skipped != 'true'
+        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -677,7 +686,7 @@ jobs:
             ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-arm64
 
       - name: Create and push latest manifests - standard (DockerHub)
-        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.build-standard.result == 'success' && needs.build-standard.outputs.skipped != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
