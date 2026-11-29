@@ -942,23 +942,78 @@ def get_emotion_mapping(model: str = ""):
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
 
 
+async def _resolve_mmd_mapping_model(config, model_name, model_url):
+    """Resolve an exact URL from the editor's model catalog under its source root."""
+    if not isinstance(model_url, str):
+        return None
+    if model_url.startswith(MMD_USER_PATH + "/"):
+        root = config.mmd_dir
+        relative = model_url[len(MMD_USER_PATH) + 1:]
+        if relative.split("/", 1)[0].lower() in RESERVED_DIRS:
+            return None
+    elif model_url.startswith(MMD_STATIC_PATH + "/"):
+        root = config.project_root / "static" / "mmd"
+        relative = model_url[len(MMD_STATIC_PATH) + 1:]
+    elif model_url.startswith("/workshop/"):
+        item_id, _, relative = model_url[len("/workshop/"):].partition("/")
+        if not item_id.isascii() or not item_id.isdigit():
+            return None
+        result = await get_subscribed_workshop_items()
+        if not isinstance(result, dict) or not result.get("success"):
+            return None
+        folder = next((item.get("installedFolder") for item in result.get("items", [])
+                       if str(item.get("publishedFileId")) == item_id and item.get("installedFolder")), None)
+        if not folder:
+            return None
+        root = Path(folder)
+    else:
+        return None
+    path = Path(relative)
+    if (any(part in ("", ".", "..") for part in relative.split("/"))
+            or any(char in relative for char in ("\\", ":", "\x00"))
+            or path.stem != model_name or path.suffix.lower() not in ALLOWED_MODEL_EXTENSIONS):
+        return None
+    model_path, _ = await _drain_sync(lambda: safe_mmd_path(root, relative))
+    return model_path
+
+
 @router.post('/emotion_mapping')
 async def update_emotion_mapping(request: Request):
     """Update the emotion mapping configuration of an MMD model."""
     try:
         data = await request.json()
         model_name = data.get('model', '')
+        model_url = data.get('model_url')
         mapping = data.get('mapping', {})
 
-        if not model_name:
+        if not isinstance(model_name, str) or not model_name:
             return JSONResponse(status_code=400, content={"success": False, "error": "缺少模型名称"})
+        if '/' in model_name or '\\' in model_name:
+            return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型名称"})
         if not isinstance(mapping, dict):
             return JSONResponse(status_code=400, content={"success": False, "error": "映射配置格式无效"})
 
         config_mgr = get_config_manager()
-        # Body-based identifiers must pass the same availability gate as reads.
-        from services.model_workshop.runtime import require_identifier
-        await _drain_sync(lambda: require_identifier(config_mgr, 'mmd', model_name))
+        from services.model_workshop.runtime import require_identifier, snapshot_for_mutation, write_managed_json
+
+        model_path = None
+        if model_url is None:
+            # Existing clients only send the name. Preserve their managed identity check.
+            captured = await _drain_sync(lambda: require_identifier(config_mgr, 'mmd', model_name))
+        else:
+            model_path = await _resolve_mmd_mapping_model(config_mgr, model_name, model_url)
+            if model_path is None:
+                return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型路径"})
+
+            def capture_selected_model():
+                state = snapshot_for_mutation(config_mgr)
+                row = state.mutation_record_for(model_path)
+                state.require(model_path)
+                return row, _file_check(model_path)
+
+            captured, exists = await _drain_sync(capture_selected_model)
+            if not exists:
+                return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
         mmd_dir = _ensure_mmd_directory(config_mgr)
         if not mmd_dir:
             return JSONResponse(status_code=500, content={"success": False, "error": "MMD 目录创建失败"})
@@ -966,17 +1021,15 @@ async def update_emotion_mapping(request: Request):
         config_path = mmd_dir / "emotion_config"
         config_path.mkdir(parents=True, exist_ok=True)
 
-        # Path safety: reject separators to prevent traversal.
-        if '/' in model_name or '\\' in model_name:
-            return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型名称"})
         safe_name = model_name.replace('..', '_')
         config_file = config_path / f"{safe_name}.json"
 
         if not config_file.resolve().is_relative_to(config_path.resolve()):
             return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型名称"})
 
-        from services.model_workshop.runtime import write_managed_json
-        if not await _drain_sync(lambda: write_managed_json(config_mgr, config_file, mapping, kind='mmd', name=model_name)):
+        if not await _drain_sync(lambda: write_managed_json(
+            config_mgr, config_file, mapping, kind='mmd', name=model_name, model_path=model_path, captured=captured,
+        )):
             await atomic_write_json_async(config_file, mapping)
 
         logger.info(f"更新 MMD 情感映射: {safe_name}")

@@ -652,6 +652,8 @@ async def delete_vrm_model(request: Request):
             # Remove the link itself, never its target.
             target = entry
             missing = False
+        if missing and entry.is_symlink():
+            return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
         if await _delete_managed_vrm(config_mgr, target, missing=missing):
             return {"success": True, "deleted": True}
         if missing:
@@ -729,6 +731,25 @@ def _get_vrm_config_path(model_name: str, suffix: str, *, create_dir: bool) -> P
 def _get_emotion_config_path(model_name: str) -> Path | None:
     """Get the emotion config file path for a model."""
     return _get_vrm_config_path(model_name, "_emotion.json", create_dir=True)
+
+
+def _model_emotion_config_path(model_name, model_path, *, for_read=False):
+    """Use the canonical config name for aliases of a registered workshop VRM."""
+    if model_path is not None and model_path.stem != model_name:
+        from services.model_workshop.runtime import snapshot
+
+        row = snapshot(get_config_manager()).record_for(model_path)
+        if row is not None:
+            canonical = _get_emotion_config_path(Path(row["local_entrypoint"]).stem)
+            if not for_read or (canonical is not None and canonical.is_file()):
+                return canonical
+            # An older version may have saved a config under the alias alone.
+    return _get_emotion_config_path(model_name)
+
+
+def _read_emotion_config_path(model_name):
+    model_path, _ = _get_model_path(model_name)
+    return _model_emotion_config_path(model_name, model_path, for_read=True)
 
 
 def _get_physics_config_path(model_name: str) -> Path | None:
@@ -1082,7 +1103,7 @@ async def delete_vrm_model(model_name: str):
 async def get_emotion_mapping(model_name: str):
     """Get the emotion mapping configuration of a VRM model."""
     try:
-        config_path = _get_emotion_config_path(model_name)
+        config_path = await _drain_sync(lambda: _read_emotion_config_path(model_name))
 
         # Check if model_name is invalid (returns None from _get_emotion_config_path)
         if config_path is None:
@@ -1191,7 +1212,7 @@ async def update_emotion_mapping(model_name: str, request: Request):
             )
 
         # Check model existence.
-        model_path, _ = _get_model_path(model_name)
+        model_path, _ = await _drain_sync(lambda: _get_model_path(model_name))
         if not model_path:
             return JSONResponse(
                 status_code=404,
@@ -1199,7 +1220,7 @@ async def update_emotion_mapping(model_name: str, request: Request):
             )
 
         # Save configuration
-        config_path = _get_emotion_config_path(model_name)
+        config_path = await _drain_sync(lambda: _model_emotion_config_path(model_name, model_path))
         if not config_path:
             return JSONResponse(
                 status_code=500,
@@ -1253,7 +1274,7 @@ async def get_model_expressions(model_name: str):
     ]
 
     try:
-        config_path = _get_emotion_config_path(model_name)
+        config_path = await _drain_sync(lambda: _read_emotion_config_path(model_name))
         if config_path and config_path.is_file():
             mapping = await read_json_async(config_path)
             expressions = common_expressions.copy()

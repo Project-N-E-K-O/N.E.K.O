@@ -32,6 +32,15 @@ def test_read_snapshot_does_not_initialize_workshop(config):
     assert list(config.app_docs_dir.iterdir()) == []
 
 
+@pytest.mark.parametrize("kind,suffix", [("vrm", ".vrm"), ("live2d", ""), ("mmd", "")])
+def test_ordinary_upload_reserves_workshop_paths_before_initialization(config, kind, suffix):
+    target = getattr(config, kind + "_dir") / ("neko_model_" + "a" * 64 + suffix)
+    with pytest.raises(WorkshopError, match="model_workshop_install_conflict"):
+        runtime.reject_managed_upload(config, target)
+    runtime.reject_managed_upload(config, target.with_name("ordinary" + suffix))
+    assert not (config.app_docs_dir / "model_workshop").exists()
+
+
 @pytest.mark.parametrize("tag,allowed", [(0x9000001A, True), (0xA0000003, False), (0xA000000C, False)])
 def test_identity_distinguishes_cloud_placeholders_from_redirecting_reparse_points(tmp_path, monkeypatch, tag, allowed):
     from pathlib import Path

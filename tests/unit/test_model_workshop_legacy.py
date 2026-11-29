@@ -246,6 +246,66 @@ def test_same_named_external_vrm_can_save_its_mapping(legacy, tmp_path, monkeypa
     assert json.loads(vrm_router._get_emotion_config_path(name).read_text()) == {"happy": ["smile"]}
 
 
+def test_vrm_alias_reads_and_writes_the_managed_emotion_config(legacy, tmp_path):
+    client, config, service = legacy
+    package, _ = bundle_path(tmp_path, "vrm")
+    row = install(service, package)["result"]
+    target = service.paths.root / row["target"]
+    alias = config.vrm_dir / "alias.vrm"
+    try:
+        alias.symlink_to(target.name)
+    except OSError as exc:
+        pytest.skip(f"symlinks unavailable: {exc}")
+
+    old_config = vrm_router._get_emotion_config_path("alias")
+    old_config.write_text('{"happy":["previous"]}')
+    base = "/api/model/vrm/emotion_mapping/"
+    assert client.get(base + "alias").json()["config"] == {"happy": ["previous"]}
+
+    mapping = {"happy": ["alias_smile"]}
+    response = client.post(base + "alias", json=mapping)
+    assert response.status_code == 200, response.text
+    assert json.loads(old_config.read_text()) == {"happy": ["previous"]}
+    assert json.loads(vrm_router._get_emotion_config_path(target.stem).read_text()) == mapping
+    assert client.get(base + "alias").json()["config"] == mapping
+    assert client.get(base + target.stem).json()["config"] == mapping
+
+    target.unlink()
+    response = client.request("DELETE", "/api/model/vrm/model", json={"url": "/user_vrm/alias.vrm"})
+    assert response.status_code == 404, response.text
+    assert alias.is_symlink()
+    assert row["package_sha256"] in service.installer.registry.load()
+
+
+@pytest.mark.parametrize("source", ["builtin", "steam"])
+def test_same_named_external_mmd_mapping_uses_selected_model_url(legacy, tmp_path, monkeypatch, source):
+    client, config, _ = legacy
+    name = f"neko_model_{'a' * 64}"
+    if source == "builtin":
+        directory = config.project_root / "static" / "mmd"
+        url_prefix = "/static/mmd"
+    else:
+        directory = tmp_path / "steam"
+        directory.mkdir()
+        url_prefix = "/workshop/123"
+        items = {"success": True, "items": [{"publishedFileId": 123, "installedFolder": str(directory)}]}
+        monkeypatch.setattr(mmd_router, "get_subscribed_workshop_items", AsyncMock(return_value=items))
+    filename = name + ".pmx"
+    (directory / filename).write_bytes(b"ordinary MMD")
+    mapping = {"happy": ["smile"]}
+    route = "/api/model/mmd/emotion_mapping"
+    response = client.post(route, json={"model": name, "model_url": f"{url_prefix}/{filename}", "mapping": mapping})
+    assert response.status_code == 200, response.text
+    saved = config.mmd_dir / "emotion_config" / (name + ".json")
+    assert json.loads(saved.read_text()) == mapping
+
+    retired_url = f"/user_mmd/{name}/{filename}"
+    response = client.post(route, json={"model": name, "model_url": retired_url, "mapping": {}})
+    assert response.status_code == 409, response.text
+    assert response.json()["error_code"] == "model_workshop_unavailable"
+    assert json.loads(saved.read_text()) == mapping
+
+
 def test_vrm_old_delete_after_steam_wait_cannot_delete_new_attempt_or_mapping(
     legacy, tmp_path, monkeypatch
 ):

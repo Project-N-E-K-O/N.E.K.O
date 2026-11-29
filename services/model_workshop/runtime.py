@@ -484,6 +484,8 @@ def remove_managed_model(config, captured, auxiliary=None):
                     sync_directory(service.paths.private)
                     return dict(success=True, deleted=True)
             except (OSError, WorkshopError):
+                # The registry could not be confirmed durable. Report the
+                # original failure through the delete result below.
                 pass
             raise WorkshopError("model_workshop_delete_partial") from exc
         except WorkshopError as exc:
