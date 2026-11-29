@@ -1203,3 +1203,54 @@ async def test_recalled_into_a_new_session_it_works_where_its_files_are_by_now(h
     await _age(host, host.member, LIFETIME)
     recalled = await host.recall(host.member)
     assert recalled["anew"] and (await host.ledger.get_session(recalled["session_id"])).workdir == before
+
+
+async def test_what_was_worked_on_in_a_session_is_not_gone_on_with_once_its_task_agent_was_dismissed_or_left(ledger):
+    member = await _member(ledger)
+    done = await _job(ledger, member)
+    # A copy the host made to carry a commission on in, and one made by other means.
+    carried = await ledger.create_session(name="carried", lanlan_name="Lan", kind="fork", project="Shop", forked_from=member.id)
+    beside = await _job(ledger, carried, "what does the cart cost")
+    await ledger.append_event(beside.id, "carried_on_in_copy", {"session_id": carried.id})
+    other = await ledger.create_session(name="other copy", lanlan_name="Lan", kind="fork", project="Shop", forked_from=member.id)
+    assert await ledger.carried_on_in(carried.id) and not await ledger.carried_on_in(other.id)
+    for session in (member, carried, other):
+        assert await ledger.goes_on_in(session.id)
+    assert not await ledger.goes_on_in(None) and not await ledger.goes_on_in("nobody")
+
+    await ledger.dismiss_agent(member.id)
+    # The copy is alive as ever; what follows the commission carried on in it would be the member's.
+    assert await ledger.session_alive(await ledger.get_session(carried.id))
+    assert not await ledger.goes_on_in(member.id) and not await ledger.goes_on_in(carried.id)
+    # (Not one that is not moved out of the copy, nor what was worked on in a copy made by other means.)
+    assert await ledger.goes_on_in(carried.id, out_of_copy=False) and await ledger.goes_on_in(other.id)
+    # Nor while a commission filed in it a moment before is seen through there.
+    seen = await _job(ledger, member, "one more", status="working")
+    assert await ledger.session_alive(await ledger.get_session(member.id))
+    assert not await ledger.goes_on_in(member.id) and not await ledger.goes_on_in(carried.id)
+    await ledger.transition(seen.id, "done")
+
+    await ledger.recall_agent(member.id)
+    assert await ledger.goes_on_in(member.id) and await ledger.goes_on_in(carried.id)
+    # Recalled into another session, the one it left is gone on with in nothing.
+    await ledger.dismiss_agent(member.id)
+    into = {"kind": "line", "project": "Blog", "workdir": None, "seat": ""}
+    with pytest.raises(ValueError, match="seat"):
+        await ledger.recall_agent(member.id, into=into, seat="tree")
+    made, _, _ = await ledger.recall_agent(member.id, into=into)
+    assert await ledger.goes_on_in(made.id)
+    assert not await ledger.goes_on_in(member.id) and not await ledger.goes_on_in(carried.id)
+    assert done.session_id == member.id
+
+
+async def test_it_is_recalled_where_the_record_has_it_working_when_where_that_is_by_now_cannot_be_looked_up(hosts, tmp_path):
+    host = await _shop(hosts, tmp_path)
+    before = (await host.ledger.get_session(host.member)).workdir
+    await _age(host, host.member, LIFETIME)
+
+    def unreadable(_session: Any) -> Any:
+        raise PermissionError("the data folder cannot be read")
+
+    host.task_agents._session_dir_of = unreadable
+    recalled = await host.recall(host.member)
+    assert recalled["anew"] and (await host.ledger.get_session(recalled["session_id"])).workdir == before

@@ -2370,3 +2370,29 @@ async def test_a_commission_stuck_in_its_copy_is_not_taken_up_in_a_session_whose
     await host.recall(first.session_id)
     assert await host.task_agents.tell(second.id, "look under data/")
     assert (await wait_status(host, second.id, "done")).session_id == first.session_id
+
+
+async def test_what_follows_a_commission_done_in_a_copy_is_not_its_dismissed_members(hosts, tmp_path, monkeypatch):
+    release, wait = _gate()
+    decisions = FakeDecisionLLM()
+    decisions.side = [{"side_question": True}]
+    scripts = {
+        EXPORT: ScriptedLLM([[wait, *_report("export added")]]),
+        FILES: ScriptedLLM([_report("tables.py")]),
+    }
+    host = _host(hosts, tmp_path, scripts, decision_llm=decisions)
+    first = await _export_at_work(host, scripts)
+    main = await host.ledger.get_session(first.session_id)
+    answered = await wait_status(host, (await _dispatch(host, FILES)).id, "done")
+    assert (await host.ledger.get_session(answered.session_id)).forked_from == main.id
+    release.set()
+    await wait_status(host, first.id, "done")
+    # Both over, in a session and in its copy: either can be followed up.
+    assert {item.id for item in await host.brain._recently_over("Lan")} == {first.id, answered.id}
+
+    assert (await host.dismiss(main.id))["changed"]
+    # What follows the one done in the copy would be moved to the member's session, which takes
+    # no work: neither is gone on with, and what is said next is work of its own.
+    assert await host.brain._recently_over("Lan") == []
+    await host.recall(main.id)
+    assert {item.id for item in await host.brain._recently_over("Lan")} == {first.id, answered.id}

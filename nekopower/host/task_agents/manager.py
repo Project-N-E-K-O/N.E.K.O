@@ -4320,29 +4320,13 @@ class TaskAgentManager(
             # has ended (a session of one commission, over for long), which
             # nothing is given to any more. What was said is then work of
             # its own, as for a commission that was done.
-            if commission.session_id:
-                place = await self._ledger.get_session(commission.session_id)
-                if (
-                    place is not None
-                    and place.kind == "fork"
-                    and place.forked_from
-                    and _carried_on(commission)
-                    and await self._ledger.carried_on_in(place.id)
-                ):
-                    # One that ended in a copy it was carried on in is taken up in the session
-                    # the copy was made of (``_back_from_copy``): whether that one takes work is
-                    # what is asked. (A copy is no task agent's own, and always does: asked of
-                    # the copy, one whose task agent was dismissed or left would be started.)
-                    place = await self._ledger.get_session(place.forked_from)
-                if not await self._ledger.session_alive(place):
-                    return False
-                agent = await self._ledger.agent_of(place.id) if place is not None else None
-                if agent is not None and (agent.session_id != place.id or agent.dismissed_at is not None):
-                    # Its task agent was dismissed, or works in another session by now, and what
-                    # keeps the session alive is a commission filed in it a moment before that,
-                    # which is seen through (``Ledger.session_alive``). Nothing more is taken up
-                    # in it.
-                    return False
+            # (Asked of the session it would be taken up in, which for one that ended in a copy
+            # it was carried on in is the session the copy was made of, ``_back_from_copy``; and
+            # of that one's task agent, which may have been dismissed: ``Ledger.goes_on_in``.)
+            if commission.session_id and not await self._ledger.goes_on_in(
+                commission.session_id, out_of_copy=_carried_on(commission)
+            ):
+                return False
             if still_wanted is not None and not still_wanted():
                 return False
             called_off = self._called_off(commission_id)

@@ -3511,6 +3511,36 @@ class Ledger:
 
         return await self.run(work)
 
+    async def goes_on_in(self, session_id: str | None, *, out_of_copy: bool = True) -> bool:
+        """Whether what was worked on in a session is gone on with there: taken up again, or followed up.
+
+        More than that the session is alive (``session_alive``), in two
+        ways. What follows a commission that was carried on in a copy
+        the host made for it is the session's the copy was made of
+        (``TaskAgentManager._out_of_copy``, ``_back_from_copy``), so it
+        is that session that is asked: a copy is no task agent's own,
+        and is alive whatever became of the task agent it is a copy of.
+        ``out_of_copy`` says that the commission is of the kind that is
+        moved so (hers, and not one a task agent started or was asked).
+        And a session whose task agent was dismissed, or works in
+        another by now, is gone on with in nothing, also while a
+        commission filed in it a moment before that is seen through
+        there and keeps it alive. False for no session.
+        """
+        place = await self.get_session(session_id) if session_id else None
+        if (
+            out_of_copy
+            and place is not None
+            and place.kind == "fork"
+            and place.forked_from
+            and await self.carried_on_in(place.id)
+        ):
+            place = await self.get_session(place.forked_from)
+        if place is None or not await self.session_alive(place):
+            return False
+        agent = await self.agent_of(place.id)
+        return agent is None or (agent.session_id == place.id and agent.dismissed_at is None)
+
     # -- task agents that last ---------------------------------------------
 
     @staticmethod
@@ -3736,6 +3766,9 @@ class Ledger:
                 raise ValueError(f"unknown kind of a recalled task agent's session {given.get('kind')!r}")
         if seat is not None and seat not in SEATS:
             raise ValueError(f"unknown seat of a recalled task agent's session {seat!r}")
+        if seat is not None and given is not None:
+            # (The seat of a new session is among what it is given.)
+            raise ValueError("a seat is for the session a recalled task agent goes on in, not for a new one")
         lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
 
         def work(conn: sqlite3.Connection) -> tuple[Session | None, Agent | None, bool]:

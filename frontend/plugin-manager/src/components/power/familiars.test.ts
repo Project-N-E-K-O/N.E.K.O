@@ -1220,4 +1220,23 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     await flush()
     expect(read()).toBe(first + 2)
   })
+
+  it('opens the dialog of a familiar with nothing in it, though one closed before was not taken since', async () => {
+    let refuse: (reason: unknown) => void = () => {}
+    api.dismissFamiliar.mockReturnValue(new Promise((_resolve, reject) => { refuse = reject }))
+    const other = member({ id: 's3', name: 'Ledger tool/other', agent_id: 's3' })
+    const { state } = await show([card(), member(), other])
+    await click(byTest('familiar-dismiss'))
+    await click(byTest('familiar-dismiss-confirm'))
+    // Another is chosen, and then this one again: its dialog was closed with that.
+    state.props = { ...state.props, selectedId: 's3' }
+    await flush()
+    state.props = { ...state.props, selectedId: 's2' }
+    await flush()
+    refuse(refusal('at_work', {}, 409))
+    await flush()
+    await click(byTest('familiar-dismiss'))
+    expect(byTest('familiar-dismiss-confirm')).toBeTruthy()
+    expect(byTest('dismiss-error')).toBeNull()
+  })
 })

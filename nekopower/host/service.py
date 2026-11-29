@@ -1811,7 +1811,11 @@ class NekoPowerHost:
                 # would be opened where the files used to be. (A directory elsewhere, a project
                 # of the user's, is where it was, and is written as it was.)
                 tasks = self.task_agents
-                found = await asyncio.to_thread(lambda: tasks._workdir_of(kept, tasks._session_dir_of(kept)))
+                try:
+                    found = await asyncio.to_thread(lambda: tasks._workdir_of(kept, tasks._session_dir_of(kept)))
+                except Exception:  # noqa: BLE001 - recalled all the same, where the record has it working
+                    logger.warning("where session %s works by now could not be looked up", kept.id, exc_info=True)
+                    found = kept.workdir
                 if Path(found) != Path(kept.workdir):
                     workdir = str(found)
             into = (

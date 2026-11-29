@@ -459,9 +459,10 @@ async function dismiss() {
   }
   const took = await act('dismiss', () => dismissFamiliar(card.id), t('power.space.familiars.dismissed', { name: card.name }), words)
   if (!took) {
-    // In the dialog of the one that was to be dismissed: another may be chosen by now, and its
-    // dialog says nothing of this one.
-    if (props.selectedId === card.id) dismissError.value = error.value
+    // In the dialog of the one that was to be dismissed, while it is open: another may be
+    // chosen by now, whose dialog says nothing of this one; and a dialog that was closed
+    // meanwhile (another was chosen, and then this one again) is opened anew with nothing in it.
+    if (props.selectedId === card.id && dismissing.value) dismissError.value = error.value
     return
   }
   dismissing.value = false
