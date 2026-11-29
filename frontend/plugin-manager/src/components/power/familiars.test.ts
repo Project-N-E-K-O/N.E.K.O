@@ -1116,4 +1116,34 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     await flush()
     expect(api.getLibrary.mock.calls).toEqual([['Blog', 0, 50]])
   })
+
+  it('says that one takes work already where recalling it changed nothing', async () => {
+    api.getLibrary.mockResolvedValue({ familiars: [shelved()], total: 1 })
+    // (Recalled from another page meanwhile.)
+    api.recallFamiliar.mockResolvedValue({ session_id: 's7', agent_id: 's7', was: 's7', project: 'Ledger tool', changed: false, anew: false })
+    const { container } = await mount(LibraryPane, { project: 'Ledger tool' })
+    await click(container.querySelector('[data-testid="library-recall"]'))
+    await click(byTest('recall-confirm'))
+    expect(byTest('library-said')?.textContent).toContain('"Ledger tool/old" already takes work')
+    expect(byTest('library-said')?.textContent).not.toContain('is back')
+  })
+
+  it('reads what a familiar has done anew when it was in use between two readings of the board', async () => {
+    vi.useFakeTimers()
+    api.getResume.mockResolvedValue(resume())
+    const idle = (last: number) => member({ last_active_at: last })
+    const { container } = await show([card(), idle(100)])
+    await click(container.querySelector('[data-view="resume"]'))
+    expect(api.getResume).toHaveBeenCalledTimes(1)
+    // The board moved on with nothing of this one changed: not read again.
+    api.getProjectBoard.mockResolvedValue(boardOf([card(), idle(100)], 'r2'))
+    await vi.advanceTimersByTimeAsync(2100)
+    await flush()
+    expect(api.getResume).toHaveBeenCalledTimes(1)
+    // A commission of it began and was over meanwhile: nothing in hand, as before, and read again.
+    api.getProjectBoard.mockResolvedValue(boardOf([card(), idle(250)], 'r3'))
+    await vi.advanceTimersByTimeAsync(2100)
+    await flush()
+    expect(api.getResume).toHaveBeenCalledTimes(2)
+  })
 })

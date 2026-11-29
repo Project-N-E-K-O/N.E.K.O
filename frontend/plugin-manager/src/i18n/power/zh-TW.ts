@@ -464,6 +464,7 @@ const messages: PowerMessages = {
       recallMoves: '它會成為那個專案的成員，開一段新的對話；原來的對話留在原處，只能看。',
       recalled: '「{name}」回來了，接著原來的對話。',
       recalledAnew: '「{name}」回來了，開了一段新的對話。',
+      recalledAlready: '「{name}」已經在崗了，不用再調。',
       more: '再看一些',
     },
     resume: {

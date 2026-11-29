@@ -120,10 +120,12 @@
         >{{ t(`power.space.familiars.views.${name}`) }}</button>
       </div>
       <TranscriptPane v-if="view === 'talk'" :session-id="selected.id" />
-      <!-- Read again whenever the board says it used more, not only when what it has in hand changes. -->
+      <!-- Read again whenever the board says it used more, not only when what it has in hand changes.
+           (When it was last in use as well: a commission that began and was over between two
+           readings of the board leaves it with nothing in hand, as it was before.) -->
       <ResumePane
         v-else-if="view === 'resume'" :session-id="selected.id"
-        :refresh="`${selected.commission?.id}:${selected.state}:${selected.preset}`"
+        :refresh="`${selected.commission?.id}:${selected.state}:${selected.preset}:${selected.last_active_at ?? ''}`"
       />
       <UsagePane
         v-else-if="view === 'usage'" :session-id="selected.id"

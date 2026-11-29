@@ -173,7 +173,9 @@ async function recall() {
       return
     }
     recalling.value = false
-    said.value = t(answer.anew ? 'power.space.library.recalledAnew' : 'power.space.library.recalled', { name: item.name })
+    // (It took work as it stood, recalled from elsewhere meanwhile: nothing came back just now.)
+    const came = !answer.changed ? 'recalledAlready' : answer.anew ? 'recalledAnew' : 'recalled'
+    said.value = t(`power.space.library.${came}`, { name: item.name })
     await load()
     // Into another project it is not among the familiars shown here; nor is it once another
     // project is shown, which may be so by the time the list was read again.

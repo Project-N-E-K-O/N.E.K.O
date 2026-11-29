@@ -471,6 +471,7 @@ const messages = {
       recallMoves: 'It becomes a member of that project and begins a new conversation; the one it had stays where it was, to be read only.',
       recalled: '"{name}" is back, in the conversation it had.',
       recalledAnew: '"{name}" is back, in a new conversation.',
+      recalledAlready: '"{name}" already takes work; there was nothing to recall.',
       more: 'Show more',
     },
     resume: {

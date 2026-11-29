@@ -547,11 +547,14 @@ class Board:
         lifetime = settings.SESSION_SINGLE_LIFETIME_DAYS * 86400.0
 
         def shelved(session: Session) -> str:
-            # (With something under way in it, it is at that: ``Ledger.session_alive``.)
             agent = rows.agents.get(session.agent_id or "")
-            if agent is None or session.id in rows.in_hand:
+            if agent is None:
                 return ""
-            return agent.shelved(session, now, lifetime)
+            # With something under way in it, it is at that, however long it was out of use
+            # before (``Ledger.session_alive``). One the user dismissed is dismissed all the
+            # same, and takes nothing more once this is over: nobody is offered to dismiss it
+            # a second time.
+            return agent.shelved(session, now, float("inf") if session.id in rows.in_hand else lifetime)
 
         def card(session: Session) -> dict[str, Any]:
             commission = rows.in_hand.get(session.id)

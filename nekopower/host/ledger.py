@@ -3687,7 +3687,8 @@ class Ledger:
         return await self.run(work)
 
     async def recall_agent(
-        self, session_id: str, *, by: str = "user", into: dict[str, Any] | None = None, now: float | None = None
+        self, session_id: str, *, by: str = "user", into: dict[str, Any] | None = None, now: float | None = None,
+        seat: str | None = None,
     ) -> tuple[Session | None, Agent | None, bool]:
         """Recall a shelved task agent: it takes work again. Returns the session it works in, itself, and whether it was recalled.
 
@@ -3704,7 +3705,11 @@ class Ledger:
         one it had stays on record as it is and takes no more work
         (under another name: the task agent's goes with it). ``into``
         are columns of the new session: ``kind``, ``project``,
-        ``workdir`` and ``seat``. Its card, with who wrote each line,
+        ``workdir``, ``seat`` and ``parent_id`` (the leader that made
+        it, where it stays that leader's member). ``seat`` is the seat
+        the session it goes on in has from here on, where that is
+        another than it had (``SEATS``): the project's directory may be
+        another member's by now. Its card, with who wrote each line,
         and its preset go with it; which model it is sent to is for
         whoever calls this to settle anew. Raises
         ``ValueError("tree_not_landed")`` then while a git worktree of
@@ -3724,11 +3729,13 @@ class Ledger:
             raise ValueError(f"unknown recaller of a task agent {by!r}")
         given = dict(into) if into is not None else None
         if given is not None:
-            unknown = set(given) - {"kind", "project", "workdir", "seat"}
+            unknown = set(given) - {"kind", "project", "workdir", "seat", "parent_id"}
             if unknown:
                 raise ValueError(f"not what a recalled task agent's session is given: {sorted(unknown)}")
             if given.get("kind") not in SHELVED_KINDS:
                 raise ValueError(f"unknown kind of a recalled task agent's session {given.get('kind')!r}")
+        if seat is not None and seat not in SEATS:
+            raise ValueError(f"unknown seat of a recalled task agent's session {seat!r}")
         lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
 
         def work(conn: sqlite3.Connection) -> tuple[Session | None, Agent | None, bool]:
@@ -3750,6 +3757,9 @@ class Ledger:
                 self._event_of_session(
                     conn, session.id, "recalled", {"session": session.id, "to": session.id, "project": session.project, "by": by}
                 )
+                if seat is not None:
+                    conn.execute("UPDATE sessions SET seat = ? WHERE id = ?", (seat, session.id))
+                    session = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session.id,)).fetchone())
                 return session, _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (agent.id,)).fetchone()), True
             # (Nothing is under way in the session itself: looked at above.)
             if self._under_way_in(conn, session.id, copies=True):
@@ -3774,6 +3784,7 @@ class Ledger:
                     "project": given.get("project"),
                     "workdir": given.get("workdir"),
                     "seat": given.get("seat") or "",
+                    "parent_id": given.get("parent_id"),
                     "preset": session.preset,
                     "agent_id": agent.id,
                     "created_at": at,
@@ -3805,7 +3816,9 @@ class Ledger:
         Hers, over (``ENDED_STATUSES``), in any of its sessions and the
         copies made of them: what it is told of itself where it starts
         in a conversation that holds nothing of them. ``skip`` is a
-        commission left out (the one that starts).
+        commission left out (the one that starts). One that was over
+        before it was begun (stopped as it waited, or never started) is
+        none it did, and is left out.
         """
         if limit <= 0:
             return []
@@ -3816,7 +3829,7 @@ class Ledger:
                 return []
             rows = conn.execute(
                 self._SESSIONS_OF_AGENT + "SELECT c.* FROM commissions c WHERE c.session_id IN (SELECT id FROM mine) "
-                f"AND c.parent_id IS NULL AND c.id != ? AND c.status IN ({_ENDED_MARKS}) "
+                f"AND c.parent_id IS NULL AND c.id != ? AND c.status IN ({_ENDED_MARKS}) AND c.started_at IS NOT NULL "
                 "ORDER BY COALESCE(c.ended_at, c.updated_at) DESC, c.rowid DESC LIMIT ?",
                 (owner["agent_id"], skip, *sorted(ENDED_STATUSES), int(limit)),
             ).fetchall()

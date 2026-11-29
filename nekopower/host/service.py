@@ -1758,6 +1758,9 @@ class NekoPowerHost:
             moving = project is not None and project != here
             member_of = project if moving else here
             workdir, seat = kept.workdir, kept.seat
+            # The leader that made it, where it stays that leader's member: a member made as
+            # one that only reads is asked about by that (``_ask_about_member``).
+            made_by = None if moving else kept.parent_id
             if member_of is not None:
                 known = {item.name: item for item in await self.space.list_projects(include_archived=False)}
                 if member_of not in known:
@@ -1782,6 +1785,19 @@ class NekoPowerHost:
                         raise ValueError("bad_preset") from None
                     workdir = known[member_of].workdir
                     seat = await self.task_agents.seat_of_new_member(member_of) if resolved.changes_files else ""
+                elif kept.seat == "":
+                    # Where it was, in the project's directory: that may be another member's by
+                    # now, one added while this one took no work (``seat_of_new_member`` counts
+                    # those that do), and the two would wait for each other there. Chosen anew,
+                    # as for a member whose kind is changed (``change_duty``).
+                    try:
+                        writes = bool(
+                            (await asyncio.to_thread(self.task_agents.templates.resolve, kept.preset, member_of)).changes_files
+                        )
+                    except Exception:  # noqa: BLE001 - one whose preset cannot be read counts as one that changes files
+                        writes = True
+                    if writes:
+                        seat = await self.task_agents.seat_of_new_member(member_of, but=kept.id)
             # In use not long ago, it goes on in the session it has (dismissed, and recalled
             # before it would have been shelved anyway): what was said there is at hand. Longer
             # ago, a new one: nothing of that is cached with the model's provider any more, and
@@ -1790,11 +1806,13 @@ class NekoPowerHost:
             anew = moving or self.ledger._clock() - kept.last_active_at >= lifetime
             into = (
                 {"kind": "line" if member_of is not None else "single", "project": member_of if member_of is not None else kept.project,
-                 "workdir": workdir, "seat": seat}
+                 "workdir": workdir, "seat": seat, "parent_id": made_by}
                 if anew
                 else None
             )
-            session, agent, changed = await self.ledger.recall_agent(kept.id, by="user", into=into)
+            session, agent, changed = await self.ledger.recall_agent(
+                kept.id, by="user", into=into, seat=seat if into is None and seat != kept.seat else None
+            )
         if session is None or agent is None:
             raise LookupError(session_id)
         made = session.id != kept.id

@@ -464,6 +464,7 @@ const messages: PowerMessages = {
       recallMoves: '그 프로젝트의 멤버가 되어 새 대화를 시작해요. 원래 대화는 원래 자리에 남고 읽기만 할 수 있어요.',
       recalled: '"{name}"이(가) 돌아왔어요. 원래 대화를 이어가요.',
       recalledAnew: '"{name}"이(가) 돌아왔어요. 새 대화를 시작해요.',
+      recalledAlready: '"{name}"은(는) 이미 일을 받고 있어요. 다시 부를 필요가 없어요.',
       more: '더 보기',
     },
     resume: {

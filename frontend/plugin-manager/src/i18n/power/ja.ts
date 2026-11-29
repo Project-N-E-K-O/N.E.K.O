@@ -464,6 +464,7 @@ const messages: PowerMessages = {
       recallMoves: 'そのプロジェクトのメンバーになり、新しい会話を始めます。元の会話は元の場所に残り、閲覧のみできます。',
       recalled: '「{name}」が戻りました。元の会話を続けます。',
       recalledAnew: '「{name}」が戻りました。新しい会話を始めます。',
+      recalledAlready: '「{name}」はすでに仕事を受けています。呼び戻す必要はありません。',
       more: 'もっと見る',
     },
     resume: {

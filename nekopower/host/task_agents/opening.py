@@ -291,7 +291,13 @@ class OpeningMixin:
             return "\n".join(part for part in (name, card, finished) if part)
 
         # (Counting tokens takes a while: off the loop, as what a page is shortened for.)
-        body = await asyncio.to_thread(put_together)
+        try:
+            body = await asyncio.to_thread(put_together)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("what the task agent of session %s is told of itself could not be put together", session.id, exc_info=True)
+            return ""
         nonce = secrets.token_hex(8)
         return words.frame(words.AGENT_PAST_NOTICE.format(nonce=nonce), body, nonce)
 

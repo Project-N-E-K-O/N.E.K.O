@@ -464,6 +464,7 @@ const messages: PowerMessages = {
       recallMoves: 'Ele vira membro desse projeto e começa uma conversa nova; a que tinha fica onde estava, só para leitura.',
       recalled: '“{name}” voltou, na conversa que tinha.',
       recalledAnew: '“{name}” voltou, em uma conversa nova.',
+      recalledAlready: '“{name}” já está pegando trabalho; não havia nada a chamar de volta.',
       more: 'Ver mais',
     },
     resume: {

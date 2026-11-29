@@ -1104,3 +1104,82 @@ async def test_where_its_card_is_long_the_commissions_it_finished_are_what_is_ke
     )
     assert [line for line in lines if line.startswith("- ")] == [whole]
     assert any(line.startswith("Known as: t t") for line in lines) and any(line.startswith("Takes: word") for line in lines)
+
+
+async def test_recalled_where_it_was_a_member_does_not_share_the_directory_with_one_added_meanwhile(hosts, tmp_path):
+    host = await _shop(hosts, tmp_path)
+    assert (await host.ledger.get_session(host.member)).seat == ""
+    await host.dismiss(host.member)
+    # Added while it took no work: the project's directory is that one's.
+    added = await host.open_member("Lan", "Shop site")
+    assert (await host.ledger.get_session(added["session_id"])).seat == ""
+
+    # Going on in the session it has, it has a worktree made for each commission from here on.
+    recalled = await host.recall(host.member)
+    assert (recalled["changed"], recalled["anew"]) == (True, False)
+    assert (await host.ledger.get_session(host.member)).seat == "tree"
+
+    # And so it does in a new session, long out of use.
+    await host.ledger.update_session(host.member, seat="")
+    await host.dismiss(host.member)
+    await _age(host, host.member, LIFETIME)
+    recalled = await host.recall(host.member)
+    assert recalled["anew"] and (await host.ledger.get_session(recalled["session_id"])).seat == "tree"
+    # With nobody else in the directory it works there as before.
+    await host.dismiss(added["session_id"])
+    await host.dismiss(recalled["session_id"])
+    await host.ledger.update_session(recalled["session_id"], seat="")
+    again = await host.recall(recalled["session_id"])
+    assert (await host.ledger.get_session(again["session_id"])).seat == ""
+
+
+async def test_a_member_its_leader_made_as_one_that_reads_is_still_that_in_the_session_it_is_recalled_into(hosts, tmp_path):
+    host = await _shop(hosts, tmp_path)
+    leader, _ = await host.ledger.project_session("Lan", "Shop site")
+    reader = await host.ledger.create_session(
+        name="Shop site/reader", lanlan_name="Lan", kind="line", project="Shop site", seat="reads", parent_id=leader.id,
+        workdir=str(host.workdir),
+    )
+    await _age(host, reader.id, LIFETIME)
+    recalled = await host.recall(reader.id)
+    made = await host.ledger.get_session(recalled["session_id"])
+    # What it is asked about by, should it start with tools that change files (``_ask_about_member``).
+    assert recalled["anew"] and (made.kind, made.seat, made.parent_id) == ("line", "reads", leader.id)
+
+
+async def test_one_dismissed_with_something_still_under_way_is_on_the_board_as_dismissed(hosts, tmp_path):
+    host = await _shop(hosts, tmp_path)
+    await host.dismiss(host.member)
+    commission = await _job(host.ledger, await host.ledger.get_session(host.member), status="working")
+    card = (await host.board())["projects"][0]["members"][0]
+    assert (card["id"], card["shelved"], card["commission"]["id"]) == (host.member, "dismissed", commission.id)
+    # One that was only long out of use is at what it has in hand, and is not shelved.
+    await host.ledger.transition(commission.id, "done")
+    await host.recall(host.member)
+    await host.ledger.run(lambda conn: conn.execute("UPDATE agents SET recalled_at = NULL WHERE id = ?", (host.member,)))
+    await _age(host, host.member, 2 * LIFETIME)
+    assert (await host.board())["projects"][0]["members"][0]["shelved"] == "idle"
+    await _job(host.ledger, await host.ledger.get_session(host.member), status="working")
+    assert (await host.board())["projects"][0]["members"][0]["shelved"] == ""
+
+
+async def test_what_was_over_before_it_was_begun_is_not_what_a_task_agent_is_told_it_did(ledger):
+    member = await _member(ledger)
+    never = await _job(ledger, member, "never begun", status="queued")
+    await ledger.transition(never.id, "cancelled")
+    assert await ledger.past_of(member.id, limit=3) == []
+    done = await _job(ledger, member)
+    assert [item.id for item in await ledger.past_of(member.id, limit=3)] == [done.id]
+
+
+async def test_it_starts_without_being_told_who_it_is_where_that_cannot_be_put_together(ledger, monkeypatch):
+    member = await _member(ledger)
+    await _job(ledger, member)
+    now = await _job(ledger, member, "now", status="queued")
+    assert await _opens(ledger)._past_said(now, await ledger.get_session(member.id))
+
+    def broken(*_given: Any, **_more: Any) -> int:
+        raise RuntimeError("no tokenizer")
+
+    monkeypatch.setattr("utils.tokenize.count_tokens", broken)
+    assert await _opens(ledger)._past_said(now, await ledger.get_session(member.id)) == ""
