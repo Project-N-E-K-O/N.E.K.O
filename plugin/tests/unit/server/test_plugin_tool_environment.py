@@ -12,6 +12,7 @@ import os
 import subprocess
 import sys
 import threading
+import time
 from contextlib import contextmanager
 from pathlib import Path
 
@@ -191,7 +192,7 @@ def test_packaged_ready_uses_the_venv_with_the_shared_runtime_env(monkeypatch, t
 
 
 class _FakeLayer:
-    """prepare_tool_runtime() and run_cli() of a packaged build."""
+    """ensure_tool_runtime() and run_cli() of a packaged build."""
 
     def __init__(self, monkeypatch, tmp_path):
         self.runtime_calls: list[dict] = []
@@ -203,8 +204,14 @@ class _FakeLayer:
         self.before_return: threading.Event | None = None
         self.runtime = ToolRuntime(PYTHON, UV, {"RUNTIME": "1"}, tmp_path / "tools", True)
         self._monkeypatch = monkeypatch
-        monkeypatch.setattr(tools, "prepare_tool_runtime", self.prepare)
+        monkeypatch.setattr(tools, "ensure_tool_runtime", self.ensure)
         monkeypatch.setattr(tools, "run_cli", self.run_cli)
+
+    async def ensure(self, *, timeout, progress):
+        # The real one runs prepare_tool_runtime() on a thread of its own.
+        return await asyncio.to_thread(
+            self.prepare, cancel=threading.Event(), deadline=time.monotonic() + timeout, progress=progress,
+        )
 
     def prepare(self, *, cancel, deadline, progress):
         self.runtime_calls.append({"cancel": cancel, "deadline": deadline})
@@ -286,7 +293,7 @@ async def test_preparation_does_not_inherit_the_request_wait_budget(monkeypatch,
         seen.append(operation_lock._OPERATION_WAIT_BUDGET.get())
         return prepare(**kwargs)
 
-    monkeypatch.setattr(tools, "prepare_tool_runtime", recording_prepare)
+    monkeypatch.setattr(layer, "prepare", recording_prepare)
     with operation_lock.bounded_operation_wait(20):
         await tools.start_tool_environment_preparation()
     await tools._preparation_task

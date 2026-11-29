@@ -738,7 +738,12 @@ def test_powershell_candidates_prefer_version_seven() -> None:
     assert argv[1:5] == ["-NoLogo", "-NoProfile", "-NonInteractive", "-Command"]
     assert argv[5].startswith("[Console]::OutputEncoding = [System.Text.UTF8Encoding]::new($false); ")
     assert argv[5].endswith("Get-Date")
-    assert shell.ENV_OVERRIDES == {"NO_COLOR": "1", "PAGER": "cat", "GIT_PAGER": "cat"}
+    assert shell.ENV_OVERRIDES == {
+        "NO_COLOR": "1",
+        "PAGER": "cat",
+        "GIT_PAGER": "cat",
+        "GIT_TERMINAL_PROMPT": "0",
+    }
     assert shell.shell_kind("win32") == "pwsh" and shell.shell_kind("linux") == "bash"
 
 

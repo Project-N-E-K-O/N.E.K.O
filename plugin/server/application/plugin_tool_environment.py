@@ -43,8 +43,8 @@ from plugin.server.infrastructure.plugin_tool_runtime import (
     ProgressEvent,
     ToolRuntime,
     ToolRuntimeError,
+    ensure_tool_runtime,
     host_architecture,
-    prepare_tool_runtime,
     read_tool_runtime_status,
     tool_envs_dir,
     tool_runtime_env,
@@ -386,8 +386,9 @@ async def _preparation_runner(cancel: threading.Event) -> None:
     error: tuple[str, str] | None = None
     try:
         resources = tool_resources()
-        runtime = await asyncio.to_thread(
-            prepare_tool_runtime, cancel=cancel, deadline=deadline, progress=_on_tool_progress,
+        # On a thread of its own, not the default executor (see ensure_tool_runtime).
+        runtime = await ensure_tool_runtime(
+            timeout=max(0.0, deadline - time.monotonic()), progress=_on_tool_progress,
         )
         await _prepare_environment(resources, runtime, cancel, deadline)
     except asyncio.CancelledError:

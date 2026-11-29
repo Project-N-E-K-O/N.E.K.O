@@ -14,7 +14,6 @@ export type ToolErrorCode =
   | 'python_mismatch'
   | 'canceled'
   | 'timeout'
-  | 'busy'
   | 'internal_error'
 export interface ToolProgress {
   phase: ToolProgressPhase

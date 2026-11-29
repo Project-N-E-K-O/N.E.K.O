@@ -1610,7 +1610,7 @@ def test_conflict_markers_are_found_wherever_they_are_in_a_file(tmp_path, monkey
 def _stand_ins(number: int, home: Path) -> tuple[Any, Any]:
     """A commission and its session, as far as making a worktree looks at them."""
     commission = types.SimpleNamespace(id=str(number) * 32, lanlan_name="Lan", project="Site")
-    kept = types.SimpleNamespace(id=f"s{number}", project="Site", workdir=str(home))
+    kept = types.SimpleNamespace(id=f"s{number}", project="Site", workdir=str(home), seat="tree")
     return commission, kept
 
 
@@ -3855,3 +3855,164 @@ async def test_a_member_that_has_a_worktree_for_its_commission_is_no_longer_one_
     assert await manager._works_in_tree(member)
     go.set()
     await wait_status(host, two.commission_id, "done")
+
+
+async def test_a_start_that_read_a_members_seat_before_it_was_made_one_that_only_reads_makes_no_worktree(hosts, tmp_path):
+    host, trees, workdir, one, two, _members = await _two_members(hosts, tmp_path, [_report("links repaired")])
+    host.release.set()
+    await wait_status(host, one.commission_id, "done")
+    await wait_status(host, two.commission_id, "done")
+    # The member as a start of it read it: one that changes files, in a worktree of its own.
+    as_read = await _session_of(host, two.commission_id)
+    assert as_read.seat == "tree" and await host.ledger.trees() == []
+    made_before = trees.creates
+
+    changed = await host.change_duty(as_read.id, "scout")
+
+    assert (changed["preset"], changed["seat"]) == ("scout", "")
+    # What that start goes on to do: no worktree is put on record for it, nor made.
+    commission = await host.ledger.get(two.commission_id)
+    made, why, _detail = await host.task_agents._make_tree(commission, as_read, str(workdir))
+    assert (made, why) == (None, "seat_changed")
+    assert await host.ledger.trees() == [] and trees.creates == made_before
+
+
+async def test_a_member_at_work_in_the_directory_is_waited_for_until_that_run_is_over_whatever_seat_it_is_given(
+    hosts, tmp_path
+):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    llm = ScriptedLLM([[wait, *_write("a.txt")], _report("header fixed"), _write("b.txt"), _report("footer fixed")])
+    host, _trees, workdir = await _shop(hosts, tmp_path, llm)
+    manager = host.task_agents
+    first = (await host.open_member("Lan", "Shop site", preset="general"))["session_id"]
+    other = (await host.open_member("Lan", "Shop site", preset="scout"))["session_id"]
+
+    async def filed_in(session_id: str, text: str) -> Any:
+        commission, _created = await host.ledger.create(
+            lanlan_name="Lan", title=text, dispatch_text=text, source="dispatch", route="task_agent", lang="en",
+            project="Shop site",
+        )
+        commission = await host.ledger.update(commission.id, session_id=session_id)
+        assert await manager.submit(commission)
+        return commission
+
+    one = await filed_in(first, "fix the header")
+    await wait_until(lambda: len(llm.requests) >= 1, what="the first member being at work")
+    # Made one that only reads while it is at work, and the other one that changes files: that one
+    # works in the project's directory, and waits for the run that still does.
+    assert (await host.change_duty(first, "scout"))["at_work"]
+    assert (await host.change_duty(other, "general"))["seat"] == ""
+    # Made one that changes files again before its run is over: beside the other now, so in a
+    # worktree of its own from its next commission on. The run it is at is where it was.
+    again = await host.change_duty(first, "general")
+    assert (again["seat"], again["at_work"]) == ("tree", True)
+    assert manager._writes_in.get(first) == ("Shop site", first)
+
+    two = await filed_in(other, "fix the footer")
+    await manager.settle()
+    assert manager.queued == [two.id] and len(llm.requests) == 1 and not (workdir / "b.txt").exists()
+    release.set()
+    await wait_status(host, one.id, "done")
+    await wait_status(host, two.id, "done")
+    assert (workdir / "a.txt").exists() and (workdir / "b.txt").exists()
+    # Over, it is one that works in a worktree: nobody waits for it in the directory any more.
+    await wait_until(lambda: first not in manager._direct_now, what="its run in the directory being over")
+
+
+@pytest.mark.parametrize("pending_state", ["pending", "error", "clean"])
+async def test_clean_worktree_after_run_checks_pending_delivery_before_removal(
+    hosts, tmp_path, pending_state
+):
+    go = asyncio.Event()
+
+    async def wait_to_report() -> None:
+        await go.wait()
+
+    host, trees, _workdir, one, two, _members = await _two_members(
+        hosts,
+        tmp_path,
+        second=[[wait_to_report, *_report("which pages?", status="blocked")]],
+    )
+    checked: list[str] = []
+
+    async def fake_has_pending_delivery(worktree: Worktree) -> bool:
+        checked.append(worktree.id)
+        if pending_state == "error":
+            raise OSError("delivery metadata unreadable")
+        return pending_state == "pending"
+
+    trees.has_pending_delivery = fake_has_pending_delivery
+    go.set()
+    host.release.set()
+    await wait_status(host, one.commission_id, "done")
+    await wait_status(host, two.commission_id, "blocked")
+    await wait_until(lambda: not host.task_agents._tree_tasks, what="its worktree being seen to")
+
+    tree_id = two.commission_id[:12]
+    assert checked == [tree_id]
+    if pending_state in {"pending", "error"}:
+        (tree,) = await host.ledger.trees()
+        assert (tree.id, tree.state, tree.reason) == (tree_id, "unlanded", "stopped")
+        assert trees.removed == [] and Path(tree.path).is_dir()
+    else:
+        assert await host.ledger.trees() == []
+        assert trees.removed == [tree_id] and not host.paths.worktree_dir(tree_id).exists()
+
+
+@pytest.mark.parametrize("pending_state", ["pending", "error"])
+async def test_auto_complete_and_manual_land_preserve_worktree_with_pending_delivery(
+    hosts, tmp_path, pending_state
+):
+    go = asyncio.Event()
+
+    async def wait_to_report() -> None:
+        await go.wait()
+
+    # Clean worktree finishes with status="ready" (auto-complete returns unchanged from WorkingFiles)
+    # while has_pending_delivery() reports an unfinished PR delivery (or fails to read metadata).
+    host, trees, _workdir, one, two, _members = await _two_members(
+        hosts,
+        tmp_path,
+        second=[[wait_to_report, *_report("nothing new to edit")]],
+    )
+    checked: list[str] = []
+
+    async def fake_has_pending_delivery(worktree: Worktree) -> bool:
+        checked.append(worktree.id)
+        if pending_state == "error":
+            raise OSError("delivery metadata unreadable")
+        return True
+
+    trees.has_pending_delivery = fake_has_pending_delivery
+    go.set()
+    host.release.set()
+    await wait_status(host, one.commission_id, "done")
+    stuck = await wait_status(host, two.commission_id, "blocked")
+    await wait_until(lambda: not host.task_agents._tree_tasks, what="auto-complete landing settling")
+
+    tree_id = two.commission_id[:12]
+    assert tree_id in checked
+    (tree,) = await host.ledger.trees()
+    assert (tree.id, tree.state, tree.reason) == (tree_id, "unlanded", "failed")
+    assert trees.removed == [] and Path(tree.path).is_dir()
+    assert "pending pull request delivery" in stuck.result_summary
+
+    # Manual land_worktree with default WorkingFiles must also keep the worktree while PR delivery is pending.
+    manual = await host.land_worktree(tree.id)
+    assert manual["status"] == "failed" and "pending pull request delivery" in manual["detail"]
+    (still_there,) = await host.ledger.trees()
+    assert still_there.id == tree_id and still_there.state == "unlanded" and trees.removed == [] and Path(tree.path).is_dir()
+
+    # If the worktree was previously kept, a blocked manual land_worktree must restore "kept" (not stay "landing").
+    kept = await host.keep_worktree(tree.id)
+    assert kept["state"] == "kept"
+    manual_kept = await host.land_worktree(tree.id)
+    assert manual_kept["status"] == "failed" and "pending pull request delivery" in manual_kept["detail"]
+    (still_kept,) = await host.ledger.trees()
+    assert still_kept.id == tree_id and still_kept.state == "kept" and trees.removed == []
+    # Not stuck in "landing": explicit discard succeeds without ValueError("at_work").
+    assert await host.discard_worktree(tree.id) == {"removed": True}

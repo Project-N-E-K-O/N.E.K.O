@@ -429,9 +429,8 @@ class RoleModels:
         if not config or not config.get("model"):
             # The tier was there as the slot was resolved, and is not now.
             raise SlotUnavailable(HOST_API_NOT_CONFIGURED)
-        if tier == ADVANCED_TIER and not _http_address(config):
-            # Read again after the slot was resolved (and its address
-            # checked): as the advanced model itself is refused.
+        if tier and tier != AGENT_TIER and not _http_address(config):
+            # The tier's address may have changed since the slot was resolved.
             raise SlotUnavailable(HOST_API_UNSUPPORTED)
         if IMAGE_INPUT not in tuple(resolved.capabilities):
             config = {**config, "supports_images": False}

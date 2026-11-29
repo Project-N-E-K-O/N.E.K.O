@@ -18,7 +18,7 @@ const PHASE_KEYS: Partial<Record<string, AuthoringMessageKey>> = {
 }
 
 // Codes with their own text; the others (internal_error, environment_failed,
-// canceled, busy) show the server's detail instead.
+// canceled) show the server's detail instead.
 const ERROR_KEYS: Partial<Record<string, AuthoringMessageKey>> = {
   unsupported_platform: 'toolErrorUnsupportedPlatform',
   download_failed: 'toolErrorDownloadFailed',

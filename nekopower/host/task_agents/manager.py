@@ -26,6 +26,7 @@ import contextlib
 import dataclasses
 import json
 import sqlite3
+import threading
 import uuid
 from collections import deque
 from collections.abc import Awaitable, Callable, Iterable
@@ -74,6 +75,7 @@ from .types import (
     ForkRefused,
     LedgerLessonSink,
     _SessionAction,
+    _WorkdirHold,
     _Beside,
     _Session,
     _carried_on,
@@ -90,6 +92,7 @@ from .types import (
     _shows_work_taken,
     _shows_run_at_work,
     default_runtime_factory,
+    preset_notes,
 )
 from .idle_compact import IdleCompactMixin
 from .billing_usage import BillingUsageMixin
@@ -263,6 +266,9 @@ class TaskAgentManager(
         # made (``_rule_on_host_tool``): the queries it was for, the refusal
         # or None, and until when it waits for the call (event loop time).
         self._search_rulings: dict[str, tuple[tuple[str, ...], PermissionDecision, float]] = {}
+        # The same for what a leader in dsh is about to open (``_may_open``): what the user
+        # was asked, what was decided, and until when it waits for the call.
+        self._open_rulings: dict[str, tuple[dict[str, Any], PermissionDecision, float]] = {}
         # Commissions whose review is being written down right now
         # (``hold_session``); a start of one of them waits for that.
         self._held: dict[str, asyncio.Event] = {}
@@ -270,6 +276,14 @@ class TaskAgentManager(
         # (``hold_files``); a commission is started in one of them once that
         # is done.
         self._clearing: dict[str, asyncio.Event] = {}
+        self._clearing_drops_transcript: set[str] = set()
+        # Working directories currently being removed (``hold_workdir``), and
+        # working directories already claimed by starting/running commissions
+        # so directory cleanup and ``_start`` cannot overlap on the same path.
+        self._clearing_workdirs: dict[str, _WorkdirHold] = {}
+        self._clearing_workdirs_snapshot: tuple[_WorkdirHold, ...] = ()
+        self._clearing_veto_lock = threading.Lock()
+        self._starting_workdirs: dict[str, tuple[str, ...]] = {}
         # Commissions whose next start has its first model request counted
         # already: counted before they were woken, so that one whose quota
         # is used up is left to rest instead of failing on the way up.
@@ -324,6 +338,7 @@ class TaskAgentManager(
         # Idle sessions that are to be summed up, each with the timer that
         # says when; those being summed up right now, each with its task.
         self._idle_timers: dict[str, asyncio.TimerHandle] = {}
+        self._idle_schedule_gen: dict[str, int] = {}
         self._compacting: dict[str, asyncio.Task[Any]] = {}
         # How many times in a row the host asked a session to sum itself up
         # and got no whole summary (``TASK_AGENT_IDLE_COMPACT_MAX_FAILURES``).
@@ -813,9 +828,9 @@ class TaskAgentManager(
         Its name, the runtime, and, when the commission was to run in dsh
         and runs in the built-in runtime instead, why. With
         ``builtin_only`` it is the built-in runtime and dsh is not asked:
-        for a session whose preset withholds tools, which only the
-        built-in runtime keeps from it (``Template.needs_builtin``). That
-        is where such a session belongs, so no reason is given for it.
+        for a session whose preset caps its requests, which the host
+        cannot count in dsh. That is where such a session belongs, so no
+        reason is given for it.
         """
         if builtin_only:
             if self._pump is None:
@@ -1475,8 +1490,25 @@ class TaskAgentManager(
                 spec = spec.model_copy(update={"instructions": f"{spec.instructions}\n\n{brief}"})
             await runtime.start(spec)
             session.opened_in_runtime = True
+            if kept.model_was and choice.ident:
+                # Its row says it is sent to another model than its task agent last ran on (its
+                # preset was changed): it has run there once an event shows a run of this start
+                # at work (``_note_ran_on``), not by the runtime having taken the command. A
+                # start that is refused after this, whose first message is never sent, or whose
+                # run fails before its first request, sent nothing of its conversation there.
+                session.started_on = choice.ident
+            if not told_as and last_as != now_as:
+                # Nothing to tell it: what it is opened as is on record from here on, whatever
+                # becomes of this start, for the next start to tell a change by; also one made
+                # while this start was under way, which read the preset before it. (With
+                # something to tell, once the session took the message that says it: a start
+                # that is stopped or refused before that tells it with the next one.)
+                session.started_as = now_as
+                await self._note_started_as(session)
             return True
 
+        # Read where the session's template is, below; "" until then.
+        now_as = last_as = told_as = ""
         # The sentence this start was given is the user's from the outset:
         # a failure while it is set up keeps it too.
         session.carried = [prompt] if prompt is not None else []
@@ -1522,14 +1554,30 @@ class TaskAgentManager(
             config = choice.config
             if not config or not config.get("model"):
                 raise RuntimeError("no model is configured for task agents")
+            chosen_as = kept.preset
             await self._use_project(commission)
             kept = await self._ledger.get_session(session.session_id)
             if kept is None:
                 raise RuntimeError("the session of the commission is not on record")
+            if kept.preset != chosen_as:
+                # Given another preset since its model was read, and with it the model of that
+                # one (``change_duty``): this start opens it as what is on this row, below, and
+                # sends it where this row says, not where the preset it had was sent.
+                choice = await self.session_model(kept)
+                config = choice.config
+                if not config or not config.get("model"):
+                    raise RuntimeError("no model is configured for task agents")
             session.cleared_before = kept.status == "cleared"
             # What the session may do and is told of its role. One whose
             # preset cannot be used fails here, with the reason.
             template = await self._template_of(kept)
+            # What this start opens it as is the preset read here, whatever it is changed to
+            # while the start is under way: the runtime is told (``head_of``), and puts the head
+            # of its requests together anew where the one it kept was made for another. Where
+            # its task agent last knew itself as another (``preset_told``), it is told of the
+            # change with the first message (``duty_note`` below), once.
+            now_as, last_as = kept.preset, kept.preset_told
+            told_as = last_as if last_as and last_as != now_as else ""
             if (
                 kept.kind == "fork"
                 and kept.forked_from
@@ -1550,16 +1598,38 @@ class TaskAgentManager(
             )
             from nekopower.runtime.protocol import GatewaySpec
 
-            def prepare() -> tuple[str, str, str | None]:
-                # In here: where the session is kept, and which runtime holds
-                # what was said in it, is told by what is on the disk.
-                session_dir = self._session_dir_of(place)
-                session_dir.mkdir(parents=True, exist_ok=True)
-                workdir = self._workdir_of(place, session_dir)
-                workdir.mkdir(parents=True, exist_ok=True)
-                return str(session_dir), str(workdir), _task_agents_facade._begun_in(place, session_dir)
+            async def prepare_place(target_place: Any) -> tuple[str, str, str | None] | None:
+                def resolve_paths() -> tuple[Any, Any, tuple[str, ...]]:
+                    session_dir = self._session_dir_of(target_place)
+                    workdir_path = self._workdir_of(target_place, session_dir)
+                    return session_dir, workdir_path, self._path_aliases(workdir_path)
 
-            session_path, workdir, begun_in = await asyncio.to_thread(prepare)
+                while True:
+                    session_dir_path, workdir_path, workdir_aliases = await asyncio.to_thread(resolve_paths)
+                    if self._closed or self._sessions.get(commission_id) is not session:
+                        return None
+                    if not await self._claim_workdir_for_start(
+                        commission_id, workdir_path, aliases=workdir_aliases
+                    ):
+                        continue
+                    break
+
+                def _mkdir_and_probe() -> tuple[str, str, str | None]:
+                    # In here: where the session is kept, and which runtime holds
+                    # what was said in it, is told by what is on the disk.
+                    session_dir_path.mkdir(parents=True, exist_ok=True)
+                    workdir_path.mkdir(parents=True, exist_ok=True)
+                    return str(session_dir_path), str(workdir_path), _task_agents_facade._begun_in(target_place, session_dir_path)
+
+                from utils.asyncio_executor import to_thread_through_cancellation
+
+                return await to_thread_through_cancellation(_mkdir_and_probe)
+
+            prepared = await prepare_place(place)
+            if prepared is None:
+                self._starting_workdirs.pop(commission_id, None)
+                return False
+            session_path, workdir, begun_in = prepared
             # Where its session works; the commission itself may be worked on
             # in a git worktree of that directory, made now or found again
             # (``tree_work.py``). The session keeps the directory it has on
@@ -1579,7 +1649,15 @@ class TaskAgentManager(
             opened = opened_at is not None
             at_it = opened and await self._ledger.opened_last(session.session_id) == commission.id
 
-            builtin_only = template.needs_builtin
+            # A preset that withholds tools is held to in dsh by what its session is told
+            # (its role, and that the tools dsh has of its own are not used: ``preset_notes``)
+            # and by the tools of the host's it is opened without; the tools dsh has of its
+            # own the host cannot keep from it. So such a session is opened wherever any
+            # other would be, the leader of a project included (it hands work out by the
+            # host's tools, which dsh is served), and one begun in dsh goes on there. Only a
+            # session whose preset caps its requests stays with the built-in runtime, where
+            # it is not begun in dsh already: the host cannot count requests in dsh.
+            builtin_only = template.max_requests is not None and begun_in != RUNTIME_DSH
             if not choice.agent:
                 # A model the user set for the preset is used in the
                 # built-in runtime only, for now: dsh starts its processes
@@ -1601,8 +1679,40 @@ class TaskAgentManager(
             runtime_name, runtime, fallback = await self._choose_runtime(
                 commission, model, begun_in, builtin_only=builtin_only
             )
-            # Uninstall/replace must see this commission before gateway setup yields.
+            # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
+            # COMPACT-16: before resuming a long built-in transcript on a new
+            # model with a smaller context window, pre-compact once using the
+            # previous larger-window model (best-effort, fail-open).
+            if runtime_name == RUNTIME_BUILTIN and begun_in == RUNTIME_BUILTIN and not session.cleared_before:
+                precompacted = await self._maybe_precompact_for_model_switch(
+                    commission,
+                    kept,
+                    choice,
+                    model,
+                    workdir=home,
+                    session_path=session_path,
+                    template=template,
+                    still_active=receiving,
+                )
+                if precompacted:
+                    try:
+                        refreshed = await self._ledger.get_session(session.session_id)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - pre-compaction succeeded; fall back to cached session metadata
+                        logger.warning(
+                            "task agent %s: refreshing session metadata after pre-compaction failed; continuing with prior record",
+                            session.session_id,
+                            exc_info=True,
+                        )
+                        refreshed = None
+                    if refreshed is not None:
+                        kept = dataclasses.replace(
+                            kept,
+                            compacted_at=refreshed.compacted_at,
+                            context_tokens=refreshed.context_tokens,
+                        )
             url = await self._gateway.start() if self._gateway is not None else None
             # Freeze the opening in delivery order immediately before its grant.
             # Later messages stay in _notes and are delivered as steering.
@@ -1689,7 +1799,11 @@ class TaskAgentManager(
                 place = dataclasses.replace(
                     kept, workdir=kept.workdir, project=kept.project or commission.project
                 )
-                session_path, workdir, begun_in = await asyncio.to_thread(prepare)
+                prepared = await prepare_place(place)
+                if prepared is None:
+                    self._starting_workdirs.pop(commission_id, None)
+                    return False
+                session_path, workdir, begun_in = prepared
                 home = workdir
                 commission = await self._ledger.update(commission.id, workdir=workdir) or commission
             # (A session of one commission may have been made a project's member since it
@@ -1703,7 +1817,7 @@ class TaskAgentManager(
             # opening brief can reserve a call against the new run.
             spec = await self._spec(
                 commission, kept, model, workdir=workdir, session_dir=session_path, gateway=gateway_spec,
-                template=template,
+                template=template, head_of=now_as,
             )
             session.changes_files = not _CHANGING_TOOLS <= set(spec.disabled_tools)
             if session.changes_files and kept.kind == "child" and kept.parent_id and tree is None:
@@ -1808,7 +1922,16 @@ class TaskAgentManager(
                 # built-in runtime finds nothing "above", and is told what
                 # came of the other instead.
                 said = anew if not here else back_at_it if opened else onward
-                parts = [*([said] if opens else []), *carried, *([prompt] if prompt is not None else [])]
+                parts = [
+                    *preset_notes(
+                        told_as, now_as, template, in_dsh=runtime_name == RUNTIME_DSH,
+                        # Whether what was said under the other preset is in the conversation
+                        # that takes this message (not removed since, nor in the other runtime).
+                        above=here and not session.cleared_before, opens=opens,
+                    ),
+                    *([said] if opens else []), *carried,
+                    *([prompt] if prompt is not None else []),
+                ]
                 # Keep answer envelopes intact until the runtime is ready to receive them.
                 return [*parts, *notes], opens
 
@@ -1934,6 +2057,11 @@ class TaskAgentManager(
                         continue
                     said_first = opens and not opened and commission.source not in ("session", "ask")
                     nobody = not said_first and all(isinstance(piece, (_Handed, _Unsaid, _Found)) for piece in session.carried)
+                    if told_as:
+                        # On record as started under this preset once the session took the
+                        # message, which tells it of the change (``_note_opened``).
+                        session.started_as, session.started_as_with = now_as, session.sent + 1
+                    # (Not sent, the start fails and nothing of it is taken: it is told with the next.)
                     await self._send_text(runtime, session, "prompt", render(text), opening=opens, wakes=riding, human=not nobody)
                 break
             session.ready = True
@@ -2002,7 +2130,7 @@ class TaskAgentManager(
 
     async def _spec(
         self, commission: Commission, kept: Session, model: Any, *, workdir: str, session_dir: str, gateway: Any,
-        idle_compaction: bool = False, template: Any = None,
+        idle_compaction: bool = False, template: Any = None, head_of: str = "",
     ) -> Any:
         """Return what a runtime is given to open a session with, for the commission that is worked on in it.
 
@@ -2010,7 +2138,10 @@ class TaskAgentManager(
         looked up here when it is not given): the tools it withholds are
         withheld besides those below, its sessions make no more requests
         in one run than it allows, and what it says of the role is in the
-        instructions.
+        instructions. ``head_of`` is the preset this start opens it as:
+        where the system prompt and the tool definitions the runtime kept
+        were put together for another, it puts them together anew. Left
+        out for a copy, which is opened with what it was copied with.
 
         ``kept`` is the session as the ledger has it. One that was made
         from another by copying what was said in it is opened without the
@@ -2033,6 +2164,7 @@ class TaskAgentManager(
             # the task agent works included, and its screenshots are
             # limited too.
             image_retention, image_pools = self._image_retention(self._registry.builtins())
+        image_evict_at = self._image_evict_at(image_retention)
         # A task agent started by a task agent starts none itself, and
         # neither writes to sessions outside its team nor asks to be woken
         # (``_CHILD_DISABLED_TOOLS``).
@@ -2061,10 +2193,12 @@ class TaskAgentManager(
                 commission, with_gateway=gateway is not None, template=template, roster=roster
             ),
             idle_compaction=idle_compaction,
+            head_of="" if kept.kind == "fork" else head_of,
             top_level=commission.parent_id is None,
             disabled_tools=sorted(withheld),
             image_retention=image_retention,
             image_pools=image_pools,
+            image_evict_at=image_evict_at,
             gateway=gateway,
             limits=limits,
         )
@@ -2194,6 +2328,23 @@ class TaskAgentManager(
             # that calls the gateway by them.
             retention[CALL_TOOL] = TASK_AGENT_SCREENSHOTS_KEPT
         return retention, {name: SCREENSHOT_POOL for name in retention}
+
+    @staticmethod
+    def _image_evict_at(retention: dict[str, int]) -> dict[str, int]:
+        """Return hysteresis eviction trigger counts for each retained image tool.
+
+        When ``keep >= 2`` (default 3), older images stay byte-for-byte intact
+        until the pool reaches ``TASK_AGENT_SCREENSHOTS_EVICT_AT`` (default 7),
+        preserving KV prompt cache across intermediate steps before batch
+        evicting down to ``keep``. When ``keep <= 1``, evict immediately on the
+        next image so strict single-image configs keep their exact cap.
+        """
+        from config.nekopower_settings import TASK_AGENT_SCREENSHOTS_EVICT_AT
+
+        return {
+            name: max(keep + 1, TASK_AGENT_SCREENSHOTS_EVICT_AT) if keep >= 2 else keep + 1
+            for name, keep in retention.items()
+        }
 
     @asynccontextmanager
     async def _answer_delivery(self, session: _Session, parts: list[str]):
@@ -2396,7 +2547,9 @@ class TaskAgentManager(
         """
         self._cancel_control_calls(commission_id)
         session = self._sessions.pop(commission_id, None)
+        self._starting_workdirs.pop(commission_id, None)
         if session is not None:
+            session.first_output.set()
             self._close_answer_receipts(session)
         self._candidates.pop(commission_id, None)
         self._excerpts.pop(commission_id, None)
@@ -2405,6 +2558,7 @@ class TaskAgentManager(
         self._forks_said.pop(commission_id, None)
         self._handed_said.pop(commission_id, None)
         self._drop_search_ruling(commission_id)
+        self._open_rulings.pop(commission_id, None)
         if self._gateway is not None:
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)
@@ -2565,8 +2719,10 @@ class TaskAgentManager(
             # its session (unless it already moved out of an old copy).
             self._cancel_control_calls(commission_id)
             if session is not None:
+                session.first_output.set()
                 self._close_answer_receipts(session)
             self._sessions.pop(commission_id, None)
+            self._starting_workdirs.pop(commission_id, None)
             if (
                 session is not None
                 and session.session_id
@@ -2748,6 +2904,10 @@ class TaskAgentManager(
         if session is None:
             # Process-level messages, and events of sessions already released.
             return
+        if kind in ("text", "tool_start", "usage", "ended", "error") and not (
+            kind == "error" and event.get("command") == "start" and session.dsh_refused
+        ):
+            session.first_output.set()
         refused: list[int] = []
         refused_answer = None
         if kind == "ended":
@@ -2789,6 +2949,10 @@ class TaskAgentManager(
             if session.session_id in self._copy_news and session.carries_on_for is None:
                 # News from copies held for it while it waited, or rested.
                 self._news_of_copies(session.session_id)
+            # Its model answered, or was asked: its conversation went where this start sent it.
+            # (Not by its opening being in its transcript, which a run that fails before its
+            # first request leaves there too: ``_note_opened``.)
+            await self._note_ran_on(session)
         if kind == "usage":
             # Counted whether or not it can be noted among the commission's
             # events (a request with no text in front of it is the first
@@ -2872,6 +3036,7 @@ class TaskAgentManager(
         that is taken up again is then not told a second time what it is;
         one whose start failed before that is.
         """
+        await self._note_started_as(session)
         if not session.opening_sent:
             return
         session.opening_sent = False
@@ -2902,6 +3067,50 @@ class TaskAgentManager(
             except Exception:  # noqa: BLE001 - told again with the next commission, which does little harm
                 logger.warning("noting that a leader was told what came of a commission it handed over failed", exc_info=True)
         self._handed_said.pop(session.commission_id, None)
+
+    async def _note_started_as(self, session: _Session) -> None:
+        """Put on record which preset a session's task agent was started under, where a start has that to say.
+
+        The preset the start opened it as (``Session.preset_told``):
+        what the next start tells a change by. Where the first message
+        of the start tells the task agent of a change, this is called
+        once the session is seen to have taken that message
+        (``_note_opened``), so that a message that never reached it is
+        said again. Not written, it is noted with the next event of the
+        session; never, the task agent is told of the change once more.
+        """
+        preset = session.started_as
+        if preset is None:
+            return
+        session.started_as = None
+        try:
+            await self._ledger.preset_was_told(session.session_id, preset)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - noted with the next event, or told once more with the next start
+            session.started_as = preset
+            logger.warning("noting the preset a session was started under failed", exc_info=True)
+
+    async def _note_ran_on(self, session: _Session) -> None:
+        """Put on record that a session's task agent ran on the model this start sent it to, where a start has that to say.
+
+        Called once an event shows a run of the start at work
+        (``_Session.started_on``, ``_shows_run_at_work``): its model
+        was asked, so its conversation went there. Not written, it is noted with the next such
+        event; never, the session is not summed up while idle until a
+        start says so (``_idle_model``).
+        """
+        ident = session.started_on
+        if ident is None:
+            return
+        session.started_on = None
+        try:
+            await self._ledger.model_ran(session.session_id, ident)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - noted with the next event; until then it is not summed up while idle
+            session.started_on = ident
+            logger.warning("noting the model a session was started on failed", exc_info=True)
 
     def _summary(self, text: str) -> str:
         from config.nekopower_settings import TASK_AGENT_RESULT_SUMMARY_MAX_TOKENS
@@ -3728,17 +3937,95 @@ class TaskAgentManager(
         return True
 
     async def _tell_parent(self, commission: Commission, status: str, text: str) -> None:
+        from pathlib import Path
         import secrets
 
         from config.nekopower_settings import TASK_AGENT_CHILD_RESULT_MAX_TOKENS
+        from config.prompts import prompts_nekopower as runtime_texts
         from config.prompts import prompts_nekopower_sessions as words
-        from utils.tokenize import truncate_to_tokens
+        from nekopower.runtime.tools.base import SpillStore
+        from utils.tokenize import count_tokens, truncate_to_tokens
 
         parent_id = str(commission.parent_id)
         if self._heard_of_inspection(commission, status, text):
             # An inspector the host started before a landing: the host acts
             # on what it found (``tree_work.py``), and nobody is told as such.
             return
+
+        # Anti-double-wake: if this child just sent the identical message body
+        # directly to ``lead`` via ``send_message`` right before finishing,
+        # avoid echoing the entire text a second time.
+        raw_text = str(text or "")
+        child_session = self._sessions.get(commission.id)
+        deduped = False
+        if (
+            commission.source != "ask"
+            and child_session is not None
+            and child_session.last_message_to_lead is not None
+            and raw_text.strip()
+        ):
+            sent_text, sent_at = child_session.last_message_to_lead
+            if sent_text == raw_text.strip() and (asyncio.get_running_loop().time() - sent_at) <= 120.0:
+                deduped = True
+                child_session.last_message_to_lead = None
+
+        async def _format_child_body(empty_placeholder: str) -> str:
+            if deduped:
+                return "(Same final message was already sent to you via send_message above.)"
+            body = raw_text
+            if not body.strip():
+                return empty_placeholder
+            if count_tokens(body) > TASK_AGENT_CHILD_RESULT_MAX_TOKENS:
+                saved_path: str | None = None
+                # Spill into the PARENT session's outputs/ directory so the parent
+                # can read it without hitting an outside_read permission prompt.
+                # Skip disk spill for ``ask`` answers whose delivery still awaits
+                # ``receive_answer`` authorization so refused text never lands in
+                # the parent's readable outputs directory.
+                pdir: str | None = None
+                if commission.source != "ask":
+                    try:
+                        parent_commission = await self._ledger.get(parent_id)
+                        if parent_commission is not None and parent_commission.session_id:
+                            kept_parent = await self._ledger.get_session(parent_commission.session_id)
+                            pdir = kept_parent.session_dir if kept_parent is not None else None
+                    except Exception:  # noqa: BLE001 - best-effort spill
+                        pdir = None
+                if pdir:
+                    def _spill_child() -> str | None:
+                        root = Path(pdir)
+                        if not root.is_dir():
+                            return None
+                        saved = SpillStore(root / "outputs").save(
+                            f"child-{commission.name or commission.id}", body
+                        )
+                        return str(saved) if saved is not None else None
+
+                    try:
+                        saved_path = await asyncio.to_thread(_spill_child)
+                    except OSError:
+                        logger.warning(
+                            "task agent %s: saving oversized child output failed; delivering truncated text",
+                            commission.id,
+                            exc_info=True,
+                        )
+                        saved_path = None
+                if saved_path is not None:
+                    total_bytes = len(body.encode("utf-8", errors="replace"))
+                    sample = runtime_texts.spill_notice(total_bytes, saved_path)
+                    head_budget = max(64, TASK_AGENT_CHILD_RESULT_MAX_TOKENS - count_tokens(sample) - 8)
+                    kept_head = truncate_to_tokens(body, head_budget)
+                    omitted = max(0, total_bytes - len(kept_head.encode("utf-8", errors="replace")))
+                    body = f"{kept_head}\n\n{runtime_texts.spill_notice(omitted, saved_path)}"
+                else:
+                    body = truncate_to_tokens(body, TASK_AGENT_CHILD_RESULT_MAX_TOKENS)
+            if status in ("failed", "cancelled"):
+                body = (
+                    f"[WARNING: this child task agent ended as {status} and did NOT finish; "
+                    f"any output below is PARTIAL and unverified.]\n{body}"
+                )
+            return body
+
         # What another task agent wrote, like a note from another session:
         # the host says whose it is, and frames it so that nothing in it
         # reads as words of the host or of the user.
@@ -3751,7 +4038,7 @@ class TaskAgentManager(
             message: str = _Unsaid(
                 words.frame(
                     words.ASK_ANSWER_FRAME.format(name=await self._asked_name(commission), status=status, nonce=nonce),
-                    truncate_to_tokens(text, TASK_AGENT_CHILD_RESULT_MAX_TOKENS) or words.ASK_ANSWER_NOTHING,
+                    await _format_child_body(words.ASK_ANSWER_NOTHING),
                     nonce,
                 ),
                 parent_id,
@@ -3759,7 +4046,7 @@ class TaskAgentManager(
         else:
             message = words.frame(
                 words.CHILD_RESULT_FRAME.format(name=commission.name or commission.id, status=status, nonce=nonce),
-                truncate_to_tokens(text, TASK_AGENT_CHILD_RESULT_MAX_TOKENS) or words.CHILD_RESULT_NOTHING,
+                await _format_child_body(words.CHILD_RESULT_NOTHING),
                 nonce,
             )
         try:
