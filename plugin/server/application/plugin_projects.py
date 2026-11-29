@@ -673,7 +673,8 @@ async def precheck_project(project_id: str) -> dict[str, object]:
     # ``sync --clean`` rewrites vendor/; never alongside a publish or create-repo.
     with project_operation(project_id, "precheck"):
         try:
-            environment = tool_environment()
+            # Reads a few files: off the loop, as the publish gate does.
+            environment = await asyncio.to_thread(tool_environment)
         except ToolEnvironmentError as exc:
             raise project_error(Code.PRECHECK_UNAVAILABLE, str(exc), 503) from exc
         argv = environment.command("precheck", str(record.source_dir), "--json")
@@ -708,6 +709,7 @@ async def precheck_project(project_id: str) -> dict[str, object]:
 
 async def update_project_workflows(project_id: str, *, apply: bool) -> list[dict[str, str]]:
     """Preview or apply the standard GitHub Actions files the CLI would write."""
+    from plugin.neko_plugin_cli.core.plugin_source import load_plugin_source
     from plugin.neko_plugin_cli.repo_action_migration import migrate_github_actions
     from plugin.neko_plugin_cli.templates.generator import PluginSpec
 
@@ -716,13 +718,15 @@ async def update_project_workflows(project_id: str, *, apply: bool) -> list[dict
         if record is None:
             raise project_error(Code.PROJECT_NOT_FOUND, f"unknown project: {project_id}", 404)
         try:
-            source = inspect_source_directory(record.source_dir)
+            # What `neko-plugin setup-repo --upgrade-github-actions` reads, so
+            # every project the precheck sends here can be updated.
+            source = load_plugin_source(record.source_dir)
             changes = migrate_github_actions(
                 PluginSpec(plugin_id=source.plugin_id),
                 record.source_dir,
                 dry_run=not apply,
             )
-        except (OSError, ValueError) as exc:
+        except (OSError, ValueError, TypeError, KeyError) as exc:
             raise project_error(Code.PROJECT_IO_FAILED, str(exc), 400) from exc
         return [
             {"path": change.relative_path.as_posix(), "status": change.status.value}

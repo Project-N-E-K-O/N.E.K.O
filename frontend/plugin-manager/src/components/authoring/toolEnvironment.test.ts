@@ -11,11 +11,18 @@ const progress = (phase: string, downloaded: number | null = null, total: number
   ({ phase, downloaded_bytes: downloaded, total_bytes: total }) as ToolEnvironmentProgress
 
 describe('tool environment text', () => {
-  it('names each known phase, with the uv download size', () => {
+  it('names each known phase, with the download size of any phase that reports one', () => {
     expect(toolProgressText(progress('checking_python'), t)).toBe(en.toolCheckingPython)
     expect(toolProgressText(progress('creating_environment'), t)).toBe(en.toolCreatingEnvironment)
     expect(toolProgressText(progress('downloading_uv', 1024 * 1024, 4 * 1024 * 1024), t)).toBe(
       `${en.toolDownloadingUv} (1.0 / 4.0 MB)`
+    )
+    // The CPython archive, the largest download, comes in this phase.
+    expect(toolProgressText(progress('installing_python', 2 * 1024 * 1024, 30 * 1024 * 1024), t)).toBe(
+      `${en.toolInstallingPython} (2.0 / 30.0 MB)`
+    )
+    expect(toolProgressText(progress('installing_python', 2 * 1024 * 1024), t)).toBe(
+      `${en.toolInstallingPython} (${en.toolBytesUnknown.replace('{received}', '2.0')})`
     )
   })
 

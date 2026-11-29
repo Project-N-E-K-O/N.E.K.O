@@ -39,7 +39,7 @@ const megabytes = (bytes: number) => (bytes / (1024 * 1024)).toFixed(1)
 export function toolProgressText(progress: ToolEnvironmentProgress, t: Translate): string {
   const key = Object.hasOwn(PHASE_KEYS, progress.phase) ? PHASE_KEYS[progress.phase] : undefined
   const label = t(`authoring.${key ?? 'toolEnvironmentPreparing'}`)
-  if (progress.phase !== 'downloading_uv' || !progress.downloaded_bytes) return label
+  if (!progress.downloaded_bytes) return label
   const size = progress.total_bytes
     ? t('authoring.toolBytes', {
         received: megabytes(progress.downloaded_bytes),

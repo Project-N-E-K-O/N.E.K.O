@@ -138,3 +138,24 @@ async def test_a_preview_works_while_another_operation_holds_the_project(app, tm
     assert preview.status_code == 200, preview.text
     # Writing still waits for the running operation.
     assert apply.status_code == 409, apply.text
+
+
+async def test_a_legacy_hyphenated_plugin_id_can_be_previewed_and_updated(app, tmp_path):
+    # The precheck sends such a project here; the CLI's setup-repo accepts it.
+    source_dir = _scaffold(tmp_path, "flow_demo")
+    manifest = source_dir / "plugin.toml"
+    manifest.write_text(
+        manifest.read_text(encoding="utf-8").replace('id = "flow_demo"', 'id = "flow-demo"', 1),
+        encoding="utf-8",
+    )
+    assert 'id = "flow-demo"' in manifest.read_text(encoding="utf-8")
+    release = _outdated_release(source_dir, "flow-demo")
+    record = store.add_record(source_dir)
+
+    async with client(app) as http:
+        preview = await http.get(f"/plugin-projects/{record.project_id}/workflows")
+        apply = await http.post(f"/plugin-projects/{record.project_id}/workflows")
+    assert preview.status_code == 200, preview.text
+    assert _changes(preview.json())[".github/workflows/release.yml"] == "UPGRADE"
+    assert apply.status_code == 200, apply.text
+    assert release.read_text(encoding="utf-8").startswith(MARKET_ACTIONS_MANAGED_HEADER)

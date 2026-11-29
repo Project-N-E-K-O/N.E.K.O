@@ -15,6 +15,7 @@ Outcomes mirror the CLI's exit codes:
 
 from __future__ import annotations
 
+import asyncio
 import subprocess
 import time
 from pathlib import Path
@@ -56,7 +57,8 @@ def _clip(text: str) -> list[str]:
 
 async def _run(source_dir: Path, *, private: bool) -> dict[str, object]:
     try:
-        environment = tool_environment()
+        # Reads a few files: off the loop, as the publish gate does.
+        environment = await asyncio.to_thread(tool_environment)
     except ToolEnvironmentError as exc:
         raise project_error(Code.REPO_CREATE_UNAVAILABLE, str(exc), 503) from exc
     # Fail fast with a clear local code if the project cannot even be read.
