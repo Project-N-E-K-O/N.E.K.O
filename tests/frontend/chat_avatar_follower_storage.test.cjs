@@ -6,19 +6,24 @@ const test = require('node:test');
 
 const modulePath = 'static/app/app-chat-avatar.js';
 const source = readFileSync(path.resolve(__dirname, '../..', modulePath), 'utf8');
+const pngtuberSource = readFileSync(path.resolve(__dirname, '../../static/pngtuber-core.js'), 'utf8');
 const owner = 'data:image/png;base64,b3duZXI=';
 const mirrored = 'data:image/png;base64,Zm9sbG93ZXI=';
 const captured = 'data:image/png;base64,Y2FwdHVyZWQ=';
 const cacheKey = 'neko_avatar:A';
 const pngtuberCacheKey = 'pngtuber:' + JSON.stringify({
-    layeredMetadata: '', idleImage: '/idle.png', talkingImage: '',
+    layeredMetadata: '', idleImage: '/idle.png', talkingImage: '/idle.png',
 });
 
-function run(pathname, order, {cold = false, pngtuber = false, autoload = true, transport = null, modelPathB = '/A.vrm'} = {}) {
+function run(pathname, order, {
+    cold = false, pngtuber = false, autoload = true, transport = null, modelPathB = '/A.vrm',
+    ipcBootstrap = false, namedPageConfig = null,
+} = {}) {
     const writes = [];
     const network = [];
     const seen = [];
     const scopes = [];
+    const namedReads = [];
     const listeners = new Map();
     const timers = new Map();
     let nextTimer = 0;
@@ -49,9 +54,10 @@ function run(pathname, order, {cold = false, pngtuber = false, autoload = true, 
         innerWidth: 960, innerHeight: 640,
         location: {pathname},
         appState: {dom: {}},
-        lanlan_config: {lanlan_name: 'A', model_type: modelType, switch_revision: 83},
-        vrmModel: '/A.vrm',
-        pngtuberManager: pngtuber ? {config: {idle_image: '/idle.png'}} : null,
+        lanlan_config: ipcBootstrap ? {lanlan_name: 'A', model_type: modelType}
+            : {lanlan_name: 'A', model_type: modelType, switch_revision: 83},
+        vrmModel: ipcBootstrap ? undefined : '/A.vrm',
+        pngtuberManager: pngtuber && !ipcBootstrap ? {config: {idle_image: '/idle.png', talking_image: '/idle.png'}} : null,
         requestAnimationFrame(handler) { handler(); },
         addEventListener(type, handler) {
             if (!listeners.has(type)) listeners.set(type, []);
@@ -90,6 +96,12 @@ function run(pathname, order, {cold = false, pngtuber = false, autoload = true, 
             setItem(key, value) { writes.push(key); stored.set(key, value); },
         },
         fetch: async (url, options) => {
+            const namedPagePrefix = '/api/config/page_config?lanlan_name=';
+            if (url.startsWith(namedPagePrefix)) {
+                const name = decodeURIComponent(url.slice(namedPagePrefix.length));
+                namedReads.push({name, cache: options?.cache});
+                if (namedPageConfig) return {ok: true, json: async () => namedPageConfig(name)};
+            }
             if (url === '/api/config/page_config?lanlan_name=B') {
                 return {ok: true, json: async () => ({
                     success: true, lanlan_name: 'B', model_type: 'vrm', model_path: modelPathB,
@@ -106,7 +118,7 @@ function run(pathname, order, {cold = false, pngtuber = false, autoload = true, 
     if (order === 'after init') window.appChatAvatar.setExternalAvatar(mirrored, modelType);
     if (autoload) window.dispatchEvent({type: 'vrm-model-loaded'});
     return {
-        image, status, writes, stored, network, seen, scopes, window, putOwner, timers,
+        image, status, writes, stored, network, seen, scopes, window, putOwner, timers, namedReads,
         requestCount: () => requests,
         complete: (...args) => { assert.ok(releaseCapture); releaseCapture(...args); },
         fireCapture() {
@@ -227,7 +239,8 @@ for (const change of ['different role', 'new revision', 'different model path'])
             w.lanlan_config.switch_revision++;
         } else {
             w.pngtuberManager.config.idle_image = '/new-idle.png';
-            h.putOwner('A', owner, pngtuberCacheKey.replace('/idle.png','/new-idle.png'));
+            w.pngtuberManager.config.talking_image = '/new-idle.png';
+            h.putOwner('A', owner, pngtuberCacheKey.replaceAll('/idle.png','/new-idle.png'));
         }
         assert.equal(w.appChatAvatar.getCurrentAvatarDataUrl(), owner, 'stale memory is already ineligible');
         w.dispatchEvent({type: 'pngtuber-model-loading', detail: {loadToken: 1}});
@@ -395,6 +408,204 @@ test('follower captures verify name and receipt independently of the rendered mo
         assert.equal(avatar.getModelAvatarDataUrl(), '');
         assert.equal(avatar.hasCurrentModelAvatar(), false);
     }
+});
+
+for (const pathname of ['/chat', '/chat_full']) {
+    for (const manualCrop of [false, true]) {
+        test(pathname + ': IPC bootstrap verifies the current model before ' + (manualCrop ? 'manual refresh' : 'preview capture'), async () => {
+            const h = run(pathname, 'no IPC', {ipcBootstrap: true, cold: true, autoload: false, transport: 'ipc',
+                namedPageConfig: name => ({success: true, lanlan_name: name, model_type: 'vrm', model_path: '/current.vrm'}),
+            });
+            const avatar = h.window.appChatAvatar;
+            const pending = avatar.showPopup(null, {forceRefresh: true, showCard: false, manualCrop});
+            await tick();
+            assert.equal(h.requestCount(), 1);
+            h.complete(captured); // Manual capture can fall back to the IPC thumbnail if no source is supplied.
+            await pending;
+            assert.equal(avatar.getModelAvatarDataUrl(), captured);
+            assert.equal(avatar.getCachedPreview()?.cacheKey, 'vrm:/current.vrm');
+            assert.deepEqual(h.namedReads, [{name: 'A', cache: 'no-store'}]);
+            assert.deepEqual(h.scopes, [], 'bootstrap rev 0 is not a committed broadcast scope');
+            assert.deepEqual(h.writes, []);
+            assert.deepEqual(h.network, []);
+        });
+    }
+
+    test(pathname + ': a stale named bootstrap response never starts a capture for the wrong role', async () => {
+        let resolveBoot;
+        const h = run(pathname, 'no IPC', {ipcBootstrap: true, cold: true, autoload: false, transport: 'ipc',
+            namedPageConfig: name => name === 'A' ? new Promise(resolve => { resolveBoot = resolve; })
+                : {success: true, lanlan_name: name, model_type: 'vrm', model_path: '/current.vrm'},
+        });
+        const avatar = h.window.appChatAvatar;
+        const pending = avatar.showPopup(null, {forceRefresh: true, showCard: false});
+        await tick();
+        Object.assign(h.window.lanlan_config, {lanlan_name: 'B', switch_revision: 84});
+        await avatar.onCharacterScopeCommitted('B', 84, true);
+        resolveBoot?.({success: true, lanlan_name: 'A', model_type: 'vrm', model_path: '/current.vrm'});
+        await tick();
+        if (h.requestCount()) h.complete(captured);
+        await pending;
+        assert.equal(h.requestCount(), 0, 'an old A model read cannot cause an IPC capture in B');
+        assert.equal(avatar.getModelAvatarDataUrl(), '');
+        assert.deepEqual(h.writes, []);
+        assert.deepEqual(h.network, []);
+    });
+
+    test(pathname + ': a mismatched named bootstrap response is a capture failure, not a preview', async () => {
+        const h = run(pathname, 'no IPC', {ipcBootstrap: true, cold: true, autoload: false, transport: 'ipc',
+            namedPageConfig: () => ({success: true, lanlan_name: 'B', model_type: 'vrm', model_path: '/current.vrm'}),
+        });
+        const pending = h.window.appChatAvatar.showPopup(null, {forceRefresh: true});
+        await tick();
+        if (h.requestCount()) h.complete(captured);
+        await pending;
+        assert.equal(h.status.textContent, '生成头像失败');
+        assert.equal(h.requestCount(), 0);
+        assert.equal(h.window.appChatAvatar.getModelAvatarDataUrl(), '');
+        assert.deepEqual(h.writes, []);
+        assert.deepEqual(h.network, []);
+    });
+
+    for (const talking of ['', undefined]) {
+        test(pathname + ': Pet PNGTuber and follower agree on normalized talking image ' + String(talking), async () => {
+            const idle = '/B/idle.png';
+            const pet = run('/', 'no IPC', {cold: true, pngtuber: true, autoload: false});
+            const follower = run(pathname, 'no IPC', {cold: true, pngtuber: true, autoload: false,
+                namedPageConfig: name => ({success: true, lanlan_name: name, model_type: 'pngtuber',
+                    pngtuber: {idle_image: idle, talking_image: talking}}),
+            });
+            const switchIdentity = {lanlan_name: 'B', switch_revision: 84};
+            Object.assign(pet.window.lanlan_config, switchIdentity);
+            Object.assign(follower.window.lanlan_config, switchIdentity);
+            // Pet has already loaded B and resolved talking_image to the idle image.
+            pet.window.pngtuberManager.config = {idle_image: idle, talking_image: idle};
+            const petAvatar = pet.window.appChatAvatar;
+            const followerAvatar = follower.window.appChatAvatar;
+            petAvatar.onCharacterScopeCommitted('B', 84);
+            petAvatar.setExternalAvatar(owner, 'pngtuber');
+            assert.equal(followerAvatar.getModelAvatarDataUrl(), '');
+            await followerAvatar.onCharacterScopeCommitted('B', 84, true);
+            await tick();
+            assert.equal(follower.scopes.length, 1);
+            const [request] = follower.scopes;
+            const differentTalkImage = JSON.parse(request.modelKey.slice('pngtuber:'.length));
+            differentTalkImage.talkingImage = '/other.png';
+            for (const stale of [{...request, name: 'A'}, {...request, revision: 83},
+                {...request, modelKey: 'pngtuber:' + JSON.stringify(differentTalkImage)}]) {
+                assert.equal(petAvatar.getScopedOwnerPreview(stale), null);
+                followerAvatar.setScopedExternalAvatar(mirrored, 'pngtuber', stale);
+            }
+            assert.equal(followerAvatar.getModelAvatarDataUrl(), '');
+            const recovery = petAvatar.getScopedOwnerPreview(request);
+            assert.equal(recovery?.dataUrl, owner, 'the already-loaded Pet can recover the portrait');
+            const ownerCache = pet.stored.get('neko_avatar:B');
+            follower.stored.set('neko_avatar:B', ownerCache);
+            assert.equal(followerAvatar.getModelAvatarDataUrl(), owner, 'the real owner cache also matches the normalized key');
+            follower.stored.delete('neko_avatar:B');
+            followerAvatar.setScopedExternalAvatar(recovery.dataUrl, recovery.modelType, request);
+            assert.equal(followerAvatar.getModelAvatarDataUrl(), owner);
+            assert.equal(followerAvatar.hasCurrentModelAvatar(), true);
+            assert.deepEqual(follower.writes, []);
+            assert.deepEqual(follower.network, []);
+        });
+    }
+}
+
+async function normalizedPngtuber(input) {
+    // Use Pet's actual load/normalize path. Stop at the adapter/asset I/O boundary.
+    const window = {dispatchEvent() {}};
+    vm.runInNewContext(pngtuberSource, {window, CustomEvent: class {}}, {filename: 'static/pngtuber-core.js'});
+    const renderer = new window.PNGTuberManager();
+    const normalized = new Error('fixture captures normalized renderer config before asset I/O');
+    renderer.detachDragListeners = renderer.clearEmotion = () => {};
+    renderer.setupLayeredAdapter = () => { throw normalized; };
+    await assert.rejects(renderer.load(input), err => err === normalized);
+    return renderer.config;
+}
+
+async function committedPngtuberPair(pathname, petInput, namedInput = petInput) {
+    const pet = run('/', 'no IPC', {cold: true, pngtuber: true, autoload: false});
+    const follower = run(pathname, 'no IPC', {cold: true, pngtuber: true, autoload: false,
+        namedPageConfig: name => ({success: true, lanlan_name: name, model_type: 'pngtuber', pngtuber: namedInput}),
+    });
+    const active = {lanlan_name: 'B', switch_revision: 84};
+    Object.assign(pet.window.lanlan_config, active);
+    Object.assign(follower.window.lanlan_config, active);
+    pet.window.pngtuberManager.config = await normalizedPngtuber(petInput);
+    const ownerAvatar = pet.window.appChatAvatar;
+    const chatAvatar = follower.window.appChatAvatar;
+    ownerAvatar.onCharacterScopeCommitted('B', 84);
+    ownerAvatar.setExternalAvatar(owner, 'pngtuber');
+    await chatAvatar.onCharacterScopeCommitted('B', 84, true);
+    await tick();
+    assert.equal(follower.scopes.length, 1);
+    return {pet, follower, ownerAvatar, chatAvatar, request: follower.scopes[0], ownerScope: pet.scopes[0]};
+}
+
+for (const pathname of ['/chat', '/chat_full']) {
+    for (const [scenario, metadata, expectedMetadata] of [
+        ['metadata alias', {metadata: 'layers/pose.json'}, '/user_pngtuber/B/layers/pose.json'],
+        ['backslash-relative metadata', {layered_metadata: 'layers\\pose.json'}, '/user_pngtuber/B/layers/pose.json'],
+        ['canonical metadata URL', {layered_metadata: 'https://assets.example/B/pose%20one.json?v=2#pose',
+            metadata: 'not-selected.json'}, 'https://assets.example/B/pose%20one.json?v=2#pose'],
+    ]) {
+        test(pathname + ': PNGTuber renderer and named snapshot share ' + scenario, async () => {
+            const idle = '/user_pngtuber/B/idle.png';
+            const raw = {idle_image: idle, talking_image: idle, adapter: 'layered_canvas_v1', ...metadata};
+            const {pet, follower, ownerAvatar, chatAvatar, request, ownerScope} = await committedPngtuberPair(pathname, raw);
+            assert.equal(pet.window.pngtuberManager.config.layered_metadata, expectedMetadata);
+            assert.equal(JSON.parse(ownerScope.modelKey.slice('pngtuber:'.length)).layeredMetadata, expectedMetadata);
+            assert.equal(request.modelKey, ownerScope.modelKey);
+            const initial = pet.stored.get('neko_avatar:B');
+            follower.stored.set('neko_avatar:B', initial);
+            assert.equal(chatAvatar.getModelAvatarDataUrl(), owner, 'existing owner storage uses the canonical key');
+            follower.stored.delete('neko_avatar:B');
+            const reply = ownerAvatar.getScopedOwnerPreview(request);
+            assert.equal(reply?.dataUrl, owner, 'fresh scoped recovery also uses the canonical key');
+            chatAvatar.setScopedExternalAvatar(reply.dataUrl, reply.modelType, request);
+            assert.equal(chatAvatar.getModelAvatarDataUrl(), owner);
+            assert.deepEqual(follower.writes, []);
+            assert.deepEqual(follower.network, []);
+        });
+    }
+}
+
+test('PNGTuber stays exact for distinct metadata despite equal idle and talking images', async () => {
+    const raw = {idle_image: '/user_pngtuber/B/idle.png', metadata: 'layers/one.json', adapter: 'layered_canvas_v1'};
+    const {pet, follower, ownerAvatar, chatAvatar, request, ownerScope} = await committedPngtuberPair(
+        '/chat', raw, {...raw, metadata: 'layers/two.json'},
+    );
+    assert.notEqual(request.modelKey, ownerScope.modelKey);
+    assert.equal(ownerAvatar.getScopedOwnerPreview(request), null);
+    follower.stored.set('neko_avatar:B', pet.stored.get('neko_avatar:B'));
+    chatAvatar.setScopedExternalAvatar(owner, 'pngtuber', ownerScope);
+    assert.equal(chatAvatar.getModelAvatarDataUrl(), '');
+    assert.deepEqual(follower.writes, []);
+    assert.deepEqual(follower.network, []);
+});
+
+test('the already-normalized Pet metadata is not resolved a second time', async () => {
+    const raw = {idle_image: 'relative/B/idle.png', metadata: 'layers/pose.json', adapter: 'layered_canvas_v1'};
+    const pet = run('/', 'no IPC', {cold: true, pngtuber: true, autoload: false});
+    pet.window.pngtuberManager.config = await normalizedPngtuber(raw);
+    pet.window.appChatAvatar.setExternalAvatar(owner, 'pngtuber');
+    const metadata = JSON.parse(pet.window.appChatAvatar.getCachedPreview().cacheKey.slice('pngtuber:'.length)).layeredMetadata;
+    assert.equal(metadata, 'relative/B/layers/pose.json');
+});
+
+test('a PNGTuber metadata alias alone does not verify a missing model image', async () => {
+    const follower = run('/chat_full', 'no IPC', {cold: true, pngtuber: true, autoload: false,
+        namedPageConfig: name => ({success: true, lanlan_name: name, model_type: 'pngtuber',
+            pngtuber: {idle_image: '', talking_image: '', metadata: 'layers/pose.json'}}),
+    });
+    Object.assign(follower.window.lanlan_config, {lanlan_name: 'B', switch_revision: 84});
+    const avatar = follower.window.appChatAvatar;
+    await avatar.onCharacterScopeCommitted('B', 84, true);
+    assert.deepEqual(follower.scopes, []);
+    assert.equal(avatar.getModelAvatarDataUrl(), '');
+    assert.deepEqual(follower.writes, []);
+    assert.deepEqual(follower.network, []);
 });
 
 test('Pet publishes the canonical PNGTuber fields as the Card Drop model identity', () => {

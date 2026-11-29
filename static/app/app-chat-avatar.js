@@ -391,7 +391,8 @@
                 ? followerCommittedModel.key : modelType + ':';
         }
         if (modelType === 'pngtuber') {
-            return pngtuberCacheKey(window.pngtuberManager?.config || window.lanlan_config?.pngtuber);
+            const runtimeConfig = window.pngtuberManager?.config;
+            return runtimeConfig ? pngtuberCacheKey(runtimeConfig, true) : pngtuberCacheKey(window.lanlan_config?.pngtuber);
         }
         if (modelType === 'vrm') {
             return vrmCacheKey(
@@ -426,13 +427,29 @@
             '%' + char.charCodeAt(0).toString(16).toUpperCase()) : path);
     }
 
-    function pngtuberCacheKey(config) {
+    function pngtuberCacheKey(config, rendererNormalized = false) {
+        const imageIdentity = rendererNormalized ? normalizeModelIdentityPart : pngtuberIdentityPath;
+        const idleImage = imageIdentity(config?.idle_image);
+        const layered = config?.layered_metadata;
+        let layeredMetadata = normalizeModelIdentityPart(layered);
+        if (!rendererNormalized && (!layered || typeof layered === 'string')) {
+            // Chat does not load the renderer: match its path rules only for raw identity fields.
+            const metadataPath = pngtuberIdentityPath(layered || (idleImage && config?.metadata));
+            const directory = idleImage.split('/').slice(0, -1).join('/');
+            layeredMetadata = metadataPath && directory && !metadataPath.startsWith('/') && !/^https?:\/\//i.test(metadataPath)
+                ? directory + '/' + metadataPath : metadataPath;
+        }
         const identity = {
-            layeredMetadata: normalizeModelIdentityPart(config?.layered_metadata),
-            idleImage: normalizeModelIdentityPart(config?.idle_image),
-            talkingImage: normalizeModelIdentityPart(config?.talking_image)
+            layeredMetadata,
+            idleImage,
+            talkingImage: imageIdentity(config?.talking_image) || idleImage
         };
         return 'pngtuber:' + (Object.values(identity).some(Boolean) ? JSON.stringify(identity) : '');
+    }
+
+    function pngtuberIdentityPath(value) {
+        const path = typeof value === 'string' ? value.trim() : '';
+        return path === 'undefined' || path === 'null' ? '' : path.replace(/\\/g, '/');
     }
 
     function normalizeModelIdentityPart(value) {
@@ -1428,8 +1445,8 @@
         isCapturing = true;
         const token = ++activeCaptureToken;
         activeCaptureCardVisible = showCard;
-        const cacheKey = getCurrentModelCacheKey();
-        const captureIdentity = getFollowerPreviewIdentity(cacheKey);
+        let cacheKey = getCurrentModelCacheKey();
+        let captureIdentity = getFollowerPreviewIdentity(cacheKey);
         const captureRevision = cardDropModelRevision;
         const prevCachedPreview = cachedPreview ? Object.assign({}, cachedPreview) : null;
         if (showCard) {
@@ -1442,6 +1459,21 @@
         setPreviewNote(translateLabel('chat.avatarPreviewCardNote', '将基于当前显示中的 Live2D / VRM / MMD 模型生成头像。'));
 
         try {
+            if (window.__NEKO_MULTI_WINDOW__ === true && captureIdentity?.revision === 0 && cacheKey.endsWith(':')) {
+                // Initial IPC configuration supplies the role and type, not a model path.
+                const bootstrapIdentity = captureIdentity;
+                const modelType = getCurrentModelType();
+                const signal = window.AbortSignal?.timeout?.(5000);
+                await mod.onCharacterScopeCommitted(bootstrapIdentity.name, 0, true, signal);
+                cacheKey = getCurrentModelCacheKey();
+                captureIdentity = getFollowerPreviewIdentity(cacheKey);
+                if (token !== activeCaptureToken || captureRevision !== cardDropModelRevision ||
+                    captureIdentity?.name !== bootstrapIdentity.name || captureIdentity.revision !== 0 ||
+                    getCurrentModelType() !== modelType) return;
+                if (!isCaptureRoleCurrent(captureIdentity)) {
+                    throw new Error(translateLabel('chat.avatarPreviewUnavailable', '头像预览功能尚未就绪。'));
+                }
+            }
             const result = await captureAvatarPreview({ includeSourceDataUrl: manualCrop });
             if (token !== activeCaptureToken || !isCaptureRoleCurrent(captureIdentity)) return;
             if (captureRevision !== cardDropModelRevision) {
@@ -1871,7 +1903,7 @@
 
     // Observe the character commit, not the early configuration/revision assignment.
     // The Pet and its follower can finish the same switch in either order.
-    mod.onCharacterScopeCommitted = function (name, revision, refreshFollowerModel = false) {
+    mod.onCharacterScopeCommitted = function (name, revision, refreshFollowerModel = false, signal) {
         const config = window.lanlan_config;
         if (!name || name !== config?.lanlan_name) return;
         if (isCardDropIdentityFollowerWindow() && (refreshFollowerModel ||
@@ -1883,7 +1915,7 @@
             const model = {name, revision, type: getCurrentModelType(), key: ''};
             followerCommittedModel = model;
             if (revision && revision !== config.switch_revision) return;
-            fetch('/api/config/page_config?lanlan_name=' + encodeURIComponent(name), {cache: 'no-store'})
+            return fetch('/api/config/page_config?lanlan_name=' + encodeURIComponent(name), {cache: 'no-store', signal})
                 .then(response => response.ok ? response.json() : null)
                 .then(data => {
                     if (!data?.success || data.lanlan_name !== name || model !== followerCommittedModel ||
@@ -1896,7 +1928,6 @@
                     if (model.key.endsWith(':')) { model.key = ''; return; }
                     mod.onCharacterScopeCommitted(name, revision);
                 }).catch(() => { /* No verified model identity; do not request with the bootstrap key. */ });
-            return;
         }
         const modelKey = getCurrentModelCacheKey();
         if (!Number.isSafeInteger(revision) ||
