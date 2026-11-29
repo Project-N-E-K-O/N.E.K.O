@@ -608,8 +608,14 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
             if (window.vrmModel === configuredPathAtSelection) return false;
             if (pathRetries > 0) {
                 retryStartup = async () => {
-                    if (await ownsStartupAfterSwitchSettlement() && stillOwnsStartupNow()
-                        && window.vrmModel !== configuredPathAtSelection) {
+                    const deadline = Date.now() + 46000;
+                    if (!await ownsStartupAfterSwitchSettlement(deadline)) return;
+                    // A new switch can claim the latch before this await resumes.
+                    // Keep the saved path pending on rollback, never on takeover.
+                    while (!stillOwnsStartupNow()) {
+                        if (!window.appState?.isSwitchingCatgirl || !await ownsStartupAfterSwitchSettlement(deadline)) return;
+                    }
+                    if (window.vrmModel !== configuredPathAtSelection) {
                         await initVRMModelWithPathRetries(pathRetries - 1, stillOwnsStartup);
                     }
                 };

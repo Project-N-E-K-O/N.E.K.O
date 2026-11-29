@@ -5276,9 +5276,15 @@ for (const terminal of ['rollback', 'commit', 'watchdog', 'pagehide']) {
             leave(true);
             leave(false);
         }
+        let recoveredByWatchdog;
         if (terminal === 'watchdog') {
             clock += 45000;
-            await advanceModelBootTimer(h,45000);
+            await advanceModelBootTimer(h, 45000);
+            await drain();
+            assert.equal(w.appState.isSwitchingCatgirl, false, 'watchdog must settle C while its request is still pending');
+            assert.deepEqual(started.loads, [alpha], 'watchdog alone resumes the cold A model');
+            recoveredByWatchdog = w.vrmManager.currentModel;
+            assert.equal(recoveredByWatchdog.url, alpha);
         }
         cReply.resolve();
         for (let i=0;i<8;i++) await drain();
@@ -5287,9 +5293,86 @@ for (const terminal of ['rollback', 'commit', 'watchdog', 'pagehide']) {
         assert.equal(w.lanlan_config.lanlan_name, terminal==='commit'?'C':'A');
         assert.deepEqual(started.loads, expected ? [expected] : []);
         assert.equal(w.vrmManager?.currentModel?.url ?? null, expected);
+        if (recoveredByWatchdog) assert.equal(w.vrmManager.currentModel, recoveredByWatchdog, 'a late 503 must not replace the recovered mesh');
         assert.equal((h.listeners.get('neko-character-switch-settled')||[]).length,0);
         assert.equal((h.listeners.get('pagehide')||[]).length,0);
         assert.equal(w._isVRMLoading,false);
+    });
+}
+
+for (const commits of [false, true]) {
+    test('VRM saved path retry survives the next switch handoff: ' + (commits ? 'commit' : 'rollback'), {timeout: 5000}, async () => {
+        const h = setupReviewWindow('/'), w = h.window;
+        const oldMounted = deferred(), releaseOld = deferred();
+        const switchEntered = deferred(), releaseSwitch = deferred();
+        const old = '/static/vrm/A-old.vrm', saved = '/static/vrm/A%20new.vrm';
+        const next = '/static/vrm/B.vrm';
+        let configured = old, armSwitch = false, switchStarted = false, switching;
+        h.context.Date = class extends Date {
+            static now() {
+                // Deliver the next real switch in the microtask immediately
+                // after the path retry starts checking for settlement.
+                if (armSwitch && new Error().stack.includes('at retryStartup (')) {
+                    armSwitch = false;
+                    queueMicrotask(() => {
+                        switchStarted = true;
+                        switching = w.handleCatgirlSwitch('B', 'A', {switchRevision: 84});
+                    });
+                }
+                return super.now();
+            }
+        };
+        const startup = startDesktopAvatarBootstrap(h, null, async url => {
+            if (String(url).startsWith('/api/config/page_config')) {
+                return {ok: true, json: async () => desktopAvatarConfig('A', 'vrm', 83, configured)};
+            }
+            if (url === '/api/characters') {
+                if (switchStarted) {
+                    switchEntered.resolve();
+                    await releaseSwitch.promise;
+                    if (!commits) return {ok: false, status: 503};
+                }
+                return {ok: true, json: async () => ({'猫娘': {
+                    A: {model_type: 'vrm', vrm: configured},
+                    B: {model_type: 'vrm', vrm: next},
+                }})};
+            }
+            return {ok: true, json: async () => ({})};
+        });
+        w.location = {pathname: '/', search: '', href: 'https://example.test/'};
+        w.__NEKO_MULTI_WINDOW__ = false;
+        Object.assign(w.lanlan_config, {lanlan_name: '', model_type: '', live3d_sub_type: ''});
+        const manager = w.vrmManager, load = manager._loadModelInternal;
+        manager._loadModelInternal = async function (url, ...args) {
+            const model = await load.call(this, url, ...args);
+            if (url === old) {
+                oldMounted.resolve();
+                await releaseOld.promise;
+            }
+            return model;
+        };
+        assert.equal(await startup.ready, true);
+        await oldMounted.promise;
+        configured = saved;
+        assert.equal(await w.reloadPageConfig(), true);
+        assert.equal(w.vrmModel, saved, 'the same-revision HTTP snapshot successfully saved the new path');
+        armSwitch = true;
+        releaseOld.resolve();
+        await switchEntered.promise;
+        assert.equal(w.appState.isSwitchingCatgirl, true);
+        assert.equal(manager.currentModel.url, old);
+        assert.deepEqual(startup.loads, [old], 'the retry must not fetch the saved model while B owns the latch');
+        releaseSwitch.resolve();
+        assert.equal(await switching, commits);
+        for (let turn = 0; turn < 5; turn++) {
+            await new Promise(setImmediate);
+            if ([...h.timers.values()].some(timer => timer.delay === 50)) await advanceModelBootTimer(h, 50);
+        }
+        await startup.vrmBoot;
+        assert.equal(w.lanlan_config.lanlan_name, commits ? 'B' : 'A');
+        assert.deepEqual(startup.loads, [old, commits ? next : saved]);
+        assert.equal(manager.currentModel.url, commits ? next : saved);
+        assert.equal(w._isVRMLoading, false);
     });
 }
 
