@@ -1395,7 +1395,10 @@ async def test_worker_never_sends_an_utterance_revoked_before_its_request() -> N
         later = []
         while not later or later[-1].kind != "closed":
             later.append(await asyncio.wait_for(responses.get(), 1))
-        assert "error" not in [event.kind for event in later]
+        # No late final for the revoked utterance 1 after utterance 2's.
+        kinds = [event.kind for event in later]
+        assert "error" not in kinds
+        assert "final" not in kinds
     finally:
         task.cancel()
         await asyncio.gather(task, return_exceptions=True)

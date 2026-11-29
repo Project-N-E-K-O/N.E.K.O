@@ -881,11 +881,21 @@ async def update_core_config(request: Request):
             asr_candidate = {**core_cfg, **{
                 field: data[field] for field in _asr_fields[:-1] if field in data
             }}
+            from utils.config_manager import _as_bool
+
+            # With the master switch off the slot does not run, and the page
+            # hides its card: a half-filled selection must not block turning
+            # the switch off. Saving with the switch on checks it again, and
+            # the key check below applies either way.
+            asr_slot_can_run = _as_bool(
+                data["enableCustomApi"] if "enableCustomApi" in data
+                else core_cfg.get("enableCustomApi", False)
+            )
             asr_error = validate_asr_slot_fields(
                 asr_candidate.get("asrModelProvider"),
                 asr_candidate.get("asrModelTransport"),
                 asr_candidate.get("asrModelUrl"),
-            )
+            ) if asr_slot_can_run else None
             if asr_error:
                 return {"success": False, "error": asr_error}
             # The custom key may only go where it was saved, so a retained key

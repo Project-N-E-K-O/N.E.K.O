@@ -1145,10 +1145,54 @@ def test_a_leftover_asr_transport_only_blocks_a_slot_that_reads_it(
 def test_asr_slot_that_could_not_run_is_rejected(config_manager, core_config_router, fields):
     _write_core_config(config_manager, {
         "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+        "enableCustomApi": True,
     })
     result = asyncio.run(core_config_router.update_core_config(_FakeRequest(fields)))
     assert result["success"] is False
     assert "asrModelProvider" not in config_manager.load_json_config("core_config.json", {})
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stored_switch, submitted_switch, saved", [
+    (False, None, True),   # the switch stays off
+    (True, False, True),   # this save turns it off
+    (False, True, False),  # this save turns it on: the slot must be able to run
+    (True, None, False),   # the switch stays on
+])
+def test_a_half_filled_custom_asr_url_only_blocks_a_save_that_runs_the_slot(
+    config_manager, core_config_router, stored_switch, submitted_switch, saved
+):
+    # With the master switch off the slot does not run and the page hides its
+    # card, so an unfinished custom URL there must not block the save.
+    _write_core_config(config_manager, {
+        "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+        "enableCustomApi": stored_switch,
+    })
+    fields = {"asrModelProvider": "custom", "asrModelUrl": "192.168.1.5:8081", "asrModelApiKey": ""}
+    if submitted_switch is not None:
+        fields["enableCustomApi"] = submitted_switch
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest(fields)))
+    assert result["success"] is saved, result
+    stored = config_manager.load_json_config("core_config.json", {})
+    assert stored.get("asrModelUrl") == ("192.168.1.5:8081" if saved else None)
+
+
+@pytest.mark.unit
+def test_a_saved_asr_key_cannot_follow_a_new_url_with_the_switch_off(
+    config_manager, core_config_router
+):
+    # Turning the switch off relaxes only the "can the slot run" check: a
+    # retained key still stays paired with the address it was saved for.
+    _write_core_config(config_manager, dict(_ASR_SAVED))
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "enableCustomApi": False, "asrModelProvider": "custom",
+        "asrModelUrl": "http://elsewhere:9000/v1",
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })))
+    assert result["success"] is False
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelUrl"] == _ASR_SAVED["asrModelUrl"]
+    assert saved["enableCustomApi"] is True
 
 
 @pytest.mark.unit
