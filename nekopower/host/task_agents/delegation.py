@@ -111,6 +111,11 @@ class DelegationMixin:
         """
         if self._held_by.get(session_id) is not None or session_id in self._merging:
             raise ValueError("at_work")
+        if any(asking.main == session_id for asking in self._asking_beside.values()):
+            # The user is being asked whether another member is to do what waits for it: that
+            # commission is at no session on record meanwhile, and goes back to this one when
+            # they say no. Not merged until that is answered.
+            raise ValueError("at_work")
         self._merging.add(session_id)
         try:
             now, was, passed = await self._ledger.merge_agents(session_id, into_session_id, by=by, told=told)
@@ -557,7 +562,12 @@ class DelegationMixin:
             derive = False
         finally:
             self._asking_beside.pop(commission_id, None)
-        if asking.withdrawn or self._closed:
+            self._leader_asks.pop(commission_id, None)
+        if asking.withdrawn == "moot" and not self._closed:
+            # The user made the project's leader themselves meanwhile (``leader_asks_moot``):
+            # placed as things stand, with nothing they said to this on record.
+            derive = False
+        elif asking.withdrawn or self._closed:
             self._candidates.pop(commission_id, None)
             self._excerpts.pop(commission_id, None)
             if asking.withdrawn != "stopped":

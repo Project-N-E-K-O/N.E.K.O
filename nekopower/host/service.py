@@ -2229,6 +2229,15 @@ class NekoPowerHost:
         if made:
             # The model it is sent to, by its preset, as it is made.
             await self.task_agents.settle_model(session)
+        # What the user was being asked about a leader for this project is answered by this:
+        # taken back, and the commissions it held are placed as things stand (with the leader).
+        for commission_id in self.task_agents.leader_asks_moot(lanlan_name.strip(), project):
+            try:
+                await self.answer(commission_id, "", choice="deny")
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - the question stays, and the user answers it
+                logger.warning("taking back what was asked about a leader for commission %s failed", commission_id, exc_info=True)
         return {"session_id": session.id, "made": made}
 
     async def set_project_workdir(self, project: str, workdir: str) -> dict[str, Any]:

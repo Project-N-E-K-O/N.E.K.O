@@ -516,6 +516,8 @@ class TaskAgentManager(
         # How many changes to who works on a project the user is being asked about this moment,
         # by character and project: counted with those of the day that are on record.
         self._staff_asking: dict[tuple[str, str], int] = {}
+        # By commission: whose project the user is being asked about a leader for (character, project).
+        self._leader_asks: dict[str, tuple[str, str]] = {}
         self._starting: set[asyncio.Task[Any]] = set()
         self._control_settlements: set[asyncio.Task[None]] = set()
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}
@@ -1155,7 +1157,23 @@ class TaskAgentManager(
         if not self._closed:
             try:
                 commission = await self._out_of_copy(commission)
-                commission = await self._give_session(commission)
+                try:
+                    commission = await self._give_session(commission)
+                except _LeaderAsk as ask:
+                    # Work nobody waits beside (a scheduled run, whose claim is let go of as soon
+                    # as this returns), and what is no longer wanted, is not held for a question:
+                    # placed as in a project that is to have no leader, with nobody asked.
+                    unattended = (
+                        commission.source == "cron" or on_launch_result is not None or on_handoff is not None
+                        or queued_still_wanted is not None or queued_still_ready is not None
+                    )
+                    if not unattended and (still_wanted is None or still_wanted()):
+                        raise
+                    self._leader_rulings[commission.id] = (False, ask.wanted)
+                    try:
+                        commission = await self._give_session(commission)
+                    finally:
+                        self._leader_rulings.pop(commission.id, None)
                 apart = self._apart.pop(commission.id, None)
             except asyncio.CancelledError:
                 self._excerpts.pop(commission.id, None)
@@ -1166,6 +1184,7 @@ class TaskAgentManager(
                 # handed over again then (``_ask_for_leader``). On record as asked about from
                 # here, with nothing awaited between: whoever stops it meanwhile takes that back.
                 self._asking_beside[commission.id] = _Beside("", asyncio.get_running_loop().create_future(), stays=True)
+                self._leader_asks[commission.id] = (commission.lanlan_name, str(ask.wanted.project))
                 self._spawn(
                     self._ask_for_leader(
                         commission.id, ask.wanted, still_wanted,
@@ -3377,6 +3396,23 @@ class TaskAgentManager(
                 await self._fail(
                     commission_id, "the task agent could not be started: its session is not known", said="start"
                 )
+
+    def leader_asks_moot(self, lanlan_name: str, project: str) -> list[str]:
+        """Take back what the user is asked about a leader for a project that has one by now; returns the commissions asked about.
+
+        The user made its leader themselves meanwhile. Each of those
+        commissions is placed once its question is answered
+        (whatever with: whoever calls this sees to that), as things
+        stand then, and nothing is on record of an answer of the
+        user's to a question they did not answer.
+        """
+        moot = []
+        for commission_id, whose in list(self._leader_asks.items()):
+            asking = self._asking_beside.get(commission_id)
+            if whose == (lanlan_name, project) and asking is not None and not asking.withdrawn:
+                asking.withdrawn = "moot"
+                moot.append(commission_id)
+        return moot
 
     def _note_merged_said(self, commission_id: str, opens: bool) -> None:
         """Keep which merges a commission's first message tells of: those read for it, where it opens with what a session is told."""

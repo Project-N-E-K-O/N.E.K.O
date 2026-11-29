@@ -786,12 +786,16 @@ async def test_a_leader_the_user_made_while_they_were_asked_has_the_commission_w
     receipt, _question = await _asked(host, "fix the header of the Shop site")
     leader = (await host.derive_leader("Shop site", "Lan"))["session_id"]
 
-    assert await host.answer(receipt.commission_id, "no", choice="deny")
+    # What they were asked is answered by that: taken back, with nothing left for them to answer.
     done = await wait_status(host, receipt.commission_id, "done")
-    # Looked at once more as it is placed: the project has a leader by now, and its commissions are the leader's.
+    assert not await host.answer(receipt.commission_id, "no", choice="deny")
+    # Placed as things stand: the project has a leader by now, and its commissions are the leader's.
     assert done.session_id == leader and await host.ledger.members("Lan", "Shop site") == []
     derived = [e.payload for e in await host.ledger.events(receipt.commission_id) if e.type == "leader_derived"]
     assert derived == []
+    # Nothing is on record of an answer of theirs, and nothing holds another question back.
+    assert await _staffing(host, receipt.commission_id) == []
+    assert host.task_agents._leader_asks == {} and host.task_agents._asking_beside == {}
 
 
 async def test_a_leader_made_and_dismissed_while_they_were_asked_stands_against_a_yes_that_comes_later(
@@ -799,7 +803,9 @@ async def test_a_leader_made_and_dismissed_while_they_were_asked_stands_against_
 ):
     host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
     receipt, _question = await _asked(host, "fix the header of the Shop site")
-    leader = (await host.derive_leader("Shop site", "Lan"))["session_id"]
+    # (Made beside what the pages make one by, which takes the question back: here it stays to be answered.)
+    made, _ = await host.task_agents.families.derive_leader("Lan", "Shop site")
+    leader = made.id
     await host.dismiss(leader)
 
     assert await host.answer(receipt.commission_id, "yes", choice="once")
@@ -831,14 +837,47 @@ async def test_a_commission_asked_about_is_handed_over_again_as_it_was_handed_ov
         lanlan_name="Lan", title="fix the header of the Shop site", dispatch_text="fix the header of the Shop site",
         source="dispatch", route="task_agent", project="Shop site", lang="en",
     )
-    assert await agents.submit(commission, wait=False, on_launch_result=on_launch_result)
+    assert await agents.submit(commission, wait=False)
     await wait_status(host, commission.id, "waiting_user")
     assert await host.answer(commission.id, "no", choice="deny")
     await wait_status(host, commission.id, "done")
     await let_go(host)
     # The second time, by what asked: with all it was handed over with the first time.
-    assert len(handed) == 2 and handed[1]["wait"] is False and handed[1]["on_launch_result"] is on_launch_result
-    assert {"queued_still_wanted", "queued_still_ready", "on_handoff"} <= set(handed[1])
+    assert len(handed) == 2 and handed[1]["wait"] is False
+    assert {"queued_still_wanted", "queued_still_ready", "on_handoff", "on_launch_result"} <= set(handed[1])
+
+
+@pytest.mark.parametrize("how", ["scheduled", "told_how_it_started", "not_wanted_any_more"])
+async def test_work_nobody_waits_beside_is_not_held_for_a_question_about_a_leader(hosts, tmp_path, monkeypatch, how):
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    results: list[tuple[bool, bool]] = []
+
+    async def on_launch_result(started: bool, queued: bool) -> None:
+        results.append((started, queued))
+
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="fix the header of the Shop site", dispatch_text="fix the header of the Shop site",
+        source="cron" if how == "scheduled" else "dispatch", route="task_agent", project="Shop site", lang="en",
+    )
+    more: dict[str, Any] = {}
+    if how == "told_how_it_started":
+        more["on_launch_result"] = on_launch_result
+    if how == "not_wanted_any_more":
+        more["still_wanted"] = lambda: False
+    taken = await host.task_agents.submit(commission, **more)
+    # A scheduled run's claim is let go of as soon as it is handed over, and whoever handed it
+    # over is told how it started: nobody is asked, and it goes to a member as in a project
+    # that is to have no leader. What is not wanted any more is not asked about either.
+    assert host.task_agents._asking_beside == {} and await _staffing(host, commission.id) == []
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+    if how == "not_wanted_any_more":
+        assert taken is False
+        return
+    done = await wait_status(host, commission.id, "done")
+    await let_go(host)
+    assert taken is True and (await host.ledger.get_session(done.session_id)).kind == "line"
+    if how == "told_how_it_started":
+        assert results and results[0][0] is True
 
 
 async def test_one_that_never_started_and_is_taken_up_again_is_placed_without_anybody_being_asked(
@@ -1155,6 +1194,23 @@ async def test_what_passes_to_the_one_that_stays_waits_behind_what_waits_for_it_
     await let_go(host)
     assert [item.started_at for item in done] == sorted(item.started_at for item in done)
     assert [item.session_id for item in done] == [stays, stays, stays]
+
+
+async def test_a_member_the_user_is_asked_about_another_beside_is_not_merged_until_that_is_answered(hosts, tmp_path):
+    from nekopower.host.task_agents.types import _Beside
+
+    host, stays, gone = await _two_members(hosts, tmp_path, {})
+    agents = host.task_agents
+    # What waits for it is at no session on record while the user is asked whether another is to
+    # do it, and goes back to it when they say no.
+    agents._asking_beside["c-asked"] = _Beside(gone, asyncio.get_running_loop().create_future())
+    with pytest.raises(ValueError, match="at_work"):
+        await host.merge(gone, stays)
+    assert (await host.ledger.agent_of(gone)).id == gone
+    # Asked of the one that stays, nothing stands in the way; nor once it is answered.
+    agents._asking_beside["c-asked"] = _Beside(stays, asyncio.get_running_loop().create_future())
+    agents._asking_beside.pop("c-asked")
+    assert (await host.merge(gone, stays))["session_id"] == stays
 
 
 async def test_a_member_whose_commission_is_being_opened_is_at_work_and_is_not_merged(hosts, tmp_path):
