@@ -221,12 +221,14 @@ async def test_static_dynamic_system_boundary_anthropic_global_cache_and_scope_f
         workdir="D:\\projects\\alpha",
         platform="win32",
         instructions=f"Shared gateway.\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\nYou work for Lan.",
+        instructions_encoded=True,
     )
     sys_b = build_system_prompt(
         tool_names=("read", "edit", "report"),
         workdir="D:\\projects\\beta",
         platform="win32",
         instructions=f"Shared gateway.\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\nYou work for Nova.",
+        instructions_encoded=True,
     )
 
     wire_a = to_wire_messages(sys_a, [UserMessage(content="go")], anthropic=True, supports_images=False, part_max_tokens=4096)

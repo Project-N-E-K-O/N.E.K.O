@@ -1441,7 +1441,14 @@ class DshRuntime:
 
         spec = session.spec
         parts = []
-        cleaned_instructions = strip_system_prompt_boundary(spec.instructions) if spec.instructions else ""
+        if spec.instructions:
+            cleaned_instructions = (
+                strip_system_prompt_boundary(spec.instructions)
+                if spec.instructions_encoded
+                else spec.instructions
+            )
+        else:
+            cleaned_instructions = ""
         if cleaned_instructions:
             parts.append(cleaned_instructions)
         if session.subagents:

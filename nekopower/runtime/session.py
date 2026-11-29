@@ -908,6 +908,7 @@ class TaskAgentSession(SessionInbox):
                 workdir=str(self._workdir),
                 platform=self._platform,
                 instructions=spec.instructions,
+                instructions_encoded=spec.instructions_encoded,
             )
             self._wire_tools = [*baseline, *self._visible_commission_tools()]
             # What it is put together for from here on. (Kept as it was above:

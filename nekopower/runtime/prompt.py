@@ -72,11 +72,6 @@ def escape_system_prompt_boundary(text: str) -> str:
     return _BOUNDARY_ESCAPE_RE.sub(lambda match: f"\\{match.group(0)}", text)
 
 
-def has_system_prompt_boundary(text: str) -> bool:
-    """Return whether ``text`` contains an unescaped assembler dynamic boundary."""
-    return bool(text) and _BOUNDARY_SPLIT_RE.search(text) is not None
-
-
 def _unescape_system_prompt_boundary(text: str) -> str:
     """Restore escaped literal boundary sentinels back to their original text."""
     if not text or texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY not in text:
@@ -89,11 +84,11 @@ def split_system_prompt(system: str) -> tuple[str, str]:
 
     Returns ``(static, dynamic)`` with empty strings when a side is absent.
     If no unescaped boundary sentinel is present, the whole text is treated
-    as static so legacy snapshots or synthetic prompts remain intact.
+    as unencoded static prose and returned verbatim.
     """
     match = _BOUNDARY_SPLIT_RE.search(system)
     if match is None:
-        return _unescape_system_prompt_boundary(system).strip(), ""
+        return system.strip(), ""
     static = _unescape_system_prompt_boundary(system[: match.start()]).strip()
     dynamic = _unescape_system_prompt_boundary(system[match.end() :]).strip()
     return static, dynamic
@@ -111,12 +106,15 @@ def build_system_prompt(
     workdir: str,
     platform: str,
     instructions: str | None = None,
+    instructions_encoded: bool = False,
 ) -> str:
     """Return the system prompt for a session offering ``tool_names``.
 
     Static global rules and tool sections precede ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``,
     and per-companion/space/environment sections follow it so Anthropic clients can
-    cache the global prefix independently of session-local details.
+    cache the global prefix independently of session-local details. Set
+    ``instructions_encoded=True`` only when ``instructions`` carries host-inserted
+    ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY`` markers and escaped literals.
     """
     offered = set(tool_names)
     shell = "pwsh" if "pwsh" in offered else "bash" if "bash" in offered else "(none)"
@@ -138,7 +136,7 @@ def build_system_prompt(
         static_parts.append(texts.USER_LANGUAGE_GUIDANCE)
     dynamic_parts: list[str] = []
     if instructions and instructions.strip():
-        if has_system_prompt_boundary(instructions):
+        if instructions_encoded:
             inst_static, inst_dynamic = split_system_prompt(instructions)
             if inst_static:
                 static_parts.append(inst_static)

@@ -247,6 +247,7 @@ def test_dsh_paragraph_variants_follow_the_offered_tools() -> None:
         workdir="/w",
         platform="linux",
         instructions=f"Static preset notes.\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\nDynamic space notes.",
+        instructions_encoded=True,
     )
     static_part, dynamic_part = split_system_prompt(mixed)
     assert static_part.endswith("Static preset notes.")
@@ -306,6 +307,7 @@ def test_literal_boundary_in_preset_and_space_brief_survives_split_and_strip() -
         workdir="/w",
         platform="linux",
         instructions=instructions,
+        instructions_encoded=True,
     )
     static_part, dynamic_part = split_system_prompt(assembled)
     assert preset_literal in static_part
@@ -314,13 +316,16 @@ def test_literal_boundary_in_preset_and_space_brief_survives_split_and_strip() -
     assert boundary not in dynamic_part.replace(space_literal, "")
     assert f"{preset_literal}\n\n{space_literal}" in strip_system_prompt_boundary(assembled)
 
-    # Raw protocol instructions without an assembler boundary must preserve literal backslashes verbatim.
-    raw_instructions = f"Keep \\{boundary} verbatim."
+    # Raw protocol instructions (instructions_encoded=False) preserve backslashes and literal
+    # boundary strings even when both appear together in the same string.
+    raw_instructions = f"Keep \\{boundary} and {boundary} verbatim."
+    assert strip_system_prompt_boundary(f"Keep \\{boundary} verbatim.") == f"Keep \\{boundary} verbatim."
     raw_assembled = build_system_prompt(
         tool_names=("read", "report"),
         workdir="/w",
         platform="linux",
         instructions=raw_instructions,
+        instructions_encoded=False,
     )
     _raw_static, raw_dynamic = split_system_prompt(raw_assembled)
     assert raw_dynamic.startswith(raw_instructions)

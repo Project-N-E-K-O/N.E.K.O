@@ -180,6 +180,9 @@ class TaskAgentSpec(_Strict):
     model: ModelConfig
     # Host-supplied text appended to the built-in system prompt.
     instructions: str | None = None
+    # True when ``instructions`` was encoded by the host with
+    # ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY`` separating static/dynamic regions.
+    instructions_encoded: bool = False
     # A host maintenance opening reuses the saved prompt until the next commission.
     idle_compaction: bool = False
     # A fresh snapshot without the workspace brief should be retried on the next opening.
