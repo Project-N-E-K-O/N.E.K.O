@@ -1,7 +1,9 @@
 """Run the ASR slot settings harness, and keep its URL check in step with the server's."""
 
+import ast
 import json
 import os
+import re
 import shutil
 from pathlib import Path
 
@@ -23,6 +25,7 @@ URLS = [
     "", "lan-box:8081", "ftp://lan-box/v1", "ws://lan-box:8081/v1", "http://:8081", "http://user@:8081",
     "http:///v1", "http://lan-box:0", "http://lan-box:99999", "http://lan-box:abc", "http://[::1",
     "http://lan box:8081", "http://lan-box:8081/v 1",
+    "http://lan-box:8081/v1\x00", "http://lan-box:8081/v\x7f1", "\x00http://lan-box:8081",
 ]
 SPELLED_DIFFERENTLY = [
     "HTTP://LAN-BOX:8081/v1", "https://asr.example:443/v1", "http://lan-box:/v1",
@@ -65,3 +68,29 @@ def test_page_and_server_agree_on_custom_asr_urls():
         assert bool(page[url]) == bool(server), (url, page[url], server)
         if url in URLS:
             assert page[url] == server, url
+
+
+def _server_test_error_codes() -> set[str]:
+    """Every error_code /test_asr_connectivity can return."""
+    source = (ROOT / "main_routers/config_router/asr_connectivity.py").read_text(encoding="utf-8")
+    codes = set(re.findall(r'_failure\(\s*"([a-z_]+)"', source))
+    table = re.search(r"_FAILURE_KIND_ERRORS[^=]*=\s*(\{.*?\n\})", source, re.S)
+    assert table, "the failure-kind table moved"
+    codes |= {code for code, _message in ast.literal_eval(table.group(1)).values()}
+    assert {"key_required", "config_unreadable", "auth_failed"} <= codes, codes
+    return codes
+
+
+def test_every_test_error_the_server_returns_has_page_text():
+    # A code the page does not know falls back to "the request failed", which
+    # hides what actually went wrong (an unreadable config read as a missing
+    # key was one). Each code needs the page's fallback and a locale string.
+    script = (ROOT / "static/js/asr_slot_settings.js").read_text(encoding="utf-8")
+    table = re.search(r"const ASR_SLOT_TEST_ERRORS = \{(.*?)\n\};", script, re.S)
+    assert table, "the page's error table moved"
+    page_codes = set(re.findall(r"^\s*([a-z_]+):", table.group(1), re.M))
+    missing = _server_test_error_codes() - page_codes
+    assert not missing, f"page has no text for {sorted(missing)}"
+    for locale in sorted((ROOT / "static/locales").glob("*.json")):
+        errors = json.loads(locale.read_text(encoding="utf-8"))["api"]["asrSlot"]["error"]
+        assert page_codes <= set(errors), (locale.name, sorted(page_codes - set(errors)))

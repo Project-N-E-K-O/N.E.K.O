@@ -1425,7 +1425,6 @@
         "asrModelConfig": "语音识别",
         "asrSlot": {
             "hintFollow": "识别方式和以前一样：由语音模型供应商和麦克风面板的设置决定。",
-            "hintOverride": "选好后，所有语音模型供应商（包括免费版）都改用这里识别，实时麦克风和语音消息都一样，麦克风面板的识别开关不影响它。识别失败时会报错，不会改用其他服务。下一次语音会话生效。",
             "hintCustom": "自定义端点需要兼容 OpenAI 的 /v1/audio/transcriptions 接口，地址填到 /v1 或只填主机和端口都可以。",
             "urlPlaceholder": "例如 http://192.168.1.5:8081/v1",
             "modelPlaceholder": "例如 qwen3-asr-flash、whisper-large-v3",
@@ -1451,6 +1450,7 @@
                 "key_required": "还没有可用的 Key",
                 "unsupported": "该服务商不支持语音识别",
                 "backend_unavailable": "无法连接到本地服务",
+                "config_unreadable": "配置文件读取失败，请检查 core_config.json",
                 "unknown": "识别请求失败"
             }
         },

@@ -1425,7 +1425,6 @@
         "asrModelConfig": "Reconhecimento de voz",
         "asrSlot": {
             "hintFollow": "O reconhecimento funciona como antes: o provedor de modelo de voz e o painel do microfone decidem.",
-            "hintOverride": "Depois de escolhido, todos os provedores de modelo de voz (incluindo a versão gratuita) usam isto para reconhecer, tanto no microfone ao vivo quanto nas mensagens de voz; os interruptores de reconhecimento do painel do microfone não o alteram. Se o reconhecimento falhar, você verá um erro; nunca muda para outro serviço. Vale a partir da próxima sessão de voz.",
             "hintCustom": "Um endpoint personalizado precisa ser compatível com a API /v1/audio/transcriptions da OpenAI. Você pode informar a URL até /v1, ou apenas o host e a porta.",
             "urlPlaceholder": "ex.: http://192.168.1.5:8081/v1",
             "modelPlaceholder": "ex.: qwen3-asr-flash, whisper-large-v3",
@@ -1451,6 +1450,7 @@
                 "key_required": "Ainda não há uma chave válida",
                 "unsupported": "Este provedor não oferece reconhecimento de voz",
                 "backend_unavailable": "Não foi possível conectar ao serviço local",
+                "config_unreadable": "Não foi possível ler o arquivo de configuração; verifique core_config.json",
                 "unknown": "A solicitação de reconhecimento falhou"
             }
         },

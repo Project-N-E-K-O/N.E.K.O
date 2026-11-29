@@ -1425,7 +1425,6 @@
         "asrModelConfig": "음성 인식",
         "asrSlot": {
             "hintFollow": "인식 방식은 이전과 같습니다. 음성 모델 제공업체와 마이크 패널 설정에 따라 정해집니다.",
-            "hintOverride": "선택하면 모든 음성 모델 제공업체(무료 버전 포함)가 여기서 인식합니다. 실시간 마이크와 음성 메시지 모두 같으며, 마이크 패널의 인식 스위치는 영향을 주지 않습니다. 인식에 실패하면 오류가 표시되고 다른 서비스로 바뀌지 않습니다. 다음 음성 세션부터 적용됩니다.",
             "hintCustom": "사용자 지정 엔드포인트는 OpenAI의 /v1/audio/transcriptions API와 호환되어야 합니다. URL은 /v1까지 입력하거나 호스트와 포트만 입력해도 됩니다.",
             "urlPlaceholder": "예: http://192.168.1.5:8081/v1",
             "modelPlaceholder": "예: qwen3-asr-flash, whisper-large-v3",
@@ -1451,6 +1450,7 @@
                 "key_required": "아직 사용할 수 있는 키가 없습니다",
                 "unsupported": "이 제공업체는 음성 인식을 지원하지 않습니다",
                 "backend_unavailable": "로컬 서비스에 연결할 수 없습니다",
+                "config_unreadable": "설정 파일을 읽지 못했습니다. core_config.json을 확인하세요",
                 "unknown": "인식 요청에 실패했습니다"
             }
         },

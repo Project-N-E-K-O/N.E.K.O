@@ -116,6 +116,25 @@ test('a vendor uses its fixed endpoint, default model and Key Book key', () => {
     assert.equal(elements['asr-endpoint-fields'].style.display, '');
 });
 
+test('only follow and a custom endpoint show a hint', () => {
+    const env = setup();
+    const hint = env.elements['asr-slot-hint'];
+    choose(env, 'follow_core');
+    assert.equal(hint.hidden, false);
+    assert.match(hint.textContent, /以前一样/);
+    for (const vendor of ['qwen', 'openai']) {
+        choose(env, vendor);
+        assert.equal(hint.hidden, true, vendor);
+        assert.equal(hint.textContent, '', vendor);
+    }
+    choose(env, 'custom');
+    assert.equal(hint.hidden, false);
+    assert.match(hint.textContent, /\/v1\/audio\/transcriptions/);
+    assert.ok(!hint.textContent.includes('\n'));
+    choose(env, 'follow_core');
+    assert.equal(hint.hidden, false);
+});
+
 test('follow hides the fields and saves them empty', () => {
     const env = setup();
     env.context.loadAsrSlotSettings({ asrModelProvider: 'custom', asrModelUrl: 'http://lan:8081', asrModelApiKey: MASK, asrModelTransport: 'request' });

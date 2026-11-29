@@ -1425,7 +1425,6 @@
         "asrModelConfig": "語音辨識",
         "asrSlot": {
             "hintFollow": "辨識方式和以前一樣：由語音模型供應商和麥克風面板的設定決定。",
-            "hintOverride": "選好後，所有語音模型供應商（包括免費版）都改用這裡辨識，即時麥克風和語音訊息都一樣，麥克風面板的辨識開關不影響它。辨識失敗時會報錯，不會改用其他服務。下一次語音工作階段生效。",
             "hintCustom": "自訂端點需要相容 OpenAI 的 /v1/audio/transcriptions 介面，位址填到 /v1 或只填主機和連接埠都可以。",
             "urlPlaceholder": "例如 http://192.168.1.5:8081/v1",
             "modelPlaceholder": "例如 qwen3-asr-flash、whisper-large-v3",
@@ -1451,6 +1450,7 @@
                 "key_required": "還沒有可用的 Key",
                 "unsupported": "該服務商不支援語音辨識",
                 "backend_unavailable": "無法連線到本機服務",
+                "config_unreadable": "設定檔讀取失敗，請檢查 core_config.json",
                 "unknown": "辨識請求失敗"
             }
         },

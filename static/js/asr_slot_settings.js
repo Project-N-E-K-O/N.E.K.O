@@ -65,7 +65,9 @@ function asrSlotShortVendorLabel(vendor) {
  */
 function normalizeCustomAsrUrl(rawUrl) {
     const url = String(rawUrl || '').trim();
-    if (!url || /\s/.test(url)) return '';
+    // Like the server: whitespace and ASCII control characters (NUL, DEL...)
+    // are refused, although URL() would quietly percent-encode them.
+    if (!url || /[\s\u0000-\u001f\u007f]/.test(url)) return '';
     // URL() accepts "http:///v1" (host "v1") and an empty port; check the
     // authority by hand first so the result matches the server.
     const authority = /^https?:\/\/(?:[^/?#@]*@)?(\[[^\]/?#]+\]|[^/?#:@[\]]+)(?::(\d*))?(?=[/?#]|$)/i.exec(url);
@@ -182,20 +184,19 @@ function updateAsrSlotHint() {
             'api.asrSlot.hintFollow',
             '识别方式和以前一样：由语音模型供应商和麦克风面板的设置决定。'
         );
+        hint.hidden = false;
         return;
     }
-    let text = asrSlotText(
-        'api.asrSlot.hintOverride',
-        '选好后，所有语音模型供应商（包括免费版）都改用这里识别，实时麦克风和语音消息都一样，麦克风面板的识别开关不影响它。识别失败时会报错，不会改用其他服务。下一次语音会话生效。'
-    );
-    if (vendor === ASR_SLOT_CUSTOM_VENDOR) {
-        // Its own line (the hint keeps line breaks), so no language needs a joining space.
-        text += '\n' + asrSlotText(
+    // A chosen service needs no routing notes; a custom endpoint still gets
+    // the address rules it has to follow.
+    const text = vendor === ASR_SLOT_CUSTOM_VENDOR
+        ? asrSlotText(
             'api.asrSlot.hintCustom',
             '自定义端点需要兼容 OpenAI 的 /v1/audio/transcriptions 接口，地址填到 /v1 或只填主机和端口都可以。'
-        );
-    }
+        )
+        : '';
     hint.textContent = text;
+    hint.hidden = !text;
 }
 
 function onAsrSlotProviderChange({ loading = false } = {}) {
@@ -390,6 +391,7 @@ const ASR_SLOT_TEST_ERRORS = {
     key_required: '还没有可用的 Key',
     unsupported: '该服务商不支持语音识别',
     backend_unavailable: '无法连接到本地服务',
+    config_unreadable: '配置文件读取失败，请检查 core_config.json',
     unknown: '识别请求失败',
 };
 

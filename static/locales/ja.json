@@ -1425,7 +1425,6 @@
         "asrModelConfig": "音声認識",
         "asrSlot": {
             "hintFollow": "認識方法はこれまでどおり、音声モデルのプロバイダーとマイクパネルの設定で決まります。",
-            "hintOverride": "選ぶと、すべての音声モデルのプロバイダー（無料版を含む）がここで認識します。リアルタイムのマイクも音声メッセージも同じで、マイクパネルの認識スイッチの影響は受けません。認識に失敗するとエラーになり、ほかのサービスには切り替わりません。次の音声セッションから有効です。",
             "hintCustom": "カスタムエンドポイントは OpenAI の /v1/audio/transcriptions API と互換である必要があります。URL は /v1 まで、またはホストとポートだけでもかまいません。",
             "urlPlaceholder": "例: http://192.168.1.5:8081/v1",
             "modelPlaceholder": "例: qwen3-asr-flash、whisper-large-v3",
@@ -1451,6 +1450,7 @@
                 "key_required": "使えるキーがまだありません",
                 "unsupported": "このプロバイダーは音声認識に対応していません",
                 "backend_unavailable": "ローカルのサービスに接続できません",
+                "config_unreadable": "設定ファイルを読み込めませんでした。core_config.json を確認してください",
                 "unknown": "認識リクエストに失敗しました"
             }
         },
