@@ -1903,7 +1903,7 @@
 
     // Observe the character commit, not the early configuration/revision assignment.
     // The Pet and its follower can finish the same switch in either order.
-    mod.onCharacterScopeCommitted = function (name, revision, refreshFollowerModel = false, signal) {
+    mod.onCharacterScopeCommitted = function (name, revision, refreshFollowerModel = false, signal, onFollowerModelTypeChanged) {
         const config = window.lanlan_config;
         if (!name || name !== config?.lanlan_name) return;
         if (isCardDropIdentityFollowerWindow() && (refreshFollowerModel ||
@@ -1920,8 +1920,15 @@
                 .then(data => {
                     if (!data?.success || data.lanlan_name !== name || model !== followerCommittedModel ||
                         window.lanlan_config?.lanlan_name !== name || getCurrentModelType() !== model.type ||
-                        window.lanlan_config.switch_revision !== observedRevision ||
-                        modelTypeFromConfig(data) !== model.type) return;
+                        window.lanlan_config.switch_revision !== observedRevision) return;
+                    const reportedType = String(data.model_type || '').toLowerCase();
+                    const hasValidType = ['live2d', 'vrm', 'mmd', 'pngtuber'].includes(reportedType)
+                        || (reportedType === 'live3d' && ['vrm', 'mmd'].includes(String(data.live3d_sub_type || '').toLowerCase()));
+                    if (modelTypeFromConfig(data) !== model.type) {
+                        // Recover only from a verified, current response with a real type change.
+                        if (hasValidType) return onFollowerModelTypeChanged?.();
+                        return;
+                    }
                     const path = typeof data.model_path === 'string' ? data.model_path.trim() : '';
                     const key = model.type === 'pngtuber' ? pngtuberCacheKey(data.pngtuber)
                         : model.type === 'vrm' ? vrmCacheKey(path) : model.type + ':' + path;

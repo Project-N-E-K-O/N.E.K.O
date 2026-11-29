@@ -25,6 +25,7 @@ function fixture(route, type, options = {}) {
     const received = [];
     const timers = new Map();
     let characterReads = 0;
+    const effects = { clears: 0, reconnects: 0 };
     const window = {
         location: { pathname: route },
         lanlan_config: { lanlan_name: 'A', switch_revision: 10, model_type: type },
@@ -35,7 +36,8 @@ function fixture(route, type, options = {}) {
         appState: { incomingAudioEpoch: 0, dom: {} },
         document: {},
         invalidatePendingMusicSearch() {},
-        connectWebSocket() {},
+        connectWebSocket() { effects.reconnects++; },
+        reactChatWindowHost: { clearMessages() { effects.clears++; } },
         unlockAchievement: options.unlockAchievement,
         requestAnimationFrame(fn) { fn(); },
         addEventListener(type, fn) {
@@ -128,7 +130,7 @@ function fixture(route, type, options = {}) {
         assert.equal(callbacks.length, 1);
         callbacks[0][0]();
     };
-    const result = {window, dataUrl, event, store, writes, commits, modelKey, requests, received, runWatchdog, pageConfigReads};
+    const result = {window, dataUrl, event, store, writes, commits, modelKey, requests, received, runWatchdog, pageConfigReads, effects};
     windows.push(result);
     return result;
 }
@@ -254,42 +256,186 @@ const committedRevisions = w => w.received.filter(e => e.type === 'neko:avatar-s
 
 for (const [route, type] of [['/chat', 'vrm'], ['/chat_full', 'live2d']]) {
     for (const watchdog of [false, true]) {
-        test(route+' replays a newer same-name pending avatar scope on '+(watchdog ? 'watchdog' : 'finally'), async () => {
-            windows.length = 0; queue.length = 0;
-            const firstConfig = hold(), firstAchievement = hold();
-            let achievements = 0;
-            const owner = fixture('/', type);
-            const follower = fixture(route, type, {
-                beforeFirstCharacterRead: () => firstConfig.promise,
-                unlockAchievement: watchdog ? () => ++achievements === 1 ? firstAchievement.promise : undefined : undefined,
+        for (const withSupersededRole of [false, true]) {
+            test(route+' advances only the same-name pending scope on '+(watchdog ? 'watchdog' : 'finally')
+                +(withSupersededRole ? ' after a superseded role' : ' for direct duplicate'), async () => {
+                windows.length = 0; queue.length = 0;
+                const firstConfig = hold(), firstAchievement = hold();
+                let achievements = 0;
+                const owner = fixture('/', type);
+                const follower = fixture(route, type, {
+                    beforeFirstCharacterRead: () => firstConfig.promise,
+                    unlockAchievement: watchdog ? () => ++achievements === 1 ? firstAchievement.promise : undefined : undefined,
+                });
+                await follower.event({action:'avatar_updated',lanlan_name:'A',dataUrl:injectedA,modelType:type});
+                assert.equal(follower.dataUrl(), injectedA);
+                await queueSwitch(follower, 'B', 'A', 11);
+                assert.equal(follower.window.appState.isSwitchingCatgirl, true);
+                if (withSupersededRole) await queueSwitch(follower, 'C', 'B', 12);
+                const revision = withSupersededRole ? 13 : 12;
+                await queueSwitch(follower, 'B', withSupersededRole ? 'C' : 'A', revision);
+                assert.equal(follower.window.appState._pendingCatgirlSwitch.switchRevision, revision);
+                assert.equal(follower.window.lanlan_config.switch_revision, revision);
+                firstConfig.release();
+                await settleSwitch();
+                if (watchdog) {
+                    assert.deepEqual(follower.commits, ['B'], 'B/11 started, reached its commit, and is still in the tail');
+                    assert.deepEqual(committedRevisions(follower), [], 'the first commit cannot authorize the later scope');
+                    follower.runWatchdog();
+                    await settleSwitch();
+                    firstAchievement.release();
+                    await settleSwitch();
+                }
+                ownerCompletes(owner, 'B', revision, type);
+                await flush();
+                assert.equal(follower.dataUrl(), portraitA, 'the first usable portrait belongs to the latest B scope');
+                assert.deepEqual(committedRevisions(follower), [revision]);
+                assert.deepEqual(follower.commits, ['B'], 'the newer same-name receipt does not commit a second switch');
+                assert.equal(follower.effects.reconnects, 1);
+                assert.equal(follower.effects.clears, 1);
+                assert.deepEqual(follower.writes, []);
+                assert.equal(owner.store.has('neko_avatar:B'), false);
             });
-            await follower.event({action:'avatar_updated',lanlan_name:'A',dataUrl:injectedA,modelType:type});
-            assert.equal(follower.dataUrl(), injectedA);
-            await queueSwitch(follower, 'B', 'A', 11);
-            assert.equal(follower.window.appState.isSwitchingCatgirl, true);
-            await queueSwitch(follower, 'C', 'B', 12);
-            await queueSwitch(follower, 'B', 'C', 13);
-            assert.equal(follower.window.appState._pendingCatgirlSwitch.switchRevision, 13);
-            assert.equal(follower.window.lanlan_config.switch_revision, 13);
-            firstConfig.release();
-            await settleSwitch();
-            if (watchdog) {
-                assert.deepEqual(follower.commits, ['B'], 'B/11 started, reached its commit, and is still in the tail');
-                assert.deepEqual(committedRevisions(follower), [], 'B/11 cannot authorize the current B/13 scope');
-                follower.runWatchdog();
-                await settleSwitch();
-                firstAchievement.release();
-                await settleSwitch();
-            }
-            ownerCompletes(owner, 'B', 13, type);
-            await flush();
-            assert.equal(follower.dataUrl(), portraitA, 'the first usable portrait must belong to latest B/13');
-            assert.deepEqual(committedRevisions(follower), [13]);
-            assert.deepEqual(follower.commits, ['B', 'B'], 'play only current B/11 then latest B/13, never superseded C/12');
-            assert.deepEqual(follower.writes, []);
-            assert.equal(owner.store.has('neko_avatar:B'), false);
-        });
+        }
     }
+}
+
+for (const watchdog of [false, true]) {
+    test('same-name receipt revalidates the named model after the first key settled (' + (watchdog ? 'watchdog' : 'finally') + ')', async () => {
+        windows.length = 0; queue.length = 0;
+        const commitTail = hold();
+        const cards = {
+            A: { model_type: 'live2d', live2d: '/A.model3.json' },
+            B: { model_type: 'live2d', live2d: '/original.model3.json' },
+        };
+        const follower = fixture('/chat_full', 'live2d', { cards, unlockAchievement: () => commitTail.promise });
+        await queueSwitch(follower, 'B', 'A', 11);
+        await settleSwitch();
+        assert.deepEqual(follower.commits, ['B']);
+        assert.deepEqual(committedRevisions(follower), [11]);
+        assert.deepEqual(follower.pageConfigReads, ['B']);
+        assert.equal(follower.window.appState.isSwitchingCatgirl, true);
+
+        // The first model key was already valid before the next receipt arrived.
+        // A newer named config must not inherit that old portrait identity.
+        cards.B.live2d = '/updated.model3.json';
+        await queueSwitch(follower, 'B', 'B', 12);
+        if (watchdog) {
+            follower.runWatchdog();
+            await settleSwitch();
+        }
+        commitTail.release();
+        await settleSwitch();
+        const scopes = follower.received.filter(event => event.type === 'neko:avatar-scope-committed');
+        assert.deepEqual(scopes.map(event => [event.detail.revision, event.detail.modelKey]), [
+            [11, 'live2d:/original.model3.json'], [12, 'live2d:/updated.model3.json'],
+        ]);
+        assert.deepEqual(follower.pageConfigReads, ['B', 'B']);
+        assert.deepEqual(follower.commits, ['B']);
+        assert.deepEqual(follower.effects, { clears: 1, reconnects: 1 });
+    });
+}
+
+test('confirmed same-role model type change still completes a full recovery', async () => {
+    windows.length = 0; queue.length = 0;
+    const tail = hold();
+    let achievements = 0;
+    const cards = {
+        A: { model_type: 'live2d', live2d: '/A.model3.json' },
+        B: { model_type: 'live2d', live2d: '/original.model3.json' },
+    };
+    const follower = fixture('/chat_full', 'live2d', {
+        cards, unlockAchievement: () => ++achievements === 1 ? tail.promise : undefined,
+    });
+    await queueSwitch(follower, 'B', 'A', 11);
+    await settleSwitch();
+    assert.deepEqual(committedRevisions(follower), [11]);
+    cards.B = { model_type: 'vrm', vrm: '/updated.vrm' };
+    await queueSwitch(follower, 'B', 'B', 12);
+    tail.release();
+    await settleSwitch();
+
+    assert.deepEqual(follower.commits, ['B', 'B']);
+    assert.deepEqual(follower.effects, { clears: 2, reconnects: 2 });
+    const scopes = follower.received.filter(event => event.type === 'neko:avatar-scope-committed');
+    assert.deepEqual(scopes.map(event => [event.detail.revision, event.detail.modelKey]), [
+        [11, 'live2d:/original.model3.json'], [12, 'vrm:/updated.vrm'],
+    ]);
+});
+
+test('a late model type mismatch cannot reload a superseded pending role', async () => {
+    windows.length = 0; queue.length = 0;
+    const tail = hold(), lateConfig = hold();
+    let achievements = 0, namedB = 0;
+    const cards = {
+        A: { model_type: 'live2d', live2d: '/A.model3.json' },
+        B: { model_type: 'live2d', live2d: '/B.model3.json' },
+        C: { model_type: 'live2d', live2d: '/C.model3.json' },
+    };
+    const follower = fixture('/chat_full', 'live2d', {
+        cards, unlockAchievement: () => ++achievements === 1 ? tail.promise : undefined,
+        readPageConfig: name => name === 'B' && ++namedB === 2 ? lateConfig.promise : undefined,
+    });
+    await queueSwitch(follower, 'B', 'A', 11);
+    await settleSwitch();
+    assert.deepEqual(committedRevisions(follower), [11]);
+
+    cards.B = { model_type: 'vrm', vrm: '/changed.vrm' };
+    await queueSwitch(follower, 'B', 'B', 12);
+    tail.release();
+    await settleSwitch();
+    assert.deepEqual(follower.pageConfigReads, ['B', 'B']);
+    await queueSwitch(follower, 'C', 'B', 13);
+    await settleSwitch();
+    lateConfig.release();
+    await settleSwitch();
+
+    assert.deepEqual(follower.commits, ['B', 'C']);
+    assert.deepEqual(committedRevisions(follower), [11, 13]);
+    assert.equal(follower.window.lanlan_config.lanlan_name, 'C');
+});
+
+// Unchanged control paths: do not apply same-target dedupe to a failed or forced
+// attempt, or to a later receipt for another role.
+for (const watchdog of [false, true]) {
+    test('pending drain preserves required switch work (' + (watchdog ? 'watchdog' : 'finally') + ')', async () => {
+        for (const next of ['force same target', 'retry failed target', 'different target']) {
+            windows.length = 0; queue.length = 0;
+            const firstConfig = hold(), commitTail = hold();
+            const failed = next === 'retry failed target';
+            let achievements = 0;
+            const follower = fixture('/chat_full', 'live2d', {
+                beforeFirstCharacterRead: async () => {
+                    await firstConfig.promise;
+                    if (failed) throw new Error('first character read failed');
+                },
+                unlockAchievement: watchdog && !failed
+                    ? () => ++achievements === 1 ? commitTail.promise : undefined : undefined,
+            });
+            await queueSwitch(follower, 'B', 'A', 11);
+            const target = next === 'different target' ? 'C' : 'B';
+            if (next === 'force same target') {
+                await follower.window.handleCatgirlSwitch(target, 'A', { forceReload: true, switchRevision: 12 });
+                await queueSwitch(follower, 'B', 'A', 13); // A duplicate must not cancel an explicit same-target reload.
+            } else {
+                await queueSwitch(follower, target, 'A', 12);
+            }
+            if (watchdog && failed) {
+                follower.runWatchdog();
+            } else {
+                firstConfig.release();
+                await settleSwitch();
+                if (watchdog) follower.runWatchdog();
+            }
+            firstConfig.release();
+            commitTail.release();
+            await settleSwitch();
+            assert.deepEqual(follower.commits, failed ? ['B'] : ['B', target], next);
+            assert.equal(follower.effects.reconnects, failed ? 1 : 2, next);
+            assert.equal(follower.window.lanlan_config.lanlan_name, target, next);
+            assert.deepEqual(committedRevisions(follower), [next === 'force same target' ? 13 : 12], next);
+        }
+    });
 }
 
 for (const repeat of [0, 11]) {
