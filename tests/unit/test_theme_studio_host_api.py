@@ -751,6 +751,62 @@ def test_stale_schedule_tick_does_not_apply_after_disable(tmp_path):
     assert applied == []
 
 
+@pytest.mark.unit
+def test_delayed_schedule_tick_rechecks_fresh_stamp_under_lock(tmp_path):
+    from datetime import datetime
+
+    studio = ts_service.ThemeStudioService(data_dir=tmp_path / "data")
+    studio._ensure_dirs()
+    # On disk a concurrent forced save_schedule() tick already applied this slot and wrote last_* stamps.
+    (studio.data_dir / "schedule.json").write_text(
+        json.dumps(
+            {
+                "schema": 2,
+                "enabled": True,
+                "zones": {"morning": "amber-dusk"},
+                "last_zone": "morning",
+                "last_day_kind": "weekday",
+                "last_theme": "amber-dusk",
+                "last_date": "2026-11-23",
+            }
+        ),
+        encoding="utf-8",
+    )
+    studio._now = lambda: datetime(2026, 11, 23, 8, 0)
+    real_read = studio._read_schedule
+    calls = {"count": 0}
+
+    def read_schedule(**kwargs):
+        calls["count"] += 1
+        schedule = real_read(**kwargs)
+        if calls["count"] == 1:
+            # Delayed background tick captured an unlocked snapshot before the forced tick finished.
+            schedule = {
+                k: v
+                for k, v in schedule.items()
+                if k not in {"last_zone", "last_day_kind", "last_theme", "last_date"}
+            }
+        return schedule
+
+    applied = []
+    studio._read_schedule = read_schedule
+    studio._apply_theme_record = lambda theme_id: applied.append(theme_id) or {}
+
+    result = studio._schedule_tick()
+    assert result == {
+        "action": "unchanged",
+        "zone": "morning",
+        "day_kind": "weekday",
+        "theme_id": "amber-dusk",
+    }
+    assert applied == []
+
+    # An explicit forced tick still applies even when the stamp already matches.
+    forced = studio._schedule_tick(force=True)
+    assert forced["action"] == "applied"
+    assert applied == ["amber-dusk"]
+
+
 def _rgba_parts(value):
     body = value[value.index("(") + 1 : value.rindex(")")]
     return [float(part) for part in body.split(",")]

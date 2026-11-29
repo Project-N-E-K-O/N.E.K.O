@@ -8020,6 +8020,7 @@
                 },
                 "fixedOne": "「{{name}}」调到 {{hex}}（{{ratio}}:1），点「应用」生效",
                 "fixNone": "没有能自动修正的项：这组底色和文字太接近，需要手动改背景色",
+                "fixNoneGradient": "不达标项来自文字渐变（--nts-text-gradient），请手动调整渐变色",
                 "fixedSomeStuck": "已填好 {{fixed}} 项修正值，{{stuck}} 项自动调不动；点「应用」生效",
                 "fixedAll": "已填好 {{fixed}} 项修正值；点「应用」生效",
                 "incomplete": "颜色没配全，暂时无法判断",

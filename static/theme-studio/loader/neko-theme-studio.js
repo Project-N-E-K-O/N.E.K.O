@@ -187,7 +187,9 @@
   //          reload also yields while images / screenshots are queued.
   //   1.6.54 Continuous corners follow each mode's own --nts-corner-style
   //          (data-nts-squircle now lists the modes: "l", "d" or "l d").
-  var SCRIPT_VERSION = '1.6.54';
+  //   1.6.55 Refresh cached material pointer-follow/delay values when host
+  //          switches light/dark mode (data-theme / class / neko-theme-changed).
+  var SCRIPT_VERSION = '1.6.55';
 
   // Allowed colour value shapes. Deliberately conservative: only plain colours, so
   // arbitrary CSS can never be injected into a variable.
@@ -2658,6 +2660,14 @@
     return n;
   }
 
+  function clearMaterialPointerVars(de) {
+    if (de && de.style && de.style.removeProperty) {
+      de.style.removeProperty('--nts-mt-mx');
+      de.style.removeProperty('--nts-mt-my');
+      de.style.removeProperty('--nts-mt-light-angle');
+    }
+  }
+
   /** Remove material gate attributes and pointer variables (= materials fully inactive). */
   function clearMaterialAttrs() {
     var de = document.documentElement;
@@ -2665,11 +2675,7 @@
     de.removeAttribute(MT_ATTR);
     de.removeAttribute(MT_QUALITY_ATTR);
     de.removeAttribute(MT_PRESET_ATTR);
-    if (de.style && de.style.removeProperty) {
-      de.style.removeProperty('--nts-mt-mx');
-      de.style.removeProperty('--nts-mt-my');
-      de.style.removeProperty('--nts-mt-light-angle');
-    }
+    clearMaterialPointerVars(de);
     mtFollow = 0;
     applyRootBypass(false);
   }
@@ -2694,6 +2700,23 @@
     }
   }
 
+  /** Read and cache the active mode's pointer light-tracking variables so pointermove stays cheap. */
+  function refreshMaterialPointerCache() {
+    var de = document.documentElement;
+    if (!de || !de.hasAttribute || !de.hasAttribute(MT_ATTR)) {
+      mtFollow = 0;
+      return;
+    }
+    if (window.getComputedStyle) {
+      var cs = window.getComputedStyle(de);
+      var follow = parseFloat(cs.getPropertyValue('--nts-mt-mouse-follow'));
+      var delay = parseFloat(cs.getPropertyValue('--nts-mt-mouse-delay'));
+      mtFollow = isNaN(follow) ? 0 : Math.max(0, Math.min(1, follow));
+      mtDelay = (isNaN(delay) || delay < 0) ? 60 : Math.min(300, delay);
+    }
+    if (mtFollow <= 0) clearMaterialPointerVars(de);
+  }
+
   /**
    * Mirror material_attrs onto documentElement.
    * hasVars false means materials are off / have no variables; the attributes must
@@ -2711,15 +2734,7 @@
       if (typeof v === 'string' && v) de.setAttribute(keys[i], v);
       else de.removeAttribute(keys[i]);
     }
-    // The two pointer light-tracking parameters live in variables; read and cache
-    // them once so each pointermove does not trigger a recalc.
-    if (window.getComputedStyle) {
-      var cs = window.getComputedStyle(de);
-      var follow = parseFloat(cs.getPropertyValue('--nts-mt-mouse-follow'));
-      var delay = parseFloat(cs.getPropertyValue('--nts-mt-mouse-delay'));
-      mtFollow = isNaN(follow) ? 0 : Math.max(0, Math.min(1, follow));
-      mtDelay = (isNaN(delay) || delay < 0) ? 60 : Math.min(300, delay);
-    }
+    refreshMaterialPointerCache();
     applyRootBypass(true);
   }
 
@@ -2746,7 +2761,7 @@
         timer = 0;
         var ev = lastEv;
         var de = document.documentElement;
-        if (!ev || !de.hasAttribute(MT_ATTR)) return;
+        if (!ev || !de.hasAttribute(MT_ATTR) || mtFollow <= 0) return;
         var w = window.innerWidth || 1;
         var h = window.innerHeight || 1;
         var x = (ev.clientX / w) * 100;
@@ -3623,6 +3638,7 @@
     try {
       if (window.MutationObserver) {
         var mo = new window.MutationObserver(function () {
+          refreshMaterialPointerCache();
           if (lastApply) warnIfModeUncovered(lastApply.light, lastApply.dark);
         });
         mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] });
@@ -3652,9 +3668,8 @@
       } catch (e) { /* ignore */ }
     }, false);
 
-    // Variables need no recompute after a dark-mode switch (CSS selectors handle
-    // it), but expose a hook for external code
-    window.addEventListener('neko-theme-changed', function () { /* no-op, reserved for future extensions */ }, false);
+    // Refresh cached per-mode material pointer settings on explicit host theme events.
+    window.addEventListener('neko-theme-changed', function () { refreshMaterialPointerCache(); }, false);
   }
 
   if (document.readyState === 'loading') {

@@ -8020,6 +8020,7 @@
                 },
                 "fixedOne": "「{{name}}」已調為 {{hex}}（{{ratio}}:1），點「套用」後生效",
                 "fixNone": "沒有可自動修正的項目：底色和文字太接近，需要手動修改背景色",
+                "fixNoneGradient": "未達標項目來自文字漸層（--nts-text-gradient），請手動調整漸層色",
                 "fixedSomeStuck": "已填入 {{fixed}} 項修正值，{{stuck}} 項無法自動調整；點「套用」後生效",
                 "fixedAll": "已填入 {{fixed}} 項修正值；點「套用」後生效",
                 "incomplete": "顏色尚未設定完整，暫時無法判斷",

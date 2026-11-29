@@ -861,14 +861,13 @@
     if (!BASELINE.custom_presets || typeof BASELINE.custom_presets !== 'object') {
       BASELINE.custom_presets = {};
     }
+    var prevPresets = clone(BASELINE.custom_presets);
     var matPresets = (materials && materials.custom_presets && typeof materials.custom_presets === 'object')
       ? materials.custom_presets : null;
     if (action === 'delete') {
       delete BASELINE.custom_presets[name];
       if (BASELINE.preset === name) BASELINE.preset = 'custom';
-      return;
-    }
-    if (action === 'rename') {
+    } else if (action === 'rename') {
       if (HAS.call(BASELINE.custom_presets, name) || (matPresets && HAS.call(matPresets, finalName))) {
         BASELINE.custom_presets[finalName] = (matPresets && HAS.call(matPresets, finalName))
           ? clone(matPresets[finalName])
@@ -876,15 +875,15 @@
       }
       delete BASELINE.custom_presets[name];
       if (BASELINE.preset === name) BASELINE.preset = finalName;
-      return;
-    }
-    if (action === 'duplicate') {
+      if (CURRENT && CURRENT.preset === name) CURRENT.preset = finalName;
+    } else if (action === 'duplicate') {
       if (matPresets && HAS.call(matPresets, finalName)) {
         BASELINE.custom_presets[finalName] = clone(matPresets[finalName]);
       } else if (HAS.call(BASELINE.custom_presets, name)) {
         BASELINE.custom_presets[finalName] = clone(BASELINE.custom_presets[name]);
       }
     }
+    reconcileUntouchedPresets(prevPresets, BASELINE.custom_presets);
   }
 
   /** Delete a custom preset: a dedicated entry persists it immediately (apply's merge semantics would re-add it). */

@@ -1317,13 +1317,6 @@ function gradientAvgColor(value) {
   return { r: r / n, g: g / n, b: b / n, a: a / n };
 }
 
-/** The middle color stop of a gradient (where bubble text most often sits). */
-function gradientMidColor(value) {
-  var stops = gradientStops(value);
-  if (!stops.length) return null;
-  return stops[Math.floor(stops.length / 2)];
-}
-
 /** Mix color c toward target by t (0 keeps the original, 1 becomes target). */
 function mixToward(c, target, t) {
   return {
@@ -1357,12 +1350,13 @@ function contrastFixColor(fg, bg, need) {
       // Round to 8-bit channels before measuring: the input receives #rrggbb, and if a
       // float value passed but the rounded one falls below the threshold, users would
       // see "fixed it, still red".
-      var raw = mixToward(base, target.color, step / 100);
+      var t = step / 100;
+      var raw = mixToward(base, target.color, t);
       var c = { r: Math.round(raw.r), g: Math.round(raw.g), b: Math.round(raw.b), a: 1 };
       var ratio = contrastRatio(c, bg);
       if (ratio >= need) {
-        if (!best || step < best.t) {
-          best = { color: c, ratio: ratio, t: step / 100, toward: target.name };
+        if (!best || t < best.t) {
+          best = { color: c, ratio: ratio, t: t, toward: target.name };
         }
         return;
       }
@@ -1480,7 +1474,9 @@ function auditRowsForMode(mode) {
           worstStop = comp;
         }
       });
-      if (worstStop && (!fg || worstRatio < ratio)) {
+      // When --nts-text-gradient is active, the loader fills message body glyphs with
+      // the gradient instead of the solid text color, so always judge by the worst stop.
+      if (worstStop) {
         fg = worstStop;
         ratio = worstRatio;
         key = '--nts-text-gradient';
@@ -1560,11 +1556,17 @@ function fixAllAudit() {
   var original = state.mode;
   var fixed = 0;
   var stuck = 0;
+  var skippedGrad = 0;
   ['light', 'dark'].forEach(function (mode) {
-    var rows = auditRowsForMode(mode).filter(function (r) { return !r.ok && r.canAutoFix !== false; });
-    if (!rows.length) return;
+    var badRows = auditRowsForMode(mode).filter(function (r) { return !r.ok; });
+    var fixable = [];
+    badRows.forEach(function (r) {
+      if (r.canAutoFix === false) skippedGrad += 1;
+      else fixable.push(r);
+    });
+    if (!fixable.length) return;
     if (state.mode !== mode) setMode(mode);
-    rows.forEach(function (r) {
+    fixable.forEach(function (r) {
       if (applyAuditFix(r, true)) fixed += 1;
       else stuck += 1;
     });
@@ -1572,11 +1574,16 @@ function fixAllAudit() {
   if (state.mode !== original) setMode(original);
   renderAudit(true);
   if (!fixed) {
+    if (skippedGrad && !stuck) {
+      showToast(tsT('core.audit.fixNoneGradient', '不达标项来自文字渐变（--nts-text-gradient），请手动调整渐变色'), 'warn');
+      return;
+    }
     showToast(tsT('core.audit.fixNone', '没有能自动修正的项：这组底色和文字太接近，需要手动改背景色'), 'error');
     return;
   }
-  showToast(stuck
-    ? tsT('core.audit.fixedSomeStuck', '已填好 {{fixed}} 项修正值，{{stuck}} 项自动调不动；点「应用」生效', { fixed: fixed, stuck: stuck })
+  var unfixed = stuck + skippedGrad;
+  showToast(unfixed
+    ? tsT('core.audit.fixedSomeStuck', '已填好 {{fixed}} 项修正值，{{stuck}} 项自动调不动；点「应用」生效', { fixed: fixed, stuck: unfixed })
     : tsT('core.audit.fixedAll', '已填好 {{fixed}} 项修正值；点「应用」生效', { fixed: fixed }), 'ok');
 }
 
@@ -8456,6 +8463,8 @@ window.__ntsPanel = window.__ntsPanel || {
   currentMaterialsPayload: currentMaterialsPayload,
   renderMeta: renderMeta,
   applyTheme: applyTheme,
+  contrastFixColor: contrastFixColor,
   auditRowsForMode: auditRowsForMode,
-  applyAuditFix: applyAuditFix
+  applyAuditFix: applyAuditFix,
+  fixAllAudit: fixAllAudit
 };

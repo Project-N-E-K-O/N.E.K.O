@@ -8020,6 +8020,7 @@
                 },
                 "fixedOne": "\"{{name}}\" ajustado para {{hex}} ({{ratio}}:1). Clique em \"Aplicar\" para efetivar",
                 "fixNone": "Nada pôde ser corrigido automaticamente: texto e fundo estão próximos demais; altere a cor de fundo manualmente",
+                "fixNoneGradient": "Os itens abaixo do limite usam gradiente de texto (--nts-text-gradient); ajuste as cores do gradiente manualmente",
                 "fixedSomeStuck": "{{fixed}} correções preenchidas; {{stuck}} não puderam ser ajustadas automaticamente. Clique em \"Aplicar\" para efetivar",
                 "fixedAll": "{{fixed}} correções preenchidas. Clique em \"Aplicar\" para efetivar",
                 "incomplete": "Cores incompletas; ainda não é possível avaliar",

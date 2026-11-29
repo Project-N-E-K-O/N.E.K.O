@@ -7,6 +7,7 @@ const vm = require('node:vm');
 const root = path.resolve(__dirname, '../..');
 const materialsSource = fs.readFileSync(path.join(root, 'static/theme-studio/materials.js'), 'utf8');
 const appSource = fs.readFileSync(path.join(root, 'static/theme-studio/app.js'), 'utf8');
+const loaderSource = fs.readFileSync(path.join(root, 'static/theme-studio/loader/neko-theme-studio.js'), 'utf8');
 
 function createMiniDom() {
   const byIdRegistry = new Map();
@@ -1102,4 +1103,432 @@ test('preset-operation readback reconciles untouched active material state while
     assert.equal(snap.preset, 'clear');
     assert.equal(snap.global.blur, 20);
   }
+});
+
+test('contrastFixColor picks the closer light direction and audit handles active text-gradient cleanly', () => {
+  const initial = makeBaseMaterials(22, {});
+  const harness = createStudioHarness(initial);
+  mountPanelDomStubs(harness);
+  const { __ntsPanel } = harness.window;
+
+  // 1. Light gray text on medium gray (initial ratio ~2.86 < 3.05): moving toward white passes in far fewer steps than black.
+  const lightFix = __ntsPanel.contrastFixColor(
+    { r: 205, g: 205, b: 205, a: 1 },
+    { r: 118, g: 118, b: 118, a: 1 },
+    3.05,
+  );
+  assert.ok(lightFix);
+  assert.equal(lightFix.toward, 'light');
+  assert.equal(lightFix.t < 0.5, true);
+  assert.equal(lightFix.ratio >= 3.05, true);
+
+  // Dark gray text on medium gray (initial ratio ~2.51 < 3.05) still moves toward black.
+  const darkFix = __ntsPanel.contrastFixColor(
+    { r: 58, g: 58, b: 58, a: 1 },
+    { r: 118, g: 118, b: 118, a: 1 },
+    3.05,
+  );
+  assert.ok(darkFix);
+  assert.equal(darkFix.toward, 'dark');
+  assert.equal(darkFix.t < 0.5, true);
+
+  // 2. Passing --nts-text-gradient supersedes a failing solid bubble text color (no false red / unused solid edit).
+  __ntsPanel.state.palette = {
+    name: 'PassingTextGrad',
+    enabled: true,
+    vars: {
+      '--nts-chat-bg': '#000000',
+      '--nts-user-bubble-bg': '#000000',
+      '--nts-user-bubble-text': '#111111',
+      '--nts-text-gradient': 'linear-gradient(120deg, #ffffff 0%, #e0e0e0 100%)',
+    },
+    dark_vars: {},
+  };
+  __ntsPanel.state.edited = { light: {}, dark: {} };
+  __ntsPanel.state.cleared = { light: {}, dark: {} };
+  __ntsPanel.state.mode = 'light';
+
+  const passingRows = __ntsPanel.auditRowsForMode('light');
+  const passingUserRow = passingRows.find((r) => r.key === '--nts-text-gradient' && r.name === '用户气泡文字');
+  assert.ok(passingUserRow);
+  assert.equal(passingUserRow.ok, true);
+  assert.equal(passingUserRow.canAutoFix, false);
+
+  const passingDarkVars = {
+    '--nts-chat-bg': '#101010',
+    '--nts-topbar-bg': '#101010',
+    '--nts-topbar-text': '#ffffff',
+    '--nts-input-bg': '#101010',
+    '--nts-input-text': '#ffffff',
+    '--nts-input-placeholder': '#c0c0c0',
+    '--nts-panel-text': '#ffffff',
+    '--nts-panel-text-sub': '#c0c0c0',
+    '--nts-ai-bubble-bg': '#101010',
+    '--nts-ai-bubble-text': '#ffffff',
+    '--nts-user-bubble-bg': '#101010',
+    '--nts-user-bubble-text': '#ffffff',
+    '--nts-send-bg': '#101010',
+    '--nts-send-text': '#ffffff',
+    '--nts-chip-bg': '#101010',
+    '--nts-chip-text': '#ffffff',
+    '--nts-link': '#8ec8ff',
+  };
+
+  // 3. When only --nts-text-gradient rows fail, fixAllAudit directs the user to adjust the gradient.
+  __ntsPanel.state.palette = {
+    name: 'OnlyGradFail',
+    enabled: true,
+    vars: {
+      '--nts-chat-bg': '#000000',
+      '--nts-user-bubble-bg': '#000000',
+      '--nts-user-bubble-text': '#ffffff',
+      '--nts-text-gradient': 'linear-gradient(120deg, #ffffff 0%, #111111 100%)',
+    },
+    dark_vars: passingDarkVars,
+  };
+  __ntsPanel.state.edited = { light: {}, dark: {} };
+  __ntsPanel.fixAllAudit();
+  const toastNode = harness.document.getElementById('toast');
+  assert.match(toastNode.textContent, /--nts-text-gradient/);
+
+  // 4. When solid rows are fixed alongside failing gradient rows, toast reports remaining unfixed items.
+  __ntsPanel.state.palette = {
+    name: 'MixedFixAndGrad',
+    enabled: true,
+    vars: {
+      '--nts-chat-bg': '#000000',
+      '--nts-topbar-bg': '#ffffff',
+      '--nts-topbar-text': '#eeeeee',
+      '--nts-user-bubble-bg': '#000000',
+      '--nts-user-bubble-text': '#ffffff',
+      '--nts-text-gradient': 'linear-gradient(120deg, #ffffff 0%, #111111 100%)',
+    },
+    dark_vars: passingDarkVars,
+  };
+  __ntsPanel.state.edited = { light: {}, dark: {} };
+  __ntsPanel.fixAllAudit();
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-topbar-text'), true);
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-text-gradient'), false);
+  assert.match(toastNode.textContent, /自动调不动/);
+});
+
+test('applyTargetedBaselinePresetDelta reconciles stale pre-delete and pre-rename sync() without resurrecting presets', async () => {
+  // 1. Stale pre-delete sync() arrives while delete_material_preset(Q) is in flight.
+  {
+    let resolveDelete;
+    const deleteDeferred = new Promise((resolve) => { resolveDelete = resolve; });
+    const initial = makeBaseMaterials(18, {
+      P: makePresetSpecParams(10),
+      Q: makePresetSpecParams(14),
+    });
+    initial.preset = 'Q';
+    const harness = createStudioHarness(initial, {
+      entryHandler(entryId) {
+        if (entryId === 'delete_material_preset') return deleteDeferred;
+      },
+    });
+    await harness.bootMaterials();
+    const { NekoMaterials } = harness.window;
+    NekoMaterials.sync({ enabled: true, materials: JSON.parse(JSON.stringify(initial)) });
+
+    const nav = harness.document.getElementById('mt-tabs');
+    nav.children.find((b) => b.textContent === '预设与画质').click();
+    const pane = harness.document.getElementById('mt-pane');
+    const qWrap = harness.findDescendants(pane, (n) => n.classList.contains('mt-preset-wrap')).find((w) => {
+      const b = harness.findDescendants(w, (n) => n.tagName === 'B')[0];
+      return b && b.textContent === 'Q';
+    });
+    const delBtn = harness.findDescendants(qWrap, (n) => n.tagName === 'BUTTON' && n.textContent === '删除')[0];
+    delBtn.click();
+
+    // Intervening stale sync() read pre-delete disk state {P, Q}, bumping BASELINE_GEN and restoring Q in CURRENT.
+    NekoMaterials.sync({ enabled: true, materials: JSON.parse(JSON.stringify(initial)) });
+
+    // Delete response finishes: targeted delta must drop Q from both BASELINE and CURRENT.
+    const postDelete = makeBaseMaterials(18, { P: makePresetSpecParams(10) });
+    postDelete.preset = 'custom';
+    resolveDelete({ materials: postDelete });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const snap = NekoMaterials.snapshot();
+    assert.equal('Q' in snap.custom_presets, false, 'deleted preset Q must not survive in CURRENT');
+    assert.equal('P' in snap.custom_presets, true);
+    assert.equal(snap.preset, 'custom');
+    assert.equal(NekoMaterials.isDirty(), false);
+    assert.deepEqual(Object.keys(NekoMaterials.submitPayload().custom_presets), []);
+  }
+
+  // 2. Stale pre-rename sync() arrives while rename_material_preset(A -> B) is in flight.
+  {
+    let resolveRename;
+    const renameDeferred = new Promise((resolve) => { resolveRename = resolve; });
+    const initial = makeBaseMaterials(18, {
+      P: makePresetSpecParams(10),
+      A: makePresetSpecParams(14),
+    });
+    initial.preset = 'A';
+    const harness = createStudioHarness(initial, {
+      showPrompt: () => 'B',
+      entryHandler(entryId) {
+        if (entryId === 'rename_material_preset') return renameDeferred;
+      },
+    });
+    await harness.bootMaterials();
+    const { NekoMaterials } = harness.window;
+    NekoMaterials.sync({ enabled: true, materials: JSON.parse(JSON.stringify(initial)) });
+
+    const nav = harness.document.getElementById('mt-tabs');
+    nav.children.find((b) => b.textContent === '预设与画质').click();
+    const pane = harness.document.getElementById('mt-pane');
+    const aWrap = harness.findDescendants(pane, (n) => n.classList.contains('mt-preset-wrap')).find((w) => {
+      const b = harness.findDescendants(w, (n) => n.tagName === 'B')[0];
+      return b && b.textContent === 'A';
+    });
+    const renameBtn = harness.findDescendants(aWrap, (n) => n.tagName === 'BUTTON' && n.textContent === '改名')[0];
+    renameBtn.click();
+
+    // Intervening stale sync() read pre-rename disk state {P, A} with preset='A'.
+    NekoMaterials.sync({ enabled: true, materials: JSON.parse(JSON.stringify(initial)) });
+
+    const postRename = makeBaseMaterials(18, {
+      P: makePresetSpecParams(10),
+      B: makePresetSpecParams(14),
+    });
+    postRename.preset = 'B';
+    resolveRename({ name: 'B', materials: postRename });
+    await new Promise((resolve) => setImmediate(resolve));
+
+    const snap = NekoMaterials.snapshot();
+    assert.equal('A' in snap.custom_presets, false, 'old preset name A must not remain in CURRENT');
+    assert.equal('B' in snap.custom_presets, true);
+    assert.equal(snap.preset, 'B');
+    assert.equal(NekoMaterials.isDirty(), false);
+    assert.deepEqual(Object.keys(NekoMaterials.submitPayload().custom_presets), []);
+  }
+});
+
+test('loader refreshes cached material pointer-follow and delay on host light/dark mode switch', () => {
+  const attrs = new Map();
+  const inlineProps = new Map();
+  const observerRecords = [];
+  const winListeners = new Map();
+  const scheduledTimers = [];
+  let nextTimerId = 1;
+
+  const docEl = {
+    get attributes() {
+      return Array.from(attrs.entries()).map(([name, value]) => ({ name, value }));
+    },
+    style: {
+      setProperty(k, v) { inlineProps.set(String(k), String(v)); },
+      removeProperty(k) { inlineProps.delete(String(k)); },
+      getPropertyValue(k) { return inlineProps.get(String(k)) || ''; },
+    },
+    setAttribute(k, v) {
+      const key = String(k);
+      attrs.set(key, String(v));
+      for (const rec of observerRecords) {
+        if (rec.target === docEl && (!rec.filter || rec.filter.includes(key))) {
+          rec.cb([{ type: 'attributes', attributeName: key, target: docEl }]);
+        }
+      }
+    },
+    getAttribute(k) { return attrs.has(String(k)) ? attrs.get(String(k)) : null; },
+    hasAttribute(k) { return attrs.has(String(k)); },
+    removeAttribute(k) { attrs.delete(String(k)); },
+    classList: { contains() { return false; } },
+  };
+
+  function makeStubEl(tag) {
+    const elAttrs = new Map();
+    const children = [];
+    return {
+      tagName: String(tag || '').toUpperCase(),
+      id: '',
+      textContent: '',
+      children,
+      parentNode: null,
+      style: {
+        setProperty() {},
+        removeProperty() {},
+        getPropertyValue() { return ''; },
+      },
+      setAttribute(k, v) { elAttrs.set(String(k), String(v)); },
+      getAttribute(k) { return elAttrs.has(String(k)) ? elAttrs.get(String(k)) : null; },
+      removeAttribute(k) { elAttrs.delete(String(k)); },
+      appendChild(child) {
+        child.parentNode = this;
+        children.push(child);
+        return child;
+      },
+      removeChild(child) {
+        const idx = children.indexOf(child);
+        if (idx >= 0) children.splice(idx, 1);
+        child.parentNode = null;
+        return child;
+      },
+    };
+  }
+
+  const head = makeStubEl('head');
+  const body = makeStubEl('body');
+  const byId = new Map();
+  const origAppend = head.appendChild.bind(head);
+  head.appendChild = (child) => {
+    if (child && child.id) byId.set(child.id, child);
+    return origAppend(child);
+  };
+
+  const doc = {
+    readyState: 'complete',
+    visibilityState: 'visible',
+    documentElement: docEl,
+    head,
+    body,
+    createElement(tag) { return makeStubEl(tag); },
+    getElementById(id) { return byId.get(String(id)) || null; },
+    querySelector() { return null; },
+    querySelectorAll() { return []; },
+    addEventListener() {},
+    removeEventListener() {},
+  };
+
+  function FakeMutationObserver(cb) {
+    this._cb = cb;
+  }
+  FakeMutationObserver.prototype.observe = function (target, opts) {
+    observerRecords.push({
+      target,
+      filter: opts && opts.attributeFilter ? opts.attributeFilter : null,
+      cb: this._cb,
+    });
+  };
+  FakeMutationObserver.prototype.disconnect = function () {};
+
+  const win = {
+    innerWidth: 800,
+    innerHeight: 400,
+    location: { origin: 'http://127.0.0.1:48911', href: 'http://127.0.0.1:48911/', pathname: '/' },
+    document: doc,
+    MutationObserver: FakeMutationObserver,
+    getComputedStyle(el) {
+      const dark = el.getAttribute('data-theme') === 'dark';
+      return {
+        getPropertyValue(prop) {
+          if (prop === '--nts-mt-mouse-follow') return dark ? '1' : '0';
+          if (prop === '--nts-mt-mouse-delay') return dark ? '25' : '90';
+          return '';
+        },
+      };
+    },
+    addEventListener(type, fn) {
+      if (!winListeners.has(type)) winListeners.set(type, new Set());
+      winListeners.get(type).add(fn);
+    },
+    removeEventListener(type, fn) {
+      const set = winListeners.get(type);
+      if (set) set.delete(fn);
+    },
+    setTimeout(fn, delay) {
+      const id = nextTimerId++;
+      scheduledTimers.push({ id, fn, delay });
+      return id;
+    },
+    clearTimeout() {},
+    setInterval() { return nextTimerId++; },
+    clearInterval() {},
+    localStorage: {
+      getItem() { return null; },
+      setItem() {},
+      removeItem() {},
+    },
+    sessionStorage: {
+      getItem() { return null; },
+      setItem() {},
+      removeItem() {},
+    },
+    fetch() { return new Promise(() => {}); },
+    dispatchEvent(ev) {
+      const set = winListeners.get(ev.type);
+      if (set) for (const fn of Array.from(set)) fn(ev);
+    },
+  };
+  win.window = win;
+  win.top = win;
+  win.self = win;
+
+  const context = vm.createContext({
+    window: win,
+    self: win,
+    document: doc,
+    navigator: { userAgent: 'node-test' },
+    location: win.location,
+    localStorage: win.localStorage,
+    sessionStorage: win.sessionStorage,
+    MutationObserver: FakeMutationObserver,
+    fetch: win.fetch,
+    setTimeout: win.setTimeout,
+    clearTimeout: win.clearTimeout,
+    setInterval: win.setInterval,
+    clearInterval: win.clearInterval,
+    console: { info() {}, warn() {}, log() {}, error() {} },
+    Promise,
+    JSON,
+    Object,
+    Array,
+    String,
+    Number,
+    Boolean,
+    Math,
+    Date,
+    RegExp,
+    Error,
+    isNaN,
+    isFinite,
+    parseFloat,
+    parseInt,
+    encodeURIComponent,
+  });
+
+  vm.runInContext(loaderSource, context, { filename: 'static/theme-studio/loader/neko-theme-studio.js' });
+  assert.ok(win.NekoThemeStudio && typeof win.NekoThemeStudio.apply === 'function');
+
+  // Apply palette while host is in light mode (--nts-mt-mouse-follow: 0).
+  win.NekoThemeStudio.apply({
+    schema: 1,
+    enabled: true,
+    name: 'PerModePointer',
+    vars: { '--nts-chat-bg': '#ffffff' },
+    dark_vars: { '--nts-chat-bg': '#101010' },
+    material_vars: {
+      light: { '--nts-mt-mouse-follow': '0', '--nts-mt-mouse-delay': '90' },
+      dark: { '--nts-mt-mouse-follow': '1', '--nts-mt-mouse-delay': '25' },
+    },
+    material_attrs: { 'data-nts-mt': 'on' },
+  });
+  assert.equal(docEl.getAttribute('data-nts-mt'), 'on');
+
+  // In light mode, pointermove must be ignored.
+  scheduledTimers.length = 0;
+  win.dispatchEvent({ type: 'pointermove', clientX: 600, clientY: 100 });
+  assert.equal(scheduledTimers.length, 0);
+  assert.equal(inlineProps.has('--nts-mt-mx'), false);
+
+  // Switch host to dark mode without re-calling apply(): MutationObserver refreshes cached follow & delay.
+  docEl.setAttribute('data-theme', 'dark');
+  win.dispatchEvent({ type: 'pointermove', clientX: 600, clientY: 100 });
+  assert.equal(scheduledTimers.length, 1);
+  assert.equal(scheduledTimers[0].delay, 25);
+  scheduledTimers.shift().fn();
+  assert.equal(inlineProps.get('--nts-mt-mx'), '75.00%');
+  assert.equal(inlineProps.get('--nts-mt-my'), '25.00%');
+  assert.equal(inlineProps.has('--nts-mt-light-angle'), true);
+
+  // Switching back to light mode disables pointer tracking and clears stale inline pointer variables.
+  docEl.setAttribute('data-theme', 'light');
+  assert.equal(inlineProps.has('--nts-mt-mx'), false);
+  assert.equal(inlineProps.has('--nts-mt-my'), false);
+  assert.equal(inlineProps.has('--nts-mt-light-angle'), false);
+  win.dispatchEvent({ type: 'pointermove', clientX: 200, clientY: 300 });
+  assert.equal(scheduledTimers.length, 0);
 });

@@ -8020,6 +8020,7 @@
                 },
                 "fixedOne": "\"{{name}}\" set to {{hex}} ({{ratio}}:1). Click \"Apply\" to take effect",
                 "fixNone": "Nothing could be fixed automatically: the text and background are too close; change the background color manually",
+                "fixNoneGradient": "The failing items use a text gradient (--nts-text-gradient); adjust the gradient colors manually",
                 "fixedSomeStuck": "Filled in {{fixed}} fixes; {{stuck}} could not be adjusted automatically. Click \"Apply\" to take effect",
                 "fixedAll": "Filled in {{fixed}} fixes. Click \"Apply\" to take effect",
                 "incomplete": "Colors are incomplete; cannot check yet",

@@ -8020,6 +8020,7 @@
                 },
                 "fixedOne": "«{{name}}» ajustado a {{hex}} ({{ratio}}:1). Pulsa «Aplicar» para que surta efecto",
                 "fixNone": "No hay nada que corregir automáticamente: el texto y el fondo son demasiado parecidos; cambia el color de fondo a mano",
+                "fixNoneGradient": "Los elementos por debajo del umbral usan un degradado de texto (--nts-text-gradient); ajusta los colores del degradado a mano",
                 "fixedSomeStuck": "Se rellenaron {{fixed}} correcciones; {{stuck}} no se pudieron ajustar automáticamente. Pulsa «Aplicar» para que surtan efecto",
                 "fixedAll": "Se rellenaron {{fixed}} correcciones. Pulsa «Aplicar» para que surtan efecto",
                 "incomplete": "Faltan colores; aún no se puede evaluar",

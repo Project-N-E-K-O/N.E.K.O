@@ -3253,6 +3253,18 @@ class ThemeStudioService(NekoPluginBase):
         """
         return datetime.now()
 
+    @staticmethod
+    def _schedule_same_stamp(
+        schedule: dict[str, Any], zone: str, theme_id: str, day_kind: str, occurrence: str
+    ) -> bool:
+        """Return whether schedule already records this slot/theme occurrence."""
+        return (
+            schedule.get("last_zone") == zone
+            and schedule.get("last_theme") == theme_id
+            and schedule.get("last_day_kind", "weekday") == day_kind
+            and schedule.get("last_date", occurrence) == occurrence
+        )
+
     def _schedule_tick(self, *, force: bool = False) -> dict[str, Any]:
         """Check once which theme the current zone should use and switch if needed. **Never raises.**
 
@@ -3282,12 +3294,7 @@ class ThemeStudioService(NekoPluginBase):
         # and the user manually changed themes in the evening, Tuesday morning must switch again. Old schedule.json
         # files without last_date are treated as the same occurrence, so the first check after upgrading does not
         # suddenly change the user's current theme.
-        same_stamp = (
-            schedule.get("last_zone") == zone
-            and schedule.get("last_theme") == theme_id
-            and schedule.get("last_day_kind", "weekday") == day_kind
-            and schedule.get("last_date", occurrence) == occurrence
-        )
+        same_stamp = self._schedule_same_stamp(schedule, zone, theme_id, day_kind, occurrence)
         if not force and same_stamp and self._theme_exists(theme_id):
             if "last_date" not in schedule:
                 # Old file: treat this occurrence as "the one already switched" and fill in the date. Otherwise a
@@ -3329,6 +3336,10 @@ class ThemeStudioService(NekoPluginBase):
                 fresh_theme = str(self._schedule_zone_map(fresh, day_kind).get(zone) or "")
                 if fresh_theme != theme_id:
                     return {"action": "superseded", "zone": zone, "day_kind": day_kind}
+                if not force and self._schedule_same_stamp(fresh, zone, theme_id, day_kind, occurrence):
+                    if "last_date" not in fresh:
+                        self._update_schedule_stamp(last_date=occurrence)
+                    return {"action": "unchanged", "zone": zone, "day_kind": day_kind, "theme_id": theme_id}
                 outcome = self._apply_theme_record(theme_id)
                 # Record "already switched to this theme for this zone" to avoid
                 # rewriting theme.json every 30s. Only the stamp is merged; the
