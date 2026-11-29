@@ -207,6 +207,97 @@ async def test_anthropic_client_downgrades_cache_control_on_400_rejection() -> N
     assert "cache_control" not in json.dumps(seen_payloads[1])
 
 
+async def test_static_dynamic_system_boundary_anthropic_global_cache_and_scope_fallback() -> None:
+    from nekopower.runtime.model import to_wire_messages
+    from nekopower.runtime.prompt import build_system_prompt
+    from utils.llm_client.cache_control import (
+        _has_anthropic_cache_scope,
+        _is_cache_scope_rejection,
+        _strip_anthropic_cache_scope,
+    )
+
+    sys_a = build_system_prompt(
+        tool_names=("read", "edit", "report"),
+        workdir="D:\\projects\\alpha",
+        platform="win32",
+        instructions=f"Shared gateway.\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\nYou work for Lan.",
+    )
+    sys_b = build_system_prompt(
+        tool_names=("read", "edit", "report"),
+        workdir="D:\\projects\\beta",
+        platform="win32",
+        instructions=f"Shared gateway.\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\nYou work for Nova.",
+    )
+
+    wire_a = to_wire_messages(sys_a, [UserMessage(content="go")], anthropic=True, supports_images=False, part_max_tokens=4096)
+    wire_b = to_wire_messages(sys_b, [UserMessage(content="go")], anthropic=True, supports_images=False, part_max_tokens=4096)
+    assert isinstance(wire_a[0]["content"], list) and len(wire_a[0]["content"]) == 2
+    assert wire_a[0]["content"][0]["cache_control"] == {"type": "ephemeral", "scope": "global"}
+    assert "cache_control" not in wire_a[0]["content"][1]
+    # Cross-companion / cross-workdir sessions share the exact byte-identical global static block.
+    assert wire_a[0]["content"][0]["text"] == wire_b[0]["content"][0]["text"]
+    assert "You work for Lan." in wire_a[0]["content"][1]["text"]
+    assert "You work for Nova." in wire_b[0]["content"][1]["text"]
+
+    # Non-Anthropic wire degrades gracefully to plain concatenated string without the sentinel.
+    wire_openai = to_wire_messages(sys_a, [UserMessage(content="go")], anthropic=False, supports_images=False, part_max_tokens=4096)
+    assert isinstance(wire_openai[0]["content"], str)
+    assert texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY not in wire_openai[0]["content"]
+    assert "Shared gateway.\n\nYou work for Lan." in wire_openai[0]["content"]
+
+    # ChatAnthropic marks dynamic system[1], tools[-1], and messages[-1] alongside static system[0](scope=global) = 4 breakpoints.
+    seen_payloads: list[dict[str, Any]] = []
+
+    class _ScopeRejectingBadRequest(RuntimeError):
+        status_code = 400
+        body = {"error": {"message": "system.0.cache_control.scope: Extra inputs are not permitted", "type": "invalid_request_error"}}
+
+    class _ScopeAPI:
+        async def create(self, **kwargs: Any) -> Any:
+            seen_payloads.append(kwargs)
+            if len(seen_payloads) == 1:
+                raise _ScopeRejectingBadRequest("system.0.cache_control.scope: Extra inputs are not permitted")
+            return SimpleNamespace(
+                content=[SimpleNamespace(type="text", text="ok")],
+                stop_reason="end_turn",
+                usage=SimpleNamespace(input_tokens=10, output_tokens=2, cache_read_input_tokens=0, cache_creation_input_tokens=0),
+            )
+
+    anth = object.__new__(ChatAnthropic)
+    anth.model = "claude-sonnet-4-5"
+    anth.max_tokens = 128
+    anth.extra_body = None
+    anth.tools = [{"type": "function", "function": {"name": "read", "parameters": {"type": "object"}}}]
+    anth.tool_choice = None
+    anth.enable_cache_control = True
+    anth._cache_control_rejected = False
+    anth._cache_scope_rejected = False
+    anth._aclient = SimpleNamespace(messages=_ScopeAPI())
+
+    built = anth._build_payload_for_call(wire_a, {})
+    assert isinstance(built["system"], list) and len(built["system"]) == 2
+    assert built["system"][0]["cache_control"] == {"type": "ephemeral", "scope": "global"}
+    assert built["system"][1]["cache_control"] == {"type": "ephemeral"}
+    assert built["tools"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert built["messages"][-1]["content"][-1]["cache_control"] == {"type": "ephemeral"}
+    assert _replay_context_key(built, built["messages"]) == _replay_context_key(_strip_anthropic_cache_control(built), built["messages"])
+
+    assert _is_cache_scope_rejection(_ScopeRejectingBadRequest("scope"))
+    assert _has_anthropic_cache_scope(built)
+    assert not _has_anthropic_cache_scope(_strip_anthropic_cache_scope(built))
+
+    resp = await anth.ainvoke(wire_a)
+    assert resp.content == "ok"
+    assert anth._cache_scope_rejected is True and anth._cache_control_rejected is False
+    assert seen_payloads[1]["system"][0]["cache_control"] == {"type": "ephemeral"}
+    assert seen_payloads[1]["system"][1]["cache_control"] == {"type": "ephemeral"}
+
+    # enable_cache_control=False strips all pre-attached markers cleanly.
+    anth.enable_cache_control = False
+    disabled_payload = anth._build_payload_for_call(wire_a, {})
+    assert "cache_control" not in json.dumps(disabled_payload["system"])
+
+
 # ---------------------------------------------------------------------------
 # Batch 1: Screenshot hysteresis + unseen placeholder + repeated image notice
 # ---------------------------------------------------------------------------
@@ -523,7 +614,7 @@ async def test_cutoff_nudges_by_scenario_and_exhaustion_fails_explicitly(tmp_pat
         ended = await events.wait_ended(start=mark)
         assert ended["reason"] == "completed"
         assert "write" in json.dumps(llm.requests[1])
-        assert "incomplete call was discarded" in json.dumps(llm.requests[1])
+        assert "call did not run and nothing of it was kept" in json.dumps(llm.requests[1])
     finally:
         await session.close()
 
@@ -543,7 +634,7 @@ async def test_cutoff_nudges_by_scenario_and_exhaustion_fails_explicitly(tmp_pat
         mark = len(events2.events)
         session2.prompt("Think hard.")
         ended2 = await events2.wait_ended(start=mark)
-        assert "during reasoning" in json.dumps(llm_fail.requests[1])
+        assert "while you were still reasoning" in json.dumps(llm_fail.requests[1])
         assert ended2["reason"] == "error"
         assert "output token limit repeatedly" in (ended2.get("error") or "")
     finally:

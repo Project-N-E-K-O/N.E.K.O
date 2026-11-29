@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ import pytest
 from config.prompts import prompts_nekopower as texts
 from config.prompts.prompts_nekopower_tools import DSH_TOOL_SCHEMAS, NEKOPOWER_TOOL_SCHEMAS
 from nekopower.runtime.host import HOST_CALLS
-from nekopower.runtime.prompt import build_system_prompt
+from nekopower.runtime.prompt import build_system_prompt, split_system_prompt, strip_system_prompt_boundary
 from nekopower.runtime.protocol import RuntimeLimits
 from nekopower.runtime.tools import PARALLEL_TOOLS, build_tools
 from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext
@@ -187,8 +188,9 @@ def test_the_prompt_has_no_unrendered_placeholders_and_no_banned_words() -> None
         assert check_text_for_leaks(system) == []
         assert "<<" not in system
         text = (system + json.dumps(schemas)).lower()
-        for banned in ("skill", "master", "deepseek"):
+        for banned in ("skill", "master", "deepseek", "claude code", "anthropic", "claude.md", "advisor", "observer"):
             assert banned not in text
+        assert not re.search(r"\bfamiliar\b", text)
 
 
 def test_the_tools_of_the_host_gateway_add_nothing_to_the_system_prompt() -> None:
@@ -229,12 +231,26 @@ def test_dsh_paragraph_variants_follow_the_offered_tools() -> None:
 
     assert "Read an existing file before overwriting it with write." in prompt("write")
     assert "and prefer edit for targeted changes." in prompt("write", "edit")
-    # (The paragraph ends there; what follows it is the environment.)
-    assert "to search file contents.\n\nWorking directory: /w" in prompt("grep")
+    # (The static section ends at the dynamic boundary; the environment follows it.)
+    assert (
+        f"to search file contents.\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\nWorking directory: /w"
+        in prompt("grep")
+    )
+    assert "to search file contents.\n\nWorking directory: /w" in strip_system_prompt_boundary(prompt("grep"))
     assert "Use read on a matched file" in prompt("grep", "read")
     assert "Use the returned source snippets when available" in prompt("web_search")
     assert "Follow up with web_fetch" in prompt("web_search", "web_fetch")
     assert texts.TASK_AGENT_IDENTITY in prompt()
+    # Caller instructions containing an explicit dynamic boundary place static host content before it.
+    mixed = build_system_prompt(
+        tool_names=("read", "report"),
+        workdir="/w",
+        platform="linux",
+        instructions=f"Static preset notes.\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\nDynamic space notes.",
+    )
+    static_part, dynamic_part = split_system_prompt(mixed)
+    assert static_part.endswith("Static preset notes.")
+    assert dynamic_part.startswith("Dynamic space notes.\n\nWorking directory: /w")
 
 
 def test_what_differs_from_one_session_to_the_next_comes_last() -> None:

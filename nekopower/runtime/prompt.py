@@ -61,6 +61,26 @@ def _tool_paragraph(name: str, text: str, offered: Collection[str]) -> str:
     return text
 
 
+def split_system_prompt(system: str) -> tuple[str, str]:
+    """Split an assembled system prompt at ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``.
+
+    Returns ``(static, dynamic)`` with empty strings when a side is absent.
+    If no boundary sentinel is present, the whole text is treated as static so
+    legacy snapshots or synthetic prompts remain intact.
+    """
+    boundary = texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY
+    if boundary not in system:
+        return system.strip(), ""
+    static, dynamic = system.split(boundary, 1)
+    return static.strip(), dynamic.strip()
+
+
+def strip_system_prompt_boundary(system: str) -> str:
+    """Return ``system`` with ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY`` collapsed to a blank line."""
+    static, dynamic = split_system_prompt(system)
+    return "\n\n".join(part for part in (static, dynamic) if part)
+
+
 def build_system_prompt(
     *,
     tool_names: Collection[str],
@@ -68,7 +88,12 @@ def build_system_prompt(
     platform: str,
     instructions: str | None = None,
 ) -> str:
-    """Return the system prompt for a session offering ``tool_names``."""
+    """Return the system prompt for a session offering ``tool_names``.
+
+    Static global rules and tool sections precede ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``,
+    and per-companion/space/environment sections follow it so Anthropic clients can
+    cache the global prefix independently of session-local details.
+    """
     offered = set(tool_names)
     shell = "pwsh" if "pwsh" in offered else "bash" if "bash" in offered else "(none)"
     environment = (
@@ -76,19 +101,31 @@ def build_system_prompt(
         .replace("<<PLATFORM>>", _PLATFORM_NAMES.get(platform, platform))
         .replace("<<SHELL>>", shell)
     )
-    parts = [texts.TASK_AGENT_IDENTITY]
+    static_parts = [texts.TASK_AGENT_IDENTITY]
     for name, triggers, text in texts.TOOL_GUIDANCE_SECTIONS:
         if any(trigger in offered for trigger in triggers):
-            parts.append(_tool_paragraph(name, text, offered))
+            static_parts.append(_tool_paragraph(name, text, offered))
     if "report" in offered:
-        parts.append(texts.REPORT_GUIDANCE)
+        static_parts.append(texts.REPORT_GUIDANCE)
     if "note_lesson" in offered:
-        parts.append(texts.NOTE_LESSON_GUIDANCE)
+        static_parts.append(texts.NOTE_LESSON_GUIDANCE)
     if "report" in offered or "ask_user_question" in offered:
         # Which language that is, is said with each commission.
-        parts.append(texts.USER_LANGUAGE_GUIDANCE)
+        static_parts.append(texts.USER_LANGUAGE_GUIDANCE)
+    dynamic_parts: list[str] = []
     if instructions and instructions.strip():
-        parts.append(instructions.strip())
+        inst_static, inst_dynamic = split_system_prompt(instructions)
+        if texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY in instructions:
+            if inst_static:
+                static_parts.append(inst_static)
+            if inst_dynamic:
+                dynamic_parts.append(inst_dynamic)
+        else:
+            dynamic_parts.append(instructions.strip())
     # What is this session's own comes last; see the module docstring.
-    parts.append(environment)
-    return "\n\n".join(parts)
+    dynamic_parts.append(environment)
+    return (
+        "\n\n".join(static_parts)
+        + f"\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\n"
+        + "\n\n".join(dynamic_parts)
+    )

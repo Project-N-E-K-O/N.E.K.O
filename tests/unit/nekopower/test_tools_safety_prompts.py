@@ -1769,3 +1769,48 @@ async def test_round9_grep_consecutive_offset_context_and_schema_hardening(tmp_p
     assert await engine.sync_server_tools("s", SimpleNamespace(tools=[t_zero])) == 1
     assert registered_schemas[-1]["properties"]["v"]["const"] == 0
     assert type(registered_schemas[-1]["properties"]["v"]["const"]) is int
+
+
+def test_cc_verbatim_prompts_tools_compaction_and_inspector_alignment() -> None:
+    from nekopower.runtime.loop.tool_history import INTERRUPTED_TOOL_UNKNOWN
+
+    ident = prompt_texts.TASK_AGENT_IDENTITY
+    for heading in (
+        "# System",
+        "# Doing tasks",
+        "# Executing actions with care",
+        "# Using your tools",
+        "# Tone and style",
+        "# Context management",
+    ):
+        assert heading in ident
+    assert "NEVER generate or guess URLs" in ident
+    assert "Three similar lines is better than a premature abstraction." in ident
+    assert "Type checking and test suites verify code correctness, not feature correctness" in ident
+    assert "file_path:line_number" in ident
+    assert "The size of a task is not a reason to check in first." in ident
+
+    # Tool descriptions cover key CC guardrails while retaining stateless workdir.
+    assert "$LASTEXITCODE" in tool_texts.DSH_TOOL_SCHEMAS["pwsh"]["description"]
+    assert "column 0" in tool_texts.DSH_TOOL_SCHEMAS["pwsh"]["description"]
+    assert "HEREDOC" in tool_texts.DSH_TOOL_SCHEMAS["bash"]["description"]
+    assert "fresh shell" in tool_texts.DSH_TOOL_SCHEMAS["bash"]["description"]
+    assert "tests or checks are failing" in tool_texts.DSH_TOOL_SCHEMAS["todo_write"]["description"]
+    assert "self-contained" in tool_texts.DSH_TOOL_SCHEMAS["ask_user_question"]["description"]
+    assert "Never delegate understanding" in tool_texts.DSH_TOOL_SCHEMAS["subagent"]["description"]
+    assert "Trust but verify" in tool_texts.DSH_TOOL_SCHEMAS["subagent"]["description"]
+    assert "permission laundering" in tool_texts.DSH_TOOL_SCHEMAS["send_message"]["description"]
+    assert "NEVER pick 300s" in tool_texts.NEKOPOWER_TOOL_SCHEMAS["schedule_wake"]["description"]
+
+    # Compaction & interruption alignment.
+    compaction = prompt_texts.COMPACTION_INSTRUCTION
+    assert "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools." in compaction
+    assert "## All User Messages" in compaction
+    assert "model-generated: never attribute it to the user" in compaction
+    assert "Check whether it took effect before relying on it or running it again." in INTERRUPTED_TOOL_UNKNOWN
+
+    # Inspector enforces runtime verification without 'skill'.
+    inspector = preset_texts.PRESET_BODIES["inspector"]
+    assert "Verify at runtime" in inspector
+    assert "NOT VERIFIED" in inspector
+    assert "skill" not in inspector.lower()

@@ -29,8 +29,8 @@ INTERRUPTED_TOOL_RUNNING = (
     "verify current state before retrying."
 )
 INTERRUPTED_TOOL_UNKNOWN = (
-    "Tool call outcome unknown: the previous run stopped before recording a result. "
-    "Check current state before assuming it did or did not run."
+    "[Tool call interrupted: the session ended before this call's result was recorded, so its "
+    "outcome is unknown. Check whether it took effect before relying on it or running it again.]"
 )
 _LEGACY_INTERRUPTED_TOOL_RESULT = "Tool call interrupted by user"
 _INTERRUPTED_TOOL_RESULT = INTERRUPTED_TOOL_UNKNOWN
