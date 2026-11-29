@@ -976,7 +976,7 @@ const messages = {
     addedTree: 'Summoned. It changes files in a copy of its own and merges them back into the project folder when done.',
     leader: 'Add a boss cat',
     leaderTitle: 'Add a boss cat to "{project}"',
-    leaderHint: 'The familiars there now become its members. If you no longer want one, dismiss it from its own page: it goes to the library and can be recalled at any time.',
+    leaderHint: 'The familiars there now become its members. If you no longer want one, dismiss it from its own page: it goes to the library and can be recalled from there, as long as the project has no other boss cat by then.',
     leaderMake: 'Add',
     leaderMade: 'The boss cat is in place.',
     leaderThere: 'This project has a boss cat already.',

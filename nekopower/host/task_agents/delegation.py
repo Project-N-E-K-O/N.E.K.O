@@ -120,8 +120,8 @@ class DelegationMixin:
             # commission is at no session on record meanwhile, and goes back to this one when
             # they say no. Not merged until that is answered.
             raise ValueError("at_work")
-        self._merging.add(session_id)
-        try:
+
+        async def carried_out() -> tuple[Any, Any, list[str]]:
             now, was, passed = await self._ledger.merge_agents(session_id, into_session_id, by=by, told=told)
             if now is None or was is None:
                 raise LookupError(session_id if await self._ledger.get_session(session_id) is None else into_session_id)
@@ -141,13 +141,27 @@ class DelegationMixin:
                     self._queue.extend([*kept_order[:at], *ahead, *kept_order[at:]])
             for commission_id in taken:
                 self._session_of[commission_id] = now.id
-        finally:
+            # Who changes files in the project is looked at again: the one that went does no more.
+            self._unnote_writer(was.id)
+            await self._note_writer(now.id)
+            return now, was, list(passed)
+
+        def let_go(done: "asyncio.Future[Any]") -> None:
             self._merging.discard(session_id)
-        # Who changes files in the project is looked at again: the one that went does no more.
-        self._unnote_writer(was.id)
-        await self._note_writer(now.id)
-        if self._queue and len(self._sessions) < self.limit and not self._closed:
-            self._spawn(self._start_next())
+            if not done.cancelled():
+                # (Looked at, so that one nobody waits for any more is not reported as never retrieved.)
+                done.exception()
+            if self._queue and len(self._sessions) < self.limit and not self._closed:
+                self._spawn(self._start_next())
+
+        # The record and what waits here are written as one: whoever asked for it may stop
+        # waiting (its request is cancelled), and the record may be written all the same. It is
+        # gone through to the end then, and nothing starts in the session of the one that goes
+        # until it is.
+        self._merging.add(session_id)
+        work = asyncio.ensure_future(carried_out())
+        work.add_done_callback(let_go)
+        now, was, passed = await asyncio.shield(work)
         return {"session_id": now.id, "merged": was.id, "name": was.name, "commissions": list(passed)}
 
     # -- who works on a project, as a task agent proposes it ----------------
@@ -462,6 +476,10 @@ class DelegationMixin:
         }
         if not await self._staff_allowed(commission, detail, ahead):
             return {}
+        if await self._ledger.leader_dismissed(caller.lanlan_name, project):
+            # The user made a leader and dismissed it while they were asked: no other is made
+            # beside that one, whatever they said to this since (as ``Families.place`` has it).
+            raise RuntimeError(texts.STAFF_DECLINED_LATELY)
         try:
             leader, made = await self.families.derive_leader(caller.lanlan_name, project)
         except LookupError:

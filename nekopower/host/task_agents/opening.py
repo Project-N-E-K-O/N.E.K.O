@@ -257,6 +257,9 @@ class OpeningMixin:
         from config.prompts import prompts_nekopower_sessions as words
         from utils.tokenize import truncate_to_tokens
 
+        # Nothing is kept of an earlier look for this commission, whatever comes of this one:
+        # only what the opening it is put together for says counts as told.
+        self._merged_ids.pop(commission.id, None)
         if commission.parent_id is not None or commission.source == "ask" or not session.agent_id:
             return []
         try:
@@ -295,8 +298,6 @@ class OpeningMixin:
                 said.append(words.frame(words.AGENT_MERGED_NOTICE.format(nonce=nonce), body, nonce))
             return said
 
-        # (Nothing is kept of an earlier look for this commission: only what this one says counts.)
-        self._merged_ids.pop(commission.id, None)
         try:
             said = await asyncio.to_thread(put_together)
         except asyncio.CancelledError:

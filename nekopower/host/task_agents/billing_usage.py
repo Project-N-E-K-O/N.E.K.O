@@ -320,7 +320,7 @@ class BillingUsageMixin:
 
         Whoever comes second finds it settled by the first, and goes by that.
         """
-        from nekopower.host.role_models import recorded
+        from nekopower.host.role_models import LASTING_REASONS, recorded
 
         lock, users = self._settle_locks.get(kept.id, (asyncio.Lock(), 0))
         self._settle_locks[kept.id] = (lock, users + 1)
@@ -330,6 +330,12 @@ class BillingUsageMixin:
                 if recorded(fresh):
                     return await self._session_model(fresh, record=True, depth=depth)
                 choice = await self._choose_model(fresh, record=True, depth=depth)
+                if fresh.model_set and choice.fallback and choice.fallback not in LASTING_REASONS:
+                    # The model the user set for it cannot be used, perhaps only for now (the
+                    # settings cannot be read, say): sent to its preset's default this once, and
+                    # not settled, so that the next start tries what was set again. As for one
+                    # that is settled already (``_session_model``).
+                    return choice
                 await self._keep_model(fresh, choice, True)
                 return choice
         finally:

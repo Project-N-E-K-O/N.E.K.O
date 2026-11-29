@@ -969,7 +969,7 @@ const messages: PowerMessages = {
     addedTree: '召喚好了。牠會在自己的副本裡改，做完合回專案目錄。',
     leader: '配一隻貓老大',
     leaderTitle: '給「{project}」配一隻貓老大',
-    leaderHint: '現在的使魔都成為牠手下的成員。以後不想要了，可以在它的詳情裡解職，它會進使魔庫，隨時能調回。',
+    leaderHint: '現在的使魔都成為牠手下的成員。以後不想要了，可以在它的詳情裡解職，它會進使魔庫，以後可以從那裡調回（那時專案裡沒有別的貓老大才行）。',
     leaderMake: '配',
     leaderMade: '配好了貓老大。',
     leaderThere: '這個專案已經有貓老大了。',

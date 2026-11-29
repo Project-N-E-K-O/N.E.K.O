@@ -969,7 +969,7 @@ const messages: PowerMessages = {
     addedTree: 'Invocado. Cambia archivos en una copia propia y los integra en la carpeta del proyecto al terminar.',
     leader: 'Poner un gato jefe',
     leaderTitle: 'Poner un gato jefe en «{project}»',
-    leaderHint: 'Los familiares que hay ahora pasan a ser sus miembros. Si ya no lo quieres, despídelo desde su propia página: pasa a la biblioteca y puedes recuperarlo cuando quieras.',
+    leaderHint: 'Los familiares que hay ahora pasan a ser sus miembros. Si ya no lo quieres, despídelo desde su propia página: pasa a la biblioteca y puedes recuperarlo desde allí, siempre que el proyecto no tenga otro gato jefe para entonces.',
     leaderMake: 'Poner',
     leaderMade: 'El gato jefe está listo.',
     leaderThere: 'Este proyecto ya tiene gato jefe.',
