@@ -389,9 +389,11 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                 || (snapshotType === 'live3d' && ['mmd', 'vrm'].includes(snapshotSubType));
             const snapshotAsset = typeof data.model_path === 'string' ? data.model_path.trim() : '';
             const state = window.appState;
+            const currentName = window.lanlan_config?.lanlan_name;
+            // The active attempt can still be awaiting the roles response.
             const originalModelAttempt = coldStart && !modelBoot && !expected && !lanlanNameFromUrl
                 && switchRevision > 0 && switchRevision === priorHighWater
-                && name === window.lanlan_config?.lanlan_name
+                && (!currentName || name === currentName)
                 && snapshotHasLocalModel && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
                 && state?.isSwitchingCatgirl ? state._currentSwitchAttemptId : null;
             const liveSwitch = handoffPageSnapshotToSwitch(name, switchRevision, modelBoot,

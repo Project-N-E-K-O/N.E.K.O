@@ -5439,7 +5439,7 @@ for (const variant of ['fresh path','unchanged path','newer role','newer revisio
     });
 }
 for (const renderer of ['live2d', 'mmd']) {
-    for (const variant of ['fresh', 'unchanged', 'successor']) {
+    for (const variant of ['fresh', 'unchanged', 'successor', 'unnamed fresh', 'unnamed successor']) {
         test('ordinary cold snapshot retains a queued ' + renderer + ' asset: ' + variant, { timeout: 5000 }, async () => {
             const h = setupReviewWindow('/'), w = h.window;
             const pageEntered = deferred(), pageReply = deferred(), switchEntered = deferred(), switchRelease = deferred();
@@ -5447,7 +5447,9 @@ for (const renderer of ['live2d', 'mmd']) {
             const root = renderer === 'mmd' ? '/static/mmd/' : '/static/';
             const old = root + 'A-old' + extension, saved = root + 'A-new' + extension, next = root + 'B' + extension;
             const desired = variant === 'unchanged' ? old : saved;
-            let heldMmd = false;
+            const beforeRoleProfile = variant.startsWith('unnamed ');
+            const superseded = variant.endsWith('successor');
+            let heldMmd = false, heldRoles = false;
             const profile = (name, file, revision) => ({
                 ...desktopAvatarConfig(name, renderer, revision, file),
                 _reserved: { character_uid: name === 'A' ? UID_A : UID_B },
@@ -5460,11 +5462,16 @@ for (const renderer of ['live2d', 'mmd']) {
                     return { ok: true, json: async () => profile('A', desired, 83) };
                 }
                 if (url === '/api/characters') {
+                    if (beforeRoleProfile && !heldRoles) {
+                        heldRoles = true;
+                        switchEntered.resolve();
+                        await switchRelease.promise;
+                    }
                     return { ok: true, json: async () => ({ '猫娘': { A: profile('A', old, 83), B: profile('B', next, 84) } }) };
                 }
                 if (url.includes('/current_live2d_model')) {
                     const isA = url.endsWith('=A');
-                    if (isA) {
+                    if (isA && !beforeRoleProfile) {
                         switchEntered.resolve();
                         await switchRelease.promise;
                     }
@@ -5473,7 +5480,7 @@ for (const renderer of ['live2d', 'mmd']) {
                 return { ok: true, json: async () => ({}) };
             }, renderer === 'live2d', {
                 async mmdInit() {
-                    if (renderer === 'mmd' && !heldMmd) {
+                    if (renderer === 'mmd' && !beforeRoleProfile && !heldMmd) {
                         heldMmd = true;
                         switchEntered.resolve();
                         await switchRelease.promise;
@@ -5494,18 +5501,18 @@ for (const renderer of ['live2d', 'mmd']) {
             await pageEntered.promise;
             const first = w.handleCatgirlSwitch('A', '', { switchRevision: 83 });
             await switchEntered.promise;
+            if (beforeRoleProfile) assert.equal(w.lanlan_config.lanlan_name, '', 'roles response is still pending');
             pageReply.resolve();
             await new Promise(setImmediate);
             assert.equal(w.appState._pendingCatgirlSwitch?.newCatgirl, 'A');
             assert.deepEqual(startup.loads, [], 'bootstrap must not compete with the older in-flight owner');
-            if (variant === 'successor') {
+            if (superseded) {
                 assert.equal(await w.handleCatgirlSwitch('B', 'A', { switchRevision: 84 }), false);
             }
             switchRelease.resolve();
             await first;
             const ready = await startup.ready;
             for (let i = 0; i < 12; i++) await new Promise(setImmediate);
-            const superseded = variant === 'successor';
             const mounted = renderer === 'mmd' ? w.mmdManager?.currentModel : w.live2dManager?.getCurrentModel();
             if (!superseded) assert.equal(ready, true);
             assert.equal(w.lanlan_config.lanlan_name, superseded ? 'B' : 'A');
@@ -5580,8 +5587,19 @@ for (const terminal of ['rollback', 'commit', 'pagehide']) {
         assert.equal(w.appState.isSwitchingCatgirl, true);
         assert.deepEqual(startup.loads, [], 'no startup model before the queued C settles');
         if (terminal === 'pagehide') {
+            const settlement = h.listeners.get('neko-character-switch-settled') || [];
+            const [onSettled] = settlement;
+            assert.equal(settlement.length, 1, 'cold startup still owns a single settlement wait');
             w.dispatchEvent(Object.assign(new h.context.Event('pagehide'), { persisted: true }));
+            await new Promise(setImmediate);
+            assert.deepEqual(h.listeners.get('neko-character-switch-settled'), [onSettled],
+                'BFCache entry must keep the same startup continuation');
+            assert.deepEqual(startup.loads, []);
             w.dispatchEvent(Object.assign(new h.context.Event('pagehide'), { persisted: false }));
+            await new Promise(setImmediate);
+            assert.equal((h.listeners.get('neko-character-switch-settled') || []).length, 0,
+                'final pagehide must cancel the retained wait before the switch settles');
+            assert.deepEqual(startup.loads, []);
         }
         cReply.resolve();
         for (let i = 0; i < 8; i++) await new Promise(setImmediate);
