@@ -4803,6 +4803,25 @@ for(const desired of ['https://cdn.example.test/null-island.vrm','https://cdn.ex
     assert.equal(w.vrmManager.currentModel.url,desired);
 });
 
+test('VRM startup encodes local filename delimiters without changing its query', {timeout:5000}, async () => {
+    const h = harness(), w = h.window;
+    const configured = '/workshop/A#1.vrm?variant=raw#preview';
+    const expected = '/workshop/A%231.vrm?variant=raw#preview';
+    const startup = startDesktopAvatarBootstrap(h, undefined, async url => {
+        if (String(url).startsWith('/api/config/page_config')) {
+            return {ok:true,json:async()=>desktopAvatarConfig('A','vrm',83,configured)};
+        }
+        return {ok:true,json:async()=>({})};
+    });
+    w.location = {pathname:'/',search:'',href:'https://example.test/'};
+    w.__NEKO_MULTI_WINDOW__ = false;
+    Object.assign(w.lanlan_config,{lanlan_name:'',model_type:'',live3d_sub_type:''});
+    assert.equal(await startup.ready, true);
+    await startup.vrmBoot;
+    assert.deepEqual(startup.loads, [expected]);
+    assert.equal(w.vrmManager.currentModel.url, expected);
+});
+
 for (const quality of ['medium', 'low']) test('unavailable A MMD preferences cannot inherit reused B physics at ' + quality, {timeout:5000}, async()=>{
     const h=harness(),w=h.window,started=deferred(),page=deferred(),idle=deferred(),resume=deferred(), observed=[];
     const a='/static/mmd/A/A.pmx',b='/static/mmd/B/B.pmx',cfgA=desktopAvatarConfig('A','mmd',0,a);

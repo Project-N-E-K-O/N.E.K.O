@@ -278,6 +278,14 @@ function configuredVRMAssetPath() {
     return window.convertVRMModelPath(path == null ? '' : String(path), { defaultPath: '' });
 }
 
+function encodeLocalVRMAssetPath(path) {
+    if (!/^\/(?:user_vrm|static\/vrm|workshop)\//.test(path)) return path;
+    const queryIndex = path.indexOf('?');
+    const pathname = queryIndex < 0 ? path : path.slice(0, queryIndex);
+    const suffix = queryIndex < 0 ? '' : path.slice(queryIndex);
+    return pathname.split('/').map(segment => encodeURIComponent(segment)).join('/') + suffix;
+}
+
 // 共享的路径处理工具函数（供 vrm-core.js 和 vrm-init.js 使用）
 window._vrmPathUtils = window._vrmPathUtils || {
     getFilename: (path) => {
@@ -495,8 +503,7 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         const url = configuredVRMAssetPath();
         if (rendererType() === 'vrm' && mounted?.url && url
             && window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision)) {
-            const escaped = /^\/(?:user_vrm|static\/vrm|workshop)\//.test(url)
-                ? url.split('/').map(encodeURIComponent).join('/') : url;
+            const escaped = encodeLocalVRMAssetPath(url);
             const attempt = window.appCharacter?.committedPageModelAttempt?.();
             if (attempt != null && mounted.url !== url && mounted.url !== escaped) {
                 sameRevisionPathRefresh = { attempt, manager: mountedManager, model: mounted, token: mountedManager._activeLoadToken };
@@ -685,7 +692,7 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         await startupManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
         const deadline = Date.now() + 46000;
         if (!await ownsStartupAfterSwitchSettlement(deadline)) return;
-        const modelUrl = targetModelPath;
+        const modelUrl = encodeLocalVRMAssetPath(targetModelPath);
 
         // A switch can start between the async check and this turn. Do not
         // steal its load token; resume the still-current cold boot on rollback.
