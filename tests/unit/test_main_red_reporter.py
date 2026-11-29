@@ -118,6 +118,25 @@ def test_windows_plugin_flaky_check_does_not_pass_a_run_cut_short_by_a_crash():
     assert 450 < rerun["timeout-minutes"] * 60
 
 
+def test_windows_unit_flaky_check_does_not_pass_a_run_cut_short_by_a_crash():
+    # Twin of the plugin test above for the full job in unit-tests.yml, which
+    # also treats a full run that ran no test (a crash during collection) as
+    # cut short.
+    job = yaml.safe_load(UNIT_WORKFLOW.read_bytes().decode("utf-8"))["jobs"]["unit-pytest"]
+    full = next(step for step in job["steps"] if step.get("id") == "full-suite")
+    rerun = next(step for step in job["steps"] if "--lf --lfnf none" in step.get("run", ""))
+    assert rerun["if"] == "failure() && steps.full-suite.outcome == 'failure'"
+    assert "--max-worker-restart 0" in full["run"]
+    junit = '"${{ runner.temp }}/unit-junit/full.xml"'
+    assert f"--junitxml {junit}" in full["run"]
+    assert f"$junit = {junit}" in rerun["run"]
+    assert "-not (Test-Path -LiteralPath $junit)" in rerun["run"]
+    assert "'crashed while running'" in rerun["run"]
+    assert """'<testsuite [^>]*\\btests="0"'""" in rerun["run"]
+    assert "elseif ($cutShort) { 'none' }" in rerun["run"]
+    assert "if ($verdict -ne 'none')" in rerun["run"]
+
+
 @pytest.mark.parametrize(
     "message, number",
     [

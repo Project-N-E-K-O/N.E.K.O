@@ -313,3 +313,109 @@ def test_the_click_precedes_a_joined_return_to_the_desktop(instruction):
     from nekopower.device_intent import classify_device_intent
 
     assert classify_device_intent(instruction, browser_context=True) == ((BROWSER,), False)
+
+
+@pytest.mark.parametrize(
+    ("text", "expected"),
+    [
+        ("Fix headless.py", ()),
+        ("Edit headless_helper.ts to remove unused imports", ()),
+        ("Check headless.py for typos", ()),
+        ("Explain headless mode", ()),
+        ("Implement headless mode in config", ()),
+        ("Open the headless browser", ("headless_browser",)),
+        ("Use headless browser for localhost:5173", ("headless_browser",)),
+        ("Silently inspect https://example.com", ("headless_browser",)),
+        ("Silently check http://localhost:3000", ("headless_browser",)),
+        ("用无头浏览器打开 localhost:5173", ("headless_browser",)),
+        ("静默检查 http://localhost:3000", ("headless_browser",)),
+    ],
+)
+def test_headless_browser_intent_requires_actual_browser_action_and_ignores_code_filenames(text, expected):
+    assert select_device_groups(text) == expected
+
+
+def test_headless_browser_track_persists_across_clauses_and_follow_up_clicks():
+    from nekopower.device_intent import classify_device_intent_with_track
+    from nekopower.host.capabilities import BUILTIN_GROUP_HEADLESS_BROWSER as HEADLESS
+
+    # Single instruction: follow-up click inherits headless track instead of adding everyday browser.
+    assert classify_device_intent_with_track("Open the headless browser, then click Continue") == (
+        (HEADLESS,), True, HEADLESS
+    )
+    assert classify_device_intent_with_track("Open the headless browser, then inspect https://example.com") == (
+        (HEADLESS,), True, HEADLESS
+    )
+    # Explicit visible browser cue still switches track to everyday browser.
+    assert classify_device_intent_with_track("Open the headless browser, then open Chrome and click OK") == (
+        (BROWSER, HEADLESS), True, BROWSER
+    )
+    # Subsequent unqualified turn inherits headless_browser track.
+    assert classify_device_intent_with_track(
+        "Click Continue", browser_context=True, browser_track=HEADLESS
+    ) == ((HEADLESS,), True, HEADLESS)
+    # Switching to desktop resets both context and track.
+    assert classify_device_intent_with_track(
+        "Switch to Notepad, then click OK", browser_context=True, browser_track=HEADLESS
+    ) == ((DESKTOP,), False, None)
+
+
+async def test_dsh_accept_device_inputs_preserves_headless_track_when_headless_only_or_established(tmp_path):
+    import asyncio
+    from nekopower.dsh.driver import DshRuntime, _Given, _Session
+    from nekopower.host.capabilities import BUILTIN_GROUP_HEADLESS_BROWSER as HEADLESS
+    from nekopower.runtime.protocol import GatewaySpec, ModelConfig, TaskAgentSpec
+
+    spec = TaskAgentSpec(
+        session_id="s-headless",
+        workdir=str(tmp_path),
+        session_dir=str(tmp_path),
+        model=ModelConfig(model="local", base_url="http://127.0.0.1:1/v1", api_key="k"),
+        gateway=GatewaySpec(url="http://127.0.0.1:1", token="t"),
+    )
+    opening_done = asyncio.get_running_loop().create_future()
+    opening_done.set_result(None)
+
+    # 1. Headless-only registration: unqualified click routes to headless_browser rather than dropped browser.
+    session_only = _Session(spec=spec, opening=opening_done)
+    session_only.registered_device_groups = frozenset({HEADLESS})
+    click_only = _Given("Click Continue", number=1)
+    click_only.device_instruction = "user"
+    DshRuntime._accept_device_inputs(session_only, [click_only], None)
+    assert HEADLESS in session_only.device_intents
+    assert session_only.device_browser_track == HEADLESS
+
+    # 2. Both tracks registered: opening/earlier headless establishes track for later unqualified clicks.
+    session_both = _Session(spec=spec, opening=opening_done)
+    session_both.registered_device_groups = frozenset({BROWSER, HEADLESS})
+    open_headless = _Given("Open the headless browser", number=1)
+    open_headless.device_instruction = "user"
+    follow_click = _Given("Click Continue", number=2)
+    follow_click.device_instruction = "user"
+    DshRuntime._accept_device_inputs(session_both, [open_headless, follow_click], None)
+    assert session_both.device_intents == {HEADLESS: 2}
+    assert session_both.device_browser_track == HEADLESS
+
+
+def test_code_task_non_action_cue_preserves_active_browser_track():
+    from nekopower.device_intent import classify_device_intent_with_track
+    from nekopower.host.capabilities import BUILTIN_GROUP_HEADLESS_BROWSER as HEADLESS
+
+    assert classify_device_intent_with_track(
+        "Implement headless mode in config", browser_context=True, browser_track=BROWSER
+    ) == ((), True, BROWSER)
+    assert classify_device_intent_with_track(
+        "Refactor Chrome helper in app.py", browser_context=True, browser_track=HEADLESS
+    ) == ((), True, HEADLESS)
+    assert classify_device_intent_with_track(
+        "Implement headless mode in config, then click Continue",
+        browser_context=True,
+        browser_track=BROWSER,
+    ) == ((BROWSER,), True, BROWSER)
+    assert classify_device_intent_with_track(
+        "Implement headless mode in config, then click Continue",
+        browser_context=False,
+    ) == ((DESKTOP,), False, None)
+    assert classify_device_intent_with_track(
+        "Open the headless browser", browser_context=True, browser_track=BROWSER
+    ) == ((HEADLESS,), True, HEADLESS)

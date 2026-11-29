@@ -14,6 +14,18 @@
 
 """Compatibility import for callers of the original host-side device selector."""
 
-from nekopower.device_intent import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_KEYBOARD_MOUSE, BUILTIN_GROUPS, select_device_groups
+from nekopower.device_intent import (
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+    BUILTIN_GROUP_KEYBOARD_MOUSE,
+    BUILTIN_GROUPS,
+    select_device_groups,
+)
 
-__all__ = ["BUILTIN_GROUP_BROWSER", "BUILTIN_GROUP_KEYBOARD_MOUSE", "BUILTIN_GROUPS", "select_device_groups"]
+__all__ = [
+    "BUILTIN_GROUP_BROWSER",
+    "BUILTIN_GROUP_HEADLESS_BROWSER",
+    "BUILTIN_GROUP_KEYBOARD_MOUSE",
+    "BUILTIN_GROUPS",
+    "select_device_groups",
+]

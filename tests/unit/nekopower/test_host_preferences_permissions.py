@@ -633,6 +633,7 @@ async def test_defaults_of_the_design(store):
         "other": "allow",
         "keyboard_mouse": "first_ask",
         "browser": "first_ask",
+        "headless_browser": "first_ask",
         "plugin_entry": "allow",
         "managed_delivery": "first_ask",
         "mcp_server": "first_ask",
@@ -1317,7 +1318,7 @@ def test_the_categories_whose_once_lasts_the_run():
     from nekopower.host.permissions import COMMISSION_SCOPED_CATEGORIES, DEFAULT_MODES, RUN_SCOPED_CATEGORIES
 
     assert RUN_SCOPED_CATEGORIES == {"keyboard_mouse"}
-    assert COMMISSION_SCOPED_CATEGORIES == {"browser"}
+    assert COMMISSION_SCOPED_CATEGORIES == {"browser", "headless_browser"}
     # Both default to auto.
     assert {DEFAULT_MODES[category] for category in RUN_SCOPED_CATEGORIES | COMMISSION_SCOPED_CATEGORIES} == {"auto"}
 
@@ -1734,3 +1735,92 @@ def test_the_question_about_opening_the_browser_again_is_worded_in_every_languag
     names = PERMISSION_OPTION_NAMES[lang]
     assert names["once"] in text and names["deny"] in text
     assert names["always"] not in text and names["session"] not in text
+    assert words["headless_browser"] and words["headless_browser"] != words["browser"]
+    assert words["enable_headless_browser"] and words["enable_headless_browser"] != words["enable_browser"]
+
+
+async def test_headless_browser_permission_is_commission_scoped_and_independent_from_browser(store):
+    await store.set_mode("headless_browser", "first_ask")
+    await store.set_mode("browser", "first_ask")
+    asker = Asker("always")
+    gate = PermissionGate(store, asker)
+
+    first_headless = await gate.check("c1", "headless_browser")
+    assert first_headless.allow
+    assert await store.mode("headless_browser") == "allow"
+    assert await store.mode("browser") == "first_ask"
+
+    # Allowing headless_browser must never approve taking over / opening the everyday browser.
+    asker.choice = "deny"
+    assert not (await gate.check("c2", "browser")).allow
+    assert (await gate.check("c2", "headless_browser")).allow
+
+
+async def test_unscoped_check_with_allow_on_auto_is_fail_closed_on_lineage_error(store):
+    """PR #4231 Optional #2: unscoped check with allow_on_auto is fail-closed when parent_of fails."""
+    await store.set_mode("browser", "auto")
+    asker = Asker("once")
+
+    async def broken_parent(_cid: str) -> str:
+        raise RuntimeError("ledger broken")
+
+    gate = PermissionGate(store, asker, parent_of=broken_parent)
+    decision = await gate.check("c1", "browser", allow_on_auto=lambda: True)
+    assert (decision.allow, decision.reason) == (False, DENIED_NO_ANSWER)
+    assert asker.asked == []
+
+    # Without allow_on_auto, unscoped lookup errors still fall back safely to [commission_id].
+    run_cmd = await gate.check("c1", "run_command")
+    assert run_cmd.allow
+    assert len(asker.asked) == 1
+
+
+async def test_unscoped_check_only_tracks_sharing_ancestors_without_reviving_ended_ancestors(store):
+    """PR #4231 Optional #3: unrelated ended ancestors do not create _lives or revoke child grants."""
+    await store.set_mode("browser", "always_ask")
+    asker = Asker("session")
+    # boss links up to root with external=True so _sharing_lineage is ["child", "boss"], excluding "root".
+    parents: dict[str, tuple[str | None, bool]] = {
+        "child": ("boss", False),
+        "boss": ("root", True),
+    }
+
+    async def parent_of(cid: str) -> tuple[str | None, bool] | None:
+        return parents.get(cid)
+
+    gate = PermissionGate(store, asker, parent_of=parent_of)
+    gate.end_session("root")
+    assert "root" not in gate._lives
+
+    first = await gate.check("child", "browser")
+    assert first.allow and len(asker.asked) == 1
+    assert "root" not in gate._lives
+
+    # Ending the non-sharing root ancestor must not disturb child's grant.
+    gate.end_session("root")
+    assert "root" not in gate._lives
+    second = await gate.check("child", "browser")
+    assert second.allow and len(asker.asked) == 1
+
+
+async def test_session_and_run_grants_drop_entries_invalidated_by_tightened_settings(store):
+    """PR #4231 Optional #4: session_grants and scoped run_grants drop stale revisions immediately."""
+    await store.set_mode("browser", "always_ask")
+    await store.set_mode("headless_browser", "always_ask")
+    await store.set_mode("keyboard_mouse", "always_ask")
+    asker = Asker("session")
+    gate = PermissionGate(store, asker)
+
+    assert (await gate.check("c1", "browser")).allow
+    assert (await gate.check("c1", "headless_browser")).allow
+    asker.choice = "once"
+    assert (await gate.check("c1", "keyboard_mouse", scope=GrantScope("desktop", "click"))).allow
+    assert gate.session_grants("c1") == {("browser", None), ("headless_browser", None)}
+    assert gate.run_grants("c1") == {("keyboard_mouse", None)}
+
+    # Tighten settings via store: revision bumps, so inspection drops stale grants before next check().
+    await store.set_mode("browser", "deny")
+    await store.set_mode("headless_browser", "deny")
+    await store.set_mode("keyboard_mouse", "deny")
+    assert gate.session_grants("c1") == frozenset()
+    assert gate.run_grants("c1") == frozenset()

@@ -654,6 +654,7 @@ async def startup():
     # shows when a task agent first uses it, and is reported with its reason.
     _set_capability("computer_use", False, "")
     _set_capability("browser_use", False, "")
+    _set_capability("headless_browser", False, "")
     # Plugin capability = ready (embedded HTTP server is always up), but lifecycle
     # is NOT started here — it syncs with user_plugin_enabled (default OFF).
     # The lifecycle starts on-demand when the user toggles the plugin flag ON.
@@ -1122,12 +1123,14 @@ async def builtin_activity():
     The same payloads the ``builtin_activity`` events carry, for a display
     that starts late and missed them.
     """
-    from nekopower.host.capabilities import BUILTIN_GROUPS
+    from nekopower.host.capabilities import BUILTIN_GROUP_HEADLESS_BROWSER, BUILTIN_GROUPS
 
     from .nekopower_builtins import activity_payload, occupants
 
     items = []
     for group in BUILTIN_GROUPS:
+        if group == BUILTIN_GROUP_HEADLESS_BROWSER:
+            continue
         for commission_id in occupants(group):
             items.append(activity_payload(group, "started", commission_id))
     return {"activity": items}
@@ -1271,14 +1274,14 @@ async def set_browser_settings(payload: Dict[str, Any]):
         headless = payload.get("headless", current.headless)
         wanted = BrowserSettings(mode=mode, executable=executable, headless=headless is True)
         store.save(wanted)
-        return _browser_settings_view(), wanted != current
+        return _browser_settings_view(), wanted != current, wanted.executable != current.executable
 
-    def apply_alone() -> tuple[Dict[str, Any], bool]:
+    def apply_alone() -> tuple[Dict[str, Any], bool, bool]:
         with _browser_settings_lock:
             return apply()
 
     try:
-        view, changed = await asyncio.to_thread(apply_alone)
+        view, changed, executable_changed = await asyncio.to_thread(apply_alone)
     except ValueError as exc:
         raise HTTPException(400, str(exc))
     # A browser named in the settings may be one the search does not find,
@@ -1286,15 +1289,15 @@ async def set_browser_settings(payload: Dict[str, Any]):
     from .capabilities import _browser_availability, _forget_browser_search
 
     _forget_browser_search()
-    if changed:
-        # The browser that is open was started with the settings before, and
-        # for as long as it is connected to, no other is started: whichever
-        # of them changed (the program, the window, whose browser it is),
-        # the new one only takes once that browser is closed. Said before
-        # the task that closes it has had a turn: stopping every task stops
-        # that one too, and must then close the browser itself.
+    if executable_changed:
+        # Both everyday and headless tracks run the chosen executable; close both so
+        # subsequent calls on either track start with the newly configured binary.
+        builtin_provider.browser_no_longer_wanted(track="all")
+        _create_tracked_task(_close_browser(track="all", update_capability=False))
+    elif changed:
+        # Only everyday settings (mode or legacy headless toggle) changed; keep headless untouched.
         builtin_provider.browser_no_longer_wanted()
-        _create_tracked_task(_close_browser(update_capability=False))
+        _create_tracked_task(_close_browser(track="browser", update_capability=False))
     # Whether there is a browser to drive may just have changed: said at
     # once. Left as it was (no browser found, from before one was named
     # here), the tools would stay refused until something asked again.
@@ -1302,6 +1305,7 @@ async def set_browser_settings(payload: Dict[str, Any]):
     started = _capability_ticket_now()
     browser_ready, browser_reason = await asyncio.to_thread(_browser_availability)
     _set_capability("browser_use", browser_ready, browser_reason, started=started)
+    _set_capability("headless_browser", browser_ready, browser_reason, started=started)
     _bump_state_revision()
     await _emit_agent_status_update()
     return {"success": True, **view}

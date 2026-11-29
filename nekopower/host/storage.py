@@ -1932,6 +1932,9 @@ class StorageManager:
             space_exists, space_bytes, space_whole = other_place_bytes.get("space", (False, 0, True))
             dsh_exists, dsh_bytes, dsh_whole = other_place_bytes.get("dsh", (False, 0, True))
             browser_exists, browser_bytes, browser_whole = other_place_bytes.get("browser_profile", (False, 0, True))
+            headless_exists, headless_bytes, headless_whole = other_place_bytes.get(
+                "browser_headless_profile", (False, 0, True)
+            )
 
             categories = [
                 {
@@ -1976,8 +1979,8 @@ class StorageManager:
                 },
                 {
                     "key": "browser_profile",
-                    "bytes": browser_bytes if browser_exists else 0,
-                    "bytes_whole": browser_whole,
+                    "bytes": (browser_bytes if browser_exists else 0) + (headless_bytes if headless_exists else 0),
+                    "bytes_whole": browser_whole and headless_whole,
                     "count": 0,
                     "reclaimable_bytes": 0,
                     "cleanable": False,

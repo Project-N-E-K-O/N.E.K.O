@@ -32,6 +32,7 @@ import pytest
 from config.prompts import prompts_nekopower as texts
 from nekopower.runtime.model import is_context_overflow, window_from_overflow
 from nekopower.runtime.protocol import ModelConfig
+from nekopower.runtime.prompt import strip_system_prompt_boundary
 from nekopower.runtime import snapshot as snapshots
 from nekopower.runtime.snapshot import (
     REASON_COMPACTED,
@@ -172,7 +173,8 @@ async def test_a_session_keeps_what_it_was_opened_with_and_begins_its_requests_t
     spec = make_spec(tmp_path, instructions="Space index: three entries by now.")
     saved = _saved(spec)
     assert saved["version"] == snapshots._VERSION and saved["reason"] == REASON_OPENED
-    assert saved["system"] == _system_of(first_llm.requests[0])
+    assert texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY in saved["system"]
+    assert strip_system_prompt_boundary(saved["system"]) == _system_of(first_llm.requests[0])
     assert "Space index: nothing yet." in saved["system"]
     assert [tool["name"] for tool in saved["tools"]] == _tool_names(first_llm.overrides[0])
 
@@ -586,7 +588,7 @@ async def test_after_a_summary_the_system_prompt_and_the_tools_are_put_together_
         # Told before the request that follows it is answered.
         assert events.events.index(compacted[0]) < events.events.index(ended)
         saved = _saved(spec)
-        assert saved["reason"] == REASON_COMPACTED and saved["system"] == _system_of(retry)
+        assert saved["reason"] == REASON_COMPACTED and strip_system_prompt_boundary(saved["system"]) == _system_of(retry)
         # What every request begins with was measured anew with it.
         assert session.context.fixed_tokens == count_tokens(
             saved["system"]

@@ -61,16 +61,23 @@ class OpeningMixin:
             TASK_AGENT_PRESET_ROSTER_MAX_TOKENS,
             TASK_AGENT_SESSION_INSTRUCTIONS_MAX_TOKENS,
         )
+        from config.prompts import prompts_nekopower as runtime_texts
         from config.prompts import prompts_nekopower_brain as texts
         from config.prompts import prompts_nekopower_presets as presets
         from nekopower.host.templates import model_name
+        from nekopower.runtime.prompt import escape_system_prompt_boundary
         from utils.tokenize import count_tokens, truncate_to_tokens
 
-        parts = [texts.TASK_AGENT_BRIEF_GATEWAY_NOTE] if with_gateway else []
+        # Keep cross-session/companion-invariant blocks (gateway note, child frame,
+        # preset roster, preset body) ahead of ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``
+        # so global prompt caching applies across companions and spaces; companion-
+        # bound framing and space briefs follow the boundary.
+        static_parts = [texts.TASK_AGENT_BRIEF_GATEWAY_NOTE] if with_gateway else []
+        dynamic_parts: list[str] = []
         if commission.parent_id is not None:
-            parts.append(texts.TASK_AGENT_CHILD_FRAME)
+            static_parts.append(texts.TASK_AGENT_CHILD_FRAME)
         else:
-            parts.append(texts.TASK_AGENT_SESSION_FRAME.format(lanlan_name=commission.lanlan_name))
+            dynamic_parts.append(texts.TASK_AGENT_SESSION_FRAME.format(lanlan_name=commission.lanlan_name))
         if roster:
             # Within a cap of its own, whole lines only: the names and the
             # words around them are not counted in the cap on the templates'
@@ -87,10 +94,26 @@ class OpeningMixin:
                 lines.append(line)
             if len(lines) > 1:
                 # (With no room for even one preset, nothing is said of them.)
-                parts.append("\n".join(lines))
+                static_parts.append("\n".join(lines))
         if template is not None and template.body:
-            parts.append(template.body)
-        return truncate_to_tokens("\n\n".join(parts), TASK_AGENT_SESSION_INSTRUCTIONS_MAX_TOKENS)
+            static_parts.append(template.body)
+        boundary = runtime_texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY
+        static_text = escape_system_prompt_boundary("\n\n".join(static_parts))
+        dynamic_text = escape_system_prompt_boundary("\n\n".join(dynamic_parts))
+        room = max(0, TASK_AGENT_SESSION_INSTRUCTIONS_MAX_TOKENS - count_tokens(boundary) - 4)
+        if static_text and count_tokens(static_text) > room:
+            static_text = truncate_to_tokens(static_text, room)
+        remaining = max(0, room - (count_tokens(static_text) + 2 if static_text else 0))
+        if dynamic_text and count_tokens(dynamic_text) > remaining:
+            dynamic_text = truncate_to_tokens(dynamic_text, remaining)
+        if static_text and dynamic_text:
+            return f"{static_text}\n\n{boundary}\n\n{dynamic_text}"
+        if static_text:
+            # Keep trailing boundary so any space brief appended later lands in dynamic.
+            return f"{static_text}\n\n{boundary}"
+        if dynamic_text:
+            return f"{boundary}\n\n{dynamic_text}"
+        return ""
 
     async def _roster(self, commission: Commission, kept: Session, template: Any) -> tuple[Any, ...]:
         """Return the presets a session is told it can start task agents with; none for one that starts none.
@@ -214,6 +237,93 @@ class OpeningMixin:
             ]
         )
 
+    async def _past_said(self, commission: Commission, session: Session) -> str:
+        """Return what a task agent is told of itself where it starts in a conversation that holds nothing of what it did; "" for none.
+
+        For a member of a project and a task agent of one commission
+        that finished a commission before, in this session or in one it
+        had earlier (``Ledger.past_of``): its name, its card, and the commissions
+        it finished last, between two marker lines under a note of the
+        host's (``AGENT_PAST_NOTICE``). It was recalled into a new
+        session, or what was said in its session was removed, being
+        old: without this it would know nothing of the name it is
+        addressed by. Not for a task agent another one started, a copy,
+        or a leader (which is told where its project stands). Said with
+        the wording for a session that holds nothing (``_opening`` with
+        ``cleared``), and with no other. What it cannot be put together
+        from is left out: the commission starts without it.
+        """
+        import secrets
+
+        from config import nekopower_settings as settings
+        from config.prompts import prompts_nekopower_sessions as words
+        from nekopower.host.ledger import SHELVED_KINDS
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        if commission.parent_id is not None or commission.source == "ask" or session.kind not in SHELVED_KINDS:
+            return ""
+        try:
+            jobs = await self._ledger.past_of(session.id, limit=settings.AGENT_PAST_JOBS + 1, skip=commission.id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("reading what the task agent of session %s did before failed", session.id, exc_info=True)
+            return ""
+        # (The one this follows up is told of on its own: ``TASK_AGENT_COMMISSION_CONTINUES_CLEARED``.)
+        jobs = [item for item in jobs if item.id != commission.continues][: settings.AGENT_PAST_JOBS]
+        if not jobs:
+            return ""
+
+        def one_line(text: Any, most: int) -> str:
+            return truncate_to_tokens(" ".join(str(text or "").split()), most)
+
+        def put_together() -> str:
+            # The name other sessions and the user address it by, which a new session has from
+            # its task agent.
+            name = words.AGENT_PAST_NAME.format(name=one_line(session.name, settings.AGENT_PAST_TITLE_MAX_TOKENS))
+            # The commissions it finished last, the latest first: that one whole, whatever it
+            # comes to, and the ones before it while they are within what is theirs of the cap.
+            # They are what it most needs to be told, and are not what a long card is cut at.
+            done: list[str] = []
+            used = 0
+            for item in jobs:
+                title = one_line(item.title, settings.AGENT_PAST_TITLE_MAX_TOKENS)
+                result = one_line(item.result_summary or item.status_reason, settings.AGENT_PAST_RESULT_MAX_TOKENS)
+                wording = words.AGENT_PAST_JOB if result else words.AGENT_PAST_JOB_BARE
+                line = wording.format(title=title, status=item.status, result=result)
+                cost = count_tokens(line)
+                if done and used + cost > settings.AGENT_PAST_JOBS_MAX_TOKENS:
+                    break
+                done.append(line)
+                used += cost
+            finished = "\n".join([words.AGENT_PAST_JOBS, *done])
+            # Then what its card says of it, in what is left of the cap: the line that is cut
+            # where a card is long is the last of them, what it has done so far.
+            card = "\n".join(
+                wording.format(**{field: " ".join(value.split())})
+                for field, wording, value in (
+                    ("title", words.AGENT_PAST_TITLE, session.title),
+                    ("duty", words.AGENT_PAST_DUTY, session.duty),
+                    ("summary", words.AGENT_PAST_SUMMARY, session.summary),
+                )
+                if value.strip()
+            )
+            # (Two more for the lines the three are joined by.)
+            room = settings.AGENT_PAST_MAX_TOKENS - count_tokens(name) - count_tokens(finished) - 2
+            card = truncate_to_tokens(card, room) if card and room > 0 else ""
+            return "\n".join(part for part in (name, card, finished) if part)
+
+        # (Counting tokens takes a while: off the loop, as what a page is shortened for.)
+        try:
+            body = await asyncio.to_thread(put_together)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("what the task agent of session %s is told of itself could not be put together", session.id, exc_info=True)
+            return ""
+        nonce = secrets.token_hex(8)
+        return words.frame(words.AGENT_PAST_NOTICE.format(nonce=nonce), body, nonce)
+
     async def _opening(
         self,
         commission: Commission,
@@ -221,6 +331,7 @@ class OpeningMixin:
         cleared: bool,
         back: bool = False,
         excerpt: str = "",
+        past: str = "",
         documents: str = "",
         copies: str = "",
     ) -> str:
@@ -241,6 +352,8 @@ class OpeningMixin:
         worked on others since. ``excerpt`` is what was said in the main
         dialogue just before the commission (``_excerpt``), for a session
         that holds nothing to tell what the commission refers to.
+        ``past`` is what its task agent is told of itself there
+        (``_past_said``), empty for one that did nothing before.
         ``documents`` is the list of the files the repository it works in
         keeps for agents (``_repository_documents``), empty for none: said
         with every commission, since what was said in the session before
@@ -317,6 +430,8 @@ class OpeningMixin:
             opening += "\n\n" + copies
         if excerpt:
             opening += "\n\n" + excerpt
+        if past:
+            opening += "\n\n" + past
         picked = await self._picked_entries(commission)
         if picked:
             opening += "\n\n" + picked

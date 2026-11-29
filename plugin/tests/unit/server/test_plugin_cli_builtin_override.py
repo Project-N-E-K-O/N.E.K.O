@@ -1088,3 +1088,99 @@ async def test_market_replaces_existing_builtin_override_after_backup(
 
     with state.acquire_plugins_read_lock():
         assert plugin_id not in state.plugins
+
+
+@pytest.mark.asyncio
+async def test_market_builtin_override_with_locked_dependencies_stays_installed_and_stopped(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+    _restore_study_companion_module_cache: None,
+) -> None:
+    """A package shipping uv.lock instead of vendor/ overrides a running builtin without a rollback."""
+    plugin_id = "study_companion"
+    builtin_root = tmp_path / "builtin"
+    user_root = tmp_path / "installations" / "plugins"
+    packages_root = tmp_path / "packages"
+    builtin = _write_plugin(builtin_root, plugin_id, "0.1.5")
+    packages_root.mkdir(parents=True)
+    source = _write_plugin(tmp_path / "source", plugin_id, "0.1.6")
+    # Imports its dependency at module level: importing it before the install can only fail.
+    (source / "__init__.py").write_text("import demo_lib\n\nclass Plugin: pass\n", encoding="utf-8")
+    (source / "pyproject.toml").write_text(
+        '[project]\nname = "study-companion"\nversion = "0.1.6"\ndependencies = ["demo-lib==1"]\n',
+        encoding="utf-8",
+    )
+    (source / "uv.lock").write_text("version = 1\n", encoding="utf-8")
+    dist = source / "vendor" / "demo_lib-1.dist-info"
+    dist.mkdir(parents=True)
+    (dist / "METADATA").write_text("Metadata-Version: 2.1\nName: demo-lib\nVersion: 1\n", encoding="utf-8")
+    (source / "vendor" / "demo_lib.py").write_text("", encoding="utf-8")
+    package = packages_root / f"{plugin_id}.neko-plugin"
+    build_plugin(source, package)
+    # Ship the lock without vendor/ (metadata.toml goes too, as its payload hash covered vendor/).
+    with zipfile.ZipFile(package) as archive:
+        vendored = [name for name in archive.namelist() if f"/{plugin_id}/vendor/" in name]
+    for name in [*vendored, "metadata.toml"]:
+        _rewrite_package_member(package, name, None)
+    package_sha256 = hashlib.sha256(package.read_bytes()).hexdigest()
+
+    import plugin.settings as settings
+    from plugin.server.application.plugins import lifecycle_service
+
+    monkeypatch.setattr(settings, "BUILTIN_PLUGIN_CONFIG_ROOT", builtin_root)
+    monkeypatch.setattr(settings, "USER_PLUGIN_CONFIG_ROOT", user_root)
+    monkeypatch.setattr(settings, "USER_PLUGIN_PACKAGES_ROOT", packages_root)
+    monkeypatch.setattr(settings, "USER_PACKAGE_PROFILES_ROOT", tmp_path / "profiles")
+    monkeypatch.setattr(settings, "PLUGIN_STATE_ROOT", tmp_path / "plugins")
+    manager = InstallSourceManager(
+        lock_path=tmp_path / "plugins.lock.json",
+        builtin_root=builtin_root,
+        user_root=user_root,
+        scanner=PluginDirectoryScanner(builtin_root, user_root),
+    )
+    set_global_manager(manager)
+    start_calls: list[str] = []
+
+    async def refresh_registry() -> dict[str, object]:
+        promoted = (user_root / plugin_id).is_dir()
+        effective = user_root / plugin_id if promoted else builtin
+        meta: dict[str, object] = {"config_path": str(effective / "plugin.toml"), "status": "stopped"}
+        if promoted:  # what discovery records for a lock-only plugin
+            meta.update(runtime_load_state="failed", runtime_load_error_type="PythonDependenciesPending",
+                        runtime_load_error_phase="python_requirements")
+        with state.acquire_plugins_write_lock():
+            state.plugins[plugin_id] = meta
+        return {"ok": True}
+
+    async def is_running(_plugin_id: str) -> bool:
+        return True
+
+    async def stop(_plugin_id: str) -> None:
+        return None
+
+    async def start(_plugin_id: str) -> None:
+        start_calls.append(_plugin_id)
+
+    monkeypatch.setattr(lifecycle_service.plugin_registry_service, "refresh_registry", refresh_registry)
+    monkeypatch.setattr(source_switch, "plugin_is_running_for_source_switch", is_running)
+    monkeypatch.setattr(source_switch, "stop_plugin_for_source_switch", stop)
+    monkeypatch.setattr(source_switch, "start_plugin_for_source_switch", start)
+    try:
+        result = await PluginCliService().install_builtin_override(
+            package=str(package),
+            market_override=_market_override(plugin_id=plugin_id, version="0.1.6", package_sha256=package_sha256),
+        )
+
+        assert result["operation"] == "override_builtin"
+        assert result["restarted"] is False
+        assert start_calls == []  # no start, so no refusal and no rollback
+        installed = user_root / plugin_id
+        assert (installed / "uv.lock").is_file() and not (installed / "vendor").exists()
+        assert manager.find_active_market_entry(plugin_id) is not None
+        from plugin.server.application.plugin_lock_dependencies import dependencies_pending
+
+        assert dependencies_pending(installed) is True
+    finally:
+        set_global_manager(None)
+        with state.acquire_plugins_write_lock():
+            state.plugins.pop(plugin_id, None)
