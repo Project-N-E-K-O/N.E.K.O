@@ -1459,16 +1459,16 @@
         setPreviewNote(translateLabel('chat.avatarPreviewCardNote', '将基于当前显示中的 Live2D / VRM / MMD 模型生成头像。'));
 
         try {
-            if (window.__NEKO_MULTI_WINDOW__ === true && captureIdentity?.revision === 0 && cacheKey.endsWith(':')) {
-                // Initial IPC configuration supplies the role and type, not a model path.
+            if (window.__NEKO_MULTI_WINDOW__ === true && captureIdentity && cacheKey.endsWith(':')) {
+                // A cold IPC window can already have a committed revision but still lack the model path.
                 const bootstrapIdentity = captureIdentity;
                 const modelType = getCurrentModelType();
                 const signal = window.AbortSignal?.timeout?.(5000);
-                await mod.onCharacterScopeCommitted(bootstrapIdentity.name, 0, true, signal);
+                await mod.onCharacterScopeCommitted(bootstrapIdentity.name, bootstrapIdentity.revision, true, signal);
                 cacheKey = getCurrentModelCacheKey();
                 captureIdentity = getFollowerPreviewIdentity(cacheKey);
                 if (token !== activeCaptureToken || captureRevision !== cardDropModelRevision ||
-                    captureIdentity?.name !== bootstrapIdentity.name || captureIdentity.revision !== 0 ||
+                    captureIdentity?.name !== bootstrapIdentity.name || captureIdentity.revision !== bootstrapIdentity.revision ||
                     getCurrentModelType() !== modelType) return;
                 if (!isCaptureRoleCurrent(captureIdentity)) {
                     throw new Error(translateLabel('chat.avatarPreviewUnavailable', '头像预览功能尚未就绪。'));

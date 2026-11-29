@@ -431,6 +431,47 @@ for (const pathname of ['/chat', '/chat_full']) {
         });
     }
 
+    test(pathname + ': cold IPC refresh resolves the model after a same-name reselect', async () => {
+        const h = run(pathname, 'no IPC', {ipcBootstrap: true, cold: true, autoload: false, transport: 'ipc',
+            namedPageConfig: name => ({success: true, lanlan_name: name, model_type: 'vrm', model_path: '/current.vrm'}),
+        });
+        const avatar = h.window.appChatAvatar;
+        h.window.lanlan_config.switch_revision = 90;
+        await avatar.onCharacterScopeCommitted('A', 90);
+        const pending = avatar.showPopup(null, {forceRefresh: true});
+        await tick();
+        assert.equal(h.requestCount(), 1);
+        h.complete(captured);
+        await pending;
+        assert.equal(avatar.getModelAvatarDataUrl(), captured);
+        assert.equal(avatar.getCachedPreview()?.cacheKey, 'vrm:/current.vrm');
+        assert.deepEqual(h.namedReads, [{name: 'A', cache: 'no-store'}]);
+        assert.deepEqual(h.writes, []);
+        assert.deepEqual(h.network, []);
+    });
+
+    test(pathname + ': a late cold lookup cannot start capture after a newer same-name revision', async () => {
+        let finishOldRead;
+        const h = run(pathname, 'no IPC', {ipcBootstrap: true, cold: true, autoload: false, transport: 'ipc',
+            namedPageConfig: name => finishOldRead
+                ? {success: true, lanlan_name: name, model_type: 'vrm', model_path: '/new.vrm'}
+                : new Promise(resolve => { finishOldRead = resolve; }),
+        });
+        const avatar = h.window.appChatAvatar;
+        h.window.lanlan_config.switch_revision = 90;
+        await avatar.onCharacterScopeCommitted('A', 90);
+        const pending = avatar.showPopup(null, {forceRefresh: true});
+        await tick();
+        h.window.lanlan_config.switch_revision = 91;
+        await avatar.onCharacterScopeCommitted('A', 91);
+        finishOldRead({success: true, lanlan_name: 'A', model_type: 'vrm', model_path: '/old.vrm'});
+        await pending;
+        assert.equal(h.requestCount(), 0);
+        assert.equal(avatar.getModelAvatarDataUrl(), '');
+        assert.deepEqual(h.writes, []);
+        assert.deepEqual(h.network, []);
+    });
+
     test(pathname + ': a stale named bootstrap response never starts a capture for the wrong role', async () => {
         let resolveBoot;
         const h = run(pathname, 'no IPC', {ipcBootstrap: true, cold: true, autoload: false, transport: 'ipc',
