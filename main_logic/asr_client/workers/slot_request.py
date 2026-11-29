@@ -32,7 +32,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
-from collections.abc import Callable, Mapping
+from collections.abc import Callable, Iterable, Mapping
 from typing import Any
 
 import httpx
@@ -71,6 +71,20 @@ _UtteranceKey = tuple[int, int, int]
 
 class _DeliveryRetired(Exception):
     """The utterance's audio was revoked before its request was sent."""
+
+
+def _retire_dropped_spans(request_queue: Any, spans: Iterable[AudioDeliverySpan]) -> None:
+    """Settle the spans of audio the worker drops without sending it."""
+    dropped = tuple(spans)
+    if not dropped:
+        return
+    try:
+        retire_interval_deliveries(request_queue, only_spans=dropped)
+    except Exception:
+        # Teardown must still close the worker; the queue's own shutdown
+        # retires whatever is left.
+        pass
+
 
 _PROVIDER_LABELS: dict[str, str] = {
     "openai": "OpenAI",
@@ -502,7 +516,10 @@ async def slot_request_asr_worker(
                                 buffer_spans.setdefault(key, []).extend(request.delivery_spans)
                                 if len(buffer) > MAX_SEGMENT_PCM_BYTES:
                                     buffers.pop(key, None)
-                                    buffer_spans.pop(key, None)
+                                    # Never sent: settle its spans here.
+                                    _retire_dropped_spans(
+                                        request_queue, buffer_spans.pop(key, ()),
+                                    )
                                     await emit_error(
                                         f"{prefix}_AUDIO_TOO_LONG",
                                         f"{label} utterance exceeds the 28 second limit",
@@ -586,6 +603,11 @@ async def slot_request_asr_worker(
                     request_queue.task_done()
         await cancel_pending()
         buffers.clear()
+        # An error exit drops utterances that were never committed; settle
+        # their spans here instead of leaving them to the queue's shutdown.
+        _retire_dropped_spans(
+            request_queue, [span for spans in buffer_spans.values() for span in spans],
+        )
         buffer_spans.clear()
         if client is not None:
             for owner in (client, getattr(client, "aio", None)):

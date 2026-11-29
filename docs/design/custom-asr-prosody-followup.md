@@ -18,7 +18,7 @@ Core 的识别。
 变为
 
 ```text
-麦克风 PCM -> SmartTurn 断句 -> 自定义 ASR（/v1/audio/transcriptions）-> 文本
+麦克风 PCM -> SmartTurn 断句 -> ASR 槽位（按服务商的协议，每句发一次识别请求）-> 文本
            -> _submit_core_voice_turn -> Omni 文本轮次（想 + 说）
 ```
 

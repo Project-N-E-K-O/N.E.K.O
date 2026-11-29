@@ -97,7 +97,9 @@ def _resolve_test_endpoint(
             # A saved key belongs only to its saved endpoint.
             if not saved_custom_asr_key_may_go_to(core_cfg.get("asrModelUrl"), url):
                 return _failure("key_required", "已保存的 Key 只能用于保存时的地址，请重新填写 API Key")
-            api_key = str(core_cfg.get("asrModelApiKey") or "").strip()
+            from utils.config_manager.core_config import custom_asr_slot_key
+
+            api_key = custom_asr_slot_key(core_cfg)
         else:
             api_key = submitted_key.strip()
     else:

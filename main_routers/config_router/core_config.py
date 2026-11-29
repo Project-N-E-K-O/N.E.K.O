@@ -31,6 +31,7 @@ from ..system_router._shared import _validate_local_mutation_request
 from utils.file_utils import read_json_async
 from utils.cloudsave_runtime import MaintenanceModeError
 from utils.config_manager import ensure_default_yui_voice_for_free_api
+from utils.config_manager.core_config import custom_asr_slot_key
 from utils.config_manager.tier_renames import migrate_renamed_tier_fields
 from utils.decision_client.workspace import (
     InvalidWorkspaceHostError,
@@ -894,7 +895,8 @@ async def update_core_config(request: Request):
             # stored address (a named vendor uses its own fixed URL and
             # follow_core none), so returning to custom later is compared
             # against the address the key was really saved for.
-            asr_key_retained = bool(core_cfg.get("asrModelApiKey")) and (
+            # The rule the snapshot sends by: a hand-edited 0 is a key too.
+            asr_key_retained = bool(custom_asr_slot_key(core_cfg)) and (
                 "asrModelApiKey" not in data
                 or is_core_config_secret_placeholder(data["asrModelApiKey"])
             )

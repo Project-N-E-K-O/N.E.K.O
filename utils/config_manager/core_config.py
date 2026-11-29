@@ -131,6 +131,17 @@ def asr_slot_key_book_provider(core_cfg: dict) -> str:
 _DEFAULT_CORE_API_TYPE = 'qwen'
 
 
+def custom_asr_slot_key(core_cfg: dict) -> str:
+    """The saved key of a custom speech-recognition endpoint.
+
+    Only a missing value means "no key": a hand-edited ``0`` is still sent
+    (``Bearer 0``), as for the other slots' ``*ModelApiKey`` fields. The
+    snapshot and the connectivity test both use it.
+    """
+    raw = core_cfg.get('asrModelApiKey')
+    return '' if raw is None else str(raw).strip()
+
+
 def asr_slot_vendor_key(core_cfg: dict, vendor: str, key_book_field: str) -> str:
     """The saved key the speech-recognition slot sends to named vendor ``vendor``.
 
@@ -1556,7 +1567,7 @@ class CoreConfigMixin:
         for _asr_field in ('asrModelProvider', 'asrModelTransport', 'asrModelUrl', 'asrModelId'):
             config[_asr_field] = str(core_cfg.get(_asr_field, '') or '').strip()
         if config['asrModelProvider'].lower() == 'custom':
-            _asr_key = core_cfg.get('asrModelApiKey', '')
+            _asr_key = custom_asr_slot_key(core_cfg)
         else:
             _asr_book_provider = asr_slot_key_book_provider(core_cfg)
             _asr_key = asr_slot_vendor_key(
@@ -1564,7 +1575,7 @@ class CoreConfigMixin:
                 _asr_book_provider,
                 assist_api_key_raw_fields.get(_asr_book_provider, '') if _asr_book_provider else '',
             )
-        config['ASR_MODEL_API_KEY'] = str(_asr_key or '').strip()
+        config['ASR_MODEL_API_KEY'] = _asr_key
 
         # Disable TTS.
         _raw_disable_tts = core_cfg.get('disableTts', False)

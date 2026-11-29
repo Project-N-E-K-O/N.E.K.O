@@ -1434,3 +1434,103 @@ def test_connectivity_test_reports_an_unreadable_config_as_such(config_manager, 
     )
     assert result["error_code"] == "config_unreadable"
     assert client.calls == []
+
+
+# --------------------------------------------------------------------------
+# Review follow-ups, second round (#4200 / #4216 CodeRabbit)
+
+
+async def _run_worker_until_closed(requests, responses) -> list:
+    events = []
+    while not events or events[-1].kind != "closed":
+        events.append(await asyncio.wait_for(responses.get(), 2))
+    return events
+
+
+async def test_worker_error_exit_settles_the_audio_it_drops() -> None:
+    # Utterance 1 is buffered but never committed; utterance 2 fails with a
+    # 401 and stops the worker. Utterance 1 was never sent, and the worker
+    # settles it itself instead of leaving it to the queue's shutdown.
+    from main_logic.asr_client._infra import _AsrRequestQueue
+    from main_logic.voice_turn.audio_delivery import AudioDeliverySpan, AudioDeliveryTag
+    from main_logic.voice_turn.interception_events import InterceptionDeliveryStage
+
+    dropped_stages: list = []
+    client = _FakeHttpClient(_FakeResponse({}, status_code=401))
+    requests = _AsrRequestQueue()
+    responses: asyncio.Queue[_AsrWorkerEvent] = asyncio.Queue()
+    task = asyncio.create_task(
+        slot_request.slot_request_asr_worker(
+            requests, responses, "", AsrSessionConfig(),
+            endpoint=_custom_endpoint(), client_factory=lambda endpoint, key: client,
+        )
+    )
+
+    def audio(tag, utterance):
+        return _AsrWorkerRequest(
+            kind="audio", generation=0, buffer_epoch=0, utterance_id=utterance,
+            audio=b"\x01\x00" * tag.sample_count,
+            delivery_spans=(AudioDeliverySpan(tag, 0, tag.sample_count),),
+        )
+
+    try:
+        await _next_event(responses, "ready")
+        await requests.put(audio(AudioDeliveryTag(320, dropped_stages.append), 1))
+        await requests.put(audio(AudioDeliveryTag(320, lambda _stage: None), 2))
+        await requests.put(_AsrWorkerRequest(kind="commit", generation=0, buffer_epoch=0, utterance_id=2))
+        events = await _run_worker_until_closed(requests, responses)
+        assert "error" in [event.kind for event in events]
+        assert InterceptionDeliveryStage.NOT_SENT in dropped_stages
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+async def test_worker_settles_an_utterance_dropped_as_too_long() -> None:
+    from main_logic.asr_client._infra import _AsrRequestQueue
+    from main_logic.asr_client.workers._shared import MAX_SEGMENT_PCM_BYTES
+    from main_logic.voice_turn.audio_delivery import AudioDeliverySpan, AudioDeliveryTag
+    from main_logic.voice_turn.interception_events import InterceptionDeliveryStage
+
+    stages: list = []
+    requests = _AsrRequestQueue()
+    responses: asyncio.Queue[_AsrWorkerEvent] = asyncio.Queue()
+    task = asyncio.create_task(
+        slot_request.slot_request_asr_worker(
+            requests, responses, "", AsrSessionConfig(),
+            endpoint=_custom_endpoint(),
+            client_factory=lambda endpoint, key: _FakeHttpClient(),
+        )
+    )
+    samples = MAX_SEGMENT_PCM_BYTES // 2 + 1
+    tag = AudioDeliveryTag(samples, stages.append)
+    try:
+        await _next_event(responses, "ready")
+        await requests.put(_AsrWorkerRequest(
+            kind="audio", generation=0, buffer_epoch=0, utterance_id=1,
+            audio=b"\x01\x00" * samples,
+            delivery_spans=(AudioDeliverySpan(tag, 0, samples),),
+        ))
+        events = await _run_worker_until_closed(requests, responses)
+        assert [event.error_code for event in events if event.kind == "error"][0].endswith("_AUDIO_TOO_LONG")
+        assert InterceptionDeliveryStage.NOT_SENT in stages
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(("saved", "expected"), [(0, "0"), (" k ", "k"), (None, ""), ("", "")])
+def test_custom_key_keeps_a_hand_edited_zero(config_manager, saved, expected) -> None:
+    # Like the other slots' *ModelApiKey fields: only a missing key is empty.
+    fields = {"enableCustomApi": True, "asrModelProvider": "custom", "asrModelUrl": "http://lan-box:8081/v1"}
+    if saved is not None:
+        fields["asrModelApiKey"] = saved
+    _write_core_config(config_manager, fields)
+    assert config_manager.get_core_config()["ASR_MODEL_API_KEY"] == expected
+
+    request = asr_connectivity.AsrConnectivityTestRequest(
+        provider_key="custom", url="http://lan-box:8081/v1", api_key="__NEKO_SECRET_MASKED__"
+    )
+    endpoint = asr_connectivity._resolve_test_endpoint(request, fields, {})
+    assert isinstance(endpoint, AsrSlotEndpoint)
+    assert endpoint.api_key == expected

@@ -923,6 +923,20 @@ def test_asr_endpoint_change_requires_new_key(config_manager, core_config_router
 
 
 @pytest.mark.unit
+def test_asr_endpoint_change_guards_a_hand_edited_zero_key(config_manager, core_config_router):
+    # A key written as the number 0 is still a key the slot sends
+    # ("Bearer 0"), so it may not move to another address either.
+    _write_core_config(config_manager, {**_ASR_SAVED, "asrModelApiKey": 0})
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelUrl": "http://elsewhere:9000/v1",
+    })))
+    assert result["success"] is False
+    saved = config_manager.load_json_config("core_config.json", {})
+    assert saved["asrModelUrl"] == "http://lan-box:8081/v1"
+    assert saved["asrModelApiKey"] == 0
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("url", [
     "http://lan-box:8081/v1",
     "http://lan-box:8081/v1/",
