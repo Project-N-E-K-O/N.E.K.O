@@ -157,9 +157,12 @@ def test_random_order_parallel_step_uses_four_workers_without_restarts():
     for option in ("-n 4", "--dist loadfile", "--no-loadscope-reorder", "--max-worker-restart 0"):
         assert option in pytest_line, option
     assert "-n auto" not in pytest_line
-    # The parallel repro command in the header must match the step.
-    repro = [line for line in text.splitlines() if line.startswith("#") and " -n " in line and marker_expr in line]
-    assert repro and all("-n 4 --dist loadfile --no-loadscope-reorder" in line for line in repro)
+    # Every header note that spells out the parallel options (the summary and
+    # the repro command) must match the step.
+    notes = [line for line in text.splitlines() if line.startswith("#") and "--dist loadfile" in line]
+    assert len(notes) >= 2 and any(marker_expr in line for line in notes)
+    assert all("-n 4 --dist loadfile --no-loadscope-reorder" in line for line in notes)
+
 
 def test_shard_job_runs_only_the_selection_with_the_marker_filter():
     workflow = yaml.safe_load(SHARDS_WORKFLOW.read_text(encoding="utf-8"))

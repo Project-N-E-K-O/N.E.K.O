@@ -23,6 +23,7 @@ reported a collection) or 5 (no worker did); a run without a crash keeps 0.
 from __future__ import annotations
 
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -35,6 +36,7 @@ _CONFTEST = """\
 import os
 import time
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -128,3 +130,27 @@ def test_the_guard_is_registered_by_tests_conftest(request):
     assert len(plugins) == 1
     assert plugins[0].pytest_testnodedown is xdist_crash_guard.pytest_testnodedown
     assert plugins[0].pytest_sessionfinish is xdist_crash_guard.pytest_sessionfinish
+
+
+class _Config:
+    def __init__(self):
+        self.stash = pytest.Stash()
+        self.pluginmanager = SimpleNamespace(get_plugin=lambda name: None)
+
+    def getoption(self, name, default=None):
+        return 0 if name == "maxworkerrestart" else default
+
+
+def test_a_crash_is_not_carried_into_the_next_session():
+    # Two pytest runs in one process (pytester in-process, pytest.main) have
+    # two configs; a worker crash in the first must not fail the second.
+    from tests import xdist_crash_guard
+
+    first, second = _Config(), _Config()
+    xdist_crash_guard.pytest_testnodedown(SimpleNamespace(config=first, gateway=SimpleNamespace(id="gw0")), error="down")
+    later = SimpleNamespace(config=second, exitstatus=pytest.ExitCode.OK)
+    xdist_crash_guard.pytest_sessionfinish(later, pytest.ExitCode.OK)
+    assert later.exitstatus == pytest.ExitCode.OK
+    crashed = SimpleNamespace(config=first, exitstatus=pytest.ExitCode.OK)
+    xdist_crash_guard.pytest_sessionfinish(crashed, pytest.ExitCode.OK)
+    assert crashed.exitstatus == pytest.ExitCode.TESTS_FAILED

@@ -31,8 +31,10 @@ are disabled, a worker went down with an error, and pytest was about to exit 0
 or 5; every other run keeps its exit status. ``pytest_testnodedown`` is an
 xdist hook, hence ``optionalhook=True``: without it ``-p no:xdist`` fails with
 "unknown hook". Imported by tests/conftest.py and plugin/tests/conftest.py, which
-the current CI invocations all load (``pytest tests/unit``, the related shards'
-``@file`` lists of tests/unit paths in unit-tests.yml and unit-test-shards.yml,
+the current CI invocations all load (``pytest tests/unit``; the ``@file`` lists
+of tests/unit paths of the related shards in unit-tests.yml, picked by
+scripts/ci/select_related_tests.py, and of the per-marker shards in
+unit-test-shards.yml, picked by scripts/ci/select_shard_files.py;
 ``pytest plugin/tests``). A run that collects both directories registers the
 hooks twice; the guard acts once.
 """
@@ -41,15 +43,22 @@ from __future__ import annotations
 
 import pytest
 
-_crashed_workers: list[str] = []
+# Kept on the config of the session, not in a module global, so a second
+# pytest run in the same process (pytester in-process, pytest.main) starts empty.
+_CRASHED_WORKERS = pytest.StashKey[list]()
+
+
+def _crashed_workers(config: pytest.Config) -> list[str]:
+    return config.stash.setdefault(_CRASHED_WORKERS, [])
 
 
 @pytest.hookimpl(optionalhook=True)
 def pytest_testnodedown(node, error):
     # Called on the xdist controller; error is None for a worker that shut down normally.
+    crashed = _crashed_workers(node.config)
     worker_id = str(node.gateway.id)
-    if error is not None and worker_id not in _crashed_workers:
-        _crashed_workers.append(worker_id)
+    if error is not None and worker_id not in crashed:
+        crashed.append(worker_id)
 
 
 def _restarts_disabled(config: pytest.Config) -> bool:
@@ -61,7 +70,8 @@ def _restarts_disabled(config: pytest.Config) -> bool:
 
 
 def pytest_sessionfinish(session: pytest.Session, exitstatus):
-    if not _crashed_workers or not _restarts_disabled(session.config):
+    crashed = _crashed_workers(session.config)
+    if not crashed or not _restarts_disabled(session.config):
         return
     if exitstatus not in (pytest.ExitCode.OK, pytest.ExitCode.NO_TESTS_COLLECTED):
         return
@@ -71,7 +81,7 @@ def pytest_sessionfinish(session: pytest.Session, exitstatus):
     session.exitstatus = pytest.ExitCode.TESTS_FAILED
     reporter = session.config.pluginmanager.get_plugin("terminalreporter")
     message = (
-        f"xdist worker(s) {', '.join(_crashed_workers)} crashed with --max-worker-restart 0; "
+        f"xdist worker(s) {', '.join(crashed)} crashed with --max-worker-restart 0; "
         f"tests that were not run are not reported, so exit {int(exitstatus)} is changed to 1"
     )
     if reporter is not None:
