@@ -848,10 +848,10 @@ def test_what_a_session_is_told_of_a_change_stays_small():
     assert said("inspector", "planner", in_dsh=False) == presets.PRESET_CHANGED.format(was="inspector", now="planner")
     assert count_tokens(said("inspector", "planner", in_dsh=False)) <= 56
     # In dsh it brings the role, and for a preset that is without tools dsh has of its own, that
-    # those are not used. Measured: scout 229, planner 243, inspector 287 (the longest), worker
+    # those are not used. Measured: scout 229, planner 243, inspector 410 (the longest), worker
     # 136, and 54 for one with no role.
     measured = {now: count_tokens(said("general" if now != "general" else "worker", now, in_dsh=True)) for now in made if now != "boss"}
-    assert max(measured.values()) == measured["inspector"] <= 289, measured
+    assert max(measured.values()) == measured["inspector"] <= 415, measured
     assert measured["worker"] <= 138 and measured["general"] <= 56, measured
     # What it is told not to use is what its preset is without, of what dsh still offers.
     files, commands = presets.PRESET_IN_DSH_FILES, presets.PRESET_IN_DSH_COMMANDS

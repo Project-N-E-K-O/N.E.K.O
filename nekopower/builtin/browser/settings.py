@@ -46,6 +46,7 @@ logger = logging.getLogger(__name__)
 MODE_OWN_PROFILE = "own_profile"
 MODE_ATTACH = "attach"
 MODES: tuple[str, ...] = (MODE_OWN_PROFILE, MODE_ATTACH)
+HEADLESS_PROFILE_DIRNAME = "browser_headless_profile"
 _FILE_VERSION = 1
 
 
@@ -80,9 +81,14 @@ class BrowserSettingsStore:
     def path(self) -> Path:
         return self.root() / "browser.json"
 
-    def profile_dir(self) -> Path:
+    def profile_dir(self, *, headless_only: bool = False) -> Path:
         """Return the profile directory the browser is started with in ``own_profile`` mode."""
-        return self.root() / "browser_profile"
+        dirname = HEADLESS_PROFILE_DIRNAME if headless_only else "browser_profile"
+        return self.root() / dirname
+
+    def headless_profile_dir(self) -> Path:
+        """Return the isolated profile directory reserved for the dedicated headless track."""
+        return self.root() / HEADLESS_PROFILE_DIRNAME
 
     def load(self) -> BrowserSettings:
         try:

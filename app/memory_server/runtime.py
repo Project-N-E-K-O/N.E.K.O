@@ -1420,6 +1420,14 @@ async def ensure_memory_server_runtime_initialized(*, reason: str = "") -> bool:
         except Exception as e:
             logger.warning(f"[Memory] knowledge runtime 启动失败（不影响记忆）: {e}")
 
+        # Warm the default tiktoken encoder off-loop in memory_server's own process
+        # so multi-process deployments do not pay cold load inside budgeted queries.
+        try:
+            from utils.module_warmup import start_memory_server_warmup
+            start_memory_server_warmup()
+        except Exception as e:
+            logger.debug("[Memory] tokenize warmup skipped: %s", e)
+
         _memory_runtime_init_completed = True
         logger.info("[Memory] 运行态初始化完成 (reason=%s)", reason or "manual")
         return True

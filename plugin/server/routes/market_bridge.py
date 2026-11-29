@@ -60,6 +60,7 @@ from plugin.server.infrastructure.package_sources import (
     download_candidates,
     is_github_release,
     load_preferences,
+    read_preferences,
     reset_transfer_history,
     save_preferences,
     validate_preferences,
@@ -945,12 +946,17 @@ _GITHUB_PROXY_PROBE_TOTAL_BUDGET = env_seconds("NEKO_MARKET_PROXY_PROBE_TOTAL_BU
 class MarketDownloadPreferences(BaseModel):
     mode: Literal["auto", "direct", "specified"] = "auto"
     specified_source_id: str = "gh-proxy-com"
+    # None (a page from before the PyPI family) keeps the saved PyPI mirror.
+    specified_pypi_source_id: str | None = None
     initialize_only: bool = False
 
     @model_validator(mode="after")
     def _validate_preferences(self) -> "MarketDownloadPreferences":
         # A retired mirror sent by an old page maps to the default one.
-        self.specified_source_id = validate_preferences(self.mode, self.specified_source_id).specified_source_id
+        validated = validate_preferences(self.mode, self.specified_source_id, self.specified_pypi_source_id)
+        self.specified_source_id = validated.specified_source_id
+        if self.specified_pypi_source_id is not None:
+            self.specified_pypi_source_id = validated.specified_pypi_source_id
         return self
 
 
@@ -967,10 +973,28 @@ async def update_market_download_preferences(
 ) -> dict[str, Any]:
     _verify_token(token)
     async with _DOWNLOAD_PREFERENCES_LOCK:
-        preferences, configured = await asyncio.to_thread(load_preferences)
+        # A first write (initialize_only) writes nothing over an unreadable
+        # file, which still counts as configured, so it needs no refusal.
+        if payload.specified_pypi_source_id is None and not payload.initialize_only:
+            # The saved PyPI mirror is kept, so it has to be known: an
+            # unreadable file must not have the default written over it.
+            try:
+                preferences, configured = await asyncio.to_thread(read_preferences)
+            except OSError as exc:
+                logger.warning("package download preferences unreadable, not saving: {}", exc)
+                raise HTTPException(
+                    status_code=503,
+                    detail={"code": "download_preferences_unreadable",
+                            "message": "saved download preferences cannot be read"},
+                ) from exc
+        else:
+            preferences, configured = await asyncio.to_thread(load_preferences)
         if not (payload.initialize_only and configured):
             preferences = DownloadPreferences(
                 mode=payload.mode, specified_source_id=payload.specified_source_id,
+                specified_pypi_source_id=(
+                    payload.specified_pypi_source_id or preferences.specified_pypi_source_id
+                ),
             )
             await asyncio.to_thread(save_preferences, preferences)
     return {**dataclasses.asdict(preferences), "configured": True}

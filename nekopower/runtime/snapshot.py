@@ -63,7 +63,8 @@ SYSTEM_FILE = "system.json"
 # ``read_session``, ``message_session``, ``schedule_wake``, ``ask_session``).
 # A session that is written to is told to answer with one of them, so every
 # session has them from when it is next opened, not from its next summary.
-_VERSION = 3
+# 4: aligned global/tool prompts and ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY`` cache split.
+_VERSION = 4
 
 # Why a snapshot was made.
 REASON_OPENED = "opened"

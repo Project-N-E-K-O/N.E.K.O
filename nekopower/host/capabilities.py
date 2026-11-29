@@ -59,6 +59,7 @@ from typing import Any, Protocol
 
 from config.nekopower_settings import (
     BUILTIN_GROUP_BROWSER as BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER as BUILTIN_GROUP_HEADLESS_BROWSER,
     BUILTIN_GROUP_KEYBOARD_MOUSE as BUILTIN_GROUP_KEYBOARD_MOUSE,
     BUILTIN_GROUPS,
 )
@@ -85,6 +86,10 @@ KIND_BUILTIN = "builtin"
 BROWSER_CLOSED_BY_USER = (
     "The browser was closed by the user. Nothing was done. Call the tool again when you still need the browser: "
     "the user is then asked whether it may be opened again."
+)
+BROWSER_CLOSED_DURING_CALL_BY_USER = (
+    "The browser was closed by the user while this action was running. Call the tool again when you still "
+    "need the browser: the user is then asked whether it may be opened again."
 )
 BROWSER_NO_LONGER_OPEN = (
     "The browser is no longer open. Nothing was done. Call the tool again when you still need the browser: "
@@ -190,6 +195,9 @@ class BuiltinOutcome:
     text: str
     # Pictures for the task agent's model, placed after the text.
     images: tuple[BuiltinImage, ...] = ()
+    # Structured pre-execution refusal marker ("settings", "browser_closed",
+    # "browser_reopen"); None for normal failures after execution started.
+    denied_reason: str | None = None
 
 
 class BuiltinCapabilities(Protocol):

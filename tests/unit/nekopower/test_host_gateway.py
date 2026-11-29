@@ -30,10 +30,12 @@ import pytest
 from config.prompts.prompts_nekopower_builtin import (
     BUILTIN_GROUP_GUIDANCE,
     BUILTIN_GROUP_SUMMARIES,
+    TOOL_GROUP_ARGUMENT,
     TOOL_GROUPS_INTRO,
 )
 from nekopower.host.capabilities import (
     BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
     BUILTIN_GROUP_KEYBOARD_MOUSE,
     BUILTIN_GROUPS,
     BuiltinImage,
@@ -1444,10 +1446,7 @@ async def test_builtin_tools_are_not_listed_and_the_search_tool_tells_of_their_g
                 # on while it lasts is named by a search result.
                 "group": {
                     "type": "string",
-                    "description": (
-                        "Instead of query: a tool group to get the tools of, without making its first call. "
-                        "One of those named above, or one a search result names."
-                    ),
+                    "description": TOOL_GROUP_ARGUMENT,
                 },
             },
         },
@@ -2893,12 +2892,12 @@ async def test_auto_reuse_refusal_and_provider_closed_by_user_audit_and_release_
     assert denied_c2 == [{"capability": "builtin:browser:browser_navigate_page", "reason": "browser_reopen"}]
     assert builtin_host.leases.holder(BUILTIN_GROUP_BROWSER) is None
 
-    # 3. Mid-call race where provider returns BROWSER_CLOSED_BY_USER on a require_open call releases the lease
-    # and records capability_denied with reason="browser_reopen".
+    # 3. Pre-execution race where provider refuses on require_open with structured denied_reason="browser_reopen"
+    # releases the lease and records capability_denied with reason="browser_reopen".
     builtin_host.provider.open_for_reuse = True
     builtin_host.provider.closed_by_user = False
-    builtin_host.provider.outcome = BuiltinOutcome(False, BROWSER_CLOSED_BY_USER)
-    c3 = await _commission(builtin_host, title="user closed mid-call")
+    builtin_host.provider.outcome = BuiltinOutcome(False, BROWSER_CLOSED_BY_USER, denied_reason="browser_reopen")
+    c3 = await _commission(builtin_host, title="user closed before handler")
     g3 = _grant(builtin_host, c3, images=True)
     race_result = await _call(builtin_host, g3, "browser_navigate_page", args)
     assert race_result["isError"] is True and _text(race_result) == BROWSER_CLOSED_BY_USER
@@ -2908,16 +2907,36 @@ async def test_auto_reuse_refusal_and_provider_closed_by_user_audit_and_release_
     assert denied_c3 == [{"capability": "builtin:browser:browser_navigate_page", "reason": "browser_reopen"}]
     assert builtin_host.leases.holder(BUILTIN_GROUP_BROWSER) is None
 
-    # 4. Mid-call race where provider returns BROWSER_NO_LONGER_OPEN on a require_open call releases the lease
-    # and records capability_denied with reason="browser_closed".
-    builtin_host.provider.outcome = BuiltinOutcome(False, BROWSER_NO_LONGER_OPEN)
-    c4 = await _commission(builtin_host, title="browser disconnected mid-call")
+    # 4. Pre-execution race where provider refuses on require_open with denied_reason="browser_closed"
+    # releases the lease and records capability_denied with reason="browser_closed".
+    builtin_host.provider.outcome = BuiltinOutcome(False, BROWSER_NO_LONGER_OPEN, denied_reason="browser_closed")
+    c4 = await _commission(builtin_host, title="browser disconnected before handler")
     g4 = _grant(builtin_host, c4, images=True)
     race_closed = await _call(builtin_host, g4, "browser_navigate_page", args)
     assert race_closed["isError"] is True and _text(race_closed) == BROWSER_NO_LONGER_OPEN
     denied_c4 = [
         event.payload for event in await builtin_host.ledger.events(c4.id) if event.type == "capability_denied"
     ]
+    assert denied_c4 == [{"capability": "builtin:browser:browser_navigate_page", "reason": "browser_closed"}]
+    assert builtin_host.leases.holder(BUILTIN_GROUP_BROWSER) is None
+
+    # 5. PR #4231 Optional #1: mid-call disconnect (denied_reason=None) records failed execution,
+    # emits NO capability_denied, does not claim "Nothing was done", and still releases the lease.
+    from nekopower.host.capabilities import BROWSER_CLOSED_DURING_CALL_BY_USER
+
+    builtin_host.provider.outcome = BuiltinOutcome(False, BROWSER_CLOSED_DURING_CALL_BY_USER)
+    c5 = await _commission(builtin_host, title="user closed during handler")
+    g5 = _grant(builtin_host, c5, images=True)
+    mid_call = await _call(builtin_host, g5, "browser_navigate_page", args)
+    assert mid_call["isError"] is True
+    assert _text(mid_call) == BROWSER_CLOSED_DURING_CALL_BY_USER
+    assert "Nothing was done" not in _text(mid_call)
+    assert [e for e in await builtin_host.ledger.events(c5.id) if e.type == "capability_denied"] == []
+    records_c5 = await builtin_host.ledger.run(
+        lambda db: call_audit.read_trace(db, c5.id, now=builtin_host.ledger._clock())
+    )
+    assert any(r["kind"] == "device" and r["status"] == "failed" for r in records_c5)
+    assert builtin_host.leases.holder(BUILTIN_GROUP_BROWSER) is None
     assert denied_c4 == [{"capability": "builtin:browser:browser_navigate_page", "reason": "browser_closed"}]
     assert builtin_host.leases.holder(BUILTIN_GROUP_BROWSER) is None
 
@@ -3636,3 +3655,62 @@ async def test_a_token_taken_back_while_the_user_is_asked_leaves_nothing_waiting
     await asyncio.wait_for(clearing, 5)
 
     assert grant.cleared == {} and builtin_host.provider.ended == ["agreement-1"]
+
+
+async def test_headless_browser_track_has_independent_permissions_lease_and_upload_gate(
+    server: FakePluginServer, tmp_path: Any
+) -> None:
+    builtins = Builtins()
+    builtins.definitions["headless_navigate_page"] = (
+        BUILTIN_GROUP_HEADLESS_BROWSER,
+        {**NAVIGATE, "name": "headless_navigate_page"},
+        False,
+    )
+    builtins.definitions["headless_upload_file"] = (
+        BUILTIN_GROUP_HEADLESS_BROWSER,
+        {
+            "name": "headless_upload_file",
+            "description": "Upload a local file to a file input.",
+            "parameters": {"type": "object", "properties": {"uid": {"type": "string"}, "filePath": {"type": "string"}}},
+        },
+        False,
+    )
+    host = make_host(tmp_path, server, decision_llm=FakeDecisionLLM(), builtins=builtins)
+    try:
+        asker = Asker("always")
+        host.permissions.set_asker(asker)
+        # Everyday window is marked open/closed-by-user to prove headless never consults everyday reuse/reopen.
+        builtins.open_for_reuse = True
+        builtins.closed_by_user = True
+        await host.permission_store.set_mode("headless_browser", "auto")
+        await host.permission_store.set_mode("browser", "auto")
+
+        # 1. Headless on "auto" still asks user (never silently reuses everyday window!)
+        c1 = await _commission(host, title="headless check")
+        g1 = _grant(host, c1, images=True)
+        res_h = await _call(host, g1, "headless_navigate_page", {"url": "http://localhost:5173"})
+        assert res_h.get("isError") is not True
+        assert [ask.category for _cid, ask in asker.asked] == ["headless_browser"]
+        assert await host.permission_store.mode("headless_browser") == "allow"
+        assert await host.permission_store.mode("browser") == "first_ask" or await host.permission_store.mode("browser") == "auto"
+
+        # 2. Everyday browser stays gated even after headless_browser became "always" allow.
+        asker.asked.clear()
+        asker.choice = "deny"
+        c2 = await _commission(host, title="everyday browser")
+        g2 = _grant(host, c2, images=True)
+        res_b = await _call(host, g2, "browser_navigate_page", {"url": "https://example.com"})
+        assert res_b["isError"] is True
+        assert [ask.category for _cid, ask in asker.asked] == ["browser"]
+
+        # 3. headless_upload_file still enforces outside_read before running.
+        outside = tmp_path / "secret.txt"
+        outside.write_text("hi", encoding="utf-8")
+        asker.asked.clear()
+        c3 = await _commission(host, title="headless upload")
+        g3 = _grant(host, c3, images=True)
+        denied_upload = await _call(host, g3, "headless_upload_file", {"uid": "1_1", "filePath": str(outside)})
+        assert denied_upload["isError"] is True
+        assert [ask.category for _cid, ask in asker.asked] == ["outside_read"]
+    finally:
+        await host.shutdown()
