@@ -308,7 +308,8 @@ def _changes_of_checked(raw: str) -> tuple[list[dict[str, Any]] | None, bool]:
             dicts = [item for item in listed if isinstance(item, dict)]
             return dicts, len(dicts) == len(listed)
         return None, False
-    return _whole_items_status(str(raw or ""), "operations")
+    items, _array_closed = _whole_items_status(str(raw or ""), "operations")
+    return items, False
 
 
 def _changes_of(raw: str) -> list[dict[str, Any]] | None:
@@ -1558,13 +1559,10 @@ class SpaceKeeper:
         external_tainted = bool(self._is_tainted is not None and self._is_tainted(commission))
         if not external_tainted:
             external_tainted = await self._ledger.commission_is_space_tainted(
-                commission.id, include_descendants=True
+                commission.id,
+                include_descendants=True,
+                extra_commission_ids=tuple(children),
             )
-        if not external_tainted:
-            for child_id in children:
-                if await self._ledger.commission_is_space_tainted(child_id, include_descendants=True):
-                    external_tainted = True
-                    break
         for item in (entries if isinstance(entries, list) else [])[: self._entries_allowed(commission)]:
             if not isinstance(item, dict):
                 continue
@@ -2265,9 +2263,11 @@ class SpaceKeeper:
             return shown, written, False, whole_bodies, truncated_bodies, rules_truncated
         marks = dict(look.marks)
         made = 0
+        had_rejected = False
         for change in changes[:SPACE_CONSOLIDATE_MAX_OPERATIONS]:
             named = _named(change, handles)
             if named is None:
+                had_rejected = True
                 logger.info("tidying was asked for a change of no kind it makes, or of an entry it did not show")
                 continue
             try:
@@ -2300,13 +2300,17 @@ class SpaceKeeper:
                     marks.pop(entry_id, None)
                 else:
                     marks[entry_id] = mark
+        if had_rejected:
+            # Target of a rejected operation (e.g. a malformed handle like n01)
+            # cannot be determined, so do not mark bodies or rules as verified.
+            whole_bodies.clear()
         logger.info(
             "task agent space: looked over %d entries, %d of %d changes made",
             len(shown),
             made,
             len(changes),
         )
-        return shown, written, complete, whole_bodies, truncated_bodies, rules_truncated
+        return shown, written, complete and not had_rejected, whole_bodies, truncated_bodies, rules_truncated
 
     def _closed_long_ago(
         self, conn: sqlite3.Connection, after: float, after_id: str, until: float

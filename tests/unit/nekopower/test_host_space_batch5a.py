@@ -2811,9 +2811,10 @@ async def test_round7_delayed_review_taint_nested_cap_rules_revert_supersede_and
                 "supersedes": [target_e.id, "nonexistent-target"],
             },
         )
-        assert sup_reply is not None and "Could not expire: nonexistent-target" in sup_reply
+        assert sup_reply is not None and "Not found or not host-managed (not expired): nonexistent-target" in sup_reply
+        assert "still active" not in sup_reply
         sup_evs = [e for e in await ledger_s.events(c_sup.id) if e.type == "lesson"]
-        assert sup_evs and sup_evs[-1].payload.get("supersede_failed") == ["nonexistent-target"]
+        assert sup_evs and sup_evs[-1].payload.get("supersede_not_found") == ["nonexistent-target"]
         # Duplicate lookups resolving to the same target ID must NOT be reported as failed.
         target_dup, _ = await space_s.file_entry(DEFAULT_PROJECT, title="Dup Rule", content="Dup body.")
         c_dup, _ = await ledger_s.create(
@@ -3020,10 +3021,12 @@ async def test_round7_delayed_review_taint_nested_cap_rules_revert_supersede_and
         await host_r.task_agents._handle(
             {"type": "tool_start", "session_id": "s-rr", "tool_call_id": "rc-new", "tool_name": "read", "args": {"file_path": space_doc_path}}
         )
-        # Newer call finishes FIRST -> must claim tok_new (not rc-old's None)!
+        # Newer call finishes FIRST -> must claim tok_new (not rc-old's None) immediately!
         await host_r.task_agents._handle(
             {"type": "tool_end", "session_id": "s-rr", "tool_call_id": "rc-new", "tool_name": "read", "is_error": False, "text": "ok"}
         )
+        await host_r.task_agents.settle()
+        assert (await host_r.space.read_usage(DEFAULT_PROJECT)).get(ent_r.id, {}).get("reads", 0) == 1
         # Older call finishes SECOND -> must claim its own None token (skipped, no second count)!
         await host_r.task_agents._handle(
             {"type": "tool_end", "session_id": "s-rr", "tool_call_id": "rc-old", "tool_name": "read", "is_error": False, "text": "ok"}
@@ -3035,3 +3038,122 @@ async def test_round7_delayed_review_taint_nested_cap_rules_revert_supersede_and
             host_r.task_agents._sessions.pop(c_r.id, None)
             host_r.task_agents._held_by.pop("s-rr", None)
         await host_r.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(tmp_path: Path) -> None:
+    """Verify Round 8 fixes: mark_session_cleared preserves prior taint for delayed review,
+    resumed intermediate generations inherit only their own generation taint, incomplete array
+    and rejected handles never advance rules_mark, supersede reports index-pending failures,
+    and _with_usage never attaches recreated entry stats onto an older Entry snapshot."""
+    # 1. mark_session_cleared preserves prior persisted taint (without external tools) + intermediate Gen-1 (4730450052, 4730450057, 4730450068).
+    ledger = Ledger(tmp_path / "r8_taint.db")
+    try:
+        # 1a. Cross-session taint (persisted via space_tainted=1, no external tools) survives mark_session_cleared.
+        c_msg, _ = await ledger.create(lanlan_name="Lan", title="msg", dispatch_text="msg", source="dispatch", route="task_agent")
+        c_msg, s_msg = await ledger.give_session(c_msg.id, kind="single", name="msg", duty="msg")
+        await ledger.update_session(s_msg.id, space_tainted=1)
+        await ledger.mark_session_cleared(s_msg.id)
+        # New generation starts clean.
+        c_clean_new, _ = await ledger.create(
+            lanlan_name="Lan", title="clean-new", dispatch_text="ok", source="dispatch", route="task_agent", session_id=s_msg.id
+        )
+        assert await ledger.commission_is_space_tainted(c_msg.id) is True
+        assert await ledger.commission_is_space_tainted(c_clean_new.id) is False
+
+        # 1b. Resumed Gen-0 -> Gen-1 (tainted by peer in Gen-1) -> clear #2 -> Gen-2 (clean):
+        #     c_resumed ran in Gen-0 and Gen-1 => TAINTED; c_unresumed ran only in Gen-0 => CLEAN!
+        c_unresumed, _ = await ledger.create(lanlan_name="Lan", title="u0", dispatch_text="u0", source="dispatch", route="task_agent")
+        c_unresumed, s_gen = await ledger.give_session(c_unresumed.id, kind="single", name="gen", duty="gen")
+        c_resumed, _ = await ledger.create(
+            lanlan_name="Lan", title="r0", dispatch_text="r0", source="dispatch", route="task_agent", session_id=s_gen.id
+        )
+        # Clear #1 -> Gen-1 begins.
+        await ledger.mark_session_cleared(s_gen.id)
+        # Peer taints Gen-1 with an external tool call; c_resumed resumes in Gen-1.
+        c_peer1, _ = await ledger.create(
+            lanlan_name="Lan", title="p1", dispatch_text="p1", source="dispatch", route="task_agent", session_id=s_gen.id
+        )
+        await ledger.append_event(
+            c_peer1.id, "tool_start", {"tool_call_id": "tc-g1", "tool_name": "web_fetch", "args": {}}
+        )
+        await ledger.append_event(
+            c_peer1.id, "tool_end", {"tool_call_id": "tc-g1", "tool_name": "web_fetch", "is_error": False}
+        )
+        await ledger.append_event(c_resumed.id, "status", {"status": "working"})
+        # Clear #2 -> Gen-2 begins (clean).
+        await ledger.mark_session_cleared(s_gen.id)
+        assert await ledger.commission_is_space_tainted(c_resumed.id) is True
+        assert await ledger.commission_is_space_tainted(c_unresumed.id) is False
+        # extra_commission_ids detects taint in a single query.
+        assert await ledger.commission_is_space_tainted(c_unresumed.id, extra_commission_ids=(c_resumed.id,)) is True
+    finally:
+        await ledger.close()
+
+    # 2. Incomplete outer object {"operations":[] and rejected handle n01 never advance rules_mark (4730450065, Outside-diff 2269).
+    from nekopower.host.space_keeper import _changes_of_checked
+
+    items_inc, comp_inc = _changes_of_checked('{"operations":[]')
+    assert items_inc == [] and comp_inc is False
+    items_ok, comp_ok = _changes_of_checked('{"operations":[]}')
+    assert items_ok == [] and comp_ok is True
+
+    sp_k = SpacePaths(tmp_path / "r8_keeper_space")
+    space_k = TaskAgentSpace(lambda: sp_k)
+    await space_k.write_rules("Always verify outputs.", DEFAULT_PROJECT)
+    await space_k.file_entry(DEFAULT_PROJECT, title="Keep Check", content="Alpha check body.")
+    ledger_k = Ledger(tmp_path / "r8_keeper.db")
+    try:
+        # Model outputs malformed handle "n01" (prompt showed "n1").
+        class RejectedHandleLLM:
+            async def complete(self, _tier: str, _messages: list[dict[str, Any]]) -> str:
+                return '{"operations":[{"op":"flag_conflict","entry":"n01","reason":"conflicts with rules"}]}'
+
+        keeper_k = SpaceKeeper(ledger=ledger_k, space=space_k, llm=RejectedHandleLLM())
+        await keeper_k.tidy_now(DEFAULT_PROJECT)
+        st = await space_k.read_state()
+        rec = (st.get("consolidated") or {}).get("_daily") or {}
+        assert rec.get("rules_mark") is None
+        assert rec.get("parse_failures") == 1
+    finally:
+        await ledger_k.close()
+
+    # 3. Supersede index-pending reporting (4730450076) and _with_usage cross-generation guard (4730450081).
+    sp_u = SpacePaths(tmp_path / "r8_usage_space")
+    ledger_u = Ledger(tmp_path / "r8_usage.db")
+    space_u = TaskAgentSpace(lambda: sp_u, ledger=ledger_u)
+    try:
+        old_e, _ = await space_u.file_entry(DEFAULT_PROJECT, title="Old Index Rule", content="Old body.")
+        orig_idx_rm = space_u._index_remove
+
+        def boom_unindex(*args: Any, **kwargs: Any) -> Any:
+            raise OSError("disk full")
+
+        space_u._index_remove = boom_unindex  # type: ignore[method-assign]
+        try:
+            c_idx, _ = await ledger_u.create(
+                lanlan_name="Lan", title="idx", dispatch_text="idx", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+            )
+            idx_reply = await space_u.submit(
+                c_idx,
+                {
+                    "title": "New Index Rule",
+                    "content": "Updated body.",
+                    "category": "lesson",
+                    "confidence": "verified",
+                    "supersedes": [old_e.id],
+                },
+            )
+        finally:
+            space_u._index_remove = orig_idx_rm  # type: ignore[method-assign]
+        assert idx_reply is not None and "Index removal pending" in idx_reply
+        evs_idx = [e for e in await ledger_u.events(c_idx.id) if e.type == "lesson"]
+        assert evs_idx and evs_idx[-1].payload.get("supersede_index_pending") == [old_e.id]
+
+        # _with_usage must skip stats whose stored identity belongs to a recreated generation.
+        ent_a, _ = await space_u.file_entry(DEFAULT_PROJECT, title="Gen Note", content="Generation A body.")
+        stale_usage = {ent_a.id: {"reads": 7, "last_read_at": 123.0, "identity": "2099-01-01|different-digest"}}
+        attached = space_u._with_usage(ent_a, stale_usage, expected_tag="2026-11-29|original-digest")
+        assert attached.reads == 0 and attached.last_read_at == 0.0
+    finally:
+        await ledger_u.close()

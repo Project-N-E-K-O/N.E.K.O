@@ -396,13 +396,30 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             retired=document.get(ENTRY_RETIRED_KEY).strip().lower() in ("yes", "true", "1"),
         )
 
-    def _entries(self, directory: Path, project: str | None, *, with_content: bool = False) -> list[Entry]:
+    def _entries_with_raw(
+        self, directory: Path, project: str | None, *, with_content: bool = False
+    ) -> list[tuple[Entry, _Document, str]]:
+        """Read each entry file once and return ``(Entry, _Document, raw_text)`` triples."""
         try:
             files = sorted(item for item in directory.iterdir() if item.suffix == ".md" and item.is_file())
         except OSError:
             return []
-        entries = [self._entry_from(item, project, with_content=with_content) for item in files]
-        return [entry for entry in entries if entry is not None]
+        records: list[tuple[Entry, _Document, str]] = []
+        for path in files:
+            raw = self._read_text(path)
+            if raw is None:
+                continue
+            document = _parse_document(raw)
+            try:
+                modified = path.stat().st_mtime
+            except OSError:
+                modified = self._clock()
+            entry = self._entry_of(document, path.stem, project, modified, with_content=with_content)
+            records.append((entry, document, raw))
+        return records
+
+    def _entries(self, directory: Path, project: str | None, *, with_content: bool = False) -> list[Entry]:
+        return [entry for entry, _doc, _raw in self._entries_with_raw(directory, project, with_content=with_content)]
 
     def _same_topic(
         self,
@@ -1445,7 +1462,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         if resolved_supersedes is not None:
             resolved_supersedes.clear()
         if note.supersedes_lookups:
-            layer_entries = self._entries(directory, project)
+            layer_records = self._entries_with_raw(directory, project)
+            layer_entries = [entry for entry, _doc, _raw in layer_records]
+            by_id = {entry.id: (doc, raw) for entry, doc, raw in layer_records}
             for raw_target in note.supersedes_lookups:
                 matched = self._match_supersede_target(layer_entries, raw_target)
                 if matched is None:
@@ -1455,8 +1474,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 if matched.id in superseded_ids:
                     # Duplicate lookup resolving to an already-selected target ID.
                     continue
-                raw_cand = self._read_text(directory / f"{matched.id}.md")
-                if raw_cand is not None and _listed(_parse_document(raw_cand), "texts"):
+                doc_cand, raw_cand = by_id[matched.id]
+                if _listed(doc_cand, "texts"):
                     superseded_ids.add(matched.id)
                     if resolved_supersedes is not None:
                         resolved_supersedes.append((raw_target, matched.id, _text_mark(raw_cand)))
@@ -1932,15 +1951,17 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # onto another entry or retire a concurrently recreated note.
                 def _resolve_forget_targets() -> list[tuple[str, str, str]]:
                     directory = self._paths().memory_dir(project)
-                    layer_entries = self._entries(directory, project)
+                    layer_records = self._entries_with_raw(directory, project)
+                    layer_entries = [entry for entry, _doc, _raw in layer_records]
+                    by_id = {entry.id: (doc, raw) for entry, doc, raw in layer_records}
                     seen_ids: set[str] = set()
                     resolved_targets: list[tuple[str, str, str]] = []
                     for raw_target in lookups:
                         matched = self._match_supersede_target(layer_entries, raw_target)
                         if matched is None or matched.id in seen_ids:
                             continue
-                        raw_cand = self._read_text(directory / f"{matched.id}.md")
-                        if raw_cand is not None and _listed(_parse_document(raw_cand), "texts"):
+                        doc_cand, raw_cand = by_id[matched.id]
+                        if _listed(doc_cand, "texts"):
                             seen_ids.add(matched.id)
                             resolved_targets.append((raw_target, matched.id, _text_mark(raw_cand)))
                     return resolved_targets
@@ -2161,7 +2182,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         listed = True
         seen: int | None = None
         newly_seen = revived = False
+        missing_supersedes: list[str] = []
         failed_supersedes: list[str] = []
+        index_pending_supersedes: list[str] = []
         try:
             try:
                 try:
@@ -2230,13 +2253,14 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             if resolved_supersedes and listed:
                 for raw_lookup, target_id, expected_mark in resolved_supersedes:
                     if not target_id:
-                        failed_supersedes.append(raw_lookup)
+                        missing_supersedes.append(raw_lookup)
                         continue
                     if reserved_supersedes <= 0:
                         continue
                     reserved_supersedes -= 1
                     expired_id = None
                     did_expire = []
+                    did_unindex: list[bool] = []
                     failed_io = False
                     try:
                         expired_id = await self._expire_for_correction(
@@ -2247,6 +2271,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                             exact_id_only=True,
                             expected_mark=expected_mark,
                             committed=did_expire,
+                            index_removed=did_unindex,
                         )
                     except OSError:
                         failed_io = True
@@ -2256,6 +2281,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
                     if expired_id is not None:
                         expired_ids.append(expired_id)
+                        if did_unindex and not did_unindex[0]:
+                            index_pending_supersedes.append(expired_id)
                     elif not failed_io:
                         failed_supersedes.append(raw_lookup)
         finally:
@@ -2276,6 +2303,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     **({"seen": seen} if newly_seen and seen else {}),
                     **({"revived": True} if revived else {}),
                     **({"superseded": list(expired_ids)} if expired_ids else {}),
+                    **({"supersede_index_pending": list(index_pending_supersedes)} if index_pending_supersedes else {}),
+                    **({"supersede_not_found": list(missing_supersedes)} if missing_supersedes else {}),
                     **({"supersede_failed": list(failed_supersedes)} if failed_supersedes else {}),
                     **({"supersede_skipped_cap": list(uncapped_supersede_lookups)} if uncapped_supersede_lookups else {}),
                     **({} if listed else {"listed": False}),
@@ -2290,9 +2319,18 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             superseded_parts.append(f" Superseded: {', '.join(f'{eid}.md' for eid in expired_ids)}.")
         elif pending_supersede_lookups and not listed:
             superseded_parts.append(" Previous entries were kept because the replacement could not be listed in the index yet.")
+        if index_pending_supersedes:
+            superseded_parts.append(
+                f" Index removal pending for expired entries: {', '.join(f'{eid}.md' for eid in index_pending_supersedes)} "
+                "(files are expired; index will be cleaned up on next maintenance)."
+            )
+        if missing_supersedes:
+            superseded_parts.append(
+                f" Not found or not host-managed (not expired): {', '.join(missing_supersedes)}."
+            )
         if failed_supersedes:
             superseded_parts.append(
-                f" Could not expire: {', '.join(failed_supersedes)} (still active; retry or remove from console)."
+                f" Could not expire: {', '.join(failed_supersedes)} (retry or check from console)."
             )
         if uncapped_supersede_lookups:
             superseded_parts.append(
@@ -2839,9 +2877,14 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
     # -- for the console: entries -----------------------------------------
 
-    def _with_usage(self, entry: Entry, usage: dict[str, dict[str, Any]]) -> Entry:
+    def _with_usage(
+        self, entry: Entry, usage: dict[str, dict[str, Any]], *, expected_tag: str | None = None
+    ) -> Entry:
         stats = usage.get(entry.id)
         if not stats:
+            return entry
+        stored_tag = stats.get("identity")
+        if expected_tag is not None and stored_tag and stored_tag != expected_tag:
             return entry
         return replace(
             entry,
@@ -2857,11 +2900,14 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         """
 
         def work() -> list[Entry]:
-            entries = self._entries(self._scope(project, archive_year) / SpacePaths.MEMORY_DIR, project)
+            records = self._entries_with_raw(self._scope(project, archive_year) / SpacePaths.MEMORY_DIR, project)
             if archive_year is not None:
-                return entries
+                return [entry for entry, _doc, _raw in records]
             usage = self._usage_for_layer(project)
-            return [self._with_usage(entry, usage) for entry in entries]
+            return [
+                self._with_usage(entry, usage, expected_tag=self._entry_usage_tag(raw))
+                for entry, _doc, raw in records
+            ]
 
         return await self._read(work)
 
@@ -2870,10 +2916,18 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
     ) -> Entry | None:
         def work() -> Entry | None:
             path = self._scope(project, archive_year) / SpacePaths.MEMORY_DIR / f"{safe_segment(entry_id)}.md"
-            entry = self._entry_from(path, project, with_content=True)
-            if entry is None or archive_year is not None:
+            raw = self._read_text(path)
+            if raw is None:
+                return None
+            document = _parse_document(raw)
+            try:
+                modified = path.stat().st_mtime
+            except OSError:
+                modified = self._clock()
+            entry = self._entry_of(document, path.stem, project, modified, with_content=True)
+            if archive_year is not None:
                 return entry
-            return self._with_usage(entry, self._usage_for_layer(project))
+            return self._with_usage(entry, self._usage_for_layer(project), expected_tag=self._entry_usage_tag(raw))
 
         return await self._read(work)
 

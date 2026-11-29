@@ -57,7 +57,6 @@ import asyncio
 import json
 import logging
 import os
-import re
 import sqlite3
 import threading
 import time
@@ -3520,12 +3519,17 @@ class Ledger:
         """
 
         def work(conn: sqlite3.Connection) -> None:
+            srow = conn.execute("SELECT space_tainted FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            was_tainted = bool(srow is not None and srow["space_tainted"])
             conn.execute("UPDATE sessions SET status = 'cleared', space_tainted = 0 WHERE id = ?", (session_id,))
             rows = conn.execute(
                 "SELECT id FROM commissions WHERE session_id = ? ORDER BY created_at, rowid", (session_id,)
             ).fetchall()
+            payload: dict[str, Any] = {"session_id": session_id}
+            if was_tainted:
+                payload["space_tainted"] = 1
             for row in rows:
-                self._event(conn, row["id"], "session_cleaned", {"session_id": session_id})
+                self._event(conn, row["id"], "session_cleaned", payload)
 
         await self.run(work)
 
@@ -5134,7 +5138,11 @@ class Ledger:
         return False
 
     async def commission_is_space_tainted(
-        self, commission_id: str, *, include_descendants: bool = False
+        self,
+        commission_id: str,
+        *,
+        include_descendants: bool = False,
+        extra_commission_ids: Iterable[str] = (),
     ) -> bool:
         """Return whether a commission, its active session, its parent lineage, or (optionally) descendants ingested external untrusted content.
 
@@ -5174,8 +5182,10 @@ class Ledger:
             if not cid_cleans:
                 # Current (post-latest-clear) generation of this session.
                 return self._session_is_tainted_conn(conn, sid_str, seen_sids=seen_sids)
-            # Pre-clear commission: inspect the historical transcript generation that
-            # existed when this commission ran, without weakening post-clear checks.
+            # Pre-clear commission: partition this session's transcript history into
+            # clear-bounded generations and inspect every generation this commission
+            # was created in or actually executed in (including resumed intermediate
+            # generations), checking both persisted generation taint flags and events.
             all_clean_rows = conn.execute(
                 "SELECT e.commission_id, e.rowid, e.payload FROM events e "
                 "JOIN commissions c ON c.id = e.commission_id "
@@ -5183,52 +5193,86 @@ class Ledger:
                 "ORDER BY e.rowid ASC",
                 (sid_str,),
             ).fetchall()
-            cleans_by_cid: dict[str, list[int]] = {}
+            cleans_by_cid: dict[str, list[tuple[int, bool]]] = {}
             for r in all_clean_rows:
                 p = _load(r["payload"])
                 if isinstance(p, dict) and p.get("session_id") not in (None, sid_str):
                     continue
-                cleans_by_cid.setdefault(str(r["commission_id"]), []).append(int(r["rowid"]))
+                was_tainted = bool(isinstance(p, dict) and p.get("space_tainted"))
+                cleans_by_cid.setdefault(str(r["commission_id"]), []).append((int(r["rowid"]), was_tainted))
+            total_cleans = max((len(lst) for lst in cleans_by_cid.values()), default=0)
+            if total_cleans == 0:
+                return self._session_is_tainted_conn(conn, sid_str, seen_sids=seen_sids)
+            batches: list[tuple[int, int, bool]] = []
+            for clear_idx in range(1, total_cleans + 1):
+                from_end = total_cleans - clear_idx + 1
+                entries = [lst[-from_end] for lst in cleans_by_cid.values() if len(lst) >= from_end]
+                if not entries:
+                    continue
+                batches.append(
+                    (
+                        min(r for r, _ in entries),
+                        max(r for r, _ in entries),
+                        any(t for _, t in entries),
+                    )
+                )
+            num_batches = len(batches)
             k = len(cid_cleans)
-            upper_candidates = [lst[-k] for lst in cleans_by_cid.values() if len(lst) >= k]
-            upper_rowid = min(upper_candidates) if upper_candidates else cid_cleans[0]
-            lower_candidates = [lst[-(k + 1)] for lst in cleans_by_cid.values() if len(lst) >= k + 1]
-            lower_rowid = max(lower_candidates) if lower_candidates else None
-            clauses = ["c.session_id = ?", "e.type IN ('tool_start', 'tool_end')", "e.rowid < ?"]
-            params: list[Any] = [sid_str, upper_rowid]
-            if lower_rowid is not None:
-                clauses.append("e.rowid > ?")
-                params.append(lower_rowid)
-            hist_ev = conn.execute(
-                "SELECT e.commission_id, e.type, e.payload FROM events e "
-                "JOIN commissions c ON c.id = e.commission_id "
-                f"WHERE {' AND '.join(clauses)} "
-                "ORDER BY e.commission_id, e.seq",
-                params,
-            ).fetchall()
-            if self._events_have_external_success(hist_ev):
-                return True
-            if lower_rowid is None:
-                # Generation 0 (before the session's first clear): check pre-fork lineage too.
-                srow = conn.execute(
-                    "SELECT forked_from, created_at FROM sessions WHERE id = ?",
-                    (sid_str,),
-                ).fetchone()
-                if srow is not None and srow["forked_from"]:
-                    fork_ts = float(srow["created_at"]) if srow["created_at"] is not None else None
-                    if self._session_is_tainted_conn(
-                        conn, str(srow["forked_from"]), seen_sids=set(), max_event_ts=fork_ts
-                    ):
+            active_gens: set[int] = {max(0, num_batches - k)}
+            ev_rowids = [
+                int(r["rowid"])
+                for r in conn.execute(
+                    "SELECT rowid FROM events WHERE commission_id = ? AND type != 'session_cleaned'",
+                    (cid,),
+                ).fetchall()
+            ]
+            for er in ev_rowids:
+                placed = False
+                for g_idx, (b_min, _b_max, _b_taint) in enumerate(batches):
+                    if er < b_min:
+                        active_gens.add(g_idx)
+                        placed = True
+                        break
+                if not placed:
+                    active_gens.add(num_batches)
+            for g_idx in sorted(active_gens):
+                if g_idx >= num_batches:
+                    if self._session_is_tainted_conn(conn, sid_str, seen_sids=seen_sids):
                         return True
-            latest_clean_rowid = max((lst[-1] for lst in cleans_by_cid.values() if lst), default=0)
-            if latest_clean_rowid:
-                resumed_after = conn.execute(
-                    "SELECT 1 FROM events WHERE commission_id = ? AND rowid > ? AND type != 'session_cleaned' LIMIT 1",
-                    (cid, latest_clean_rowid),
-                ).fetchone()
-                if resumed_after is not None and self._session_is_tainted_conn(conn, sid_str, seen_sids=seen_sids):
+                    continue
+                upper_rowid, _b_max, batch_tainted = batches[g_idx]
+                if batch_tainted:
                     return True
+                lower_rowid = batches[g_idx - 1][1] if g_idx > 0 else None
+                clauses = ["c.session_id = ?", "e.type IN ('tool_start', 'tool_end')", "e.rowid < ?"]
+                params: list[Any] = [sid_str, upper_rowid]
+                if lower_rowid is not None:
+                    clauses.append("e.rowid > ?")
+                    params.append(lower_rowid)
+                hist_ev = conn.execute(
+                    "SELECT e.commission_id, e.type, e.payload FROM events e "
+                    "JOIN commissions c ON c.id = e.commission_id "
+                    f"WHERE {' AND '.join(clauses)} "
+                    "ORDER BY e.commission_id, e.seq",
+                    params,
+                ).fetchall()
+                if self._events_have_external_success(hist_ev):
+                    return True
+                if g_idx == 0:
+                    # Generation 0 (before the session's first clear): check pre-fork lineage too.
+                    srow = conn.execute(
+                        "SELECT forked_from, created_at FROM sessions WHERE id = ?",
+                        (sid_str,),
+                    ).fetchone()
+                    if srow is not None and srow["forked_from"]:
+                        fork_ts = float(srow["created_at"]) if srow["created_at"] is not None else None
+                        if self._session_is_tainted_conn(
+                            conn, str(srow["forked_from"]), seen_sids=set(), max_event_ts=fork_ts
+                        ):
+                            return True
             return False
+
+        extra_ids = tuple(dict.fromkeys(str(item) for item in extra_commission_ids if item))
 
         def work(conn: sqlite3.Connection) -> bool:
             seen_cids: set[str] = set()
@@ -5247,12 +5291,25 @@ class Ledger:
                 if _check_commission_row(conn, cur_cid, crow, seen_sids):
                     return True
                 cur_cid = crow["parent_id"]
-            if include_descendants:
-                queue: list[str] = [commission_id]
-                desc_seen: set[str] = {commission_id}
+            if include_descendants or extra_ids:
+                queue: list[str] = [commission_id] if include_descendants else []
+                desc_seen: set[str] = set(seen_cids)
+                desc_seen.add(commission_id)
+                for extra_cid in extra_ids:
+                    if extra_cid in desc_seen:
+                        continue
+                    desc_seen.add(extra_cid)
+                    erow = conn.execute(
+                        "SELECT id, session_id, parent_id FROM commissions WHERE id = ?",
+                        (extra_cid,),
+                    ).fetchone()
+                    if erow is not None and _check_commission_row(conn, extra_cid, erow, seen_sids):
+                        return True
+                    if include_descendants:
+                        queue.append(extra_cid)
                 visited_desc = 0
                 truncated_desc = False
-                while queue and visited_desc < 256:
+                while include_descendants and queue and visited_desc < 256:
                     parent = queue.pop(0)
                     remaining = 256 - visited_desc
                     child_rows = conn.execute(
@@ -5275,7 +5332,7 @@ class Ledger:
                         if _check_commission_row(conn, cid, child, seen_sids):
                             return True
                         queue.append(cid)
-                if visited_desc >= 256:
+                if include_descendants and visited_desc >= 256:
                     if truncated_desc:
                         # Fail closed when descendant tree exceeds the 256-node scan budget.
                         return True
@@ -5481,6 +5538,21 @@ class Ledger:
         if cur_edit_rev != expected_user_edit_rev:
             return False
         if cur_expires is not None and now >= cur_expires:
+            return False
+        return True
+
+    def cron_manual_queued_live(self, job_id: str, expected_user_edit_rev: int | None) -> bool:
+        """Check whether a queued manual ``run_now`` commission is still wanted.
+
+        Allows running a job that was already disabled before ``run_now`` was
+        invoked, while cancelling it if the job is deleted or explicitly
+        disabled after being queued.
+        """
+        state = self._cron_claims.get(job_id)
+        if state is None:
+            return False
+        _cur_token, _cur_rev, _cur_expires, cur_enabled, cur_edit_rev = state
+        if expected_user_edit_rev is not None and cur_edit_rev != expected_user_edit_rev and not cur_enabled:
             return False
         return True
 

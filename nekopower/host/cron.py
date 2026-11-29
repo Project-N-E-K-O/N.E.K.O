@@ -467,6 +467,7 @@ class _DispatchGuard:
         "cancelled_after_handoff",
         "launch_result",
         "launch_commission_id",
+        "retryable_unstarted",
         "_on_launch_done",
         "_finalized",
     )
@@ -475,13 +476,14 @@ class _DispatchGuard:
         self,
         check: Callable[[], bool],
         *,
-        on_launch_done: Callable[[bool, str | None], Awaitable[None]] | None = None,
+        on_launch_done: Callable[[bool, str | None, bool], Awaitable[None]] | None = None,
     ) -> None:
         self._check = check
         self.handed_over = False
         self.cancelled_after_handoff = False
         self.launch_result: bool | None = None
         self.launch_commission_id: str | None = None
+        self.retryable_unstarted = False
         self._on_launch_done = on_launch_done
         self._finalized = False
 
@@ -492,20 +494,27 @@ class _DispatchGuard:
         """Record that the commission has been queued or handed to a shielded launch."""
         self.handed_over = True
 
-    async def report_launch_result(self, started: bool, commission_id: str | None) -> None:
+    async def report_launch_result(
+        self,
+        started: bool,
+        commission_id: str | None,
+        *,
+        retryable: bool = False,
+    ) -> None:
         """Finalize a claimed job when a shielded launch finishes after caller cancellation."""
         self.launch_result = started
         self.launch_commission_id = commission_id
+        self.retryable_unstarted = (not started) and bool(retryable)
         if self.cancelled_after_handoff and not self._finalized and self._on_launch_done is not None:
             self._finalized = True
-            await self._on_launch_done(started, commission_id)
+            await self._on_launch_done(started, commission_id, self.retryable_unstarted)
 
     async def on_caller_cancelled(self) -> None:
         """Record caller cancellation after handoff and finalize if launch already finished."""
         self.cancelled_after_handoff = True
         if self.launch_result is not None and not self._finalized and self._on_launch_done is not None:
             self._finalized = True
-            await self._on_launch_done(self.launch_result, self.launch_commission_id)
+            await self._on_launch_done(self.launch_result, self.launch_commission_id, self.retryable_unstarted)
 
 
 class CronScheduler:
@@ -964,6 +973,10 @@ class CronScheduler:
             return remaining_buffer
         if self._holds > 0 or not self._enabled():
             if self._has_queued():
+                # Retry pending cancellations of invalidated queued commissions
+                # even while paused; valid paused runs stay gated by queued_ready.
+                if self._on_active is not None:
+                    self._on_active()
                 return self._poll_interval()
             next_due = await self._ledger.cron_next_due()
             if next_due is None:
@@ -1111,23 +1124,47 @@ class CronScheduler:
             )
 
         async def _finalize_unstarted() -> None:
-            live = await self._ledger.cron_get(job.id)
-            if live is not None and live.expires_at is not None and float(self._clock()) >= live.expires_at:
-                if await _mark_expired_claim():
-                    return
-            await _restore_interrupted()
+            try:
+                live = await self._ledger.cron_get(job.id)
+                if live is not None and live.expires_at is not None and float(self._clock()) >= live.expires_at:
+                    if await _mark_expired_claim():
+                        return
+                await _restore_interrupted()
+            except Exception:  # noqa: BLE001 - shield claim restore if expiry lookup hits a ledger error
+                logger.warning(
+                    "finalizing unstarted cron job %s failed; attempting shielded claim restore",
+                    job.id,
+                    exc_info=True,
+                )
+                with contextlib.suppress(Exception):
+                    await asyncio.shield(_restore_interrupted())
 
-        async def _on_launch_done(started: bool, cid: str | None) -> None:
-            if not started:
-                await _finalize_unstarted()
-            elif cid is not None:
+        async def _finalize_failed(status_text: str, cid: str | None = None) -> None:
+            try:
                 await self._ledger.cron_update(
                     job.id,
                     clear_claim_token=claim_token,
-                    last_run_at=max(wall_now, float(self._clock())),
-                    last_commission_id=cid,
-                    last_status="dispatched",
+                    only_if_dispatching_status=True,
+                    last_status=status_text,
+                    **({"last_commission_id": cid} if cid is not None else {}),
                 )
+            except Exception:  # noqa: BLE001 - keep advanced schedule rather than spinning retries
+                logger.warning("marking failed cron job %s failed", job.id, exc_info=True)
+
+        async def _on_launch_done(started: bool, cid: str | None, retryable: bool) -> None:
+            if started:
+                if cid is not None:
+                    await self._ledger.cron_update(
+                        job.id,
+                        clear_claim_token=claim_token,
+                        last_run_at=max(wall_now, float(self._clock())),
+                        last_commission_id=cid,
+                        last_status="dispatched",
+                    )
+            elif retryable:
+                await _finalize_unstarted()
+            else:
+                await _finalize_failed("failed", cid)
 
         if not still_wanted():
             return
@@ -1161,7 +1198,9 @@ class CronScheduler:
                 await _restore_interrupted()
                 return
             try:
-                commission_id = await self._dispatch(claimed, missed_earlier, False, guard)
+                # Pass only pre-tick missed runs into the catch-up prompt so
+                # in-tick queueing behind a slow peer is not blamed on sleep/offline.
+                commission_id = await self._dispatch(claimed, eligible_missed_earlier, False, guard)
                 status = "dispatched" if commission_id else "skipped"
                 if commission_id is not None:
                     guard.mark_handed_over()
@@ -1170,32 +1209,23 @@ class CronScheduler:
                 commission_id = None
                 status = f"failed:{type(exc).__name__}"
                 dispatch_failed = True
+            if commission_id is None and guard.launch_result is True:
+                # Opening prompt was already delivered to the runtime; settle
+                # the dispatch and never restore the schedule for re-execution.
+                commission_id = guard.launch_commission_id
+                status = "dispatched"
+                if commission_id is None:
+                    await _finalize_failed("dispatched")
+                    return
             if commission_id is None:
-                try:
-                    live = await self._ledger.cron_get(job.id)
-                    if live is not None and live.expires_at is not None and float(self._clock()) >= live.expires_at:
-                        if await _mark_expired_claim():
-                            return
-                        await _restore_interrupted()
-                        return
-                    if not dispatch_failed and (not guard.handed_over or guard.launch_result is False):
-                        await _restore_interrupted()
-                        return
-                    await self._ledger.cron_update(
-                        job.id,
-                        clear_claim_token=claim_token,
-                        only_if_dispatching_status=True,
-                        last_status=status,
-                    )
-                except Exception:  # noqa: BLE001 - shield claim restore if finalization hits a ledger error
-                    logger.warning(
-                        "finalizing unhanded-over cron job %s failed; attempting shielded claim restore",
-                        job.id,
-                        exc_info=True,
-                    )
-                    if not dispatch_failed and (not guard.handed_over or guard.launch_result is False):
-                        with contextlib.suppress(Exception):
-                            await asyncio.shield(_restore_interrupted())
+                should_restore = (not dispatch_failed) and (
+                    (not guard.handed_over and guard.launch_result is None) or guard.retryable_unstarted
+                )
+                if should_restore:
+                    await _finalize_unstarted()
+                else:
+                    fail_status = status if dispatch_failed else ("failed" if guard.launch_result is False else status)
+                    await _finalize_failed(fail_status, guard.launch_commission_id)
                 return
             await self._ledger.cron_update(
                 job.id,
@@ -1209,9 +1239,9 @@ class CronScheduler:
             # mid-claim on the SQLite worker thread or during post-dispatch
             # unhanded-over finalization). If cancellation struck after handoff
             # to a shielded launch, mark the guard so the launch finalizer
-            # restores iff the launch aborts without starting.
+            # restores iff the launch explicitly aborted before prompt delivery.
             if not guard.handed_over:
-                if claim_attempted and not dispatch_failed:
+                if claim_attempted and not dispatch_failed and guard.launch_result is None:
                     await asyncio.shield(_restore_interrupted())
             else:
                 await asyncio.shield(guard.on_caller_cancelled())

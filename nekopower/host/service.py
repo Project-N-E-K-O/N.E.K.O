@@ -2040,10 +2040,10 @@ class NekoPowerHost:
             # already-claimed one-shot reminders stay queued until resumed.
             if self._shut_down or self.cron.is_stopped_since(cron_gen):
                 return False
-            if manual:
-                return self.ledger.cron_exists_cached(job.id)
             if queued_edit_rev is None:
                 return False
+            if manual:
+                return self.ledger.cron_manual_queued_live(job.id, queued_edit_rev)
             return self.ledger.cron_queued_live(job.id, queued_edit_rev, float(self.cron._clock()))
 
         def queued_ready() -> bool:
@@ -2083,12 +2083,16 @@ class NekoPowerHost:
 
         mark_handed_over = getattr(still_wanted, "mark_handed_over", None)
         report_launch_result = getattr(still_wanted, "report_launch_result", None)
+        prompt_sent = False
 
-        async def on_launch_result(started: bool) -> None:
-            if not started:
+        async def on_launch_result(started: bool, retryable: bool = False) -> None:
+            nonlocal prompt_sent
+            if started:
+                prompt_sent = True
+            else:
                 await _cancel_unstarted()
             if report_launch_result is not None:
-                await report_launch_result(started, cid if started else None)
+                await report_launch_result(started, cid if (started or not retryable) else None, retryable=retryable)
 
         claim_check = None if manual else (job.id, job.claim_token, job.schedule_revision, self.cron._clock)
         try:
@@ -2128,6 +2132,8 @@ class NekoPowerHost:
                 await _cancel_unstarted()
             raise
         if not submitted:
+            if prompt_sent:
+                return commission.id
             await _cancel_unstarted()
             return None
         return commission.id

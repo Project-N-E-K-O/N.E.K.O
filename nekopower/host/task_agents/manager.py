@@ -882,14 +882,18 @@ class TaskAgentManager(
         still_ready: Callable[[], bool] | None,
         extra_carried: Sequence[str] = (),
         keep_session_open: bool = False,
-    ) -> None:
-        """Return a temporarily paused cron commission to the front of the queue without cancelling it."""
+    ) -> bool:
+        """Return a temporarily paused cron commission to the front of the queue without cancelling it.
+
+        Returns False when the manager is already closed and the commission could
+        not be re-queued; callers must then terminate the commission explicitly.
+        """
         if not keep_session_open:
             self._discard(commission_id)
             if self._held_by.get(session_id) == commission_id:
                 del self._held_by[session_id]
         if self._closed:
-            return
+            return False
         if still_wanted is not None:
             self._queued_wanted[commission_id] = still_wanted
         if still_ready is not None:
@@ -903,6 +907,7 @@ class TaskAgentManager(
             self._queue.appendleft(commission_id)
         if self._on_deferred_queue is not None:
             self._on_deferred_queue()
+        return True
 
     def _kick_waker(self) -> None:
         if self._waker is not None:
@@ -1075,7 +1080,7 @@ class TaskAgentManager(
         queued_still_wanted: Callable[[], bool] | None = None,
         queued_still_ready: Callable[[], bool] | None = None,
         on_handoff: Callable[[], None] | None = None,
-        on_launch_result: Callable[[bool], Awaitable[None]] | None = None,
+        on_launch_result: Callable[[bool, bool], Awaitable[None]] | None = None,
     ) -> bool:
         """Hand a commission to a task agent: now if a place is free, else when one is.
 
@@ -1110,6 +1115,11 @@ class TaskAgentManager(
                 self._candidates.pop(commission.id, None)
                 self._excerpts.pop(commission.id, None)
                 await self._fail(commission.id, f"the task agent could not be started: {exc}", said="start", detail=str(exc))
+                if on_launch_result is not None:
+                    try:
+                        await asyncio.shield(on_launch_result(False, False))
+                    except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
+                        logger.warning("launch result callback failed for %s", commission.id, exc_info=True)
                 return False
         if self._closed:
             self._candidates.pop(commission.id, None)
@@ -1611,20 +1621,31 @@ class TaskAgentManager(
         *,
         prompt: str | None = None,
         still_wanted: Callable[[], bool] | None = None,
-        on_launch_result: Callable[[bool], Awaitable[None]] | None = None,
+        on_launch_result: Callable[[bool, bool], Awaitable[None]] | None = None,
     ) -> bool:
         """Start a commission whose place is taken; a place it leaves unused goes to the queue."""
         started = False
+        outcome: list[str] = []
         try:
             with call_audit.commission_entry():
-                started = await self._start(commission_id, prompt=prompt, still_wanted=still_wanted)
+                started = await self._start(
+                    commission_id, prompt=prompt, still_wanted=still_wanted, outcome=outcome
+                )
             if not started:
                 await self._start_next()
             return started
         finally:
             if on_launch_result is not None:
+                prompt_sent = started or outcome == ["prompted"]
+                retryable = (not prompt_sent) and (
+                    outcome == ["unwanted"]
+                    or (
+                        not outcome
+                        and (self._closed or (still_wanted is not None and not still_wanted()))
+                    )
+                )
                 try:
-                    await asyncio.shield(on_launch_result(started))
+                    await asyncio.shield(on_launch_result(prompt_sent, retryable))
                 except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
                     logger.warning("launch result callback failed for %s", commission_id, exc_info=True)
 
@@ -1635,6 +1656,7 @@ class TaskAgentManager(
         prompt: str | None = None,
         still_wanted: Callable[[], bool] | None = None,
         still_ready: Callable[[], bool] | None = None,
+        outcome: list[str] | None = None,
     ) -> bool:
         """Open the session of a commission and give it its work. Returns whether it started.
 
@@ -1678,11 +1700,17 @@ class TaskAgentManager(
                 commission, receiving, rules_only=not template.remembers
             )
             if self._closed or self._sessions.get(commission_id) is not session:
+                if outcome is not None and (self._closed or unwanted()):
+                    outcome[:] = ["unwanted"]
                 return False
             if session.closing or (session.stands is not None and session.stands.status in ENDED_STATUSES):
+                if outcome is not None and (self._closed or unwanted()):
+                    outcome[:] = ["unwanted"]
                 self._discard(commission_id)
                 return False
             if unwanted():
+                if outcome is not None:
+                    outcome[:] = ["unwanted"]
                 await self._ledger.transition(commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
                 self._discard(commission_id)
                 return False
@@ -1690,7 +1718,7 @@ class TaskAgentManager(
                 moved_back = await self._ledger.transition(commission_id, "queued", reason="deferred while paused")
                 if moved_back.applied:
                     await self._leave_cleared(session)
-                    self._requeue_deferred(
+                    requeued = self._requeue_deferred(
                         commission_id,
                         session.session_id,
                         prompt=prompt,
@@ -1698,6 +1726,8 @@ class TaskAgentManager(
                         still_ready=still_ready,
                         extra_carried=extra_carried,
                     )
+                    if not requeued:
+                        await self._ledger.transition(commission_id, "failed", reason=_SHUT_DOWN_REASON)
                     await self._tree_not_started(commission_id)
                 else:
                     self._discard(commission_id)
@@ -1767,6 +1797,8 @@ class TaskAgentManager(
                 raise RuntimeError(_SESSION_NOT_GIVEN_BACK)
             commission = await self._ledger.get(commission_id)
             if commission is None or commission.status not in ("queued", "blocked", "failed", "waiting_user"):
+                if outcome is not None and (self._closed or unwanted()):
+                    outcome[:] = ["unwanted"]
                 self._discard(commission_id)
                 return False
             if not commission.session_id:
@@ -1862,6 +1894,8 @@ class TaskAgentManager(
 
             prepared = await prepare_place(place)
             if prepared is None:
+                if outcome is not None and (self._closed or unwanted()):
+                    outcome[:] = ["unwanted"]
                 self._starting_workdirs.pop(commission_id, None)
                 return False
             session_path, workdir, begun_in = prepared
@@ -2001,6 +2035,8 @@ class TaskAgentManager(
                 # Everything was stopped while this was being set up, and
                 # the stop left a commission that was over alone: it stays
                 # as it was. What it was to be told goes with the stop.
+                if outcome is not None:
+                    outcome[:] = ["unwanted"]
                 if commission.source == "cron" and commission.status not in ENDED_STATUSES:
                     await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
                 self._notes.pop(commission.id, None)
@@ -2008,7 +2044,7 @@ class TaskAgentManager(
                 await self._tree_not_started(commission.id)
                 return False
             if paused():
-                self._requeue_deferred(
+                requeued = self._requeue_deferred(
                     commission.id,
                     session.session_id,
                     prompt=prompt,
@@ -2016,6 +2052,8 @@ class TaskAgentManager(
                     still_ready=still_ready,
                     extra_carried=extra_carried,
                 )
+                if not requeued:
+                    await self._ledger.transition(commission.id, "failed", reason=_SHUT_DOWN_REASON)
                 await self._tree_not_started(commission.id)
                 return False
             moved = await self._ledger.transition(
@@ -2029,6 +2067,8 @@ class TaskAgentManager(
             )
             if not moved.applied:
                 # Stopped while it was being prepared.
+                if outcome is not None and (self._closed or unwanted()):
+                    outcome[:] = ["unwanted"]
                 self._discard(commission.id)
                 await self._tree_not_started(commission.id)
                 return False
@@ -2274,18 +2314,22 @@ class TaskAgentManager(
             async def stopped_meanwhile() -> bool:
                 current = await self._ledger.get(commission.id)
                 if self._closed or self._sessions.get(commission.id) is not session or current is None or current.status != "working":
+                    if outcome is not None and (self._closed or unwanted()):
+                        outcome[:] = ["unwanted"]
                     return True
                 if unwanted():
                     # Everything was stopped while its status was being
                     # written: the stop looked at a commission that was
                     # over, and this one is at work with nothing to end it.
                     # It is stopped here, as it would have been there.
+                    if outcome is not None:
+                        outcome[:] = ["unwanted"]
                     await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
                     return True
                 if paused():
                     moved_back = await self._ledger.transition(commission.id, "queued", reason="deferred while paused")
                     if moved_back.applied:
-                        self._requeue_deferred(
+                        requeued = self._requeue_deferred(
                             commission.id,
                             session.session_id,
                             prompt=prompt,
@@ -2294,6 +2338,8 @@ class TaskAgentManager(
                             extra_carried=extra_carried,
                             keep_session_open=True,
                         )
+                        if not requeued:
+                            await self._ledger.transition(commission.id, "failed", reason=_SHUT_DOWN_REASON)
                     return True
                 return False
 
@@ -2306,10 +2352,11 @@ class TaskAgentManager(
             # Counting takes a moment too, so a stop is looked for again; a
             # stop that lands then has paid for a request it does not make.
             if await stopped_meanwhile():
-                session.closing = True
-                await runtime.close(session.session_id)
+                await self._close_session(session)
                 return False
             if not await self._pay_first_request(session):
+                if outcome is not None:
+                    outcome[:] = ["failed"]
                 # What the user added before and while it was being set up
                 # stays for when it is taken up again, as it did when this
                 # failed before anything was started. The session keeps its
@@ -2393,6 +2440,8 @@ class TaskAgentManager(
                         self._pending_input_taint.setdefault(commission.id, {})[next_input] = session.session_id
                     # (Not sent, the start fails and nothing of it is taken: it is told with the next.)
                     await self._send_text(runtime, session, "prompt", render(text), opening=opens, wakes=riding, human=not nobody)
+                    if outcome is not None:
+                        outcome[:] = ["prompted"]
                 break
             session.ready = True
             # What was passed on while the session was being set up. Like the
@@ -2403,10 +2452,16 @@ class TaskAgentManager(
                     await self._wake_closed_parent(commission.id, note)
             return True
         except asyncio.CancelledError:
+            if outcome is not None and outcome != ["prompted"] and (self._closed or unwanted()):
+                outcome[:] = ["unwanted"]
             if not self._closed and self._close_unstarted(session):
                 # Its session is open in a runtime: the place goes to the
                 # queue when its close comes back.
                 raise
+            if commission_id in self._deferred_queued and commission_id in self._queue:
+                self._queue.remove(commission_id)
+                self._resume.pop(commission_id, None)
+                self._deferred_queued.discard(commission_id)
             self._discard(commission_id)
             if not self._closed:
                 # Whoever started it was cancelled; the queue still gets the place.
@@ -2420,7 +2475,21 @@ class TaskAgentManager(
                 )
             raise
         except Exception as exc:  # noqa: BLE001 - the commission fails with the reason
+            if outcome is not None and outcome != ["prompted"]:
+                outcome[:] = ["failed"]
             logger.warning("starting a task agent for %s failed: %s", commission_id, exc)
+            if commission_id in self._deferred_queued and commission_id in self._queue:
+                if self._close_unstarted(session):
+                    # Runtime close failed transiently for a paused deferred
+                    # commission: retry close in background and keep its queue
+                    # entry and readiness/wanted predicates intact until release.
+                    return False
+                # Unrecoverable close failure: remove from the queue before
+                # discarding predicates so a paused commission can never start
+                # without its readiness/wanted gates.
+                self._queue.remove(commission_id)
+                self._resume.pop(commission_id, None)
+                self._deferred_queued.discard(commission_id)
             # Kept before the session is let go: the user's next words may
             # take the commission up again while the failure is written.
             self._keep_unsent(session)
@@ -2576,8 +2645,11 @@ class TaskAgentManager(
             except Exception:  # noqa: BLE001 - a runtime that cannot close it no longer has it
                 logger.warning("closing the session of a start that failed did not work", exc_info=True)
                 if self._sessions.get(session.commission_id) is session:
-                    self._discard(session.commission_id)
-                    self._spawn(self._start_next())
+                    if session.commission_id in self._deferred_queued and session.commission_id in self._queue:
+                        await self._release(session.commission_id)
+                    else:
+                        self._discard(session.commission_id)
+                        self._spawn(self._start_next())
 
         self._spawn(close())
         return True

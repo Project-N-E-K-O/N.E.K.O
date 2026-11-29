@@ -1855,6 +1855,7 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
         rem_done = await host.ledger.get(rem_cid)
         assert rem_done is not None and rem_done.status == "done"
         assert any("ONE_SHOT_PING" in p for p in started_prompts)
+        await host.task_agents.settle()
 
         # 2. user_edit_rev isolation: automatic subsequent claim disabling future runs does NOT cancel an
         # earlier unexpired queued run, whereas rescheduling & re-enabling a one-shot DOES cancel it.
@@ -1942,6 +1943,7 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
         try:
             await host.task_agents._start_next()
             # Transient failure kept q_fail queued & retryable without starting it.
+            assert fail_once[0] is False
             assert q_fail.id in host.task_agents.queued
             assert q_fail.id not in host.task_agents.running
             # Retry succeeds and cancels q_fail cleanly.
@@ -1954,16 +1956,18 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
     finally:
         await host.shutdown()
 
-    # 4. Handed-over one-shot job with explicit guard.launch_result=False is restored even if cron_get() fails.
+    # 4. Handed-over one-shot job with explicit retryable unstarted result is restored even if cron_get() fails.
     wall2 = [1_760_200_000.0]
     mono2 = [100.0]
     ledger2 = Ledger(tmp_path / "r7_restore.db", clock=lambda: wall2[0])
+    guard_seen = [False]
 
     async def handed_over_but_unstarted(job: CronJob, missed: int, manual: bool, wanted: Any) -> str | None:
         del job, missed, manual
         if isinstance(wanted, _DispatchGuard):
+            guard_seen[0] = True
             wanted.mark_handed_over()
-            await wanted.report_launch_result(False, None)
+            await wanted.report_launch_result(False, None, retryable=True)
         return None
 
     sched2 = CronScheduler(
@@ -1973,6 +1977,7 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
         monotonic=lambda: mono2[0],
         poll_fallback_seconds=30.0,
     )
+    sched2.kick = lambda: None  # type: ignore[method-assign]
     try:
         due2 = wall2[0] + 30.0
         j2 = await sched2.create_job(
@@ -1994,9 +1999,323 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
             await sched2.tick()
         finally:
             ledger2.cron_get = orig_get2  # type: ignore[method-assign]
+        assert guard_seen[0] is True
+        assert boom2[0] is False
         j2_after = await sched2.get_job(j2.id)
         assert j2_after is not None and j2_after.enabled is True and j2_after.next_run_at == due2
         assert j2_after.claim_token is None
     finally:
         await sched2.close()
         await ledger2.close()
+
+
+@pytest.mark.asyncio
+async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilience(tmp_path: Path) -> None:
+    """Verify Round 8 fixes: hard start failures do not spin-restore, post-prompt steer errors settle
+    without re-dispatch, paused ticks poke pending cancel retries, slow peers keep catch-up prompts
+    accurate, post-queue manual disables cancel runs, and deferred shutdown/close errors stay safe."""
+    from nekopower.host.cron import _DispatchGuard
+    from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
+
+    # 1. Hard start failure (no model) must NOT restore next_run_at or spin-create commissions (4730450047).
+    wall = [1_760_300_000.0]
+    mono = [10.0]
+
+    async def no_model() -> dict[str, Any]:
+        return {}
+
+    host_nomodel = make_host(
+        tmp_path / "r8_nomodel",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: ScriptedLLM([])),
+        task_agent_model=no_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    host_nomodel.cron._clock = lambda: wall[0]
+    host_nomodel.cron._mono = lambda: mono[0]
+    host_nomodel.cron.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        due = wall[0] + 30.0
+        job_nm = await host_nomodel.create_cron_job(
+            name="NoModelOnce", schedule=str(due), prompt="fail once", lanlan_name="Lan", recurring=False
+        )
+        wall[0] = due + 1.0
+        mono[0] += 31.0
+        await host_nomodel.cron.tick()
+        j_after = await host_nomodel.ledger.cron_get(job_nm.id)
+        assert j_after is not None
+        assert j_after.enabled is False and j_after.next_run_at is None
+        assert j_after.last_status == "failed" and j_after.claim_token is None
+        first_count = await host_nomodel.ledger.run(
+            lambda conn: int(conn.execute("SELECT COUNT(*) FROM commissions").fetchone()[0])
+        )
+        assert first_count == 1
+        # Next tick must NOT create a second commission.
+        wall[0] += 60.0
+        mono[0] += 60.0
+        await host_nomodel.cron.tick()
+        second_count = await host_nomodel.ledger.run(
+            lambda conn: int(conn.execute("SELECT COUNT(*) FROM commissions").fetchone()[0])
+        )
+        assert second_count == first_count
+    finally:
+        await host_nomodel.shutdown()
+
+    # 2. Opening prompt delivered + post-prompt steer throws -> settle as dispatched, never re-dispatch (4730450047).
+    wall_st = [1_760_310_000.0]
+    mono_st = [10.0]
+    host_steer = make_host(
+        tmp_path / "r8_steer",
+        None,
+        runtime_factory=scripted_runtime(
+            lambda _spec: ScriptedLLM([[call("report", {"status": "ready", "summary": "done"}), finish("tool_calls")]])
+        ),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    host_steer.cron._clock = lambda: wall_st[0]
+    host_steer.cron._mono = lambda: mono_st[0]
+    host_steer.cron.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        due_st = wall_st[0] + 30.0
+        job_st = await host_steer.create_cron_job(
+            name="SteerBoomOnce", schedule=str(due_st), prompt="run once", lanlan_name="Lan", recurring=False
+        )
+        orig_send = host_steer.task_agents._send_text
+        steer_failed = [False]
+
+        async def boom_on_steer(runtime: Any, session: Any, command: str, text: str, **kw: Any) -> bool:
+            if command == "prompt":
+                res = await orig_send(runtime, session, command, text, **kw)
+                # Enqueue a note that will be steered right after the opening prompt succeeds.
+                host_steer.task_agents._notes.setdefault(session.commission_id, []).append("late steer")
+                return res
+            if command == "steer":
+                steer_failed[0] = True
+                raise RuntimeError("transient steer write error")
+            return await orig_send(runtime, session, command, text, **kw)
+
+        host_steer.task_agents._send_text = boom_on_steer  # type: ignore[method-assign]
+        try:
+            wall_st[0] = due_st + 1.0
+            mono_st[0] += 31.0
+            await host_steer.cron.tick()
+            await host_steer.task_agents.settle()
+        finally:
+            host_steer.task_agents._send_text = orig_send  # type: ignore[method-assign]
+        assert steer_failed[0] is True
+        j_st = await host_steer.ledger.cron_get(job_st.id)
+        assert j_st is not None
+        assert j_st.enabled is False and j_st.next_run_at is None
+        assert j_st.last_status == "dispatched" and j_st.last_commission_id is not None
+        assert (
+            await host_steer.ledger.run(
+                lambda conn: int(conn.execute("SELECT COUNT(*) FROM commissions").fetchone()[0])
+            )
+            == 1
+        )
+        # Next tick must NOT re-dispatch the already-prompted job.
+        wall_st[0] += 60.0
+        mono_st[0] += 60.0
+        await host_steer.cron.tick()
+        assert (
+            await host_steer.ledger.run(
+                lambda conn: int(conn.execute("SELECT COUNT(*) FROM commissions").fetchone()[0])
+            )
+            == 1
+        )
+    finally:
+        await host_steer.shutdown()
+
+    # 3. Cancelled after handoff + retryable unstarted + transient cron_get failure still restores (4730450044),
+    #    paused tick calls on_active when queued (4730450037), and slow peer passes eligible_missed=0 (4730450040).
+    wall_c = [1_760_320_000.0]
+    mono_c = [100.0]
+    ledger_c = Ledger(tmp_path / "r8_cron.db", clock=lambda: wall_c[0])
+    enabled_flag = [True]
+    has_q = [True]
+    pokes = [0]
+    dispatched_missed: list[tuple[str, int]] = []
+    cancel_entered = asyncio.Event()
+    proceed_launch = asyncio.Event()
+    captured_guard: list[_DispatchGuard] = []
+
+    async def multi_dispatch(job: CronJob, missed: int, manual: bool, wanted: Any) -> str | None:
+        del manual
+        dispatched_missed.append((job.name, missed))
+        if job.name == "CancelAfterHandoff":
+            assert isinstance(wanted, _DispatchGuard)
+            wanted.mark_handed_over()
+            captured_guard.append(wanted)
+            cancel_entered.set()
+            await proceed_launch.wait()
+            return "c-unused"
+        if job.name == "SlowPeer":
+            wall_c[0] += 65.0
+            mono_c[0] += 65.0
+            return "c-slow"
+        return "c-peer"
+
+    sched_c = CronScheduler(
+        ledger_c,
+        multi_dispatch,
+        clock=lambda: wall_c[0],
+        monotonic=lambda: mono_c[0],
+        enabled=lambda: enabled_flag[0],
+        on_active=lambda: pokes.__setitem__(0, pokes[0] + 1),
+        has_queued=lambda: has_q[0],
+        poll_fallback_seconds=30.0,
+    )
+    sched_c.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        # 3a. Paused tick pokes on_active when queued items exist.
+        enabled_flag[0] = False
+        assert await sched_c.tick() == 30.0
+        assert pokes[0] == 1
+        enabled_flag[0] = True
+        has_q[0] = False
+
+        # 3b. Slow peer in same tick: FastPeer gets missed=0 in prompt while missed_count records 1 skipped slot.
+        base_min = (int(wall_c[0]) // 60) * 60 + 60.0
+        j_slow = await sched_c.create_job(
+            name="SlowPeer", schedule="* * * * *", prompt="slow", lanlan_name="Lan", recurring=True, jitter_seconds=1.0
+        )
+        j_fast = await sched_c.create_job(
+            name="FastPeer", schedule="* * * * *", prompt="fast", lanlan_name="Lan", recurring=True, jitter_seconds=2.0
+        )
+        wall_c[0] = base_min + 3.0
+        mono_c[0] += (wall_c[0] - 1_760_320_000.0)
+        await sched_c.tick()
+        assert ("FastPeer", 0) in dispatched_missed
+        fast_row = await ledger_c.cron_get(j_fast.id)
+        assert fast_row is not None and fast_row.missed_count == 1
+        await sched_c.delete_job(j_slow.id)
+        await sched_c.delete_job(j_fast.id)
+
+        # 3c. Cancelled after handoff + cron_get error during _finalize_unstarted restores via shielded fallback.
+        due_c = wall_c[0] + 20.0
+        j_can = await sched_c.create_job(
+            name="CancelAfterHandoff", schedule=str(due_c), prompt="once", lanlan_name="Lan", recurring=False
+        )
+        wall_c[0] = due_c + 1.0
+        mono_c[0] += 21.0
+        tick_task = asyncio.create_task(sched_c.tick())
+        await cancel_entered.wait()
+        tick_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick_task
+        orig_get_c = ledger_c.cron_get
+        boom_c = [True]
+
+        async def fail_get_c(jid: str) -> CronJob | None:
+            if jid == j_can.id and boom_c[0]:
+                boom_c[0] = False
+                raise RuntimeError("transient read failure")
+            return await orig_get_c(jid)
+
+        ledger_c.cron_get = fail_get_c  # type: ignore[method-assign]
+        try:
+            await captured_guard[0].report_launch_result(False, None, retryable=True)
+        finally:
+            ledger_c.cron_get = orig_get_c  # type: ignore[method-assign]
+        assert boom_c[0] is False
+        j_can_after = await ledger_c.cron_get(j_can.id)
+        assert j_can_after is not None and j_can_after.enabled is True and j_can_after.next_run_at == due_c
+    finally:
+        await sched_c.close()
+        await ledger_c.close()
+
+    # 4. Manual queued job respects post-queue explicit disable (4730450061), while already-disabled run_now works.
+    ledger_m = Ledger(tmp_path / "r8_manual.db")
+    try:
+        jm_dis = await ledger_m.cron_create(
+            name="AlreadyDisabled", schedule="* * * * *", prompt="hi", lanlan_name="Lan", enabled=False, next_run_at=None
+        )
+        rev_dis = ledger_m.cron_user_edit_rev(jm_dis.id)
+        assert rev_dis is not None
+        assert ledger_m.cron_manual_queued_live(jm_dis.id, rev_dis) is True
+        jm_en = await ledger_m.cron_create(
+            name="LaterDisabled", schedule="* * * * *", prompt="hi", lanlan_name="Lan", enabled=True, next_run_at=9e9
+        )
+        rev_en = ledger_m.cron_user_edit_rev(jm_en.id)
+        assert rev_en is not None
+        assert ledger_m.cron_manual_queued_live(jm_en.id, rev_en) is True
+        await ledger_m.cron_update(jm_en.id, enabled=False)
+        assert ledger_m.cron_manual_queued_live(jm_en.id, rev_en) is False
+    finally:
+        await ledger_m.close()
+
+    # 5. _requeue_deferred returns False when closed (4730450084) & transient runtime.close failure preserves
+    #    deferred queue predicates (4730450086).
+    host_def = make_host(
+        tmp_path / "r8_deferred",
+        None,
+        runtime_factory=scripted_runtime(
+            lambda _spec: ScriptedLLM([[call("report", {"status": "ready", "summary": "ok"}), finish("tool_calls")]])
+        ),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        c_def, _ = await host_def.ledger.create(
+            lanlan_name="Lan", title="def", dispatch_text="go", source="cron", route="task_agent"
+        )
+        c_def, sess_def = await host_def.ledger.give_session(c_def.id, kind="single", name="def", duty="def")
+        host_def.task_agents._session_of[c_def.id] = sess_def.id
+        assert host_def.task_agents._take_place(c_def.id) is True
+        # Flip paused right after runtime.start() and make the first runtime.close() fail once.
+        ready_flag = [True]
+        orig_close_session = host_def.task_agents._close_session
+        fail_close_once = [True]
+
+        async def flaky_close_session(session_obj: Any) -> None:
+            if fail_close_once[0]:
+                fail_close_once[0] = False
+                raise RuntimeError("transient close error")
+            await orig_close_session(session_obj)
+
+        orig_choose = host_def.task_agents._choose_runtime
+
+        async def pause_after_start(*args: Any, **kwargs: Any) -> Any:
+            rname, rt, fb = await orig_choose(*args, **kwargs)
+            orig_rt_start = rt.start
+
+            async def wrapped_start(spec: Any) -> Any:
+                res = await orig_rt_start(spec)
+                ready_flag[0] = False
+                return res
+
+            rt.start = wrapped_start  # type: ignore[method-assign]
+            return rname, rt, fb
+
+        host_def.task_agents._choose_runtime = pause_after_start  # type: ignore[method-assign]
+        host_def.task_agents._close_session = flaky_close_session  # type: ignore[method-assign]
+        try:
+            started_def = await host_def.task_agents._start(
+                c_def.id, still_wanted=lambda: True, still_ready=lambda: ready_flag[0]
+            )
+            assert started_def is False
+            await host_def.task_agents.settle()
+        finally:
+            host_def.task_agents._choose_runtime = orig_choose  # type: ignore[method-assign]
+            host_def.task_agents._close_session = orig_close_session  # type: ignore[method-assign]
+        assert fail_close_once[0] is False
+        # Still queued with predicates preserved (did NOT start while ready_flag is False!).
+        assert c_def.id in host_def.task_agents.queued
+        assert c_def.id in host_def.task_agents._queued_ready
+        assert c_def.id in host_def.task_agents._queued_wanted
+        c_def_row = await host_def.ledger.get(c_def.id)
+        assert c_def_row is not None and c_def_row.status == "queued"
+
+        # 5b. _requeue_deferred returns False when closed.
+        host_def.task_agents._closed = True
+        assert (
+            host_def.task_agents._requeue_deferred(
+                c_def.id, sess_def.id, prompt=None, still_wanted=lambda: True, still_ready=lambda: False
+            )
+            is False
+        )
+        host_def.task_agents._closed = False
+    finally:
+        await host_def.shutdown()
