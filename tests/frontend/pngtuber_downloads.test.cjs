@@ -23,6 +23,20 @@ function fixture({initialFailure=false,beforeReply=null,onInstalled=null}={}){
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 
+test('optional review: installed idle resources reconcile after restart and expose list retry',async()=>{
+ let succeeds=false;const f=fixture({onInstalled:()=>succeeds});await flush();
+ f.setData({state:'idle',installed:true});await f.controller.refresh();
+ const row=f.panel.children[0];assert.equal(f.getInstalled(),1);assert.match(row.children[1].textContent,/重试加载/);assert.equal(row.children[1].disabled,false);
+ succeeds=true;await f.controller.performAction('yui-chibi');assert.equal(row.children[2].textContent,'');assert.equal(f.getInstalled(),2);
+ await f.controller.refresh();assert.equal(f.getInstalled(),2);assert.ok(f.calls.every(call=>!call.options));
+ f.controller.destroy();
+});
+test('optional review: an idle installed notification is deferred across model type switches',async()=>{
+ let active=false;const f=fixture({onInstalled:()=>active?true:'deferred'});await flush();f.setData({state:'idle',installed:true});
+ await f.controller.refresh();assert.equal(f.getInstalled(),1);assert.equal(f.panel.children[0].children[2].textContent,'');
+ active=true;await f.controller.refresh();assert.equal(f.getInstalled(),2);await f.controller.refresh();assert.equal(f.getInstalled(),2);f.controller.destroy();
+});
+
 test('deferred install notification retries after switching back without a false load error',async()=>{
  let active=false;const f=fixture({onInstalled:()=>active?true:'deferred'});await flush();
  f.setData({state:'complete',installed:true});await f.controller.refresh();

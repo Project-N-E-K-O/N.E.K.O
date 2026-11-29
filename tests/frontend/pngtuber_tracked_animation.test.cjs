@@ -2472,6 +2472,13 @@ function legacyEmotionClockFixture() {
     f.metadata.emotion_mappings={angry:1,happy:2};
     return {...f,loop};
 }
+for(const covered of [false,true])test(`optional review: ordinary layered emotion at zero does not block speech (covered=${covered})`,t=>{
+ const f=legacyEmotionClockFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());delete m.syncLayeredSpeechSlot;
+ m.layeredMetadata.emotion_mappings.happy=0;m.layeredMetadata.state_catalog[1].name='talking';m.layeredMetadata.state_catalog[2].name='drag';
+ m.setEmotion('happy',{durationMs:0});assert.equal(m.activeLayeredEmotionIndex,0);assert.equal(m.emotionIsActive(),false);
+ if(covered)m.setLayeredTransientSlot('drag');assert.equal(m.layeredEmotionHeld(),false);
+ m.isSpeaking=true;m.syncLayeredSpeechSlot();if(covered)m.clearLayeredTransientSlot('drag');assert.equal(m.layeredStateIndex,1);
+});
 
 test('legacy looping emotion keeps the default five seconds across loops and returns on the exact boundary', () => {
     const {manager:m,advance,loop}=legacyEmotionClockFixture();m.setEmotion('angry');

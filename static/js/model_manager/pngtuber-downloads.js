@@ -92,7 +92,7 @@
                     if(!view){view=createRow(model);rows.set(model.id,view);}
                     update(view,model);active ||= working(model);
                     if(!model.installed){notified.delete(model.id);view.listRefreshFailed=false;}
-                    if(model.state==='complete' && model.installed && !notified.has(model.id) && !view.listRefreshFailed) {
+                    if(model.installed && !working(model) && !notified.has(model.id) && !view.listRefreshFailed) {
                         await notifyInstalled(view);
                         if(closed)return;
                     }

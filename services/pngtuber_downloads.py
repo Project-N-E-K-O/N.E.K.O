@@ -196,8 +196,11 @@ class PNGTuberDownloads:
         self.entry(model_id)
         with self._lock:
             job = self._jobs.get(model_id, {})
-            if job.get("state") not in {"downloading", "verifying", "cancelling"}:
+            if job.get("state") == "installing":
                 return False
+            if job.get("state") not in {"downloading", "verifying", "cancelling"}:
+                # Cancellation is idempotent once there is no active download.
+                return True
             job["state"] = "cancelling"
             self._cancel[model_id].set()
             return True

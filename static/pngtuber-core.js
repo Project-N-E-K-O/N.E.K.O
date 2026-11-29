@@ -5351,6 +5351,7 @@
             if (Boolean(this.emotionImage)) return true;
             return this.isLayeredActive()
                 && Number.isFinite(this.activeLayeredEmotionIndex)
+                && (this.hasReviewedActions() || this.activeLayeredEmotionIndex !== 0)
                 && this.layeredStateIndex === this.activeLayeredEmotionIndex;
         }
 
@@ -5359,6 +5360,7 @@
             if (!this.isLayeredActive() || this.emotionBlockedBySpeech()) return false;
             const index = this.activeLayeredEmotionIndex;
             return Number.isFinite(index)
+                && (this.hasReviewedActions() || index !== 0)
                 && (this.layeredStateIndex === index || this.layeredHomeStateIndex() === index);
         }
 

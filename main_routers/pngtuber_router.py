@@ -335,15 +335,8 @@ def _get_pngtuber_models():
         config_mgr = get_config_manager()
         config_mgr.ensure_pngtuber_directory()
         models = []
-        try:
-            manager = _optional_manager()
-            optional_folders = {
-                row["package"]["folder"] for row in manager.entries()
-                if manager.has_valid_user_installation(row)
-            }
-        except (ValueError, OSError, KeyError, TypeError) as error:
-            logger.warning("Optional PNGTuber catalog unavailable: %s", error)
-            optional_folders = set()
+        # Keep installed builtin paths selectable for existing character configs.
+        # Versioned user installs are separate choices, even for the same model.
         roots = (
             (config_mgr.project_root / "static" / "pngtuber", "builtin", PNGTUBER_STATIC_PATH),
             (config_mgr.pngtuber_dir, "user", PNGTUBER_USER_PATH),
@@ -353,8 +346,6 @@ def _get_pngtuber_models():
                 continue
             for package_dir in sorted(root.iterdir(), key=lambda p: p.name.lower()):
                 if package_dir.name.startswith(".") or not package_dir.is_dir() or not (package_dir / "model.json").exists():
-                    continue
-                if location == "builtin" and package_dir.name in optional_folders:
                     continue
                 try:
                     model_json = _read_model_json(package_dir)

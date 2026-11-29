@@ -26,6 +26,9 @@ fixture.reviewed_actions.groups.happy = [a];
 fixture.reviewed_actions.groups.drag = [b];
 fixture.state_catalog.find(r => r.state_index === talking).name = 'talking';
 fixture.tracked_animations[a].playback = fixture.tracked_animations[talking].playback = 'loop';
+const legacy = structuredClone(fixture);
+delete legacy.reviewed_actions;
+legacy.emotion_mappings = { happy: 0 };
 let win, finished = false;
 const server = http.createServer((req, res) => {
     const url = new URL(req.url, 'http://localhost');
@@ -33,9 +36,10 @@ const server = http.createServer((req, res) => {
     if (url.pathname === '/') { res.setHeader('Content-Type', 'text/html');res.end('<body class="model-manager-page"><script>window.t=(k,f)=>f||k;window.lanlan_config={model_type:"pngtuber"};</script><script src="/core.js"></script>');return; }
     if (url.pathname === '/core.js') { res.setHeader('Content-Type', 'text/javascript');res.end(fs.readFileSync(path.join(__dirname, '../../static/pngtuber-core.js')));return; }
     if (url.pathname === '/assets/meta.json' || url.pathname === '/fixture/meta.json') { res.setHeader('Content-Type', 'application/json');res.end(JSON.stringify(url.pathname.startsWith('/fixture/') ? fixture : original));return; }
-    const relative = url.pathname.replace(/^\/(assets|fixture)\//, '');
+    if (url.pathname === '/legacy/meta.json') { res.setHeader('Content-Type', 'application/json');res.end(JSON.stringify(legacy));return; }
+    const relative = url.pathname.replace(/^\/(assets|fixture|legacy)\//, '');
     if (!assetRoot && ['frame.png', 'idle.png'].includes(relative)) { res.setHeader('Content-Type', 'image/png');res.end(png);return; }
-    if (assetRoot && /^\/(assets|fixture)\//.test(url.pathname)) {
+    if (assetRoot && /^\/(assets|fixture|legacy)\//.test(url.pathname)) {
         const file = path.resolve(assetRoot, relative), rel = path.relative(assetRoot, file);
         if (!rel.startsWith('..') && !path.isAbsolute(rel) && fs.existsSync(file) && fs.statSync(file).isFile()) { res.end(fs.readFileSync(file));return; }
     }
@@ -46,7 +50,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 38 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 39 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -68,7 +72,7 @@ app.whenReady().then(async () => {
     const results = await win.webContents.executeJavaScript(`(async () => {
         const check=(value,message)=>{if(!value)throw Error(message)};
         const wait=async predicate=>{const until=performance.now()+12000;while(!predicate()){if(performance.now()>until)throw Error('state wait timeout');await new Promise(r=>setTimeout(r,20));}};
-        const create=async prefix=>{const m=new PNGTuberManager();window.pngtuberManager=m;check(await m.load({adapter:'layered_canvas_v1',idle_image:prefix+'/idle.png',layered_metadata:prefix+'/meta.json',state_priority:'emotion'}),'load failed');m.show();check(m.hasReviewedActions(),'reviewed adapter missing');return m;};
+        const create=async(prefix,reviewed=true)=>{const m=new PNGTuberManager();window.pngtuberManager=m;check(await m.load({adapter:'layered_canvas_v1',idle_image:prefix+'/idle.png',layered_metadata:prefix+'/meta.json',state_priority:'emotion'}),'load failed');m.show();check(m.hasReviewedActions()===reviewed,'unexpected reviewed adapter');return m;};
         let m=await create('/assets');await wait(()=>m.canvasElement.getContext('2d').getImageData(0,0,m.canvasElement.width,m.canvasElement.height).data.some((v,i)=>i%4===3&&v>0));const preview=m.canvasElement.toDataURL();m.dispose();
         const results=[];
         for(const cleanup of ['clear','voice-end'])for(const stage of ['queued','preparing','retry']){
@@ -182,9 +186,12 @@ app.whenReady().then(async () => {
         m=await create('/fixture');m.layeredMetadata.tracked_animations[${a}].playback='once';m.setEmotion('happy',{durationMs:0});await wait(()=>m.layeredStateIndex===${a});const onceClock=m.layeredAnimationStart;
         m.setEmotion('happy');check(!m._reviewedHoldLast&&m.layeredAnimationStart===onceClock,'default once retained persistent hold or restarted body');
         m.layeredAnimationStart=performance.now()-m._trackedPlayback.data.duration_ms-10;await wait(()=>m.layeredMetadata.reviewed_actions.groups.idle.includes(m.layeredStateIndex));results.push({defaultOnceReleasesPreviousHold:true});m.dispose();
+        m=await create('/legacy',false);m.setEmotion('happy',{durationMs:0});check(m.activeLayeredEmotionIndex===0,'legacy zero emotion fixture missing');
+        check(!m.emotionIsActive()&&!m.layeredEmotionHeld(),'ordinary zero emotion changed legacy arbitration');m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking});
+        results.push({ordinaryZeroEmotionPreservesSpeechPriority:true});m.dispose();
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 38);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 39);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();

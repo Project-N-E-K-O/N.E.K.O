@@ -162,6 +162,54 @@ def wait(manager):
     raise AssertionError("download worker did not settle")
 
 
+@pytest.mark.asyncio
+@pytest.mark.parametrize("state", ["idle", "complete", "failed", "cancelled"])
+async def test_optional_review_cancelling_inactive_download_is_idempotent(tmp_path, monkeypatch, state):
+    from main_routers import pngtuber_router as router
+    manager, _, _, _ = make_manager(tmp_path)
+    if state != "idle":
+        manager._jobs["test"] = {"state": state, "error": None}
+    before = dict(manager._jobs.get("test", {}))
+    monkeypatch.setattr(router, "_optional_manager", lambda: manager)
+    monkeypatch.setattr(router, "_validate_local_mutation_request", lambda *a, **kw: None)
+    assert await router.cancel_optional_pngtuber("test", None) == {"success": True}
+    assert manager._jobs.get("test", {}) == before
+    assert not manager._cancel
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("model_id,state,expected", [("test", "installing", 409), ("unknown", "idle", 400)])
+async def test_optional_review_cancel_keeps_install_and_unknown_guards(tmp_path, monkeypatch, model_id, state, expected):
+    from main_routers import pngtuber_router as router
+    manager, _, _, _ = make_manager(tmp_path)
+    manager._jobs["test"] = {"state": state}
+    monkeypatch.setattr(router, "_optional_manager", lambda: manager)
+    monkeypatch.setattr(router, "_validate_local_mutation_request", lambda *a, **kw: None)
+    assert (await router.cancel_optional_pngtuber(model_id, None)).status_code == expected
+    assert manager._jobs["test"]["state"] == state
+
+
+@pytest.mark.asyncio
+async def test_optional_review_retains_builtin_paths_after_user_install(tmp_path, monkeypatch):
+    from main_routers import pngtuber_router as router
+    from types import SimpleNamespace
+    manager, row, _, _ = make_manager(tmp_path)
+    project = tmp_path / "project"
+    folder = row["package"]["folder"]
+    builtin = project / "static/pngtuber" / folder
+    user = manager.output_root / manager.installation_folder(row)
+    for directory in [builtin, user]:
+        write_valid_config(directory)
+        (directory / ".builtin-pack-sha256").write_text(row["package"]["archive_sha256"])
+    monkeypatch.setattr(router, "_optional_manager", lambda: manager)
+    monkeypatch.setattr(router, "get_config_manager", lambda: SimpleNamespace(
+        project_root=project, pngtuber_dir=manager.output_root, ensure_pngtuber_directory=lambda: None))
+    models = json.loads((await router.get_pngtuber_models()).body)["models"]
+    assert {model["location"] for model in models} == {"builtin", "user"}
+    assert any(model["url"] == f"/static/pngtuber/{folder}/model.json" for model in models)
+    assert any(model["url"].startswith("/user_pngtuber/") for model in models)
+
+
 def test_locked_stale_cache_does_not_block_new_download(tmp_path, monkeypatch, caplog):
     manager, _, calls, _ = make_manager(tmp_path)
     stale = owned_cache(manager)
@@ -382,11 +430,11 @@ async def test_optional_endpoints_start_poll_cancel_and_reject_unknown(
     assert listed["models"][0]["id"] == "test"
     assert (await router.download_optional_pngtuber("test", None)).status_code == 400
     assert (await router.optional_pngtuber_status("unknown")).status_code == 400
-    assert (await router.cancel_optional_pngtuber("test", None)).status_code == 409
+    assert await router.cancel_optional_pngtuber("test", None) == {"success": True}
 
 
 @pytest.mark.asyncio
-async def test_downloaded_optional_model_takes_precedence_over_old_local_builtin(
+async def test_downloaded_optional_model_remains_distinct_from_old_local_builtin(
     monkeypatch, tmp_path
 ):
     from types import SimpleNamespace
@@ -421,13 +469,14 @@ async def test_downloaded_optional_model_takes_precedence_over_old_local_builtin
     )
     response = await router.get_pngtuber_models()
     models = json.loads(response.body)["models"]
-    assert len(models) == 1 and models[0]["location"] == "user"
-    assert models[0]["pngtuber"]["idle_image"].startswith("/user_pngtuber/")
+    assert len(models) == 2
+    user_model = next(model for model in models if model["location"] == "user")
+    assert user_model["pngtuber"]["idle_image"].startswith("/user_pngtuber/")
 
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("marker,has_config", [("matching", True), ("matching", False), ("wrong", True), ("wrong", False), ("missing", True), ("missing", False), ("uppercase", True)])
-async def test_model_list_agrees_with_status_before_hiding_builtin(monkeypatch, tmp_path, marker, has_config):
+async def test_model_list_preserves_builtin_independently_of_optional_status(monkeypatch, tmp_path, marker, has_config):
     from types import SimpleNamespace
     from main_routers import pngtuber_router as router
 
@@ -457,7 +506,7 @@ async def test_model_list_agrees_with_status_before_hiding_builtin(monkeypatch, 
     assert status["installed"] is True
     selected = [model for model in models if model["folder"] == status["installed_folder"]]
     assert len(selected) == 1 and selected[0]["location"] == status["installed_location"]
-    assert (any(model["location"] == "builtin" for model in models)) is (not valid_user)
+    assert any(model["location"] == "builtin" for model in models)
     assert user.is_dir(), "listing must not delete or repair user files"
 
 
@@ -759,7 +808,7 @@ async def test_model_list_and_download_validation_run_off_event_loop(tmp_path, m
     monkeypatch.setattr(router,"_validate_local_mutation_request",lambda *a,**kw:None)
     await router.get_pngtuber_models()
     assert (await router.download_optional_pngtuber("test",None))["model"] == {"id":"test"}
-    assert len(calls) == 4 and all(identity != main_thread for identity in calls)
+    assert len(calls) == 2 and all(identity != main_thread for identity in calls)
 
 
 @pytest.mark.parametrize("value", [None, [], "invalid", 42])

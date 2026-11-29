@@ -37,6 +37,7 @@ import sys
 import uuid
 import asyncio
 import time
+from contextlib import nullcontext
 
 from utils.conversation_settings_constants import (
     normalize_independent_asr_provider_preference_handshake,
@@ -93,7 +94,7 @@ async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previo
             remaining = 500 - (time.monotonic() * 1000 - previous.get("sent_at", float("-inf")))
             if remaining > 0:
                 await asyncio.sleep(remaining / 1000)
-            async with manager.websocket_lock:
+            async with (getattr(manager, "websocket_lock", None) or nullcontext()):
                 timestamp = previous.get("pending")
                 now = time.time() * 1000
                 if (manager.websocket is not websocket or timestamp is None
@@ -124,7 +125,7 @@ async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_nam
             or not now - 5000 <= timestamp <= now
             or timestamp <= max(previous.get("timestamp", 0), previous.get("pending", 0))):
         return
-    async with manager.websocket_lock:
+    async with (getattr(manager, "websocket_lock", None) or nullcontext()):
         now = time.time() * 1000
         if manager.websocket is not websocket or not now - 5000 <= timestamp <= now:
             return

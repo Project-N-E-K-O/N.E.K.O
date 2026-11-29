@@ -2668,3 +2668,29 @@ async def test_remaining_disconnect_cancels_delayed_input_tail(monkeypatch):
     _install_protocol_endpoint(monkeypatch,manager=manager,websocket=socket)
     await websocket_router.websocket_endpoint(socket,"Lan")
     assert not [task for task in asyncio.all_tasks() if task.get_coro().__name__=="_flush_reviewed_input_activity"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("replaced", [False, True])
+async def test_optional_review_input_activity_without_initialized_lock(monkeypatch, replaced):
+    from types import SimpleNamespace
+    socket = _EventWebSocket([])
+    manager = SimpleNamespace(websocket=object() if replaced else socket, websocket_lock=None)
+    patch_module_clock(monkeypatch, websocket_router, time=lambda: 1000, monotonic=lambda: 1000)
+    await websocket_router._relay_reviewed_input_activity(socket, manager,
+        {"lanlan_name": "Lan", "timestamp": 1000000}, "Lan", {})
+    assert len(socket.sent_text) == (0 if replaced else 1)
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end", ["send", "replaced", "expired"])
+async def test_optional_review_input_tail_without_initialized_lock(monkeypatch, end):
+    from types import SimpleNamespace
+    socket = _EventWebSocket([])
+    manager = SimpleNamespace(websocket=object() if end == "replaced" else socket, websocket_lock=None)
+    patch_module_clock(monkeypatch, websocket_router,
+                       time=lambda: 1006 if end == "expired" else 1000, monotonic=lambda: 1000)
+    previous = {"pending": 1000000}
+    await websocket_router._flush_reviewed_input_activity(socket, manager, "Lan", previous)
+    assert len(socket.sent_text) == (1 if end == "send" else 0)
+    assert "pending" not in previous
