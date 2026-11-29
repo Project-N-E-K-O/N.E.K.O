@@ -486,7 +486,7 @@ async def _on_board(ledger: Ledger, **more: Any) -> list[str]:
 
 
 async def test_a_dismissed_task_agent_is_off_the_board_and_is_not_the_one_its_project_is_shown_with(ledger):
-    earlier = await _member(ledger, "Shop/earlier")
+    await _member(ledger, "Shop/earlier")
     ledger.clock.now += 10 * DAY
     later = await _member(ledger, "Shop/later")
     loose = await ledger.create_session(name="weather", lanlan_name="Lan", kind="single")
