@@ -70,7 +70,7 @@ from nekopower.host.task_agents import (
 )
 from nekopower.host.gateway import CapabilityGateway
 from nekopower.host.leases import ActivityListener, BuiltinLeases
-from nekopower.host.ledger import ENDED_STATUSES, PRESET_OF_KIND, Commission, Ledger, Listener
+from nekopower.host.ledger import ENDED_STATUSES, PRESET_OF_KIND, PROJECT_KINDS, Commission, Ledger, Listener
 from nekopower.host.model_capabilities import ModelCapabilityStore
 from nekopower.host.orchestrator import WORKING_PRESET
 from nekopower.host.outbox import OutboxSender, SendReport
@@ -1673,18 +1673,35 @@ class NekoPowerHost:
         async with self._project_lock:
             return await self.task_agents.change_duty(session_id, preset, by="user")
 
+    async def set_model(self, session_id: str, slot: str | None) -> dict[str, Any]:
+        """Set which model one task agent is sent to, as the user asks, or take that away (``slot`` None).
+
+        For a project's leader, a member of a project and a task agent
+        of one commission. ``slot`` is one of ``role_models()["slots"]``.
+        It is sent there from its next start, whatever preset it has or
+        is given later, until the user takes the setting away; then it
+        goes by its preset again. See ``TaskAgentManager.set_model`` for
+        what is returned and raised.
+        """
+        self._first_use()
+        return await self.task_agents.set_model(session_id, slot)
+
     async def dismiss(self, session_id: str) -> dict[str, Any]:
         """Dismiss a task agent, as the user asks: it takes no work until the user recalls it.
 
-        For a member of a project and a task agent of one commission,
-        by the session it works in. Nothing of it is removed: what was
-        said in it, where it worked and what it did stay on record, and
-        it is found in ``library()``. Nothing is stopped for it either.
+        For a project's leader, a member of a project and a task agent
+        of one commission, by the session it works in. Nothing of it is
+        removed: what was said in it, where it worked and what it did
+        stay on record, and it is found in ``library()``. Nothing is
+        stopped for it either. A project whose leader is dismissed has
+        none from then on: its commissions go to its members, and no
+        rule of the host gives it another (``Families``); the user
+        recalls it, or has one made.
 
         Returns ``{"session_id", "agent_id", "changed", "dismissed_at"}``;
         ``changed`` is False for one that was dismissed already. Raises
         ``LookupError`` for a session that is not on record, and
-        ``ValueError`` with a code: ``not_dismissable`` (a leader, a task
+        ``ValueError`` with a code: ``not_dismissable`` (a task
         agent another one started, a copy, or a session its task agent
         works in no longer), ``at_work`` (a commission is under way in
         it or in a copy of its session: stopped first, or waited for)
@@ -1717,7 +1734,10 @@ class NekoPowerHost:
         members as a new one of its preset would (``open_member``). Its
         name, its card and its preset go with it; the model it is sent
         to is settled anew. The session it had stays on record, read
-        only.
+        only. A leader the user dismissed is recalled to lead its
+        project again, and nowhere else: by the same rule in the
+        session it has or in a new one, and not while the project has
+        another leader by now.
 
         Returns ``{"session_id", "agent_id", "was", "project",
         "changed", "anew"}``: the session it works in from here on,
@@ -1725,8 +1745,10 @@ class NekoPowerHost:
         False for one that takes work as it stands. Raises
         ``LookupError`` for a session, or a project, that is not on
         record (the project's name is the error's then) and
-        ``ValueError`` with a code: ``not_recallable`` (its kind, or a
-        session its task agent works in no longer), ``project_archived``
+        ``ValueError`` with a code: ``not_recallable`` (its kind, a
+        session its task agent works in no longer, or a leader that is
+        to go to another project), ``leader_there`` (the project it
+        led has another leader by now), ``project_archived``
         (the project it was a member of is, and none is named),
         ``too_many_members`` (``PROJECT_MEMBERS_MAX``), ``bad_preset``
         (the other project has no preset of its name that can be used)
@@ -1736,7 +1758,7 @@ class NekoPowerHost:
         under way in a copy of the one it has).
         """
         from config.nekopower_settings import PROJECT_MEMBERS_MAX, SESSION_SINGLE_LIFETIME_DAYS
-        from nekopower.host.ledger import SHELVED_KINDS
+        from nekopower.host.ledger import AGENT_KINDS
 
         self._first_use()
         if project is not None and (not isinstance(project, str) or not project.strip() or project == DEFAULT_PROJECT):
@@ -1746,7 +1768,11 @@ class NekoPowerHost:
             if kept is None:
                 raise LookupError(session_id)
             agent = await self.ledger.agent_of(kept.id)
-            if kept.kind not in SHELVED_KINDS or agent is None or agent.session_id != kept.id:
+            if kept.kind not in AGENT_KINDS or agent is None or agent.session_id != kept.id:
+                raise ValueError("not_recallable")
+            leads = kept.kind == "project"
+            if leads and project is not None and project != kept.project:
+                # A leader leads its own project or none: what leads another is that one's to say.
                 raise ValueError("not_recallable")
             if not await self.ledger.shelved(kept):
                 # It takes work as it stands: nothing to recall, wherever it was to go.
@@ -1754,7 +1780,7 @@ class NekoPowerHost:
                     "session_id": kept.id, "agent_id": agent.id, "was": kept.id, "project": kept.project,
                     "changed": False, "anew": False,
                 }
-            here = kept.project if kept.kind == "line" else None
+            here = kept.project if kept.kind in PROJECT_KINDS else None
             moving = project is not None and project != here
             member_of = project if moving else here
             workdir, seat = kept.workdir, kept.seat
@@ -1767,6 +1793,7 @@ class NekoPowerHost:
                     if moving:
                         raise LookupError(member_of)
                     raise ValueError("project_archived")
+            if member_of is not None and not leads:
                 taking = [
                     member
                     for member in await self.ledger.members(kept.lanlan_name, member_of)
@@ -1819,7 +1846,8 @@ class NekoPowerHost:
                 if Path(found) != Path(kept.workdir):
                     workdir = str(found)
             into = (
-                {"kind": "line" if member_of is not None else "single", "project": member_of if member_of is not None else kept.project,
+                {"kind": kept.kind if leads else "line" if member_of is not None else "single",
+                 "project": member_of if member_of is not None else kept.project,
                  "workdir": workdir, "seat": seat, "parent_id": made_by}
                 if anew
                 else None

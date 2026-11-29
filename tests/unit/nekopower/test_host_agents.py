@@ -179,18 +179,19 @@ async def test_idle_for_the_lifetime_it_is_shelved_and_recalled_it_counts_from_t
     assert await ledger.shelved(member) == "idle"
 
 
-async def test_a_leader_is_never_shelved_and_only_its_own_session_dismisses_or_recalls_a_task_agent(ledger):
+async def test_a_leader_is_not_shelved_for_being_out_of_use_and_only_its_own_session_dismisses_or_recalls_a_task_agent(ledger):
     leader = await ledger.create_session(name="Shop", lanlan_name="Lan", kind="project", project="Shop")
     child = await ledger.create_session(name="helper", lanlan_name="Lan", kind="child", parent_id=leader.id)
     ledger.clock.now += LIFETIME * 5
     assert await ledger.session_alive(leader) and await ledger.shelved(leader) == ""
     # Asked of its row as the board asks it, as well.
     assert (await ledger.agent_of(leader.id)).shelved(leader, ledger.clock.now, LIFETIME) == ""
-    for session in (leader, child):
-        with pytest.raises(ValueError, match="not_dismissable"):
-            await ledger.dismiss_agent(session.id)
-        with pytest.raises(ValueError, match="not_recallable"):
-            await ledger.recall_agent(session.id)
+    # (It takes work as it stands: there is nothing to recall. Dismissing one: ``test_host_staff.py``.)
+    assert (await ledger.recall_agent(leader.id))[2] is False
+    with pytest.raises(ValueError, match="not_dismissable"):
+        await ledger.dismiss_agent(child.id)
+    with pytest.raises(ValueError, match="not_recallable"):
+        await ledger.recall_agent(child.id)
     assert await ledger.dismiss_agent("nobody") == (None, None, False)
     assert await ledger.recall_agent("nobody") == (None, None, False)
 
@@ -649,9 +650,10 @@ async def test_what_is_not_recalled_and_why(hosts, tmp_path, monkeypatch):
         await host.recall("nobody")
     with pytest.raises(LookupError):
         await host.dismiss("nobody")
-    for refused, code in ((host.recall, "not_recallable"), (host.dismiss, "not_dismissable")):
-        with pytest.raises(ValueError, match=code):
-            await refused(leader)
+    # A leader takes work as it stands, and is not to lead another project (dismissing one: ``test_host_staff.py``).
+    assert (await host.recall(leader))["changed"] is False
+    with pytest.raises(ValueError, match="not_recallable"):
+        await host.recall(leader, "Blog")
 
     await host.dismiss(host.member)
     with pytest.raises(LookupError, match="No such project"):

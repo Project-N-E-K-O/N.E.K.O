@@ -1,0 +1,549 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Who works on a project, changed by the user and by its task agents.
+
+The user dismisses and recalls a project's leader like any task agent
+that lasts, and sets which model one task agent is sent to
+(``NekoPowerHost.dismiss``, ``recall``, ``set_model``).
+"""
+
+from __future__ import annotations
+
+import sqlite3
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+from fastapi import FastAPI
+
+from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+from config import nekopower_settings as settings
+from nekopower.host.ledger import Ledger
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+from tests.unit.nekopower.host_fakes import let_go, wait_status
+from tests.unit.nekopower.test_host_role_models import (
+    AGENT_SLOT,
+    OWN_SLOT,
+    PLAIN_SLOT,
+    SMALL_SLOT,
+    _default_slots,
+    _host,
+    _manager,
+    _own,
+    _write_slots,
+)
+
+pytestmark = pytest.mark.unit
+
+DAY = 86400.0
+LIFETIME = settings.SESSION_SINGLE_LIFETIME_DAYS * DAY
+TOKEN = "console-token"
+HEADERS = {TOKEN_HEADER: TOKEN}
+SMALL_TIER = {
+    "model": "small-model", "base_url": "http://small.test/v1", "api_key": "sk-small-0003",
+    "provider_type": "openai_compatible",
+}
+
+
+class Clock:
+    def __init__(self, now: float = 1_000_000.0) -> None:
+        self.now = now
+
+    def __call__(self) -> float:
+        return self.now
+
+
+@pytest.fixture
+async def ledger(tmp_path: Path) -> Any:
+    clock = Clock()
+    book = Ledger(tmp_path / "nekopower" / "ledger.db", clock=clock)
+    book.clock = clock  # type: ignore[attr-defined]
+    yield book
+    await book.close()
+
+
+@pytest.fixture
+async def hosts() -> Any:
+    made: list[Any] = []
+    yield made
+    for host in made:
+        await host.shutdown()
+
+
+async def _leader(ledger: Ledger, project: str = "Shop", **values: Any) -> Any:
+    return (await ledger.project_session("Lan", project, **values))[0]
+
+
+async def _member(ledger: Ledger, name: str = "Shop/worker", project: str = "Shop", **values: Any) -> Any:
+    return await ledger.create_session(name=name, lanlan_name="Lan", kind="line", project=project, **values)
+
+
+async def _job(ledger: Ledger, session: Any, title: str = "fix the cart", status: str = "done") -> Any:
+    commission, _ = await ledger.create(
+        lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch", route="task_agent",
+        project=session.project, session_id=session.id, status="queued",
+    )
+    if status != "queued":
+        await ledger.transition(commission.id, "working")
+    if status not in ("queued", "working"):
+        await ledger.transition(commission.id, status, result_summary=f"{title}: {status}")
+    return await ledger.get(commission.id)
+
+
+async def _on_board(ledger: Ledger, **more: Any) -> list[str]:
+    now = ledger.clock.now  # type: ignore[attr-defined]
+    rows = await ledger.board_rows(
+        recent_since=now - 3 * DAY, child_since=now - DAY, day_start=now - DAY, loose_max=20, children_max=5,
+        events_each=5, **more,
+    )
+    return [session.id for session in rows.sessions]
+
+
+def _report(summary: str = "done") -> list[Any]:
+    return [call("report", {"status": "ready", "summary": summary}), finish("tool_calls")]
+
+
+# -- a project's leader, dismissed and recalled ------------------------------
+
+
+async def test_a_dismissed_leader_leads_nothing_and_its_project_is_one_without_a_leader(ledger):
+    leader = await _leader(ledger)
+    member = await _member(ledger)
+    assert (await ledger.lead_session("Lan", "Shop")).id == leader.id
+    assert await ledger.leaders("Lan") == {"Shop": leader.id}
+
+    session, agent, changed = await ledger.dismiss_agent(leader.id, by="user")
+    assert (session.id, changed) == (leader.id, True) and agent.dismissed_at == ledger.clock.now
+    assert await ledger.lead_session("Lan", "Shop") is None
+    assert await ledger.leaders("Lan") == {}
+    assert not await ledger.session_alive(leader) and not await ledger.goes_on_in(leader.id)
+    assert await ledger.shelved(leader) == "dismissed"
+    # Off the board, and in the library of its project (not among those of no project).
+    assert await _on_board(ledger) == [member.id]
+    rows, total = await ledger.library(lanlan_name="Lan", project="Shop")
+    assert total == 1 and [(row.session.id, row.shelved) for row in rows] == [(leader.id, "dismissed")]
+    assert (await ledger.library(lanlan_name="Lan", loose=True))[1] == 0
+    # Its members are as they were.
+    assert await ledger.session_alive(member)
+    # Dismissed twice, it stands as it does.
+    assert (await ledger.dismiss_agent(leader.id))[2] is False
+
+
+async def test_a_leader_long_out_of_use_is_in_no_library_and_leads_all_the_same(ledger):
+    leader = await _leader(ledger)
+    ledger.clock.now += LIFETIME * 3
+    assert (await ledger.library(lanlan_name="Lan", project="Shop"))[1] == 0
+    assert (await ledger.library(lanlan_name="Lan"))[1] == 0
+    assert (await ledger.lead_session("Lan", "Shop")).id == leader.id
+    assert await _on_board(ledger) == [leader.id]
+
+
+@pytest.mark.parametrize("status", ["queued", "working", "waiting_user"])
+async def test_a_leader_with_a_commission_under_way_is_not_dismissed(ledger, status):
+    leader = await _leader(ledger)
+    commission = await _job(ledger, leader, status="working" if status == "waiting_user" else status)
+    if status == "waiting_user":
+        await ledger.transition(commission.id, "waiting_user")
+    with pytest.raises(ValueError, match="at_work"):
+        await ledger.dismiss_agent(leader.id)
+    assert (await ledger.lead_session("Lan", "Shop")).id == leader.id
+
+
+async def test_a_recalled_leader_leads_its_project_again(ledger):
+    leader = await _leader(ledger)
+    await ledger.dismiss_agent(leader.id)
+    session, agent, changed = await ledger.recall_agent(leader.id)
+    assert (session.id, changed, agent.dismissed_at) == (leader.id, True, None)
+    assert (await ledger.lead_session("Lan", "Shop")).id == leader.id
+    assert await ledger.session_alive(leader) and await _on_board(ledger) == [leader.id]
+
+
+async def test_a_leader_is_not_recalled_beside_the_one_its_project_has_by_now(ledger):
+    first = await _leader(ledger)
+    await ledger.dismiss_agent(first.id)
+    # The project gets another: the dismissed one is none (``project_session``).
+    second, made = await ledger.project_session("Lan", "Shop")
+    assert made and second.id != first.id and second.kind == "project" and second.name != first.name
+    assert (await ledger.lead_session("Lan", "Shop")).id == second.id
+    assert await ledger.leaders("Lan") == {"Shop": second.id}
+    with pytest.raises(ValueError, match="leader_there"):
+        await ledger.recall_agent(first.id)
+    with pytest.raises(ValueError, match="leader_there"):
+        await ledger.recall_agent(first.id, into={"kind": "project", "project": "Shop"})
+    # Once that one is dismissed in its turn, the first leads again.
+    await ledger.dismiss_agent(second.id)
+    assert (await ledger.recall_agent(first.id))[2] is True
+    assert (await ledger.lead_session("Lan", "Shop")).id == first.id
+    with pytest.raises(ValueError, match="leader_there"):
+        await ledger.recall_agent(second.id)
+
+
+async def test_a_leader_is_recalled_to_lead_its_own_project_and_no_member_is_recalled_as_a_leader(ledger):
+    leader = await _leader(ledger)
+    member = await _member(ledger)
+    for session in (leader, member):
+        await ledger.dismiss_agent(session.id)
+    for into in ({"kind": "line", "project": "Shop"}, {"kind": "project", "project": "Blog"}, {"kind": "single"}):
+        with pytest.raises(ValueError, match="not_recallable"):
+            await ledger.recall_agent(leader.id, into=into)
+    with pytest.raises(ValueError, match="not_recallable"):
+        await ledger.recall_agent(member.id, into={"kind": "project", "project": "Shop"})
+    # Into a new session of its own project: that one leads, and the one it had is its past.
+    made, agent, changed = await ledger.recall_agent(leader.id, into={"kind": "project", "project": "Shop"})
+    assert changed and made.id != leader.id and (made.kind, made.project, made.name) == ("project", "Shop", leader.name)
+    assert agent.session_id == made.id
+    assert (await ledger.lead_session("Lan", "Shop")).id == made.id
+    assert not await ledger.session_alive(await ledger.get_session(leader.id))
+    assert (await ledger.get_session(leader.id)).name == f"{leader.name} (past)"
+
+
+async def test_a_commission_given_to_the_leader_of_a_project_whose_leader_was_dismissed_gets_another(ledger):
+    # (Whoever gives a commission to a leader has looked for one first: ``Families``. This is what
+    # the ledger does with it all the same: the dismissed one is given nothing.)
+    first = await _leader(ledger)
+    await ledger.dismiss_agent(first.id)
+    commission, _ = await ledger.create(
+        lanlan_name="Lan", title="next", dispatch_text="next", source="dispatch", route="task_agent", project="Shop",
+        status="queued",
+    )
+    _, session = await ledger.give_session(commission.id, kind="project", name="Shop")
+    assert session.id != first.id and session.kind == "project"
+
+
+async def test_the_user_dismisses_and_recalls_a_leader_and_its_members_take_the_work_meanwhile(hosts, tmp_path):
+    llm = ScriptedLLM([_report("the cart adds up")])
+    host = _host(hosts, tmp_path, lambda spec: llm, None)
+    workdir = tmp_path / "shop"
+    workdir.mkdir()
+    opened = await host.open_session("Lan", "Shop site", preset="general", workdir=str(workdir))
+    member = opened["session_id"]
+    leader = (await host.derive_leader("Shop site", "Lan"))["session_id"]
+
+    dismissed = await host.dismiss(leader)
+    assert dismissed["changed"] and dismissed["session_id"] == leader
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+    listed = await host.library(project="Shop site")
+    assert [item["session_id"] for item in listed["familiars"]] == [leader]
+    board = await host.board(project="Shop site")
+    assert [card["id"] for card in board["projects"][0]["members"]] == [member]
+
+    # What comes for the project goes to its member, and no leader is made for it.
+    receipt = await host.dispatch("Fix the cart of the Shop site", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    done = await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    assert done.session_id == member
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+
+    recalled = await host.recall(leader)
+    assert (recalled["changed"], recalled["anew"], recalled["session_id"]) == (True, False, leader)
+    assert (await host.ledger.lead_session("Lan", "Shop site")).id == leader
+    # Not into another project, shelved or not.
+    await host.dismiss(leader)
+    with pytest.raises(ValueError, match="not_recallable"):
+        await host.recall(leader, "Blog")
+
+
+async def test_a_leader_recalled_long_after_it_was_last_in_use_leads_in_a_new_session(hosts, tmp_path):
+    host = _host(hosts, tmp_path, lambda spec: ScriptedLLM([]), None)
+    workdir = tmp_path / "shop"
+    workdir.mkdir()
+    await host.open_session("Lan", "Shop site", preset="general", workdir=str(workdir))
+    leader = (await host.derive_leader("Shop site", "Lan"))["session_id"]
+    await host.dismiss(leader)
+    await host.ledger.run(
+        lambda conn: conn.execute("UPDATE sessions SET last_active_at = last_active_at - ? WHERE id = ?", (LIFETIME, leader))
+    )
+    recalled = await host.recall(leader)
+    assert recalled["changed"] and recalled["anew"] and recalled["session_id"] != leader
+    now = await host.ledger.get_session(recalled["session_id"])
+    assert (now.kind, now.project, now.preset) == ("project", "Shop site", "boss")
+    assert (await host.ledger.lead_session("Lan", "Shop site")).id == now.id
+    # A project that got another leader meanwhile keeps that one.
+    await host.dismiss(now.id)
+    other = (await host.derive_leader("Shop site", "Lan"))["session_id"]
+    assert other not in (leader, now.id)
+    with pytest.raises(ValueError, match="leader_there"):
+        await host.recall(now.id)
+
+
+async def test_the_routes_dismiss_and_recall_a_leader_and_say_why_not(hosts, tmp_path):
+    host = _host(hosts, tmp_path, lambda spec: ScriptedLLM([]), None)
+    workdir = tmp_path / "shop"
+    workdir.mkdir()
+    await host.open_session("Lan", "Shop site", preset="general", workdir=str(workdir))
+    leader = (await host.derive_leader("Shop site", "Lan"))["session_id"]
+
+    async def get_host() -> Any:
+        return host
+
+    app = FastAPI()
+    app.include_router(build_console_router(get_host, lambda: TOKEN))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
+
+        async def post(path: str, payload: Any = None) -> tuple[int, Any]:
+            answer = await client.post(f"/console/familiars/{path}", headers=HEADERS, json=payload)
+            body = answer.json()
+            return answer.status_code, body.get("detail", {}).get("code") if answer.status_code != 200 else body
+
+        at_work = await _job(host.ledger, await host.ledger.get_session(leader), status="working")
+        assert await post(f"{leader}/dismiss") == (409, "at_work")
+        await host.ledger.transition(at_work.id, "done")
+        status, body = await post(f"{leader}/dismiss")
+        assert status == 200 and body["changed"] is True
+        listed = (await client.get("/console/library", headers=HEADERS, params={"project": "Shop site"})).json()
+        assert [item["session_id"] for item in listed["familiars"]] == [leader]
+        assert listed["familiars"][0]["kind"] == "project"
+        other = (await host.derive_leader("Shop site", "Lan"))["session_id"]
+        assert await post(f"{leader}/recall", {}) == (409, "leader_there")
+        assert (await post(f"{other}/dismiss"))[0] == 200
+        status, body = await post(f"{leader}/recall", {})
+        assert status == 200 and (body["changed"], body["session_id"]) == (True, leader)
+
+
+# -- which model one task agent is sent to -----------------------------------
+
+
+async def test_a_ledger_of_the_build_before_is_given_the_column_for_the_model_the_user_sets(tmp_path):
+    path = tmp_path / "ledger.db"
+    before = Ledger(path)
+    member = await before.create_session(name="Shop/worker", lanlan_name="Lan", kind="line", project="Shop")
+    await before.close()
+    # As the build before this one left it: without the column, and with the version it wrote.
+    conn = sqlite3.connect(path)
+    conn.execute("ALTER TABLE sessions DROP COLUMN model_set")
+    conn.execute("PRAGMA user_version=11")
+    conn.commit()
+    conn.close()
+    for _ in range(2):  # opened again, nothing is left to do
+        after = Ledger(path)
+        kept = await after.get_session(member.id)
+        assert kept.model_set == "" and kept.agent_id == member.id
+        assert await after.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0]) == 12
+        await after.close()
+    again = Ledger(path)
+    assert (await again.set_model(member.id, "slot_x"))[0].model_set == "slot_x"
+    await again.close()
+
+
+async def test_the_model_set_for_one_task_agent_is_on_its_row_and_on_record_with_it(ledger):
+    member = await _member(ledger)
+    columns = {"model_slot": "slot_x", "model_name": "own-model", "model_ident": "ident-own", "model_free": 0,
+               "model_fallback": "", "model_tier": ""}
+    kept, was = await ledger.set_model(member.id, "slot_x", was="", **columns)
+    assert was == "" and (kept.model_set, kept.model_slot, kept.model_name) == ("slot_x", "slot_x", "own-model")
+    # Set to the same again, nothing is written; read a while before, it is said so.
+    assert (await ledger.set_model(member.id, "slot_x"))[0].model_set == "slot_x"
+    with pytest.raises(ValueError, match="changed_meanwhile"):
+        await ledger.set_model(member.id, "slot_y", was="")
+    # A model chosen before the user set this one is not written over it.
+    assert not await ledger.keep_model(member.id, member.preset, model_name="agent-model", model_ident="ident-agent")
+    assert (await ledger.get_session(member.id)).model_name == "own-model"
+    assert await ledger.keep_model(member.id, member.preset, model_set="slot_x", model_fallback="slot_changed")
+    # Taken away again.
+    kept, was = await ledger.set_model(member.id, "", was="slot_x", model_slot="", model_name="agent-model", model_ident="ident-agent")
+    assert was == "slot_x" and (kept.model_set, kept.model_name) == ("", "agent-model")
+    record = await ledger.resume(member.id)
+    assert [(event["kind"], event["detail"]["to"]) for event in record["events"]] == [("model_set", ""), ("model_set", "slot_x")]
+    assert await ledger.set_model("nobody", "slot_x") == (None, "")
+
+
+async def test_where_a_started_task_agent_last_ran_is_kept_when_the_user_sets_it_another_model(ledger):
+    member = await _member(ledger, session_dir="somewhere")
+    await ledger.keep_model(member.id, member.preset, model_name="agent-model", model_ident="ident-agent")
+    kept, _ = await ledger.set_model(member.id, "slot_x", model_slot="slot_x", model_name="own", model_ident="ident-own")
+    assert kept.model_was == "ident-agent"
+    # Until a start sends it there.
+    await ledger.model_ran(member.id, "ident-own")
+    assert (await ledger.get_session(member.id)).model_was == ""
+
+
+async def test_which_task_agents_a_model_is_set_for(ledger):
+    leader = await _leader(ledger)
+    member = await _member(ledger)
+    loose = await ledger.create_session(name="loose", lanlan_name="Lan", kind="single")
+    child = await ledger.create_session(name="helper", lanlan_name="Lan", kind="child", parent_id=member.id)
+    copy = await ledger.create_session(name="copy", lanlan_name="Lan", kind="fork", forked_from=member.id)
+    for session in (leader, member, loose):
+        assert (await ledger.set_model(session.id, "slot_x"))[0].model_set == "slot_x"
+    for session in (child, copy):
+        with pytest.raises(ValueError, match="not_settable"):
+            await ledger.set_model(session.id, "slot_x")
+    # Not for one that takes no work any more, nor for a session its task agent left.
+    await ledger.dismiss_agent(member.id)
+    with pytest.raises(ValueError, match="ended"):
+        await ledger.set_model(member.id, "slot_y")
+    made, _, _ = await ledger.recall_agent(member.id, into={"kind": "line", "project": "Blog"})
+    with pytest.raises(ValueError, match="ended"):
+        await ledger.set_model(member.id, "slot_y")
+    # What the user set goes with it into the session it is recalled into.
+    assert made.model_set == "slot_x"
+    # Nobody who makes a session says what the user set for it.
+    with pytest.raises(ValueError, match="unknown session fields"):
+        await ledger.create_session(name="another", lanlan_name="Lan", kind="line", project="Shop", model_set="slot_x")
+
+
+async def _shop(hosts: list[Any], tmp_path: Path, llm: Any = None, **tiers: Any) -> tuple[Any, Any, str]:
+    manager = _manager(tmp_path, _default_slots(), **tiers)
+    talks_to = llm if llm is not None else ScriptedLLM([])
+    host = _host(hosts, tmp_path, lambda spec: talks_to, manager)
+    workdir = tmp_path / "shop"
+    workdir.mkdir()
+    opened = await host.open_session("Lan", "Shop site", preset="general", workdir=str(workdir))
+    return host, manager, opened["session_id"]
+
+
+async def test_one_task_agent_set_to_a_model_is_sent_there_whatever_its_preset_and_back_when_that_is_taken_away(
+    hosts, tmp_path
+):
+    host, _manager_, member = await _shop(hosts, tmp_path, agent_small=SMALL_TIER)
+    before = await host.ledger.get_session(member)
+    assert (before.model_slot, before.model_name, before.model_set) == (AGENT_SLOT, "agent-model", "")
+
+    answer = await host.set_model(member, OWN_SLOT)
+    assert answer == {
+        "session_id": member, "model_set": OWN_SLOT, "was": None, "model": "own-model", "changed": True, "at_work": False,
+    }
+    now = await host.ledger.get_session(member)
+    assert (now.model_slot, now.model_name, now.model_set) == (OWN_SLOT, "own-model", OWN_SLOT)
+    assert (await host.task_agents.session_model(now)).config["model"] == "own-model"
+    card = (await host.board(project="Shop site"))["projects"][0]["members"][0]
+    assert (card["model"], card["model_set"]) == ("own-model", OWN_SLOT)
+
+    # Its preset is changed: the model it is sent to is not.
+    await host.set_role_model("planner", SMALL_SLOT)
+    changed = await host.change_duty(member, "planner")
+    assert changed["changed"]
+    now = await host.ledger.get_session(member)
+    assert (now.preset, now.model_slot, now.model_name, now.model_set) == ("planner", OWN_SLOT, "own-model", OWN_SLOT)
+
+    # Taken away, it goes by the preset it has now.
+    answer = await host.set_model(member, None)
+    assert (answer["model_set"], answer["was"], answer["changed"]) == (None, OWN_SLOT, True)
+    now = await host.ledger.get_session(member)
+    assert (now.model_slot, now.model_set) == (SMALL_SLOT, "")
+    # And from here on a change of its preset takes the model along again.
+    await host.change_duty(member, "general")
+    assert (await host.ledger.get_session(member)).model_slot == AGENT_SLOT
+
+
+async def test_a_slot_that_will_not_do_is_not_set_and_nothing_is_written(hosts, tmp_path):
+    host, _manager_, member = await _shop(hosts, tmp_path)
+    for value, code in ((PLAIN_SLOT, "capability_missing"), ("slot_" + "9" * 32, "slot_not_found"), ("  ", "bad_value")):
+        with pytest.raises(ValueError, match=code):
+            await host.set_model(member, value)
+    with pytest.raises(LookupError):
+        await host.set_model("nobody", OWN_SLOT)
+    assert (await host.ledger.get_session(member)).model_set == ""
+    # Without slots there is none to set it to.
+    bare = _host(hosts, tmp_path / "bare", lambda spec: ScriptedLLM([]), None)
+    (tmp_path / "bare-files").mkdir()
+    opened = await bare.open_session("Lan", "Blog", preset="general", workdir=str(tmp_path / "bare-files"))
+    with pytest.raises(ValueError, match="no_slots"):
+        await bare.set_model(opened["session_id"], OWN_SLOT)
+
+
+async def test_a_task_agent_set_to_a_slot_that_breaks_goes_on_with_its_presets_default_and_keeps_what_was_set(
+    hosts, tmp_path
+):
+    llm = ScriptedLLM([_report("first"), _report("second")])
+    host, manager, member = await _shop(hosts, tmp_path, llm)
+    await host.set_model(member, OWN_SLOT)
+    # The slot is removed from the panel.
+    slots = _default_slots()
+    del slots[OWN_SLOT]
+    _write_slots(manager, slots)
+    receipt = await host.dispatch("Fix the cart of the Shop site", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    now = await host.ledger.get_session(member)
+    assert (now.model_slot, now.model_name, now.model_fallback, now.model_set) == (
+        AGENT_SLOT, "agent-model", "slot_not_found", OWN_SLOT,
+    )
+    card = (await host.board(project="Shop site"))["projects"][0]["members"][0]
+    assert (card["model_fallback"], card["model_set"]) == ("slot_not_found", OWN_SLOT)
+
+
+async def test_what_the_user_set_goes_with_a_task_agent_into_the_project_it_is_recalled_into(hosts, tmp_path):
+    host, _manager_, member = await _shop(hosts, tmp_path)
+    (tmp_path / "blog").mkdir()
+    await host.open_session("Lan", "Blog", preset="scout", workdir=str(tmp_path / "blog"))
+    await host.set_model(member, OWN_SLOT)
+    await host.dismiss(member)
+    recalled = await host.recall(member, "Blog")
+    now = await host.ledger.get_session(recalled["session_id"])
+    assert recalled["anew"] and (now.project, now.model_set, now.model_slot, now.model_name) == (
+        "Blog", OWN_SLOT, OWN_SLOT, "own-model",
+    )
+
+
+async def test_a_run_under_way_goes_on_with_the_model_it_was_opened_with_and_the_next_is_sent_to_the_one_set(
+    hosts, tmp_path
+):
+    opened_with: list[str] = []
+
+    class Talks(ScriptedLLM):
+        pass
+
+    llm = Talks([_report("first"), _report("second")])
+    manager = _manager(tmp_path, _default_slots())
+
+    def pick(spec: Any) -> Any:
+        opened_with.append(spec.model.model)
+        return llm
+
+    host = _host(hosts, tmp_path, pick, manager)
+    workdir = tmp_path / "shop"
+    workdir.mkdir()
+    member = (await host.open_session("Lan", "Shop site", preset="general", workdir=str(workdir)))["session_id"]
+    for text in ("Fix the cart of the Shop site", "Fix the footer of the Shop site"):
+        receipt = await host.dispatch(text, lanlan_name="Lan", lang="en")
+        await host.brain.settle()
+        await wait_status(host, receipt.commission_id, "done")
+        await let_go(host)
+        if len(opened_with) == 1:
+            await host.set_model(member, OWN_SLOT)
+    assert opened_with == ["agent-model", "own-model"]
+    assert (await host.ledger.get_session(member)).model_was == ""
+
+
+async def test_the_route_sets_a_model_for_one_task_agent_and_says_why_not(hosts, tmp_path):
+    host, _manager_, member = await _shop(hosts, tmp_path)
+
+    async def get_host() -> Any:
+        return host
+
+    app = FastAPI()
+    app.include_router(build_console_router(get_host, lambda: TOKEN))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
+
+        async def post(path: str, payload: Any = None) -> tuple[int, Any]:
+            answer = await client.post(f"/console/familiars/{path}", headers=HEADERS, json=payload)
+            body = answer.json()
+            return answer.status_code, body.get("detail", {}).get("code") if answer.status_code != 200 else body
+
+        assert await post("nobody/model", {"slot": OWN_SLOT}) == (404, "no_familiar")
+        assert await post(f"{member}/model", {"slot": 3}) == (400, "bad_value")
+        assert await post(f"{member}/model", {"slot": PLAIN_SLOT}) == (400, "capability_missing")
+        status, body = await post(f"{member}/model", {"slot": OWN_SLOT})
+        assert status == 200 and (body["model_set"], body["model"], body["changed"]) == (OWN_SLOT, "own-model", True)
+        status, body = await post(f"{member}/model", {"slot": None})
+        assert status == 200 and (body["model_set"], body["was"]) == (None, OWN_SLOT)
+        await host.dismiss(member)
+        assert await post(f"{member}/model", {"slot": OWN_SLOT}) == (409, "ended")
+    # (Kept for the linter: slots a test above writes anew.)
+    assert _own().model == "own-model"

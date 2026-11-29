@@ -341,7 +341,23 @@ class BillingUsageMixin:
     async def _choose_model(
         self, kept: Session, *, record: bool, depth: int, use_setting: bool = True, fallback: str = ""
     ) -> Any:
-        """Return the model a session is settled on by its preset (``RoleModels.choose``)."""
+        """Return the model a session is settled on: the one the user set it to, else its preset's (``RoleModels.choose``).
+
+        What the user set for this one task agent (``Session.model_set``)
+        comes before what is set for its preset and before the preset's
+        default. Where that slot cannot be used, the preset's default
+        is, with why, as for a setting of the preset that cannot be.
+        """
+        from nekopower.host.role_models import SlotUnavailable, dataclass_replace
+
+        if use_setting and kept.model_set:
+            try:
+                return dataclass_replace(await self.role_models.slot(kept.model_set), fallback=fallback)
+            except SlotUnavailable as exc:
+                logger.info(
+                    "the model slot set for session %s cannot be used (%s); its preset's default is", kept.id, exc.code
+                )
+                use_setting, fallback = False, exc.code
 
         async def inherited() -> Any:
             # The session that started it; else, for one that no session
@@ -372,7 +388,8 @@ class BillingUsageMixin:
             try:
                 # As chosen for the preset it was read with: for one it has no longer, it is not
                 # written over what was settled for the one it has (``change_duty``).
-                await self._ledger.keep_model(kept.id, kept.preset, **choice.columns())
+                # Nor over what the user set for it since it was read (``set_model``).
+                await self._ledger.keep_model(kept.id, kept.preset, model_set=kept.model_set, **choice.columns())
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - a session settled before goes on; it is written the next time
@@ -408,12 +425,14 @@ class BillingUsageMixin:
         the model it was opened with, and the next start is sent to this
         one. Empty where it stays where it was: it is sent there
         already, or none can be told just now (the settings cannot be
-        read, no model is configured there). (Nothing sets the model of
-        one session by hand yet; one that was so set would keep it
-        here.)
+        read, no model is configured there), and for one the user set
+        a model for (``Session.model_set``): that one keeps it,
+        whatever preset it is given.
         """
         from nekopower.host.role_models import same_as_kept
 
+        if kept.model_set:
+            return {}
         try:
             choice = await self._choose_model(dataclasses.replace(kept, preset=preset), record=True, depth=0)
             if choice.ident and not same_as_kept(kept, choice):
@@ -423,6 +442,76 @@ class BillingUsageMixin:
         except Exception:  # noqa: BLE001 - it goes on with the model it has
             logger.warning("choosing the model of session %s as another preset failed", kept.id, exc_info=True)
         return {}
+
+    async def set_model(self, session_id: str, slot: str | None) -> dict[str, Any]:
+        """Set which model one task agent is sent to, as the user asks, or take that away (``slot`` None).
+
+        For a task agent that lasts (a project's leader, a member, one
+        of one commission), by the session it works in. ``slot`` is a
+        slot of the model panel that declares tool calling; without
+        one it goes by its preset again, as one that is just made of
+        that preset would. From its next start: a run under way goes
+        on with the model it was opened with (``at_work`` in the
+        answer). While one is set, a change of its preset leaves the
+        model alone (``_model_as``).
+
+        Returns ``{"session_id", "model_set", "was", "model", "changed",
+        "at_work"}``. Raises ``LookupError`` for a session that is not
+        on record and ``ValueError`` with a code: ``not_settable`` (its
+        kind), ``ended`` (it takes no work any more), ``no_slots``,
+        ``bad_value``, why the slot will not do (``slot_not_found``,
+        ``model_config_unreadable``, ``capability_missing``, ...), and
+        ``changed_meanwhile``.
+        """
+        from nekopower.host.ledger import AGENT_KINDS
+        from nekopower.host.role_models import REQUIRED_CAPABILITIES, SlotUnavailable
+
+        kept = await self._ledger.get_session(session_id)
+        if kept is None:
+            raise LookupError(session_id)
+        if kept.kind not in AGENT_KINDS:
+            raise ValueError("not_settable")
+        if not await self._ledger.session_alive(kept):
+            raise ValueError("ended")
+        wanted = ""
+        if slot is not None:
+            if not isinstance(slot, str) or not slot.strip():
+                raise ValueError("bad_value")
+            wanted = slot.strip()
+        at_work = self._held_by.get(kept.id) is not None
+        columns: dict[str, Any] = {}
+        if wanted:
+            roles = self.role_models
+            if roles.slots is None:
+                raise ValueError("no_slots")
+            try:
+                listed = await roles.slots.list()
+                found = next((item for item in listed if item.slot_id == wanted), None)
+                if found is None:
+                    raise ValueError("slot_not_found")
+                if not set(REQUIRED_CAPABILITIES) <= set(found.capabilities):
+                    raise ValueError("capability_missing")
+                # As it resolves now: one that cannot be used is not set.
+                columns = dict((await roles.slot(wanted)).columns())
+            except SlotUnavailable as exc:
+                raise ValueError(exc.code) from None
+        elif kept.model_set:
+            # Back to its preset: as one that is just made of it (its setting, else its default).
+            try:
+                choice = await self._choose_model(dataclasses.replace(kept, model_set=""), record=True, depth=0)
+                if choice.ident:
+                    columns = dict(choice.columns())
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - it goes on where it is sent, and is settled again when that cannot be used
+                logger.warning("choosing the model of session %s by its preset failed", kept.id, exc_info=True)
+        changed, was = await self._ledger.set_model(kept.id, wanted, was=kept.model_set, **columns)
+        if changed is None:
+            raise LookupError(session_id)
+        return {
+            "session_id": changed.id, "model_set": changed.model_set or None, "was": was or None,
+            "model": changed.model_name or None, "changed": changed.model_set != was, "at_work": at_work,
+        }
 
     async def settle_model(self, session: Session) -> None:
         """Settle the model of a session that was just made (``session_model``), unless it is settled.
