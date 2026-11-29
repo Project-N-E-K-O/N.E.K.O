@@ -3432,3 +3432,38 @@ test('remaining: once speech holds its last frame until real speech end but yiel
  m.playLayeredAnimation(4);await flushReviewed();m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredStateIndex,3);
  m.setSpeaking(false);await flushReviewed();assert.equal(m.layeredStateIndex,3);
 });
+
+
+for(const playback of ['once','loop'])test(`cloud six: explicit same-index ${playback} owns home without restarting speech clock`,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback=playback;m.setSpeaking(true);await flushReviewed();const start=m.layeredAnimationStart,old=m._trackedPlayback;
+ f.advance(500);m.playLayeredAnimation(5,{returnToDefaultAfterMs:0});await flushReviewed();assert.equal(m._trackedPlayback,old);assert.equal(m.layeredAnimationStart,start);assert.equal(m._trackedPlayback.reviewedSlot,null);assert.equal(m.layeredSlotHomeIndex,4);
+ m.setSpeaking(false);await flushReviewed();assert.equal(m.layeredStateIndex,4);assert.equal(m._reviewedHoldLast,true);
+});
+test('cloud six: speech adopts an already playing once track without resetting its clock',async t=>{
+ const f=closureFixture(t),m=f.m;m.playLayeredAnimation(5);await flushReviewed();const start=m.layeredAnimationStart;
+ f.advance(500);m.setSpeaking(true);await flushReviewed();assert.equal(m.layeredAnimationStart,start);assert.equal(m._trackedPlayback.reviewedSlot,m.layeredSlotStack().at(-1));assert.equal(m._trackedPlayback.reviewedSlot.kind,'talking');
+ f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredStateIndex,4);m.setSpeaking(false);await flushReviewed();assert.equal(m.layeredStateIndex,4);
+});
+for(const touch of [false,true])test(`cloud six: exhausted held ${touch?'pinch':'pointer'} restores released speech emotion home`,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[2].playback=m.layeredMetadata.tracked_animations[4].playback='loop';m.requestReviewedState(2,{emotion:'happy',returnToDefaultAfterMs:0});await flushReviewed();m.setSpeaking(true);await flushReviewed();
+ m.prepareReviewedEntry=index=>index===5?Promise.reject(Error('unavailable drag')):Promise.resolve([{image:{}}]);m[touch?'_touchZoomState':'_dragState']=touch?{changed:true}:{moved:true,pointerId:7};m.showDragImage();m.setSpeaking(false);await flushReviewed();
+ for(let i=0;i<2;i++){const at=m._reviewedRetry.at+1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();}
+ assert.equal(m.layeredStateIndex,2);assert.equal(m.currentEmotion,'happy');assert.equal(m._reviewedHoldLast,true);assert.equal(m._reviewedRetry,null);
+});
+for(const completes of [false,true])test(`cloud six: deferred speech arbitration after emotion clear respects independent success=${completes}`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';m.layeredMetadata.tracked_animations[2].playback=m.layeredMetadata.tracked_animations[4].playback='loop';m.requestReviewedState(2,{emotion:'happy',returnToDefaultAfterMs:0});await flushReviewed();m.setSpeaking(true);await flushReviewed();assert.equal(m.layeredStateIndex,2);
+ let release;m.prepareReviewedEntry=index=>index===5?new Promise(resolve=>release=resolve):Promise.resolve([{image:{}}]);m._dragState={moved:true,pointerId:7};m.showDragImage();m.clearEmotion();
+ if(completes){release([{image:{}}]);await flushReviewed();}await m.endDrag({pointerId:7});await flushReviewed();
+ assert.equal(m.layeredStateIndex,completes?5:4);if(!completes){assert.equal(m._trackedPlayback.reviewedSlot.kind,'talking');assert.equal(m.layeredSlotHomeIndex,0);release([{image:{}}]);await flushReviewed();m.setSpeaking(false);await flushReviewed();assert.equal(m.layeredStateIndex,0);}
+});
+
+test('cloud six: deferred slot reconciliation preserves an active click above speech',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.state_catalog[2].name='click';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setSpeaking(true);await flushReviewed();m.handleClick({target:null,preventDefault(){},stopPropagation(){}});await flushReviewed();
+ const owner=m._trackedPlayback.reviewedSlot,start=m.layeredAnimationStart;assert.equal(owner.kind,'click');
+ m._reviewedSlotNeedsSync=m.layeredMetadata;m.flushReviewedSlotSync();await flushReviewed();assert.equal(m.layeredStateIndex,2);assert.equal(m._trackedPlayback.reviewedSlot,owner);assert.equal(m.layeredAnimationStart,start);
+});
+test('cloud six: same-index slot requests retain speech ownership and original home',async t=>{
+ const f=closureFixture(t),m=f.m;m.setSpeaking(true);await flushReviewed();const slot=m._trackedPlayback.reviewedSlot,start=m.layeredAnimationStart;
+ m.requestReviewedState(4,{source:'slot:talking',reviewedSlot:slot});await flushReviewed();assert.equal(m._trackedPlayback.reviewedSlot,slot);assert.equal(m.layeredSlotHomeIndex,0);assert.equal(m.layeredAnimationStart,start);
+});

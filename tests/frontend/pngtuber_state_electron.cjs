@@ -46,7 +46,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 23 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 32 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -92,7 +92,11 @@ app.whenReady().then(async () => {
             m=await create('/fixture');m.config.state_priority='talking';m.layeredMetadata.tracked_animations[${talking}].playback=stage==='queued'?'once':'loop';m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking});
             let release,first=true;const gate=new Promise(r=>release=r),prepare=m.prepareReviewedEntry.bind(m);
             m.prepareReviewedEntry=async index=>{const entries=await prepare(index);if(index===${b}&&first){first=false;if(stage==='retry')throw Error('controlled cancelled drag retry');await gate;}return entries;};
-            const gesture=touch?{changed:true}:{moved:true,pointerId:7};m[touch?'_touchZoomState':'_dragState']=gesture;m.showDragImage();if(stage==='retry')await wait(()=>Boolean(m._reviewedRetry));
+            const gesture=touch?{changed:true}:{moved:true,pointerId:7};m[touch?'_touchZoomState':'_dragState']=gesture;
+            if(stage==='queued')m.layeredAnimationStart=performance.now();
+            m.showDragImage();
+            if(stage==='queued')check(m._reviewedQueued?.options?.source==='reviewed-drag'&&m._reviewedQueued.options.dragGesture===gesture,'drag did not enter its gesture queue');
+            if(stage==='retry')await wait(()=>Boolean(m._reviewedRetry));
             m.setSpeaking(false);if(touch)await m.endTouchZoom();else await m.endDrag({pointerId:7,screenX:0,screenY:0});release();
             if(stage==='queued')m.layeredAnimationStart=performance.now()-m._trackedPlayback.data.duration_ms-10;
             await wait(()=>m.layeredMetadata.reviewed_actions.groups.idle.includes(m.layeredStateIndex));check(!m._reviewedRetry&&!m._reviewedPreparing,'cancelled work survived');
@@ -125,9 +129,34 @@ app.whenReady().then(async () => {
         check(m.isSpeaking&&m.layeredStateIndex===${talking}&&m._trackedPlayback.reviewedSlot===speakingSlot,'once speech released before voice ended');
         m.setSpeaking(false);await wait(()=>m.layeredMetadata.reviewed_actions.groups.idle.includes(m.layeredStateIndex));results.push({onceSpeechHoldsUntilVoiceEnd:true});m.dispose();
 
+
+        for(const playback of ['once','loop']){
+            m=await create('/fixture');m.config.state_priority='talking';m.layeredMetadata.tracked_animations[${talking}].playback=playback;m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking});
+            const clock=m.layeredAnimationStart,body=m._trackedPlayback;m.playLayeredAnimation(${talking}+1,{returnToDefaultAfterMs:0});
+            check(m.layeredAnimationStart===clock&&m._trackedPlayback===body,'same-index explicit request restarted playback');check(body.reviewedSlot===null&&m.layeredSlotHomeIndex===${talking},'same-index request retained speech ownership');
+            m.setSpeaking(false);await new Promise(r=>setTimeout(r,50));check(m.layeredStateIndex===${talking}&&m._reviewedHoldLast,'explicit persistent request was overwritten');results.push({sameIndexExplicit:playback,retained:true});m.dispose();
+        }
+        m=await create('/fixture');m.config.state_priority='talking';m.layeredMetadata.tracked_animations[${talking}].playback='once';m.playLayeredAnimation(${talking}+1);await wait(()=>m.layeredStateIndex===${talking});
+        const adoptedClock=m.layeredAnimationStart;m.setSpeaking(true);check(m._trackedPlayback.reviewedSlot===m.layeredSlotStack().at(-1),'speech did not adopt same-index playback');check(m.layeredAnimationStart===adoptedClock,'speech adoption restarted clock');
+        m.layeredAnimationStart=performance.now()-m._trackedPlayback.data.duration_ms-10;await wait(()=>m._trackedPlayback.lastIndex===m._trackedPlayback.data.frames.length-1);await new Promise(r=>setTimeout(r,50));check(m.layeredStateIndex===${talking}&&m.isSpeaking,'once speech returned early');results.push({sameIndexSpeechAdoption:true});m.dispose();
+        for(const touch of [false,true]){
+            m=await create('/fixture');m.config.state_priority='talking';m.setEmotion('happy',{durationMs:0});await wait(()=>m.layeredStateIndex===${a});m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking});
+            const prepare=m.prepareReviewedEntry.bind(m);let failures=0;m.prepareReviewedEntry=index=>index===${b}?(failures++,Promise.reject(Error('controlled exhausted drag entry'))):prepare(index);
+            const gesture=touch?{changed:true}:{moved:true,pointerId:7};m[touch?'_touchZoomState':'_dragState']=gesture;m.showDragImage();m.setSpeaking(false);await wait(()=>failures===3&&m.layeredStateIndex===${a});
+            check(m.currentEmotion==='happy'&&m._reviewedHoldLast,'retry exhaustion lost persistent emotion');results.push({exhaustedGesture:touch?'pinch':'pointer',emotionRestored:true});m.dispose();
+        }
+        for(const touch of [false,true])for(const complete of [false,true]){
+            m=await create('/fixture');m.setEmotion('happy',{durationMs:0});await wait(()=>m.layeredStateIndex===${a});m.setSpeaking(true);check(m.layeredStateIndex===${a},'emotion priority lost');
+            let release;const gate=new Promise(r=>release=r),prepare=m.prepareReviewedEntry.bind(m);m.prepareReviewedEntry=async index=>{const entries=await prepare(index);if(index===${b})await gate;return entries;};
+            const gesture=touch?{changed:true}:{moved:true,pointerId:7};m[touch?'_touchZoomState':'_dragState']=gesture;m.showDragImage();m.clearEmotion();if(complete){release();await wait(()=>m.layeredStateIndex===${b});}
+            if(touch)await m.endTouchZoom();else await m.endDrag({pointerId:7,screenX:0,screenY:0});release();
+            if(complete)check(m.layeredStateIndex===${b},'successful independent action lost ownership');else{await wait(()=>m.layeredStateIndex===${talking});check(m._trackedPlayback.reviewedSlot?.kind==='talking','cancelled gesture did not arbitrate speech');}
+            results.push({clearedEmotionGesture:touch?'pinch':'pointer',complete,speechArbitration:true});m.dispose();
+        }
+
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 23);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 32);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();

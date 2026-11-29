@@ -12,6 +12,7 @@
         panel.replaceChildren();
         function update(view, model) {
             view.model = model;
+            if (!model.installed) { view.listRefreshFailed = false;view.listRefreshError = ''; }
             if ((model.state === 'complete' && model.installed)
                 || (view.operationErrorAction === 'cancel' && model.state === 'cancelled' && !model.error)) {
                 view.operationError = '';view.operationErrorAction = null;
@@ -23,7 +24,7 @@
             view.label.textContent = `${model.name} · ${size} MiB · ${status}`;
             view.button.textContent = view.listRefreshFailed ? '重试加载' : working(model) ? '取消下载' : model.installed ? '已安装' : model.state === 'failed' ? '重试下载' : '下载模型';
             view.button.disabled = view.pending || (model.installed && !view.listRefreshFailed) || (!model.published && !model.installed) || ['installing','cancelling'].includes(model.state);
-            view.error.textContent = model.error || view.operationError || '';
+            view.error.textContent = model.error || view.listRefreshError || view.operationError || '';
             view.error.hidden = !view.error.textContent;
         }
         function createRow(model) {
@@ -50,18 +51,18 @@
             return view;
         }
         async function notifyInstalled(view) {
-            view.pending = true;view.listRefreshFailed = false;view.operationError = '';
+            view.pending = true;view.listRefreshFailed = false;view.listRefreshError = '';view.operationError = '';
             update(view, view.model);publish();
             let loaded = false;
             try { loaded = await onInstalled(view.model.id) !== false; }
-            catch (error) { view.operationError = error.message; }
+            catch (error) { view.listRefreshError = error.message; }
             finally {
                 view.pending = false;
                 if (!closed && view.model.installed) {
                     if (loaded) notified.add(view.model.id);
                     else {
                         view.listRefreshFailed = true;
-                        view.operationError ||= '模型已安装，列表加载失败，请重试加载';
+                        view.listRefreshError ||= '模型已安装，列表加载失败，请重试加载';
                     }
                     update(view, view.model);publish();
                 }

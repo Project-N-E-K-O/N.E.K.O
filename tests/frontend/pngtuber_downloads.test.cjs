@@ -380,3 +380,10 @@ for(const mode of ['failed','ready','changed-type'])test(`remaining: install ack
  vm.runInNewContext(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);
  await handler({detail:{modelId:'yui',complete:value=>result=value}});assert.equal(result,mode==='ready');assert.equal(calls,mode==='failed'?3:1);
 });
+
+
+for(const throws of [false,true])test(`cloud six: list refresh error persists through status polls and clears on confirmed retry (${throws})`,async()=>{
+ let ready=false;const f=fixture({onInstalled:()=>{if(ready)return true;if(throws)throw Error('list transport failed');return false;}});await flush();f.setData({state:'complete',installed:true});await f.controller.refresh();
+ const row=f.panel.children[0],expected=throws?'list transport failed':'模型已安装，列表加载失败，请重试加载';assert.equal(row.children[2].textContent,expected);await f.controller.refresh();assert.equal(row.children[2].textContent,expected);
+ ready=true;await row.children[1].events.click();assert.equal(row.children[2].textContent,'');assert.equal(row.children[1].disabled,true);f.controller.destroy();
+});

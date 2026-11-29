@@ -1636,6 +1636,9 @@
                 if ((options.reviewedIdleEntry || idleIndices.includes(index) || options.emotion || options.returnToDefaultAfterMs !== undefined)
                     && (this._reviewedPreparing || this._reviewedRetry || this._reviewedRecovery || this._reviewedQueued)) this.cancelReviewedRequests();
                 if (!/^slot(:|-)/.test(String(options.source || ''))) {
+                    this.layeredSlotHomeIndex = index;
+                    this.layeredTransientSlots = [];
+                    current.reviewedSlot = null;
                     this._reviewedSlotHomePolicy = null;
                     this._reviewedSlotNeedsSync = null;
                 }
@@ -1735,6 +1738,8 @@
                         this.clearLayeredTransientSlot('click');
                     } else if (this._reviewedQueued) {
                         this._reviewedRetry = { handoff: true, at: performance.now() + 1000 };
+                    } else if (this._reviewedSlotNeedsSync === metadata) {
+                        this.flushReviewedSlotSync();
                     } else if (!idleIndices.includes(index) && !options.failureFallback) {
                         this._reviewedRetry = { index: this.reviewedChooseIdle(), options: { force: true, reviewedIdleEntry: true, failureFallback: true }, at: performance.now() + 1000 };
                     } else {
@@ -5421,7 +5426,17 @@
             this._reviewedSlotNeedsSync = null;
             if (current) {
                 if (this.hasReviewedActions() && this._reviewedQueued) this.finishReviewedAction();
-                else this.applyLayeredSlotStack();
+                else {
+                    // Clearing an emotion can defer speech arbitration behind an independent entry.
+                    if (this.isSpeaking && !this.hasPendingReviewedAction() && !this.layeredSlotStack().length) {
+                        const home = this.layeredHomeStateIndex(), policy = this._reviewedSlotHomePolicy;
+                        const speech = this.syncLayeredSpeechSlot();
+                        this.layeredSlotHomeIndex = home;
+                        this._reviewedSlotHomePolicy = policy;
+                        if (speech) return;
+                    }
+                    this.applyLayeredSlotStack();
+                }
             }
         }
 
@@ -5445,6 +5460,10 @@
                 && (target === this.layeredStateIndex || this._trackedPlayback?.reviewedSlot?.kind === 'click');
             if (!Number.isFinite(target)) return false;
             if (target === this.layeredStateIndex && !repeatClick) {
+                if (top?.kind === 'talking' && this.hasReviewedActions()
+                    && this._trackedPlayback?.data === this.layeredMetadata.tracked_animations[target]) {
+                    this._trackedPlayback.reviewedSlot = top;
+                }
                 if (!top && this.hasReviewedActions() && !this.hasPendingReviewedAction()
                     && this._trackedPlayback?.reviewedSlot) {
                     this._trackedPlayback.reviewedSlot = null;
