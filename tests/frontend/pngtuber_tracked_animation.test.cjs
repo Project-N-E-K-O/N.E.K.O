@@ -3590,3 +3590,35 @@ for(const scenario of [
  assert.equal(m._reviewedReturnDeadline,duration>0?m.layeredAnimationStart+duration:null);
  assert.equal(m._reviewedHoldLast,duration===0);
 });
+
+for(const first of ['loop','once'])for(const durationMs of [undefined,0,350])test(`deferred mixed emotion keeps caller duration (${first}, ${durationMs})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2,3];m.layeredMetadata.tracked_animations[2].playback=first;
+ m.layeredMetadata.tracked_animations[3].playback=first==='loop'?'once':'loop';m._reviewedLast={happy:3};
+ m.playLayeredAnimation(5,{force:true});await flushReviewed();
+ const prepare=m.prepareReviewedEntry;let finish,delayed=true;
+ m.prepareReviewedEntry=index=>index===2&&delayed?new Promise(resolve=>finish=resolve):prepare.call(m,index);
+ m.setEmotion('happy',durationMs===undefined?{}:{durationMs});m.setSpeaking(true);
+ delayed=false;finish([{image:{}}]);await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ m.setSpeaking(false);f.advance(1000);await flushReviewed();assert.equal(m.layeredStateIndex,3);
+ const effective=durationMs===undefined?(first==='loop'?null:5000):durationMs;
+ assert.equal(m._reviewedReturnDeadline,effective>0?m.layeredAnimationStart+effective:null);
+ assert.equal(m._reviewedHoldLast,effective===0);
+ if(durationMs===undefined&&first==='loop'){
+  m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(3100);m.reviewedPlaybackTick(3100);await flushReviewed();
+  assert.ok(m.layeredMetadata.reviewed_actions.groups.idle.includes(m.layeredStateIndex),'default once returns at its natural end');
+ }
+});
+
+for(const moved of [false,true])test(`background position drag preserves tracked body clock (moved=${moved})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.reviewed_actions.groups.drag=[];
+ m.layeredMetadata.tracked_animations[2].playback='loop';m.requestReviewedState(2,{force:true});await flushReviewed();
+ const body=m._trackedPlayback,start=m.layeredAnimationStart;m.image={};m.hasMotionLayersForCurrentState=()=>true;
+ const window={_modelManagerCurrentAvatarType:'pngtuber',pngtuberManager:m,getComputedStyle:element=>element.style};
+ const document={readyState:'loading',addEventListener(){}};
+ const adapterSource=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/background-model-drag.js'),'utf8');
+ vm.runInNewContext(adapterSource,{window,document,console,Promise,Math});
+ const adapter=window.ModelManagerBackgroundDragController.createBackgroundAdapter({target:m.container});assert.ok(adapter);
+ f.advance(900);await adapter.finish(moved);
+ assert.equal(m.layeredAnimationStart,start);assert.equal(m._trackedPlayback,body);assert.equal(m.layeredStateIndex,2);
+});

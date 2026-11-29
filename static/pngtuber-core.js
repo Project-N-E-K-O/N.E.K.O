@@ -1684,7 +1684,7 @@
                 }
                 if (options.emotion && this.emotionBlockedBySpeech()) {
                     // Speech may take the current track while this emotion decodes.
-                    this.setEmotion(options.emotion, { durationMs: options.returnToDefaultAfterMs });
+                    this.setEmotion(options.emotion, options.emotionOptions ?? { durationMs: options.returnToDefaultAfterMs });
                     return;
                 }
                 if (options.reviewedHomePolicy?.deadline != null && performance.now() >= options.reviewedHomePolicy.deadline) {
@@ -5686,6 +5686,8 @@
                 this.clearPendingEmotion();
                 return this.requestReviewedState(index, {
                     source: 'emotion', emotion: emotionName,
+                    // Default duration is chosen again if speech defers to another variant.
+                    emotionOptions: { durationMs: options.durationMs },
                     ...(options.durationMs === undefined
                         ? (this.layeredMetadata.tracked_animations[index]?.playback === 'once'
                             ? {} : { returnToDefaultAfterMs: DEFAULT_EMOTION_DURATION_MS })
