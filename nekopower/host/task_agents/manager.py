@@ -1487,10 +1487,18 @@ class TaskAgentManager(
             if brief is None:
                 spec = spec.model_copy(update={"workspace_brief_unavailable": True})
             elif brief:
-                from nekopower.runtime.prompt import escape_system_prompt_boundary
+                from nekopower.runtime.prompt import (
+                    escape_system_prompt_boundary,
+                    has_system_prompt_boundary,
+                )
 
-                escaped_brief = escape_system_prompt_boundary(brief)
-                spec = spec.model_copy(update={"instructions": f"{spec.instructions}\n\n{escaped_brief}"})
+                if spec.instructions and has_system_prompt_boundary(spec.instructions):
+                    joined = f"{spec.instructions}\n\n{escape_system_prompt_boundary(brief)}"
+                elif spec.instructions:
+                    joined = f"{spec.instructions}\n\n{brief}"
+                else:
+                    joined = brief
+                spec = spec.model_copy(update={"instructions": joined})
             await runtime.start(spec)
             session.opened_in_runtime = True
             if kept.model_was and choice.ident:

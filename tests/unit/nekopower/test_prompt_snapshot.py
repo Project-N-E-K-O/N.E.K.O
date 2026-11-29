@@ -313,3 +313,15 @@ def test_literal_boundary_in_preset_and_space_brief_survives_split_and_strip() -
     assert space_literal in dynamic_part
     assert boundary not in dynamic_part.replace(space_literal, "")
     assert f"{preset_literal}\n\n{space_literal}" in strip_system_prompt_boundary(assembled)
+
+    # Raw protocol instructions without an assembler boundary must preserve literal backslashes verbatim.
+    raw_instructions = f"Keep \\{boundary} verbatim."
+    raw_assembled = build_system_prompt(
+        tool_names=("read", "report"),
+        workdir="/w",
+        platform="linux",
+        instructions=raw_instructions,
+    )
+    _raw_static, raw_dynamic = split_system_prompt(raw_assembled)
+    assert raw_dynamic.startswith(raw_instructions)
+    assert raw_instructions in strip_system_prompt_boundary(raw_assembled)

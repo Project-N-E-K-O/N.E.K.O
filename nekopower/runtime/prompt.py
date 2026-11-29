@@ -72,6 +72,11 @@ def escape_system_prompt_boundary(text: str) -> str:
     return _BOUNDARY_ESCAPE_RE.sub(lambda match: f"\\{match.group(0)}", text)
 
 
+def has_system_prompt_boundary(text: str) -> bool:
+    """Return whether ``text`` contains an unescaped assembler dynamic boundary."""
+    return bool(text) and _BOUNDARY_SPLIT_RE.search(text) is not None
+
+
 def _unescape_system_prompt_boundary(text: str) -> str:
     """Restore escaped literal boundary sentinels back to their original text."""
     if not text or texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY not in text:
@@ -133,14 +138,14 @@ def build_system_prompt(
         static_parts.append(texts.USER_LANGUAGE_GUIDANCE)
     dynamic_parts: list[str] = []
     if instructions and instructions.strip():
-        if _BOUNDARY_SPLIT_RE.search(instructions) is not None:
+        if has_system_prompt_boundary(instructions):
             inst_static, inst_dynamic = split_system_prompt(instructions)
             if inst_static:
                 static_parts.append(inst_static)
             if inst_dynamic:
                 dynamic_parts.append(inst_dynamic)
         else:
-            dynamic_parts.append(_unescape_system_prompt_boundary(instructions.strip()))
+            dynamic_parts.append(instructions.strip())
     # What is this session's own comes last; see the module docstring.
     dynamic_parts.append(environment)
     escaped_static = "\n\n".join(escape_system_prompt_boundary(part) for part in static_parts)
