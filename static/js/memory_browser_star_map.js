@@ -463,7 +463,8 @@
         function selectPoint(point) {
             selectedUid = point ? point.uid : null;
             renderDetail(point);
-            draw();
+            if (point) focusCameraOn(point);
+            else draw();
         }
 
         function stopCameraAnimation() {
@@ -555,7 +556,6 @@
                     hoveredUid = null;
                     tooltip.hidden = true;
                     selectPoint(hit);
-                    focusCameraOn(hit);
                 }
             }
         });

@@ -425,6 +425,7 @@ def _delete_snapshot_sync(
     root = _snapshots_root(char_dir)
     snap_dir = _resolve_snapshot_dir(char_dir, snapshot_id)
     deleting = root / (_DELETING_SNAPSHOT_PREFIX + snapshot_id)
+    # Never rename or remove files through a redirected snapshot root.
     if root.resolve() != root or snap_dir != root / snapshot_id or deleting.resolve() != deleting:
         raise ValueError("Invalid snapshot directory")
 

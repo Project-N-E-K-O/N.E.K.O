@@ -7211,8 +7211,19 @@ def test_memory_browser_profile_tab_browse_search_and_diagnostics(
     results = browser.locator("#memory-profile-results")
     first_card = results.locator(".memory-entry-card").first
     expect(first_card).to_be_in_viewport()
-    expect(first_card.get_by_role("button", name="保存", exact=True)).to_be_hidden()
-    expect(first_card.get_by_role("button", name="取消", exact=True)).to_be_hidden()
+    expect(browser_panel).to_be_focused()
+    mock_page.keyboard.press("Shift+Tab")
+    assert browser_panel.evaluate("panel => panel !== document.activeElement && panel.contains(document.activeElement)")
+    save_edit = first_card.get_by_role("button", name="保存", exact=True, include_hidden=True)
+    cancel_edit = first_card.get_by_role("button", name="取消", exact=True, include_hidden=True)
+    expect(save_edit).to_have_count(1)
+    expect(cancel_edit).to_have_count(1)
+    expect(save_edit).to_be_hidden()
+    expect(cancel_edit).to_be_hidden()
+    first_card.get_by_role("button", name="修改", exact=True).click()
+    expect(save_edit).to_be_visible()
+    expect(cancel_edit).to_be_visible()
+    cancel_edit.click()
     expect(browser.get_by_role("button", name="清空", exact=True)).to_be_hidden()
 
     relationship_filter = browser.get_by_role("button", name="我们的关系与回忆", exact=False)
@@ -7296,6 +7307,65 @@ def test_memory_browser_profile_tab_browse_search_and_diagnostics(
         mock_page.keyboard.press("Escape")
         expect(mock_page.locator(f"#memory-{panel_name}-panel")).to_be_hidden()
         expect(gear).to_be_focused()
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("initial_request_pending", [False, True])
+def test_memory_browser_refreshes_search_after_mutation_and_clears_stale_results(
+    mock_page: Page, running_server: str, seed_memory_file, initial_request_pending: bool,
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    old_record = {
+        "kind": "persona", "id": "prom_1", "entity": "master", "text": "写入前的搜索结果",
+    }
+    first_response = {"success": True, "results": [old_record]}
+    queries = []
+    pending = []
+
+    def search(route):
+        queries.append(_request_json(route)["query"])
+        if len(queries) == 1:
+            if initial_request_pending:
+                pending.append(route)
+            else:
+                route.fulfill(json=first_response)
+        elif len(queries) == 2:
+            route.fulfill(status=503, json={"success": False, "error": "搜索暂不可用"})
+        else:
+            route.fulfill(json={"success": True, "results": []})
+
+    mock_page.route("**/api/memory/search/**", search)
+    mock_page.route("**/api/memory/persona/edit", lambda route: route.fulfill(json={"success": True}))
+    mock_page.route("**/api/memory/reflection/review", lambda route: route.fulfill(json={"success": True}))
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    _open_auxiliary_panel(mock_page, "profile-browse")
+    browse = mock_page.locator("#memory-profile-browse-panel")
+    search_input = browse.get_by_role("searchbox")
+    results = browse.locator("#memory-profile-results")
+    search_input.fill("燕麦拿铁")
+    with mock_page.expect_request("**/api/memory/search/**"):
+        search_input.press("Enter")
+
+    if initial_request_pending:
+        mock_page.keyboard.press("Escape")
+        mock_page.locator(".memory-attention-box").get_by_role("button", name="确实如此").click()
+        _open_auxiliary_panel(mock_page, "profile-browse")
+        expect(results.get_by_role("button", name="重试")).to_be_visible()
+        pending[0].fulfill(json=first_response)
+        mock_page.wait_for_load_state("networkidle")
+    else:
+        card = results.locator(".memory-entry-card")
+        expect(card).to_contain_text(old_record["text"])
+        card.get_by_role("button", name="修改", exact=True).click()
+        card.locator("textarea").fill("写入后的内容")
+        card.get_by_role("button", name="保存", exact=True).click()
+
+    expect(results).to_contain_text("搜索暂不可用")
+    expect(search_input).to_have_value("燕麦拿铁")
+    expect(results.locator(".memory-entry-card")).to_have_count(0)
+    results.get_by_role("button", name="重试").click()
+    expect(results).to_contain_text("没有找到与该关键词相关的长期记忆")
+    assert queries == ["燕麦拿铁"] * 3
 
 
 @pytest.mark.frontend
@@ -7589,6 +7659,16 @@ def test_memory_browser_star_map_centers_and_zooms_in_on_clicked_star(
         for first, second in mock_page.evaluate("window.starMapFrames")
     ]
     assert any(1.01 < zoom < 1.79 for zoom in zoom_levels) == (reduced_motion == "no-preference")
+
+    legend = mock_page.locator(".starmap-legend-pill")
+    legend.first.click()
+    mock_page.wait_for_function(
+        "x => Math.abs(window.starMapFrames.at(-1)[0][0] - x) < 0.5", arg=center[0],
+    )
+    mock_page.locator(".starmap-rel-item").first.click()
+    mock_page.wait_for_function(
+        "x => Math.abs(window.starMapFrames.at(-1)[1][0] - x) < 0.5", arg=center[0],
+    )
 
     mock_page.get_by_role("button", name="重置视角").click()
     assert mock_page.evaluate("window.starMapFrames.at(-1)") == initial
@@ -7921,8 +8001,9 @@ def test_memory_browser_vault_deletes_manual_and_automatic_backups_individually(
     mock_page.reload(wait_until="networkidle")
     _open_auxiliary_panel(mock_page, "profile-vault")
     expect(manual.get_by_role("button", name="恢复至此")).to_have_count(0)
-    manual.get_by_role("button", name="重试", exact=True).click()
+    manual.get_by_role("button", name="重试", exact=True).press("Enter")
     expect(manual).to_have_count(0)
+    expect(mock_page.locator("#memory-profile-vault-title")).to_be_focused()
     expect(automatic.get_by_role("button", name="删除", exact=True)).to_be_enabled()
 
     automatic.get_by_role("button", name="删除", exact=True).click()
@@ -7932,6 +8013,49 @@ def test_memory_browser_vault_deletes_manual_and_automatic_backups_individually(
     automatic.get_by_role("button", name="确认删除").click()
     expect(vault).to_contain_text("还没有安全点")
     assert delete_calls == ["manual_one", "manual_one", "auto_one", "auto_one"]
+
+
+@pytest.mark.frontend
+def test_memory_browser_keeps_a_snapshot_deletion_pending_across_role_changes(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    _install_ready_memory_browser_routes(
+        mock_page, seed_memory_file, recent_files=["recent_测试猫娘.json", "recent_备用猫娘.json"]
+    )
+    backups = {
+        "测试猫娘": [{"snapshot_id": "main_one", "label": "主角色的安全点", "reason": "manual"}],
+        "备用猫娘": [{"snapshot_id": "other_one", "label": "备用角色的安全点", "reason": "manual"}],
+    }
+    pending = []
+
+    def list_snapshots(route):
+        from urllib.parse import unquote
+
+        role = unquote(urlparse(route.request.url).path.rsplit("/", 1)[-1])
+        route.fulfill(json={"success": True, "snapshots": backups[role]})
+
+    mock_page.route("**/api/memory/snapshots/*", list_snapshots)
+    mock_page.route("**/api/memory/snapshots/delete/**", lambda route: pending.append(route))
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile", wait_until="networkidle")
+    _open_auxiliary_panel(mock_page, "profile-vault")
+    vault = mock_page.locator("#memory-vault-section")
+    vault.get_by_role("button", name="删除", exact=True).press("Enter")
+    with mock_page.expect_request("**/api/memory/snapshots/delete/**"):
+        vault.get_by_role("button", name="确认删除").press("Enter")
+
+    for name, label in [("备用猫娘", "备用角色的安全点"), ("测试猫娘", "主角色的安全点")]:
+        mock_page.keyboard.press("Escape")
+        role = mock_page.locator("#memory-file-list .cat-btn", has_text=name)
+        role.click()
+        expect(role).to_have_attribute("aria-current", "true")
+        _open_auxiliary_panel(mock_page, "profile-vault")
+        expect(vault).to_contain_text(label)
+
+    expect(vault.get_by_role("button", name="删除中…")).to_be_disabled()
+    expect(vault.get_by_role("button", name="恢复至此")).to_be_disabled()
+    backups["测试猫娘"].clear()
+    pending[0].fulfill(json={"success": True, "deleted": True})
+    expect(vault).to_contain_text("还没有安全点")
 
 
 @pytest.mark.frontend

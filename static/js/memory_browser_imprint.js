@@ -12,6 +12,7 @@
     let searchResults = null;
     let searchQuery = '';
     let searchPending = false;
+    let searchError = '';
     let loadingRequestId = 0;
     let starMapRequestId = 0;
     let noteGenerating = false;
@@ -23,7 +24,7 @@
     let snapshotCreating = false;
     let snapshotRestoringId = '';
     let snapshotConfirmation = null;
-    let snapshotDeletion = null;
+    const snapshotDeletions = new Map();
     let snapshotDeleteError = null;
     let dagExpanded = false;
     let dagData = null;
@@ -230,16 +231,15 @@
             document.getElementById('memory-profile-browse-toast-slot'),
             document.getElementById('memory-profile-vault-toast-slot'),
         ];
-        hosts.forEach(function (host) {
-            if (!host) return;
-            host.textContent = '';
-            if (!activeToast || !activeToast.message) return;
-            host.appendChild(el('div', {
+        hosts.forEach(function (host) { host?.replaceChildren(); });
+        const visibleHost = hosts.findLast(function (host) { return host && !host.closest('[hidden]'); });
+        if (visibleHost && activeToast?.message) {
+            visibleHost.appendChild(el('div', {
                 className: 'memory-profile-toast' + (activeToast.isError ? ' is-error' : ''),
                 role: 'status',
                 textContent: activeToast.message,
             }));
-        });
+        }
     }
 
     function showToast(message, isError) {
@@ -300,7 +300,6 @@
             dagData = null;
             deepConflictsData = null;
             snapshotConfirmation = null;
-            snapshotDeletion = null;
             snapshotDeleteError = null;
             renderImprintPanel();
             renderProfilePanel();
@@ -315,6 +314,7 @@
             renderImprintPanel();
             renderProfilePanel();
         }
+        if (characterName === activeCharacter && searchQuery) runSearch(searchQuery, { refresh: true });
         fetchStarMap(characterName);
         fetchSnapshots(characterName);
         try {
@@ -335,7 +335,6 @@
             updateAttentionBadges();
             renderImprintPanel();
             renderProfilePanel();
-            if (searchResults !== null) runSearch(searchQuery, { refresh: true });
         } catch (err) {
             if (reqId !== loadingRequestId) return;
             overviewData = null;
@@ -416,7 +415,7 @@
 
     async function handleCreateSnapshot(labelText) {
         const targetChar = activeCharacter;
-        if (!targetChar || snapshotCreating || snapshotRestoringId || snapshotDeletion) return;
+        if (!targetChar || snapshotCreating || snapshotRestoringId || snapshotDeletions.has(targetChar)) return;
         snapshotCreating = true;
         renderProfilePanel();
         try {
@@ -445,7 +444,7 @@
 
     async function handleRestoreSnapshot(snapshotId) {
         const targetChar = activeCharacter;
-        if (!targetChar || !snapshotId || snapshotCreating || snapshotRestoringId || snapshotDeletion) return;
+        if (!targetChar || !snapshotId || snapshotCreating || snapshotRestoringId || snapshotDeletions.has(targetChar)) return;
         snapshotRestoringId = snapshotId;
         snapshotConfirmation = null;
         renderProfilePanel();
@@ -480,12 +479,15 @@
 
     async function handleDeleteSnapshot(snapshotId) {
         const targetChar = activeCharacter;
-        if (!targetChar || !snapshotId || snapshotCreating || snapshotRestoringId || snapshotDeletion) return;
-        const deletion = { id: snapshotId };
-        snapshotDeletion = deletion;
+        if (!targetChar || !snapshotId || snapshotCreating || snapshotRestoringId || snapshotDeletions.has(targetChar)) return;
+        const heading = document.getElementById('memory-profile-vault-title');
+        const focusedRow = document.activeElement?.closest('[data-snapshot-id]');
+        const restoreFocus = focusedRow?.dataset.snapshotId === snapshotId;
+        snapshotDeletions.set(targetChar, snapshotId);
         snapshotConfirmation = null;
         snapshotDeleteError = null;
         refreshMemoryVaultSection();
+        if (restoreFocus) heading?.focus({ preventScroll: true });
         const failure = tr('memory.snapshotDeleteFailed', '删除备份失败，请重试。');
         try {
             const resp = await postJsonWithCsrf(
@@ -493,7 +495,7 @@
                 { snapshot_id: snapshotId }
             );
             const data = await resp.json();
-            if (snapshotDeletion !== deletion) return;
+            if (targetChar !== activeCharacter) return;
             if (!resp.ok || !data.success) {
                 const message = data.error === 'snapshot_in_use'
                     ? tr('memory.snapshotDeleteInUse', '这条备份正在用于恢复，请稍后再试。')
@@ -506,11 +508,12 @@
                 await fetchSnapshots(targetChar);
             }
         } catch (_err) {
-            if (snapshotDeletion === deletion) snapshotDeleteError = { id: snapshotId, message: failure };
+            if (targetChar === activeCharacter) snapshotDeleteError = { id: snapshotId, message: failure };
         } finally {
-            if (snapshotDeletion === deletion) {
-                snapshotDeletion = null;
-                refreshMemoryVaultSection();
+            snapshotDeletions.delete(targetChar);
+            if (targetChar === activeCharacter) {
+                const focusRow = restoreFocus && document.activeElement === heading;
+                refreshMemoryVaultSection(focusRow ? snapshotId : null, 'delete');
             }
         }
     }
@@ -2249,16 +2252,15 @@
         searchQuery = (query || '').trim();
         const reqId = ++searchRequestId;
         const input = document.getElementById('memory-profile-search-input');
-        if (!refresh) {
-            searchPending = Boolean(searchQuery && targetChar);
-            searchResults = null;
-            if (input) {
-                input.value = searchQuery;
-                if (reveal) input.focus();
-            }
-            renderProfileResults();
+        searchPending = Boolean(searchQuery && targetChar);
+        searchResults = null;
+        searchError = '';
+        if (input && !refresh) {
+            input.value = searchQuery;
+            if (reveal) input.focus();
         }
-        if (!searchQuery || !targetChar) return;
+        renderProfileResults();
+        if (!searchPending) return;
 
         try {
             const resp = await postJsonWithCsrf(
@@ -2268,13 +2270,13 @@
             const data = await resp.json();
             if (targetChar !== activeCharacter || reqId !== searchRequestId) return;
             if (!resp.ok || !data.success) {
-                showToast(data.error || tr('memory.searchFailed', '搜索失败'), true);
+                searchError = data.error || tr('memory.searchFailed', '搜索失败');
                 return;
             }
             searchResults = data.results || [];
         } catch (err) {
             if (targetChar !== activeCharacter || reqId !== searchRequestId) return;
-            showToast(err && err.message ? err.message : tr('memory.searchFailed', '搜索失败'), true);
+            searchError = (err && err.message) || tr('memory.searchFailed', '搜索失败');
         } finally {
             if (targetChar === activeCharacter && reqId === searchRequestId) {
                 searchPending = false;
@@ -2363,6 +2365,7 @@
         const vault = document.getElementById('memory-profile-vault-content');
         if (!panel || !browse || !vault) return;
         renderHealthSidebar();
+        const restoreBrowseFocus = browse.contains(document.activeElement);
         panel.replaceChildren(el('div', { id: 'memory-profile-toast-slot' }));
         browse.replaceChildren();
         vault.replaceChildren();
@@ -2373,6 +2376,7 @@
         document.getElementById('memory-profile-browse-trigger').disabled = Boolean(unavailable);
         document.getElementById('memory-profile-vault-trigger').disabled = Boolean(unavailable);
         if (unavailable) {
+            document.getElementById('memory-profile-vault-title').textContent = tr('memory.vaultPanelTitle', '记忆保险箱');
             [panel, browse, vault].forEach(function (target) {
                 const notice = el('div', { className: 'memory-empty-state', textContent: unavailable });
                 if (activeCharacter && overviewError) {
@@ -2390,6 +2394,7 @@
                 }
                 target.appendChild(notice);
             });
+            if (restoreBrowseFocus) browse.closest('.memory-aux-panel')?.focus({ preventScroll: true });
             return;
         }
 
@@ -2466,6 +2471,7 @@
             el('div', { id: 'memory-profile-results' }),
         ]));
         renderProfileResults();
+        if (restoreBrowseFocus) searchInput.focus({ preventScroll: true });
 
         vault.appendChild(renderMemoryVaultSection());
     }
@@ -2474,11 +2480,14 @@
         const results = document.getElementById('memory-profile-results');
         if (!results || !overviewData || !overviewData.memories) return;
         const memories = overviewData.memories;
-        const searching = searchPending || searchResults !== null;
+        const searching = Boolean(searchQuery);
         document.querySelectorAll('#memory-profile-browse-content .memory-filter-chip').forEach(function (chip) {
             chip.setAttribute('aria-pressed', String(!searching && chip.dataset.memoryFilter === activeProfileFilter));
         });
         document.getElementById('memory-profile-search-clear').hidden = !searchQuery;
+        if (results.contains(document.activeElement)) {
+            document.getElementById('memory-profile-search-input')?.focus({ preventScroll: true });
+        }
         results.replaceChildren();
 
         if (searchPending) {
@@ -2487,11 +2496,23 @@
             }));
             return;
         }
+        if (searchError) {
+            results.appendChild(el('div', { className: 'memory-empty-state' }, [
+                el('span', { role: 'status', textContent: searchError }),
+                el('button', {
+                    type: 'button',
+                    className: 'memory-pill-btn is-sm',
+                    textContent: tr('memory.retry', '重试'),
+                    onClick: function () { runSearch(searchQuery); },
+                }),
+            ]));
+            return;
+        }
         if (!searching && activeProfileFilter === 'directives') {
             results.appendChild(renderDirectivesSection(memories));
             return;
         }
-        const items = searching ? searchResults : ((memories.groups || {})[activeProfileFilter] || []);
+        const items = searching ? (searchResults || []) : ((memories.groups || {})[activeProfileFilter] || []);
         if (searching) {
             results.appendChild(el('h4', {
                 className: 'imprint-section-title',
@@ -2528,7 +2549,8 @@
             className: 'memory-search-input',
             placeholder: tr('memory.snapshotLabelPlaceholder', '给这个安全点起个备注（可选，例如：大整理前）'),
         });
-        const busy = Boolean(snapshotCreating || snapshotRestoringId || snapshotDeletion);
+        const deletingId = snapshotDeletions.get(activeCharacter);
+        const busy = Boolean(snapshotCreating || snapshotRestoringId || deletingId);
         const createBtn = el('button', {
             type: 'button',
             id: 'memory-snapshot-create-btn',
@@ -2558,7 +2580,7 @@
                 const confirmation = snapshotConfirmation?.id === snap.snapshot_id ? snapshotConfirmation.action : null;
                 const confirmDelete = confirmation === 'delete';
                 const isRestoring = snapshotRestoringId === snap.snapshot_id;
-                const isDeleting = snapshotDeletion?.id === snap.snapshot_id;
+                const isDeleting = deletingId === snap.snapshot_id;
                 const pendingDelete = Boolean(snap.pending_delete);
                 const deleteError = snapshotDeleteError?.id === snap.snapshot_id ? snapshotDeleteError.message
                     : (pendingDelete && !isDeleting ? tr('memory.snapshotDeleteFailed', '删除备份失败，请重试。') : '');
@@ -2575,6 +2597,7 @@
                     actions.appendChild(el('button', {
                         type: 'button',
                         className: 'memory-pill-btn is-danger is-sm',
+                        'data-snapshot-action': 'delete',
                         disabled: busy,
                         textContent: isDeleting
                             ? tr('memory.snapshotDeleting', '删除中…')
@@ -2740,6 +2763,7 @@
             searchQuery = '';
             searchResults = null;
             searchPending = false;
+            searchError = '';
             dagData = null;
             dagExpanded = false;
             dagLoading = false;
@@ -2750,7 +2774,6 @@
             snapshotCreating = false;
             snapshotRestoringId = '';
             snapshotConfirmation = null;
-            snapshotDeletion = null;
             snapshotDeleteError = null;
             exportingMode = '';
             closeLineageDrawer();
