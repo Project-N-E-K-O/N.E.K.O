@@ -41,7 +41,7 @@ from main_routers.local_access import is_direct_loopback_request as _is_loopback
 from main_routers.shared_state import get_config_manager
 from utils.instance_access import _same_origin
 from utils.logger_config import get_module_logger
-from utils.screenshot_store import save_data_url_image, start_screenshot_janitor
+from utils.screenshot_store import MAX_DATA_URL_CHARS, save_data_url_image, start_screenshot_janitor
 
 router = APIRouter(prefix="/api/screenshot", tags=["screenshot"])
 logger = get_module_logger(__name__, "Main")
@@ -52,7 +52,7 @@ class SaveScreenshotRequest(BaseModel):
 
     model_config = ConfigDict(extra="forbid")
 
-    data: str = Field(..., min_length=1, max_length=32_000_000)
+    data: str = Field(..., min_length=1, max_length=MAX_DATA_URL_CHARS)
 
 
 @router.post("/save")

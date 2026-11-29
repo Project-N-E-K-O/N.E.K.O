@@ -782,10 +782,12 @@
      * Persist a captured screenshot to the local Pictures folder.
      * Failures are non-fatal: the screenshot stays in the pending list.
      * @param {string} dataUrl
-     * @returns {Promise<boolean>}
+     * @returns {Promise<{status: 'saved'|'unavailable'|'failed', path?: string, reason?: string}>}
      */
     mod.saveScreenshotToDisk = function saveScreenshotToDisk(dataUrl) {
-        if (!dataUrl || typeof dataUrl !== 'string') return Promise.resolve(false);
+        if (!dataUrl || typeof dataUrl !== 'string') {
+            return Promise.resolve({ status: 'failed', reason: 'invalid payload' });
+        }
         return fetch('/api/screenshot/save', {
             method: 'POST',
             headers: { 'Content-Type': 'application/json' },
@@ -793,38 +795,25 @@
         }).then(function (response) {
             return response.json().catch(function () { return null; }).then(function (parsed) {
                 if (response.ok && parsed && parsed.success) {
-                    var saved = window.t
-                        ? window.t('app.screenshotSaved', { path: parsed.path || '' })
-                        : ('Screenshot saved: ' + (parsed.path || ''));
-                    var hint = window.t
-                        ? window.t('app.screenshotDeleteHint')
-                        : 'The image will be deleted in 7 days';
-                    if (typeof window.showStatusToast === 'function') {
-                        window.showStatusToast(hint ? saved + ', ' + hint : saved, 6000);
-                    }
-                    return true;
+                    console.info('[screenshot] saved locally', parsed.path || '');
+                    return { status: 'saved', path: parsed.path || '' };
                 }
                 var reason = (parsed && (parsed.error || parsed.detail)) || ('HTTP ' + response.status);
-                if (typeof window.showStatusToast === 'function') {
-                    window.showStatusToast(
-                        window.t ? window.t('app.screenshotSaveFailed', { error: reason })
-                            : ('Screenshot save failed: ' + reason),
-                        5000
-                    );
+                // Remote/LAN/proxied clients cannot write to the server's
+                // Pictures folder; treat that as "not available" instead of
+                // reporting a save failure on every capture.
+                if (response.status === 403 && (reason === 'loopback_only' || reason === 'cross_origin')) {
+                    return { status: 'unavailable', reason: reason };
                 }
-                return false;
+                console.warn('[screenshot] local save failed', reason);
+                return { status: 'failed', reason: reason };
             });
         }).catch(function (error) {
-            console.warn('[screenshot] failed to save locally', error);
-            if (typeof window.showStatusToast === 'function') {
-                window.showStatusToast(
-                    window.t
-                        ? window.t('app.screenshotSaveFailed', { error: error && error.message ? error.message : String(error) })
-                        : 'Screenshot save failed',
-                    5000
-                );
-            }
-            return false;
+            console.warn('[screenshot] local save failed', error);
+            return {
+                status: 'failed',
+                reason: error && error.message ? error.message : String(error)
+            };
         });
     };
 
@@ -835,12 +824,23 @@
         var avatarPos = result.dataUrl === result.originalDataUrl ? result.avatarPos : null;
         var compactDataUrl = await mod.compressScreenshotDataUrlTo720p(result.dataUrl);
         mod.addScreenshotToList(compactDataUrl, avatarPos, { source: 'screenshot' });
-        void mod.saveScreenshotToDisk(result.dataUrl);
+        var save = await mod.saveScreenshotToDisk(result.dataUrl);
+        // Keep the next-step hint first; the save result is appended so it
+        // never replaces the "click send" toast with a second one.
+        var message = window.t
+            ? window.t('app.screenshotAdded')
+            : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001';
+        if (save && save.status === 'saved') {
+            message += ' \u00B7 ' + (window.t
+                ? window.t('app.screenshotSavedShort')
+                : 'Saved locally (deleted in 7 days)');
+        } else if (save && save.status === 'failed') {
+            message += ' \u00B7 ' + (window.t
+                ? window.t('app.screenshotSaveFailedShort')
+                : 'Local save failed');
+        }
         if (typeof window.showStatusToast === 'function') {
-            window.showStatusToast(
-                window.t ? window.t('app.screenshotAdded') : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001',
-                3000
-            );
+            window.showStatusToast(message, 4000);
         }
         return true;
     };

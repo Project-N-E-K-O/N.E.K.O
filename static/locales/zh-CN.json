@@ -3483,6 +3483,8 @@
         "screenshotSaved": "截图已保存：{{path}}",
         "screenshotSaveFailed": "截图保存失败：{{error}}",
         "screenshotDeleteHint": "图片将在 7 天后自动删除",
+        "screenshotSavedShort": "已保存到本地（7 天后自动删除）",
+        "screenshotSaveFailedShort": "本地保存失败",
         "deviceNotFound": "未找到可用的媒体设备",
         "deviceNotAccessible": "无法访问媒体设备",
         "screenshotUnsupported": "当前浏览器不支持屏幕截图功能，请使用Chrome或Edge浏览器",

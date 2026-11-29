@@ -667,12 +667,14 @@ from main_routers.emote_template_router import MAX_MULTIPART_BODY_BYTES as EMOTE
 from main_routers.workshop_router.preview_cards import (  # noqa: E402
     WORKSHOP_PREVIEW_MAX_MULTIPART_BODY_BYTES,
 )
+from utils.screenshot_store import MAX_REQUEST_BODY_BYTES as SCREENSHOT_MAX_REQUEST_BODY_BYTES
 
 _non_multipart_body_limits = {
     "/api/public-knowledge/packs/import": PACK_BODY_MAX_BYTES,
     "/market/knowledge/packs/import": PACK_BODY_MAX_BYTES,
     "/api/memory/external_import/preview": EXTERNAL_IMPORT_MAX_REQUEST_BODY_BYTES,
     "/api/memory/external_import/commit": EXTERNAL_IMPORT_MAX_REQUEST_BODY_BYTES,
+    "/api/screenshot/save": SCREENSHOT_MAX_REQUEST_BODY_BYTES,
 }
 app.add_middleware(
     InboundBodySizeLimitMiddleware,

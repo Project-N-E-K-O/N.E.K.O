@@ -39,6 +39,11 @@ SCREENSHOT_PREFIX = "neko_screenshot_"
 PICTURES_DIR_NAME = "Pictures"
 DEFAULT_RETENTION_DAYS = 7
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
+# Base64 expands by 4/3; the extra bytes cover the data-URL header, the JSON
+# envelope, and whitespace. Keep the route body cap and the Pydantic character
+# cap in step with these two values.
+MAX_DATA_URL_CHARS = ((MAX_IMAGE_BYTES + 2) // 3) * 4 + 64
+MAX_REQUEST_BODY_BYTES = MAX_DATA_URL_CHARS + 1024
 
 _DATA_URL_RE = re.compile(
     r"^data:image/(?P<kind>png|jpe?g|webp);base64,(?P<payload>[A-Za-z0-9+/=\s]+)$",
