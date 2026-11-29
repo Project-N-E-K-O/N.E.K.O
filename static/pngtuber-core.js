@@ -1682,6 +1682,11 @@
                     this.flushReviewedSlotSync();
                     return;
                 }
+                if (options.emotion && this.emotionBlockedBySpeech()) {
+                    // Speech may take the current track while this emotion decodes.
+                    this.setEmotion(options.emotion, { durationMs: options.returnToDefaultAfterMs });
+                    return;
+                }
                 if (options.reviewedHomePolicy?.deadline != null && performance.now() >= options.reviewedHomePolicy.deadline) {
                     this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
                     this._reviewedPreparingDrag = null;

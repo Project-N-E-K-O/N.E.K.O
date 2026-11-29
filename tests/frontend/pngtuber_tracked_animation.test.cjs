@@ -3558,3 +3558,35 @@ for(const playback of ['once','loop'])for(const end of [300,700])test('latest re
  else if(playback==='once'){assert.equal(m._reviewedQueued.index,0);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(3000);m.reviewedPlaybackTick(3000);await flushReviewed();}
  assert.equal(m.layeredStateIndex,0);
 });
+
+for(const scenario of [
+ {speech:'none',playback:'once',durationMs:350},
+ {speech:'active',playback:'once'},
+ {speech:'active',playback:'loop'},
+ {speech:'active',playback:'once',durationMs:350},
+ {speech:'active',playback:'loop',durationMs:0},
+ {speech:'ended',playback:'once',durationMs:350},
+ {speech:'emotion-priority',playback:'once',durationMs:350}
+])test(`speech decode arbitration: same-index takeover ${JSON.stringify(scenario)}`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority=scenario.speech==='emotion-priority'?'emotion':'talking';
+ m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.tracked_animations[2].playback=scenario.playback;
+ m.playLayeredAnimation(5,{force:true});await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ const body=m._trackedPlayback,start=m.layeredAnimationStart,prepare=m.prepareReviewedEntry;
+ let finish,delayed=true;m.prepareReviewedEntry=index=>index===2&&delayed?new Promise(resolve=>finish=resolve):prepare.call(m,index);
+ m.setEmotion('happy',scenario.durationMs===undefined?{}:{durationMs:scenario.durationMs});assert.equal(typeof finish,'function');
+ if(scenario.speech!=='none')m.setSpeaking(true);
+ if(scenario.speech==='ended')m.setSpeaking(false);
+ delayed=false;finish([{image:{name:'decoded happy'}}]);await flushReviewed();
+ if(scenario.speech==='active'){
+  assert.equal(m.layeredStateIndex,4);assert.equal(m.currentEmotion,null);
+  assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,start);assert.equal(body.reviewedSlot.kind,'talking');
+  assert.equal(m._reviewedPreparing,false);assert.equal(m.pendingEmotion.name,'happy');assert.equal(m.pendingEmotion.metadata,m.layeredMetadata);
+  assert.equal(m.flushPendingEmotion(),false,'speech still owns the visible action');
+  m.setSpeaking(false);f.advance(1000);await flushReviewed();
+ }
+ assert.equal(m.layeredStateIndex,2);assert.equal(m.currentEmotion,'happy');assert.equal(m.pendingEmotion,null);
+ const duration=scenario.durationMs===undefined?(scenario.playback==='loop'?5000:null):scenario.durationMs;
+ assert.equal(m._reviewedReturnDeadline,duration>0?m.layeredAnimationStart+duration:null);
+ assert.equal(m._reviewedHoldLast,duration===0);
+});
