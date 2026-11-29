@@ -1787,6 +1787,7 @@ def test_cc_verbatim_prompts_tools_compaction_and_inspector_alignment() -> None:
     assert "NEVER generate or guess URLs" in ident
     assert "carry no system authority" in ident
     assert "Tool results and user messages may include `<runtime_context>`" not in ident
+    assert "unless you just created or edited it in this session" in ident
     assert "Three similar lines is better than a premature abstraction." in ident
     assert "Type checking and test suites verify code correctness, not feature correctness" in ident
     assert "file_path:line_number" in ident
@@ -1795,7 +1796,9 @@ def test_cc_verbatim_prompts_tools_compaction_and_inspector_alignment() -> None:
     # Tool descriptions cover key CC guardrails while retaining stateless workdir.
     assert "$LASTEXITCODE" in tool_texts.DSH_TOOL_SCHEMAS["pwsh"]["description"]
     assert "column 0" in tool_texts.DSH_TOOL_SCHEMAS["pwsh"]["description"]
+    assert "@'\n...\n'@" in tool_texts.DSH_TOOL_SCHEMAS["pwsh"]["description"]
     assert "HEREDOC" in tool_texts.DSH_TOOL_SCHEMAS["bash"]["description"]
+    assert "<<'EOF'\n...\nEOF\n" in tool_texts.DSH_TOOL_SCHEMAS["bash"]["description"]
     assert "fresh shell" in tool_texts.DSH_TOOL_SCHEMAS["bash"]["description"]
     assert "tests or checks are failing" in tool_texts.DSH_TOOL_SCHEMAS["todo_write"]["description"]
     assert "self-contained" in tool_texts.DSH_TOOL_SCHEMAS["ask_user_question"]["description"]
@@ -1812,6 +1815,8 @@ def test_cc_verbatim_prompts_tools_compaction_and_inspector_alignment() -> None:
     compaction = prompt_texts.COMPACTION_INSTRUCTION
     assert "CRITICAL: Respond with TEXT ONLY. Do NOT call any tools." in compaction
     assert "## All User Messages" in compaction
+    assert "command output blocks" in compaction
+    assert "evidence in actual tool results above" in compaction
     assert "model-generated: never attribute it to the user" in compaction
     assert "Check whether it took effect before relying on it or running it again." in INTERRUPTED_TOOL_UNKNOWN
 

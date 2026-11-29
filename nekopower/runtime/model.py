@@ -739,7 +739,10 @@ def to_wire_messages(
             wire.append({"role": "tool", "tool_call_id": message.tool_call_id, "content": content})
         elif isinstance(message, BashExecutionMessage):
             if not message.exclude_from_context:
-                wire.append({"role": "user", "content": _bounded(message.output, part_max_tokens)})
+                header = f"[Command output: `{message.command}`]" if message.command else "[Command output]"
+                wire.append(
+                    {"role": "user", "content": _bounded(f"{header}\n{message.output}", part_max_tokens)}
+                )
         else:
             wire.append({"role": "user", "content": _bounded(message_text(message), part_max_tokens)})
     flush_images()

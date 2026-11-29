@@ -33,10 +33,15 @@ INTERRUPTED_TOOL_UNKNOWN = (
     "outcome is unknown. Check whether it took effect before relying on it or running it again.]"
 )
 _LEGACY_INTERRUPTED_TOOL_RESULT = "Tool call interrupted by user"
+_LEGACY_INTERRUPTED_TOOL_OUTCOME_UNKNOWN = (
+    "Tool call outcome unknown: the previous run stopped before recording a result. "
+    "Check current state before assuming it did or did not run."
+)
 _INTERRUPTED_TOOL_RESULT = INTERRUPTED_TOOL_UNKNOWN
 _SYNTHETIC_INTERRUPTION_TEXTS = frozenset(
     {
         _LEGACY_INTERRUPTED_TOOL_RESULT,
+        _LEGACY_INTERRUPTED_TOOL_OUTCOME_UNKNOWN,
         INTERRUPTED_TOOL_SKIPPED,
         INTERRUPTED_TOOL_RUNNING,
         INTERRUPTED_TOOL_UNKNOWN,

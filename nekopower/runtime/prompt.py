@@ -38,11 +38,15 @@ identity paragraphs.)
 
 from __future__ import annotations
 
+import re
 from collections.abc import Collection
 
 from config.prompts import prompts_nekopower as texts
 
 _PLATFORM_NAMES = {"win32": "Windows", "darwin": "macOS", "linux": "Linux"}
+_BOUNDARY_ESCAPE_RE = re.compile(r"(\\*)(" + re.escape(texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY) + r")")
+_BOUNDARY_SPLIT_RE = re.compile(r"(?<!\\)" + re.escape(texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY))
+_BOUNDARY_UNESCAPE_RE = re.compile(r"\\+(?=" + re.escape(texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY) + r")")
 
 
 def _tool_paragraph(name: str, text: str, offered: Collection[str]) -> str:
@@ -61,22 +65,37 @@ def _tool_paragraph(name: str, text: str, offered: Collection[str]) -> str:
     return text
 
 
+def escape_system_prompt_boundary(text: str) -> str:
+    """Escape literal boundary sentinels in caller-supplied prompt text."""
+    if not text or texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY not in text:
+        return text
+    return _BOUNDARY_ESCAPE_RE.sub(lambda match: f"\\{match.group(0)}", text)
+
+
+def _unescape_system_prompt_boundary(text: str) -> str:
+    """Restore escaped literal boundary sentinels back to their original text."""
+    if not text or texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY not in text:
+        return text
+    return _BOUNDARY_UNESCAPE_RE.sub(lambda match: match.group(0)[1:], text)
+
+
 def split_system_prompt(system: str) -> tuple[str, str]:
-    """Split an assembled system prompt at ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``.
+    """Split an assembled system prompt at the assembler's ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``.
 
     Returns ``(static, dynamic)`` with empty strings when a side is absent.
-    If no boundary sentinel is present, the whole text is treated as static so
-    legacy snapshots or synthetic prompts remain intact.
+    If no unescaped boundary sentinel is present, the whole text is treated
+    as static so legacy snapshots or synthetic prompts remain intact.
     """
-    boundary = texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY
-    if boundary not in system:
-        return system.strip(), ""
-    static, dynamic = system.split(boundary, 1)
-    return static.strip(), dynamic.strip()
+    match = _BOUNDARY_SPLIT_RE.search(system)
+    if match is None:
+        return _unescape_system_prompt_boundary(system).strip(), ""
+    static = _unescape_system_prompt_boundary(system[: match.start()]).strip()
+    dynamic = _unescape_system_prompt_boundary(system[match.end() :]).strip()
+    return static, dynamic
 
 
 def strip_system_prompt_boundary(system: str) -> str:
-    """Return ``system`` with ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY`` collapsed to a blank line."""
+    """Return ``system`` with the assembler's boundary sentinel collapsed to a blank line."""
     static, dynamic = split_system_prompt(system)
     return "\n\n".join(part for part in (static, dynamic) if part)
 
@@ -114,18 +133,18 @@ def build_system_prompt(
         static_parts.append(texts.USER_LANGUAGE_GUIDANCE)
     dynamic_parts: list[str] = []
     if instructions and instructions.strip():
-        inst_static, inst_dynamic = split_system_prompt(instructions)
-        if texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY in instructions:
+        if _BOUNDARY_SPLIT_RE.search(instructions) is not None:
+            inst_static, inst_dynamic = split_system_prompt(instructions)
             if inst_static:
                 static_parts.append(inst_static)
             if inst_dynamic:
                 dynamic_parts.append(inst_dynamic)
         else:
-            dynamic_parts.append(instructions.strip())
+            dynamic_parts.append(_unescape_system_prompt_boundary(instructions.strip()))
     # What is this session's own comes last; see the module docstring.
     dynamic_parts.append(environment)
+    escaped_static = "\n\n".join(escape_system_prompt_boundary(part) for part in static_parts)
+    escaped_dynamic = "\n\n".join(escape_system_prompt_boundary(part) for part in dynamic_parts)
     return (
-        "\n\n".join(static_parts)
-        + f"\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\n"
-        + "\n\n".join(dynamic_parts)
+        f"{escaped_static}\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\n{escaped_dynamic}"
     )

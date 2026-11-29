@@ -65,6 +65,7 @@ class OpeningMixin:
         from config.prompts import prompts_nekopower_brain as texts
         from config.prompts import prompts_nekopower_presets as presets
         from nekopower.host.templates import model_name
+        from nekopower.runtime.prompt import escape_system_prompt_boundary
         from utils.tokenize import count_tokens, truncate_to_tokens
 
         # Keep cross-session/companion-invariant blocks (gateway note, child frame,
@@ -97,8 +98,8 @@ class OpeningMixin:
         if template is not None and template.body:
             static_parts.append(template.body)
         boundary = runtime_texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY
-        static_text = "\n\n".join(static_parts)
-        dynamic_text = "\n\n".join(dynamic_parts)
+        static_text = escape_system_prompt_boundary("\n\n".join(static_parts))
+        dynamic_text = escape_system_prompt_boundary("\n\n".join(dynamic_parts))
         room = max(0, TASK_AGENT_SESSION_INSTRUCTIONS_MAX_TOKENS - count_tokens(boundary) - 4)
         if static_text and count_tokens(static_text) > room:
             static_text = truncate_to_tokens(static_text, room)

@@ -285,3 +285,31 @@ def test_what_differs_from_one_session_to_the_next_comes_last() -> None:
     # Without the host's tools, too, the environment is the end of it.
     plain = build_system_prompt(tool_names=("read",), workdir="/w", platform="linux", instructions="Yours.")
     assert plain.endswith("Yours.\n\nWorking directory: /w\nPlatform: Linux\nShell tool: (none)")
+
+
+def test_literal_boundary_in_preset_and_space_brief_survives_split_and_strip() -> None:
+    from nekopower.runtime.prompt import escape_system_prompt_boundary
+
+    boundary = texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY
+    preset_literal = f"Static preset mentions {boundary} and \\{boundary}."
+    space_literal = f"Dynamic frame.\n\nSpace notes mention {boundary}."
+    instructions = (
+        f"{escape_system_prompt_boundary(preset_literal)}"
+        f"\n\n{boundary}\n\n"
+        f"{escape_system_prompt_boundary(space_literal)}"
+    )
+
+    assert strip_system_prompt_boundary(instructions) == f"{preset_literal}\n\n{space_literal}"
+
+    assembled = build_system_prompt(
+        tool_names=("read", "report"),
+        workdir="/w",
+        platform="linux",
+        instructions=instructions,
+    )
+    static_part, dynamic_part = split_system_prompt(assembled)
+    assert preset_literal in static_part
+    assert boundary not in static_part.replace(preset_literal, "")
+    assert space_literal in dynamic_part
+    assert boundary not in dynamic_part.replace(space_literal, "")
+    assert f"{preset_literal}\n\n{space_literal}" in strip_system_prompt_boundary(assembled)
