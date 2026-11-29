@@ -146,3 +146,21 @@ def test_parallel_results_follow_tool_call_order() -> None:
     repair = repair_tool_history((assistant, second_result, first_result))
 
     assert repair.messages == (assistant, first_result, second_result)
+
+
+def test_duplicate_results_prefer_real_output_over_legacy_outcome_unknown() -> None:
+    call = _call()
+    assistant = AssistantMessage(content=[call])
+    legacy_unknown = _result(
+        text=(
+            "Tool call outcome unknown: the previous run stopped before recording a result. "
+            "Check current state before assuming it did or did not run."
+        ),
+        is_error=True,
+    )
+    actual = _result(text="contents")
+
+    repair = repair_tool_history((assistant, legacy_unknown, actual))
+
+    assert repair.messages == (assistant, actual)
+    assert repair.dropped_duplicate_results == 1

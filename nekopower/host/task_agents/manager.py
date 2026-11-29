@@ -1487,7 +1487,14 @@ class TaskAgentManager(
             if brief is None:
                 spec = spec.model_copy(update={"workspace_brief_unavailable": True})
             elif brief:
-                spec = spec.model_copy(update={"instructions": f"{spec.instructions}\n\n{brief}"})
+                if spec.instructions_encoded:
+                    from nekopower.runtime.prompt import escape_system_prompt_boundary
+
+                    encoded_brief = escape_system_prompt_boundary(brief)
+                    joined = f"{spec.instructions}\n\n{encoded_brief}" if spec.instructions else encoded_brief
+                else:
+                    joined = f"{spec.instructions}\n\n{brief}" if spec.instructions else brief
+                spec = spec.model_copy(update={"instructions": joined})
             await runtime.start(spec)
             session.opened_in_runtime = True
             if kept.model_was and choice.ident:
@@ -2184,14 +2191,16 @@ class TaskAgentManager(
             most.append(template.max_requests)
         limits = RuntimeLimits(max_turns=min(most)) if most else RuntimeLimits()
         roster = await self._roster(commission, kept, template)
+        instructions = self._base_instructions(
+            commission, with_gateway=gateway is not None, template=template, roster=roster
+        )
         return TaskAgentSpec(
             session_id=kept.id,
             workdir=workdir,
             session_dir=session_dir,
             model=model,
-            instructions=self._base_instructions(
-                commission, with_gateway=gateway is not None, template=template, roster=roster
-            ),
+            instructions=instructions,
+            instructions_encoded=bool(instructions),
             idle_compaction=idle_compaction,
             head_of="" if kept.kind == "fork" else head_of,
             top_level=commission.parent_id is None,

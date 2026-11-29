@@ -1438,11 +1438,20 @@ class DshRuntime:
     def _first_message(self, session: _Session, work: str) -> str:
         from config.prompts.prompts_nekopower import USER_LANGUAGE_GUIDANCE
         from config.prompts.prompts_nekopower_dsh import DSH_FIRST_MESSAGE, DSH_SUBAGENT_SECTION
+        from nekopower.runtime.prompt import strip_system_prompt_boundary
 
         spec = session.spec
         parts = []
-        if spec.instructions and spec.instructions.strip():
-            parts.append(spec.instructions.strip())
+        if spec.instructions:
+            cleaned_instructions = (
+                strip_system_prompt_boundary(spec.instructions)
+                if spec.instructions_encoded
+                else spec.instructions
+            )
+        else:
+            cleaned_instructions = ""
+        if cleaned_instructions:
+            parts.append(cleaned_instructions)
         if session.subagents:
             # Not in the system prompt, which every session of the process shares.
             parts.append(DSH_SUBAGENT_SECTION)
