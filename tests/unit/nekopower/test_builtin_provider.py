@@ -1266,3 +1266,37 @@ def test_real_headless_track_uses_headless_only_session_and_clean_profile() -> N
     assert headless_driver._idle_close_seconds == HEADLESS_BROWSER_IDLE_CLOSE_SECONDS
     assert everyday_driver.session._headless_only is False
     assert everyday_driver.session._tool_prefix == "browser_"
+
+
+async def test_everyday_kill_unwaited_never_kills_later_headless_driver(rig: Rig) -> None:
+    started = threading.Event()
+    release = threading.Event()
+
+    class _SlowKillBrowser(FakeBrowserTools):
+        def kill(self) -> None:
+            started.set()
+            release.wait(10)
+
+    class _TrackedHeadless(FakeBrowserTools):
+        def __init__(self) -> None:
+            super().__init__()
+            self.kills = 0
+
+        def kill(self) -> None:
+            self.kills += 1
+
+    rig.provider._browser = _SlowKillBrowser()  # type: ignore[assignment]
+    rig.provider._headless_browser = None  # type: ignore[assignment]
+    try:
+        # end_all triggers kill_browser_unwaited() while no headless driver exists yet.
+        rig.provider.kill_browser_unwaited()
+        await until(started.is_set, "everyday kill worker running")
+
+        # A new headless driver attaches while the everyday kill worker is still running.
+        later_headless = _TrackedHeadless()
+        rig.provider._headless_browser = later_headless  # type: ignore[assignment]
+    finally:
+        release.set()
+
+    await until(lambda: rig.provider._killing == set(), "everyday kill finishing")
+    assert later_headless.kills == 0

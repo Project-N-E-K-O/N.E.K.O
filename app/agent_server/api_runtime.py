@@ -1297,7 +1297,7 @@ async def set_browser_settings(payload: Dict[str, Any]):
     elif changed:
         # Only everyday settings (mode or legacy headless toggle) changed; keep headless untouched.
         builtin_provider.browser_no_longer_wanted()
-        _create_tracked_task(_close_browser(update_capability=False))
+        _create_tracked_task(_close_browser(track="browser", update_capability=False))
     # Whether there is a browser to drive may just have changed: said at
     # once. Left as it was (no browser found, from before one was named
     # here), the tools would stay refused until something asked again.

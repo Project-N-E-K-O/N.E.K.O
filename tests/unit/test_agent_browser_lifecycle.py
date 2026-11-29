@@ -315,7 +315,7 @@ async def test_changing_the_browser_settings_looks_for_a_browser_afresh(search, 
     closes.clear()
     await api_runtime.set_browser_settings({"mode": "attach"})
     await asyncio.gather(*list(capabilities._shared.Modules._background_tasks))
-    assert closes == [{"update_capability": False}]
+    assert closes == [{"track": "browser", "update_capability": False}]
 
 
 # ---------------------------------------------------------------------------

@@ -217,7 +217,11 @@ class BrowserTools:
                 return
         closed_in_time = True
         try:
-            await asyncio.wait_for(self.aclose(), timeout=BROWSER_CLOSE_AT_END_ALL_SECONDS)
+            # asyncio.timeout cancels the current task rather than spawning a child task,
+            # so _enter_close()'s _cancel_idle_timer() sees task is current_task() and does
+            # not cancel this _run_idle_close cleanup before timeout/kill fallback runs.
+            async with asyncio.timeout(BROWSER_CLOSE_AT_END_ALL_SECONDS):
+                await self.aclose()
         except asyncio.TimeoutError:
             closed_in_time = False
             logger.warning("idle headless browser did not close in time; killing it")

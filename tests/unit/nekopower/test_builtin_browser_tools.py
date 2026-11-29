@@ -2010,3 +2010,42 @@ async def test_mid_handler_cdp_closed_returns_unmarked_failure_distinct_from_pre
         assert "Nothing was done" not in mid_fail.text
     finally:
         await tools.aclose()
+
+
+async def test_idle_close_timeout_does_not_cancel_itself_and_falls_back_to_kill(
+    world: BrowserWorld, monkeypatch: Any
+) -> None:
+    import config.nekopower_settings as settings
+
+    monkeypatch.setattr(settings, "BROWSER_CLOSE_AT_END_ALL_SECONDS", 0.03)
+    session = world.session(headless_only=True, tool_prefix="headless_")
+    headless_tools = BrowserTools(session, tool_prefix="headless_", idle_close_seconds=0.02)
+    killed: list[bool] = []
+    close_started = asyncio.Event()
+
+    async def _slow_session_close() -> None:
+        close_started.set()
+        await asyncio.sleep(5.0)
+
+    def _kill_session() -> None:
+        killed.append(True)
+        world.browser.disconnect()
+
+    try:
+        res = await asyncio.wait_for(
+            headless_tools.call("headless_navigate_page", {"url": ORDER}), 10.0
+        )
+        assert res.success, res.text
+        monkeypatch.setattr(session, "close", _slow_session_close)
+        monkeypatch.setattr(session, "kill", _kill_session)
+
+        await asyncio.wait_for(close_started.wait(), 5.0)
+        idle_task = headless_tools._idle_close_task
+        assert idle_task is not None
+        await asyncio.wait_for(asyncio.shield(idle_task), 5.0)
+
+        assert not idle_task.cancelled()
+        assert killed == [True]
+    finally:
+        await asyncio.wait_for(asyncio.to_thread(_kill_session), 5.0)
+

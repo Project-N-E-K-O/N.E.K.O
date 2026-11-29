@@ -30,6 +30,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import contextlib
+import inspect
 import logging
 import threading
 from collections.abc import Callable, Iterable, Iterator
@@ -477,20 +478,40 @@ class BuiltinToolProvider:
 
     def kill_browser_unwaited(self, *, track: str = "all") -> None:
         """Have the browser track(s) this process started killed on a worker thread, and return at once."""
-        has_headless = self._peek_browser(BUILTIN_GROUP_HEADLESS_BROWSER) is not None
-        if track == "all" and not has_headless:
-            groups: tuple[str, ...] = (BUILTIN_GROUP_BROWSER,)
-            use_plain_kill = True
+        kill_overridden = (
+            type(self).kill_browser is not BuiltinToolProvider.kill_browser
+            or "kill_browser" in self.__dict__
+        )
+        if kill_overridden:
+            groups: tuple[str, ...] = tuple(
+                g for g in self._tracks(track) if self._peek_browser(g) is not None
+            ) or (BUILTIN_GROUP_BROWSER if track == "all" else self._tracks(track)[:1])
+            try:
+                sig = inspect.signature(self.kill_browser)
+                accepts_track = "track" in sig.parameters or any(
+                    p.kind == inspect.Parameter.VAR_KEYWORD for p in sig.parameters.values()
+                )
+            except (TypeError, ValueError):
+                accepts_track = False
+            if not accepts_track:
+                groups = groups[:1]
         else:
             groups = tuple(g for g in self._tracks(track) if self._peek_browser(g) is not None)
-            use_plain_kill = track == BUILTIN_GROUP_BROWSER and not has_headless
+            accepts_track = False
         for group in groups:
             killing_set = self._killing_set(group)
 
-            def kill(target_group: str = group, plain: bool = use_plain_kill) -> None:
+            def kill(
+                target_group: str = group,
+                overridden: bool = kill_overridden,
+                with_track: bool = accepts_track,
+            ) -> None:
                 try:
-                    if plain:
-                        self.kill_browser()
+                    if overridden:
+                        if with_track:
+                            self.kill_browser(track=target_group)
+                        else:
+                            self.kill_browser()
                     else:
                         self._kill_browser_track(target_group)
                 except Exception:  # noqa: BLE001 - nobody waits for it: said in the log
