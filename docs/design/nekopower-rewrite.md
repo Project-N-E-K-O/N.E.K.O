@@ -3703,7 +3703,7 @@ owner 2026-11-28 定的「使魔的角色、职能和编制」四步里的第 2 
 
 **做了什么**
 
-1. **台账 v12。** `sessions.model_set`（用户给这只设的槽位，空 = 跟职能）。角色事件多 `model_set`、`merged`。旧台账打开时补这一列，不做别的。
+1. **台账 v13。**（12 被同时合进主干的使魔空间记忆那个 PR 用了。）`sessions.model_set`（用户给这只设的槽位，空 = 跟职能）。角色事件多 `model_set`、`merged`。旧台账打开时补这一列，不做别的。
 2. **老大的解职和调回。** 老大也能解职（`Ledger.dismiss_agent`）；闲置进库仍只有成员和散活（`SHELVED_KINDS`），老大不过期。找老大的几处查询（`Ledger._LEADER_OF`、`lead_session`、`project_session`、`leaders`、`give_session`）只认「角色现任、没被解职」的会话：被解职的老大不在看板上、在使魔库里，它的项目照没有老大办。调回只能回原项目的老大位，那里已有别的老大时回 `leader_there`（路由 409）。
 3. **给单只使魔设模型。** `NekoPowerHost.set_model(session_id, slot | None)`，`POST /console/familiars/{id}/model`。值是模型面板里一个声明了工具调用的槽位。从它下一次开工起生效，在办的这一轮照开工时的模型办完（返回里的 `at_work`）。选模型时先看它（`_choose_model`），槽位用不了就退回职能的默认并记原因；设着的时候换职能不动模型（`_model_as`）；调去别的项目开新会话时带过去（`recall_agent`）。老大、成员、散活都能设；子使魔和副本不能（`not_settable`）。看板卡片多 `model_set`。在 dsh 里开过的会话照旧用 dsh 那边的使魔模型（17.10），设了对它不起作用，界面上有一句说明。
 4. **规则觉得该配老大时先问。** 17.11 的两条规则（要开第三只成员、接活的那只手上已有三件；另有出厂关闭的 git 那条）不再自己派生老大。`Families.place` 在规则成立而项目没有老大时返回 `LeaderWanted`，管理器在这件委托开工之前问用户（权限类别 `staffing`，`action: leader`，`by: host`，`reason` 是哪条规则）：同意就派生并把委托交给新老大（`leader_derived` 事件多 `asked: true`），不同意照没有老大安置（忙的那只后面接着排、第三只照开）。24 小时内被拒过、或者这个项目的老大是用户解职的还没调回，就不问（`Families.may_ask_for_leader`）。问话挂着时这件委托不在任何使魔手里，复用 17.13「排队中的问话」那一套（`_asking_beside`；叫停撤回、补的话带过去）。

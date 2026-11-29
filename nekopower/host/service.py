@@ -59,6 +59,7 @@ from typing import Any, Literal
 
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
+from nekopower.host.cron import CronScheduler
 from nekopower.host.decision import ConfiguredDecisionLLM, DecisionLLM, DecisionModel, LexicalDecisionModel
 from nekopower.host.task_agents import (
     TaskAgentManager,
@@ -70,7 +71,16 @@ from nekopower.host.task_agents import (
 )
 from nekopower.host.gateway import CapabilityGateway
 from nekopower.host.leases import ActivityListener, BuiltinLeases
-from nekopower.host.ledger import ENDED_STATUSES, PRESET_OF_KIND, PROJECT_KINDS, Commission, Ledger, Listener
+from nekopower.host.ledger import (
+    ENDED_STATUSES,
+    PRESET_OF_KIND,
+    PROJECT_KINDS,
+    Commission,
+    CronJob,
+    Ledger,
+    Listener,
+    new_commission_id,
+)
 from nekopower.host.model_capabilities import ModelCapabilityStore
 from nekopower.host.orchestrator import WORKING_PRESET
 from nekopower.host.outbox import OutboxSender, SendReport
@@ -178,6 +188,8 @@ class NekoPowerHost:
 
             conversation = recent_conversation()
         self.conversation = conversation
+        self._enabled_switch = enabled
+        self._task_agents_enabled = task_agents_enabled
         self._task_agent_model = task_agent_model
         # Where dsh is, for a user who downloaded it; a page about the
         # runtimes reads and changes it through the methods further down.
@@ -271,6 +283,16 @@ class NekoPowerHost:
         # does work, never at startup.
         self.wakes = SessionWakes(self.ledger, self.task_agents)
         self.task_agents.set_waker(self.wakes)
+        # Built-in periodic and one-shot Cron scheduler. Lazy-started on first
+        # use or job creation; no hardware wake timers.
+        self.cron = CronScheduler(
+            self.ledger,
+            self._dispatch_cron_job,
+            enabled=self._cron_enabled,
+            on_active=self.task_agents.poke_queue,
+            has_queued=self.task_agents.has_deferred_queued,
+        )
+        self.task_agents.set_deferred_queue_notifier(self.cron.ensure_running)
         # A note that is on record is handed over whether or not whoever
         # wrote it is still there to say that it wrote one.
         self.ledger.subscribe_notes(self.wakes.kick)
@@ -301,6 +323,7 @@ class NekoPowerHost:
             forget_dsh_session=self.dsh.forget_session,
             reap_work_dirs=self.storage.reap_work_dirs,
             reap_worktrees=self.storage.reap_worktrees,
+            is_tainted=self.task_agents.is_commission_tainted,
         )
         self.storage.attach_space_keeper(self.space_keeper)
         self.ledger.subscribe(self.space_keeper.watch)
@@ -356,6 +379,8 @@ class NekoPowerHost:
         self._model_window_lock = asyncio.Lock()
         # Set by the first call that does work; see ``_first_use``.
         self._used = False
+        # Set once the background cron loop has been kicked on an active event loop.
+        self._cron_kicked = False
         # What goes through the git worktrees an earlier run left, once it was begun (``_first_use``).
         self._trees_looked_at: asyncio.Future[None] | None = None
         self._shutdown_task: asyncio.Future[None] | None = None
@@ -438,15 +463,18 @@ class NekoPowerHost:
             self._used = True
             self.outbox.kick()
             self.wakes.kick()
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return  # called with no loop running: looked at the next time the host is used with one
+        if not self._cron_kicked:
+            self._cron_kicked = True
+            self.cron.kick()
         if self._trees_looked_at is not None:
             return
         # Likewise the git worktrees an earlier run left: gone through in the
         # background (it runs git once for every repository a project is in),
         # as a task the task agents stop with the rest when the host shuts down.
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return  # called with no loop running: looked at the next time the host is used with one
         self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
 
     async def _look_at_trees_left(self) -> None:
@@ -541,6 +569,7 @@ class NekoPowerHost:
         handed over again (``SessionWakes.stop_all``).
         """
         self.wakes.hold()
+        self.cron.hold()
         try:
             try:
                 await self.wakes.stop_all()
@@ -553,6 +582,7 @@ class NekoPowerHost:
             except Exception as exc:  # noqa: BLE001 - made up for before anything is handed over
                 logger.warning("dropping the notes written during the stop failed, to be made up for: %s", exc)
             finally:
+                self.cron.release()
                 self.wakes.release()
 
     # -- sessions ---------------------------------------------------------
@@ -2393,6 +2423,203 @@ class NekoPowerHost:
         """Resolve a storage item id to a directory path that may be opened in the file manager."""
         return await self.storage.resolve_open_path(kind, item_id)
 
+    # -- space inspection and cron jobs -----------------------------------
+
+    def _cron_enabled(self) -> bool:
+        if self._shut_down or self.cron.holding:
+            return False
+        if self._enabled_switch is not None and not self._enabled_switch():
+            return False
+        if self._task_agents_enabled is not None and not self._task_agents_enabled():
+            return False
+        return True
+
+    async def _dispatch_cron_job(
+        self,
+        job: CronJob,
+        missed: int,
+        manual: bool,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> str | None:
+        """File and submit a commission for a due (or manually triggered) cron job."""
+        cron_gen = self.cron.generation
+        queued_edit_rev = self.ledger.cron_user_edit_rev(job.id)
+        queued_disable_rev = self.ledger.cron_manual_disable_rev(job.id)
+
+        def wanted() -> bool:
+            if self._shut_down:
+                return False
+            if still_wanted is not None and not still_wanted():
+                return False
+            if not self._cron_enabled():
+                return False
+            if manual:
+                if not self.ledger.cron_exists_cached(job.id):
+                    return False
+                return True
+            if self.cron.in_resume_buffer():
+                return False
+            if not self.ledger.cron_claim_live(
+                job.id, job.claim_token, job.schedule_revision, float(self.cron._clock())
+            ):
+                return False
+            return True
+
+        def queued_wanted() -> bool:
+            # Permanent invalidation only: shutdown, stop-all, deleted/rescheduled/
+            # explicitly-disabled job, or expiry. Temporary pauses (NekoPower off
+            # or sleep-resume buffer) are checked by ``queued_ready`` instead so
+            # already-claimed one-shot reminders stay queued until resumed.
+            if self._shut_down or self.cron.is_stopped_since(cron_gen):
+                return False
+            if manual:
+                if queued_disable_rev is None:
+                    return False
+                return self.ledger.cron_manual_queued_live(job.id, queued_disable_rev)
+            if queued_edit_rev is None:
+                return False
+            return self.ledger.cron_queued_live(job.id, queued_edit_rev, float(self.cron._clock()))
+
+        def queued_ready() -> bool:
+            if not self._cron_enabled() or not self.cron.is_enabled():
+                return False
+            if not manual and self.cron.in_resume_buffer():
+                return False
+            return True
+
+        if not wanted():
+            return None
+        dispatch_text = job.prompt
+        if missed > 0:
+            dispatch_text = (
+                f"[Scheduled run catch-up: {missed} earlier occurrence(s) missed while offline or asleep.]\n"
+                f"{job.prompt}"
+            )
+        target_session_id: str | None = None
+        target_project = job.project
+        if job.session_id:
+            session = await self.ledger.get_session(job.session_id)
+            if session is not None and await self.ledger.session_alive(session):
+                if target_project is None or target_project == session.project:
+                    target_session_id = session.id
+                    if target_project is None:
+                        target_project = session.project
+        if not wanted():
+            return None
+        lanlan_name = job.lanlan_name or "default"
+        cid = new_commission_id()
+
+        async def _cancel_unstarted() -> None:
+            with contextlib.suppress(Exception):
+                current = await self.ledger.get(cid)
+                if current is not None and current.status not in ENDED_STATUSES:
+                    await self.ledger.transition(cid, "cancelled", reason="everything was stopped")
+
+        mark_handed_over = getattr(still_wanted, "mark_handed_over", None)
+        report_launch_result = getattr(still_wanted, "report_launch_result", None)
+        handed_over = False
+        prompt_sent = False
+
+        def on_handoff() -> None:
+            nonlocal handed_over
+            handed_over = True
+            if mark_handed_over is not None:
+                mark_handed_over()
+
+        async def on_launch_result(started: bool, retryable: bool = False) -> None:
+            nonlocal prompt_sent
+            if started:
+                prompt_sent = True
+            else:
+                await _cancel_unstarted()
+            if report_launch_result is not None:
+                await report_launch_result(started, cid if (started or not retryable) else None, retryable=retryable)
+
+        claim_check = None if manual else (job.id, job.claim_token, job.schedule_revision, self.cron._clock)
+        try:
+            commission = await self.ledger.create_if_wanted(
+                wanted=wanted,
+                cron_claim_check=claim_check,
+                id=cid,
+                lanlan_name=lanlan_name,
+                title=job.name,
+                dispatch_text=dispatch_text,
+                user_text="",
+                source="cron",
+                route="task_agent",
+                project=target_project,
+                session_id=target_session_id,
+                delivery=job.delivery,
+            )
+            if commission is None:
+                return None
+            if not wanted():
+                await _cancel_unstarted()
+                return None
+            submitted = await self.task_agents.submit(
+                commission,
+                still_wanted=wanted,
+                queued_still_wanted=queued_wanted,
+                queued_still_ready=queued_ready,
+                on_handoff=on_handoff,
+                on_launch_result=on_launch_result,
+            )
+        except asyncio.CancelledError:
+            if not handed_over:
+                await asyncio.shield(_cancel_unstarted())
+            raise
+        except Exception:
+            if not handed_over:
+                await _cancel_unstarted()
+            raise
+        if not submitted:
+            if prompt_sent:
+                return commission.id
+            await _cancel_unstarted()
+            return None
+        return commission.id
+
+    async def space_status(self, project: str | None = None) -> dict[str, Any]:
+        """Return space consolidation and review status for observability."""
+        return await self.space_keeper.status(project)
+
+    async def tidy_space(self, project: str | None = None) -> dict[str, Any]:
+        """Trigger an immediate consolidation pass for one layer or all layers."""
+        outcome = await self.space_keeper.tidy_now(project)
+        return {**outcome, "status": await self.space_keeper.status(project)}
+
+    async def confirm_space_entry(self, entry_id: str, project: str | None = None) -> dict[str, Any] | None:
+        """Promote a pending entry or restore an expired entry back to active."""
+        entry = await self.space.confirm_entry(entry_id, project)
+        return entry.to_json() if entry is not None else None
+
+    async def unremove_space_note(self, title: str, project: str | None = None) -> bool:
+        """Remove a title from ``notes.json``'s removed blacklist."""
+        return await self.space.unremove_note(title, project)
+
+    async def list_cron_jobs(self, *, lanlan_name: str | None = None, enabled_only: bool = False) -> list[CronJob]:
+        """Return persisted cron jobs."""
+        return await self.cron.list_jobs(lanlan_name=lanlan_name, enabled_only=enabled_only)
+
+    async def create_cron_job(self, **kwargs: Any) -> CronJob:
+        """Create and schedule a new cron job."""
+        self._first_use()
+        return await self.cron.create_job(**kwargs)
+
+    async def update_cron_job(self, job_id: str, **changes: Any) -> CronJob | None:
+        """Update an existing cron job."""
+        self._first_use()
+        return await self.cron.update_job(job_id, **changes)
+
+    async def delete_cron_job(self, job_id: str) -> bool:
+        """Delete a cron job by id."""
+        return await self.cron.delete_job(job_id)
+
+    async def run_cron_job_now(self, job_id: str) -> dict[str, Any] | None:
+        """Trigger a cron job immediately."""
+        self._first_use()
+        return await self.cron.run_now(job_id)
+
     # -- upkeep -----------------------------------------------------------
 
     def invalidate_capabilities(self) -> None:
@@ -2445,6 +2672,7 @@ class NekoPowerHost:
             # what was handed over meanwhile would be ended with the rest).
             # What waits stays on record for the next run.
             ("wakes", self.wakes.close),
+            ("cron", self.cron.close),
             ("task brain", self.brain.close),
             ("task_agents", self.task_agents.shutdown),
             ("built-in tools", self._release_builtins),

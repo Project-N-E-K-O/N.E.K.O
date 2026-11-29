@@ -427,11 +427,18 @@
      "items": {
       "type": "string"
      }
+    },
+    "supersedes": {
+     "type": "string",
+     "description": "Optional id or exact title of an outdated active note that this verified correction replaces. Requires confidence='verified'."
+    },
+    "forget": {
+     "type": "boolean",
+     "description": "Set true with confidence='verified' to expire the named active note (by supersedes or title) without filing replacement content."
     }
    },
    "required": [
     "title",
-    "content",
     "category",
     "confidence"
    ]

@@ -26,6 +26,7 @@ from collections.abc import Callable
 from typing import Any
 
 from nekopower.host.ledger import Commission, Session
+from nekopower.host.paths import DEFAULT_PROJECT
 from .types import logger, _REPLY_LANGUAGES, _SessionAction
 
 
@@ -173,7 +174,7 @@ class OpeningMixin:
         filed for what another session wrote, which nobody dispatched and
         which what she and the user said has nothing to do with.
         """
-        if self._conversation is None or commission.parent_id is not None or commission.source == "session":
+        if self._conversation is None or commission.parent_id is not None or commission.source in ("session", "cron"):
             return []
         try:
             turns = self._conversation.recent(commission.lanlan_name)
@@ -399,6 +400,8 @@ class OpeningMixin:
         past: str = "",
         documents: str = "",
         copies: str = "",
+        space_updates: str = "",
+        space_prefetch: str = "",
     ) -> str:
         """Return the message that opens a commission in its session.
 
@@ -497,6 +500,10 @@ class OpeningMixin:
             opening += "\n\n" + excerpt
         if past:
             opening += "\n\n" + past
+        if space_updates:
+            opening += "\n\n" + space_updates
+        if space_prefetch:
+            opening += "\n\n" + space_prefetch
         picked = await self._picked_entries(commission)
         if picked:
             opening += "\n\n" + picked
@@ -604,19 +611,19 @@ class OpeningMixin:
         lines = [json.dumps(definition, ensure_ascii=False) for definition in definitions]
         return "\n".join([texts.TASK_AGENT_COMMISSION_CANDIDATES_HEADER, *lines])
 
-    async def _space_brief(
+    async def _space_brief_with_fingerprint(
         self, commission: Commission, receiving: Callable[[], bool] = lambda: True, *, rules_only: bool = False
-    ) -> str | None:
-        """Return workspace context, an empty string for an empty space, or None if unavailable.
-
-        A space that cannot be read does not keep a task agent from starting.
-        ``rules_only``: the user's rules without the indexes (``TaskAgentSpace.brief``).
-        """
+    ) -> tuple[str | None, dict[str, Any] | None]:
+        """Return ``(brief_text, fingerprint)`` from one consistent snapshot, or ``(None, None)`` if unavailable."""
         if self._space is None:
-            return ""
-        async def read(action: _SessionAction) -> str:
+            return "", None
+        brief_with_fp = getattr(self._space, "brief_with_fingerprint", None)
+
+        async def read(action: _SessionAction) -> tuple[str, dict[str, Any] | None]:
             action.record.scope_ref = commission.session_id
-            return await self._space.brief(commission.project, rules_only=rules_only)
+            if brief_with_fp is not None:
+                return await brief_with_fp(commission.project, rules_only=rules_only)
+            return await self._space.brief(commission.project, rules_only=rules_only), None
 
         for attempt in range(2):
             if not receiving():
@@ -631,7 +638,159 @@ class OpeningMixin:
                     continue  # A peer note rotated the old loan. Read afresh once.
                 logger.warning("reading the task agent space failed (%s)", type(exc).__name__)
                 break
-        return None
+        return None, None
+
+    async def _space_brief(
+        self, commission: Commission, receiving: Callable[[], bool] = lambda: True, *, rules_only: bool = False
+    ) -> str | None:
+        """Return workspace context, an empty string for an empty space, or None if unavailable.
+
+        A space that cannot be read does not keep a task agent from starting.
+        ``rules_only``: the user's rules without the indexes (``TaskAgentSpace.brief``).
+        """
+        brief, _fp = await self._space_brief_with_fingerprint(commission, receiving, rules_only=rules_only)
+        return brief
+
+    async def _record_space_marks(self, session_id: str, fingerprint: dict[str, Any] | None) -> None:
+        """Persist the latest space rules/index marks on a session row (best-effort)."""
+        if fingerprint is None:
+            return
+        updates: dict[str, str] = {}
+        if fingerprint.get("rules_mark") is not None:
+            updates["space_rules_mark"] = str(fingerprint["rules_mark"])
+        if fingerprint.get("index_mark") is not None:
+            updates["space_index_mark"] = str(fingerprint["index_mark"])
+        if not updates:
+            return
+        try:
+            await self._ledger.update_session(session_id, **updates)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fingerprint tracking never blocks a commission
+            logger.debug("recording space brief marks for session %s failed", session_id, exc_info=True)
+
+    async def _space_updates_notice(
+        self,
+        commission: Commission,
+        kept: Session,
+        *,
+        rules_only: bool,
+        reused: bool,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Return a compact change notice for a reused session when space rules or indexes changed.
+
+        Never touches ``system.json``, preserving provider prompt cache prefixes on reused sessions.
+        """
+        if self._space is None:
+            return "", None
+        try:
+            curr = await self._space.brief_fingerprint(commission.project, rules_only=rules_only)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - start without update notice on read failure
+            return "", None
+        if not reused:
+            return "", curr
+        from config.nekopower_settings import SPACE_UPDATES_NOTICE_MAX_TOKENS
+        from config.prompts import prompts_nekopower_space as space_texts
+        from utils.tokenize import truncate_to_tokens
+
+        rules_mark = str(curr.get("rules_mark") or "")
+        raw_index_mark = curr.get("index_mark")
+        index_mark = str(raw_index_mark) if raw_index_mark is not None else None
+        space_paths = self._paths.space()
+        project_scope = commission.project or DEFAULT_PROJECT
+
+        def changed_paths(old_mark: str, new_mark: str, global_path: Path, project_path: Path) -> str:
+            def split_scopes(mark: str) -> tuple[str, str] | None:
+                if not mark:
+                    return ("", "")
+                if "|" not in mark:
+                    return None
+                g_part, p_part = mark.split("|", 1)
+                return (g_part, p_part)
+
+            old_scopes = split_scopes(old_mark)
+            new_scopes = split_scopes(new_mark)
+            if old_scopes is not None and new_scopes is not None:
+                paths_out: list[str] = []
+                if old_scopes[0] != new_scopes[0]:
+                    paths_out.append(str(global_path))
+                if old_scopes[1] != new_scopes[1]:
+                    paths_out.append(str(project_path))
+                if paths_out:
+                    return ", ".join(paths_out)
+            # Legacy single-hash mark or ambiguous change: list both checked paths.
+            return ", ".join(dict.fromkeys([str(global_path), str(project_path)]))
+
+        old_rules_mark = kept.space_rules_mark or ""
+        old_index_mark = kept.space_index_mark or ""
+        rules_notice = ""
+        index_notice = ""
+        if rules_mark != old_rules_mark:
+            path_list = changed_paths(
+                old_rules_mark,
+                rules_mark,
+                space_paths.rules(None),
+                space_paths.rules(project_scope),
+            )
+            rules_notice = space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=path_list)
+        if not rules_only and index_mark is not None and index_mark != old_index_mark:
+            path_list = changed_paths(
+                old_index_mark,
+                index_mark,
+                space_paths.index(None),
+                space_paths.index(project_scope),
+            )
+            index_notice = space_texts.SPACE_UPDATES_NOTICE.format(paths=path_list)
+        if not rules_notice and not index_notice:
+            return "", curr
+        delivered_fp = dict(curr)
+        if rules_notice and index_notice:
+            combined = f"{rules_notice}\n\n{index_notice}"
+            rendered = truncate_to_tokens(combined, SPACE_UPDATES_NOTICE_MAX_TOKENS)
+            if rendered != combined:
+                # Combined notice exceeded the token budget: deliver the rules
+                # notice intact and defer advancing index_mark until a later turn
+                # can deliver the index update whole.
+                delivered_fp.pop("index_mark", None)
+                rendered = truncate_to_tokens(rules_notice, SPACE_UPDATES_NOTICE_MAX_TOKENS)
+            return rendered, delivered_fp
+        single = rules_notice or index_notice
+        return truncate_to_tokens(single, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
+
+    async def _space_prefetch(
+        self,
+        commission: Commission,
+        session_id: str,
+        *,
+        remembers: bool,
+        overflowed_by_scope: dict[str | None, Any] | None = None,
+    ) -> tuple[str, list[str]]:
+        """Prefetch up to 3 relevant overflow space entries not shown in truncated brief indexes."""
+        if (
+            self._space is None
+            or not remembers
+            or commission.parent_id is not None
+            or commission.source in ("ask", "session")
+        ):
+            return "", []
+        query = f"{commission.dispatch_text}\n{commission.user_text or ''}".strip()
+        if not query:
+            return "", []
+        exclude = self._prefetched_by_session.get(session_id, set())
+        try:
+            return await self._space.prefetch_overflow(
+                commission.project,
+                query,
+                exclude_ids=exclude,
+                overflowed_by_scope=overflowed_by_scope,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - prefetch failure never blocks a commission
+            logger.debug("space overflow prefetch failed", exc_info=True)
+            return "", []
 
     async def _repository_documents(self, workdir: str, session_dir: str | None = None) -> str:
         """Return the list of the files the repository a task agent works in keeps for agents; empty when it has none.

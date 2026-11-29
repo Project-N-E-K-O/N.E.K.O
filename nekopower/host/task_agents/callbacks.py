@@ -24,9 +24,11 @@ import asyncio
 import json
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from nekopower.host.ledger import Commission
+from nekopower.runtime.permissions import is_inside
 from nekopower.host.permissions import (
     CHOICES,
     DENIED_BY_SETTINGS,
@@ -385,6 +387,7 @@ class CallbacksMixin:
             return await self._rule_on_host_tool(session_id, payload)
         path = payload.get("path")
         writes = payload.get("tool") in WRITE_TOOL_NAMES
+        in_space = False
         # A path outside the working directory, or one a tool is about to
         # write: the space may lie inside a working directory that is one of
         # its parents, and writing it is then a write "inside the working
@@ -396,6 +399,7 @@ class CallbacksMixin:
             and path
             and await self._space.contains(path)
         ):
+            in_space = True
             if writes or category == "outside_write":
                 # Only the host writes the space, whatever the settings allow
                 # and wherever the working directory is.
@@ -484,6 +488,22 @@ class CallbacksMixin:
             grants.append(decision.grant_id)
         if audit is not None:
             audit.grant_id = self._permissions.authorization_ref(decision.grant_id)
+        if (
+            decision.allow
+            and self._space is not None
+            and not writes
+            and payload.get("tool") == "read"
+            and isinstance(path, str)
+            and path
+            and path.lower().endswith(".md")
+        ):
+            if in_space or await self._space.contains(path):
+                # Stage with entry identity token (and tool_call_id when available) until
+                # ``tool_end`` confirms the read succeeded so out-of-order concurrent reads
+                # to the same path never cross-consume each other's tokens.
+                token = await self._space.read_token(path)
+                call_id = str(payload.get("tool_call_id") or "")
+                self._authorized_space_reads.setdefault(session_id, []).append((path, token, call_id))
         return decision.to_json()
 
     async def _rule_on_gateway_call(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -665,6 +685,137 @@ class CallbacksMixin:
             return {"message": CARD_NOT_ITS_OWN}
         return None if written else {"message": CARD_DUTY_IS_THE_USERS}
 
+    def _is_externally_tainted(self, commission: Commission) -> bool:
+        """Whether this commission, its session, or its parent ingested external untrusted content."""
+        parent_id = commission.parent_id
+        parent_sid = self._session_of.get(parent_id) if parent_id else None
+        return (
+            commission.id in self._tainted_commissions
+            or bool(self._pending_input_taint.get(commission.id))
+            or bool(parent_id and self._pending_input_taint.get(parent_id))
+            or bool(commission.session_id and commission.session_id in self._tainted_sessions)
+            or bool(parent_id and parent_id in self._tainted_commissions)
+            or bool(parent_sid and parent_sid in self._tainted_sessions)
+        )
+
+    def is_commission_tainted(self, commission: Commission) -> bool:
+        """Public hook for host collaborators (such as ``SpaceKeeper``) to query live external taint."""
+        return self._is_externally_tainted(commission)
+
+    async def _cb_refresh_space_brief(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Return freshly assembled session instructions after in-turn compaction, or commit staged marks on ack."""
+        commission_id = self._at_work_in(session_id)
+        commission = await self._ledger.get(commission_id)
+        if commission is None:
+            return {}
+        filter_paths = payload.get("filter_reread_paths") if isinstance(payload, dict) else None
+        if isinstance(filter_paths, list):
+            rev_managed = self._permissions._store.revision("managed_delivery")
+            rev_workdir = self._permissions._store.revision("workdir_files")
+            rev_outside = self._permissions._store.revision("outside_read")
+            reread_managed = not await self._permissions.forbidden("managed_delivery")
+            reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
+            reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
+            checked_paths: list[tuple[str, bool]] = []
+            workdir_raw = self._session_workdirs.get(commission.id) or commission.workdir
+            workdir_path = Path(workdir_raw) if workdir_raw else None
+            space_root_path = self._paths.space().root if self._space is not None else None
+            if reread_managed and (reread_workdir or reread_outside):
+                for item in filter_paths:
+                    if not isinstance(item, str) or not item:
+                        continue
+                    item_path = Path(item)
+                    in_space = bool(space_root_path is not None and is_inside(item_path, space_root_path))
+                    inside = bool(workdir_path is not None and is_inside(item_path, workdir_path))
+                    is_workdir_cat = in_space or inside
+                    if is_workdir_cat:
+                        if not reread_workdir:
+                            continue
+                    elif not reread_outside:
+                        continue
+                    ruled = await self._rule_on_other_session(
+                        commission.id, item, writes=False, names_only=False, inside=is_workdir_cat
+                    )
+                    if ruled is not None and not ruled.get("allow", False):
+                        continue
+                    checked_paths.append((item, is_workdir_cat))
+            # Re-verify live permissions and tightening revisions after async session-record
+            # lookups so settings tightened mid-loop cannot slip stale decisions through.
+            reread_managed = not await self._permissions.forbidden("managed_delivery")
+            reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
+            reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
+            if self._permissions._store.revision("managed_delivery") != rev_managed:
+                reread_managed = False
+                reread_workdir = False
+                reread_outside = False
+            else:
+                if self._permissions._store.revision("workdir_files") != rev_workdir:
+                    reread_workdir = False
+                if self._permissions._store.revision("outside_read") != rev_outside:
+                    reread_outside = False
+            allowed_paths = [
+                item
+                for item, is_workdir_cat in checked_paths
+                if reread_managed and (reread_workdir if is_workdir_cat else reread_outside)
+            ]
+            return {
+                "allowed_paths": allowed_paths,
+                "reread_managed_allowed": reread_managed,
+                "reread_workdir_allowed": reread_workdir,
+                "reread_outside_allowed": reread_outside,
+            }
+        ack_token = payload.get("ack_token") if isinstance(payload, dict) else None
+        if isinstance(ack_token, str) and ack_token:
+            staged = self._pending_compaction_fp.get(commission.id)
+            if staged is not None and staged[0] == ack_token:
+                self._pending_compaction_fp.pop(commission.id, None)
+                await self._record_space_marks(staged[1], staged[2])
+                overflow = staged[2].get("overflowed_by_scope") if isinstance(staged[2], dict) else None
+                if isinstance(overflow, dict):
+                    self._snapshot_overflow_by_session[staged[1]] = overflow
+                else:
+                    self._snapshot_overflow_by_session.pop(staged[1], None)
+            return {"committed": True}
+        kept = await self._ledger.get_session(commission.session_id or session_id)
+        if kept is None:
+            return {}
+        template = await self._template_of(kept)
+        roster = await self._roster(commission, kept, template)
+        base = self._base_instructions(
+            commission, with_gateway=self._gateway is not None, template=template, roster=roster
+        )
+        brief, fp = await self._space_brief_with_fingerprint(commission, rules_only=not template.remembers)
+        # Compaction summarizes away earlier overflow prefetches, so allow fresh prefetch later.
+        self._prefetched_by_session.pop(kept.id, None)
+        reread_managed = not await self._permissions.forbidden("managed_delivery")
+        reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
+        reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
+        result: dict[str, Any] = {
+            "reread_managed_allowed": reread_managed,
+            "reread_workdir_allowed": reread_workdir,
+            "reread_outside_allowed": reread_outside,
+            "reread_filter_supported": True,
+        }
+        if self._space is not None:
+            result["space_root"] = str(self._paths.space().root)
+        if brief is None:
+            result["workspace_brief_unavailable"] = True
+            return result
+        if fp is not None:
+            token = uuid.uuid4().hex
+            self._pending_compaction_fp[commission.id] = (token, kept.id, fp)
+            result["ack_token"] = token
+        if brief:
+            from nekopower.runtime.prompt import escape_system_prompt_boundary
+
+            encoded_brief = escape_system_prompt_boundary(brief)
+            result["instructions"] = f"{base}\n\n{encoded_brief}" if base else encoded_brief
+        else:
+            result["instructions"] = base
+        result["instructions_encoded"] = True
+        result["workspace_brief_unavailable"] = False
+        return result
+
     async def _cb_note_lesson(
         self, session_id: str, payload: dict[str, Any], action: _SessionAction | None = None,
     ) -> dict[str, Any] | None:
@@ -677,12 +828,47 @@ class CallbacksMixin:
         if payload.get("category") == "feedback":
             # A correction or approval from the user is a task preference. It is
             # an inference, so it takes effect once the same thing was seen twice.
-            await self._preferences.observe(
+            from config.nekopower_settings import PREFERENCE_INFERRED_THRESHOLD
+
+            pref = await self._preferences.observe(
                 feedback_text(payload), lanlan_name=commission.lanlan_name, source_commission=commission.id
             )
             await self._ledger.append_event(commission.id, "feedback", dict(payload))
-            return {"message": "filed as a task preference"}
-        message = await self._lessons.submit(commission, payload)
+            if pref is None:
+                return {"message": "filed as a task preference"}
+            if pref.active:
+                return {"message": f"filed as a task preference (active; {pref.observations} sightings)"}
+            return {
+                "message": (
+                    f"filed as a task preference (inferred; {pref.observations}/"
+                    f"{PREFERENCE_INFERRED_THRESHOLD} sightings before active)"
+                )
+            }
+        if commission.session_id:
+            pending_gen = self._unpersisted_tainted_sessions.get(commission.session_id)
+            if pending_gen is not None:
+                await self._persist_session_taint(commission.session_id, True, gen=pending_gen)
+        tainted = self._is_externally_tainted(commission)
+        if not tainted:
+            if await self._ledger.commission_is_space_tainted(commission.id):
+                if commission.session_id:
+                    self._tainted_sessions.add(commission.session_id)
+                tainted = True
+        # Re-check in-memory taint synchronously after the final await so any
+        # concurrent external tool completion during ledger lookup cannot be missed.
+        tainted = tainted or self._is_externally_tainted(commission)
+        if action is not None:
+            action.require()
+        if self._lessons is self._space and self._space is not None:
+            message = await self._space.submit(
+                commission,
+                payload,
+                external_tainted=tainted,
+                before_write=action.require if action is not None else None,
+                check_tainted=lambda: self._is_externally_tainted(commission),
+            )
+        else:
+            message = await self._lessons.submit(commission, payload)
         return {"message": message} if message else None
 
     async def _cb_web_search(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -745,6 +931,8 @@ class CallbacksMixin:
             return result
 
         try:
-            return {"results": list(await asyncio.gather(*(one(query) for query in queries)))}
+            results = list(await asyncio.gather(*(one(query) for query in queries)))
+            self._mark_tainted(commission.id, commission.session_id)
+            return {"results": results}
         finally:
             self._permissions.release_grant(decision.grant_id)

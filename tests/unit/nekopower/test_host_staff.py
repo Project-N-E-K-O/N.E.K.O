@@ -327,14 +327,14 @@ async def test_a_ledger_of_the_build_before_is_given_the_column_for_the_model_th
     # As the build before this one left it: without the column, and with the version it wrote.
     conn = sqlite3.connect(path)
     conn.execute("ALTER TABLE sessions DROP COLUMN model_set")
-    conn.execute("PRAGMA user_version=11")
+    conn.execute("PRAGMA user_version=12")
     conn.commit()
     conn.close()
     for _ in range(2):  # opened again, nothing is left to do
         after = Ledger(path)
         kept = await after.get_session(member.id)
         assert kept.model_set == "" and kept.agent_id == member.id
-        assert await after.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0]) == 12
+        assert await after.run(lambda conn: conn.execute("PRAGMA user_version").fetchone()[0]) == 13
         await after.close()
     again = Ledger(path)
     assert (await again.set_model(member.id, "slot_x"))[0].model_set == "slot_x"
