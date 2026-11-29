@@ -810,7 +810,7 @@ class _BrowserSnapshotCreateRequest(BaseModel):
     reason: str = "manual"
 
 
-class _BrowserSnapshotRestoreRequest(BaseModel):
+class _BrowserSnapshotIdRequest(BaseModel):
     snapshot_id: str
 
 
@@ -827,7 +827,9 @@ async def browser_list_snapshots(lanlan_name: str):
     name = _routes.validate_lanlan_name(lanlan_name)
     from memory.analytics import alist_snapshots
     try:
-        items = await alist_snapshots(name, memory_dir=_routes.runtime._config_manager.memory_dir)
+        items = await alist_snapshots(
+            name, memory_dir=_routes.runtime._config_manager.memory_dir, include_pending_deletions=True,
+        )
         return {"success": True, "snapshots": items}
     except Exception as exc:
         _routes.logger.exception("[MemoryBrowser] list_snapshots failed for %s", name)
@@ -869,7 +871,7 @@ async def browser_create_snapshot(
 )
 async def browser_restore_snapshot(
     lanlan_name: str,
-    request: _BrowserSnapshotRestoreRequest,
+    request: _BrowserSnapshotIdRequest,
 ):
     """Restore a safety snapshot under manager locks with automatic pre-restore backup."""
     name = _routes.validate_lanlan_name(lanlan_name)
@@ -906,6 +908,50 @@ async def browser_restore_snapshot(
         return JSONResponse({"success": False, "error": str(exc)}, status_code=500)
     _routes._queue_long_term_capture(name, force=True)
     return {"success": True, **result}
+
+
+@app.post(
+    "/internal/memory/browser/snapshots/delete/{lanlan_name}",
+    dependencies=[Depends(_routes._refuse_browsers), Depends(_routes._require_json_content_type)],
+)
+async def browser_delete_snapshot(lanlan_name: str, request: _BrowserSnapshotIdRequest):
+    """Delete one safety snapshot without restoring or editing live memory."""
+    name = _routes.validate_lanlan_name(lanlan_name)
+    from memory.analytics import adelete_snapshot
+    from memory.analytics.snapshots import SnapshotInUseError
+    from memory.user_directives import get_user_directives_manager
+    from .long_term_sync import _views_locked
+    if (
+        _routes.runtime.persona_manager is None
+        or _routes.runtime.fact_store is None
+        or _routes.runtime.reflection_engine is None
+        or _routes.runtime.event_log is None
+    ):
+        raise HTTPException(status_code=503, detail="Memory managers not ready")
+    try:
+        directives_manager = get_user_directives_manager()
+    except MaintenanceModeError:
+        raise
+    except Exception:
+        # Keep the backup when the lock needed to verify the restore is unavailable.
+        return JSONResponse({"success": False, "error": "snapshot_delete_failed"}, status_code=500)
+    try:
+        deleted = await adelete_snapshot(
+            name, request.snapshot_id, views_lock=_views_locked,
+            config_manager=_routes.runtime._config_manager, event_log=_routes.runtime.event_log,
+            fact_store=_routes.runtime.fact_store, directives_manager=directives_manager,
+        )
+    except MaintenanceModeError:
+        raise
+    except SnapshotInUseError as exc:
+        raise HTTPException(status_code=409, detail="snapshot_in_use") from exc
+    except ValueError as exc:
+        if str(exc) == "character_release_in_progress":
+            raise HTTPException(status_code=409, detail="character release in progress") from exc
+        raise HTTPException(status_code=400, detail=str(exc)) from exc
+    except OSError:
+        return JSONResponse({"success": False, "error": "snapshot_delete_failed"}, status_code=500)
+    return {"success": True, "deleted": deleted}
 
 
 @app.get(

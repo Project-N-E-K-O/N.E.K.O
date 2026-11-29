@@ -15,6 +15,7 @@ import hashlib
 import json
 import os
 import re
+from contextlib import nullcontext
 from datetime import datetime, timedelta
 from pathlib import Path
 from unittest.mock import AsyncMock, MagicMock, patch
@@ -494,6 +495,16 @@ async def _snapshot(root: Path, **kwargs):
         return await acreate_snapshot(NAME, config_manager=_cm(root), memory_dir=root, **kwargs)
 
 
+async def _delete_snapshot(root: Path, snapshot_id: str, *, event_log=None, **kwargs):
+    from memory.analytics.snapshots import adelete_snapshot
+
+    with patch("memory.analytics.snapshots.assert_cloudsave_writable"):
+        return await adelete_snapshot(
+            NAME, snapshot_id, config_manager=_cm(root), event_log=event_log,
+            views_lock=lambda _name: nullcontext(), **kwargs,
+        )
+
+
 async def _restore(root: Path, snapshot_id: str, *, event_log=None, **kwargs):
     from memory.analytics.snapshots import arestore_snapshot
 
@@ -587,6 +598,115 @@ async def test_auto_snapshots_have_their_own_quota_and_merges_share_one(tmp_path
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("reason", ["manual", "pre_merge", "pre_restore"])
+async def test_snapshot_delete_only_removes_the_confirmed_backup(tmp_path, reason):
+    from memory.analytics.snapshots import alist_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    live = {rel: (char_dir / rel).read_bytes() for rel in ("persona.json", "facts.json")}
+    backup = await _snapshot(tmp_path, reason=reason)
+    kept = await _snapshot(tmp_path)
+    snapshot_id = backup["snapshot_id"]
+
+    with pytest.raises(ValueError, match="Invalid snapshot_id"):
+        await _delete_snapshot(tmp_path, "../persona.json")
+    assert await _delete_snapshot(tmp_path, snapshot_id) is True
+    assert await _delete_snapshot(tmp_path, snapshot_id) is False
+    assert not (char_dir / "browser_snapshots" / snapshot_id).exists()
+    assert [item["snapshot_id"] for item in await alist_snapshots(NAME, memory_dir=tmp_path)] == [kept["snapshot_id"]]
+    assert {rel: (char_dir / rel).read_bytes() for rel in live} == live
+    await _restore(tmp_path, kept["snapshot_id"])
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("restored_directory", [False, True])
+async def test_snapshot_delete_retries_cleanup_without_listing_a_partial_backup(tmp_path, restored_directory):
+    import shutil
+
+    from memory.analytics.snapshots import alist_snapshots
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    backup = await _snapshot(tmp_path)
+    snapshot_id = backup["snapshot_id"]
+    with patch("memory.analytics.snapshots.shutil.rmtree", side_effect=PermissionError), pytest.raises(PermissionError):
+        await _delete_snapshot(tmp_path, snapshot_id)
+
+    assert await alist_snapshots(NAME, memory_dir=tmp_path) == []
+    pending_dir = char_dir / "browser_snapshots" / (".deleting-" + snapshot_id)
+    if restored_directory:
+        shutil.copytree(pending_dir, pending_dir.with_name(snapshot_id))
+    (pending_dir / "meta.json").unlink()
+    pending = await alist_snapshots(NAME, memory_dir=tmp_path, include_pending_deletions=True)
+    assert [(item["snapshot_id"], item.get("pending_delete", False)) for item in pending] == [
+        (snapshot_id, not restored_directory),
+    ]
+    assert await _delete_snapshot(tmp_path, snapshot_id) is True
+    assert list((char_dir / "browser_snapshots").iterdir()) == []
+
+
+@pytest.mark.asyncio
+async def test_snapshot_delete_through_browser_proxy(tmp_path, monkeypatch):
+    import httpx
+    from fastapi import FastAPI
+
+    from app.memory_server import runtime
+    from main_routers import memory_router
+    from main_routers.system_router import _shared
+
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    snapshot_id = (await _snapshot(tmp_path, reason="pre_restore"))["snapshot_id"]
+    monkeypatch.setattr(runtime, "_config_manager", _cm(tmp_path))
+    monkeypatch.setattr(runtime, "_memory_runtime_init_completed", True)
+    monkeypatch.setattr(runtime, "_memory_storage_blocked_after_init", False)
+    monkeypatch.setattr(runtime, "fact_store", _Facts())
+    monkeypatch.setattr(runtime, "reflection_engine", _Persona())
+    monkeypatch.setattr(runtime, "persona_manager", _Persona())
+    monkeypatch.setattr(runtime, "event_log", _event_log(tmp_path))
+    monkeypatch.setattr(runtime, "_reload_lock", asyncio.Lock())
+    settle_lock = asyncio.Lock()
+    monkeypatch.setattr(runtime, "_get_settle_lock", lambda _name: settle_lock)
+    monkeypatch.setattr(_shared, "AUTOSTART_CSRF_TOKEN", "snapshot-test-token")
+    monkeypatch.setattr("memory.analytics.snapshots.assert_cloudsave_writable", MagicMock())
+
+    main_app = FastAPI()
+    main_app.include_router(memory_router.router)
+    origin = "http://127.0.0.1:48911"
+    async with (
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=runtime.app)) as internal,
+        httpx.AsyncClient(transport=httpx.ASGITransport(app=main_app), base_url=origin) as browser,
+    ):
+        monkeypatch.setattr("utils.internal_http_client.get_internal_http_client", lambda: internal)
+        endpoint = f"/api/memory/snapshots/delete/{NAME}"
+        response = await browser.post(endpoint, json={"snapshot_id": snapshot_id}, headers={"Origin": origin})
+        assert response.status_code == 403
+        assert (char_dir / "browser_snapshots" / snapshot_id).is_dir()
+
+        headers = {"Origin": origin, "X-CSRF-Token": "snapshot-test-token"}
+        with patch("memory.user_directives.get_user_directives_manager", side_effect=RuntimeError("not ready")):
+            response = await browser.post(endpoint, json={"snapshot_id": snapshot_id}, headers=headers)
+        assert response.status_code == 500
+        assert response.json()["error"] == "snapshot_delete_failed"
+        assert (char_dir / "browser_snapshots" / snapshot_id).is_dir()
+
+        with patch("memory.analytics.snapshots.shutil.rmtree", side_effect=PermissionError):
+            response = await browser.post(endpoint, json={"snapshot_id": snapshot_id}, headers=headers)
+        assert response.status_code == 500
+        assert response.json()["error"] == "snapshot_delete_failed"
+
+        response = await browser.get(f"/api/memory/snapshots/{NAME}")
+        assert [(item["snapshot_id"], item["pending_delete"]) for item in response.json()["snapshots"]] == [
+            (snapshot_id, True)
+        ]
+
+        response = await browser.post(endpoint, json={"snapshot_id": snapshot_id}, headers=headers)
+        assert response.json() == {"success": True, "deleted": True}
+        response = await browser.get(f"/api/memory/snapshots/{NAME}")
+        assert response.json() == {"success": True, "snapshots": []}
+
+    assert (char_dir / "persona.json").is_file()
+
+
+@pytest.mark.asyncio
 async def test_restoring_the_oldest_auto_snapshot_at_capacity_keeps_it(tmp_path):
     char_dir = _seed_memory(tmp_path, "a", "b")
     oldest = await _snapshot(tmp_path, reason="pre_restore", auto_max_keep=2)
@@ -637,6 +757,183 @@ async def _restored_with_event(root: Path):
     await _restore(root, meta["snapshot_id"], event_log=log)
     target = {rel: (char_dir / rel).read_bytes() for rel in ("persona.json", "facts.json")}
     return log, char_dir, meta, pre, target, _journal(root)[-1]["payload"]
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("advance_sentinel", [False, True])
+async def test_snapshot_delete_waits_until_the_recovery_can_release_its_backups(tmp_path, advance_sentinel):
+    from memory.analytics.snapshots import SnapshotInUseError
+    from memory.event_log import EVT_REFLECTION_EVIDENCE_UPDATED
+
+    log, char_dir, meta, pre, target, payload = await _restored_with_event(tmp_path)
+    (char_dir / "facts.json").write_bytes(pre["facts.json"])
+    (char_dir / "browser_snapshots" / "completed_restores.json").unlink()
+    (char_dir / "events_applied.json").unlink()
+    if advance_sentinel:
+        later = log.record_and_save(
+            NAME, EVT_REFLECTION_EVIDENCE_UPDATED, {"reflection_id": "unrelated"},
+            sync_load_view=lambda _name: {},
+            sync_mutate_view=lambda _view: None,
+            sync_save_view=lambda _name, _view: None,
+        )
+        assert log.read_sentinel(NAME) == later
+        assert log.read_since(NAME, later) == []
+
+    ids = (meta["snapshot_id"], payload["pre_restore_snapshot_id"])
+    for snapshot_id in ids:
+        with pytest.raises(SnapshotInUseError):
+            await _delete_snapshot(tmp_path, snapshot_id, event_log=log)
+
+    assert _restore_handler(tmp_path)(NAME, payload) is True
+    for snapshot_id in ids:
+        assert await _delete_snapshot(tmp_path, snapshot_id, event_log=log) is True
+    assert (char_dir / "facts.json").read_bytes() == target["facts.json"]
+
+
+@pytest.mark.asyncio
+async def test_snapshot_delete_holds_store_locks_until_the_outcome_is_recorded(tmp_path, monkeypatch):
+    from memory.analytics import snapshots
+
+    log, char_dir, meta, _pre, _target, _payload = await _restored_with_event(tmp_path)
+    (char_dir / "browser_snapshots" / "completed_restores.json").unlink()
+    facts = _Facts()
+    directives = _Facts()
+    mark = snapshots._mark_restore_outcome
+    compare = snapshots._compare_with_restore
+
+    def check_locks():
+        assert facts._get_lock(NAME).locked()
+        assert directives._get_lock(NAME).locked()
+
+    def compare_under_locks(*args):
+        check_locks()
+        return compare(*args)
+
+    def mark_under_locks(*args):
+        check_locks()
+        return mark(*args)
+
+    monkeypatch.setattr(snapshots, "_compare_with_restore", compare_under_locks)
+    monkeypatch.setattr(snapshots, "_mark_restore_outcome", mark_under_locks)
+    assert await _delete_snapshot(
+        tmp_path, meta["snapshot_id"], event_log=log, fact_store=facts, directives_manager=directives,
+    )
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup", ["delete", "prune"])
+@pytest.mark.parametrize("changed_later", [False, True])
+async def test_snapshot_cleanup_recovers_unwritten_restore_outcome(tmp_path, cleanup, changed_later):
+    from memory import event_log as event_log_module
+    from memory.analytics import snapshots
+    from memory.analytics.snapshots import SnapshotInUseError, list_snapshots
+    from memory.event_log import EVT_REFLECTION_EVIDENCE_UPDATED
+
+    log = _event_log(tmp_path)
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    source = (await _snapshot(tmp_path))["snapshot_id"]
+    _write_json(char_dir / "facts.json", [{"id": "f2", "text": "new"}])
+    with patch.object(snapshots, "_mark_restore_outcome", side_effect=OSError("temporarily unavailable")) as mark:
+        result = await _restore(tmp_path, source, event_log=log)
+        assert mark.call_count == 2
+        with pytest.raises(SnapshotInUseError):
+            await _delete_snapshot(tmp_path, source, event_log=log)
+
+    restore_event = _journal(tmp_path)[-1]
+    rollback = result["pre_restore_snapshot_id"]
+    completed = char_dir / "browser_snapshots" / "completed_restores.json"
+    assert not completed.exists()
+    assert log.read_sentinel(NAME) == restore_event["event_id"]
+    expected_live_text = "edited after restore" if changed_later else "drinks oolong"
+    if changed_later:
+        _write_json(char_dir / "facts.json", [{"id": "f3", "text": expected_live_text}])
+        later = log.record_and_save(
+            NAME, EVT_REFLECTION_EVIDENCE_UPDATED, {"reflection_id": "later"},
+            sync_load_view=lambda _name: {},
+            sync_mutate_view=lambda _view: None,
+            sync_save_view=lambda _name, _view: None,
+        )
+
+    if cleanup == "delete":
+        assert await _delete_snapshot(tmp_path, source, event_log=log) is True
+        expected = {rollback}
+    else:
+        new_backup = await _snapshot(tmp_path, reason="pre_restore", auto_max_keep=1)
+        expected = {source, new_backup["snapshot_id"]}
+
+    assert {item["snapshot_id"] for item in list_snapshots(NAME, memory_dir=tmp_path)} == expected
+    assert _read_json(char_dir / "facts.json")[0]["text"] == expected_live_text
+    if not changed_later:
+        assert _read_json(completed) == [rollback]
+        return
+
+    assert not completed.exists()
+    assert _read_json(char_dir / "browser_snapshots" / "voided_restores.json") == [rollback]
+    assert not snapshots.make_snapshot_restore_in_effect(memory_dir_fn=lambda: tmp_path)(
+        NAME, restore_event["payload"],
+    )
+    with (
+        patch.object(event_log_module, "_COMPACT_TRIGGER_BYTES", 0),
+        patch.object(event_log_module, "_RETAIN_APPLIED_DAYS", 0),
+        patch.object(event_log_module, "_RETAIN_APPLIED_MAX_BYTES", 0),
+    ):
+        compaction = log.compact_applied_history(
+            NAME,
+            restore_cancelled=snapshots.make_restore_cancelled_check(char_dir),
+            restore_completed=snapshots.make_restore_completed_check(char_dir),
+        )
+    assert compaction.outcome == "compacted"
+    assert [event["event_id"] for event in _journal(tmp_path)] == [later]
+
+
+@pytest.mark.asyncio
+async def test_compaction_and_snapshot_quotas_keep_older_unfinished_restore_backups(tmp_path):
+    from memory import event_log as event_log_module
+    from memory.analytics.snapshots import (
+        SnapshotInUseError,
+        list_snapshots,
+        make_restore_cancelled_check,
+        make_restore_completed_check,
+    )
+    from memory.event_log import EVT_MEMORY_SNAPSHOT_RESTORED, EVT_REFLECTION_EVIDENCE_UPDATED
+
+    log, char_dir, meta, pre, _target, payload = await _restored_with_event(tmp_path)
+    (char_dir / "facts.json").write_bytes(pre["facts.json"])
+    pending = _journal(tmp_path)[-1]["event_id"]
+
+    completed_ids = [f"later-{i}" for i in range(4)]
+    later_restores = [
+        log.append(NAME, EVT_MEMORY_SNAPSHOT_RESTORED, {
+            "snapshot_id": "later-source",
+            "pre_restore_snapshot_id": pre_id,
+        })
+        for pre_id in completed_ids
+    ]
+    _write_json(char_dir / "browser_snapshots" / "completed_restores.json", completed_ids)
+    anchor = log.append(NAME, EVT_REFLECTION_EVIDENCE_UPDATED, {"reflection_id": "anchor"})
+    log.advance_sentinel(NAME, anchor)
+
+    with (
+        patch.object(event_log_module, "_COMPACT_TRIGGER_BYTES", 0),
+        patch.object(event_log_module, "_RETAIN_APPLIED_DAYS", 0),
+        patch.object(event_log_module, "_RETAIN_APPLIED_MAX_BYTES", 0),
+    ):
+        result = log.compact_applied_history(
+            NAME,
+            restore_cancelled=make_restore_cancelled_check(char_dir),
+            restore_completed=make_restore_completed_check(char_dir),
+        )
+    assert result.outcome == "compacted"
+    assert [e["event_id"] for e in _journal(tmp_path)] == [pending, *later_restores[-3:], anchor]
+
+    manual = await _snapshot(tmp_path, reason="manual", max_keep=1)
+    automatic = await _snapshot(tmp_path, reason="pre_restore", auto_max_keep=1)
+    assert {item["snapshot_id"] for item in list_snapshots(NAME, memory_dir=tmp_path)} == {
+        meta["snapshot_id"], payload["pre_restore_snapshot_id"], manual["snapshot_id"], automatic["snapshot_id"],
+    }
+    for snapshot_id in (meta["snapshot_id"], payload["pre_restore_snapshot_id"]):
+        with pytest.raises(SnapshotInUseError):
+            await _delete_snapshot(tmp_path, snapshot_id, event_log=log)
 
 
 @pytest.mark.asyncio
