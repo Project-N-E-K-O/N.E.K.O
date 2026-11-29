@@ -61,16 +61,50 @@ INDEXTTS_DEFAULT_BASE_URL = "http://127.0.0.1:9884/v1"
 INDEXTTS_DEFAULT_MODEL = "indextts25"
 INDEXTTS_DEFAULT_VOICE = "default"
 INDEXTTS_DEFAULT_SAMPLE_RATE = 24000
-# Measured on a 9-epoch fine-tune (CAMPPlus speaker similarity to the reference):
-# 3-5 character fragments ~0.55-0.70, 10+ characters ~0.85, a whole reply ~0.89.
-# 实测：3~5 字的碎句和参考的音色相似度只有 0.55~0.70，十字以上约 0.85，整段约 0.89。
-INDEXTTS_MIN_SENTENCE_CHARS = 18
-# The opening segment only needs to be long enough to carry the voice (~8 chars);
-# waiting for 18 delayed the first word by ~10 s.
-# 第一段只要够撑起音色（约 8 字）就先合成；等满 18 字会让她晚约 10 秒开口。
-INDEXTTS_FIRST_SENTENCE_CHARS = 8
+# 分段门槛：把短句合并到这么长才发一段。零样本克隆每次请求都重新起调，
+# 段越碎，句与句之间的自然停顿/换气/抑扬就丢得越干净——拆出来的小段被宿主
+# 硬拼在一起，中间零停顿，就是「一段一段、没真人感、没气息」的根源。
+# 千问实时语音（qwen3-omni）是端到端整句生成，句间停顿气息是模型原生带出来的；
+# 我们做不到端到端，但可以让 IndexTTS **尽量一次合成完整的回复**，把「在哪里
+# 停顿、怎么换气」交给 gpt 模型自己按标点处理，而不是我们提前把它切碎。
+# 实测 50 字以内整段合成最自然（音色相似度也最高，整段约 0.89）；超过 50 字
+# 才在句号处拆段，避免单段过长拖慢首字、也避免 gpt 生成质量下降。
+INDEXTTS_MIN_SENTENCE_CHARS = 50
+# 首段门槛：设成和 min 一样 = 不做「逗号处提前拆首段」。
+# 原来的 8 字首段优化会在逗号处把一句话拦腰切开（「我们今天一起出去玩，然后…」
+# → 拆在逗号），这正是「不该分段的地方分了段」。取消它，只在句号/问号/感叹号
+# 处拆，代价是首字稍晚（整段合成完才出第一块音频，热状态下约多等几秒）。
+INDEXTTS_FIRST_SENTENCE_CHARS = 50
 _OUTPUT_RATE = 48000
 _RATE_RE = re.compile(r"rate\s*=\s*(\d+)", re.IGNORECASE)
+
+# 情绪 → 语气：合成前按这句回复文本猜一个情绪标签，让插件按情绪注入语气。
+# 轻量关键词启发式，与 system_router/emotion.py 的降级回退同思路（无 LLM 调用、
+# 微秒级）；只覆盖主情绪，猜不到就 neutral（不注入、走原声）。英文/日文暂不覆盖，
+# 回 neutral，安全不跑偏。
+_EMOTION_HINTS = {
+    "happy": ("开心", "高兴", "快乐", "太棒", "好耶", "哈哈", "嘻嘻", "喜欢", "爱你",
+              "可爱", "太好了", "真开心", "幸福", "兴奋", "棒极了"),
+    "sad": ("难过", "伤心", "悲伤", "不开心", "想哭", "失落", "委屈", "心疼", "遗憾",
+            "失望", "沮丧", "低落", "寂寞", "孤独", "忧郁"),
+    "angry": ("生气", "愤怒", "讨厌", "烦死", "气死", "可恶", "混蛋", "别烦", "闭嘴",
+              "发火", "恼火", "真烦", "受不了"),
+    "surprised": ("哇", "天啊", "竟然", "居然", "没想到", "惊讶", "震惊", "不会吧",
+                  "真的假的", "不可思议", "太神奇"),
+}
+
+
+def _infer_emotion(text: str) -> str:
+    """按文本关键词猜一个情绪标签（happy/sad/angry/surprised/neutral）。"""
+    t = text or ""
+    if not t:
+        return "neutral"
+    best, best_score = "neutral", 0
+    for label, words in _EMOTION_HINTS.items():
+        score = sum(t.count(w) for w in words)
+        if score > best_score:
+            best, best_score = label, score
+    return best
 
 
 def _env_chars(name: str, default: int) -> int:
@@ -139,6 +173,11 @@ def indextts_tts_worker(
                 "voice": effective_voice,
                 "response_format": "pcm",
             }
+            # 情绪 → 语气：让插件按这句回复的情绪注入语气（插件侧按标签映射成
+            # 8 维情绪向量；不支持/neutral 时插件忽略、走原声）。
+            emotion = _infer_emotion(text)
+            if emotion != "neutral":
+                payload["emotion"] = emotion
             async with client.stream("POST", speech_url, json=payload, headers=headers) as response:
                 if response.status_code != 200:
                     await response.aread()

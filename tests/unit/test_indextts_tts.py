@@ -152,8 +152,10 @@ def test_worker_resamples_declared_rate_and_synthesizes_serially(monkeypatch):
 
     assert calls, "no synthesis request was made"
     assert all(c["voice"] == "default" for c in calls)
-    assert 8 <= len(calls[0]["input"]) < 18  # opening segment goes out early
-    assert all(len(c["input"]) >= 18 for c in calls[1:-1])
+    # A reply under the merge threshold is synthesized whole, never cut at a comma.
+    # 门槛以内的整条回复一次合成，不在逗号处拆。
+    assert len(calls) == 1
+    assert calls[0]["input"] == "还没睡呀？都这么晚了。别熬夜了，对身体不好。明天还要早起呢，我会叫你的。"
     assert active["max"] == 1
     # 0.1 s of 22.05 kHz input per request → 0.1 s at 48 kHz, 16-bit
     expected = len(calls) * 4800 * 2
@@ -190,3 +192,25 @@ def test_first_sentence_chars_never_exceeds_min(monkeypatch):
     monkeypatch.setenv("NEKO_INDEXTTS_MIN_SENTENCE_CHARS", "6")
     monkeypatch.setenv("NEKO_INDEXTTS_FIRST_SENTENCE_CHARS", "12")
     assert indextts_module._first_sentence_chars() == 6
+
+
+def test_long_reply_splits_only_at_full_stops():
+    buf = SentenceBuffer(indextts_module.INDEXTTS_MIN_SENTENCE_CHARS,
+                         indextts_module._first_sentence_chars())
+    text = ("今天其实挺开心的，你刚才蹲在窗边晒太阳的时候，我一直在旁边看着你。"
+            "看你认真改代码的样子，我就觉得特别安心。不过有一点小委屈啦，你刚才说要清磁盘。")
+    out = []
+    for ch in text:
+        out += buf.append(ch)
+    rest = buf.flush()
+    segs = out + ([rest] if rest else [])
+    assert "".join(segs) == text
+    assert all(s.rstrip()[-1] in "。！？；…" for s in segs[:-1])
+    assert all(len(s) >= indextts_module.INDEXTTS_MIN_SENTENCE_CHARS for s in segs[:-1])
+
+
+def test_infer_emotion_labels():
+    assert indextts_module._infer_emotion("今天好开心呀，哈哈") == "happy"
+    assert indextts_module._infer_emotion("有点委屈，想哭") == "sad"
+    assert indextts_module._infer_emotion("哇，竟然是真的") == "surprised"
+    assert indextts_module._infer_emotion("早点休息吧") == "neutral"
