@@ -255,6 +255,8 @@ class FileStateTracker:
 
     def __init__(self) -> None:
         self._files: dict[str, FileState] = {}
+        self._read_order: list[str] = []
+        self._display_paths: dict[str, Path] = {}
         self._image_reads: deque[tuple[str, str]] = deque(maxlen=self._IMAGE_WINDOW)
         self._lock = threading.Lock()
 
@@ -319,6 +321,27 @@ class FileStateTracker:
             if existing is not None and not existing.is_partial and existing.sha256 == state.sha256:
                 state = FileState(state.mtime_ns, state.size, state.sha256, is_partial=False)
             self._files[key] = state
+            self._display_paths[key] = path
+            if key in self._read_order:
+                self._read_order.remove(key)
+            self._read_order.append(key)
+
+    def record_restored_path(self, path: Path) -> None:
+        """Record a file path read in an earlier run from transcript history without touching disk."""
+        key = self._key(path)
+        with self._lock:
+            self._display_paths.setdefault(key, path)
+            if key in self._read_order:
+                self._read_order.remove(key)
+            self._read_order.append(key)
+
+    def recent_reads(self, limit: int | None = None) -> list[Path]:
+        """Return recently read file paths, newest first."""
+        with self._lock:
+            ordered = list(reversed(self._read_order))
+            if limit is not None:
+                ordered = ordered[:limit]
+            return [self._display_paths[key] for key in ordered if key in self._display_paths]
 
     def record_write(
         self, path: Path, *, raw: bytes | None = None, stat_result: os.stat_result | None = None
@@ -339,8 +362,12 @@ class FileStateTracker:
 
     def forget(self, path: Path) -> None:
         """Drop any cached read/write snapshot for ``path``."""
+        key = self._key(path)
         with self._lock:
-            self._files.pop(self._key(path), None)
+            self._files.pop(key, None)
+            self._display_paths.pop(key, None)
+            if key in self._read_order:
+                self._read_order.remove(key)
 
     def mark_deleted(self, path: Path) -> None:
         """Record that a previously read path was deleted so a retry may only create it exclusively."""

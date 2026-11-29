@@ -137,7 +137,15 @@ from nekopower.runtime.snapshot import (
     write_snapshot,
 )
 from nekopower.runtime.tools import build_tools
-from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext, ToolError, define_tool
+from nekopower.runtime.tools.base import (
+    FileStateTracker,
+    SessionInbox,
+    SpillStore,
+    ToolContext,
+    ToolError,
+    define_tool,
+    resolve_path,
+)
 from nekopower.runtime.tools.goal import GOAL_NAMESPACE, GoalState
 from nekopower.runtime.tools.jobs import (
     NOTICE_INLINE_BYTES,
@@ -600,6 +608,8 @@ class TaskAgentSession(SessionInbox):
         # less in a small window (``output_allowance``).
         self._max_output = output_allowance(spec.model.context_window, spec.model.max_output_tokens)
         self._gateway: Any = None
+        self._file_state: FileStateTracker | None = None
+        self._space_root: Path | None = None
         # Set in _open.
         self._recorder: SessionRecorder
         self.harness: SessionHarness
@@ -673,6 +683,7 @@ class TaskAgentSession(SessionInbox):
             emit_report=self._emit_report,
             top_level=spec.top_level,
         )
+        self._file_state = tool_context.file_state
         # A session made from another by copying what was said in it
         # (``fork.py``) reads the tool output that one kept where it is:
         # what was said names those files.
@@ -971,6 +982,14 @@ class TaskAgentSession(SessionInbox):
         self._recorder.last_id = state.active_leaf_id
         replies = [message for message in self.harness.message_list if isinstance(message, AssistantMessage)]
         self._last_request_failed = bool(replies) and replies[-1].stop_reason == "error"
+        if self._file_state is not None:
+            for message in replies:
+                for tool_call in message.tool_calls:
+                    if tool_call.name != "read" or not isinstance(tool_call.arguments, dict):
+                        continue
+                    raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
+                    if isinstance(raw, str) and raw.strip():
+                        self._file_state.record_restored_path(resolve_path(self._workdir, raw))
 
     # ------------------------------------------------------------------
     # Events and persistence
@@ -1706,9 +1725,31 @@ class TaskAgentSession(SessionInbox):
         made none itself: the host takes the word for that one.
         """
         await self._refresh_device_tools(compacted=True)
+        if not self.spec.idle_compaction and "refresh_space_brief" in self._host.capabilities:
+            try:
+                refreshed = await self._host.call(self.session_id, "refresh_space_brief", {})
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - fall back to existing instructions
+                logger.warning("refreshing space brief after compaction failed", exc_info=True)
+                refreshed = {}
+            if isinstance(refreshed.get("instructions"), str):
+                self.spec = self.spec.model_copy(
+                    update={
+                        "instructions": refreshed["instructions"],
+                        "workspace_brief_unavailable": bool(refreshed.get("workspace_brief_unavailable", False)),
+                    }
+                )
+            elif refreshed.get("workspace_brief_unavailable") is True:
+                self.spec = self.spec.model_copy(update={"workspace_brief_unavailable": True})
+            raw_space_root = refreshed.get("space_root")
+            if isinstance(raw_space_root, str) and raw_space_root:
+                self._space_root = Path(raw_space_root)
         await self._renew_snapshot(REASON_COMPACTED)
         self.context.fixed_tokens = await self._fixed_tokens()
         self.context.invalidate()
+        if tell and not self.spec.idle_compaction and not self._compaction_breaker_tripped:
+            await self._reread_after_compaction()
         # Re-arm runtime context so todos, running jobs, active goal, and reply
         # language are re-injected on the next turn after compaction.
         self._context_due = True
@@ -1727,6 +1768,129 @@ class TaskAgentSession(SessionInbox):
                 tokens_before=self._tokens_before_compaction,
             )
         )
+
+    async def _reread_after_compaction(self) -> None:
+        """Re-inject fresh excerpts of recently read files after compaction within strict token caps."""
+        if self._file_state is None:
+            return
+        recent = self._file_state.recent_reads()
+        if not recent:
+            return
+        from config.nekopower_settings import (
+            COMPACTION_REREAD_FILE_MAX_TOKENS,
+            COMPACTION_REREAD_MAX_FILES,
+            COMPACTION_REREAD_TOTAL_MAX_TOKENS,
+        )
+        from config.prompts import prompts_nekopower_space as space_texts
+        from nekopower.runtime.permissions import is_inside
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        retain_cap = int(self.context.policy.retain_tokens * 0.30)
+        total_cap = min(COMPACTION_REREAD_TOTAL_MAX_TOKENS, retain_cap)
+        current_tokens = await self._size()
+        available = min(total_cap, max(0, self.context.policy.threshold - current_tokens - 256))
+        if available < 120:
+            return
+
+        # Skip files already read inside the retained post-compaction tail.
+        retained_keys: set[str] = set()
+        rows = self.transcript.rows()
+        summary_idx = -1
+        for idx, row in enumerate(rows):
+            if row.kind == "summary":
+                summary_idx = idx
+        tail_rows = rows[summary_idx + 1 :] if summary_idx >= 0 else rows
+        for row in tail_rows:
+            if not isinstance(row.message, AssistantMessage):
+                continue
+            for tool_call in row.message.tool_calls:
+                if tool_call.name != "read" or not isinstance(tool_call.arguments, dict):
+                    continue
+                raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
+                if isinstance(raw, str) and raw.strip():
+                    retained_keys.add(os.path.normcase(os.path.realpath(resolve_path(self._workdir, raw))))
+
+        session_dir = self._session_dir
+        spill_dir = self.context.spill.directory
+        space_root = self._space_root
+        file_state = self._file_state
+        per_file_cap = min(COMPACTION_REREAD_FILE_MAX_TOKENS, available)
+        overhead = count_tokens(space_texts.COMPACTION_REREAD_HEADER) + count_tokens(space_texts.COMPACTION_REREAD_FOOTER) + 8
+        if overhead >= available:
+            return
+
+        def collect() -> str:
+            space_paths: list[Path] = []
+            other_paths: list[Path] = []
+            for path in recent:
+                key = os.path.normcase(os.path.realpath(path))
+                if key in retained_keys:
+                    continue
+                if is_inside(path, session_dir) or is_inside(path, spill_dir):
+                    continue
+                if space_root is not None and is_inside(path, space_root):
+                    space_paths.append(path)
+                else:
+                    other_paths.append(path)
+            ordered = [*space_paths, *other_paths][:COMPACTION_REREAD_MAX_FILES]
+            if not ordered:
+                return ""
+            blocks: list[str] = []
+            used = overhead
+            max_read_bytes = 262_144
+            for path in ordered:
+                try:
+                    st = path.stat()
+                except FileNotFoundError:
+                    line = space_texts.COMPACTION_REREAD_DELETED_LINE.format(path=path)
+                    cost = count_tokens(line) + 2
+                    if used + cost <= available:
+                        blocks.append(line)
+                        used += cost
+                    file_state.mark_deleted(path)
+                    continue
+                except OSError:
+                    continue
+                if not path.is_file():
+                    continue
+                try:
+                    with path.open("rb") as handle:
+                        raw = handle.read(max_read_bytes + 1)
+                except OSError:
+                    continue
+                if b"\x00" in raw[:8192]:
+                    continue
+                whole_file = len(raw) <= max_read_bytes
+                if not whole_file:
+                    raw = raw[:max_read_bytes]
+                decoded = raw.decode("utf-8", errors="replace").strip()
+                if not decoded:
+                    continue
+                snippet = truncate_to_tokens(decoded, per_file_cap)
+                truncated = (not whole_file) or (len(snippet) < len(decoded))
+                if truncated:
+                    snippet = f"{snippet.rstrip()}\n... (truncated)"
+                block = f"--- {path} ---\n{snippet}"
+                cost = count_tokens(block) + 2
+                if used + cost > available:
+                    continue
+                blocks.append(block)
+                used += cost
+                if whole_file:
+                    file_state.record_read(path, raw=raw, stat_result=st, is_partial=truncated)
+                else:
+                    file_state.record_read(path, is_partial=True)
+            if not blocks:
+                return ""
+            return "\n\n".join([space_texts.COMPACTION_REREAD_HEADER, *blocks, space_texts.COMPACTION_REREAD_FOOTER])
+
+        text = await asyncio.to_thread(collect)
+        if not text:
+            return
+        message = CustomMessage(custom_type="notice:compaction_reread", content=text, display=False)
+        self.harness.message_list.append(message)
+        self._record(message)
+        self.context.invalidate()
 
     async def _size(self) -> int:
         """Return how long the conversation is, with what every request begins with."""

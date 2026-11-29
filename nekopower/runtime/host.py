@@ -172,6 +172,11 @@ Each of these five is offered when its callback is there.
     none it may ask the user first, and the request waits for as long as
     that takes. Without this callback nothing is asked. A callback that
     fails does not hold the request up.
+
+``refresh_space_brief``  (no tool)
+    Asked after in-turn compaction so the renewed system snapshot picks up
+    the latest space rules and indexes. Payload: ``{}``. Result:
+    ``{"instructions"?: str, "workspace_brief_unavailable"?: bool, "space_root"?: str}``.
 """
 
 from __future__ import annotations
@@ -212,6 +217,7 @@ HOST_CALLS: tuple[str, ...] = (
     "start_team",
     "budget",
     "task_control_begin",
+    "refresh_space_brief",
 )
 
 
@@ -254,6 +260,7 @@ class HostCallbacks:
     execution_action: HostCallback | None = None
     native_execution_action: HostCallback | None = None
     task_control_begin: HostCallback | None = None
+    refresh_space_brief: HostCallback | None = None
 
     @property
     def capabilities(self) -> frozenset[str]:

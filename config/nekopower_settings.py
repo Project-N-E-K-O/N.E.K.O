@@ -122,8 +122,10 @@ PREFERENCE_PROMPT_MAX_TOKENS = 300
 """Cap on the task preferences injected into the fine selection and into a
 task agent's instructions (design section 5.1)."""
 
-PREFERENCE_TEXT_MAX_TOKENS = 60
-"""Cap on a single stored preference."""
+PREFERENCE_TEXT_MAX_TOKENS = 100
+"""Cap on a single stored preference. Raised from 60 to 100 so feedback notes
+can keep both the rule and its reason/boundary without mid-sentence clipping;
+``PREFERENCE_PROMPT_MAX_TOKENS`` stays 300 so total prompt cost is unchanged."""
 
 PREFERENCE_INFERRED_THRESHOLD = 2
 """Observations an inferred preference needs before it takes effect."""
@@ -1386,10 +1388,39 @@ task agents are shown: without a limit one commission that was led astray by
 a page it read could fill that window with its own lines. Three lines are
 about two thirds of it."""
 
-SPACE_SAME_TOPIC_SIMILARITY = 0.6
-"""Token-set similarity of two titles at or above which a new entry is taken
-to be about the topic of an existing one, and is added to it instead of
-becoming a file of its own."""
+SPACE_SAME_TOPIC_SIMILARITY = 0.8
+"""Token-set similarity of two titles of the same entry type at or above which
+a new entry is taken to be about the topic of an existing one, and is added to
+it instead of becoming a file of its own. Raised from 0.6 now that semantic
+consolidation merges related phrasings."""
+
+SPACE_SUPERSEDES_PER_COMMISSION = 2
+"""Most host-made entries one commission may explicitly supersede or expire via
+``note_lesson``."""
+
+SPACE_PREFETCH_MAX_ENTRIES = 3
+"""Most active entries outside the brief index window prefetched into an opening message."""
+
+SPACE_PREFETCH_ENTRY_MAX_TOKENS = 250
+"""Cap on the preview text of one prefetched overflow entry."""
+
+SPACE_PREFETCH_TOTAL_MAX_TOKENS = 600
+"""Cap on all prefetched overflow entries added to one commission opening."""
+
+SPACE_PREFETCH_MIN_SIMILARITY = 0.35
+"""Conservative lexical similarity threshold for zero-LLM overflow prefetch."""
+
+SPACE_UPDATES_NOTICE_MAX_TOKENS = 200
+"""Cap on the cache-preserving change notice appended to reused session openings."""
+
+COMPACTION_REREAD_MAX_FILES = 5
+"""Most recently read files re-read from disk after in-turn compaction."""
+
+COMPACTION_REREAD_FILE_MAX_TOKENS = 1500
+"""Cap on one re-read file snippet injected after compaction."""
+
+COMPACTION_REREAD_TOTAL_MAX_TOKENS = 6000
+"""Hard ceiling on all re-read file snippets injected after compaction."""
 
 SPACE_EVIDENCE_MAX_PATHS = 5
 """Most files one note may name as its evidence; the rest are not looked at.
@@ -1536,7 +1567,7 @@ what it takes, its summary and what its project is about, each within the
 cap it is kept with, the words around them, and after a line that is not
 the review's to write a few words that say so."""
 
-TASK_AGENT_REVIEW_PROCESS_MAX_TOKENS = 3100
+TASK_AGENT_REVIEW_PROCESS_MAX_TOKENS = 3050
 """Cap on the account of what the task agent did within that input. Of a
 longer one the beginning and the end are kept. With every other part at its
 own cap the whole still fits in ``TASK_AGENT_REVIEW_INPUT_MAX_TOKENS``, so
@@ -1668,17 +1699,65 @@ have to be looked over: with one there is nothing to compare."""
 
 SPACE_CONSOLIDATE_INPUT_MAX_TOKENS = 7000
 """Cap on everything sent to the model to look over one layer, the
-instructions included. The two parts below have caps of their own (5400
-together); a test keeps the whole within the cap with both at theirs."""
+instructions included. The parts below have caps of their own (5150
+together); a test keeps the whole within the cap with all at theirs."""
 
-SPACE_CONSOLIDATE_LIST_MAX_TOKENS = 2400
+SPACE_CONSOLIDATE_RULES_MAX_TOKENS = 450
+"""Cap on authoritative user rules (``AGENTS.md``) shown during consolidation
+for rule-conflict reconciliation."""
+
+SPACE_CONSOLIDATE_LIST_MAX_TOKENS = 2200
 """Cap on the list of the layer's entries, one line each (title, description,
 how it is known, its state): the entries in effect, the pending ones, and
 the ones the user wrote. A line is some 40 tokens, 90 at most."""
 
-SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS = 3000
+SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS = 2500
 """Cap on the full texts within that input: of the entries that are new or
 changed since the layer was last looked over, then of the pending ones."""
+
+SPACE_CONSOLIDATE_MAX_PARSE_FAILURES = 2
+"""Consecutive unreadable consolidation replies before advancing the layer's
+``said`` watermark so one transient formatting glitch retries once on the next
+round without looping forever."""
+
+SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS = 300.0
+"""Cooldown applied after a transient 429/5xx/timeout review failure."""
+
+SPACE_REVIEW_TRANSIENT_MAX_ATTEMPTS = 2
+"""Maximum attempts for transient review failures before marking a review failed."""
+
+# ---------------------------------------------------------------------------
+# Built-in periodic Cron scheduler (host-owned, SQLite persisted)
+# ---------------------------------------------------------------------------
+
+CRON_DEFAULT_EXPIRES_SECONDS = 7 * 24 * 3600.0
+"""Default lifetime of a recurring Cron job unless renewed or explicitly
+marked non-expiring, preventing forgotten jobs from running indefinitely."""
+
+CRON_MAX_JOBS = 50
+"""Maximum number of enabled Cron jobs kept in the ledger at one time."""
+
+CRON_MAX_JITTER_SECONDS = 30.0
+"""Maximum deterministic per-job jitter applied to recurring Cron schedules."""
+
+CRON_SLEEP_DETECT_SECONDS = 30.0
+"""Wall-clock vs monotonic-clock jump above which the scheduler assumes the
+machine just resumed from sleep."""
+
+CRON_SLEEP_RESUME_BUFFER_SECONDS = 60.0
+"""Grace period after OS sleep resume before Cron jobs fire, giving network
+and local services time to settle (no hardware wake)."""
+
+CRON_CATCHUP_MAX_RUNS = 1
+"""At most one missed occurrence is caught up after offline/sleep downtime;
+additional missed ticks are collapsed and skipped to the next future run."""
+
+CRON_POLL_FALLBACK_SECONDS = 60.0
+"""Maximum sleep interval of the Cron scheduler loop when waiting for a future
+fire time so OS sleep-resume drift is detected promptly."""
+
+CRON_PROMPT_MAX_TOKENS = 500
+"""Cap on the instruction prompt stored with a Cron job."""
 
 SPACE_CONSOLIDATE_TEXT_MAX_TOKENS = 400
 """Cap on the text of one entry within those."""

@@ -27,13 +27,14 @@ import time
 from collections.abc import Callable
 from pathlib import Path
 from typing import Any
-from nekopower.host.paths import SpacePaths
+from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
 
 from .models import logger, T, _STATE_FILE_VERSION, _WRITE_ATTEMPTS, SpaceError, _NotAsWritten, _WorkdirClearing
 from .markdown import (
     _one_line,
     _plain_lines,
     _points_at,
+    _text_mark,
     _with_line_first,
     _lines_as_text,
     _index_marks,
@@ -496,3 +497,157 @@ class StorageMixin:
     async def exists(self) -> bool:
         """Whether anything was ever kept in the space."""
         return await self._read(lambda: self._paths().root.is_dir())
+
+    # -- read-activity tracking (usage.json, never modifies .md files) ----
+
+    @staticmethod
+    def _usage_key(project: str | None) -> str:
+        return "" if project is None else project
+
+    @staticmethod
+    def _usage_in(path: Path) -> dict[str, dict[str, dict[str, Any]]]:
+        """Return the usage map ``{scope_key: {entry_id: {reads, last_read_at, last_commission_id}}}``.
+
+        ``usage.json`` is derived telemetry: missing or unreadable files degrade
+        silently to an empty map without blocking reads.
+        """
+        try:
+            raw = json.loads(path.read_text(encoding="utf-8-sig"))
+        except (OSError, ValueError):
+            return {}
+        entries = raw.get("entries") if isinstance(raw, dict) else None
+        if not isinstance(entries, dict):
+            return {}
+        out: dict[str, dict[str, dict[str, Any]]] = {}
+        for scope_key, bucket in entries.items():
+            if not isinstance(scope_key, str) or not isinstance(bucket, dict):
+                continue
+            cleaned: dict[str, dict[str, Any]] = {}
+            for entry_id, item in bucket.items():
+                if not isinstance(entry_id, str) or not isinstance(item, dict):
+                    continue
+                reads = item.get("reads")
+                last_at = item.get("last_read_at")
+                cleaned[entry_id] = {
+                    "reads": int(reads) if isinstance(reads, (int, float)) and not isinstance(reads, bool) else 0,
+                    "last_read_at": (
+                        float(last_at) if isinstance(last_at, (int, float)) and not isinstance(last_at, bool) else 0.0
+                    ),
+                    "last_commission_id": str(item.get("last_commission_id") or ""),
+                }
+            if cleaned:
+                out[scope_key] = cleaned
+        return out
+
+    def _usage_for_layer(self, project: str | None) -> dict[str, dict[str, Any]]:
+        """Return read-activity stats for one layer (global when ``project`` is None). Blocking."""
+        return dict(self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {}))
+
+    async def read_usage(self, project: str | None = None) -> dict[str, dict[str, Any]]:
+        """Return read-activity stats for one layer without touching entry files."""
+        return await self._read(lambda: self._usage_for_layer(project))
+
+    def _resolve_memory_entry_path(self, raw_path: str) -> tuple[str | None, str] | None:
+        """Map an absolute file path inside the space to ``(project, entry_id)``, or None."""
+        try:
+            root = self._paths().root.resolve()
+            target = Path(raw_path).resolve()
+            rel = target.relative_to(root)
+        except (OSError, ValueError):
+            return None
+        parts = rel.parts
+        if len(parts) == 2 and parts[0] == SpacePaths.MEMORY_DIR and parts[1].endswith(".md"):
+            return None, Path(parts[1]).stem
+        if (
+            len(parts) == 4
+            and parts[0] == "projects"
+            and parts[2] == SpacePaths.MEMORY_DIR
+            and parts[3].endswith(".md")
+        ):
+            return parts[1], Path(parts[3]).stem
+        return None
+
+    async def record_read(self, raw_path: str, commission_id: str | None = None) -> bool:
+        """Record that a task agent read a space entry file, updating ``usage.json`` only.
+
+        Never touches the ``.md`` entry file itself so ``Layer.marks``, mtimes,
+        and user edits remain intact. Best-effort: I/O failures never break reads.
+        """
+        from utils.file_utils import atomic_write_json
+
+        def work() -> bool:
+            located = self._resolve_memory_entry_path(raw_path)
+            if located is None:
+                return False
+            project, entry_id = located
+            scope_key = self._usage_key(project)
+            path = self._paths().usage_file()
+            data = self._usage_in(path)
+            bucket = data.setdefault(scope_key, {})
+            prev = bucket.get(entry_id) or {}
+            reads = int(prev.get("reads") or 0) + 1
+            now = float(self._clock())
+            bucket[entry_id] = {
+                "reads": reads,
+                "last_read_at": now,
+                "last_commission_id": str(commission_id or ""),
+            }
+            path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
+            return True
+
+        try:
+            return await self._write(work)
+        except (OSError, ValueError):
+            logger.debug("recording space entry read failed", exc_info=True)
+            return False
+
+    async def brief_fingerprint(self, project: str | None) -> dict[str, Any]:
+        """Return lightweight content marks for the rules and indexes shown in ``brief()``.
+
+        Used by reused sessions to detect concurrent rules or index edits without
+        rebuilding ``system.json`` and breaking prompt cache prefixes.
+        """
+        name = project or DEFAULT_PROJECT
+
+        def work() -> dict[str, Any]:
+            paths = self._paths()
+            global_rules_path = paths.rules(None)
+            project_rules_path = paths.rules(name)
+            global_index_path = paths.index(None)
+            project_index_path = paths.index(name)
+            g_rules = (self._read_text(global_rules_path) or "").strip()
+            p_rules = (self._read_text(project_rules_path) or "").strip()
+            g_index = (self._read_text(global_index_path) or "").strip()
+            p_index = (self._read_text(project_index_path) or "").strip()
+            rules_mark = _text_mark(f"{g_rules}\n---\n{p_rules}") if (g_rules or p_rules) else ""
+            index_mark = _text_mark(f"{g_index}\n---\n{p_index}") if (g_index or p_index) else ""
+            rules_paths = [
+                str(p)
+                for p, content in ((global_rules_path, g_rules), (project_rules_path, p_rules))
+                if content
+            ]
+            index_paths = [
+                str(p)
+                for p, content in ((global_index_path, g_index), (project_index_path, p_index))
+                if content
+            ]
+            combined = _text_mark(f"{rules_mark}|{index_mark}") if (rules_mark or index_mark) else ""
+            return {
+                "fingerprint": combined,
+                "rules_mark": rules_mark,
+                "index_mark": index_mark,
+                "rules_paths": rules_paths,
+                "index_paths": index_paths,
+            }
+
+        try:
+            return await self._read(work)
+        except (OSError, ValueError):
+            return {
+                "fingerprint": "",
+                "rules_mark": "",
+                "index_mark": "",
+                "rules_paths": [],
+                "index_paths": [],
+            }

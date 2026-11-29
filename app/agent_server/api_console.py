@@ -770,6 +770,33 @@ def build_console_router(
             raise _refuse(404, "no_entry")
         return {"success": True}
 
+    @router.post("/space/entries/{entry_id}/confirm")
+    async def confirm_entry(entry_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Promote a pending entry or restore an expired entry back to active."""
+        body = payload or {}
+        project, _ = scope(body.get("project"))
+        host = await get_host()
+        entry = await space_call(host.confirm_space_entry(entry_id, project))
+        if entry is None:
+            raise _refuse(404, "no_entry")
+        return {"success": True, "entry": entry}
+
+    @router.get("/space/status")
+    async def get_space_status(project: str | None = None) -> dict[str, Any]:
+        """Return read-only space consolidation and review status."""
+        project, _ = scope(project)
+        host = await get_host()
+        return {"success": True, "status": await host.space_status(project)}
+
+    @router.post("/space/tidy")
+    async def trigger_space_tidy(payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Run an immediate consolidation pass on demand."""
+        body = payload or {}
+        project, _ = scope(body.get("project"))
+        host = await get_host()
+        result = await space_call(host.tidy_space(project))
+        return {"success": True, **result}
+
     @router.get("/space/removed")
     async def read_removed(project: str | None = None, archive_year: str | None = None) -> dict[str, Any]:
         """Return what is remembered of the entries the user removed, which are not kept again."""
@@ -777,6 +804,18 @@ def build_console_router(
         project, archive_year = scope(project, archive_year)
         notes = await space_call(host.space.read_notes(project, archive_year=archive_year))
         return {"success": True, "removed": notes.get("removed", [])}
+
+    @router.delete("/space/removed")
+    async def unremove_note(title: str = "", project: str | None = None) -> dict[str, Any]:
+        """Remove a title from the removed-entry blacklist so future lessons can be filed again."""
+        clean_title = str(title or "").strip()
+        if not clean_title:
+            raise _refuse(400, "bad_text", field="title")
+        project, _ = scope(project)
+        host = await get_host()
+        if not await space_call(host.unremove_space_note(clean_title, project)):
+            raise _refuse(404, "not_found")
+        return {"success": True}
 
     @router.get("/space/reviews")
     async def list_reviews(project: str | None = None, archive_year: str | None = None, limit: int = 100) -> dict[str, Any]:
@@ -1631,5 +1670,132 @@ def build_console_router(
         if not await host.preferences.remove(preference_id):
             raise _refuse(404, "no_preference")
         return {"success": True}
+
+    # -- built-in periodic cron jobs --------------------------------------
+
+    @router.get("/cron/jobs")
+    async def list_cron_jobs(lanlan_name: str | None = None, enabled_only: bool = False) -> dict[str, Any]:
+        """Return persisted built-in cron jobs."""
+        host = await get_host()
+        jobs = await host.list_cron_jobs(lanlan_name=lanlan_name or None, enabled_only=bool(enabled_only))
+        return {"success": True, "jobs": [job.to_json() for job in jobs]}
+
+    @router.post("/cron/jobs")
+    async def create_cron_job(payload: dict[str, Any]) -> dict[str, Any]:
+        """Create and schedule a new built-in periodic or one-shot cron job."""
+        from nekopower.host.cron import CronExpressionError
+
+        body = payload or {}
+        name = text_of(body, "name", required=True)
+        schedule = text_of(body, "schedule", required=True)
+        prompt = text_of(body, "prompt", required=True)
+        recurring = body.get("recurring", True)
+        if not isinstance(recurring, bool):
+            raise _refuse(400, "bad_flag", field="recurring")
+        enabled = body.get("enabled", True)
+        if not isinstance(enabled, bool):
+            raise _refuse(400, "bad_flag", field="enabled")
+        catch_up = body.get("catch_up", True)
+        if not isinstance(catch_up, bool):
+            raise _refuse(400, "bad_flag", field="catch_up")
+        no_expiry = body.get("no_expiry", False)
+        if not isinstance(no_expiry, bool):
+            raise _refuse(400, "bad_flag", field="no_expiry")
+        delivery = str(body.get("delivery") or "passive")
+        project_raw = body.get("project")
+        project = scope(project_raw)[0] if project_raw is not None else None
+        session_id = text_of(body, "session_id")
+        lanlan_name = body.get("lanlan_name")
+        if not isinstance(lanlan_name, str) or not lanlan_name.strip():
+            lanlan_name = (await character() if character is not None else None) or ""
+        expires_at = body.get("expires_at")
+        if expires_at is not None and (isinstance(expires_at, bool) or not isinstance(expires_at, (int, float))):
+            raise _refuse(400, "bad_number", field="expires_at")
+        jitter_seconds = body.get("jitter_seconds")
+        if jitter_seconds is not None and (isinstance(jitter_seconds, bool) or not isinstance(jitter_seconds, (int, float))):
+            raise _refuse(400, "bad_number", field="jitter_seconds")
+
+        host = await get_host()
+        try:
+            job = await host.create_cron_job(
+                name=name,
+                schedule=schedule,
+                prompt=prompt,
+                lanlan_name=lanlan_name,
+                recurring=recurring,
+                project=project,
+                session_id=session_id or None,
+                delivery=delivery,
+                enabled=enabled,
+                expires_at=float(expires_at) if expires_at is not None else None,
+                no_expiry=no_expiry,
+                catch_up=catch_up,
+                jitter_seconds=float(jitter_seconds) if jitter_seconds is not None else None,
+            )
+        except CronExpressionError as exc:
+            raise _refuse(400, "bad_schedule", message=str(exc)) from None
+        except ValueError as exc:
+            code = str(exc)
+            if code == "too_many_jobs":
+                raise _refuse(409, "too_many_jobs") from None
+            raise _refuse(400, code if code in ("bad_name", "bad_prompt", "bad_delivery", "expires_before_next_run") else "bad_cron_job") from None
+        return {"success": True, "job": job.to_json()}
+
+    @router.patch("/cron/jobs/{job_id}")
+    async def update_cron_job(job_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Update an existing built-in cron job."""
+        from nekopower.host.cron import CronExpressionError
+
+        body = payload or {}
+        changes: dict[str, Any] = {}
+        for str_field in ("name", "schedule", "prompt", "delivery", "session_id"):
+            if str_field in body:
+                val = text_of(body, str_field)
+                if val is None and str_field != "session_id":
+                    raise _refuse(400, "bad_text", field=str_field)
+                changes[str_field] = val
+        if "project" in body:
+            changes["project"] = scope(body["project"])[0] if body["project"] is not None else None
+        for bool_field in ("recurring", "enabled", "catch_up"):
+            if bool_field in body:
+                if not isinstance(body[bool_field], bool):
+                    raise _refuse(400, "bad_flag", field=bool_field)
+                changes[bool_field] = body[bool_field]
+        for num_field in ("expires_at", "jitter_seconds"):
+            if num_field in body:
+                val = body[num_field]
+                if val is not None and (isinstance(val, bool) or not isinstance(val, (int, float))):
+                    raise _refuse(400, "bad_number", field=num_field)
+                changes[num_field] = float(val) if val is not None else None
+        if not changes:
+            raise _refuse(400, "nothing_to_change")
+        host = await get_host()
+        try:
+            job = await host.update_cron_job(job_id, **changes)
+        except CronExpressionError as exc:
+            raise _refuse(400, "bad_schedule", message=str(exc)) from None
+        except ValueError as exc:
+            code = str(exc)
+            raise _refuse(400, code if code in ("bad_name", "bad_prompt", "bad_delivery") else "bad_cron_job") from None
+        if job is None:
+            raise _refuse(404, "no_cron_job")
+        return {"success": True, "job": job.to_json()}
+
+    @router.delete("/cron/jobs/{job_id}")
+    async def delete_cron_job(job_id: str) -> dict[str, Any]:
+        """Delete a built-in cron job."""
+        host = await get_host()
+        if not await host.delete_cron_job(job_id):
+            raise _refuse(404, "no_cron_job")
+        return {"success": True}
+
+    @router.post("/cron/jobs/{job_id}/run")
+    async def run_cron_job_now(job_id: str) -> dict[str, Any]:
+        """Trigger a built-in cron job immediately."""
+        host = await get_host()
+        result = await host.run_cron_job_now(job_id)
+        if result is None:
+            raise _refuse(404, "no_cron_job")
+        return {"success": True, **result}
 
     return router

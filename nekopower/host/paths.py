@@ -176,6 +176,9 @@ class SpacePaths:
     def state_file(self) -> Path:
         return self.root / "state.json"
 
+    def usage_file(self) -> Path:
+        return self.root / "usage.json"
+
     def projects_dir(self) -> Path:
         return self.root / "projects"
 

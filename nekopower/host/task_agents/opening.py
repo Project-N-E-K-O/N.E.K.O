@@ -150,7 +150,7 @@ class OpeningMixin:
         filed for what another session wrote, which nobody dispatched and
         which what she and the user said has nothing to do with.
         """
-        if self._conversation is None or commission.parent_id is not None or commission.source == "session":
+        if self._conversation is None or commission.parent_id is not None or commission.source in ("session", "cron"):
             return []
         try:
             turns = self._conversation.recent(commission.lanlan_name)
@@ -223,6 +223,8 @@ class OpeningMixin:
         excerpt: str = "",
         documents: str = "",
         copies: str = "",
+        space_updates: str = "",
+        space_prefetch: str = "",
     ) -> str:
         """Return the message that opens a commission in its session.
 
@@ -317,6 +319,10 @@ class OpeningMixin:
             opening += "\n\n" + copies
         if excerpt:
             opening += "\n\n" + excerpt
+        if space_updates:
+            opening += "\n\n" + space_updates
+        if space_prefetch:
+            opening += "\n\n" + space_prefetch
         picked = await self._picked_entries(commission)
         if picked:
             opening += "\n\n" + picked
@@ -452,6 +458,85 @@ class OpeningMixin:
                 logger.warning("reading the task agent space failed (%s)", type(exc).__name__)
                 break
         return None
+
+    async def _record_space_marks(self, session_id: str, fingerprint: dict[str, Any] | None) -> None:
+        """Persist the latest space rules/index marks on a session row (best-effort)."""
+        if fingerprint is None:
+            return
+        try:
+            await self._ledger.update_session(
+                session_id,
+                space_rules_mark=str(fingerprint.get("rules_mark") or ""),
+                space_index_mark=str(fingerprint.get("index_mark") or ""),
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fingerprint tracking never blocks a commission
+            logger.debug("recording space brief marks for session %s failed", session_id, exc_info=True)
+
+    async def _space_updates_notice(
+        self,
+        commission: Commission,
+        kept: Session,
+        *,
+        rules_only: bool,
+        reused: bool,
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Return a compact change notice for a reused session when space rules or indexes changed.
+
+        Never touches ``system.json``, preserving provider prompt cache prefixes on reused sessions.
+        """
+        if self._space is None:
+            return "", None
+        try:
+            curr = await self._space.brief_fingerprint(commission.project)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - start without update notice on read failure
+            return "", None
+        if not reused or kept.space_rules_mark is None:
+            return "", curr
+        from config.nekopower_settings import SPACE_UPDATES_NOTICE_MAX_TOKENS
+        from config.prompts import prompts_nekopower_space as space_texts
+        from utils.tokenize import truncate_to_tokens
+
+        notices: list[str] = []
+        rules_mark = str(curr.get("rules_mark") or "")
+        index_mark = str(curr.get("index_mark") or "")
+        if rules_mark != kept.space_rules_mark:
+            rules_paths = [str(p) for p in (curr.get("rules_paths") or ()) if p]
+            path_list = ", ".join(rules_paths) or str(self._paths.space.rules(commission.project))
+            notices.append(space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=path_list))
+        if not rules_only and index_mark != (kept.space_index_mark or ""):
+            index_paths = [str(p) for p in (curr.get("index_paths") or ()) if p]
+            path_list = ", ".join(index_paths) or str(self._paths.space.index(commission.project))
+            notices.append(space_texts.SPACE_UPDATES_NOTICE.format(paths=path_list))
+        if not notices:
+            return "", curr
+        return truncate_to_tokens("\n\n".join(notices), SPACE_UPDATES_NOTICE_MAX_TOKENS), curr
+
+    async def _space_prefetch(
+        self, commission: Commission, session_id: str, *, remembers: bool
+    ) -> tuple[str, list[str]]:
+        """Prefetch up to 3 relevant overflow space entries not shown in truncated brief indexes."""
+        if (
+            self._space is None
+            or not remembers
+            or commission.parent_id is not None
+            or commission.source in ("ask", "session")
+        ):
+            return "", []
+        query = f"{commission.dispatch_text}\n{commission.user_text or ''}".strip()
+        if not query:
+            return "", []
+        exclude = self._prefetched_by_session.get(session_id, set())
+        try:
+            return await self._space.prefetch_overflow(commission.project, query, exclude_ids=exclude)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - prefetch failure never blocks a commission
+            logger.debug("space overflow prefetch failed", exc_info=True)
+            return "", []
 
     async def _repository_documents(self, workdir: str, session_dir: str | None = None) -> str:
         """Return the list of the files the repository a task agent works in keeps for agents; empty when it has none.

@@ -170,7 +170,7 @@ CARD_FIELDS: tuple[str, ...] = ("title", "duty", "summary")
 # commission was under way in it; what was written is what it is about.
 # "ask": a copy of a session answers a question another session asked it
 # (``ask_session``); a commission under the one that asked.
-SOURCES: tuple[str, ...] = ("dispatch", "promised", "task_agent", "session", "ask")
+SOURCES: tuple[str, ...] = ("dispatch", "promised", "task_agent", "session", "ask", "cron")
 ROUTES: tuple[str, ...] = ("plugin", "task_agent")
 
 # "note": what a task agent wrote to another session. "done": the host
@@ -200,8 +200,9 @@ HOST_ENDED_REASON = "the host process ended before this finished"
 # has a preset and a card. 8: a project has members, and a leader or none.
 # 9: a session has a seat, and the git worktrees task agents work in are on
 # record. 10: a session's preset can be changed, and what its conversation
-# was last under is on record.)
-_SCHEMA_VERSION = 10
+# was last under is on record. 11: sessions track space brief marks, and
+# built-in periodic cron jobs are persisted in ``cron_jobs``.)
+_SCHEMA_VERSION = 11
 # The first version in which the session of kind ``project`` is a project's
 # leader, which hands work out and does none. In a ledger of an earlier one
 # it was the project's one session, which did the work: those are members
@@ -316,7 +317,9 @@ CREATE TABLE IF NOT EXISTS sessions (
     model_tier TEXT NOT NULL DEFAULT '',
     seat TEXT NOT NULL DEFAULT '',
     preset_told TEXT NOT NULL DEFAULT '',
-    model_was TEXT NOT NULL DEFAULT ''
+    model_was TEXT NOT NULL DEFAULT '',
+    space_rules_mark TEXT,
+    space_index_mark TEXT
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -414,6 +417,30 @@ CREATE TABLE IF NOT EXISTS worktrees (
 );
 CREATE INDEX IF NOT EXISTS worktrees_by_commission ON worktrees (commission_id);
 CREATE INDEX IF NOT EXISTS worktrees_by_project ON worktrees (project, state);
+CREATE TABLE IF NOT EXISTS cron_jobs (
+    id TEXT PRIMARY KEY,
+    name TEXT NOT NULL,
+    schedule TEXT NOT NULL,
+    recurring INTEGER NOT NULL DEFAULT 1,
+    prompt TEXT NOT NULL,
+    project TEXT,
+    session_id TEXT,
+    lanlan_name TEXT NOT NULL DEFAULT '',
+    delivery TEXT NOT NULL DEFAULT 'passive',
+    jitter_seconds REAL NOT NULL DEFAULT 0.0,
+    enabled INTEGER NOT NULL DEFAULT 1,
+    created_at REAL NOT NULL,
+    updated_at REAL NOT NULL,
+    expires_at REAL,
+    next_run_at REAL,
+    last_run_at REAL,
+    last_commission_id TEXT,
+    last_status TEXT NOT NULL DEFAULT '',
+    missed_count INTEGER NOT NULL DEFAULT 0,
+    catch_up INTEGER NOT NULL DEFAULT 1
+);
+CREATE INDEX IF NOT EXISTS cron_jobs_due ON cron_jobs (enabled, next_run_at);
+CREATE INDEX IF NOT EXISTS cron_jobs_by_owner ON cron_jobs (lanlan_name, enabled);
 """
 
 
@@ -672,6 +699,10 @@ class Session:
     # (``TaskAgentManager._idle_model``): not by the preset it was told of
     # alone, which a change and a change back leave as it was. "" otherwise.
     model_was: str = ""
+    # Content marks of the space rules and indexes when this session last
+    # refreshed its brief (None until first recorded).
+    space_rules_mark: str | None = None
+    space_index_mark: str | None = None
 
     @property
     def tokens(self) -> int:
@@ -708,6 +739,8 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("seat", "TEXT NOT NULL DEFAULT ''"),
     ("preset_told", "TEXT NOT NULL DEFAULT ''"),
     ("model_was", "TEXT NOT NULL DEFAULT ''"),
+    ("space_rules_mark", "TEXT"),
+    ("space_index_mark", "TEXT"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")
@@ -944,6 +977,98 @@ def new_commission_id() -> str:
 def new_session_id() -> str:
     """Return a new session id."""
     return uuid.uuid4().hex
+
+
+def new_cron_job_id() -> str:
+    """Return a new cron job id."""
+    return uuid.uuid4().hex[:16]
+
+
+@dataclass(frozen=True, slots=True)
+class CronJob:
+    """One row of ``cron_jobs``: a built-in periodic or one-shot scheduled task."""
+
+    id: str
+    name: str
+    schedule: str
+    recurring: bool
+    prompt: str
+    project: str | None
+    session_id: str | None
+    lanlan_name: str
+    delivery: str
+    jitter_seconds: float
+    enabled: bool
+    created_at: float
+    updated_at: float
+    expires_at: float | None = None
+    next_run_at: float | None = None
+    last_run_at: float | None = None
+    last_commission_id: str | None = None
+    last_status: str = ""
+    missed_count: int = 0
+    catch_up: bool = True
+
+    def to_json(self) -> dict[str, Any]:
+        """Return it as a console API object."""
+        return {
+            "id": self.id,
+            "name": self.name,
+            "schedule": self.schedule,
+            "recurring": self.recurring,
+            "prompt": self.prompt,
+            "project": self.project,
+            "session_id": self.session_id,
+            "lanlan_name": self.lanlan_name,
+            "delivery": self.delivery,
+            "jitter_seconds": self.jitter_seconds,
+            "enabled": self.enabled,
+            "created_at": self.created_at,
+            "updated_at": self.updated_at,
+            "expires_at": self.expires_at,
+            "next_run_at": self.next_run_at,
+            "last_run_at": self.last_run_at,
+            "last_commission_id": self.last_commission_id,
+            "last_status": self.last_status,
+            "missed_count": self.missed_count,
+            "catch_up": self.catch_up,
+        }
+
+
+_CRON_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(CronJob))
+_CRON_UPDATABLE: frozenset[str] = frozenset(
+    {
+        "name",
+        "schedule",
+        "recurring",
+        "prompt",
+        "project",
+        "session_id",
+        "lanlan_name",
+        "delivery",
+        "jitter_seconds",
+        "enabled",
+        "expires_at",
+        "next_run_at",
+        "last_run_at",
+        "last_commission_id",
+        "last_status",
+        "missed_count",
+        "catch_up",
+    }
+)
+
+
+def _cron_job(row: sqlite3.Row | None) -> CronJob | None:
+    if row is None:
+        return None
+    values = {name: row[name] for name in _CRON_COLUMNS}
+    values["recurring"] = bool(values["recurring"])
+    values["enabled"] = bool(values["enabled"])
+    values["catch_up"] = bool(values["catch_up"])
+    values["jitter_seconds"] = float(values["jitter_seconds"] or 0.0)
+    values["missed_count"] = int(values["missed_count"] or 0)
+    return CronJob(**values)
 
 
 def _commission(row: sqlite3.Row | None) -> Commission | None:
@@ -4781,3 +4906,142 @@ class Ledger:
             )
             and None
         )
+
+    # -- cron jobs --------------------------------------------------------
+
+    async def cron_create(self, **values: Any) -> CronJob:
+        """Persist a new scheduled cron job."""
+        unknown = set(values) - set(_CRON_COLUMNS)
+        if unknown:
+            raise ValueError(f"unknown cron job fields: {sorted(unknown)}")
+
+        def work(conn: sqlite3.Connection) -> CronJob:
+            now = self._clock()
+            row: dict[str, Any] = {name: None for name in _CRON_COLUMNS}
+            row.update(
+                id=new_cron_job_id(),
+                name="",
+                schedule="",
+                recurring=1,
+                prompt="",
+                lanlan_name="",
+                delivery="passive",
+                jitter_seconds=0.0,
+                enabled=1,
+                created_at=now,
+                updated_at=now,
+                last_status="",
+                missed_count=0,
+                catch_up=1,
+            )
+            row.update(values)
+            row["recurring"] = 1 if row["recurring"] else 0
+            row["enabled"] = 1 if row["enabled"] else 0
+            row["catch_up"] = 1 if row["catch_up"] else 0
+            columns = ", ".join(_CRON_COLUMNS)
+            marks = ", ".join("?" for _ in _CRON_COLUMNS)
+            conn.execute(
+                f"INSERT INTO cron_jobs ({columns}) VALUES ({marks})",
+                [row[name] for name in _CRON_COLUMNS],
+            )
+            created = _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (row["id"],)).fetchone())
+            assert created is not None
+            return created
+
+        return await self.run(work)
+
+    async def cron_get(self, job_id: str) -> CronJob | None:
+        """Return one cron job by id, or None."""
+
+        def work(conn: sqlite3.Connection) -> CronJob | None:
+            return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
+
+        return await self.run(work)
+
+    async def cron_list(
+        self, *, lanlan_name: str | None = None, enabled_only: bool = False, limit: int = 200
+    ) -> list[CronJob]:
+        """Return persisted cron jobs, newest first."""
+
+        def work(conn: sqlite3.Connection) -> list[CronJob]:
+            clauses: list[str] = []
+            params: list[Any] = []
+            if lanlan_name is not None:
+                clauses.append("lanlan_name = ?")
+                params.append(lanlan_name)
+            if enabled_only:
+                clauses.append("enabled = 1")
+            where = f" WHERE {' AND '.join(clauses)}" if clauses else ""
+            params.append(limit)
+            rows = conn.execute(
+                f"SELECT * FROM cron_jobs{where} ORDER BY created_at DESC LIMIT ?",
+                params,
+            ).fetchall()
+            return [job for row in rows if (job := _cron_job(row)) is not None]
+
+        return await self.run(work)
+
+    async def cron_count(self) -> int:
+        """Return total number of stored cron jobs."""
+
+        def work(conn: sqlite3.Connection) -> int:
+            row = conn.execute("SELECT COUNT(*) AS n FROM cron_jobs").fetchone()
+            return int(row["n"]) if row is not None else 0
+
+        return await self.run(work)
+
+    async def cron_update(self, job_id: str, **changes: Any) -> CronJob | None:
+        """Update allowed fields on a cron job; return the updated job or None if missing."""
+        unknown = set(changes) - _CRON_UPDATABLE
+        if unknown:
+            raise ValueError(f"cron job fields that cannot be updated: {sorted(unknown)}")
+
+        def work(conn: sqlite3.Connection) -> CronJob | None:
+            if not conn.execute("SELECT 1 FROM cron_jobs WHERE id = ?", (job_id,)).fetchone():
+                return None
+            updates = dict(changes)
+            for flag in ("recurring", "enabled", "catch_up"):
+                if flag in updates:
+                    updates[flag] = 1 if updates[flag] else 0
+            updates["updated_at"] = self._clock()
+            assignments = ", ".join(f"{col} = ?" for col in updates)
+            conn.execute(
+                f"UPDATE cron_jobs SET {assignments} WHERE id = ?",
+                [*updates.values(), job_id],
+            )
+            return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
+
+        return await self.run(work)
+
+    async def cron_delete(self, job_id: str) -> bool:
+        """Delete a cron job by id; return True if a row was removed."""
+
+        def work(conn: sqlite3.Connection) -> bool:
+            cursor = conn.execute("DELETE FROM cron_jobs WHERE id = ?", (job_id,))
+            return cursor.rowcount > 0
+
+        return await self.run(work)
+
+    async def cron_due(self, now: float, *, limit: int = 50) -> list[CronJob]:
+        """Return enabled cron jobs whose ``next_run_at`` is due by ``now``."""
+
+        def work(conn: sqlite3.Connection) -> list[CronJob]:
+            rows = conn.execute(
+                "SELECT * FROM cron_jobs WHERE enabled = 1 AND next_run_at IS NOT NULL AND next_run_at <= ? "
+                "ORDER BY next_run_at ASC LIMIT ?",
+                (float(now), limit),
+            ).fetchall()
+            return [job for row in rows if (job := _cron_job(row)) is not None]
+
+        return await self.run(work)
+
+    async def cron_next_due(self) -> float | None:
+        """Return the earliest ``next_run_at`` among enabled cron jobs, or None."""
+
+        def work(conn: sqlite3.Connection) -> float | None:
+            row = conn.execute(
+                "SELECT MIN(next_run_at) AS due FROM cron_jobs WHERE enabled = 1 AND next_run_at IS NOT NULL"
+            ).fetchone()
+            return None if row is None or row["due"] is None else float(row["due"])
+
+        return await self.run(work)

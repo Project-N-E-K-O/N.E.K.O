@@ -57,6 +57,14 @@ _OUTDATED = "outdated"
 
 _SUPERSEDED_BY = "superseded_by"
 
+# Front-matter note written when consolidation flags an entry as potentially
+# newer than and contradicting AGENTS.md so the user can verify which is current.
+_RULE_CONFLICT = "rule_conflict"
+
+# Reserved read-only handle denoting authoritative user rules (AGENTS.md)
+# in consolidation operations.
+_RULES_HANDLE = "rules"
+
 _NOTES_FILE_VERSION = 1
 
 PROJECT_ACTIVE = "active"
@@ -144,6 +152,12 @@ class Entry:
     # For one that tidying found out of date: why. Empty for any other,
     # one that expired because its files are gone among them.
     outdated: str = ""
+    # For one that tidying flagged as potentially contradicting AGENTS.md so
+    # the user can verify which is current. Empty for any other.
+    rule_conflict: str = ""
+    # Read-activity metrics recorded by host read interception (usage.json).
+    reads: int = 0
+    last_read_at: float = 0.0
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -570,6 +584,11 @@ class Layer:
     made: frozenset[str]
     marks: dict[str, str]
     said: dict[str, str]
+    # Authoritative user rules (AGENTS.md) visible to this layer and their mark.
+    rules: str = ""
+    rules_mark: str = ""
+    # Read-activity statistics for entries in this layer (entry_id -> record).
+    usage: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass

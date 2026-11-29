@@ -74,6 +74,8 @@ from nekopower.host.space import (
     Project,
     SpaceError,
     TaskAgentSpace,
+    _RULES_HANDLE,
+    _shown,
     redact,
 )
 
@@ -235,9 +237,28 @@ def _whole_items(text: str, key: str) -> list[dict[str, Any]] | None:
 _CHANGES: dict[str, tuple[str, ...]] = {
     "merge": ("from", "into"),
     "outdated": ("entry", "by"),
+    "flag_rule_conflict": ("entry",),
+    "drop_section": ("entry",),
     "retitle": ("entry", "apart_from"),
     "date": ("entry",),
 }
+
+
+def _is_transient_review_error(exc: Exception) -> bool:
+    """Return whether an exception from a review LLM call is a transient rate-limit or transport glitch."""
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
+        return True
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        resp = getattr(exc, "response", None)
+        status = getattr(resp, "status_code", None) if resp is not None else None
+    if isinstance(status, int) and status in (429, 502, 503, 504):
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in ("429", "rate limit", "too many requests", "502", "503", "504", "service unavailable", "temporarily unavailable")
+    )
 
 
 def _changes_of(raw: str) -> list[dict[str, Any]] | None:
@@ -267,6 +288,8 @@ def _named(change: dict[str, Any], handles: dict[str, str]) -> dict[str, Any] | 
     for field_name in fields:
         entry_id = handles.get(str(change.get(field_name) or "").strip())
         if entry_id is None:
+            return None
+        if entry_id == _RULES_HANDLE and not (kind == "outdated" and field_name == "by"):
             return None
         named[field_name] = entry_id
     return named
@@ -300,6 +323,7 @@ def _consolidate_messages(
         SPACE_CONSOLIDATE_INPUT_MAX_TOKENS,
         SPACE_CONSOLIDATE_LIST_MAX_TOKENS,
         SPACE_CONSOLIDATE_MAX_OPERATIONS,
+        SPACE_CONSOLIDATE_RULES_MAX_TOKENS,
         SPACE_CONSOLIDATE_TEXT_MAX_TOKENS,
         SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS,
     )
@@ -310,18 +334,26 @@ def _consolidate_messages(
     nothing = texts.TASK_AGENT_REVIEW_NOTHING
     fresh = set(changed)
     hosts = [entry for entry in look.entries if entry.id in look.made and entry.status != ENTRY_EXPIRED]
-    # The newest first, then the pending ones before the rest, then the new and changed ones before all.
-    hosts.sort(key=lambda entry: (entry.updated, entry.created), reverse=True)
+    # Rank by recency, boost actively-read evergreen notes above untouched old entries,
+    # then place pending and newly changed entries at the very front.
+    hosts.sort(key=lambda entry: (entry.reads > 0, entry.reads, entry.last_read_at, entry.updated, entry.created), reverse=True)
     hosts.sort(key=lambda entry: (entry.id not in fresh, entry.status != ENTRY_PENDING))
     handles: dict[str, str] = {}
+    if look.rules_mark:
+        handles[_RULES_HANDLE] = _RULES_HANDLE
     lines: dict[str, str] = {}
     used = 0
     for entry in hosts:
-        handle = f"n{len(handles) + 1}"
+        handle = f"n{sum(1 for k in handles if k != _RULES_HANDLE) + 1}"
         about = f" — {entry.description}" if entry.description else ""
+        ref_files = [*(entry.evidence or ()), *(entry.noted or ())][:2]
+        files_part = (
+            f"; files: {', '.join(_shown(path, 20) for path in ref_files)}" if ref_files else ""
+        )
+        reads_part = f"; reads {entry.reads}" if entry.reads > 0 else ""
         line = _cut(
             f"- {handle}: {entry.title}{about} ({entry.type}; {entry.confidence or 'not said how it is known'}; "
-            f"seen {entry.seen}; {entry.created} to {entry.updated})",
+            f"seen {entry.seen}{reads_part}; {entry.created} to {entry.updated}{files_part})",
             _LIST_LINE_MAX_TOKENS,
         )
         cost = count_tokens(line) + 1
@@ -342,7 +374,7 @@ def _consolidate_messages(
         used += cost
         users.append(line)
     shown = [entry for entry in hosts if entry.id in lines]
-    handle_of = {entry_id: handle for handle, entry_id in handles.items()}
+    handle_of = {entry_id: handle for handle, entry_id in handles.items() if handle != _RULES_HANDLE}
     full: list[str] = []
     # What the model is shown of each entry as much as there is to see:
     # its full text, or its line where it is no news.
@@ -367,9 +399,11 @@ def _consolidate_messages(
         if look.project is None
         else texts.SPACE_CONSOLIDATE_LAYER_PROJECT.format(project=look.project)
     )
+    rules_block = truncate_to_tokens(look.rules.strip(), SPACE_CONSOLIDATE_RULES_MAX_TOKENS) if look.rules.strip() else nothing
     user = texts.SPACE_CONSOLIDATE_USER_TEMPLATE.format(
         today=_date(now),
         layer=layer,
+        rules=rules_block,
         active="\n".join(lines[entry.id] for entry in shown if entry.status != ENTRY_PENDING) or nothing,
         pending="\n".join(lines[entry.id] for entry in shown if entry.status == ENTRY_PENDING) or nothing,
         user="\n".join(users) or nothing,
@@ -396,6 +430,17 @@ def tool_calls(events: list[LedgerEvent]) -> int:
     )
 
 
+def _is_high_signal_step(line: str) -> bool:
+    """Return whether a step line carries high-value signal (user correction, error, denial, or report)."""
+    stripped = line.lstrip()
+    if stripped.startswith("[") and "] " in stripped:
+        stripped = stripped.split("] ", 1)[1]
+    return (
+        stripped.startswith(("user:", "error:", "denied:", "report "))
+        or " -> error:" in stripped
+    )
+
+
 def account(
     events: list[LedgerEvent],
     max_tokens: int,
@@ -404,10 +449,10 @@ def account(
 ) -> str:
     """Return what a task agent did, one line per step, within ``max_tokens``.
 
-    Of a longer account the beginning (a third of the room) and the end are
-    kept: how it set out, and how it ended. ``children`` are the events of
-    the task agents it started, by commission: the steps of each follow the
-    line that says it was started, marked as its own.
+    When longer than ``max_tokens``, keeps the opening steps, the closing
+    steps, and prioritizes high-signal middle steps (user corrections,
+    errors, denials, reports) in chronological order so critical pitfalls in
+    the middle of long commissions are not silently truncated away.
     """
     from config.prompts.prompts_nekopower_space import TASK_AGENT_REVIEW_PROCESS_GAP
     from utils.tokenize import count_tokens
@@ -418,16 +463,46 @@ def account(
     sizes = [count_tokens(line) + 1 for line in lines]
     if sum(sizes) <= max_tokens:
         return "\n".join(lines)
-    head_room, used, head = max_tokens // 3, 0, 0
-    while head < len(lines) and used + sizes[head] <= head_room:
-        used += sizes[head]
+    # Allocate budget across head (~30%), middle high-signal (~20%), and tail (~45%),
+    # reserving space for up to two gap markers.
+    gap_reserve = 24
+    usable = max(0, max_tokens - gap_reserve)
+    head_room = int(usable * 0.30)
+    tail_room = int(usable * 0.48)
+    head, head_used = 0, 0
+    while head < len(lines) and head_used + sizes[head] <= head_room:
+        head_used += sizes[head]
         head += 1
-    tail_room, used, tail = max_tokens - head_room - 12, 0, len(lines)
-    while tail > head and used + sizes[tail - 1] <= tail_room:
-        used += sizes[tail - 1]
+    tail, tail_used = len(lines), 0
+    while tail > head and tail_used + sizes[tail - 1] <= tail_room:
+        tail_used += sizes[tail - 1]
         tail -= 1
-    gap = TASK_AGENT_REVIEW_PROCESS_GAP.format(count=tail - head)
-    return "\n".join([*lines[:head], gap, *lines[tail:]])
+    middle_budget = max(0, max_tokens - head_used - tail_used - gap_reserve)
+    picked_middle: list[int] = []
+    if tail > head and middle_budget > 0:
+        # Walk from newest to oldest in the middle span so recent user
+        # corrections and errors take precedence, then restore chronological order.
+        mid_used = 0
+        for idx in range(tail - 1, head - 1, -1):
+            if not _is_high_signal_step(lines[idx]):
+                continue
+            # Account for an extra gap marker per non-contiguous cluster.
+            extra = 12 if picked_middle and idx + 1 != picked_middle[-1] else 0
+            if mid_used + sizes[idx] + extra <= middle_budget:
+                mid_used += sizes[idx] + extra
+                picked_middle.append(idx)
+        picked_middle.reverse()
+    selected = [*range(head), *picked_middle, *range(tail, len(lines))]
+    out: list[str] = []
+    prev = -1
+    for idx in selected:
+        if idx > prev + 1:
+            out.append(TASK_AGENT_REVIEW_PROCESS_GAP.format(count=idx - prev - 1))
+        out.append(lines[idx])
+        prev = idx
+    if prev < len(lines) - 1:
+        out.append(TASK_AGENT_REVIEW_PROCESS_GAP.format(count=len(lines) - 1 - prev))
+    return "\n".join(out)
 
 
 def _steps(events: list[LedgerEvent], line_max_tokens: int, children: dict[str, list[LedgerEvent]]) -> list[str]:
@@ -560,6 +635,127 @@ class SpaceKeeper:
         # the model was shown its description: what the model writes of it
         # is not kept. One review is under way at a time.
         self._about_unread: set[str] = set()
+        # Transient 429/5xx/timeout cooldown and per-commission attempt count.
+        self._review_backoff_until: float = 0.0
+        self._review_transient_attempts: dict[str, int] = {}
+
+    async def status(self, project: str | None = None) -> dict[str, Any]:
+        """Return read-only upkeep status for the console without starting any model work."""
+        from config.nekopower_settings import (
+            SPACE_CONSOLIDATE_ENABLED,
+            SPACE_UPKEEP_INTERVAL_SECONDS,
+            TASK_AGENT_REVIEW_ENABLED,
+        )
+
+        try:
+            state = await self._space.read_state()
+        except OSError:
+            state = {}
+        consolidated_raw = state.get("consolidated")
+        wanted_key = None if project is None else (_layer_key(project) or "_global")
+        layers: dict[str, dict[str, Any]] = {}
+        if isinstance(consolidated_raw, dict):
+            for key, rec in consolidated_raw.items():
+                if not isinstance(key, str) or not isinstance(rec, dict):
+                    continue
+                label = key or "_global"
+                if wanted_key is not None and label != wanted_key:
+                    continue
+                layers[label] = {
+                    "at": rec.get("at"),
+                    "tried": rec.get("tried"),
+                    "parse_failures": int(rec.get("parse_failures") or 0),
+                    "has_rules_mark": bool(rec.get("rules_mark")),
+                }
+        return {
+            "tidying": self._tidying,
+            "review_enabled": bool(TASK_AGENT_REVIEW_ENABLED),
+            "consolidate_enabled": bool(SPACE_CONSOLIDATE_ENABLED),
+            "upkeep_interval_seconds": SPACE_UPKEEP_INTERVAL_SECONDS,
+            "upkeep_at": state.get("upkeep_at", self._last_upkeep),
+            "since": state.get("since"),
+            "review_backoff_until": self._review_backoff_until if self._review_backoff_until > self._clock() else None,
+            "layers": layers,
+        }
+
+    async def tidy_now(self, project: str | None = None) -> dict[str, Any]:
+        """Run an immediate consolidation pass on demand for one project layer or all layers."""
+        from config.nekopower_settings import SPACE_CONSOLIDATE_ENABLED, SPACE_CONSOLIDATE_MIN_ENTRIES
+
+        if self._closed:
+            return {"ran": False, "reason": "closed", "layers": []}
+        if self._tidying:
+            return {"ran": False, "reason": "already_running", "layers": []}
+        if self._llm is None or not SPACE_CONSOLIDATE_ENABLED:
+            return {"ran": False, "reason": "disabled", "layers": []}
+
+        self._tidying = True
+        now = self._clock()
+        touched: list[str] = []
+        try:
+            try:
+                state = await self._space.read_state()
+            except OSError:
+                state = {}
+            kept_raw = state.get("consolidated")
+            kept: dict[str, Any] = {
+                k: dict(v)
+                for k, v in (kept_raw.items() if isinstance(kept_raw, dict) else ())
+                if isinstance(k, str) and isinstance(v, dict)
+            }
+            targets = [project] if project is not None else await self._space.tidy_layers()
+            for layer in targets:
+                if self._closed:
+                    break
+                try:
+                    await self._space.settle_tidied(layer)
+                except (SpaceError, OSError, ValueError):
+                    pass
+                look = await self._layer_or_none(layer)
+                if look is None:
+                    continue
+                live = sorted(
+                    entry.id for entry in look.entries if entry.id in look.made and entry.status != ENTRY_EXPIRED
+                )
+                if not live:
+                    continue
+                if len(live) < SPACE_CONSOLIDATE_MIN_ENTRIES and not look.rules_mark:
+                    continue
+                key = _layer_key(look.project)
+                record = kept.get(key, {})
+                said = record.get("said")
+                before = {k: v for k, v in said.items() if isinstance(v, str)} if isinstance(said, dict) else {}
+                seen = await self._look_over(look, live, now)
+                after = await self._layer_or_none(look.project) if seen is not None else None
+                if seen is None or after is None:
+                    kept[key] = {**record, "tried": now}
+                else:
+                    shown, written, _parsed_ok = seen
+                    remembered = {**before, **{eid: look.said[eid] for eid in shown if eid in look.said}}
+                    remembered.update(
+                        {
+                            eid: after.said[eid]
+                            for eid, mark in written.items()
+                            if mark is not None and after.marks.get(eid) == mark
+                        }
+                    )
+                    for eid, mark in written.items():
+                        if mark is None:
+                            remembered.pop(eid, None)
+                    kept[key] = {
+                        "at": now,
+                        "parse_failures": 0,
+                        **({"rules_mark": after.rules_mark} if after.rules_mark else {}),
+                        "said": {eid: val for eid, val in remembered.items() if eid in after.said},
+                    }
+                    touched.append(key or "_global")
+                try:
+                    await self._space.write_state(consolidated=kept)
+                except OSError:
+                    logger.warning("manual tidy state could not be saved", exc_info=True)
+            return {"ran": True, "layers": touched}
+        finally:
+            self._tidying = False
 
     # -- listening --------------------------------------------------------
 
@@ -698,10 +894,20 @@ class SpaceKeeper:
                 return await self._conclude(commission, skipped)
             if self._llm is None:
                 return "no_model"
+            from config.nekopower_settings import (
+                SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS,
+                SPACE_REVIEW_TRANSIENT_MAX_ATTEMPTS,
+            )
+
+            now = self._clock()
+            if self._review_backoff_until > now:
+                return "deferred"
             data: dict[str, Any] | None = None
             problem = ""
+            transient_deferred = False
             try:
                 raw = await self._llm.complete(TIER_REVIEW, await self._review_messages(commission, events, children))
+                self._review_transient_attempts.pop(commission_id, None)
                 data = _parse_object(raw)
                 if data is None:
                     # Cut off at the cap on what the model may write, or not
@@ -718,9 +924,29 @@ class SpaceKeeper:
                         problem = "unreadable"
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - recorded, and not tried again
-                logger.warning("reviewing commission %s failed (%s)", commission_id, type(exc).__name__)
-                problem = type(exc).__name__
+            except Exception as exc:  # noqa: BLE001 - recorded, or deferred once on transient error
+                if _is_transient_review_error(exc):
+                    attempts = self._review_transient_attempts.get(commission_id, 0) + 1
+                    self._review_transient_attempts[commission_id] = attempts
+                    self._review_backoff_until = self._clock() + SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS
+                    if attempts < SPACE_REVIEW_TRANSIENT_MAX_ATTEMPTS:
+                        logger.warning(
+                            "reviewing commission %s hit transient error (%s); deferring for retry",
+                            commission_id,
+                            type(exc).__name__,
+                        )
+                        transient_deferred = True
+                    else:
+                        self._review_transient_attempts.pop(commission_id, None)
+                        logger.warning("reviewing commission %s failed after transient retries (%s)", commission_id, type(exc).__name__)
+                        problem = type(exc).__name__
+                else:
+                    logger.warning("reviewing commission %s failed (%s)", commission_id, type(exc).__name__)
+                    problem = type(exc).__name__
+
+            if transient_deferred:
+                self._about_unread.discard(commission_id)
+                return "deferred"
 
             async def reviewed() -> dict[str, Any]:
                 if problem or data is None:
@@ -1478,6 +1704,7 @@ class SpaceKeeper:
         from config.nekopower_settings import (
             SPACE_CONSOLIDATE_ENABLED,
             SPACE_CONSOLIDATE_LAYERS_PER_UPKEEP,
+            SPACE_CONSOLIDATE_MAX_PARSE_FAILURES,
             SPACE_CONSOLIDATE_MIN_ENTRIES,
         )
 
@@ -1503,14 +1730,18 @@ class SpaceKeeper:
             if look is None:
                 continue
             live = sorted(entry.id for entry in look.entries if entry.id in look.made and entry.status != ENTRY_EXPIRED)
-            if len(live) < SPACE_CONSOLIDATE_MIN_ENTRIES:
-                continue
             record = kept.get(_layer_key(layer), {})
             said = record.get("said")
             before = {key: value for key, value in said.items() if isinstance(value, str)} if isinstance(said, dict) else {}
-            changed = [entry_id for entry_id in live if before.get(entry_id) != look.said.get(entry_id)]
-            if not changed:
-                continue
+            rules_changed = bool(look.rules_mark) and record.get("rules_mark") != look.rules_mark
+            if rules_changed and len(live) >= 1:
+                changed = live
+            else:
+                if len(live) < SPACE_CONSOLIDATE_MIN_ENTRIES:
+                    continue
+                changed = [entry_id for entry_id in live if before.get(entry_id) != look.said.get(entry_id)]
+                if not changed:
+                    continue
             # When it was last looked over, or last tried: a layer the model
             # cannot be asked about does not keep the others from their turn.
             times = [record.get(name) for name in ("at", "tried")]
@@ -1520,13 +1751,24 @@ class SpaceKeeper:
             if self._closed:
                 return
             key = _layer_key(look.project)
+            record = kept.get(key, {})
             seen = await self._look_over(look, changed, now)
             after = await self._layer_or_none(look.project) if seen is not None else None
             if seen is None or after is None:
                 # Asked again by a later round, after the others had their turn.
-                kept[key] = {**kept.get(key, {}), "tried": now}
+                kept[key] = {**record, "tried": now}
             else:
-                shown, written = seen
+                shown, written, parsed_ok = seen
+                if not parsed_ok:
+                    failures = int(record.get("parse_failures") or 0) + 1
+                    if failures < SPACE_CONSOLIDATE_MAX_PARSE_FAILURES:
+                        # Retry once on the next round instead of silently dropping all fresh entries.
+                        kept[key] = {**record, "tried": now, "parse_failures": failures}
+                        try:
+                            await self._space.write_state(consolidated=kept)
+                        except OSError:
+                            logger.warning("what tidying looked over could not be kept; it is looked over again", exc_info=True)
+                        continue
                 remembered = {**before, **{entry_id: look.said[entry_id] for entry_id in shown if entry_id in look.said}}
                 # What a change wrote, while the file still says just that:
                 # one saved over since is news to the next round.
@@ -1546,6 +1788,8 @@ class SpaceKeeper:
                         remembered.pop(entry_id, None)
                 kept[key] = {
                     "at": now,
+                    "parse_failures": 0,
+                    **({"rules_mark": after.rules_mark} if after.rules_mark else {}),
                     # Of the entries that are there.
                     "said": {entry_id: value for entry_id, value in remembered.items() if entry_id in after.said},
                 }
@@ -1567,16 +1811,14 @@ class SpaceKeeper:
             logger.warning("a layer of the task agent space could not be read for tidying (%s)", type(exc).__name__)
             return None
 
-    async def _look_over(self, look: Layer, changed: list[str], now: float) -> tuple[set[str], dict[str, str | None]] | None:
+    async def _look_over(
+        self, look: Layer, changed: list[str], now: float
+    ) -> tuple[set[str], dict[str, str | None], bool] | None:
         """Have the model look over one layer and make the changes it asks for that hold.
 
-        Returns the entries the model was shown, and of the ones a change
-        was made to the mark of what was written last (None for one that
-        went, or was written again where that mark is not known); None
-        when the model could not be asked. Each change is
-        checked by the space, against the entries as they were shown to
-        the model (``TaskAgentSpace.tidy_entries``); one that does not hold
-        is not made, and why is logged.
+        Returns ``(shown, written, parsed_ok)`` where ``parsed_ok`` is False when
+        the model reply could not be parsed as an operations JSON list, or None
+        when the model could not be asked.
         """
         from config.nekopower_settings import SPACE_CONSOLIDATE_MAX_OPERATIONS
 
@@ -1593,7 +1835,7 @@ class SpaceKeeper:
         changes = _changes_of(raw)
         if changes is None:
             logger.warning("what the model answered on looking over the entries could not be read (%d characters)", len(str(raw)))
-            return shown, written
+            return shown, written, False
         marks = dict(look.marks)
         made = 0
         for change in changes[:SPACE_CONSOLIDATE_MAX_OPERATIONS]:
@@ -1608,8 +1850,11 @@ class SpaceKeeper:
                 # It may have been made in part (a file could not be written
                 # half way): the entries it names are news to the next round.
                 for field_name in _CHANGES[named["op"]]:
-                    written[named[field_name]] = None
-                    marks.pop(named[field_name], None)
+                    target_id = named[field_name]
+                    if target_id == _RULES_HANDLE:
+                        continue
+                    written[target_id] = None
+                    marks.pop(target_id, None)
                 continue
             if outcome != "made":
                 logger.info("tidying did not make a change (%s): %s", named["op"], outcome)
@@ -1628,7 +1873,7 @@ class SpaceKeeper:
             made,
             len(changes),
         )
-        return shown, written
+        return shown, written, True
 
     def _closed_long_ago(
         self, conn: sqlite3.Connection, after: float, after_id: str, until: float

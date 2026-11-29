@@ -344,6 +344,8 @@ class CallbacksMixin:
             return transfer.closed and eligible()
 
         answer = await self._execution_audit.begin(commission, session_id, kind, tool, permit, deliver, live)
+        if tool == "web_fetch" and answer.get("allow"):
+            self._tainted_commissions.add(commission)
         if tool == "job_list" and answer.get("allow"):
             answer["origins"] = origins
         return answer
@@ -385,6 +387,7 @@ class CallbacksMixin:
             return await self._rule_on_host_tool(session_id, payload)
         path = payload.get("path")
         writes = payload.get("tool") in WRITE_TOOL_NAMES
+        in_space = False
         # A path outside the working directory, or one a tool is about to
         # write: the space may lie inside a working directory that is one of
         # its parents, and writing it is then a write "inside the working
@@ -396,6 +399,7 @@ class CallbacksMixin:
             and path
             and await self._space.contains(path)
         ):
+            in_space = True
             if writes or category == "outside_write":
                 # Only the host writes the space, whatever the settings allow
                 # and wherever the working directory is.
@@ -484,6 +488,17 @@ class CallbacksMixin:
             grants.append(decision.grant_id)
         if audit is not None:
             audit.grant_id = self._permissions.authorization_ref(decision.grant_id)
+        if (
+            decision.allow
+            and self._space is not None
+            and not writes
+            and payload.get("tool") == "read"
+            and isinstance(path, str)
+            and path
+            and path.lower().endswith(".md")
+        ):
+            if in_space or await self._space.contains(path):
+                await self._space.record_read(path, session_id)
         return decision.to_json()
 
     async def _rule_on_gateway_call(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -643,6 +658,43 @@ class CallbacksMixin:
         _kept, written = await self._ledger.write_card(session.id, by="self", duty=duty)
         return None if written else {"message": CARD_DUTY_IS_THE_USERS}
 
+    def _is_externally_tainted(self, commission: Commission) -> bool:
+        """Whether this commission or its parent ingested external untrusted content."""
+        return commission.id in self._tainted_commissions or bool(
+            commission.parent_id and commission.parent_id in self._tainted_commissions
+        )
+
+    async def _cb_refresh_space_brief(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Return freshly assembled session instructions after in-turn compaction."""
+        del payload
+        commission_id = self._at_work_in(session_id)
+        commission = await self._ledger.get(commission_id)
+        if commission is None:
+            return {}
+        kept = await self._ledger.get_session(commission.session_id or session_id)
+        if kept is None:
+            return {}
+        template = await self._template_of(kept)
+        roster = await self._roster(commission, kept, template)
+        base = self._base_instructions(
+            commission, with_gateway=self._gateway is not None, template=template, roster=roster
+        )
+        brief = await self._space_brief(commission, rules_only=not template.remembers)
+        # Compaction summarizes away earlier overflow prefetches, so allow fresh prefetch later.
+        self._prefetched_by_session.pop(kept.id, None)
+        if brief is None:
+            return {"workspace_brief_unavailable": True}
+        if self._space is not None:
+            fp = await self._space.brief_fingerprint(commission.project)
+            await self._record_space_marks(kept.id, fp)
+        result: dict[str, Any] = {
+            "instructions": f"{base}\n\n{brief}" if brief else base,
+            "workspace_brief_unavailable": False,
+        }
+        if self._space is not None:
+            result["space_root"] = str(self._paths.space.root)
+        return result
+
     async def _cb_note_lesson(
         self, session_id: str, payload: dict[str, Any], action: _SessionAction | None = None,
     ) -> dict[str, Any] | None:
@@ -655,12 +707,27 @@ class CallbacksMixin:
         if payload.get("category") == "feedback":
             # A correction or approval from the user is a task preference. It is
             # an inference, so it takes effect once the same thing was seen twice.
-            await self._preferences.observe(
+            from config.nekopower_settings import PREFERENCE_INFERRED_THRESHOLD
+
+            pref = await self._preferences.observe(
                 feedback_text(payload), lanlan_name=commission.lanlan_name, source_commission=commission.id
             )
             await self._ledger.append_event(commission.id, "feedback", dict(payload))
-            return {"message": "filed as a task preference"}
-        message = await self._lessons.submit(commission, payload)
+            if pref is None:
+                return {"message": "filed as a task preference"}
+            if pref.active:
+                return {"message": f"filed as a task preference (active; {pref.observations} sightings)"}
+            return {
+                "message": (
+                    f"filed as a task preference (inferred; {pref.observations}/"
+                    f"{PREFERENCE_INFERRED_THRESHOLD} sightings before active)"
+                )
+            }
+        tainted = self._is_externally_tainted(commission)
+        if self._lessons is self._space and self._space is not None:
+            message = await self._space.submit(commission, payload, external_tainted=tainted)
+        else:
+            message = await self._lessons.submit(commission, payload)
         return {"message": message} if message else None
 
     async def _cb_web_search(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -723,6 +790,8 @@ class CallbacksMixin:
             return result
 
         try:
-            return {"results": list(await asyncio.gather(*(one(query) for query in queries)))}
+            results = list(await asyncio.gather(*(one(query) for query in queries)))
+            self._tainted_commissions.add(commission.id)
+            return {"results": results}
         finally:
             self._permissions.release_grant(decision.grant_id)

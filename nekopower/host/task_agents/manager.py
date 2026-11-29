@@ -486,6 +486,10 @@ class TaskAgentManager(
         self._starting: set[asyncio.Task[Any]] = set()
         self._control_settlements: set[asyncio.Task[None]] = set()
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}
+        # Commissions that ingested external untrusted input in this process (for space taint checks).
+        self._tainted_commissions: set[str] = set()
+        # Space overflow entry keys already prefetched per session to avoid cross-commission repeats.
+        self._prefetched_by_session: dict[str, set[str]] = {}
         self._events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
         self._closed = False
@@ -654,6 +658,7 @@ class TaskAgentManager(
             hand_over=self._cb_hand_over,
             start_team=self._cb_start_team,
             budget=self._cb_budget,
+            refresh_space_brief=self._cb_refresh_space_brief,
         )
 
     async def _begin_task_control(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1470,7 +1475,10 @@ class TaskAgentManager(
                 and (session.stands is None or session.stands.status not in ENDED_STATUSES)
             )
 
+        brief_loaded = False
+
         async def open_if_authorized(runtime, spec) -> bool:
+            nonlocal brief_loaded
             # A preset without memory is told nothing that was noted before:
             # it works with what it is handed. The user's rules it is told
             # like any other; they are no memory, and it may run commands.
@@ -1485,9 +1493,12 @@ class TaskAgentManager(
                 self._discard(commission_id)
                 return False
             if brief is None:
+                brief_loaded = False
                 spec = spec.model_copy(update={"workspace_brief_unavailable": True})
-            elif brief:
-                spec = spec.model_copy(update={"instructions": f"{spec.instructions}\n\n{brief}"})
+            else:
+                brief_loaded = True
+                if brief:
+                    spec = spec.model_copy(update={"instructions": f"{spec.instructions}\n\n{brief}"})
             await runtime.start(spec)
             session.opened_in_runtime = True
             if kept.model_was and choice.ident:
@@ -1888,6 +1899,25 @@ class TaskAgentManager(
             # up, and the commission is opened after all.
             unsaid = runtime_name == RUNTIME_BUILTIN and not opens_in(RUNTIME_BUILTIN)
             documents = "" if unsaid else await self._repository_documents(workdir, session_path)
+            if session.cleared_before:
+                self._prefetched_by_session.pop(session.session_id, None)
+            reused_snapshot = (
+                begun_in == runtime_name
+                and not session.cleared_before
+                and not (now_as and last_as and now_as != last_as)
+            )
+            space_updates, space_fp = (
+                ("", await self._space.brief_fingerprint(commission.project) if self._space is not None else None)
+                if unsaid
+                else await self._space_updates_notice(
+                    commission, kept, rules_only=not template.remembers, reused=reused_snapshot
+                )
+            )
+            space_prefetch, prefetched_keys = (
+                ("", [])
+                if unsaid
+                else await self._space_prefetch(commission, session.session_id, remembers=bool(template.remembers))
+            )
             # Once, for whichever wording is said: what it says of copies of
             # the session is what is put on record as told (``_note_opened``).
             try:
@@ -1900,7 +1930,14 @@ class TaskAgentManager(
 
             async def worded(*, cleared: bool, back: bool = False, excerpt: str = "") -> str:
                 return await self._opening(
-                    commission, cleared=cleared, back=back, excerpt=excerpt, documents=documents, copies=copies
+                    commission,
+                    cleared=cleared,
+                    back=back,
+                    excerpt=excerpt,
+                    documents=documents,
+                    copies=copies,
+                    space_updates="" if cleared else space_updates,
+                    space_prefetch=space_prefetch,
                 )
 
             # A session that holds nothing in the runtime that takes the
@@ -1910,7 +1947,11 @@ class TaskAgentManager(
             excerpt_as_of = self._times_dropped(commission)
             excerpt = self._excerpt(commission)
             onward = await worded(cleared=False)
-            anew = await worded(cleared=True, excerpt=excerpt) if commission.continues or excerpt else onward
+            anew = (
+                await worded(cleared=True, excerpt=excerpt)
+                if commission.continues or excerpt or space_updates
+                else onward
+            )
             back_at_it = await worded(cleared=False, back=True) if opened and not at_it else onward
 
             def first_message(runtime_name: str) -> tuple[list[str], bool]:
@@ -2055,7 +2096,7 @@ class TaskAgentManager(
                         # A peer message ended the receiving run while we checked.
                         # Close its pending row and borrow as the current run once.
                         continue
-                    said_first = opens and not opened and commission.source not in ("session", "ask")
+                    said_first = opens and not opened and commission.source not in ("session", "ask", "cron")
                     nobody = not said_first and all(isinstance(piece, (_Handed, _Unsaid, _Found)) for piece in session.carried)
                     if told_as:
                         # On record as started under this preset once the session took the
@@ -2064,6 +2105,10 @@ class TaskAgentManager(
                     # (Not sent, the start fails and nothing of it is taken: it is told with the next.)
                     await self._send_text(runtime, session, "prompt", render(text), opening=opens, wakes=riding, human=not nobody)
                 break
+            if space_fp is not None and brief_loaded and (opens or not reused_snapshot):
+                await self._record_space_marks(session.session_id, space_fp)
+            if opens and prefetched_keys:
+                self._prefetched_by_session.setdefault(session.session_id, set()).update(prefetched_keys)
             session.ready = True
             # What was passed on while the session was being set up. Like the
             # prompt, it is the user's until the run is seen at work.
@@ -2655,6 +2700,8 @@ class TaskAgentManager(
         self._tree_commission_changed(commission, previous)
         if commission.status in ENDED_STATUSES:
             self._side_said.pop(commission.id, None)
+        if commission.status in ("done", "cancelled"):
+            self._tainted_commissions.discard(commission.id)
         if (
             commission.status in ENDED_STATUSES
             and previous not in ENDED_STATUSES
@@ -2924,6 +2971,20 @@ class TaskAgentManager(
             if refused_answer is not None:
                 self._settle_call_soon(refused_answer[0], "failed")
             self._copies_dropped(session)
+        if kind == "tool_start":
+            tool_name = str(event.get("tool_name") or "")
+            raw_args = event.get("args")
+            target_name = str(raw_args.get("name") or "") if isinstance(raw_args, dict) else ""
+            if (
+                tool_name in ("web_fetch", "web_search")
+                or tool_name.startswith(("browser_", "mcp__"))
+                or (
+                    tool_name == "capability_call"
+                    and target_name
+                    and not target_name.startswith(("enable_capability", "capability_search", "desktop_"))
+                )
+            ):
+                self._tainted_commissions.add(session.commission_id)
         if kind == "tool_end" and session.control_calls:
             self._finish_control_event(session, event)
         if session.untaken_answer is not None and _shows_work_taken(event, session.sent):
