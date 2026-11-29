@@ -76,9 +76,8 @@ export interface PythonPackagesSnapshot {
   operation: string | null
 }
 /**
- * Mirrors plugin_tool_runtime.ProgressPhase. The layer may report a phase this
- * page has no own label for, such as `waiting` (reported as each preparation
- * starts, and while another preparation holds the tools); it shows "Preparing".
+ * Mirrors plugin_tool_runtime.ProgressPhase. A phase this page has no own
+ * label for (such as a future one) shows the generic "Preparing".
  */
 export type ToolProgressPhase =
   'downloading_uv' | 'checking_uv' | 'installing_python' | 'checking_python' | (string & {})
@@ -92,7 +91,7 @@ export type ToolErrorCode =
   | 'canceled'
   | 'timeout'
   | 'internal_error'
-  // Anything else (such as `busy`) shows the generic failure text.
+  // Anything else shows the generic failure text.
   | (string & {})
 export interface ToolProgress {
   phase: ToolProgressPhase

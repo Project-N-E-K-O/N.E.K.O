@@ -1087,3 +1087,22 @@ async def test_actual_retry_prepare_timeout_publishes_unavailable_and_retires_ca
     finally:
         release.set()
         await cleanup(value)
+
+
+async def test_preview_isolation_registry_patch_on_asr_facade_gates_live_route(registry) -> None:
+    """Monkeypatching ``asr_runtime.preview_isolation_registry`` gates extracted ingress."""
+    value = manager(route="native")
+    try:
+        ticket = registry.begin(
+            value,
+            "preview-test",
+            noise_reduction_enabled=True,
+            current=lambda: True,
+        )
+        try:
+            assert await value._route_microphone_audio(b"\xd0\x07" * 160, sample_rate_hz=16000) is True
+            value.session.stream_audio.assert_not_awaited()
+        finally:
+            registry.release(ticket)
+    finally:
+        await cleanup(value)

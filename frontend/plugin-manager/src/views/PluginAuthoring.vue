@@ -108,7 +108,6 @@
             :project-id="current.project_id"
             :plugin-name="current.name ?? ''"
             :plugin-description="current.description ?? ''"
-            :source-dir="current.source_dir"
             :dependency-revision="dependencyRevision"
             @dependencies="activeTab = 'dependencies'"
           />

@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/en-US'
 import modelApiMessages from '../model-api/en-US'
 import modelBindingsMessages from '../model-bindings/en-US'
 import marketFeedbackMessages from '../market-feedback/en-US'
@@ -11,7 +10,6 @@ import pythonPackageMessages from '../python-packages/en-US'
  */
 export default {
   pythonPackages: pythonPackageMessages,
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -70,6 +68,7 @@ export default {
     expandSidebar: 'Expand sidebar',
     dashboard: 'Dashboard',
     plugins: 'Plugins',
+    privacy: 'Privacy',
     metrics: 'Metrics',
     logs: 'Logs',
     runs: 'Runs',
@@ -578,18 +577,21 @@ export default {
   },
   mirrorSource: {
     title: 'Mirror Source',
-    description: 'Choose how Plugin Market downloads GitHub Release packages.',
+    description: 'Choose how Plugin Market packages and plugin tools (uv and Python) are downloaded from GitHub Release, and how plugin dependencies reach the PyPI index.',
     close: 'Close mirror source',
-    proxyOptional: 'GitHub Proxy (optional)',
+    sourceMode: 'Download source',
     direct: 'GitHub Direct',
+    modeDirect: 'Direct to official sources (GitHub / PyPI)',
     auto: 'Automatic sources and parallel download',
-    specified: 'Choose a proxy',
+    specified: 'Choose mirrors',
     source: 'Source',
     autoPending: 'Routes are selected using the actual package and adjusted during download.',
+    githubSource: 'GitHub proxy',
+    pypiSource: 'PyPI mirror (plugin dependencies)',
     resetHistory: 'Choose sources again on next install',
     resetSuccess: 'Recent transfer history cleared; the next install will select sources again.',
     resetFailed: 'Could not clear the recent transfer history.',
-    notice: 'Only github.com plugin download links are proxied; the package is still verified with the SHA-256 from Market.',
+    notice: 'Only github.com release download links are proxied; plugin packages are still verified with the SHA-256 from Market, uv with the SHA-256 pinned in the app, and Python by uv with the SHA-256 built into it.',
     preferenceNotice: 'Settings affect future tasks. Download progress shows the routes actually in use.',
     saveFailed: 'Could not save download settings. Please retry.',
     actualSources: 'Downloading from {sources}',
