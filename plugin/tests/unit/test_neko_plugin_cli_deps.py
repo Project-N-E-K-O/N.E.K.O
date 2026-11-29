@@ -2729,3 +2729,21 @@ def test_windows_local_appdata_comes_from_the_shell_not_the_environment(tmp_path
 
     assert local is not None and local.is_dir()
     assert local != tmp_path / "per-process"
+
+
+def test_failed_install_through_a_runner_does_not_repeat_its_output(tmp_path):
+    # A runner (the workbench task) has already logged each output line.
+    from plugin.neko_plugin_cli.core import vendor_sync
+
+    messages: list[str] = []
+
+    def install(command, *, label):
+        return subprocess.CompletedProcess(command, 2, stdout="streamed resolver error\n")
+
+    code = vendor_sync._install_to_vendor(
+        ["demo"], vendor_dir=tmp_path / "vendor", python=sys.executable,
+        installer_runner=install, uv_executable="uv", report=messages.append,
+    )
+    assert code == 1
+    assert any("uv pip install failed (exit 2)" in message for message in messages)
+    assert not any("streamed resolver error" in message for message in messages)

@@ -4,6 +4,8 @@ from __future__ import annotations
 import subprocess
 import json
 import os
+import stat
+import sys
 from pathlib import Path
 
 import pytest
@@ -496,3 +498,26 @@ def test_regular_file_pyproject_symlink_keeps_inspection_and_sync_revisions_cons
     assert revision == vendor_sync.pyproject_revision(shared.read_bytes())
     assert vendor_sync.sync_vendor(project, expected_revision=revision, clean=False) == 0
     assert path.is_symlink()
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_save_creates_a_new_pyproject_with_the_umask_mode(tmp_path):
+    project = tmp_path / "new_project"
+    project.mkdir()
+    snapshot = inspect_python_packages(project)
+    previous = os.umask(0o022)
+    try:
+        save_python_requirements(project, ["demo"], snapshot["revision"])
+    finally:
+        os.umask(previous)
+    assert stat.S_IMODE((project / "pyproject.toml").stat().st_mode) == 0o644
+    assert not list(project.glob(".python-packages-*"))
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
+def test_save_keeps_the_mode_of_an_existing_pyproject(tmp_path):
+    project = _project(tmp_path, '[project]\nname="example"\n')
+    (project / "pyproject.toml").chmod(0o640)
+    snapshot = inspect_python_packages(project)
+    save_python_requirements(project, ["demo"], snapshot["revision"])
+    assert stat.S_IMODE((project / "pyproject.toml").stat().st_mode) == 0o640

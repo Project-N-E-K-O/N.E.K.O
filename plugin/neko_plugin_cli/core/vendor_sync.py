@@ -35,6 +35,8 @@ except ImportError:  # pragma: no cover
 
 
 class InstallerRunner(Protocol):
+    """Runs an installer command and reports its output itself (e.g. line by line)."""
+
     def __call__(self, command: list[str], *, label: str) -> subprocess.CompletedProcess[str] | None: ...
 
 
@@ -1309,8 +1311,11 @@ def _install_to_vendor(
     result = (installer_runner(command, label=label) if installer_runner is not None
               else _run_installer(command, label=label, report=report))
     if result is not None and result.returncode != 0:
-        emit(f"[FAIL] {label} failed (exit {result.returncode}):", file=sys.stderr)
-        emit(result.stdout, file=sys.stderr)
+        # A runner has already reported the output (see InstallerRunner).
+        output_follows = installer_runner is None
+        emit(f"[FAIL] {label} failed (exit {result.returncode}){':' if output_follows else ''}", file=sys.stderr)
+        if output_follows:
+            emit(result.stdout, file=sys.stderr)
     if uv is None:
         # Last, after any installer output that may have scrolled the
         # warning away.

@@ -517,3 +517,20 @@ def test_release_clears_the_busy_mark_even_when_unlock_fails(project, monkeypatc
     assert commands.project_operation_name(project.project_id) is None
     commands.claim_project(project.project_id, "python-packages-sync")
     commands.release_project(project.project_id)
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="directory symlinks need privileges on Windows")
+def test_build_leases_a_project_reached_through_a_symlink(project, monkeypatch, tmp_path):
+    # Registered at one path, resolved through another: the same directory.
+    alias = tmp_path / "alias"
+    alias.symlink_to(project.source_dir.parent, target_is_directory=True)
+    builder = PluginCliService()
+    monkeypatch.setattr(builder, "_resolve_plugin_sources", lambda **kwargs: ([SimpleNamespace(
+        root_id="project", plugin_dir=alias / project.source_dir.name,
+    )], []))
+    from plugin.server.application.plugin_cli.service import _BuildSources
+
+    prepared = _BuildSources([], [], [])
+    builder._prepare_build_sources_sync(prepared)
+    assert prepared.claimed_projects == [project.project_id]
+    assert commands.project_operation_name(project.project_id) == "build"

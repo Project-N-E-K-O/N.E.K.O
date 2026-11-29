@@ -307,14 +307,17 @@ class PluginCliService:
 
     def _prepare_build_sources_sync(self, prepared: _BuildSources, **selection: Any) -> None:
         from plugin.server.application.plugin_project_commands import claim_project
+        from plugin.server.application.plugins.project_sources import same_source_directory
         from plugin.server.infrastructure.authoring_project_store import list_records
 
         try:
             prepared.sources, prepared.failures = self._resolve_plugin_sources(**selection)
-            project_dirs = {source.plugin_dir for source in prepared.sources if source.root_id == "project"}
+            project_dirs = [source.plugin_dir for source in prepared.sources if source.root_id == "project"]
             if project_dirs:
                 for record in list_records():
-                    if record.source_dir in project_dirs:
+                    # By identity, as the other project fences: a registered
+                    # path may reach the source through a symlink or case alias.
+                    if any(same_source_directory(record.source_dir, directory) for directory in project_dirs):
                         claim_project(record.project_id, "build")
                         prepared.claimed_projects.append(record.project_id)
         except Exception as exc:
