@@ -5210,3 +5210,148 @@ for (const [scenario, moduleEarly] of [['matched', true], ['matched', false], ['
         assert.deepEqual({saved,posted},{saved:[],posted:[]},'pinned IPC stays display-only');
     });
 }
+
+for (const terminal of ['rollback', 'commit', 'watchdog', 'pagehide']) {
+    test('VRM boot survives a switch after the 46-second deadline: ' + terminal, {timeout: 5000}, async () => {
+        const h = setupReviewWindow('/'), w = h.window;
+        const page = deferred(), engine = deferred(), releaseEngine = deferred();
+        const bEntered = deferred(), bReply = deferred(), cEntered = deferred(), cReply = deferred();
+        const alpha = '/static/vrm/A.vrm', successor = '/static/vrm/C.vrm';
+        let clock = 100000, gate = true, holdSwitchReads = false, roleReads = 0;
+        h.context.Date = class extends Date { static now() { return clock; } };
+        const started = startDesktopAvatarBootstrap(h, null, async url => {
+            if (String(url).startsWith('/api/config/page_config')) {
+                await page.promise;
+                return {ok: true, json: async () => desktopAvatarConfig('A', 'vrm', 83, alpha)};
+            }
+            if (String(url).startsWith('/api/model/vrm/config') && gate) {
+                gate = false;
+                engine.resolve();
+                await releaseEngine.promise;
+            }
+            if (url === '/api/characters' && holdSwitchReads) {
+                const turn = ++roleReads;
+                if (turn < 3) {
+                    (turn === 1 ? bEntered : cEntered).resolve();
+                    await (turn === 1 ? bReply : cReply).promise;
+                    if (turn === 1 || terminal !== 'commit') return {ok: false, status: 503};
+                }
+                return {ok: true, json: async () => ({'猫娘': {
+                    A: {model_type:'vrm',vrm:alpha}, C:{model_type:'vrm',vrm:successor}
+                }})};
+            }
+            return {ok:true,json:async()=>({})};
+        });
+        w.location = {pathname:'/',search:'',href:'https://example.test/'};
+        w.__NEKO_MULTI_WINDOW__ = false;
+        Object.assign(w.lanlan_config, {lanlan_name:'',model_type:'',live3d_sub_type:''});
+        page.resolve();
+        assert.equal(await started.ready, true);
+        await engine.promise;
+        assert.deepEqual(started.loads, [], 'cold startup not yet at model fetch');
+        holdSwitchReads = true;
+        const b = w.handleCatgirlSwitch('B','A',{switchRevision:84});
+        await bEntered.promise;
+        assert.equal(await w.handleCatgirlSwitch('C','B',{switchRevision:85}),false);
+        releaseEngine.resolve();
+        const drain = async () => {
+            await new Promise(setImmediate);
+            for (const [id, t] of [...h.timers.entries()]) {
+                if (t.delay === 50) { h.timers.delete(id); t.callback(); }
+            }
+            await new Promise(setImmediate);
+        };
+        await drain();
+        assert.ok([...h.timers.values()].some(t => t.delay === 50));
+        clock += 44000;
+        bReply.resolve();
+        assert.equal(await b,false);
+        await cEntered.promise;
+        clock += 3000;
+        await drain();
+        assert.ok(w.appState.isSwitchingCatgirl);
+        assert.deepEqual(started.loads, [], 'do not compete with C even past the deadline');
+        if (terminal === 'pagehide') {
+            const leave = persisted => w.dispatchEvent(Object.assign(new h.context.Event('pagehide'), {persisted}));
+            leave(true);
+            leave(false);
+        }
+        if (terminal === 'watchdog') {
+            clock += 45000;
+            await advanceModelBootTimer(h,45000);
+        }
+        cReply.resolve();
+        for (let i=0;i<8;i++) await drain();
+        await started.vrmBoot;
+        const expected = terminal === 'commit' ? successor : terminal === 'pagehide' ? null : alpha;
+        assert.equal(w.lanlan_config.lanlan_name, terminal==='commit'?'C':'A');
+        assert.deepEqual(started.loads, expected ? [expected] : []);
+        assert.equal(w.vrmManager?.currentModel?.url ?? null, expected);
+        assert.equal((h.listeners.get('neko-character-switch-settled')||[]).length,0);
+        assert.equal((h.listeners.get('pagehide')||[]).length,0);
+        assert.equal(w._isVRMLoading,false);
+    });
+}
+
+for (const variant of ['fresh path','unchanged path','newer role','newer revision same name']) {
+    test('VRM ordinary cold snapshot retains a same-revision queued asset: ' + variant,{timeout:5000},async()=>{
+        const h=setupReviewWindow('/'),w=h.window;
+        const page=deferred(),switchEntered=deferred(),releaseInit=deferred(),pageStarted=deferred();
+        const old='/static/vrm/A-before.vrm', fresh='/static/vrm/A%20new.vrm', latest='/static/vrm/B-latest.vrm';
+        const target=variant==='unchanged path'?old:fresh;
+        let profile=old;
+        const model=(name,path,rev)=>({...desktopAvatarConfig(name,'vrm',rev,path),vrm:path,
+            _reserved:{character_uid:name==='A'?UID_A:UID_B}});
+        const started=startDesktopAvatarBootstrap(h,null,async url=>{
+            if(String(url).startsWith('/api/config/page_config')){
+                pageStarted.resolve(); await page.promise;
+                return {ok:true,json:async()=>model('A',target,83)};
+            }
+            if(url==='/api/characters'){
+                return {ok:true,json:async()=>({'猫娘':{A:model('A',profile,83),B:model('B',latest,84)}})};
+            }
+            return {ok:true,json:async()=>({})};
+        });
+        w.location={pathname:'/',search:'',href:'https://example.test/'};
+        w.__NEKO_MULTI_WINDOW__=false;
+        Object.assign(w.lanlan_config,{lanlan_name:'',model_type:'',live3d_sub_type:''});
+        const manager=w.vrmManager;
+        let first=true;
+        manager.initThreeJS=async()=>{
+            if(first){ first=false; switchEntered.resolve(); await releaseInit.promise; }
+        };
+        await pageStarted.promise;
+        const a=w.handleCatgirlSwitch('A','',{switchRevision:83});
+        await switchEntered.promise;
+        page.resolve();
+        await new Promise(setImmediate);
+        assert.equal(w.appState.isSwitchingCatgirl,true);
+        assert.deepEqual(started.loads,[]);
+        const superseded=variant==='newer role'||variant==='newer revision same name';
+        if(superseded){
+            const newName=variant==='newer role'?'B':'A';
+            if(newName==='A')profile=latest;
+            assert.equal(await w.handleCatgirlSwitch(newName,'A',{switchRevision:84}),false);
+        }
+        releaseInit.resolve();
+        const applied = await a;
+        assert.equal(applied,!superseded);
+        const ready=await started.ready;
+        for(let i=0;i<10;i++) {
+            await new Promise(setImmediate);
+            for (const [id,t] of [...h.timers.entries()]) {
+                if(t.delay===50){ h.timers.delete(id); t.callback(); }
+            }
+        }
+        await started.vrmBoot;
+        for(let i=0;i<4;i++) await new Promise(setImmediate);
+        const expected=superseded?latest:target;
+        assert.equal(w.lanlan_config.lanlan_name,variant==='newer role'?'B':'A');
+        assert.equal(w.vrmManager.currentModel.url,expected);
+        assert.deepEqual(started.loads,superseded?[old,latest]:target===old?[old]:[old,expected]);
+        if(!superseded) {
+            assert.equal(ready,true);
+            assert.equal(w.vrmModel,expected);
+        }
+    });
+}

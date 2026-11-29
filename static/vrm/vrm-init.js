@@ -451,6 +451,7 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         const initialAttempt = window.appState?._switchAttemptCounter || 0;
         let startupManager, loadToken, selectedRenderer, sameRevisionPathRefresh;
         let loadStarted = false;
+        let hasVrmBootTarget = false;
         const rendererType = () => {
             const config = window.lanlan_config;
             const type = String(config?.model_type || '').trim().toLowerCase();
@@ -482,6 +483,12 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
             while (window.appState?.isSwitchingCatgirl && Date.now() < deadline) {
                 await new Promise(resolve => setTimeout(resolve, 50));
             }
+            // Stop polling at the deadline, but keep this continuation until an
+            // actual settlement. The original role, manager and load-token
+            // fences below still decide whether it may touch the renderer.
+            while (hasVrmBootTarget && window.appState?.isSwitchingCatgirl) {
+                if (!await window.appCharacter?.waitForSwitchSettlement?.()) return false;
+            }
             return stillOwnsStartupNow();
         };
         ownsVRMStartup = name => name === (startupName || window.lanlan_config?.lanlan_name) && stillOwnsStartupNow();
@@ -502,6 +509,7 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
             await window.pageConfigReady;
         }
         const resolvedStartupName = window.lanlan_config?.lanlan_name || '';
+        hasVrmBootTarget = rendererType() === 'vrm';
         const mountedManager = window.vrmManager;
         const mounted = mountedManager?.currentModel;
         const revision = window.lanlan_config?.switch_revision;
@@ -600,11 +608,8 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
             if (window.vrmModel === configuredPathAtSelection) return false;
             if (pathRetries > 0) {
                 retryStartup = async () => {
-                    const deadline = Date.now() + 46000;
-                    while (window.appState?.isSwitchingCatgirl && Date.now() < deadline) {
-                        await ownsStartupAfterSwitchSettlement(deadline);
-                    }
-                    if (stillOwnsStartupNow() && window.vrmModel !== configuredPathAtSelection) {
+                    if (await ownsStartupAfterSwitchSettlement() && stillOwnsStartupNow()
+                        && window.vrmModel !== configuredPathAtSelection) {
                         await initVRMModelWithPathRetries(pathRetries - 1, stillOwnsStartup);
                     }
                 };
@@ -702,8 +707,7 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         // A switch can start between the async check and this turn. Do not
         // steal its load token; resume the still-current cold boot on rollback.
         while (!stillOwnsStartupNow()) {
-            if (!window.appState?.isSwitchingCatgirl || Date.now() >= deadline
-                || !await ownsStartupAfterSwitchSettlement(deadline)) return;
+            if (!window.appState?.isSwitchingCatgirl || !await ownsStartupAfterSwitchSettlement(deadline)) return;
         }
         if (retryIfPathChanged()) return;
 
@@ -722,8 +726,7 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         // A takeover can start as this await resumes. If it rolls back without
         // replacing the load token, this boot still owns path reconciliation.
         while (!stillOwnsStartupNow()) {
-            if (!window.appState?.isSwitchingCatgirl || Date.now() >= postLoadDeadline
-                || !await ownsStartupAfterSwitchSettlement(postLoadDeadline)) return;
+            if (!window.appState?.isSwitchingCatgirl || !await ownsStartupAfterSwitchSettlement(postLoadDeadline)) return;
         }
         if (retryIfPathChanged()) return;
         if (failed) throw loadError;

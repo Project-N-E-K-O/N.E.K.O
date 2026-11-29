@@ -19,6 +19,24 @@
             if (!S.isSwitchingCatgirl) window.dispatchEvent(new Event('neko-character-switch-settled'));
         });
     };
+    function waitForSwitchSettlement() {
+        if (!S.isSwitchingCatgirl) return Promise.resolve(true);
+        return new Promise(resolve => {
+            const finish = result => {
+                window.removeEventListener('neko-character-switch-settled', onSettled);
+                window.removeEventListener('pagehide', onPageHide);
+                resolve(result);
+            };
+            const onSettled = () => {
+                if (!S.isSwitchingCatgirl) finish(true);
+            };
+            const onPageHide = event => {
+                if (!event.persisted) finish(false);
+            };
+            window.addEventListener('neko-character-switch-settled', onSettled);
+            window.addEventListener('pagehide', onPageHide);
+        });
+    }
     // const C = window.appConst;  // available if needed
 
     // ======================================================================
@@ -2479,6 +2497,7 @@
     mod.handleCatgirlSwitch = handleCatgirlSwitch;
     mod.needsCurrentCharacterRecovery = needsCurrentCharacterRecovery;
     mod.rolledBackRendererNeedsRecovery = rolledBackRendererNeedsRecovery;
+    mod.waitForSwitchSettlement = waitForSwitchSettlement;
     mod.confirmRestoredRenderer = confirmRestoredRenderer;
     mod.hasCommittedPageModel = hasCommittedPageModel;
     mod.committedPageModelAttempt = () => committedRenderer?.attemptId ?? null;

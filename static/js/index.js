@@ -336,7 +336,7 @@ async function finishModelBootstrap(expected) {
 }
 
 // 异步获取页面配置
-async function loadPageConfig({ bounded = false, modelBoot = null } = {}) {
+async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = false } = {}) {
     try {
         // Query and path-form previews share one parser.
         const lanlanNameFromUrl = explicitPageCharacterName();
@@ -383,6 +383,16 @@ async function loadPageConfig({ bounded = false, modelBoot = null } = {}) {
             // Decide takeover against ordering evidence that existed before this
             // read. The first authoritative HTTP bootstrap must not turn itself
             // into a live switch merely by publishing its own revision early.
+            const snapshotType = String(data.model_type || '').toLowerCase();
+            const snapshotIsVrm = snapshotType === 'vrm'
+                || (snapshotType === 'live3d' && String(data.live3d_sub_type || '').toLowerCase() === 'vrm');
+            const snapshotAsset = typeof data.model_path === 'string' ? data.model_path.trim() : '';
+            const state = window.appState;
+            const originalVrmAttempt = coldStart && !modelBoot && !expected && !lanlanNameFromUrl
+                && switchRevision > 0 && switchRevision === priorHighWater
+                && name === window.lanlan_config?.lanlan_name
+                && snapshotIsVrm && snapshotAsset && !['undefined', 'null'].includes(snapshotAsset)
+                && state?.isSwitchingCatgirl ? state._currentSwitchAttemptId : null;
             const liveSwitch = handoffPageSnapshotToSwitch(name, switchRevision, modelBoot,
                 explicitPreview && data.lanlan_name === name);
             if (liveSwitch) {
@@ -399,11 +409,24 @@ async function loadPageConfig({ bounded = false, modelBoot = null } = {}) {
                     }
                     return true;
                 }
-                if (modelBoot) {
-                    modelBoot.handoffQueued = outcome.queued;
-                    modelBoot.retryable = !outcome.queued;
+                // A cold VRM snapshot can carry a freshly saved asset at the
+                // same revision. A duplicate queued switch commits identity,
+                // not this asset. Apply the validated snapshot only after that
+                // very attempt commits and no successor has superseded it.
+                const keepQueuedVrmSnapshot = originalVrmAttempt != null
+                    && outcome.queued?.revision === switchRevision
+                    && await window.appCharacter?.waitForSwitchSettlement?.()
+                    && !state.isSwitchingCatgirl && !window.__nekoPageModelConfigPending
+                    && latestPageSwitchRevision() === switchRevision
+                    && window.appCharacter?.committedPageModelAttempt?.() === originalVrmAttempt
+                    && window.appCharacter?.hasCommittedPageModel?.(name, switchRevision);
+                if (!keepQueuedVrmSnapshot) {
+                    if (modelBoot) {
+                        modelBoot.handoffQueued = outcome.queued;
+                        modelBoot.retryable = !outcome.queued;
+                    }
+                    return false;
                 }
-                return false;
             }
             lanlan_config.lanlan_name = name;
             lanlan_config.switch_revision = switchRevision;
@@ -820,7 +843,7 @@ window.startPageConfigLoad = function startPageConfigLoad() {
                 return resolvePageConfig(await startMultiWindowPageConfigLoad());
             }
 
-            return resolvePageConfig(await loadPageConfig());
+            return resolvePageConfig(await loadPageConfig({ coldStart: true }));
         } catch (error) {
             console.warn('[主页] 页面配置加载失败，继续使用回退配置:', error);
             return resolvePageConfig(false);
