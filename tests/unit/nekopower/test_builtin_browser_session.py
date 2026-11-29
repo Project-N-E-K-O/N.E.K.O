@@ -5504,3 +5504,40 @@ async def test_orphan_auto_attached_child_is_resumed_and_detached_when_no_ports_
     assert any(cmd.session_id == "orphan-popup-sid" for cmd in resumed_cmds)
     detach_cmds = [cmd for cmd in world.browser.since(mark) if cmd.method == "Target.detachFromTarget"]
     assert any(cmd.params.get("sessionId") == "orphan-popup-sid" for cmd in detach_cmds)
+
+
+async def test_headless_only_session_uses_isolated_profile_ignores_attach_and_blocks_own_ports(
+    make_session: Any, world: BrowserWorld, tmp_path: Any
+) -> None:
+    # Even if user configured attach + non-headless for everyday browsing, headless_only ignores them
+    # and always starts in headless mode with the dedicated browser_headless_profile directory.
+    world.settings(mode="attach", headless=False, executable=CHROME)
+    dev_url = "http://localhost:5173/dashboard"
+    world.browser.serve(dev_url, lambda: Document("Dev App", el("button", "Submit")))
+
+    session = make_session(
+        headless_only=True,
+        tool_prefix="headless_",
+        own_ports=lambda: {48911, 48915},
+    )
+    await session.start()
+
+    assert len(world.launched) == 1
+    install, user_data_dir, headless_flag = world.launched[0]
+    assert headless_flag is True
+    assert user_data_dir == str(world.store.headless_profile_dir())
+    assert install == CHROME
+    assert world.attached == []
+    assert session.shows_a_window is False
+    assert session.has_open_window is False
+    assert session.closed_by_user is False
+    assert session.window() is None
+
+    # Local dev server is allowed and interactive, while own N.E.K.O. ports stay strictly blocked.
+    page = session.selected()
+    done = await session.navigate(page, "url", dev_url)
+    assert done == f"Successfully navigated to {dev_url}."
+    snapshot = await session.take_snapshot(page)
+    assert any("Dev App" in line for line in format_lines(snapshot.root, verbose=False))
+    with pytest.raises(BrowserError, match="this application's own services"):
+        await session.navigate(page, "url", "http://127.0.0.1:48911/")

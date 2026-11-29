@@ -99,7 +99,12 @@ def modules(monkeypatch: pytest.MonkeyPatch) -> Any:
     monkeypatch.setattr(
         state,
         "agent_flags",
-        {"computer_use_enabled": False, "browser_use_enabled": False, "user_plugin_enabled": False},
+        {
+            "computer_use_enabled": False,
+            "browser_use_enabled": False,
+            "headless_browser_enabled": False,
+            "user_plugin_enabled": False,
+        },
     )
     monkeypatch.setattr(
         state,
@@ -107,11 +112,13 @@ def modules(monkeypatch: pytest.MonkeyPatch) -> Any:
         {
             "computer_use": {"ready": False, "reason": ""},
             "browser_use": {"ready": False, "reason": ""},
+            "headless_browser": {"ready": False, "reason": ""},
             "user_plugin": {"ready": True, "reason": ""},
         },
     )
     monkeypatch.setattr(state, "notification", None)
     monkeypatch.setattr(state, "browser_use_lifecycle_seq", state.browser_use_lifecycle_seq)
+    monkeypatch.setattr(state, "headless_browser_lifecycle_seq", state.headless_browser_lifecycle_seq)
     monkeypatch.setattr(state, "state_revision", state.state_revision)
     monkeypatch.setattr(state, "_background_tasks", _EveryTask())
     monkeypatch.setattr(nekopower_builtins, "_in_use", {})
@@ -302,6 +309,12 @@ async def test_changing_the_browser_settings_looks_for_a_browser_afresh(search, 
     await asyncio.gather(*list(capabilities._shared.Modules._background_tasks))
 
     assert capabilities._browser_dependency_status() == (True, "")
+    assert closes == [{"track": "all", "update_capability": False}]
+
+    # Changing mode alone closes only the everyday browser (headless ignores mode/attach).
+    closes.clear()
+    await api_runtime.set_browser_settings({"mode": "attach"})
+    await asyncio.gather(*list(capabilities._shared.Modules._background_tasks))
     assert closes == [{"update_capability": False}]
 
 
@@ -424,6 +437,7 @@ async def test_a_gate_that_fails_switches_the_browser_off_and_closes_it(
     assert modules.agent_flags == {
         "computer_use_enabled": False,
         "browser_use_enabled": False,
+        "headless_browser_enabled": False,
         "user_plugin_enabled": False,
     }
     assert len(scheduled) == 1
@@ -1728,3 +1742,42 @@ def test_agent_uvicorn_config_bounds_connection_drain_so_browser_kill_timer_fire
         for call in uvicorn_calls:
             kw_names = {kw.arg for kw in call.keywords}
             assert "timeout_graceful_shutdown" in kw_names, f"missing timeout_graceful_shutdown in {rel_path}"
+
+
+async def test_headless_browser_flag_and_end_all_closes_headless_without_touching_visible_everyday(
+    modules, search, browser, scheduled, monkeypatch
+):
+    status = await api_routes.headless_browser_availability()
+    assert status == {"enabled": True, "ready": True, "reasons": [], "provider": "nekopower"}
+    assert modules.capability_cache["headless_browser"] == {"ready": True, "reason": ""}
+
+    res = await api_routes.set_agent_flags({"headless_browser_enabled": True, "_persist_intent": False})
+    assert res["success"] is True
+    assert modules.agent_flags["headless_browser_enabled"] is True
+    assert modules.agent_flags["browser_use_enabled"] is False
+    assert scheduled == []
+
+    # Disabling headless_browser closes the headless track without keep_window (closes cleanly),
+    # even while everyday browser stays untouched.
+    headless_closed: list[int] = []
+    monkeypatch.setattr(nekopower_builtins.provider, "close_headless_browser", lambda: _coro_append(headless_closed))
+    await api_routes.set_agent_flags({"headless_browser_enabled": False, "_persist_intent": False})
+    await asyncio.gather(*scheduled)
+    scheduled.clear()
+    assert len(headless_closed) == 1 and browser.closes == 0
+
+    # At end_all when everyday visible window stays open, active headless track still closes cleanly.
+    monkeypatch.setattr(api_routes, "stop_everything", lambda *_args, **_kw: _coro_return(0))
+    monkeypatch.setattr(nekopower_builtins.provider, "browser_window_stays", lambda: True)
+    monkeypatch.setattr(nekopower_builtins.provider, "_headless_browser", object())
+    monkeypatch.setattr(nekopower_builtins.provider, "browser_unclosed", lambda **_kw: False)
+    await api_routes.admin_control({"action": "end_all"})
+    assert len(headless_closed) == 2 and browser.closes == 0
+
+
+async def _coro_append(target: list[int]) -> None:
+    target.append(1)
+
+
+async def _coro_return(value: Any) -> Any:
+    return value

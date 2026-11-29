@@ -644,11 +644,45 @@ describe('the built-in abilities tab', () => {
   it('saves one browser setting at a time and shows what came back', async () => {
     api.getSwitches.mockResolvedValue(switches())
     api.getBrowser.mockResolvedValue(browser())
-    api.setBrowser.mockResolvedValue(browser({ headless: true }))
+    api.setBrowser.mockResolvedValue(browser({ mode: 'attach' }))
     await mount(BuiltinTab)
+    expect(byTest('browser-headless')).toBeNull()
+    const select = document.querySelector('[data-testid="browser-mode"]') as HTMLElement & {
+      __vueParentComponent?: { emit: (name: string, value: string) => void }
+    }
+    select.__vueParentComponent?.emit('change', 'attach')
+    await flush()
+    expect(api.setBrowser).toHaveBeenCalledWith({ mode: 'attach' })
+  })
+
+  it('shows the legacy everyday headless toggle only when already set and lets the user turn it off', async () => {
+    api.getSwitches.mockResolvedValue(switches())
+    api.getBrowser.mockResolvedValue(browser({ headless: true }))
+    api.setBrowser.mockResolvedValue(browser({ headless: false }))
+    await mount(BuiltinTab)
+    expect(byTest('browser-headless')).toBeTruthy()
     await click(byTest('browser-headless')?.querySelector('input'))
-    expect(api.setBrowser).toHaveBeenCalledWith({ headless: true })
-    expect((byTest('browser-headless')?.querySelector('input') as HTMLInputElement).checked).toBe(true)
+    expect(api.setBrowser).toHaveBeenCalledWith({ headless: false })
+    expect(byTest('browser-headless')).toBeNull()
+  })
+
+  it('switches the dedicated headless browser independently and shows its readiness reason', async () => {
+    api.getSwitches.mockResolvedValueOnce(switches({
+      flags: { computer_use_enabled: false, browser_use_enabled: true, headless_browser_enabled: false },
+      capabilities: { browser_use: { ready: true, reason: '' }, headless_browser: { ready: false, reason: 'AGENT_BROWSER_NOT_FOUND' } },
+    }))
+    api.getBrowser.mockResolvedValue(browser())
+    await mount(BuiltinTab)
+    expect(byTest('headless-browser-reason')).toBeNull()
+
+    api.setDeviceSwitch.mockResolvedValue({ success: true })
+    api.getSwitches.mockResolvedValueOnce(switches({
+      flags: { computer_use_enabled: false, browser_use_enabled: true, headless_browser_enabled: true },
+      capabilities: { browser_use: { ready: true, reason: '' }, headless_browser: { ready: false, reason: 'AGENT_BROWSER_NOT_FOUND' } },
+    }))
+    await click(byTest('switch-headless-browser')?.querySelector('input'))
+    expect(api.setDeviceSwitch).toHaveBeenCalledWith('headless_browser_enabled', true)
+    expect(byTest('headless-browser-reason')?.textContent).toContain('AGENT_BROWSER_NOT_FOUND')
   })
 
   it('switches the task HUD of the main page, even while it is all switched off', async () => {

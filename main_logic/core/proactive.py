@@ -219,6 +219,7 @@ class ProactiveMixin:
                 'agent_enabled',
                 'computer_use_enabled',
                 'browser_use_enabled',
+                'headless_browser_enabled',
                 'user_plugin_enabled',
             ]:
                 if k in flags and isinstance(flags[k], bool):

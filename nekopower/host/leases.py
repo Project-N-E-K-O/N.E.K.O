@@ -46,7 +46,7 @@ from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import Any
 
-from config.nekopower_settings import BUILTIN_GROUP_BROWSER
+from config.nekopower_settings import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER
 
 logger = logging.getLogger(__name__)
 
@@ -92,7 +92,9 @@ class BuiltinLeases:
         self._on_released = on_released
         self._wait_seconds = wait_seconds
         self._shared_groups: frozenset[str] = (
-            frozenset({BUILTIN_GROUP_BROWSER}) if shared_groups is None else frozenset(shared_groups)
+            frozenset({BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER})
+            if shared_groups is None
+            else frozenset(shared_groups)
         )
         # group -> {team -> Occupation}
         self._held: dict[str, dict[str, Occupation]] = {}

@@ -214,7 +214,7 @@ async def test_the_permission_table_shows_each_category_and_what_auto_comes_to(c
     rows = {row["category"]: row for row in seen["categories"]}
     assert list(rows) == [
         "workdir_files", "outside_read", "outside_write", "run_command",
-        "keyboard_mouse", "browser", "plugin_entry", "managed_delivery", "other", "open_session", "open_beside",
+        "keyboard_mouse", "browser", "headless_browser", "plugin_entry", "managed_delivery", "other", "open_session", "open_beside",
     ]
     assert all(row["mode"] == "auto" for row in rows.values()) and seen["unreadable"] is False
     assert rows["run_command"]["auto"] == "first_ask" and rows["workdir_files"]["auto"] == "allow"
@@ -380,7 +380,7 @@ async def test_the_places_are_listed_with_what_they_hold_and_only_they_are_opene
     (space / "AGENTS.md").write_text("123", encoding="utf-8")
 
     places = {place["key"]: place for place in (await client.get("/console/places", headers=HEADERS)).json()["places"]}
-    assert list(places) == ["task_agents", "space", "dsh", "browser_profile", "worktrees"]
+    assert list(places) == ["task_agents", "space", "dsh", "browser_profile", "browser_headless_profile", "worktrees"]
     assert places["space"] == {"key": "space", "path": str(space), "exists": True, "bytes": 8, "bytes_whole": True}
     assert places["dsh"]["exists"] is False and places["dsh"]["bytes"] is None
 

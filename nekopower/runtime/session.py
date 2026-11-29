@@ -50,7 +50,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any
 
-from config.nekopower_settings import BUILTIN_GROUP_BROWSER
+from config.nekopower_settings import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER
 from config.prompts import prompts_nekopower as texts
 from nekopower.runtime import protocol
 from nekopower.runtime import fork
@@ -712,8 +712,11 @@ class TaskAgentSession(SessionInbox):
             self._wanted_device_groups = tuple(sorted(set(self._gateway.device_groups.values())))
             self._unanswered_device_groups = self._wanted_device_groups
             focus = spec.gateway.opening_browser_context
+            browser_groups = {BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER}
             self._browser_click_context = (
-                focus if focus is not None else self._wanted_device_groups == (BUILTIN_GROUP_BROWSER,)
+                focus
+                if focus is not None
+                else bool(self._wanted_device_groups) and set(self._wanted_device_groups) <= browser_groups
             )
             executors = sorted([*executors, *gateway_tools], key=lambda tool: tool.name)
         self._workdir, self._session_dir = workdir, session_dir

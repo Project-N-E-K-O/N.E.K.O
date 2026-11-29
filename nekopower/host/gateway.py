@@ -119,8 +119,10 @@ from typing import Any, Protocol
 from nekopower.host import call_audit
 from nekopower.host.capabilities import (
     BROWSER_CLOSED_BY_USER,
+    BROWSER_CLOSED_DURING_CALL_BY_USER,
     BROWSER_NO_LONGER_OPEN,
     BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
     BUILTIN_GROUP_KEYBOARD_MOUSE,
     KIND_BUILTIN,
     Capability,
@@ -133,6 +135,7 @@ from nekopower.host.permissions import (
     DENIED_BY_SETTINGS,
     DENIED_BY_USER,
     ENABLE_BROWSER,
+    ENABLE_HEADLESS_BROWSER,
     ENABLE_KEYBOARD_MOUSE,
     ENABLE_PLUGINS,
     GrantScope,
@@ -250,6 +253,14 @@ class _EnableTarget:
 _ENABLE_TARGETS: tuple[_EnableTarget, ...] = (
     _EnableTarget("browser", ("browser", "browser_use"), "browser", "browser", ENABLE_BROWSER, BUILTIN_GROUP_BROWSER),
     _EnableTarget(
+        BUILTIN_GROUP_HEADLESS_BROWSER,
+        ("headless", "headless_browser", "headless_browser_use"),
+        "headless",
+        "headless_browser",
+        ENABLE_HEADLESS_BROWSER,
+        BUILTIN_GROUP_HEADLESS_BROWSER,
+    ),
+    _EnableTarget(
         BUILTIN_GROUP_KEYBOARD_MOUSE,
         ("desktop", "keyboard_mouse", "computer", "computer_use"),
         "desktop",
@@ -260,6 +271,7 @@ _ENABLE_TARGETS: tuple[_EnableTarget, ...] = (
     _EnableTarget("plugins", ("plugins", "plugin", "user_plugin", "user_plugins"), "plugins", "plugin_entry", ENABLE_PLUGINS, None),
 )
 _ENABLE_NAMES = ", ".join(target.display for target in _ENABLE_TARGETS)
+_UPLOAD_TOOL_NAMES = frozenset({"browser_upload_file", "headless_upload_file"})
 # What a task agent is told when the answer it was given no longer stands (not a refusal of the settings).
 _APPROVAL_STALE = (
     "The earlier approval no longer stands because the run or the settings changed. "
@@ -284,6 +296,10 @@ _OFF_QUERY_WORDS: dict[str, tuple[frozenset[str], tuple[str, ...]]] = {
     "browser": (
         frozenset({"browser", "web", "webpage", "website", "url", "http", "https", "site", "tab", "navigate", "html", "chrome", "edge"}),
         ("浏览器", "网页", "网站", "网址"),
+    ),
+    BUILTIN_GROUP_HEADLESS_BROWSER: (
+        frozenset({"browser", "web", "webpage", "website", "url", "http", "https", "site", "tab", "navigate", "html", "chrome", "edge", "headless", "localhost", "dev", "background", "silent"}),
+        ("浏览器", "网页", "网站", "网址", "无头", "静默", "后台"),
     ),
     BUILTIN_GROUP_KEYBOARD_MOUSE: (
         frozenset({"desktop", "computer", "screen", "screenshot", "mouse", "keyboard", "click", "hotkey", "shortcut", "cursor", "window", "gui", "type", "typing"}),
@@ -1929,7 +1945,7 @@ class CapabilityGateway:
         extra_grant_id: str | None = None
         resolved_upload_path: str | None = None
         upload_outside = False
-        if capability.kind == KIND_BUILTIN and capability.tool_name == "browser_upload_file" and arguments:
+        if capability.kind == KIND_BUILTIN and capability.tool_name in _UPLOAD_TOOL_NAMES and arguments:
             raw_path = arguments.get("filePath")
             if isinstance(raw_path, str) and raw_path.strip():
                 resolved, outside = await asyncio.to_thread(_resolve_upload_path, raw_path, commission.workdir)
@@ -2103,7 +2119,7 @@ class CapabilityGateway:
 
         if capability.kind == KIND_BUILTIN:
             call_args = arguments
-            if capability.tool_name == "browser_upload_file":
+            if capability.tool_name in _UPLOAD_TOOL_NAMES:
                 raw_path = arguments.get("filePath")
                 if isinstance(raw_path, str) and raw_path.strip():
                     current_resolved, current_outside = await asyncio.to_thread(
@@ -2376,21 +2392,23 @@ class CapabilityGateway:
             except Exception as exc:  # noqa: BLE001 - the task agent is told and decides how to go on
                 logger.exception("built-in tool %s failed", capability.id)
                 return _text(f"{capability.tool_name} failed: {type(exc).__name__}", error=True)
-            if not outcome.success and outcome.text == "permission denied":
+            if not outcome.success and outcome.denied_reason == "settings":
                 keep = False
                 record.status, record.reason = "denied", "settings"
-            elif not outcome.success and outcome.text == BROWSER_NO_LONGER_OPEN:
+            elif not outcome.success and outcome.denied_reason == "browser_closed":
                 keep = False
                 record.status, record.reason = "denied", "browser_closed"
                 await self._ledger.append_event(
                     commission.id, "capability_denied", {"capability": capability.id, "reason": "browser_closed"}
                 )
-            elif require_open and not outcome.success and outcome.text == BROWSER_CLOSED_BY_USER:
+            elif require_open and not outcome.success and outcome.denied_reason == "browser_reopen":
                 keep = False
                 record.status, record.reason = "denied", "browser_reopen"
                 await self._ledger.append_event(
                     commission.id, "capability_denied", {"capability": capability.id, "reason": "browser_reopen"}
                 )
+            elif not outcome.success and outcome.text == BROWSER_CLOSED_DURING_CALL_BY_USER:
+                keep = False
         finally:
             if self._leases is not None and group:
                 self._leases.finish_claim(group, commission.id, claim, keep=keep)

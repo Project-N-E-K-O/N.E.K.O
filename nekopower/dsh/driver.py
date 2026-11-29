@@ -1495,7 +1495,12 @@ class DshRuntime:
         for text in texts:
             if not isinstance(text, _Given) or not text.device_instruction:
                 continue
-            from nekopower.device_intent import BUILTIN_GROUP_BROWSER, BUILTIN_GROUPS, classify_device_intent
+            from nekopower.device_intent import (
+                BUILTIN_GROUP_BROWSER,
+                BUILTIN_GROUP_HEADLESS_BROWSER,
+                BUILTIN_GROUPS,
+                classify_device_intent,
+            )
 
             registered = session.registered_device_groups
             if text.device_instruction == "opening":
@@ -1505,7 +1510,10 @@ class DshRuntime:
                 if browser is None:
                     browser = session.spec.gateway.opening_browser_context
                 if browser is None and registered is not None:
-                    browser = registered == {BUILTIN_GROUP_BROWSER}
+                    browser = bool(registered) and registered <= {
+                        BUILTIN_GROUP_BROWSER,
+                        BUILTIN_GROUP_HEADLESS_BROWSER,
+                    }
                 groups, target = classify_device_intent(text, browser_context=browser, inherit_target=False)
                 if target is not None:
                     browser = target

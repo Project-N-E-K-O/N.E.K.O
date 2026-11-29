@@ -1917,6 +1917,7 @@ class NekoPowerHost:
             {"key": "space", "path": str(self.paths.space().root)},
             {"key": "dsh", "path": str(self.paths.dsh())},
             {"key": "browser_profile", "path": str(root / "browser_profile")},
+            {"key": "browser_headless_profile", "path": str(root / "browser_headless_profile")},
             {"key": "worktrees", "path": str(self.paths.worktrees_dir())},
         ]
 

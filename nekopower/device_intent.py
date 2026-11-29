@@ -24,7 +24,12 @@ import re
 import unicodedata
 from collections.abc import Iterator
 
-from config.nekopower_settings import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_KEYBOARD_MOUSE, BUILTIN_GROUPS
+from config.nekopower_settings import (
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+    BUILTIN_GROUP_KEYBOARD_MOUSE,
+    BUILTIN_GROUPS,
+)
 
 # Protect URLs before splitting on punctuation, including those inside a quoted
 # navigation target. Other quoted instructions are examples or button labels.
@@ -54,8 +59,13 @@ _NON_ACTION = re.compile(
     r"하지\s*마|하지\s*않|ないで|しない|方法|\b(?:no|não|не)\s+"
 )
 _EXPLICIT_WEB = re.compile(
-    r"(?:浏览器|瀏覽器|\b(?:browser|chrome|edge(?!\s+cases?\b)|firefox)\b)(?!\s*(?a:apis?\b))|https?://|"
+    r"(?:浏览器|瀏覽器|\b(?:browser|chrome|edge(?!\s+cases?\b)|firefox|headless)\b)(?!\s*(?a:apis?\b))|https?://|"
     + _DOMAIN
+)
+_HEADLESS_WEB = re.compile(
+    r"无头|無頭|无窗口|無窗|静默(?:打开|打開|检查|檢查|访问|訪問|浏览|瀏覽|截图|截圖|浏览器|瀏覽器)|"
+    r"靜默(?:打開|檢查|訪問|瀏覽|截圖|瀏覽器)|后台浏览器|後台瀏覽器|"
+    r"\bheadless\b|\bsilent(?:ly)?\s+(?:browser|open|check|inspect|browse|screenshot)|\bbackground\s+browser\b"
 )
 _WEB_DESTINATION = re.compile(r"网页|網頁|网站|網站|网址|網址|\b(?:web\s?page|website|site|urls?)\b")
 _WEB_OBJECT = re.compile(_WEB_DESTINATION.pattern + r"|页面|頁面|链接|連結|鏈接|标签页|分頁|\b(?:page|link|tabs?)\b")
@@ -207,14 +217,15 @@ def classify_device_intent(
         if destination:
             code_text = clause[:switch.end()] + clause[switch.end() + len(target):]
         code = without_files != clause or bool(_CODE_CONTEXT.search(code_text))
-        explicit_web = bool(_EXPLICIT_WEB.search(surface))
+        headless_cue = bool(_HEADLESS_WEB.search(clause))
+        explicit_web = bool(_EXPLICIT_WEB.search(surface)) or headless_cue
         web_object = bool(_WEB_OBJECT.search(control_surface) or _WEB_DESTINATION.search(surface))
         file_object = bool(_FILE_OBJECT.search(clause))
         web_target = explicit_web or (web_object and not code and not file_object)
         screenshot = bool(_SCREENSHOT_ACTION.search(clause))
         click = bool(_CLICK.search(without_files))
         web_action = switch or _WEB_ACTION.search(without_files) or (not code and _WEB_USE.search(without_files))
-        browser = bool(web_target and (screenshot or click or web_action)) or bool(
+        browser = bool(web_target and (screenshot or click or web_action or headless_cue)) or bool(
             _OTHER_WEB.search(clause)
         )
         desktop_action = bool(_DESKTOP_ACTION.search(device_actions))
@@ -239,7 +250,7 @@ def classify_device_intent(
         if click and web_context and not desktop_target and not file_object and not code:
             browser = True
         if browser:
-            groups.add(BUILTIN_GROUP_BROWSER)
+            groups.add(BUILTIN_GROUP_HEADLESS_BROWSER if headless_cue else BUILTIN_GROUP_BROWSER)
             next_browser_context = True
         # An ambiguous web object can fall back to discovery. Do not turn a
         # page click or screenshot into input or capture on the real desktop.
