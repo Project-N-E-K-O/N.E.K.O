@@ -292,7 +292,7 @@ def classify_device_intent_with_track(
                 preferred_track = BUILTIN_GROUP_HEADLESS_BROWSER
             elif visible_browser_cue:
                 preferred_track = BUILTIN_GROUP_BROWSER
-        web_context = web_context or explicit_web or browser
+            web_context = web_context or explicit_web or browser
         if click and web_context and not desktop_target and not file_object and not code:
             browser = True
         if browser:

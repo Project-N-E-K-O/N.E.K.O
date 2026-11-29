@@ -413,5 +413,9 @@ def test_code_task_non_action_cue_preserves_active_browser_track():
         browser_track=BROWSER,
     ) == ((BROWSER,), True, BROWSER)
     assert classify_device_intent_with_track(
+        "Implement headless mode in config, then click Continue",
+        browser_context=False,
+    ) == ((DESKTOP,), False, None)
+    assert classify_device_intent_with_track(
         "Open the headless browser", browser_context=True, browser_track=BROWSER
     ) == ((HEADLESS,), True, HEADLESS)

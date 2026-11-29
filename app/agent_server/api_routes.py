@@ -909,6 +909,20 @@ async def _mark_intent_restore_finished_after(tasks: List[asyncio.Task]) -> None
         _intent_restore_finished = True
 
 
+_TOOL_FLAG_SEQ_ATTRS = (
+    ("computer_use_enabled", "computer_use_switch_seq"),
+    ("browser_use_enabled", "browser_use_lifecycle_seq"),
+    ("headless_browser_enabled", "headless_browser_lifecycle_seq"),
+)
+
+
+def _snapshot_tool_flag_seqs() -> dict[str, tuple[str, int]]:
+    return {
+        flag_key: (seq_attr, getattr(Modules, seq_attr))
+        for flag_key, seq_attr in _TOOL_FLAG_SEQ_ATTRS
+    }
+
+
 async def _do_restore_agent_intent() -> None:
     from app.agent_runtime_intent import load_intent
 
@@ -917,6 +931,7 @@ async def _do_restore_agent_intent() -> None:
         logger.info("[Agent] No persisted agent intent to restore")
         return
     logger.info("[Agent] Restoring agent intent: %s", intent)
+    initial_tool_seqs = _snapshot_tool_flag_seqs()
 
     # Master gate is the runtime prerequisite for *any* sub component:
     # sub-flag intents only matter when the master switch is ON. Since
@@ -954,13 +969,25 @@ async def _do_restore_agent_intent() -> None:
     # browser switches, and the plugins (on their own lifecycle).
     parallel: List[asyncio.Task] = []
 
-    if intent.get("computer_use_enabled") or intent.get("browser_use_enabled") or intent.get("headless_browser_enabled"):
-        t = asyncio.create_task(_restore_tool_flags(intent))
+    active_tool_intent = dict(intent)
+    for flag_key, seq_attr in _TOOL_FLAG_SEQ_ATTRS:
+        _, initial_seq = initial_tool_seqs[flag_key]
+        if getattr(Modules, seq_attr) != initial_seq:
+            active_tool_intent.pop(flag_key, None)
+
+    if (
+        active_tool_intent.get("computer_use_enabled")
+        or active_tool_intent.get("browser_use_enabled")
+        or active_tool_intent.get("headless_browser_enabled")
+    ):
+        t = asyncio.create_task(_restore_tool_flags(active_tool_intent))
         Modules._persistent_tasks.add(t)
         t.add_done_callback(Modules._persistent_tasks.discard)
         parallel.append(t)
 
-    if intent.get("user_plugin_enabled"):
+    from app.agent_runtime_intent import get_intent
+
+    if intent.get("user_plugin_enabled") and get_intent("user_plugin_enabled") is not False:
         t = asyncio.create_task(_restore_user_plugin())
         Modules._persistent_tasks.add(t)
         t.add_done_callback(Modules._persistent_tasks.discard)
@@ -983,6 +1010,7 @@ async def _restore_tool_flags(intent: dict) -> None:
     what the user chose is kept (``_persist_intent`` False), so it comes back
     on at a later start once it can.
     """
+    seqs = _snapshot_tool_flag_seqs()
     payload: Dict[str, Any] = {"_persist_intent": False}
     # Wayland display capture requires a fresh user gesture. A persisted
     # keyboard-control flag cannot restore the prior process's MediaStream.
@@ -1001,11 +1029,14 @@ async def _restore_tool_flags(intent: dict) -> None:
         _bump_state_revision()
         await _emit_agent_status_update()
     elif intent.get("computer_use_enabled"):
-        payload["computer_use_enabled"] = True
-    if intent.get("browser_use_enabled"):
-        payload["browser_use_enabled"] = True
-    if intent.get("headless_browser_enabled"):
-        payload["headless_browser_enabled"] = True
+        seq_attr, expected_seq = seqs["computer_use_enabled"]
+        if getattr(Modules, seq_attr) == expected_seq:
+            payload["computer_use_enabled"] = True
+    for flag_key in ("browser_use_enabled", "headless_browser_enabled"):
+        if intent.get(flag_key):
+            seq_attr, expected_seq = seqs[flag_key]
+            if getattr(Modules, seq_attr) == expected_seq:
+                payload[flag_key] = True
     if len(payload) > 1:
         try:
             await set_agent_flags(payload)

@@ -1922,6 +1922,55 @@ async def test_overtaken_user_plugin_disable_does_not_clobber_newer_concurrent_e
     agent_runtime_intent.reset_cache_for_testing()
 
 
+async def test_restore_tool_flags_skips_headless_when_user_toggled_during_wayland_wait(
+    modules, search, browser, monkeypatch
+):
+    import sys
+    from app import agent_runtime_intent
+
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    saved_intent: dict[str, bool] = {
+        "analyzer_enabled": True,
+        "computer_use_enabled": True,
+        "browser_use_enabled": True,
+        "headless_browser_enabled": True,
+    }
+    monkeypatch.setattr(agent_runtime_intent, "_load_from_disk", lambda: dict(saved_intent))
+    monkeypatch.setattr(agent_runtime_intent, "_save_to_disk", lambda data: saved_intent.update(data))
+    agent_runtime_intent.reset_cache_for_testing()
+
+    monkeypatch.setattr(sys, "platform", "linux")
+    monkeypatch.setenv("XDG_SESSION_TYPE", "wayland")
+    real_to_thread = asyncio.to_thread
+
+    async def gated_cu_check(fn, *args, **kwargs):
+        if fn is capabilities._keyboard_mouse_availability:
+            entered.set()
+            await release.wait()
+            return {"ready": True, "reasons": []}
+        return await real_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(api_routes.asyncio, "to_thread", gated_cu_check)
+    monkeypatch.setattr(api_routes, "_emit_agent_status_update", lambda *_a, **_kw: _coro_return(None))
+
+    restore_task = asyncio.ensure_future(api_routes._restore_tool_flags(dict(saved_intent)))
+    await entered.wait()
+
+    # User explicitly turns off headless_browser while Wayland screen check waits.
+    await api_routes.set_agent_flags({"headless_browser_enabled": False})
+    assert modules.agent_flags["headless_browser_enabled"] is False
+    assert agent_runtime_intent.load_intent()["headless_browser_enabled"] is False
+
+    release.set()
+    await restore_task
+
+    assert modules.agent_flags["headless_browser_enabled"] is False
+    assert modules.agent_flags["browser_use_enabled"] is True
+    assert agent_runtime_intent.load_intent()["headless_browser_enabled"] is False
+    agent_runtime_intent.reset_cache_for_testing()
+
+
 async def _coro_append(target: list[int]) -> None:
     target.append(1)
 
