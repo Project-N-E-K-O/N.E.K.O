@@ -362,6 +362,8 @@ class NekoPowerHost:
         self._model_window_lock = asyncio.Lock()
         # Set by the first call that does work; see ``_first_use``.
         self._used = False
+        # Set once the background cron loop has been kicked on an active event loop.
+        self._cron_kicked = False
         # What goes through the git worktrees an earlier run left, once it was begun (``_first_use``).
         self._trees_looked_at: asyncio.Future[None] | None = None
         self._shutdown_task: asyncio.Future[None] | None = None
@@ -444,16 +446,18 @@ class NekoPowerHost:
             self._used = True
             self.outbox.kick()
             self.wakes.kick()
+        try:
+            asyncio.get_running_loop()
+        except RuntimeError:
+            return  # called with no loop running: looked at the next time the host is used with one
+        if not self._cron_kicked:
+            self._cron_kicked = True
             self.cron.kick()
         if self._trees_looked_at is not None:
             return
         # Likewise the git worktrees an earlier run left: gone through in the
         # background (it runs git once for every repository a project is in),
         # as a task the task agents stop with the rest when the host shuts down.
-        try:
-            asyncio.get_running_loop()
-        except RuntimeError:
-            return  # called with no loop running: looked at the next time the host is used with one
         self._trees_looked_at = self.task_agents._tree_task(self._look_at_trees_left())
 
     async def _look_at_trees_left(self) -> None:
@@ -2011,7 +2015,7 @@ class NekoPowerHost:
         target_project = job.project
         if job.session_id:
             session = await self.ledger.get_session(job.session_id)
-            if session is not None and await self.ledger.session_alive(session.id):
+            if session is not None and await self.ledger.session_alive(session):
                 target_session_id = session.id
                 if target_project is None:
                     target_project = session.project
@@ -2033,9 +2037,23 @@ class NekoPowerHost:
             await self.ledger.transition(commission.id, "cancelled", reason="everything was stopped")
             return None
         mark_handed_over = getattr(still_wanted, "mark_handed_over", None)
+        report_launch_result = getattr(still_wanted, "report_launch_result", None)
+
+        async def on_launch_result(started: bool) -> None:
+            if not started:
+                with contextlib.suppress(Exception):
+                    current = await self.ledger.get(commission.id)
+                    if current is not None and current.status not in ENDED_STATUSES:
+                        await self.ledger.transition(commission.id, "cancelled", reason="everything was stopped")
+            if report_launch_result is not None:
+                await report_launch_result(started, commission.id if started else None)
+
         try:
             submitted = await self.task_agents.submit(
-                commission, still_wanted=wanted, on_handoff=mark_handed_over
+                commission,
+                still_wanted=wanted,
+                on_handoff=mark_handed_over,
+                on_launch_result=on_launch_result,
             )
         except asyncio.CancelledError:
             if not getattr(still_wanted, "handed_over", False):

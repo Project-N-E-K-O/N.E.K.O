@@ -774,6 +774,8 @@ def build_console_router(
     async def confirm_entry(entry_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Promote a pending entry or restore an expired entry back to active."""
         body = payload or {}
+        if body.get("archive_year") is not None:
+            raise _refuse(400, "space_refused")
         project, _ = scope(body.get("project"))
         host = await get_host()
         entry = await space_call(host.confirm_space_entry(entry_id, project))
@@ -1673,6 +1675,19 @@ def build_console_router(
 
     # -- built-in periodic cron jobs --------------------------------------
 
+    def parse_finite_float(raw: Any, field: str) -> float | None:
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise _refuse(400, "bad_number", field=field)
+        try:
+            num = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            raise _refuse(400, "bad_number", field=field) from None
+        if not math.isfinite(num):
+            raise _refuse(400, "bad_number", field=field)
+        return num
+
     @router.get("/cron/jobs")
     async def list_cron_jobs(lanlan_name: str | None = None, enabled_only: bool = False) -> dict[str, Any]:
         """Return persisted built-in cron jobs."""
@@ -1708,12 +1723,8 @@ def build_console_router(
         lanlan_name = body.get("lanlan_name")
         if not isinstance(lanlan_name, str) or not lanlan_name.strip():
             lanlan_name = (await character() if character is not None else None) or ""
-        expires_at = body.get("expires_at")
-        if expires_at is not None and (isinstance(expires_at, bool) or not isinstance(expires_at, (int, float))):
-            raise _refuse(400, "bad_number", field="expires_at")
-        jitter_seconds = body.get("jitter_seconds")
-        if jitter_seconds is not None and (isinstance(jitter_seconds, bool) or not isinstance(jitter_seconds, (int, float))):
-            raise _refuse(400, "bad_number", field="jitter_seconds")
+        expires_at = parse_finite_float(body.get("expires_at"), "expires_at")
+        jitter_seconds = parse_finite_float(body.get("jitter_seconds"), "jitter_seconds")
 
         host = await get_host()
         try:
@@ -1727,10 +1738,10 @@ def build_console_router(
                 session_id=session_id or None,
                 delivery=delivery,
                 enabled=enabled,
-                expires_at=float(expires_at) if expires_at is not None else None,
+                expires_at=expires_at,
                 no_expiry=no_expiry,
                 catch_up=catch_up,
-                jitter_seconds=float(jitter_seconds) if jitter_seconds is not None else None,
+                jitter_seconds=jitter_seconds,
             )
         except CronExpressionError as exc:
             raise _refuse(400, "bad_schedule", message=str(exc)) from None
@@ -1763,10 +1774,7 @@ def build_console_router(
                 changes[bool_field] = body[bool_field]
         for num_field in ("expires_at", "jitter_seconds"):
             if num_field in body:
-                val = body[num_field]
-                if val is not None and (isinstance(val, bool) or not isinstance(val, (int, float))):
-                    raise _refuse(400, "bad_number", field=num_field)
-                changes[num_field] = float(val) if val is not None else None
+                changes[num_field] = parse_finite_float(body[num_field], num_field)
         if not changes:
             raise _refuse(400, "nothing_to_change")
         host = await get_host()

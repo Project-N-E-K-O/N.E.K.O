@@ -175,8 +175,19 @@ Each of these five is offered when its callback is there.
 
 ``refresh_space_brief``  (no tool)
     Asked after in-turn compaction so the renewed system snapshot picks up
-    the latest space rules and indexes. Payload: ``{}``. Result:
-    ``{"instructions"?: str, "workspace_brief_unavailable"?: bool, "space_root"?: str}``.
+    the latest space rules and indexes and learns whether post-compaction
+    file re-reads are permitted. Payload: ``{}``. Result:
+    ``{"instructions"?: str, "workspace_brief_unavailable"?: bool,
+    "space_root"?: str, "reread_managed_allowed"?: bool,
+    "reread_workdir_allowed"?: bool, "reread_outside_allowed"?: bool}``.
+    ``reread_managed_allowed`` gates all compaction re-reads;
+    ``reread_workdir_allowed`` permits re-reading files inside the working
+    directory and ``space_root``; ``reread_outside_allowed`` permits
+    re-reading files outside both. When omitted, a managed host (offering
+    ``decide_permission`` or ``execution_action``) fails closed with all
+    three treated as ``False``; an unmanaged standalone host defaults
+    ``reread_managed_allowed`` and ``reread_workdir_allowed`` to ``True``
+    and ``reread_outside_allowed`` to ``False``.
 """
 
 from __future__ import annotations

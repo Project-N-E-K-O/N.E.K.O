@@ -1907,11 +1907,22 @@ class TaskAgentSession(SessionInbox):
                 decoded = raw.decode("utf-8", errors="replace").strip()
                 if not decoded:
                     continue
-                snippet = truncate_to_tokens(decoded, per_file_cap)
-                truncated = (not whole_file) or (len(snippet) < len(decoded))
-                if truncated:
-                    snippet = f"{snippet.rstrip()}\n... (truncated)"
-                block = f"--- {path} ---\n{snippet}"
+                header_prefix = f"--- {path} ---\n"
+                raw_tokens = count_tokens(decoded)
+                plain_cap = min(per_file_cap, available - used - count_tokens(header_prefix) - 2)
+                if whole_file and plain_cap > 0 and raw_tokens <= plain_cap:
+                    snippet = decoded
+                    truncated = False
+                else:
+                    trunc_overhead = count_tokens(f"{header_prefix}\n... (truncated)") + 4
+                    body_cap = min(per_file_cap, available - used - trunc_overhead)
+                    if body_cap <= 0:
+                        continue
+                    snippet = truncate_to_tokens(decoded, body_cap)
+                    truncated = (not whole_file) or (len(snippet) < len(decoded))
+                    if truncated:
+                        snippet = f"{snippet.rstrip()}\n... (truncated)"
+                block = f"{header_prefix}{snippet}"
                 cost = count_tokens(block) + 2
                 if used + cost > available:
                     continue
@@ -1919,8 +1930,8 @@ class TaskAgentSession(SessionInbox):
                 used += cost
                 if whole_file:
                     file_state.record_read(path, raw=raw, stat_result=st, is_partial=truncated)
-                else:
-                    file_state.record_read(path, is_partial=True)
+                # For files larger than max_read_bytes, preserve the prior snapshot
+                # rather than triggering a full-file hash scan on disk.
             if not blocks:
                 return ""
             return "\n\n".join([space_texts.COMPACTION_REREAD_HEADER, *blocks, space_texts.COMPACTION_REREAD_FOOTER])

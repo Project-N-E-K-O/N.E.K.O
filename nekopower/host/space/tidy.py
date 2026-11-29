@@ -141,14 +141,17 @@ class TidyMixin:
                     made.add(path.stem)
             rules_text = self._layer_rules_text(project)
             rules_mark = _text_mark(rules_text) if rules_text else ""
-            if rules_mark:
-                marks[_RULES_HANDLE] = rules_mark
             return Layer(project, tuple(entries), frozenset(made), marks, said, rules_text, rules_mark, usage)
 
         return await self._read(work)
 
     async def tidy_entries(
-        self, project: str | None, operation: dict[str, Any], marks: dict[str, str]
+        self,
+        project: str | None,
+        operation: dict[str, Any],
+        marks: dict[str, str],
+        *,
+        rules_mark: str = "",
     ) -> tuple[str, dict[str, str | None]]:
         """Make one change a model asked for when it looked over a layer, if it holds. Returns what became of it.
 
@@ -201,11 +204,21 @@ class TidyMixin:
                     return self._tidy_merge(project, str(operation["from"]), str(operation["into"]), marks, allowed)
                 if kind == "outdated":
                     return self._tidy_outdated(
-                        project, str(operation["entry"]), str(operation["by"]), operation.get("why"), marks
+                        project,
+                        str(operation["entry"]),
+                        str(operation["by"]),
+                        operation.get("why"),
+                        marks,
+                        by_rules=bool(operation.get("by_rules")),
+                        rules_mark=rules_mark,
                     )
                 if kind == "flag_rule_conflict":
                     return self._tidy_flag_rule_conflict(
-                        project, str(operation["entry"]), operation.get("why"), marks
+                        project,
+                        str(operation["entry"]),
+                        operation.get("why"),
+                        marks,
+                        rules_mark=rules_mark,
                     )
                 if kind == "drop_section":
                     return self._tidy_drop_section(
@@ -626,12 +639,21 @@ class TidyMixin:
         return size <= SPACE_CONSOLIDATE_MERGED_MAX_TOKENS
 
     def _tidy_outdated(
-        self, project: str | None, entry_id: str, by_id: str, why: Any, marks: dict[str, str]
+        self,
+        project: str | None,
+        entry_id: str,
+        by_id: str,
+        why: Any,
+        marks: dict[str, str],
+        *,
+        by_rules: bool = False,
+        rules_mark: str = "",
     ) -> tuple[str, dict[str, str | None]]:
         """Have an entry expire because a newer one or authoritative user rules say otherwise; see ``tidy_entries``."""
         from config.nekopower_settings import SPACE_CONSOLIDATE_REASON_MAX_TOKENS
 
-        if entry_id == by_id:
+        is_rules = by_rules or (by_id == _RULES_HANDLE and bool(rules_mark) and by_id not in marks)
+        if not is_rules and entry_id == by_id:
             raise _NotMade("an entry does not make itself out of date")
         paths = self._paths()
         _before, _said, entry = self._tidy_read(project, entry_id, marks)
@@ -639,8 +661,8 @@ class TidyMixin:
             raise _NotMade(f"{entry.id} has expired already")
         today = _date(self._clock())
 
-        if by_id == _RULES_HANDLE:
-            expected_rules = marks.get(_RULES_HANDLE)
+        if is_rules:
+            expected_rules = rules_mark
             current_rules = self._layer_rules_text(project)
             if not expected_rules or not current_rules or _text_mark(current_rules) != expected_rules:
                 raise _NotMade("user rules are missing or changed since the layer was looked over")
@@ -692,12 +714,12 @@ class TidyMixin:
         return "made", {entry.id: written}
 
     def _tidy_flag_rule_conflict(
-        self, project: str | None, entry_id: str, why: Any, marks: dict[str, str]
+        self, project: str | None, entry_id: str, why: Any, marks: dict[str, str], *, rules_mark: str = ""
     ) -> tuple[str, dict[str, str | None]]:
         """Flag an entry for user verification against AGENTS.md without editing rules or expiring the entry."""
         from config.nekopower_settings import SPACE_CONSOLIDATE_REASON_MAX_TOKENS
 
-        expected_rules = marks.get(_RULES_HANDLE)
+        expected_rules = rules_mark
         current_rules = self._layer_rules_text(project)
         if not expected_rules or not current_rules or _text_mark(current_rules) != expected_rules:
             raise _NotMade("user rules are missing or changed since the layer was looked over")
@@ -749,6 +771,8 @@ class TidyMixin:
             raise _NotMade(f"{entry.id} has no section dated {keep_day}")
         if drop_day not in effective_days:
             raise _NotMade(f"{entry.id} has no section dated {drop_day}")
+        if effective_days.count(drop_day) > 1:
+            raise _NotMade(f"{entry.id} has more than one section dated {drop_day}")
         remaining = [
             (day, text, mark)
             for (day, text), mark, eff in zip(dated, kept_marks, effective_days, strict=True)

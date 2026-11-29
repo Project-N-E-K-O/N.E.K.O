@@ -158,6 +158,9 @@ class Entry:
     # Read-activity metrics recorded by host read interception (usage.json).
     reads: int = 0
     last_read_at: float = 0.0
+    # True when a pending entry was filed under external untrusted taint and
+    # must stay isolated from title-based auto-promotion until explicitly verified.
+    tainted: bool = False
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -344,6 +347,9 @@ class _Note:
     # mutate an existing active entry, and never earn sighting credit toward
     # automatic activation.
     force_pending: bool = False
+    # Target entry ids or titles this verified correction is superseding: those
+    # active host-made entries must not absorb the replacement via title merge.
+    supersedes_lookups: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)

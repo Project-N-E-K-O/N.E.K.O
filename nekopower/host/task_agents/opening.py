@@ -430,19 +430,19 @@ class OpeningMixin:
         lines = [json.dumps(definition, ensure_ascii=False) for definition in definitions]
         return "\n".join([texts.TASK_AGENT_COMMISSION_CANDIDATES_HEADER, *lines])
 
-    async def _space_brief(
+    async def _space_brief_with_fingerprint(
         self, commission: Commission, receiving: Callable[[], bool] = lambda: True, *, rules_only: bool = False
-    ) -> str | None:
-        """Return workspace context, an empty string for an empty space, or None if unavailable.
-
-        A space that cannot be read does not keep a task agent from starting.
-        ``rules_only``: the user's rules without the indexes (``TaskAgentSpace.brief``).
-        """
+    ) -> tuple[str | None, dict[str, Any] | None]:
+        """Return ``(brief_text, fingerprint)`` from one consistent snapshot, or ``(None, None)`` if unavailable."""
         if self._space is None:
-            return ""
-        async def read(action: _SessionAction) -> str:
+            return "", None
+        brief_with_fp = getattr(self._space, "brief_with_fingerprint", None)
+
+        async def read(action: _SessionAction) -> tuple[str, dict[str, Any] | None]:
             action.record.scope_ref = commission.session_id
-            return await self._space.brief(commission.project, rules_only=rules_only)
+            if brief_with_fp is not None:
+                return await brief_with_fp(commission.project, rules_only=rules_only)
+            return await self._space.brief(commission.project, rules_only=rules_only), None
 
         for attempt in range(2):
             if not receiving():
@@ -457,7 +457,18 @@ class OpeningMixin:
                     continue  # A peer note rotated the old loan. Read afresh once.
                 logger.warning("reading the task agent space failed (%s)", type(exc).__name__)
                 break
-        return None
+        return None, None
+
+    async def _space_brief(
+        self, commission: Commission, receiving: Callable[[], bool] = lambda: True, *, rules_only: bool = False
+    ) -> str | None:
+        """Return workspace context, an empty string for an empty space, or None if unavailable.
+
+        A space that cannot be read does not keep a task agent from starting.
+        ``rules_only``: the user's rules without the indexes (``TaskAgentSpace.brief``).
+        """
+        brief, _fp = await self._space_brief_with_fingerprint(commission, receiving, rules_only=rules_only)
+        return brief
 
     async def _record_space_marks(self, session_id: str, fingerprint: dict[str, Any] | None) -> None:
         """Persist the latest space rules/index marks on a session row (best-effort)."""
@@ -505,11 +516,11 @@ class OpeningMixin:
         index_mark = str(curr.get("index_mark") or "")
         if rules_mark != kept.space_rules_mark:
             rules_paths = [str(p) for p in (curr.get("rules_paths") or ()) if p]
-            path_list = ", ".join(rules_paths) or str(self._paths.space.rules(commission.project))
+            path_list = ", ".join(rules_paths) or str(self._paths.space().rules(commission.project))
             notices.append(space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=path_list))
         if not rules_only and index_mark != (kept.space_index_mark or ""):
             index_paths = [str(p) for p in (curr.get("index_paths") or ()) if p]
-            path_list = ", ".join(index_paths) or str(self._paths.space.index(commission.project))
+            path_list = ", ".join(index_paths) or str(self._paths.space().index(commission.project))
             notices.append(space_texts.SPACE_UPDATES_NOTICE.format(paths=path_list))
         if not notices:
             return "", curr

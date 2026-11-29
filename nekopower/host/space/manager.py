@@ -28,7 +28,7 @@ import re
 import threading
 import time
 
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -169,6 +169,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         self._added_by: dict[str, int] = {}
         self._adding: dict[str, int] = {}
         self._superseded_by: dict[str, int] = {}
+        self._superseding: dict[str, int] = {}
         # How far the last look at what the entries rest on got, among
         # all their files; the next one goes on from there.
         self._evidence_looked_until = 0
@@ -383,6 +384,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             noted=tuple(_noted_in(document)),
             outdated=document.get(_OUTDATED) if _status_of(document) == ENTRY_EXPIRED else "",
             rule_conflict=document.get(_RULE_CONFLICT),
+            tainted=document.get("tainted").strip().lower() in ("yes", "true", "1"),
         )
 
     def _entries(self, directory: Path, project: str | None, *, with_content: bool = False) -> list[Entry]:
@@ -394,7 +396,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         return [entry for entry in entries if entry is not None]
 
     def _same_topic(
-        self, directory: Path, project: str | None, title: str, *, kind: str | None = None
+        self,
+        directory: Path,
+        project: str | None,
+        title: str,
+        *,
+        kind: str | None = None,
+        exclude_ids: Collection[str] = (),
     ) -> Entry | None:
         """Return the entry of a directory that is about the topic of ``title``, if there is one.
 
@@ -411,9 +419,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
         wanted = normalize_name(title)
         wanted_type = _entry_type(kind) if kind is not None else None
+        excluded = set(exclude_ids)
         best: tuple[float, Entry] | None = None
         for entry in self._entries(directory, project):
-            if entry.status == ENTRY_PENDING:
+            if entry.status == ENTRY_PENDING or entry.id in excluded:
                 continue
             if normalize_name(entry.title) == wanted:
                 return entry
@@ -503,6 +512,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         judged_with: _Known | None = None,
         added_on: str | None = None,
         as_marked: list[str] | None = None,
+        tainted: bool = False,
+        exclude_topic_ids: Collection[str] = (),
     ) -> tuple[Entry, str]:
         """Keep one entry. Returns it and what became of it: a new file, added to one, or there already.
 
@@ -582,7 +593,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         if into is not None:
             existing: Entry | None = into
         else:
-            existing = None if pending else self._same_topic(directory, project, title, kind=kind)
+            existing = (
+                None if pending else self._same_topic(directory, project, title, kind=kind, exclude_ids=exclude_topic_ids)
+            )
         if existing is not None:
             path = directory / f"{existing.id}.md"
 
@@ -660,7 +673,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     # Filed again while it waits: it waits from today.
                     document.set("updated", today)
                     redated = True
-                if not fresh and not another and not unmarked and not noted and not redated:
+                untainted = False
+                if not pending and document.get("tainted"):
+                    document.drop("tainted")
+                    untainted = True
+                if not fresh and not another and not unmarked and not noted and not redated and not untainted:
                     return text
                 if fresh and dated is None:
                     document.set("updated", today)
@@ -756,6 +773,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             # Said in the file itself: a task agent that comes upon it by
             # searching the directory reads there what it is.
             document.set("notice", SPACE_ENTRY_PENDING_NOTICE)
+            if tainted:
+                document.set("tainted", "yes")
         path = directory / f"{name}.md"
         landed = True
         try:
@@ -1313,6 +1332,21 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         if _removed_note(removed, _digest(content), title):
             raise NoteRemoved("the user removed this note from the space, and it is not kept again")
         same, has_text, found = self._same_note(directory, project, title, content)
+        superseded_ids: set[str] = set()
+        if note.supersedes_lookups:
+            wanted_ids = {t.removesuffix(".md").strip() for t in note.supersedes_lookups if t}
+            wanted_norms = {_normal(t) for t in note.supersedes_lookups if _normal(t)}
+            for candidate in self._entries(directory, project):
+                if candidate.status != ENTRY_ACTIVE:
+                    continue
+                if candidate.id in wanted_ids or (wanted_norms and _normal(candidate.title) in wanted_norms):
+                    raw_cand = self._read_text(directory / f"{candidate.id}.md")
+                    if raw_cand is not None and _listed(_parse_document(raw_cand), "texts"):
+                        superseded_ids.add(candidate.id)
+            if same is not None and same.id in superseded_ids and not has_text:
+                # A verified same-title correction must create a clean replacement
+                # entry instead of appending onto the entry being superseded.
+                same = None
         # A pending entry is the same note by its text or by its title, and
         # has the other of the two of its own: a text filed under another
         # title, a title another text was filed under. One the user
@@ -1327,8 +1361,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 waits.append((pending, has))
         own = next((pending for pending, has in waits if has), None)
         # Where a note that does not take effect goes: the pending entry
-        # that has its text, else the one of its title.
-        lead = own or (waits[0][0] if waits else None)
+        # that has its text, else the one of its title. Externally tainted
+        # notes never append into a different-body pending entry so clean
+        # verification of that entry cannot accidentally activate tainted text.
+        lead = own if note.force_pending else (own or next((p for p, _h in waits if not p.tainted), None))
         observer = None if note.force_pending else note.known.observer
         source = None if note.force_pending else note.source
         # How many commissions have seen it, this one counted. An entry
@@ -1446,6 +1482,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             )
 
         def taken_along(pending: Entry) -> bool:
+            # Tainted pending notes are never promoted by title alone; only exact
+            # clean text corroboration (``own``) or explicit user confirmation activates them.
+            if pending.tainted:
+                return False
             # Checked by hand under its title, or seen by a commission that had not seen it.
             return known.confidence == VERIFIED or any(item not in pending.seen_by for item in arriving)
 
@@ -1474,6 +1514,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 pending=True,
                 dated=note.waited,
                 allowed=allowed,
+                tainted=note.force_pending,
             )
             # No more wait in a layer than may: the ones filed longest ago
             # go, never the one just filed. One that was brought along was
@@ -1582,6 +1623,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # Where it takes effect where it is, the files it rested
                 # on are asked about once more as it is written.
                 told=later,
+                exclude_topic_ids=superseded_ids,
             )
         except _LineNotAdded as exc:
             entry, how, unlisted = exc.entry, exc.how, exc
@@ -1609,6 +1651,30 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             revived=was is not None and was.status == ENTRY_EXPIRED,
             charged=charged,
         )
+
+    def _reserve_supersede(self, counted: str, cap: int) -> bool:
+        """Reserve one supersede quota slot synchronously before awaiting disk expiry."""
+        used = self._superseded_by.get(counted, 0) + self._superseding.get(counted, 0)
+        if used >= cap:
+            return False
+        self._superseding[counted] = self._superseding.get(counted, 0) + 1
+        return True
+
+    def _settle_supersede(self, counted: str, used: bool) -> None:
+        """Release a reserved supersede slot and record usage when an entry actually expired."""
+        left = self._superseding.get(counted, 0) - 1
+        if left > 0:
+            self._superseding[counted] = left
+        else:
+            self._superseding.pop(counted, None)
+        if not used:
+            return
+        self._superseded_by[counted] = self._superseded_by.pop(counted, 0) + 1
+        over = len(self._superseded_by) - _space_facade._COUNTED_COMMISSIONS
+        if over > 0:
+            idle = [k for k in self._superseded_by if k != counted and k not in self._superseding]
+            for k in idle[:over]:
+                del self._superseded_by[k]
 
     async def submit(
         self, commission: Commission, lesson: dict[str, Any], *, external_tainted: bool = False
@@ -1653,6 +1719,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         pending_supersede_lookups: list[str] = []
         supersede_reason = ""
         if supersedes_targets or forget_only:
+            if forget_only and has_content:
+                await self._note_unkept(commission, lesson, "bad_forget")
+                return "not kept: omit content when forget=true; use supersedes without forget to replace a note"
             requested_conf = _confidence(lesson.get("confidence")) or INFERRED
             if external_tainted:
                 await self._note_unkept(commission, lesson, "tainted_supersede")
@@ -1660,7 +1729,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             if requested_conf != VERIFIED:
                 await self._note_unkept(commission, lesson, "unverified_supersede")
                 return "not kept: superseding or forgetting an existing note requires confidence='verified'"
-            used_supersedes = self._superseded_by.get(counted, 0)
+            used_supersedes = self._superseded_by.get(counted, 0) + self._superseding.get(counted, 0)
             if used_supersedes >= SPACE_SUPERSEDES_PER_COMMISSION:
                 await self._note_unkept(commission, lesson, "supersede_cap")
                 return (
@@ -1677,20 +1746,19 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 SPACE_CONSOLIDATE_REASON_MAX_TOKENS,
             )
             if forget_only and not has_content:
-                # Pure forget with no replacement note: expire immediately.
+                # Pure forget with no replacement note: expire immediately, reserving quota upfront.
                 for lookup in lookups:
                     if not lookup:
                         continue
-                    if self._superseded_by.get(counted, 0) >= SPACE_SUPERSEDES_PER_COMMISSION:
+                    if not self._reserve_supersede(counted, SPACE_SUPERSEDES_PER_COMMISSION):
                         break
-                    expired_id = await self._expire_for_correction(project, lookup, reason=supersede_reason)
+                    expired_id: str | None = None
+                    try:
+                        expired_id = await self._expire_for_correction(project, lookup, reason=supersede_reason)
+                    finally:
+                        self._settle_supersede(counted, expired_id is not None)
                     if expired_id is not None:
                         expired_ids.append(expired_id)
-                        self._superseded_by[counted] = self._superseded_by.pop(counted, 0) + 1
-                        if len(self._superseded_by) > _space_facade._COUNTED_COMMISSIONS:
-                            oldest_key = next(iter(self._superseded_by))
-                            if oldest_key != counted:
-                                del self._superseded_by[oldest_key]
                 if not expired_ids:
                     await self._note_unkept(commission, lesson, "not_found")
                     return f"not kept: no active host-made note matching {lookups[0]!r} was found to forget"
@@ -1820,6 +1888,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 ),
                 files_vouch=files_vouch,
                 force_pending=force_pending,
+                supersedes_lookups=tuple(pending_supersede_lookups),
             )
             def as_judged(gone: tuple[str, ...], spoke: tuple[str, ...]) -> None:
                 # The files that count are the ones that spoke for the note
@@ -1915,22 +1984,19 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             for lookup in pending_supersede_lookups:
                 if not lookup:
                     continue
-                if self._superseded_by.get(counted, 0) >= SPACE_SUPERSEDES_PER_COMMISSION:
+                if not self._reserve_supersede(counted, SPACE_SUPERSEDES_PER_COMMISSION):
                     break
+                expired_id = None
                 try:
                     expired_id = await self._expire_for_correction(
                         project, lookup, reason=supersede_reason, exclude_id=entry_id
                     )
                 except OSError:
                     logger.warning("superseded entry %s could not be expired after correction", lookup, exc_info=True)
-                    continue
+                finally:
+                    self._settle_supersede(counted, expired_id is not None)
                 if expired_id is not None:
                     expired_ids.append(expired_id)
-                    self._superseded_by[counted] = self._superseded_by.pop(counted, 0) + 1
-                    if len(self._superseded_by) > _space_facade._COUNTED_COMMISSIONS:
-                        oldest_key = next(iter(self._superseded_by))
-                        if oldest_key != counted:
-                            del self._superseded_by[oldest_key]
         if self._ledger is not None:
             # On the commission's record too, so the board can show it.
             await self._ledger.append_event(
@@ -2408,19 +2474,29 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 return None
             today = _date(self._clock())
 
+            expired_ok = False
+
             def expire(raw: str) -> str:
+                nonlocal expired_ok
                 doc = _parse_document(raw)
-                if not _listed(doc, "texts"):
+                if not _listed(doc, "texts") or doc.get("status") == ENTRY_EXPIRED:
+                    expired_ok = False
                     return raw
                 doc.set("status", ENTRY_EXPIRED)
                 doc.set("expired", today)
                 doc.drop("notice")
                 doc.drop(_RULE_CONFLICT)
                 doc.set(_OUTDATED, reason)
+                expired_ok = True
                 return _render_document(doc)
 
             self._edit_text(path, expire)
-            self._index_remove(paths.index(project), f"{paths.MEMORY_DIR}/{matched.id}.md")
+            if not expired_ok:
+                return None
+            try:
+                self._index_remove(paths.index(project), f"{paths.MEMORY_DIR}/{matched.id}.md")
+            except OSError:
+                logger.warning("expired entry %s could not be removed from index", matched.id, exc_info=True)
             return matched.id
 
         return await self._write(work)
@@ -2490,6 +2566,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 doc.drop(_OUTDATED)
                 doc.drop(_SUPERSEDED_BY)
                 doc.drop(_RULE_CONFLICT)
+                doc.drop("tainted")
                 return _render_document(doc)
 
             self._edit_text(path, activate)
@@ -3271,8 +3348,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         project: str | None,
         *,
         rules_only: bool = False,
-    ) -> tuple[str, dict[str | None, set[str]], dict[str | None, bool]]:
-        """Assemble the space brief and report which index entry ids were shown vs overflowed. Blocking."""
+    ) -> tuple[str, dict[str | None, set[str]], dict[str | None, set[str]], dict[str, Any]]:
+        """Assemble the space brief, shown/overflowed index entry ids, and matching content fingerprint. Blocking."""
         from config.nekopower_settings import (
             SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS,
             SPACE_BRIEF_GLOBAL_RULES_MAX_TOKENS,
@@ -3289,15 +3366,21 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         def text_of(path: Path) -> str:
             return self._read_text(path) or ""
 
+        g_rules = text_of(paths.rules(None))
+        g_index = text_of(paths.index(None))
+        p_rules = text_of(paths.rules(name))
+        p_index = text_of(paths.index(name))
+        fingerprint = self._fingerprint_from_texts(paths, name, g_rules, p_rules, g_index, p_index)
+
         global_usage = self._usage_for_layer(None)
         project_usage = self._usage_for_layer(name)
         # Heading, text, cap, is_index, usage map, scope project.
         sections: list[tuple[str, str, int, bool, dict[str, dict[str, Any]], str | None]] = [
-            (texts.SPACE_BRIEF_GLOBAL_RULES_HEADER, text_of(paths.rules(None)), SPACE_BRIEF_GLOBAL_RULES_MAX_TOKENS, False, {}, None),
-            (texts.SPACE_BRIEF_GLOBAL_INDEX_HEADER, text_of(paths.index(None)), SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS, True, global_usage, None),
+            (texts.SPACE_BRIEF_GLOBAL_RULES_HEADER, g_rules, SPACE_BRIEF_GLOBAL_RULES_MAX_TOKENS, False, {}, None),
+            (texts.SPACE_BRIEF_GLOBAL_INDEX_HEADER, g_index, SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS, True, global_usage, None),
             (
                 texts.SPACE_BRIEF_PROJECT_RULES_HEADER.format(project=name),
-                text_of(paths.rules(name)),
+                p_rules,
                 SPACE_BRIEF_PROJECT_RULES_MAX_TOKENS,
                 False,
                 {},
@@ -3305,7 +3388,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             ),
             (
                 texts.SPACE_BRIEF_PROJECT_INDEX_HEADER.format(project=name),
-                text_of(paths.index(name)),
+                p_index,
                 SPACE_BRIEF_PROJECT_INDEX_MAX_TOKENS,
                 True,
                 project_usage,
@@ -3318,7 +3401,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             if text.strip() and not (rules_only and is_index)
         ]
         if not kept:
-            return "", {}, {}
+            return "", {}, {}, fingerprint
         note = texts.SPACE_BRIEF_RULES_NOTE if rules_only else texts.SPACE_BRIEF_NOTE.format(root=str(paths.root), project=name)
         link_re = re.compile(r"\(memory/([^)/]+)\.md\)")
 
@@ -3398,7 +3481,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             brief = whole()
         final_brief = truncate_to_tokens(brief, SPACE_BRIEF_MAX_TOKENS)
         shown_by_scope: dict[str | None, set[str]] = {}
-        overflowed_by_scope: dict[str | None, bool] = {}
+        overflowed_by_scope: dict[str | None, set[str]] = {}
         for position, (_header, raw_text, _cap, is_index, _usage, scope) in enumerate(kept):
             if not is_index:
                 continue
@@ -3408,8 +3491,41 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 eid for eid in shown_part_ids.get(position, set()) if f"(memory/{eid}.md)" in final_brief
             }
             shown_by_scope[scope] = visible_ids
-            overflowed_by_scope[scope] = bool(all_ids - visible_ids)
-        return final_brief, shown_by_scope, overflowed_by_scope
+            overflowed_by_scope[scope] = all_ids - visible_ids
+        return final_brief, shown_by_scope, overflowed_by_scope, fingerprint
+
+    async def _brief_with_fingerprint_impl(
+        self, project: str | None, *, rules_only: bool = False
+    ) -> tuple[str, dict[str, Any] | None]:
+        name = project or DEFAULT_PROJECT
+
+        def archived_meanwhile() -> bool:
+            return name != DEFAULT_PROJECT and not self._paths().project_dir(name).is_dir()
+
+        try:
+            if await self._read(archived_meanwhile):
+                await self._write(lambda: self._revive(name))
+        except (OSError, ValueError):
+            logger.warning("a project of the task agent space could not be brought back", exc_info=True)
+
+        try:
+            rendered, _shown, _overflow, fingerprint = await self._read(
+                lambda: self._compose_brief_blocking(project, rules_only=rules_only)
+            )
+            return rendered, fingerprint
+        except (OSError, ValueError):
+            logger.warning("the task agent space could not be read for a task agent's instructions", exc_info=True)
+            return "", None
+
+    async def brief_with_fingerprint(
+        self, project: str | None, *, rules_only: bool = False
+    ) -> tuple[str, dict[str, Any] | None]:
+        """Return ``(brief_text, fingerprint)`` captured from the same consistent disk snapshot."""
+        if "brief" in self.__dict__ or type(self).brief is not TaskAgentSpace.brief:
+            rendered = await self.brief(project, rules_only=rules_only)
+            fingerprint = await self.brief_fingerprint(project)
+            return rendered, fingerprint
+        return await self._brief_with_fingerprint_impl(project, rules_only=rules_only)
 
     async def brief(self, project: str | None, *, rules_only: bool = False) -> str:
         """Return what the space adds to a task agent's instructions; empty when it holds nothing.
@@ -3423,29 +3539,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         The rules are the user's word to every task agent, not something
         remembered: no preset is opened without them.
         """
-        name = project or DEFAULT_PROJECT
-
-        def archived_meanwhile() -> bool:
-            return name != DEFAULT_PROJECT and not self._paths().project_dir(name).is_dir()
-
-        try:
-            if await self._read(archived_meanwhile):
-                # A commission of a project that was idle long is taken up
-                # again at the moment the project is archived: the project
-                # is brought back, or the task agent would start without
-                # its rules and its index.
-                await self._write(lambda: self._revive(name))
-        except (OSError, ValueError):
-            logger.warning("a project of the task agent space could not be brought back", exc_info=True)
-
-        try:
-            rendered, _shown, _overflow = await self._read(
-                lambda: self._compose_brief_blocking(project, rules_only=rules_only)
-            )
-            return rendered
-        except (OSError, ValueError):
-            logger.warning("the task agent space could not be read for a task agent's instructions", exc_info=True)
-            return ""
+        rendered, _fp = await self._brief_with_fingerprint_impl(project, rules_only=rules_only)
+        return rendered
 
     async def prefetch_overflow(
         self,
@@ -3456,10 +3551,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
     ) -> tuple[str, list[str]]:
         """Return a zero-LLM lexical prefetch block for relevant active entries outside the brief index window.
 
-        Only active entries that did not fit into the rendered brief's index
-        windows (accounting for usage-based promotion and total brief shrinkage)
-        are candidates. Returns ``(rendered_text, prefetched_keys)`` where each
-        key is ``"<scope>:<entry_id>"`` for session-level dedup.
+        Only active entries that were listed in the layer index and actually
+        overflowed the rendered brief's index windows (accounting for
+        usage-based promotion and total brief shrinkage) are candidates. Returns
+        ``(rendered_text, prefetched_keys)`` where each key is
+        ``"<scope>:<entry_id>"`` for session-level dedup.
         """
         from config.nekopower_settings import (
             SPACE_PREFETCH_ENTRY_MAX_TOKENS,
@@ -3479,43 +3575,50 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
         def collect() -> tuple[str, list[str]]:
             paths = self._paths()
-            _brief_text, shown_by_scope, overflowed_by_scope = self._compose_brief_blocking(
+            _brief_text, _shown_by_scope, overflowed_by_scope, _fp = self._compose_brief_blocking(
                 project, rules_only=False
             )
-            candidates: list[tuple[float, str, Path, Entry]] = []
+            candidates: list[tuple[float, str, Path, str | None, Entry]] = []
             for scope_project in (None, name):
-                if not overflowed_by_scope.get(scope_project, False):
+                overflow_ids = overflowed_by_scope.get(scope_project)
+                if not overflow_ids:
                     # Entire index fits in the rendered system prompt brief; nothing overflowed.
                     continue
-                shown_ids = shown_by_scope.get(scope_project, set())
                 mem_dir = paths.memory_dir(scope_project)
                 scope_key = self._usage_key(scope_project)
-                for entry in self._entries(mem_dir, scope_project, with_content=True):
-                    if entry.status != ENTRY_ACTIVE:
+                for entry_id in sorted(overflow_ids):
+                    dedup_key = f"{scope_key}:{entry_id}"
+                    if dedup_key in excluded or entry_id in excluded:
                         continue
-                    if entry.id in shown_ids:
+                    try:
+                        safe_id = safe_segment(entry_id)
+                    except ValueError:
                         continue
-                    dedup_key = f"{scope_key}:{entry.id}"
-                    if dedup_key in excluded or entry.id in excluded:
+                    path = mem_dir / f"{safe_id}.md"
+                    entry = self._entry_from(path, scope_project, with_content=False)
+                    if entry is None or entry.status != ENTRY_ACTIVE:
                         continue
                     haystack = f"{entry.title} {entry.description}".strip()
                     score = max(similarity(text_query, entry.title), similarity(text_query, haystack))
                     if score >= SPACE_PREFETCH_MIN_SIMILARITY:
-                        candidates.append((score, dedup_key, mem_dir / f"{entry.id}.md", entry))
+                        candidates.append((score, dedup_key, path, scope_project, entry))
             if not candidates:
                 return "", []
-            candidates.sort(key=lambda item: (item[0], item[3].updated), reverse=True)
+            candidates.sort(key=lambda item: (item[0], item[4].updated), reverse=True)
             blocks: list[str] = []
             picked_keys: list[str] = []
             used = count_tokens(texts.SPACE_PREFETCH_HEADER) + 2
-            for _score, dedup_key, path, entry in candidates:
+            for _score, dedup_key, path, scope_project, _meta_entry in candidates:
                 if len(picked_keys) >= SPACE_PREFETCH_MAX_ENTRIES:
                     break
-                body = entry.content.strip()
+                full_entry = self._entry_from(path, scope_project, with_content=True)
+                if full_entry is None or full_entry.status != ENTRY_ACTIVE:
+                    continue
+                body = full_entry.content.strip()
                 preview = truncate_to_tokens(body, SPACE_PREFETCH_ENTRY_MAX_TOKENS)
                 if len(preview) < len(body):
                     preview = f"{preview.rstrip()}\n{texts.SPACE_PREFETCH_TRUNCATED_NOTE.format(path=path)}"
-                block = f"- [{entry.title}] ({path}, updated {entry.updated}):\n{preview}"
+                block = f"- [{full_entry.title}] ({path}, updated {full_entry.updated}):\n{preview}"
                 cost = count_tokens(block) + 2
                 if used + cost > SPACE_PREFETCH_TOTAL_MAX_TOKENS:
                     continue

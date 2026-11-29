@@ -679,7 +679,7 @@ class CallbacksMixin:
         base = self._base_instructions(
             commission, with_gateway=self._gateway is not None, template=template, roster=roster
         )
-        brief = await self._space_brief(commission, rules_only=not template.remembers)
+        brief, fp = await self._space_brief_with_fingerprint(commission, rules_only=not template.remembers)
         # Compaction summarizes away earlier overflow prefetches, so allow fresh prefetch later.
         self._prefetched_by_session.pop(kept.id, None)
         reread_managed = not await self._permissions.forbidden("managed_delivery")
@@ -691,12 +691,11 @@ class CallbacksMixin:
             "reread_outside_allowed": reread_outside,
         }
         if self._space is not None:
-            result["space_root"] = str(self._paths.space.root)
+            result["space_root"] = str(self._paths.space().root)
         if brief is None:
             result["workspace_brief_unavailable"] = True
             return result
-        if self._space is not None:
-            fp = await self._space.brief_fingerprint(commission.project)
+        if fp is not None:
             await self._record_space_marks(kept.id, fp)
         result["instructions"] = f"{base}\n\n{brief}" if brief else base
         result["workspace_brief_unavailable"] = False

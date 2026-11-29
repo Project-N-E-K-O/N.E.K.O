@@ -588,6 +588,7 @@ async def test_cron_shutdown_cancellation_does_not_restore_already_advanced_due_
     sched = CronScheduler(
         ledger, blocking_dispatch_after_handoff, clock=lambda: wall[0], monotonic=lambda: mono[0]
     )
+    sched.kick = lambda: None  # type: ignore[method-assign]
     try:
         job = await sched.create_job(
             name="Shutdown cancel after handoff",
@@ -631,6 +632,7 @@ async def test_cron_shutdown_cancellation_before_handoff_restores_one_shot_job(t
     )
     host.cron._clock = lambda: wall[0]
     host.cron._mono = lambda: mono[0]
+    host.cron.kick = lambda: None  # type: ignore[method-assign]
     try:
         due_at = wall[0] + 60.0
         one_shot = await host.create_cron_job(
@@ -668,3 +670,238 @@ async def test_cron_shutdown_cancellation_before_handoff_restores_one_shot_job(t
 
 async def _async_val(val: str) -> str:
     return val
+
+
+async def test_cron_update_expires_only_preserves_overdue_one_shot(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+
+    async def fake_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str:
+        del job, missed, manual, still_wanted
+        return "c1"
+
+    sched = CronScheduler(ledger, fake_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        due_at = wall[0] + 60.0  # 10:01
+        job = await sched.create_job(
+            name="Overdue one-shot",
+            schedule=str(due_at),
+            prompt="Catch up",
+            lanlan_name="Lan",
+            recurring=False,
+            expires_at=wall[0] + 180.0,  # 10:03
+        )
+        # Advance to 10:02 (job is overdue, still waiting offline). User extends expires_at to 11:00.
+        wall[0] += 120.0
+        mono[0] += 120.0
+        updated = await sched.update_job(job.id, expires_at=wall[0] + 3600.0)
+        assert updated is not None
+        assert updated.enabled is True
+        assert updated.next_run_at == due_at
+    finally:
+        await sched.close()
+        await ledger.close()
+
+
+async def test_cron_atomic_claim_skips_deleted_job_and_resamples_clock_per_job(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    dispatched: list[str] = []
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    target_delete: list[str] = []
+
+    async def slow_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str:
+        del missed, manual, still_wanted
+        dispatched.append(job.id)
+        # While job A dispatches, advance clock by 120s and delete job C.
+        wall[0] += 120.0
+        mono[0] += 120.0
+        if target_delete:
+            await ledger.cron_delete(target_delete.pop())
+        return f"c-{len(dispatched)}"
+
+    sched = CronScheduler(ledger, slow_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        due_at = wall[0] + 60.0  # 10:01
+        job_a = await sched.create_job(
+            name="Job A", schedule=str(due_at), prompt="A", lanlan_name="Lan", recurring=False
+        )
+        # Job B expires at 10:02 (valid at 10:01 when batch starts, expired by 10:03 when B's turn arrives).
+        job_b = await sched.create_job(
+            name="Job B",
+            schedule=str(due_at + 1.0),
+            prompt="B",
+            lanlan_name="Lan",
+            recurring=False,
+            expires_at=due_at + 60.0,
+        )
+        # Job C gets deleted while Job A is running.
+        job_c = await sched.create_job(
+            name="Job C", schedule=str(due_at + 2.0), prompt="C", lanlan_name="Lan", recurring=False
+        )
+        target_delete.append(job_c.id)
+
+        wall[0] = due_at + 5.0  # 10:01:05: A, B, C are all due.
+        mono[0] += 65.0
+        await sched.tick()
+        assert dispatched == [job_a.id]
+        b_after = await sched.get_job(job_b.id)
+        assert b_after is not None and b_after.enabled is False and b_after.last_status == "expired"
+        assert await sched.get_job(job_c.id) is None
+    finally:
+        await sched.close()
+        await ledger.close()
+
+
+def test_cron_dst_fallback_015959_does_not_double_fire_and_vixie_step_wildcard():
+    tz = _UsEasternDst()
+    # 2026-11-01 01:59:59 EDT (fold=0) right before fall-back to 01:00 EST (fold=1).
+    after_late_catchup = datetime(2026, 11, 1, 1, 59, 59, tzinfo=tz, fold=0).timestamp()
+    sched = parse_cron("30 1 * * *")
+    nxt = sched.next_after(after_late_catchup, tz=tz)
+    nxt_dt = datetime.fromtimestamp(nxt, tz=tz)
+    # Must NOT fire a second time on 2026-11-01 01:30 EST; must advance to 2026-11-02 01:30 EST.
+    assert (nxt_dt.year, nxt_dt.month, nxt_dt.day, nxt_dt.hour, nxt_dt.minute) == (2026, 11, 2, 1, 30)
+
+    # Vixie/Cronie rule: "*/2" starts with '*' so DOM is wildcard -> AND with DOW (MON).
+    step_and_mon = parse_cron("0 9 */2 * MON")
+    assert step_and_mon.dom_wildcard is True
+    assert step_and_mon.matches_day(2026, 6, 3) is False  # Wednesday June 3 must NOT match!
+    assert step_and_mon.matches_day(2026, 6, 1) is True   # Monday June 1 (1 in */2 and MON) matches!
+
+
+async def test_cron_start_outside_loop_then_dispatch_kicks_and_live_session_dispatch(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    llm = ScriptedLLM([[call("report", {"status": "ready", "summary": "ran in live session"}), finish("tool_calls")]])
+    host = make_host(
+        tmp_path,
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    host.cron._clock = lambda: wall[0]
+    host.cron._mono = lambda: mono[0]
+    try:
+        # Simulate start() having been called before any event loop existed.
+        host._used = True
+        host._cron_kicked = False
+        host._first_use()
+        assert host._cron_kicked is True
+        assert host.cron._task is not None
+
+        # Create a real live session and bind a cron job to it -> session_alive(session) must succeed!
+        sess = await host.ledger.create_session(lanlan_name="Lan", name="cron-sess", kind="single")
+        job = await host.create_cron_job(
+            name="Bound job",
+            schedule="* * * * *",
+            prompt="Check live session",
+            lanlan_name="Lan",
+            session_id=sess.id,
+            jitter_seconds=0.0,
+        )
+        res = await host.run_cron_job_now(job.id)
+        assert res is not None and res["status"] == "dispatched" and res["commission_id"]
+        comm = await wait_status(host, res["commission_id"], "done")
+        assert comm.session_id == sess.id
+    finally:
+        await host.shutdown()
+
+
+async def test_cron_cancellation_after_handoff_restores_when_shielded_launch_aborts(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    in_start = asyncio.Event()
+    release_start = asyncio.Event()
+
+    llm = ScriptedLLM([[call("report", {"status": "ready", "summary": "never"}), finish("tool_calls")]])
+    host = make_host(
+        tmp_path,
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    host.cron._clock = lambda: wall[0]
+    host.cron._mono = lambda: mono[0]
+    host.cron.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        due_at = wall[0] + 60.0
+        one_shot = await host.create_cron_job(
+            name="Abortable one-shot",
+            schedule=str(due_at),
+            prompt="Check abort restore",
+            lanlan_name="Lan",
+            recurring=False,
+        )
+        orig_start = host.task_agents._start
+
+        async def slow_start(commission_id: str, **kwargs: Any) -> bool:
+            in_start.set()
+            await release_start.wait()
+            # Simulate still_wanted() returning False inside _start before runtime launch.
+            sw = kwargs.get("still_wanted")
+            if sw is not None and not sw():
+                host.task_agents._discard(commission_id)
+                return False
+            return await orig_start(commission_id, **kwargs)
+
+        host.task_agents._start = slow_start  # type: ignore[method-assign]
+        wall[0] += 65.0
+        mono[0] += 65.0
+        tick_task = asyncio.create_task(host.cron.tick())
+        await in_start.wait()
+        # Hold/invalidate and cancel tick_task AFTER handoff to shielded _launch, then let _launch abort.
+        host.cron.hold()
+        tick_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick_task
+        release_start.set()
+        await asyncio.gather(*list(host.task_agents._starting), return_exceptions=True)
+
+        restored = await host.cron.get_job(one_shot.id)
+        assert restored is not None and restored.enabled is True and restored.next_run_at == due_at
+    finally:
+        release_start.set()
+        await host.shutdown()
+
+
+async def test_cron_console_rejects_huge_int_overflow_and_archive_confirm(tmp_path):
+    from fastapi import FastAPI
+    from fastapi.testclient import TestClient
+
+    from app.agent_server.api_console import TOKEN_HEADER, build_console_router
+
+    host = make_host(
+        tmp_path,
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: ScriptedLLM([])),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    app = FastAPI()
+    app.include_router(build_console_router(lambda: _async_val(host), token=lambda: "tok"))
+    try:
+        with TestClient(app) as client:
+            headers = {TOKEN_HEADER: "tok"}
+            huge = 10**400
+            r_create = client.post(
+                "/console/cron/jobs",
+                headers=headers,
+                json={"name": "Bad num", "schedule": "* * * * *", "prompt": "Hi", "expires_at": huge},
+            )
+            assert r_create.status_code == 400
+            assert r_create.json()["detail"]["field"] == "expires_at"
+
+            r_arch = client.post(
+                "/console/space/entries/some-id/confirm",
+                headers=headers,
+                json={"project": "proj", "archive_year": "2025"},
+            )
+            assert r_arch.status_code == 400
+    finally:
+        await host.shutdown()

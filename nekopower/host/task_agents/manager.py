@@ -488,8 +488,15 @@ class TaskAgentManager(
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}
         # Commissions that ingested external untrusted input in this process (for space taint checks).
         self._tainted_commissions: set[str] = set()
+        # In-flight external tool calls per commission (taint is applied on non-error tool_end).
+        self._pending_external_calls: dict[str, dict[str, tuple[str, str]]] = {}
+        # Nonces of tainted ask-answers awaiting receive_answer authorization before tainting recipient.
+        self._tainted_answer_nonces: set[str] = set()
         # Space overflow entry keys already prefetched per session to avoid cross-commission repeats.
         self._prefetched_by_session: dict[str, set[str]] = {}
+        # Space brief fingerprints and prefetched keys awaiting runtime acceptance of their prompt.
+        self._pending_space_fp: dict[str, tuple[int, dict[str, Any]]] = {}
+        self._pending_prefetched: dict[str, tuple[int, list[str]]] = {}
         self._events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
         self._closed = False
@@ -924,6 +931,7 @@ class TaskAgentManager(
         wait: bool = True,
         still_wanted: Callable[[], bool] | None = None,
         on_handoff: Callable[[], None] | None = None,
+        on_launch_result: Callable[[bool], Awaitable[None]] | None = None,
     ) -> bool:
         """Hand a commission to a task agent: now if a place is free, else when one is.
 
@@ -1048,8 +1056,16 @@ class TaskAgentManager(
         if on_handoff is not None:
             on_handoff()
         if commission.source in ("ask", "cron") and still_wanted is not None:
-            return await asyncio.shield(self._spawn(self._launch(commission.id, still_wanted=still_wanted)))
-        await asyncio.shield(self._spawn(self._launch(commission.id)))
+            return await asyncio.shield(
+                self._spawn(
+                    self._launch(
+                        commission.id,
+                        still_wanted=still_wanted,
+                        on_launch_result=on_launch_result,
+                    )
+                )
+            )
+        await asyncio.shield(self._spawn(self._launch(commission.id, on_launch_result=on_launch_result)))
         return True
 
     def _spawn(self, work: Awaitable[Any]) -> asyncio.Task[Any]:
@@ -1442,14 +1458,27 @@ class TaskAgentManager(
         return bool((await self._template_of(kept)).changes_files)
 
     async def _launch(
-        self, commission_id: str, *, prompt: str | None = None, still_wanted: Callable[[], bool] | None = None
+        self,
+        commission_id: str,
+        *,
+        prompt: str | None = None,
+        still_wanted: Callable[[], bool] | None = None,
+        on_launch_result: Callable[[bool], Awaitable[None]] | None = None,
     ) -> bool:
         """Start a commission whose place is taken; a place it leaves unused goes to the queue."""
-        with call_audit.commission_entry():
-            started = await self._start(commission_id, prompt=prompt, still_wanted=still_wanted)
-        if not started:
-            await self._start_next()
-        return started
+        started = False
+        try:
+            with call_audit.commission_entry():
+                started = await self._start(commission_id, prompt=prompt, still_wanted=still_wanted)
+            if not started:
+                await self._start_next()
+            return started
+        finally:
+            if on_launch_result is not None:
+                try:
+                    await asyncio.shield(on_launch_result(started))
+                except Exception:  # noqa: BLE001 - finalizer never masks launch outcome
+                    logger.warning("launch result callback failed for %s", commission_id, exc_info=True)
 
     async def _start(
         self, commission_id: str, *, prompt: str | None = None, still_wanted: Callable[[], bool] | None = None
@@ -1481,13 +1510,16 @@ class TaskAgentManager(
             )
 
         brief_loaded = False
+        loaded_space_fp: dict[str, Any] | None = None
 
         async def open_if_authorized(runtime, spec) -> bool:
-            nonlocal brief_loaded
+            nonlocal brief_loaded, loaded_space_fp
             # A preset without memory is told nothing that was noted before:
             # it works with what it is handed. The user's rules it is told
             # like any other; they are no memory, and it may run commands.
-            brief = await self._space_brief(commission, receiving, rules_only=not template.remembers)
+            brief, loaded_space_fp = await self._space_brief_with_fingerprint(
+                commission, receiving, rules_only=not template.remembers
+            )
             if self._closed or self._sessions.get(commission_id) is not session:
                 return False
             if session.closing or (session.stands is not None and session.stands.status in ENDED_STATUSES):
@@ -1499,6 +1531,7 @@ class TaskAgentManager(
                 return False
             if brief is None:
                 brief_loaded = False
+                loaded_space_fp = None
                 spec = spec.model_copy(update={"workspace_brief_unavailable": True})
             else:
                 brief_loaded = True
@@ -1897,13 +1930,40 @@ class TaskAgentManager(
                 # what it is told now.
                 return prompt is None or not opened or begun_in != runtime_name or not at_it
 
+            # Authorize space_brief and open the runtime session BEFORE preparing
+            # space update notices or overflow prefetches so a denied or
+            # unavailable brief can never leak space entries into the opening.
+            if not await open_if_authorized(runtime, spec):
+                return False
+            if runtime_name == RUNTIME_DSH and session.session_id not in runtime.session_ids:
+                # dsh was made ready and still opened no session. It says
+                # why in an event, which is on its way and is where the
+                # reason is recorded (``_on_error``). dsh does not hold the
+                # commission, so the built-in runtime takes it here and now,
+                # as when dsh could not be made ready (starting over, should
+                # dsh have a session of it from before): the user is not
+                # left with a failed commission to hand in again.
+                session.dsh_refused = True
+                session.opened_in_runtime = False
+                runtime_name, runtime = RUNTIME_BUILTIN, self._runtimes.builtin()
+                session.runtime, session.runtime_name = runtime, runtime_name
+                await self._ledger.update(commission.id, runtime=runtime_name)
+                await self._ledger.update_session(session.session_id, runtime=runtime_name)
+                if not await open_if_authorized(runtime, spec):
+                    return False
+            if runtime_name == RUNTIME_DSH and begun_in == RUNTIME_DSH and not runtime.resumed(session.session_id):
+                # dsh is noted to have the session, and could not take it up
+                # (its log is gone, say): it began a new one, in which
+                # nothing was said. So the commission is opened there as in
+                # a session that holds nothing, with what it is and, when
+                # it follows another up, what came of that one.
+                begun_in = None
+
             # With each of them, what the repository it works in keeps for
             # agents: looked for once, where the session works. Not looked
-            # for when none of them will be said, which is known here for
-            # the built-in runtime only: dsh may yet not take the session
-            # up, and the commission is opened after all.
-            unsaid = runtime_name == RUNTIME_BUILTIN and not opens_in(RUNTIME_BUILTIN)
-            documents = "" if unsaid else await self._repository_documents(workdir, session_path)
+            # for when the commission is not opened in this runtime.
+            opens_now = opens_in(runtime_name)
+            documents = "" if not opens_now else await self._repository_documents(workdir, session_path)
             if session.cleared_before:
                 self._prefetched_by_session.pop(session.session_id, None)
             reused_snapshot = (
@@ -1911,18 +1971,26 @@ class TaskAgentManager(
                 and not session.cleared_before
                 and not (now_as and last_as and now_as != last_as)
             )
-            space_updates, space_fp = (
-                ("", await self._space.brief_fingerprint(commission.project) if self._space is not None else None)
-                if unsaid
-                else await self._space_updates_notice(
-                    commission, kept, rules_only=not template.remembers, reused=reused_snapshot
+            if brief_loaded:
+                if reused_snapshot:
+                    space_updates, updates_fp = (
+                        ("", loaded_space_fp)
+                        if not opens_now
+                        else await self._space_updates_notice(
+                            commission, kept, rules_only=not template.remembers, reused=True
+                        )
+                    )
+                    space_fp = updates_fp if updates_fp is not None else loaded_space_fp
+                else:
+                    space_updates, space_fp = "", loaded_space_fp
+                space_prefetch, prefetched_keys = (
+                    ("", [])
+                    if not opens_now
+                    else await self._space_prefetch(commission, session.session_id, remembers=bool(template.remembers))
                 )
-            )
-            space_prefetch, prefetched_keys = (
-                ("", [])
-                if unsaid
-                else await self._space_prefetch(commission, session.session_id, remembers=bool(template.remembers))
-            )
+            else:
+                space_updates, space_fp = "", None
+                space_prefetch, prefetched_keys = "", []
             # Once, for whichever wording is said: what it says of copies of
             # the session is what is put on record as told (``_note_opened``).
             try:
@@ -1982,33 +2050,6 @@ class TaskAgentManager(
                 return [*parts, *notes], opens
 
             text, opens = first_message(runtime_name)
-            if not await open_if_authorized(runtime, spec):
-                return False
-            if runtime_name == RUNTIME_DSH and session.session_id not in runtime.session_ids:
-                # dsh was made ready and still opened no session. It says
-                # why in an event, which is on its way and is where the
-                # reason is recorded (``_on_error``). dsh does not hold the
-                # commission, so the built-in runtime takes it here and now,
-                # as when dsh could not be made ready (starting over, should
-                # dsh have a session of it from before): the user is not
-                # left with a failed commission to hand in again.
-                session.dsh_refused = True
-                session.opened_in_runtime = False
-                runtime_name, runtime = RUNTIME_BUILTIN, self._runtimes.builtin()
-                session.runtime, session.runtime_name = runtime, runtime_name
-                text, opens = first_message(runtime_name)
-                await self._ledger.update(commission.id, runtime=runtime_name)
-                await self._ledger.update_session(session.session_id, runtime=runtime_name)
-                if not await open_if_authorized(runtime, spec):
-                    return False
-            if runtime_name == RUNTIME_DSH and begun_in == RUNTIME_DSH and not runtime.resumed(session.session_id):
-                # dsh is noted to have the session, and could not take it up
-                # (its log is gone, say): it began a new one, in which
-                # nothing was said. So the commission is opened there as in
-                # a session that holds nothing, with what it is and, when
-                # it follows another up, what came of that one.
-                begun_in = None
-                text, opens = first_message(runtime_name)
 
             async def stopped_meanwhile() -> bool:
                 current = await self._ledger.get(commission.id)
@@ -2103,17 +2144,21 @@ class TaskAgentManager(
                         continue
                     said_first = opens and not opened and commission.source not in ("session", "ask", "cron")
                     nobody = not said_first and all(isinstance(piece, (_Handed, _Unsaid, _Found)) for piece in session.carried)
+                    next_input = session.sent + 1
                     if told_as:
                         # On record as started under this preset once the session took the
                         # message, which tells it of the change (``_note_opened``).
-                        session.started_as, session.started_as_with = now_as, session.sent + 1
+                        session.started_as, session.started_as_with = now_as, next_input
+                    # Stage brief marks and prefetched keys against the prompt input number
+                    # so they commit only after the runtime accepts the message (and are
+                    # discarded if the runtime refuses it via error(command="prompt")).
+                    if space_fp is not None and brief_loaded and (opens or not reused_snapshot):
+                        self._pending_space_fp[commission.id] = (next_input, space_fp)
+                    if opens and prefetched_keys:
+                        self._pending_prefetched[commission.id] = (next_input, list(prefetched_keys))
                     # (Not sent, the start fails and nothing of it is taken: it is told with the next.)
                     await self._send_text(runtime, session, "prompt", render(text), opening=opens, wakes=riding, human=not nobody)
                 break
-            if space_fp is not None and brief_loaded and (opens or not reused_snapshot):
-                await self._record_space_marks(session.session_id, space_fp)
-            if opens and prefetched_keys:
-                self._prefetched_by_session.setdefault(session.session_id, set()).update(prefetched_keys)
             session.ready = True
             # What was passed on while the session was being set up. Like the
             # prompt, it is the user's until the run is seen at work.
@@ -2439,14 +2484,24 @@ class TaskAgentManager(
             def render(texts: list[str], *, steer: bool = False) -> str:
                 if not live():
                     return withheld(texts, unavailable)  # The unsubmitted receipt stays cancelled.
+                matched_taint = [
+                    nonce
+                    for nonce in list(self._tainted_answer_nonces)
+                    if any(isinstance(part, _Unsaid) and nonce in part for part in texts)
+                ]
                 if (
                     decision.allow and self._permissions.grant_active(grant)
                     and all(part.recipient == owner for part in texts if isinstance(part, _Unsaid))
                 ):
                     record.status = "running"  # The runtime's taken or refusal event settles the row.
                     session.answer_receipts[session.sent + 1] = (record, texts[0] if steer else None)
+                    if matched_taint:
+                        self._tainted_answer_nonces.difference_update(matched_taint)
+                        self._tainted_commissions.add(owner)
                     return "\n\n".join(texts)
                 record.status = "denied"
+                if matched_taint:
+                    self._tainted_answer_nonces.difference_update(matched_taint)
                 if not decision.allow and decision.reason != DENIED_BY_SETTINGS:
                     return withheld(texts, unavailable)
                 return withheld(texts)
@@ -2609,6 +2664,9 @@ class TaskAgentManager(
         self._handed_said.pop(commission_id, None)
         self._drop_search_ruling(commission_id)
         self._open_rulings.pop(commission_id, None)
+        self._pending_space_fp.pop(commission_id, None)
+        self._pending_prefetched.pop(commission_id, None)
+        self._pending_external_calls.pop(commission_id, None)
         if self._gateway is not None:
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)
@@ -2707,6 +2765,7 @@ class TaskAgentManager(
             self._side_said.pop(commission.id, None)
         if commission.status in ("done", "cancelled"):
             self._tainted_commissions.discard(commission.id)
+            self._pending_external_calls.pop(commission.id, None)
         if (
             commission.status in ENDED_STATUSES
             and previous not in ENDED_STATUSES
@@ -2971,6 +3030,11 @@ class TaskAgentManager(
             # Out of the count from here on, likewise: stopped at a write
             # below as the host shuts down, what the runtime says next to
             # be taken would be taken for the text it refused.
+            if event.get("command") in ("prompt", "steer", "follow_up") and session.sent > 0:
+                serial = _number(event.get("serial"))
+                refused_num = session.numbered.get(serial) if serial is not None else session.sent
+                if refused_num is not None:
+                    self._withdraw_pending_space(session.commission_id, refused_num)
             refused_answer = _refused_answer(session, event)
             refused = _refusal(session, event)
             if refused_answer is not None:
@@ -2989,13 +3053,34 @@ class TaskAgentManager(
                     and not target_name.startswith(("enable_capability", "capability_search", "desktop_"))
                 )
             ):
+                call_id = str(event.get("tool_call_id") or "")
+                self._pending_external_calls.setdefault(session.commission_id, {})[call_id] = (
+                    tool_name,
+                    target_name,
+                )
+        if kind == "tool_end":
+            pending_ext = self._pending_external_calls.get(session.commission_id)
+            call_id = str(event.get("tool_call_id") or "")
+            matched_ext = pending_ext.pop(call_id, None) if pending_ext is not None else None
+            if matched_ext is None and pending_ext is not None and not call_id:
+                tool_name = str(event.get("tool_name") or "")
+                for key_id, pair in list(pending_ext.items()):
+                    if pair[0] == tool_name:
+                        matched_ext = pending_ext.pop(key_id)
+                        break
+            if pending_ext is not None and not pending_ext:
+                self._pending_external_calls.pop(session.commission_id, None)
+            if matched_ext is not None and not event.get("is_error"):
                 self._tainted_commissions.add(session.commission_id)
-        if kind == "tool_end" and session.control_calls:
-            self._finish_control_event(session, event)
+            if session.control_calls:
+                self._finish_control_event(session, event)
         if session.untaken_answer is not None and _shows_work_taken(event, session.sent):
             session.untaken_answer = None
         if kind == "taken":
             await self._on_taken(session, event)
+            taken_num = _number(event.get("inputs"))
+            if taken_num is not None:
+                await self._note_space_delivered(session, number=taken_num)
             return
         # A dsh device-view acknowledgement comes from a model step for this
         # commission. It can precede usage on a long opening prompt. Idle
@@ -3095,6 +3180,35 @@ class TaskAgentManager(
             self._idle_compact_failures.pop(session.session_id, None)
             await self._ledger.update_session(session.session_id, compacted_at=self._ledger._clock())
 
+    def _withdraw_pending_space(self, commission_id: str, refused_num: int) -> None:
+        """Drop or shift staged space marks/prefetches when a sent message is refused."""
+        staged_fp = self._pending_space_fp.get(commission_id)
+        if staged_fp is not None:
+            num, fp = staged_fp
+            if num == refused_num:
+                self._pending_space_fp.pop(commission_id, None)
+            elif num > refused_num:
+                self._pending_space_fp[commission_id] = (num - 1, fp)
+        staged_pre = self._pending_prefetched.get(commission_id)
+        if staged_pre is not None:
+            num, keys = staged_pre
+            if num == refused_num:
+                self._pending_prefetched.pop(commission_id, None)
+            elif num > refused_num:
+                self._pending_prefetched[commission_id] = (num - 1, keys)
+
+    async def _note_space_delivered(self, session: _Session, *, number: int | None = None) -> None:
+        """Commit staged space marks and prefetched keys once the runtime accepts their message."""
+        staged_fp = self._pending_space_fp.get(session.commission_id)
+        if staged_fp is not None and (number is None or number >= staged_fp[0]):
+            self._pending_space_fp.pop(session.commission_id, None)
+            await self._record_space_marks(session.session_id, staged_fp[1])
+        staged_pre = self._pending_prefetched.get(session.commission_id)
+        if staged_pre is not None and (number is None or number >= staged_pre[0]):
+            self._pending_prefetched.pop(session.commission_id, None)
+            if staged_pre[1]:
+                self._prefetched_by_session.setdefault(session.session_id, set()).update(staged_pre[1])
+
     async def _note_opened(self, session: _Session) -> None:
         """Put on record that a commission's opening message is in its session.
 
@@ -3103,6 +3217,7 @@ class TaskAgentManager(
         one whose start failed before that is.
         """
         await self._note_started_as(session)
+        await self._note_space_delivered(session)
         if not session.opening_sent:
             return
         session.opening_sent = False
@@ -3993,16 +4108,23 @@ class TaskAgentManager(
                 delivery_mode=delivery,
                 visibility=[] if quiet else None,
             )
+        # Capture external taint before transition notifies _on_commission_change
+        # (which clears the child's own taint entry on done/cancelled).
+        child_tainted = commission_id in self._tainted_commissions
         # (Nothing is awaited between ``unless`` and here.)
         with self._nothing_more_said(commission_id) if hold else contextlib.nullcontext():
             moved = await self._reporter.transition(commission_id, target, reason=reason, report=report, **values)
         if not moved.applied or moved.commission is None:
             return False
         if moved.commission.parent_id is not None:
-            await self._tell_parent(moved.commission, _STATUS_TO_REPORT.get(target, target), text)
+            await self._tell_parent(
+                moved.commission, _STATUS_TO_REPORT.get(target, target), text, child_tainted=child_tainted
+            )
         return True
 
-    async def _tell_parent(self, commission: Commission, status: str, text: str) -> None:
+    async def _tell_parent(
+        self, commission: Commission, status: str, text: str, *, child_tainted: bool = False
+    ) -> None:
         from pathlib import Path
         import secrets
 
@@ -4139,34 +4261,52 @@ class TaskAgentManager(
             # A landing is putting the parent down as done this moment: looked at again once
             # that is written, as what the user says to it is (``tell``).
             await self._landing_end_written(parent_id)
-            await self._tell_parent(commission, status, text)
+            await self._tell_parent(commission, status, text, child_tainted=child_tainted)
             return
+        if commission.source == "ask" and child_tainted:
+            # Ask answers require receive_answer authorization at render time; taint
+            # the recipient only if and when _answer_delivery authorizes the envelope.
+            if len(self._tainted_answer_nonces) >= 512:
+                self._tainted_answer_nonces.pop()
+            self._tainted_answer_nonces.add(nonce)
+        propagate_direct = child_tainted and commission.source != "ask"
         parent = self._sessions.get(parent_id)
         if parent is None:
-            await self._wake_closed_parent(parent_id, message)
+            if await self._wake_closed_parent(parent_id, message):
+                if propagate_direct:
+                    self._tainted_commissions.add(parent_id)
+            elif commission.source == "ask" and child_tainted:
+                self._tainted_answer_nonces.discard(nonce)
             return
         if not parent.ready:
             # Its session is being started (taken up again by an earlier
             # result, say): this one follows its first work.
             self._notes.setdefault(parent_id, []).append(message)
+            if propagate_direct:
+                self._tainted_commissions.add(parent_id)
             return
         runtime = self._runtime_of(parent)
         if runtime is None:
+            if commission.source == "ask" and child_tainted:
+                self._tainted_answer_nonces.discard(nonce)
             return
         # Before the parent's next model request, so a parent that waits for
         # its task agents sees the result as soon as it looks; an idle parent is
         # started by it.
-        if not await self._send_text(runtime, parent, "steer", message):
-            await self._wake_closed_parent(parent_id, message)
+        if await self._send_text(runtime, parent, "steer", message):
+            if propagate_direct:
+                self._tainted_commissions.add(parent_id)
+        elif await self._wake_closed_parent(parent_id, message) and propagate_direct:
+            self._tainted_commissions.add(parent_id)
 
-    async def _wake_closed_parent(self, parent_id: str, message: str) -> None:
+    async def _wake_closed_parent(self, parent_id: str, message: str) -> bool:
         """Take up again a working parent whose idle session was closed, a child's result its next work.
 
         A parent that ended its run while its task agents worked is idle, and an
         idle runtime closes idle sessions after a while. The result then
         queues it to be started again where its transcript ends.
         """
-        await self._wake_working(
+        return await self._wake_working(
             parent_id, message, reason="its idle session was closed; a result takes it up again"
         )
 

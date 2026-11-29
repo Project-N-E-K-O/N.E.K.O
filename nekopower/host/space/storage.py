@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import math
 import time
 
 from collections.abc import Callable
@@ -505,19 +506,46 @@ class StorageMixin:
         return "" if project is None else project
 
     @staticmethod
-    def _usage_in(path: Path) -> dict[str, dict[str, dict[str, Any]]]:
+    def _usage_in(path: Path, *, strict_io: bool = False) -> dict[str, dict[str, dict[str, Any]]]:
         """Return the usage map ``{scope_key: {entry_id: {reads, last_read_at, last_commission_id}}}``.
 
-        ``usage.json`` is derived telemetry: missing or unreadable files degrade
-        silently to an empty map without blocking reads.
+        ``usage.json`` is derived telemetry: display paths degrade silently to an
+        empty map on read errors, whereas update paths pass ``strict_io=True`` so
+        transient non-``FileNotFoundError`` I/O failures abort instead of
+        overwriting existing usage counts with an empty table.
         """
         try:
             raw = json.loads(path.read_text(encoding="utf-8-sig"))
-        except (OSError, ValueError):
+        except FileNotFoundError:
+            return {}
+        except ValueError:
+            return {}
+        except OSError:
+            if strict_io:
+                raise
             return {}
         entries = raw.get("entries") if isinstance(raw, dict) else None
         if not isinstance(entries, dict):
             return {}
+
+        def safe_int(val: Any) -> int:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                return 0
+            try:
+                num = float(val)
+            except (TypeError, ValueError, OverflowError):
+                return 0
+            return int(num) if math.isfinite(num) and num >= 0 else 0
+
+        def safe_float(val: Any) -> float:
+            if isinstance(val, bool) or not isinstance(val, (int, float)):
+                return 0.0
+            try:
+                num = float(val)
+            except (TypeError, ValueError, OverflowError):
+                return 0.0
+            return num if math.isfinite(num) and num >= 0.0 else 0.0
+
         out: dict[str, dict[str, dict[str, Any]]] = {}
         for scope_key, bucket in entries.items():
             if not isinstance(scope_key, str) or not isinstance(bucket, dict):
@@ -526,13 +554,9 @@ class StorageMixin:
             for entry_id, item in bucket.items():
                 if not isinstance(entry_id, str) or not isinstance(item, dict):
                     continue
-                reads = item.get("reads")
-                last_at = item.get("last_read_at")
                 cleaned[entry_id] = {
-                    "reads": int(reads) if isinstance(reads, (int, float)) and not isinstance(reads, bool) else 0,
-                    "last_read_at": (
-                        float(last_at) if isinstance(last_at, (int, float)) and not isinstance(last_at, bool) else 0.0
-                    ),
+                    "reads": safe_int(item.get("reads")),
+                    "last_read_at": safe_float(item.get("last_read_at")),
                     "last_commission_id": str(item.get("last_commission_id") or ""),
                 }
             if cleaned:
@@ -582,7 +606,7 @@ class StorageMixin:
             project, entry_id = located
             scope_key = self._usage_key(project)
             path = self._paths().usage_file()
-            data = self._usage_in(path)
+            data = self._usage_in(path, strict_io=True)
             bucket = data.setdefault(scope_key, {})
             prev = bucket.get(entry_id) or {}
             reads = int(prev.get("reads") or 0) + 1
@@ -602,6 +626,45 @@ class StorageMixin:
             logger.debug("recording space entry read failed", exc_info=True)
             return False
 
+    @staticmethod
+    def _fingerprint_from_texts(
+        paths: SpacePaths,
+        name: str,
+        g_rules: str,
+        p_rules: str,
+        g_index: str,
+        p_index: str,
+    ) -> dict[str, Any]:
+        """Compute unambiguous content marks from already-read rules and index texts."""
+        global_rules_path = paths.rules(None)
+        project_rules_path = paths.rules(name)
+        global_index_path = paths.index(None)
+        project_index_path = paths.index(name)
+        g_rules_s = g_rules.strip()
+        p_rules_s = p_rules.strip()
+        g_index_s = g_index.strip()
+        p_index_s = p_index.strip()
+        rules_mark = _text_mark(json.dumps([g_rules_s, p_rules_s], ensure_ascii=False)) if (g_rules_s or p_rules_s) else ""
+        index_mark = _text_mark(json.dumps([g_index_s, p_index_s], ensure_ascii=False)) if (g_index_s or p_index_s) else ""
+        rules_paths = [
+            str(p)
+            for p, content in ((global_rules_path, g_rules_s), (project_rules_path, p_rules_s))
+            if content
+        ]
+        index_paths = [
+            str(p)
+            for p, content in ((global_index_path, g_index_s), (project_index_path, p_index_s))
+            if content
+        ]
+        combined = _text_mark(json.dumps([rules_mark, index_mark], ensure_ascii=False)) if (rules_mark or index_mark) else ""
+        return {
+            "fingerprint": combined,
+            "rules_mark": rules_mark,
+            "index_mark": index_mark,
+            "rules_paths": rules_paths,
+            "index_paths": index_paths,
+        }
+
     async def brief_fingerprint(self, project: str | None) -> dict[str, Any]:
         """Return lightweight content marks for the rules and indexes shown in ``brief()``.
 
@@ -612,34 +675,14 @@ class StorageMixin:
 
         def work() -> dict[str, Any]:
             paths = self._paths()
-            global_rules_path = paths.rules(None)
-            project_rules_path = paths.rules(name)
-            global_index_path = paths.index(None)
-            project_index_path = paths.index(name)
-            g_rules = (self._read_text(global_rules_path) or "").strip()
-            p_rules = (self._read_text(project_rules_path) or "").strip()
-            g_index = (self._read_text(global_index_path) or "").strip()
-            p_index = (self._read_text(project_index_path) or "").strip()
-            rules_mark = _text_mark(f"{g_rules}\n---\n{p_rules}") if (g_rules or p_rules) else ""
-            index_mark = _text_mark(f"{g_index}\n---\n{p_index}") if (g_index or p_index) else ""
-            rules_paths = [
-                str(p)
-                for p, content in ((global_rules_path, g_rules), (project_rules_path, p_rules))
-                if content
-            ]
-            index_paths = [
-                str(p)
-                for p, content in ((global_index_path, g_index), (project_index_path, p_index))
-                if content
-            ]
-            combined = _text_mark(f"{rules_mark}|{index_mark}") if (rules_mark or index_mark) else ""
-            return {
-                "fingerprint": combined,
-                "rules_mark": rules_mark,
-                "index_mark": index_mark,
-                "rules_paths": rules_paths,
-                "index_paths": index_paths,
-            }
+            return self._fingerprint_from_texts(
+                paths,
+                name,
+                self._read_text(paths.rules(None)) or "",
+                self._read_text(paths.rules(name)) or "",
+                self._read_text(paths.index(None)) or "",
+                self._read_text(paths.index(name)) or "",
+            )
 
         try:
             return await self._read(work)

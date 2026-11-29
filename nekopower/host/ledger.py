@@ -4909,13 +4909,17 @@ class Ledger:
 
     # -- cron jobs --------------------------------------------------------
 
-    async def cron_create(self, **values: Any) -> CronJob:
-        """Persist a new scheduled cron job."""
+    async def cron_create(self, *, max_jobs: int | None = None, **values: Any) -> CronJob:
+        """Persist a new scheduled cron job, optionally enforcing ``max_jobs`` atomically."""
         unknown = set(values) - set(_CRON_COLUMNS)
         if unknown:
             raise ValueError(f"unknown cron job fields: {sorted(unknown)}")
 
         def work(conn: sqlite3.Connection) -> CronJob:
+            if max_jobs is not None:
+                count_row = conn.execute("SELECT COUNT(*) AS n FROM cron_jobs").fetchone()
+                if count_row is not None and int(count_row["n"]) >= max_jobs:
+                    raise ValueError("too_many_jobs")
             now = self._clock()
             row: dict[str, Any] = {name: None for name in _CRON_COLUMNS}
             row.update(
@@ -5010,6 +5014,76 @@ class Ledger:
                 [*updates.values(), job_id],
             )
             return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
+
+        return await self.run(work)
+
+    async def cron_claim(
+        self,
+        job_id: str,
+        *,
+        expected_next_run_at: float | None,
+        expected_updated_at: float,
+        **changes: Any,
+    ) -> CronJob | None:
+        """Atomically claim and update an enabled due cron job matching its observed schedule.
+
+        Returns the updated ``CronJob`` when the row still exists, is enabled,
+        and still carries ``expected_next_run_at`` and ``expected_updated_at``;
+        returns ``None`` if the job was deleted, disabled, or modified since the
+        due query ran.
+        """
+        unknown = set(changes) - _CRON_UPDATABLE
+        if unknown:
+            raise ValueError(f"cron job fields that cannot be updated: {sorted(unknown)}")
+
+        def work(conn: sqlite3.Connection) -> CronJob | None:
+            updates = dict(changes)
+            for flag in ("recurring", "enabled", "catch_up"):
+                if flag in updates:
+                    updates[flag] = 1 if updates[flag] else 0
+            updates["updated_at"] = self._clock()
+            assignments = ", ".join(f"{col} = ?" for col in updates)
+            if expected_next_run_at is None:
+                where = "id = ? AND enabled = 1 AND next_run_at IS NULL AND updated_at = ?"
+                params: list[Any] = [*updates.values(), job_id, float(expected_updated_at)]
+            else:
+                where = "id = ? AND enabled = 1 AND next_run_at = ? AND updated_at = ?"
+                params = [*updates.values(), job_id, float(expected_next_run_at), float(expected_updated_at)]
+            cursor = conn.execute(f"UPDATE cron_jobs SET {assignments} WHERE {where}", params)
+            if cursor.rowcount != 1:
+                return None
+            return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
+
+        return await self.run(work)
+
+    async def cron_restore_claim(
+        self,
+        job_id: str,
+        *,
+        claimed_next_run_at: float | None,
+        claimed_last_run_at: float,
+        enabled: bool,
+        next_run_at: float | None,
+        last_run_at: float | None,
+        last_status: str,
+        missed_count: int,
+    ) -> bool:
+        """Atomically undo an unstarted ``dispatching`` claim without clobbering concurrent edits."""
+
+        def work(conn: sqlite3.Connection) -> bool:
+            now = self._clock()
+            if claimed_next_run_at is None:
+                where = "id = ? AND last_status = 'dispatching' AND last_run_at = ? AND next_run_at IS NULL"
+                where_params: list[Any] = [job_id, float(claimed_last_run_at)]
+            else:
+                where = "id = ? AND last_status = 'dispatching' AND last_run_at = ? AND next_run_at = ?"
+                where_params = [job_id, float(claimed_last_run_at), float(claimed_next_run_at)]
+            cursor = conn.execute(
+                f"UPDATE cron_jobs SET enabled = ?, next_run_at = ?, last_run_at = ?, last_status = ?, "
+                f"missed_count = ?, updated_at = ? WHERE {where}",
+                [1 if enabled else 0, next_run_at, last_run_at, last_status, int(missed_count), now, *where_params],
+            )
+            return cursor.rowcount == 1
 
         return await self.run(work)
 

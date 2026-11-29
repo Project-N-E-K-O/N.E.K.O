@@ -172,6 +172,7 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         async def note_lesson(args: dict[str, Any], call: ToolCallInfo) -> str:
             title = str(args.get("title") or "").strip()
             content = str(args.get("content") or "").strip()
+            category = str(args["category"])
             forget = bool(args.get("forget"))
             raw_supersedes = args.get("supersedes")
             if isinstance(raw_supersedes, list):
@@ -180,6 +181,12 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                 supersedes = raw_supersedes.strip()
             else:
                 supersedes = None
+            if category == "feedback" and (forget or supersedes):
+                raise ToolError("forget and supersedes are not supported for category='feedback'")
+            if forget and content:
+                raise ToolError(
+                    "omit content when forget=true; to replace an entry with corrected content, use supersedes without forget"
+                )
             if not title or (not content and not forget):
                 raise ToolError(
                     "title and content must be non-empty strings (content may be omitted only when forget=true)"
@@ -187,7 +194,7 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             payload: dict[str, Any] = {
                 "title": title,
                 "content": content,
-                "category": str(args["category"]),
+                "category": category,
                 "scope": str(args.get("scope", "project")),
                 # How it is known (required: a call without it is turned
                 # down before it gets here), and the files that show it.

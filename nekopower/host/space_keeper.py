@@ -207,21 +207,29 @@ def _salvage(raw: str, text_key: str, more: tuple[str, ...] = ()) -> dict[str, A
     return data
 
 
-def _whole_items(text: str, key: str) -> list[dict[str, Any]] | None:
-    """Return the objects of the list ``key`` of an answer that may be cut off, as far as they are whole.
+def _whole_items_status(text: str, key: str) -> tuple[list[dict[str, Any]] | None, bool]:
+    """Return ``(items, complete)`` for the JSON array under ``key``.
 
-    None when the answer has no such list.
+    ``items`` holds every complete dict element decoded before any truncation,
+    or ``None`` when ``key`` is not present. ``complete`` is ``True`` only when
+    the array closed cleanly with ``]`` and no element was truncated.
     """
     listed = re.search(rf'"{re.escape(key)}"\s*:\s*\[', text)
     if listed is None:
-        return None
+        return None, False
     decoder = json.JSONDecoder()
     items: list[dict[str, Any]] = []
     position = listed.end()
+    complete = False
     while position < len(text):
         while position < len(text) and text[position] in " \t\r\n,":
             position += 1
-        if position >= len(text) or text[position] != "{":
+        if position >= len(text):
+            break
+        if text[position] == "]":
+            complete = True
+            break
+        if text[position] != "{":
             break
         try:
             item, position = decoder.raw_decode(text, position)
@@ -229,6 +237,15 @@ def _whole_items(text: str, key: str) -> list[dict[str, Any]] | None:
             break
         if isinstance(item, dict):
             items.append(item)
+    return items, complete
+
+
+def _whole_items(text: str, key: str) -> list[dict[str, Any]] | None:
+    """Return the objects of the list ``key`` of an answer that may be cut off, as far as they are whole.
+
+    None when the answer has no such list.
+    """
+    items, _complete = _whole_items_status(text, key)
     return items
 
 
@@ -261,17 +278,31 @@ def _is_transient_review_error(exc: Exception) -> bool:
     )
 
 
+def _changes_of_checked(raw: str) -> tuple[list[dict[str, Any]] | None, bool]:
+    """Return ``(changes, complete)`` for a consolidation model reply.
+
+    Valid complete JSON (including ``{"operations": []}``) returns
+    ``(list, True)``. Truncated replies salvage any whole leading operations
+    with ``complete=False`` so callers never mistake a truncated reply for a
+    completed review.
+    """
+    data = _parse_object(raw)
+    if data is not None:
+        listed = data.get("operations")
+        if isinstance(listed, list):
+            return [item for item in listed if isinstance(item, dict)], True
+        return None, False
+    return _whole_items_status(str(raw or ""), "operations")
+
+
 def _changes_of(raw: str) -> list[dict[str, Any]] | None:
     """Return the changes a model asked for when it looked over a layer; None when it answered with no list of them.
 
     Of an answer that was cut off at the cap on what the model may
     write, the changes that are whole.
     """
-    data = _parse_object(raw)
-    if data is not None:
-        listed = data.get("operations")
-        return [item for item in listed if isinstance(item, dict)] if isinstance(listed, list) else None
-    return _whole_items(str(raw or ""), "operations")
+    changes, _complete = _changes_of_checked(raw)
+    return changes
 
 
 def _named(change: dict[str, Any], handles: dict[str, str]) -> dict[str, Any] | None:
@@ -286,10 +317,15 @@ def _named(change: dict[str, Any], handles: dict[str, str]) -> dict[str, Any] | 
         return None
     named: dict[str, Any] = {**change, "op": kind}
     for field_name in fields:
-        entry_id = handles.get(str(change.get(field_name) or "").strip())
+        raw_handle = str(change.get(field_name) or "").strip()
+        if raw_handle == _RULES_HANDLE:
+            if not (kind == "outdated" and field_name == "by") or _RULES_HANDLE not in handles:
+                return None
+            named[field_name] = _RULES_HANDLE
+            named["by_rules"] = True
+            continue
+        entry_id = handles.get(raw_handle)
         if entry_id is None:
-            return None
-        if entry_id == _RULES_HANDLE and not (kind == "outdated" and field_name == "by"):
             return None
         named[field_name] = entry_id
     return named
@@ -726,10 +762,13 @@ class SpaceKeeper:
         touched: list[str] = []
         failed: list[str] = []
         try:
+            state_loaded = True
             try:
                 state = await self._space.read_state()
             except OSError:
+                logger.warning("manual tidy could not read saved state; skipping consolidated state write", exc_info=True)
                 state = {}
+                state_loaded = False
             kept_raw = state.get("consolidated")
             kept: dict[str, Any] = {
                 k: dict(v)
@@ -760,7 +799,11 @@ class SpaceKeeper:
                 before = {k: v for k, v in said.items() if isinstance(v, str)} if isinstance(said, dict) else {}
                 rules_pending = bool(look.rules_mark) and record.get("rules_mark") != look.rules_mark
                 prior_checked = (
-                    {eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str)}
+                    {
+                        eid
+                        for eid in (record.get("rules_checked") or ())
+                        if isinstance(eid, str) and before.get(eid) == look.said.get(eid)
+                    }
                     if rules_pending and record.get("rules_pending_mark") == look.rules_mark
                     else set()
                 )
@@ -797,10 +840,11 @@ class SpaceKeeper:
                             "said": {eid: val for eid, val in remembered.items() if eid in after.said},
                         }
                         touched.append(key or "_global")
-                try:
-                    await self._space.write_state(consolidated=kept)
-                except OSError:
-                    logger.warning("manual tidy state could not be saved", exc_info=True)
+                if state_loaded:
+                    try:
+                        await self._space.write_state(consolidated=kept)
+                    except OSError:
+                        logger.warning("manual tidy state could not be saved", exc_info=True)
             result: dict[str, Any] = {"ran": True, "layers": touched}
             if failed:
                 result["failed_layers"] = failed
@@ -1786,9 +1830,17 @@ class SpaceKeeper:
             record = kept.get(key, {})
             said = record.get("said")
             before = {k: value for k, value in said.items() if isinstance(value, str)} if isinstance(said, dict) else {}
-            rules_changed = bool(look.rules_mark) and record.get("rules_mark") != look.rules_mark
+            rules_changed = (
+                bool(look.rules_mark)
+                and record.get("rules_mark") != look.rules_mark
+                and record.get("rules_failed_mark") != look.rules_mark
+            )
             prior_checked = (
-                {eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str)}
+                {
+                    eid
+                    for eid in (record.get("rules_checked") or ())
+                    if isinstance(eid, str) and before.get(eid) == look.said.get(eid)
+                }
                 if rules_changed and record.get("rules_pending_mark") == look.rules_mark
                 else set()
             )
@@ -1860,9 +1912,21 @@ class SpaceKeeper:
                         # half way: news to the next round, which makes the
                         # change once more.
                         remembered.pop(entry_id, None)
-                rules_fields = self._rules_progress(
-                    record, look, after, shown, prior_checked
-                )
+                if parsed_ok:
+                    rules_fields = self._rules_progress(record, look, after, shown, prior_checked)
+                else:
+                    # Retries exhausted on unreadable/truncated output: stop automatic
+                    # retry spin for the shown entries, but NEVER commit ``rules_mark``
+                    # as checked — record ``rules_failed_mark`` separately so manual
+                    # ``tidy_now`` or future edits still know this rules version was
+                    # not cleanly verified.
+                    rules_fields = {
+                        k: record[k]
+                        for k in ("rules_mark", "rules_pending_mark", "rules_checked")
+                        if k in record
+                    }
+                    if look.rules_mark and rules_fields.get("rules_mark") != look.rules_mark:
+                        rules_fields["rules_failed_mark"] = look.rules_mark
                 kept[key] = {
                     "at": now,
                     "parse_failures": 0,
@@ -1909,8 +1973,8 @@ class SpaceKeeper:
                 logger.warning("looking over the entries of the task agent space failed (%s)", type(exc).__name__)
                 return None
         written: dict[str, str | None] = {}
-        changes = _changes_of(raw)
-        if changes is None:
+        changes, complete = _changes_of_checked(raw)
+        if changes is None or (not changes and not complete):
             logger.warning("what the model answered on looking over the entries could not be read (%d characters)", len(str(raw)))
             return shown, written, False
         marks = dict(look.marks)
@@ -1921,15 +1985,17 @@ class SpaceKeeper:
                 logger.info("tidying was asked for a change of no kind it makes, or of an entry it did not show")
                 continue
             try:
-                outcome, now_marks = await self._space.tidy_entries(look.project, named, marks)
+                outcome, now_marks = await self._space.tidy_entries(
+                    look.project, named, marks, rules_mark=look.rules_mark
+                )
             except (SpaceError, OSError) as exc:
                 logger.warning("a change tidying was asked for could not be made (%s)", type(exc).__name__)
                 # It may have been made in part (a file could not be written
                 # half way): the entries it names are news to the next round.
                 for field_name in _CHANGES[named["op"]]:
-                    target_id = named[field_name]
-                    if target_id == _RULES_HANDLE:
+                    if field_name == "by" and named.get("by_rules"):
                         continue
+                    target_id = named[field_name]
                     written[target_id] = None
                     marks.pop(target_id, None)
                 continue
@@ -1950,7 +2016,7 @@ class SpaceKeeper:
             made,
             len(changes),
         )
-        return shown, written, True
+        return shown, written, complete
 
     def _closed_long_ago(
         self, conn: sqlite3.Connection, after: float, after_id: str, until: float
