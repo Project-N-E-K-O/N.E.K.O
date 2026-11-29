@@ -91,7 +91,7 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     # NekoPower: what it keeps as plain files, each on its own (the ledger of
     # commissions with its write-ahead log, the permission settings, what
     # was learned about plugins and models, the model each role is sent to,
-    # the browser settings). Not the directory as a whole: below it are the
+    # disk cleanup settings, the browser settings). Not the directory as a whole: below it are the
     # task agents' working directories (virtual environments,
     # ``node_modules``: full of links)
     # and the profile of the browser the browser tools start (lock links on
@@ -109,6 +109,7 @@ MIGRATED_RUNTIME_ENTRY_NAMES = (
     "nekopower/role_models.json",
     "nekopower/usage_limit.json",
     "nekopower/landing.json",
+    "nekopower/storage.json",
     "nekopower/browser.json",
     # What task agents keep for later commissions: rules, indexes, entries,
     # reviews, archived projects. Plain text the host alone writes, kept in

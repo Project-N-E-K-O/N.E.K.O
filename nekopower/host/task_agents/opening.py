@@ -61,16 +61,23 @@ class OpeningMixin:
             TASK_AGENT_PRESET_ROSTER_MAX_TOKENS,
             TASK_AGENT_SESSION_INSTRUCTIONS_MAX_TOKENS,
         )
+        from config.prompts import prompts_nekopower as runtime_texts
         from config.prompts import prompts_nekopower_brain as texts
         from config.prompts import prompts_nekopower_presets as presets
         from nekopower.host.templates import model_name
+        from nekopower.runtime.prompt import escape_system_prompt_boundary
         from utils.tokenize import count_tokens, truncate_to_tokens
 
-        parts = [texts.TASK_AGENT_BRIEF_GATEWAY_NOTE] if with_gateway else []
+        # Keep cross-session/companion-invariant blocks (gateway note, child frame,
+        # preset roster, preset body) ahead of ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY``
+        # so global prompt caching applies across companions and spaces; companion-
+        # bound framing and space briefs follow the boundary.
+        static_parts = [texts.TASK_AGENT_BRIEF_GATEWAY_NOTE] if with_gateway else []
+        dynamic_parts: list[str] = []
         if commission.parent_id is not None:
-            parts.append(texts.TASK_AGENT_CHILD_FRAME)
+            static_parts.append(texts.TASK_AGENT_CHILD_FRAME)
         else:
-            parts.append(texts.TASK_AGENT_SESSION_FRAME.format(lanlan_name=commission.lanlan_name))
+            dynamic_parts.append(texts.TASK_AGENT_SESSION_FRAME.format(lanlan_name=commission.lanlan_name))
         if roster:
             # Within a cap of its own, whole lines only: the names and the
             # words around them are not counted in the cap on the templates'
@@ -87,10 +94,26 @@ class OpeningMixin:
                 lines.append(line)
             if len(lines) > 1:
                 # (With no room for even one preset, nothing is said of them.)
-                parts.append("\n".join(lines))
+                static_parts.append("\n".join(lines))
         if template is not None and template.body:
-            parts.append(template.body)
-        return truncate_to_tokens("\n\n".join(parts), TASK_AGENT_SESSION_INSTRUCTIONS_MAX_TOKENS)
+            static_parts.append(template.body)
+        boundary = runtime_texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY
+        static_text = escape_system_prompt_boundary("\n\n".join(static_parts))
+        dynamic_text = escape_system_prompt_boundary("\n\n".join(dynamic_parts))
+        room = max(0, TASK_AGENT_SESSION_INSTRUCTIONS_MAX_TOKENS - count_tokens(boundary) - 4)
+        if static_text and count_tokens(static_text) > room:
+            static_text = truncate_to_tokens(static_text, room)
+        remaining = max(0, room - (count_tokens(static_text) + 2 if static_text else 0))
+        if dynamic_text and count_tokens(dynamic_text) > remaining:
+            dynamic_text = truncate_to_tokens(dynamic_text, remaining)
+        if static_text and dynamic_text:
+            return f"{static_text}\n\n{boundary}\n\n{dynamic_text}"
+        if static_text:
+            # Keep trailing boundary so any space brief appended later lands in dynamic.
+            return f"{static_text}\n\n{boundary}"
+        if dynamic_text:
+            return f"{boundary}\n\n{dynamic_text}"
+        return ""
 
     async def _roster(self, commission: Commission, kept: Session, template: Any) -> tuple[Any, ...]:
         """Return the presets a session is told it can start task agents with; none for one that starts none.

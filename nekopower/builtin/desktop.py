@@ -38,6 +38,7 @@ from __future__ import annotations
 import base64
 import logging
 import platform
+import sys
 import threading
 import time
 from dataclasses import dataclass
@@ -696,6 +697,191 @@ def _describe_control(control: Any) -> str:
     return f"control uid={control.uid} ({label})"
 
 
+# Foreground window guard: block desktop input into N.E.K.O.'s own permission
+# dialogs, OS credential/UAC/lock prompts, or password managers. Normal apps
+# remain unrestricted.
+_PROTECTED_PROCESS_NAMES: frozenset[str] = frozenset(
+    {
+        "lockapp.exe",
+        "consent.exe",
+        "credentialuibroker.exe",
+        "logonui.exe",
+        "1password.exe",
+        "bitwarden.exe",
+        "keepass.exe",
+        "keepassxc.exe",
+        "dashlane.exe",
+        "lastpass.exe",
+        "enpass.exe",
+        "nordpass.exe",
+    }
+)
+_HARD_PROTECTED_DIALOG_TITLE_SUBSTRINGS: tuple[str, ...] = (
+    "windows security",
+    "user account control",
+    "n.e.k.o. permission",
+    "nekopower permission",
+    "permission approval",
+    "权限确认",
+    "权限审批",
+)
+# Actual N.E.K.O. approval-card and credential surfaces (templates/agenthud.html,
+# templates/chat.html, templates/index.html across all 8 locales, cookies_login.html,
+# and api_key_settings.html). Direct clicks/typing into these surfaces are blocked,
+# while switching focus AWAY from a foreground N.E.K.O. window (clicking a verified
+# safe target window or pressing Alt+Tab) remains allowed.
+_NEKO_SELF_WINDOW_TITLE_SUBSTRINGS: tuple[str, ...] = (
+    "n.e.k.o. agent hud",
+    "n.e.k.o. chat",
+    "project n.e.k.o.",
+    "proyecto n.e.k.o.",
+    "projeto n.e.k.o.",
+    "프로젝트 n.e.k.o.",
+    "n.e.k.o credential management",
+    "n.e.k.o 凭证管理中心",
+    "n.e.k.o 憑證管理中心",
+    "n.e.k.o 認証情報管理センター",
+    "n.e.k.o 자격 증명 관리 센터",
+    "api key settings - project lanlan",
+    "api key 设置 - project lanlan",
+    "api key 設置 - project lanlan",
+)
+_PROTECTED_DIALOG_TITLE_SUBSTRINGS: tuple[str, ...] = (
+    *_HARD_PROTECTED_DIALOG_TITLE_SUBSTRINGS,
+    *_NEKO_SELF_WINDOW_TITLE_SUBSTRINGS,
+)
+_FOCUS_SWITCH_CHORDS: frozenset[tuple[str, ...]] = frozenset(
+    {
+        ("alt", "tab"),
+        ("alt", "shift", "tab"),
+    }
+)
+_PASSWORD_MANAGER_TITLE_SUBSTRINGS: tuple[str, ...] = (
+    "1password",
+    "bitwarden",
+    "keepass",
+    "dashlane",
+    "lastpass",
+)
+# Processes that may host web/extension password-manager popups where title
+# markers still identify a vault UI (unlike editors opening a file named keepass.md).
+_BROWSER_OR_HOST_PROCESS_NAMES: frozenset[str] = frozenset(
+    {
+        "chrome.exe",
+        "msedge.exe",
+        "firefox.exe",
+        "brave.exe",
+        "opera.exe",
+        "vivaldi.exe",
+        "arc.exe",
+        "applicationframehost.exe",
+    }
+)
+
+
+def _window_info_from_hwnd(hwnd: int) -> tuple[str, str] | None:
+    """Return ``(process_name, window_title)`` for a Windows HWND, else None."""
+    if sys.platform != "win32" or not hwnd:
+        return None
+    try:
+        import ctypes
+        import ctypes.wintypes
+
+        user32 = ctypes.windll.user32
+        length = user32.GetWindowTextLengthW(hwnd)
+        buf = ctypes.create_unicode_buffer(length + 1)
+        user32.GetWindowTextW(hwnd, buf, length + 1)
+        title = buf.value or ""
+        pid = ctypes.wintypes.DWORD(0)
+        user32.GetWindowThreadProcessId(hwnd, ctypes.byref(pid))
+        proc_name = ""
+        if pid.value:
+            try:
+                import psutil
+
+                proc_name = psutil.Process(pid.value).name() or ""
+            except Exception:  # noqa: BLE001 - best-effort process lookup
+                proc_name = ""
+        if not proc_name and not title:
+            return None
+        return proc_name, title
+    except Exception:  # noqa: BLE001 - never break desktop input if OS query fails
+        return None
+
+
+def _active_window_info() -> tuple[str, str] | None:
+    """Return ``(process_name, window_title)`` of the foreground window on Windows, else None."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+
+        hwnd = int(ctypes.windll.user32.GetForegroundWindow())
+        return _window_info_from_hwnd(hwnd)
+    except Exception:  # noqa: BLE001 - never break desktop input if OS query fails
+        return None
+
+
+def _window_at_point_info(x_px: int, y_px: int) -> tuple[str, str] | None:
+    """Return ``(process_name, window_title)`` of the top-level window owning ``(x_px, y_px)``."""
+    if sys.platform != "win32":
+        return None
+    try:
+        import ctypes
+        import ctypes.wintypes
+
+        user32 = ctypes.windll.user32
+        point = ctypes.wintypes.POINT(int(x_px), int(y_px))
+        hwnd = int(user32.WindowFromPoint(point))
+        if not hwnd:
+            return None
+        ga_root = 2
+        root = int(user32.GetAncestor(hwnd, ga_root)) or hwnd
+        return _window_info_from_hwnd(root)
+    except Exception:  # noqa: BLE001 - never break desktop input if OS query fails
+        return None
+
+
+def _is_neko_self_window(info: tuple[str, str] | None) -> bool:
+    """Whether ``info`` identifies an ordinary N.E.K.O. UI window (not a hard modal/vault)."""
+    if info is None:
+        return False
+    proc_name, title = info
+    proc_lower = (proc_name or "").strip().lower()
+    if proc_lower in _PROTECTED_PROCESS_NAMES:
+        return False
+    title_lower = (title or "").strip().lower()
+    if not title_lower:
+        return False
+    if any(marker in title_lower for marker in _HARD_PROTECTED_DIALOG_TITLE_SUBSTRINGS):
+        return False
+    if (not proc_lower or proc_lower in _BROWSER_OR_HOST_PROCESS_NAMES) and any(
+        marker in title_lower for marker in _PASSWORD_MANAGER_TITLE_SUBSTRINGS
+    ):
+        return False
+    return any(marker in title_lower for marker in _NEKO_SELF_WINDOW_TITLE_SUBSTRINGS)
+
+
+def _protected_window_reason(info: tuple[str, str] | None) -> str | None:
+    """Return a human-readable refusal reason if ``info`` identifies a protected window."""
+    if info is None:
+        return None
+    proc_name, title = info
+    proc_lower = (proc_name or "").strip().lower()
+    if proc_lower in _PROTECTED_PROCESS_NAMES:
+        return f"protected window ({proc_name})"
+    title_lower = (title or "").strip().lower()
+    if title_lower:
+        for marker in _PROTECTED_DIALOG_TITLE_SUBSTRINGS:
+            if marker in title_lower:
+                return f"protected window ({title.strip()})"
+        if not proc_lower or proc_lower in _BROWSER_OR_HOST_PROCESS_NAMES:
+            for marker in _PASSWORD_MANAGER_TITLE_SUBSTRINGS:
+                if marker in title_lower:
+                    return f"protected window ({title.strip()})"
+    return None
+
+
 class Desktop:
     """Carries out single actions on the desktop. Blocking: call ``act`` in a worker thread."""
 
@@ -706,12 +892,26 @@ class Desktop:
         capture: Any = None,
         settle_seconds: float = SETTLE_SECONDS,
         uia: Any = None,
+        active_window_fn: Any = None,
+        window_at_point_fn: Any = None,
     ) -> None:
         self._backend = backend
         self._capture = capture if capture is not None else capture_frame
         self._settle_seconds = settle_seconds
         self._uia = uia
         self._lazy_uia: Any = None
+        if active_window_fn is not None:
+            self._active_window_fn = active_window_fn
+        elif backend is None:
+            self._active_window_fn = _active_window_info
+        else:
+            self._active_window_fn = lambda: None
+        if window_at_point_fn is not None:
+            self._window_at_point_fn = window_at_point_fn
+        elif backend is None:
+            self._window_at_point_fn = _window_at_point_info
+        else:
+            self._window_at_point_fn = lambda _x, _y: None
         # Shared by every call, so what one call left held the next can let go.
         self._held_keys: list[str] = []
         self._held_buttons: list[str] = []
@@ -947,6 +1147,27 @@ class Desktop:
             text = f"{text}\n{ui_snippet}"
         return DesktopResult(text=text, screenshot=encoded)
 
+    def _guard_active_window(self, *, allow_neko_focus_away: bool = False) -> None:
+        # Best-effort check immediately before sending input; OS-level focus
+        # switches between query and synthesis cannot be prevented in user-mode.
+        info = self._active_window_fn()
+        blocked = _protected_window_reason(info)
+        if blocked is not None:
+            if allow_neko_focus_away and _is_neko_self_window(info):
+                return
+            raise DesktopActionError(
+                f"Refused to send desktop input to {blocked}. Ask the user to handle this dialog directly."
+            )
+
+    def _guard_point_window(self, x_px: int, y_px: int) -> tuple[str, str] | None:
+        info = self._window_at_point_fn(x_px, y_px)
+        blocked = _protected_window_reason(info)
+        if blocked is not None:
+            raise DesktopActionError(
+                f"Refused to send desktop input to {blocked}. Ask the user to handle this dialog directly."
+            )
+        return info
+
     def _perform(self, gui: ScaledInput, action: str, arguments: dict[str, Any]) -> tuple[str, bool]:
         if action == "screenshot":
             return "Looked at the screen.", False
@@ -965,9 +1186,14 @@ class Desktop:
             kind = {1: "Clicked", 2: "Double-clicked", 3: "Triple-clicked"}[int(clicks)]
             if uid is not None:
                 ctrl, cx, cy = self._resolve_uid_px(uid, gui)
+                target_info = self._guard_point_window(cx, cy)
+                self._guard_active_window(allow_neko_focus_away=target_info is not None)
                 gui.click_px(cx, cy, button=button, clicks=int(clicks))
                 return f"{kind} the {button} button on {_describe_control(ctrl)}.", True
             x, y = _coordinate(arguments, "x"), _coordinate(arguments, "y")
+            tx, ty = gui.to_pixels(x, y)
+            target_info = self._guard_point_window(tx, ty)
+            self._guard_active_window(allow_neko_focus_away=target_info is not None)
             gui.click(x, y, button=button, clicks=int(clicks))
             return f"{kind} the {button} button at ({x}, {y}).", False
         if action == "move":
@@ -996,6 +1222,9 @@ class Desktop:
                 to_x, to_y = _coordinate(arguments, "to_x"), _coordinate(arguments, "to_y")
                 ex, ey = gui.to_pixels(to_x, to_y)
                 end_desc = f"({to_x}, {to_y})"
+            start_info = self._guard_point_window(sx, sy)
+            end_info = self._guard_point_window(ex, ey)
+            self._guard_active_window(allow_neko_focus_away=(start_info is not None and end_info is not None))
             gui.drag_px(sx, sy, ex, ey)
             return f"Dragged from {start_desc} to {end_desc}.", (uid is not None or to_uid is not None)
         if action == "scroll":
@@ -1023,8 +1252,11 @@ class Desktop:
             uid = _uid_arg(arguments, "uid")
             if uid is not None:
                 ctrl, cx, cy = self._resolve_uid_px(uid, gui)
+                target_info = self._guard_point_window(cx, cy)
+                self._guard_active_window(allow_neko_focus_away=target_info is not None)
                 gui.click_px(cx, cy)
                 gui.settle_for(0.05)
+                self._guard_active_window()
                 tree = self._ui_tree()
                 if tree is not None and hasattr(tree, "is_focused") and not tree.is_focused(ctrl):
                     raise DesktopActionError(
@@ -1032,12 +1264,15 @@ class Desktop:
                     )
                 gui.write(text)
                 return f"Typed {len(text)} character(s) into {_describe_control(ctrl)}.", True
+            self._guard_active_window()
             gui.write(text)
             return f"Typed {len(text)} character(s).", False
         # action == "key"
         known = getattr(gui._backend, "KEYBOARD_KEYS", None)
         keys = parse_keys(arguments.get("keys"), set(known) if known else None)
         hold = _number(arguments, "hold_seconds", 0.0, 0.0, HOLD_MAX_SECONDS)
+        allow_focus_switch = hold == 0.0 and tuple(keys) in _FOCUS_SWITCH_CHORDS
+        self._guard_active_window(allow_neko_focus_away=allow_focus_switch)
         gui.press(keys, hold)
         held = f" and held it {hold:g} s" if hold > 0 else ""
         return f"Pressed {'+'.join(keys)}{held}.", False

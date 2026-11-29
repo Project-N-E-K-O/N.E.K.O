@@ -171,6 +171,7 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { hasConsentWord, messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
 import '@/assets/styles/permissionPalette.css'
 import {
@@ -187,7 +188,6 @@ import {
   type RiskTier,
 } from '@/api/pluginPermissions'
 import { usePluginStore } from '@/stores/plugin'
-import { usePluginConsentState } from '@/stores/pluginConsentState'
 import { capabilityMessageKey } from '@/utils/pluginCapabilities'
 import {
   decisionErrorKey,
@@ -215,9 +215,8 @@ import {
   type PluginLine,
 } from '@/utils/privacyPage'
 
-const { t, te } = useI18n()
+const { t } = useI18n()
 const pluginStore = usePluginStore()
-const consentState = usePluginConsentState()
 
 const overview = ref<PrivacyOverview | null>(null)
 const catalog = ref<PermissionCatalog | null>(null)
@@ -313,7 +312,7 @@ function toggleTier(tier: RiskTier) {
 
 function label(permission: string) {
   const key = capabilityMessageKey(permission, 'title')
-  return te(key) ? t(key) : permission
+  return hasConsentWord(key) ? t(key) : permission
 }
 function groupPermissions(group: string | null): string[] {
   return catalog.value?.privacy_groups.find((item) => item.group === group)?.permissions ?? []
@@ -321,13 +320,13 @@ function groupPermissions(group: string | null): string[] {
 /** Personal data has a name of its own; the other groups are their permissions. */
 function groupName(group: string) {
   const key = `pluginConsent.privacy.groups.${group}`
-  if (te(key)) return t(key)
+  if (hasConsentWord(key)) return t(key)
   const permissions = groupPermissions(group)
   return permissions.length ? permissions.map(label).join(t('pluginConsent.privacy.nameSeparator')) : group
 }
 function readName(permission: string) {
   const group = catalog.value?.permissions[permission]?.privacy_group
-  return group && te(`pluginConsent.privacy.groups.${group}`) ? t(`pluginConsent.privacy.groups.${group}`) : label(permission)
+  return group && hasConsentWord(`pluginConsent.privacy.groups.${group}`) ? t(`pluginConsent.privacy.groups.${group}`) : label(permission)
 }
 function nameOf(pluginId: string) {
   return names.value.get(pluginId)
@@ -385,10 +384,9 @@ async function toggle(line: PluginLine, on: boolean) {
       const request = switchRequest(line, on, on ? await panelRow(line) : undefined)
       if (request.kind === 'clear') await clearPermission(line.pluginId, line.permission)
       else await decidePermission(line.pluginId, line.permission, request.state, request.condition)
-      // The plugin-wide consent record follows its permissions: read it again, as the permission tab does.
-      void consentState.load(line.pluginId).catch(() => undefined)
     } catch (error) {
-      ElMessage.error(t(decisionErrorKey(error)))
+      // Not awaited: the handler goes on; the toast waits for its on-demand words.
+      void messageKeyReady(decisionErrorKey(error)).then((key) => ElMessage.error(t(key)))
     }
     // Switches stay locked until the saved state is read back.
     await load()

@@ -1009,3 +1009,11 @@ def test_a_failure_the_user_has_to_fix_is_told_apart_from_the_rest(said, kind):
     from nekopower.runtime.model import model_failure_kind
 
     assert model_failure_kind(said) == kind
+
+
+def test_bash_execution_message_carries_command_output_provenance() -> None:
+    from nekopower.runtime.loop.messages import BashExecutionMessage
+
+    wire = _wire([BashExecutionMessage(command="echo hi", output="hi")])
+    assert wire[1]["role"] == "user"
+    assert wire[1]["content"] == "[Command output: `echo hi`]\nhi"

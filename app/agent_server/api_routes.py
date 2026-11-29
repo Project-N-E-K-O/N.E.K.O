@@ -241,11 +241,102 @@ async def _check_user_plugin_registry_readiness() -> Dict[str, Any]:
     }
 
 
+async def _apply_browser_flag(
+    *,
+    requested: Any,
+    flag_key: str,
+    capability_key: str,
+    seq_attr: str,
+    lifecycle_seq: int,
+    conditional_enable: bool,
+    old_enabled: bool,
+    close_reason: Optional[str],
+    track: str,
+    leave_window: bool,
+    approval_stands: Any,
+    note_written: Any,
+) -> int:
+    """Apply a browser-track sub-switch toggle cleanly across both everyday and headless tracks."""
+    if isinstance(requested, bool):
+        if requested:
+            started = _capability_ticket_now()
+            # The model set up as well as a browser found: the configuration
+            # may have changed while an earlier part of this request waited.
+            dependency_ready, dependency_error = await asyncio.to_thread(_browser_availability)
+            if getattr(Modules, seq_attr) != lifecycle_seq:
+                # The switch was set anew while this one looked for a
+                # browser: that later setting stands.
+                logger.info("[Agent] %s enable request overtaken by a later one; left as it is", capability_key)
+            elif not approval_stands():
+                # Looked at with nothing awaited between it and the write below.
+                logger.info("[Agent] %s enable skipped: the approval no longer stands", capability_key)
+            elif conditional_enable and Modules.agent_flags.get(flag_key, False):
+                # Turned on meanwhile by someone else (the user at the panel): left as it is.
+                logger.info("[Agent] %s already on while a conditional request waited; left as it is", capability_key)
+            else:
+                ready, reason = dependency_ready, dependency_error
+                if not _set_capability(capability_key, ready, reason, started=started):
+                    # A check that started later (the configuration saved
+                    # meanwhile, say) has written its answer: that one decides.
+                    current = _capability_latest_answer(capability_key)
+                    ready, reason = bool(current.get("ready")), current.get("reason") or "unknown"
+                if ready:
+                    if conditional_enable:
+                        # Takes its place in the order now, as the write is made (a close that
+                        # was meant for an earlier setting then finds it is not its own).
+                        lifecycle_seq = getattr(Modules, seq_attr) + 1
+                        setattr(Modules, seq_attr, lifecycle_seq)
+                        note_written()
+                    Modules.agent_flags[flag_key] = True
+                else:
+                    _put_switch_off(flag_key)
+                    Modules.notification = json.dumps({"code": "AGENT_BU_UNAVAILABLE", "details": {"reason_code": reason}})
+        else:
+            if getattr(Modules, seq_attr) == lifecycle_seq:
+                _put_switch_off(flag_key)
+            else:
+                logger.info("[Agent] %s disable overtaken by a later setting; left as it is", capability_key)
+
+    # Explicit disable and automatic gate demotion: an everyday browser the tools
+    # started that shows a window is left to the user (kept from this application's
+    # own ports); one without a window or a headless browser is closed all the same.
+    superseded = requested is False and getattr(Modules, seq_attr) != lifecycle_seq
+    if not superseded and (requested is False or (old_enabled and not Modules.agent_flags.get(flag_key, False))):
+        _create_tracked_task(
+            _close_browser(
+                capability_reason=close_reason,
+                expected_lifecycle_seq=lifecycle_seq,
+                leave_window=leave_window,
+                track=track,
+            )
+        )
+    return lifecycle_seq
+
+
+def _demote_unready_browser_flag(
+    flag_key: str,
+    capability_key: str,
+    seq_attr: str,
+    bumped: bool,
+    old_enabled: bool,
+    lifecycle_seq: int,
+    reason: str,
+) -> tuple[int, str, None]:
+    """Turn off an LLM-coupled browser sub-switch when the agent API gate is not ready."""
+    if not bumped and old_enabled:
+        lifecycle_seq = getattr(Modules, seq_attr) + 1
+        setattr(Modules, seq_attr, lifecycle_seq)
+    _put_switch_off(flag_key)
+    _set_capability(capability_key, False, reason)
+    return lifecycle_seq, reason, None
+
+
 @app.post("/agent/flags")
 async def set_agent_flags(payload: Dict[str, Any]):
     lanlan_name = (payload or {}).get("lanlan_name")
     cf = (payload or {}).get("computer_use_enabled")
     bf = (payload or {}).get("browser_use_enabled")
+    hf = (payload or {}).get("headless_browser_enabled")
     uf = (payload or {}).get("user_plugin_enabled")
     # ``_persist_intent`` (default True) gates whether this call writes the
     # user's intent to ``agent_runtime_intent.json``. The restore path replays
@@ -278,12 +369,14 @@ async def set_agent_flags(payload: Dict[str, Any]):
     old_flags = dict(Modules.agent_flags)
     old_analyzer_enabled = bool(Modules.analyzer_enabled)
     browser_use_close_reason: Optional[str] = None
+    headless_browser_close_reason: Optional[str] = None
     # A request that turns something on for a task agent (``_still_valid`` given) does not
     # take a place in the order of the switch's settings until it writes the switch: one
     # that fell meanwhile must not overtake a toggle the user made while it waited. A later
     # setting still overtakes it, as ever.
     conditional = callable(still_valid)
     conditional_bf = conditional and bf is True
+    conditional_hf = conditional and hf is True
     conditional_cf = conditional and cf is True
     conditional_uf = conditional and uf is True
     browser_use_lifecycle_seq = Modules.browser_use_lifecycle_seq
@@ -291,6 +384,11 @@ async def set_agent_flags(payload: Dict[str, Any]):
     if bumped_bf:
         Modules.browser_use_lifecycle_seq += 1
         browser_use_lifecycle_seq = Modules.browser_use_lifecycle_seq
+    headless_browser_lifecycle_seq = Modules.headless_browser_lifecycle_seq
+    bumped_hf = isinstance(hf, bool) and not conditional_hf
+    if bumped_hf:
+        Modules.headless_browser_lifecycle_seq += 1
+        headless_browser_lifecycle_seq = Modules.headless_browser_lifecycle_seq
     user_plugin_lifecycle_seq = Modules.user_plugin_lifecycle_seq
     bumped_cf = isinstance(cf, bool) and not conditional_cf
     if bumped_cf:
@@ -300,7 +398,7 @@ async def set_agent_flags(payload: Dict[str, Any]):
         Modules.user_plugin_lifecycle_seq += 1
         user_plugin_lifecycle_seq = Modules.user_plugin_lifecycle_seq
     # Agent LLM gate fail (endpoint/key not configured) blocks **only** the
-    # two LLM-dependent sub flags. ``user_plugin_enabled`` runs entirely on
+    # LLM-dependent sub flags. ``user_plugin_enabled`` runs entirely on
     # the plugin lifecycle (no agent LLM involved) so the gate must not
     # short-circuit its toggle path — historically this branch reset every
     # flag and early-returned, which silently swallowed legitimate user_plugin
@@ -308,23 +406,35 @@ async def set_agent_flags(payload: Dict[str, Any]):
     # endpoint. Here we instead cancel just the LLM-coupled requests by
     # nullifying them, then fall through to the per-flag handling so uf still
     # processes normally.
-    if gate.get("ready") is not True and any(x is True for x in (cf, bf)):
-        if not bumped_bf and old_flags.get("browser_use_enabled", False):
-            Modules.browser_use_lifecycle_seq += 1
-            browser_use_lifecycle_seq = Modules.browser_use_lifecycle_seq
-        if not bumped_cf:
-            Modules.computer_use_switch_seq += 1
-            computer_use_switch_seq = Modules.computer_use_switch_seq
-        _put_switch_off("computer_use_enabled")
-        _put_switch_off("browser_use_enabled")
-        first_reason = (gate.get('reasons') or ['AGENT_ENDPOINT_NOT_CONFIGURED'])[0]
-        browser_use_close_reason = first_reason
-        _set_capability("computer_use", False, first_reason)
-        _set_capability("browser_use", False, first_reason)
-        # Swallow these requests so the per-flag handlers below don't re-toggle
-        # them ON; ``uf`` is intentionally left alone so user_plugin processing
-        # proceeds.
-        cf = bf = None
+    if gate.get("ready") is not True and any(x is True for x in (cf, bf, hf)):
+        first_reason = (gate.get("reasons") or ["AGENT_ENDPOINT_NOT_CONFIGURED"])[0]
+        if cf is not False:
+            if not bumped_cf:
+                Modules.computer_use_switch_seq += 1
+                computer_use_switch_seq = Modules.computer_use_switch_seq
+            _put_switch_off("computer_use_enabled")
+            _set_capability("computer_use", False, first_reason)
+            cf = None
+        if bf is not False:
+            browser_use_lifecycle_seq, browser_use_close_reason, bf = _demote_unready_browser_flag(
+                "browser_use_enabled",
+                "browser_use",
+                "browser_use_lifecycle_seq",
+                bumped_bf,
+                old_flags.get("browser_use_enabled", False),
+                browser_use_lifecycle_seq,
+                first_reason,
+            )
+        if hf is not False:
+            headless_browser_lifecycle_seq, headless_browser_close_reason, hf = _demote_unready_browser_flag(
+                "headless_browser_enabled",
+                "headless_browser",
+                "headless_browser_lifecycle_seq",
+                bumped_hf,
+                old_flags.get("headless_browser_enabled", False),
+                headless_browser_lifecycle_seq,
+                first_reason,
+            )
 
     prev_up = Modules.agent_flags.get("user_plugin_enabled", False)
 
@@ -367,6 +477,7 @@ async def set_agent_flags(payload: Dict[str, Any]):
                     if conditional_cf:
                         # Takes its place in the order now, as the write is made.
                         Modules.computer_use_switch_seq += 1
+                        computer_use_switch_seq = Modules.computer_use_switch_seq
                         _note_written()
                     Modules.agent_flags["computer_use_enabled"] = True
                 else:
@@ -376,62 +487,40 @@ async def set_agent_flags(payload: Dict[str, Any]):
         else: # Disabling
             _put_switch_off("computer_use_enabled")
 
-    # 2.5. Handle Browser Use Flag with Capability Check
-    if isinstance(bf, bool):
-        if bf:
-            started = _capability_ticket_now()
-            # The model set up as well as a browser found: the configuration
-            # may have changed while an earlier part of this request waited.
-            dependency_ready, dependency_error = await asyncio.to_thread(_browser_availability)
-            if Modules.browser_use_lifecycle_seq != browser_use_lifecycle_seq:
-                # The switch was set anew while this one looked for a
-                # browser: that later setting stands.
-                logger.info("[Agent] Browser Use enable request overtaken by a later one; left as it is")
-            elif not _approval_stands():
-                # Looked at with nothing awaited between it and the write below.
-                logger.info("[Agent] Browser Use enable skipped: the approval no longer stands")
-            elif conditional_bf and Modules.agent_flags.get("browser_use_enabled", False):
-                # Turned on meanwhile by someone else (the user at the panel): left as it is.
-                logger.info("[Agent] Browser Use already on while a conditional request waited; left as it is")
-            else:
-                ready, reason = dependency_ready, dependency_error
-                if not _set_capability("browser_use", ready, reason, started=started):
-                    # A check that started later (the configuration saved
-                    # meanwhile, say) has written its answer: that one decides.
-                    current = _capability_latest_answer("browser_use")
-                    ready, reason = bool(current.get("ready")), current.get("reason") or "unknown"
-                if ready:
-                    if conditional_bf:
-                        # Takes its place in the order now, as the write is made (a close that
-                        # was meant for an earlier setting then finds it is not its own).
-                        Modules.browser_use_lifecycle_seq += 1
-                        browser_use_lifecycle_seq = Modules.browser_use_lifecycle_seq
-                        _note_written()
-                    Modules.agent_flags["browser_use_enabled"] = True
-                else:
-                    _put_switch_off("browser_use_enabled")
-                    Modules.notification = json.dumps({"code": "AGENT_BU_UNAVAILABLE", "details": {"reason_code": reason}})
-        else:
-            _put_switch_off("browser_use_enabled")
-
-    # Explicit disable and automatic gate demotion: a browser the tools
-    # started that shows no window is closed; one with a window is left to
-    # the user as it is, connected to (so kept from this application's own
-    # ports), and no call of the tools is carried out while they are off.
-    if bf is False or (
-        old_flags.get("browser_use_enabled", False)
-        and not Modules.agent_flags.get("browser_use_enabled", False)
-    ):
-        _create_tracked_task(
-            _close_browser(
-                capability_reason=browser_use_close_reason,
-                expected_lifecycle_seq=browser_use_lifecycle_seq,
-                leave_window=True,
-            )
-        )
+    # 2.5. Handle Everyday Browser Use and Silent Headless Browser Flags
+    browser_use_lifecycle_seq = await _apply_browser_flag(
+        requested=bf,
+        flag_key="browser_use_enabled",
+        capability_key="browser_use",
+        seq_attr="browser_use_lifecycle_seq",
+        lifecycle_seq=browser_use_lifecycle_seq,
+        conditional_enable=conditional_bf,
+        old_enabled=old_flags.get("browser_use_enabled", False),
+        close_reason=browser_use_close_reason,
+        track="browser",
+        leave_window=True,
+        approval_stands=_approval_stands,
+        note_written=_note_written,
+    )
+    headless_browser_lifecycle_seq = await _apply_browser_flag(
+        requested=hf,
+        flag_key="headless_browser_enabled",
+        capability_key="headless_browser",
+        seq_attr="headless_browser_lifecycle_seq",
+        lifecycle_seq=headless_browser_lifecycle_seq,
+        conditional_enable=conditional_hf,
+        old_enabled=old_flags.get("headless_browser_enabled", False),
+        close_reason=headless_browser_close_reason,
+        track="headless_browser",
+        leave_window=False,
+        approval_stands=_approval_stands,
+        note_written=_note_written,
+    )
 
     if isinstance(uf, bool):
-        if uf and not _approval_stands():
+        if Modules.user_plugin_lifecycle_seq != user_plugin_lifecycle_seq:
+            logger.info("[Agent] UserPlugin toggle request overtaken by a later one; left as it is")
+        elif uf and not _approval_stands():
             logger.info("[Agent] UserPlugin enable skipped: the approval no longer stands")
         elif uf:  # Attempting to enable UserPlugin — non-blocking (like CUA)
             if conditional_uf:
@@ -578,12 +667,16 @@ async def set_agent_flags(payload: Dict[str, Any]):
     if persist_intent:
         try:
             from app.agent_runtime_intent import set_intent
-            for key, requested in (
-                ("computer_use_enabled", cf),
-                ("browser_use_enabled", bf),
-                ("user_plugin_enabled", uf),
+
+            for key, requested, seq_attr, expected_seq in (
+                ("computer_use_enabled", cf, "computer_use_switch_seq", computer_use_switch_seq),
+                ("browser_use_enabled", bf, "browser_use_lifecycle_seq", browser_use_lifecycle_seq),
+                ("headless_browser_enabled", hf, "headless_browser_lifecycle_seq", headless_browser_lifecycle_seq),
+                ("user_plugin_enabled", uf, "user_plugin_lifecycle_seq", user_plugin_lifecycle_seq),
             ):
                 if not isinstance(requested, bool):
+                    continue
+                if getattr(Modules, seq_attr) != expected_seq:
                     continue
                 if requested is False:
                     set_intent(key, False)
@@ -629,6 +722,7 @@ async def agent_command(payload: Dict[str, Any]):
                     # held back by it.
                     _set_capability("computer_use", False, "", provisional=True)
                     _set_capability("browser_use", False, "", provisional=True)
+                    _set_capability("headless_browser", False, "", provisional=True)
                 # From the configuration and this computer alone: the agent
                 # model is not asked anything. In the background: nothing
                 # here waits on it, so no later request (the plugins
@@ -640,6 +734,7 @@ async def agent_command(payload: Dict[str, Any]):
                 first_reason = (gate.get("reasons") or ["AGENT_ENDPOINT_NOT_CONFIGURED"])[0]
                 _set_capability("computer_use", False, first_reason)
                 _set_capability("browser_use", False, first_reason)
+                _set_capability("headless_browser", False, first_reason)
             # Plugins come on with the switch: the user has one switch for
             # all of it, and each plugin has its own. Master OFF stops the
             # plugin lifecycle; this schedules a new, generation-owned
@@ -701,7 +796,7 @@ async def agent_command(payload: Dict[str, Any]):
     if command == "set_flag":
         key = (payload or {}).get("key")
         value = bool((payload or {}).get("value"))
-        if key not in {"computer_use_enabled", "browser_use_enabled", "user_plugin_enabled"}:
+        if key not in {"computer_use_enabled", "browser_use_enabled", "headless_browser_enabled", "user_plugin_enabled"}:
             raise HTTPException(400, "invalid flag key")
         t_set = time.perf_counter()
         await set_agent_flags({"lanlan_name": lanlan_name, key: value})
@@ -814,6 +909,41 @@ async def _mark_intent_restore_finished_after(tasks: List[asyncio.Task]) -> None
         _intent_restore_finished = True
 
 
+_TOOL_FLAG_SEQ_ATTRS = (
+    ("computer_use_enabled", "computer_use_switch_seq"),
+    ("browser_use_enabled", "browser_use_lifecycle_seq"),
+    ("headless_browser_enabled", "headless_browser_lifecycle_seq"),
+)
+
+
+def _snapshot_tool_flag_seqs() -> dict[str, tuple[str, int]]:
+    return {
+        flag_key: (seq_attr, getattr(Modules, seq_attr))
+        for flag_key, seq_attr in _TOOL_FLAG_SEQ_ATTRS
+    }
+
+
+def _filter_unchanged_tool_intent(
+    src_intent: dict,
+    baseline_seqs: dict[str, tuple[str, int]],
+) -> dict:
+    """Drop persisted tool flags whose lifecycle sequence changed since snapshot."""
+    filtered = dict(src_intent)
+    for flag_key, seq_attr in _TOOL_FLAG_SEQ_ATTRS:
+        _, expected_seq = baseline_seqs[flag_key]
+        if getattr(Modules, seq_attr) != expected_seq:
+            filtered.pop(flag_key, None)
+    return filtered
+
+
+def _has_tool_restore_targets(src_intent: dict) -> bool:
+    return bool(
+        src_intent.get("computer_use_enabled")
+        or src_intent.get("browser_use_enabled")
+        or src_intent.get("headless_browser_enabled")
+    )
+
+
 async def _do_restore_agent_intent() -> None:
     from app.agent_runtime_intent import load_intent
 
@@ -822,6 +952,7 @@ async def _do_restore_agent_intent() -> None:
         logger.info("[Agent] No persisted agent intent to restore")
         return
     logger.info("[Agent] Restoring agent intent: %s", intent)
+    initial_tool_seqs = _snapshot_tool_flag_seqs()
 
     # Master gate is the runtime prerequisite for *any* sub component:
     # sub-flag intents only matter when the master switch is ON. Since
@@ -859,14 +990,30 @@ async def _do_restore_agent_intent() -> None:
     # browser switches, and the plugins (on their own lifecycle).
     parallel: List[asyncio.Task] = []
 
-    if intent.get("computer_use_enabled") or intent.get("browser_use_enabled"):
-        t = asyncio.create_task(_restore_tool_flags(intent))
+    active_tool_intent = _filter_unchanged_tool_intent(intent, initial_tool_seqs)
+    if _has_tool_restore_targets(active_tool_intent):
+        async def _guarded_restore_tool_flags() -> None:
+            latest_intent = _filter_unchanged_tool_intent(intent, initial_tool_seqs)
+            if not _has_tool_restore_targets(latest_intent):
+                return
+            await _restore_tool_flags(latest_intent)
+
+        t = asyncio.create_task(_guarded_restore_tool_flags())
         Modules._persistent_tasks.add(t)
         t.add_done_callback(Modules._persistent_tasks.discard)
         parallel.append(t)
 
-    if intent.get("user_plugin_enabled"):
-        t = asyncio.create_task(_restore_user_plugin())
+    from app.agent_runtime_intent import get_intent
+
+    if intent.get("user_plugin_enabled") and get_intent("user_plugin_enabled") is not False:
+        expected_up_seq = Modules.user_plugin_lifecycle_seq
+
+        async def _guarded_restore_user_plugin() -> None:
+            if Modules.user_plugin_lifecycle_seq != expected_up_seq or get_intent("user_plugin_enabled") is False:
+                return
+            await _restore_user_plugin()
+
+        t = asyncio.create_task(_guarded_restore_user_plugin())
         Modules._persistent_tasks.add(t)
         t.add_done_callback(Modules._persistent_tasks.discard)
         parallel.append(t)
@@ -888,6 +1035,7 @@ async def _restore_tool_flags(intent: dict) -> None:
     what the user chose is kept (``_persist_intent`` False), so it comes back
     on at a later start once it can.
     """
+    seqs = _snapshot_tool_flag_seqs()
     payload: Dict[str, Any] = {"_persist_intent": False}
     # Wayland display capture requires a fresh user gesture. A persisted
     # keyboard-control flag cannot restore the prior process's MediaStream.
@@ -906,9 +1054,14 @@ async def _restore_tool_flags(intent: dict) -> None:
         _bump_state_revision()
         await _emit_agent_status_update()
     elif intent.get("computer_use_enabled"):
-        payload["computer_use_enabled"] = True
-    if intent.get("browser_use_enabled"):
-        payload["browser_use_enabled"] = True
+        seq_attr, expected_seq = seqs["computer_use_enabled"]
+        if getattr(Modules, seq_attr) == expected_seq:
+            payload["computer_use_enabled"] = True
+    for flag_key in ("browser_use_enabled", "headless_browser_enabled"):
+        if intent.get(flag_key):
+            seq_attr, expected_seq = seqs[flag_key]
+            if getattr(Modules, seq_attr) == expected_seq:
+                payload[flag_key] = True
     if len(payload) > 1:
         try:
             await set_agent_flags(payload)
@@ -996,19 +1149,28 @@ async def notify_config_changed():
     return {"success": True, "message": "tool readiness refresh started"}
 
 
-@app.get("/browser_use/availability")
-async def browser_use_availability():
+async def _browser_track_availability(capability_key: str) -> Dict[str, Any]:
     gate = _check_agent_api_gate()
     if gate.get("ready") is not True:
         return {"ready": False, "reasons": gate.get("reasons", ["Agent API 未配置"])}
     started = _capability_ticket_now()
     ready, reason = await asyncio.to_thread(_browser_availability)
     # No browser comes with the application; one the user has is used.
-    if not _set_capability("browser_use", ready, reason, started=started):
+    if not _set_capability(capability_key, ready, reason, started=started):
         # A check that started later has written its answer: that one is told.
-        current = _capability_latest_answer("browser_use")
+        current = _capability_latest_answer(capability_key)
         ready, reason = bool(current.get("ready")), current.get("reason") or ""
     return {"enabled": True, "ready": ready, "reasons": [reason] if reason else [], "provider": "nekopower"}
+
+
+@app.get("/browser_use/availability")
+async def browser_use_availability():
+    return await _browser_track_availability("browser_use")
+
+
+@app.get("/headless_browser/availability")
+async def headless_browser_availability():
+    return await _browser_track_availability("headless_browser")
 
 
 @app.get("/tasks")
@@ -1025,15 +1187,12 @@ async def list_tasks():
     return {"tasks": items, "debug": {"total_returned": len(items)}}
 
 
-async def _close_browser_at_end_all() -> None:
+async def _close_browser_at_end_all(*, track: str = "all") -> None:
     """Close what the browser tools started when every task is stopped and it is not to stay open.
 
-    That is: a browser without a window, which nobody could close by hand;
-    and one that was started with browser settings the user has changed
-    since (the task that closes it then is a tracked one and may have been
-    cancelled by the drain of ``end_all``). Within a time of its own: its
-    steps add up to
-    more than the page waits for the request.
+    That is: a headless browser (which always closes cleanly when all tasks stop), an everyday
+    browser without a window, or one started with settings the user has changed since.
+    Within a time of its own: its steps add up to more than the page waits for the request.
     """
     from config.nekopower_settings import BROWSER_CLOSE_AT_END_ALL_SECONDS
 
@@ -1042,14 +1201,28 @@ async def _close_browser_at_end_all() -> None:
     # closing gets it the moment the closing is given up, which is before
     # this request has asked for the kill. Let through, it would start a
     # browser for the kill to take.
-    with builtin_provider.stopping_browser():
+    stopping = (
+        builtin_provider.stopping_browser()
+        if track == "all"
+        else builtin_provider.stopping_browser(track)
+    )
+    with stopping:
         closed_in_time = True
         try:
-            await asyncio.wait_for(_close_browser(update_capability=False), timeout=BROWSER_CLOSE_AT_END_ALL_SECONDS)
+            await asyncio.wait_for(
+                _close_browser(update_capability=False)
+                if track == "all"
+                else _close_browser(update_capability=False, track=track),
+                timeout=BROWSER_CLOSE_AT_END_ALL_SECONDS,
+            )
         except asyncio.TimeoutError:
             closed_in_time = False
             logger.warning("[Agent] end_all: the browser did not close in time; killing it")
-        if closed_in_time and builtin_provider.browser_unclosed():
+        if closed_in_time and (
+            builtin_provider.browser_unclosed()
+            if track == "all"
+            else builtin_provider.browser_unclosed(track=track)
+        ):
             # Asked in time, and closing it failed: it would be kept to be
             # closed some other time, and run on meanwhile although the user
             # stopped everything.
@@ -1062,7 +1235,10 @@ async def _close_browser_at_end_all() -> None:
             # until the kill is over (the provider sees to it): the kill
             # takes what it finds when its turn comes, and must not find a
             # browser that a later task has started.
-            builtin_provider.kill_browser_unwaited()
+            if track == "all":
+                builtin_provider.kill_browser_unwaited()
+            else:
+                builtin_provider.kill_browser_unwaited(track=track)
 
 
 @app.post("/admin/control")
@@ -1126,6 +1302,10 @@ async def admin_control(payload: Dict[str, Any]):
         # answer.)
         if builtin_provider.browser_window_stays():
             logger.info("[Agent] end_all: the browser window is left open")
+            if getattr(builtin_provider, "_headless_browser", None) is not None:
+                from nekopower.host.capabilities import BUILTIN_GROUP_HEADLESS_BROWSER
+
+                await _close_browser_at_end_all(track=BUILTIN_GROUP_HEADLESS_BROWSER)
         else:
             await _close_browser_at_end_all()
         await releasing_keys

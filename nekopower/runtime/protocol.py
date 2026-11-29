@@ -180,6 +180,9 @@ class TaskAgentSpec(_Strict):
     model: ModelConfig
     # Host-supplied text appended to the built-in system prompt.
     instructions: str | None = None
+    # True when ``instructions`` was encoded by the host with
+    # ``SYSTEM_PROMPT_DYNAMIC_BOUNDARY`` separating static/dynamic regions.
+    instructions_encoded: bool = False
     # A host maintenance opening reuses the saved prompt until the next commission.
     idle_compaction: bool = False
     # A fresh snapshot without the workspace brief should be retried on the next opening.
@@ -199,6 +202,9 @@ class TaskAgentSpec(_Strict):
     disabled_tools: list[str] = Field(default_factory=list)
     # Tool name -> how many of its most recent image results stay in context.
     image_retention: dict[str, int] = Field(default_factory=dict)
+    # Tool name -> hysteresis high-water mark before batch-evicting older images
+    # down to ``image_retention`` (preserving prompt KV caches between evictions).
+    image_evict_at: dict[str, int] = Field(default_factory=dict)
     # Tool name -> pool. Tools of one pool are counted together: the pool as a
     # whole keeps that many image results (the largest number among its tools).
     image_pools: dict[str, str] = Field(default_factory=dict)

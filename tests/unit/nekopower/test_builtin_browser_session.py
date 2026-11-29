@@ -3855,8 +3855,9 @@ async def test_what_was_open_is_left_alone_where_the_whole_browser_is_not_kept_f
     sent = world.browser.mark()
     await theirs.start()
     assert world.browser.detached_from == [] and world.browser.closed_targets == []
-    # Nor is it asked what it is: theirs is never closed, window or not.
-    assert world.browser.of("Browser.getVersion", sent) == []
+    # Attached browsers are still asked once whether they are headless so ``has_open_window`` fails closed on headless ones.
+    assert len(world.browser.of("Browser.getVersion", sent)) == 1
+    assert theirs.has_open_window is True
 
 
 async def test_one_of_what_was_open_that_is_gone_by_then_does_not_keep_the_others_from_being_asked(
@@ -4418,9 +4419,10 @@ async def test_a_browser_found_running_that_does_not_say_what_it_is_counts_as_ha
         told = {"product": "HeadlessChrome/156.0.0.0", "userAgent": 7} if answer == "not text" else {"product": "Chrome/156.0.0.0"}
         world.browser._do_Browser_getVersion = lambda command, target: told  # type: ignore[method-assign]
     await session.start()
-    # A window taken from the user is the worse mistake of the two.
+    # A window taken from the user is the worse mistake of the two, while auto-reuse fails closed when unknown.
     assert session._browser is not None and session._browser.headless is None
     assert session.shows_a_window is True
+    assert session.has_open_window is False
 
 
 async def test_a_browser_started_without_a_window_is_known_to_have_none(
@@ -5502,3 +5504,40 @@ async def test_orphan_auto_attached_child_is_resumed_and_detached_when_no_ports_
     assert any(cmd.session_id == "orphan-popup-sid" for cmd in resumed_cmds)
     detach_cmds = [cmd for cmd in world.browser.since(mark) if cmd.method == "Target.detachFromTarget"]
     assert any(cmd.params.get("sessionId") == "orphan-popup-sid" for cmd in detach_cmds)
+
+
+async def test_headless_only_session_uses_isolated_profile_ignores_attach_and_blocks_own_ports(
+    make_session: Any, world: BrowserWorld, tmp_path: Any
+) -> None:
+    # Even if user configured attach + non-headless for everyday browsing, headless_only ignores them
+    # and always starts in headless mode with the dedicated browser_headless_profile directory.
+    world.settings(mode="attach", headless=False, executable=CHROME)
+    dev_url = "http://localhost:5173/dashboard"
+    world.browser.serve(dev_url, lambda: Document("Dev App", el("button", "Submit")))
+
+    session = make_session(
+        headless_only=True,
+        tool_prefix="headless_",
+        own_ports=lambda: {48911, 48915},
+    )
+    await session.start()
+
+    assert len(world.launched) == 1
+    install, user_data_dir, headless_flag = world.launched[0]
+    assert headless_flag is True
+    assert user_data_dir == str(world.store.headless_profile_dir())
+    assert install == CHROME
+    assert world.attached == []
+    assert session.shows_a_window is False
+    assert session.has_open_window is False
+    assert session.closed_by_user is False
+    assert session.window() is None
+
+    # Local dev server is allowed and interactive, while own N.E.K.O. ports stay strictly blocked.
+    page = session.selected()
+    done = await session.navigate(page, "url", dev_url)
+    assert done == f"Successfully navigated to {dev_url}."
+    snapshot = await session.take_snapshot(page)
+    assert any("Dev App" in line for line in format_lines(snapshot.root, verbose=False))
+    with pytest.raises(BrowserError, match="this application's own services"):
+        await session.navigate(page, "url", "http://127.0.0.1:48911/")

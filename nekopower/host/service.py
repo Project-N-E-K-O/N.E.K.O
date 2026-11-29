@@ -55,7 +55,7 @@ import logging
 import os
 from collections.abc import AsyncIterator, Callable, Sequence
 from pathlib import Path
-from typing import Any
+from typing import Any, Literal
 
 from nekopower.host.board import Board
 from nekopower.host.capabilities import BuiltinCapabilities, CapabilityRegistry
@@ -1687,10 +1687,19 @@ class NekoPowerHost:
         self._first_use()
         return await self.task_agents.trees_view(project=project, lanlan_name=lanlan_name)
 
-    async def land_worktree(self, tree_id: str) -> dict[str, Any]:
-        """Merge what a git worktree holds into its project's directory, as the user asks; see ``TreeWork.land_tree``."""
+    async def land_worktree(self, tree_id: str, *, landing: Any = None) -> dict[str, Any]:
+        """Merge what a git worktree holds into its project's directory (or deliver via ``landing``), as the user asks; see ``TreeWork.land_tree``."""
         self._first_use()
-        return await self.task_agents.land_tree(tree_id)
+        if landing is None:
+            return await self.task_agents.land_tree(tree_id)
+        return await self.task_agents.land_tree(tree_id, landing=landing)
+
+    async def resolve_worktree_conflict(
+        self, tree_id: str, path: str, *, choose: Literal["worktree", "project"] = "worktree"
+    ) -> dict[str, Any]:
+        """Explicitly settle a non-text or structural conflict in a working copy; see ``TreeWork.resolve_tree_conflict``."""
+        self._first_use()
+        return await self.task_agents.resolve_tree_conflict(tree_id, path, choose=choose)
 
     async def discard_worktree(self, tree_id: str) -> dict[str, Any]:
         """Remove a git worktree with what it holds, as the user asks; see ``TreeWork.discard_tree``."""
@@ -1908,6 +1917,7 @@ class NekoPowerHost:
             {"key": "space", "path": str(self.paths.space().root)},
             {"key": "dsh", "path": str(self.paths.dsh())},
             {"key": "browser_profile", "path": str(root / "browser_profile")},
+            {"key": "browser_headless_profile", "path": str(root / "browser_headless_profile")},
             {"key": "worktrees", "path": str(self.paths.worktrees_dir())},
         ]
 

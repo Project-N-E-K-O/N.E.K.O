@@ -316,6 +316,7 @@ class LLMSessionManager(
             'agent_enabled': False,
             'computer_use_enabled': False,
             'browser_use_enabled': False,
+            'headless_browser_enabled': False,
             'user_plugin_enabled': False,
         }
         # What the current turn has noted about its tool calls (TurnMixin.

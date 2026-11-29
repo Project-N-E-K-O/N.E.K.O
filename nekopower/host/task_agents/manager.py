@@ -1487,7 +1487,14 @@ class TaskAgentManager(
             if brief is None:
                 spec = spec.model_copy(update={"workspace_brief_unavailable": True})
             elif brief:
-                spec = spec.model_copy(update={"instructions": f"{spec.instructions}\n\n{brief}"})
+                if spec.instructions_encoded:
+                    from nekopower.runtime.prompt import escape_system_prompt_boundary
+
+                    encoded_brief = escape_system_prompt_boundary(brief)
+                    joined = f"{spec.instructions}\n\n{encoded_brief}" if spec.instructions else encoded_brief
+                else:
+                    joined = f"{spec.instructions}\n\n{brief}" if spec.instructions else brief
+                spec = spec.model_copy(update={"instructions": joined})
             await runtime.start(spec)
             session.opened_in_runtime = True
             if kept.model_was and choice.ident:
@@ -1679,8 +1686,40 @@ class TaskAgentManager(
             runtime_name, runtime, fallback = await self._choose_runtime(
                 commission, model, begun_in, builtin_only=builtin_only
             )
-            # Uninstall/replace must see this commission before gateway setup yields.
+            # Uninstall/replace must see this commission before pre-compaction or gateway setup yields.
             session.runtime, session.runtime_name = runtime, runtime_name
+            # COMPACT-16: before resuming a long built-in transcript on a new
+            # model with a smaller context window, pre-compact once using the
+            # previous larger-window model (best-effort, fail-open).
+            if runtime_name == RUNTIME_BUILTIN and begun_in == RUNTIME_BUILTIN and not session.cleared_before:
+                precompacted = await self._maybe_precompact_for_model_switch(
+                    commission,
+                    kept,
+                    choice,
+                    model,
+                    workdir=home,
+                    session_path=session_path,
+                    template=template,
+                    still_active=receiving,
+                )
+                if precompacted:
+                    try:
+                        refreshed = await self._ledger.get_session(session.session_id)
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - pre-compaction succeeded; fall back to cached session metadata
+                        logger.warning(
+                            "task agent %s: refreshing session metadata after pre-compaction failed; continuing with prior record",
+                            session.session_id,
+                            exc_info=True,
+                        )
+                        refreshed = None
+                    if refreshed is not None:
+                        kept = dataclasses.replace(
+                            kept,
+                            compacted_at=refreshed.compacted_at,
+                            context_tokens=refreshed.context_tokens,
+                        )
             url = await self._gateway.start() if self._gateway is not None else None
             # Freeze the opening in delivery order immediately before its grant.
             # Later messages stay in _notes and are delivered as steering.
@@ -2132,6 +2171,7 @@ class TaskAgentManager(
             # the task agent works included, and its screenshots are
             # limited too.
             image_retention, image_pools = self._image_retention(self._registry.builtins())
+        image_evict_at = self._image_evict_at(image_retention)
         # A task agent started by a task agent starts none itself, and
         # neither writes to sessions outside its team nor asks to be woken
         # (``_CHILD_DISABLED_TOOLS``).
@@ -2151,20 +2191,23 @@ class TaskAgentManager(
             most.append(template.max_requests)
         limits = RuntimeLimits(max_turns=min(most)) if most else RuntimeLimits()
         roster = await self._roster(commission, kept, template)
+        instructions = self._base_instructions(
+            commission, with_gateway=gateway is not None, template=template, roster=roster
+        )
         return TaskAgentSpec(
             session_id=kept.id,
             workdir=workdir,
             session_dir=session_dir,
             model=model,
-            instructions=self._base_instructions(
-                commission, with_gateway=gateway is not None, template=template, roster=roster
-            ),
+            instructions=instructions,
+            instructions_encoded=bool(instructions),
             idle_compaction=idle_compaction,
             head_of="" if kept.kind == "fork" else head_of,
             top_level=commission.parent_id is None,
             disabled_tools=sorted(withheld),
             image_retention=image_retention,
             image_pools=image_pools,
+            image_evict_at=image_evict_at,
             gateway=gateway,
             limits=limits,
         )
@@ -2294,6 +2337,23 @@ class TaskAgentManager(
             # that calls the gateway by them.
             retention[CALL_TOOL] = TASK_AGENT_SCREENSHOTS_KEPT
         return retention, {name: SCREENSHOT_POOL for name in retention}
+
+    @staticmethod
+    def _image_evict_at(retention: dict[str, int]) -> dict[str, int]:
+        """Return hysteresis eviction trigger counts for each retained image tool.
+
+        When ``keep >= 2`` (default 3), older images stay byte-for-byte intact
+        until the pool reaches ``TASK_AGENT_SCREENSHOTS_EVICT_AT`` (default 7),
+        preserving KV prompt cache across intermediate steps before batch
+        evicting down to ``keep``. When ``keep <= 1``, evict immediately on the
+        next image so strict single-image configs keep their exact cap.
+        """
+        from config.nekopower_settings import TASK_AGENT_SCREENSHOTS_EVICT_AT
+
+        return {
+            name: max(keep + 1, TASK_AGENT_SCREENSHOTS_EVICT_AT) if keep >= 2 else keep + 1
+            for name, keep in retention.items()
+        }
 
     @asynccontextmanager
     async def _answer_delivery(self, session: _Session, parts: list[str]):
@@ -2498,6 +2558,7 @@ class TaskAgentManager(
         session = self._sessions.pop(commission_id, None)
         self._starting_workdirs.pop(commission_id, None)
         if session is not None:
+            session.first_output.set()
             self._close_answer_receipts(session)
         self._candidates.pop(commission_id, None)
         self._excerpts.pop(commission_id, None)
@@ -2667,6 +2728,7 @@ class TaskAgentManager(
             # its session (unless it already moved out of an old copy).
             self._cancel_control_calls(commission_id)
             if session is not None:
+                session.first_output.set()
                 self._close_answer_receipts(session)
             self._sessions.pop(commission_id, None)
             self._starting_workdirs.pop(commission_id, None)
@@ -2851,6 +2913,10 @@ class TaskAgentManager(
         if session is None:
             # Process-level messages, and events of sessions already released.
             return
+        if kind in ("text", "tool_start", "usage", "ended", "error") and not (
+            kind == "error" and event.get("command") == "start" and session.dsh_refused
+        ):
+            session.first_output.set()
         refused: list[int] = []
         refused_answer = None
         if kind == "ended":
@@ -3880,17 +3946,95 @@ class TaskAgentManager(
         return True
 
     async def _tell_parent(self, commission: Commission, status: str, text: str) -> None:
+        from pathlib import Path
         import secrets
 
         from config.nekopower_settings import TASK_AGENT_CHILD_RESULT_MAX_TOKENS
+        from config.prompts import prompts_nekopower as runtime_texts
         from config.prompts import prompts_nekopower_sessions as words
-        from utils.tokenize import truncate_to_tokens
+        from nekopower.runtime.tools.base import SpillStore
+        from utils.tokenize import count_tokens, truncate_to_tokens
 
         parent_id = str(commission.parent_id)
         if self._heard_of_inspection(commission, status, text):
             # An inspector the host started before a landing: the host acts
             # on what it found (``tree_work.py``), and nobody is told as such.
             return
+
+        # Anti-double-wake: if this child just sent the identical message body
+        # directly to ``lead`` via ``send_message`` right before finishing,
+        # avoid echoing the entire text a second time.
+        raw_text = str(text or "")
+        child_session = self._sessions.get(commission.id)
+        deduped = False
+        if (
+            commission.source != "ask"
+            and child_session is not None
+            and child_session.last_message_to_lead is not None
+            and raw_text.strip()
+        ):
+            sent_text, sent_at = child_session.last_message_to_lead
+            if sent_text == raw_text.strip() and (asyncio.get_running_loop().time() - sent_at) <= 120.0:
+                deduped = True
+                child_session.last_message_to_lead = None
+
+        async def _format_child_body(empty_placeholder: str) -> str:
+            if deduped:
+                return "(Same final message was already sent to you via send_message above.)"
+            body = raw_text
+            if not body.strip():
+                return empty_placeholder
+            if count_tokens(body) > TASK_AGENT_CHILD_RESULT_MAX_TOKENS:
+                saved_path: str | None = None
+                # Spill into the PARENT session's outputs/ directory so the parent
+                # can read it without hitting an outside_read permission prompt.
+                # Skip disk spill for ``ask`` answers whose delivery still awaits
+                # ``receive_answer`` authorization so refused text never lands in
+                # the parent's readable outputs directory.
+                pdir: str | None = None
+                if commission.source != "ask":
+                    try:
+                        parent_commission = await self._ledger.get(parent_id)
+                        if parent_commission is not None and parent_commission.session_id:
+                            kept_parent = await self._ledger.get_session(parent_commission.session_id)
+                            pdir = kept_parent.session_dir if kept_parent is not None else None
+                    except Exception:  # noqa: BLE001 - best-effort spill
+                        pdir = None
+                if pdir:
+                    def _spill_child() -> str | None:
+                        root = Path(pdir)
+                        if not root.is_dir():
+                            return None
+                        saved = SpillStore(root / "outputs").save(
+                            f"child-{commission.name or commission.id}", body
+                        )
+                        return str(saved) if saved is not None else None
+
+                    try:
+                        saved_path = await asyncio.to_thread(_spill_child)
+                    except OSError:
+                        logger.warning(
+                            "task agent %s: saving oversized child output failed; delivering truncated text",
+                            commission.id,
+                            exc_info=True,
+                        )
+                        saved_path = None
+                if saved_path is not None:
+                    total_bytes = len(body.encode("utf-8", errors="replace"))
+                    sample = runtime_texts.spill_notice(total_bytes, saved_path)
+                    head_budget = max(64, TASK_AGENT_CHILD_RESULT_MAX_TOKENS - count_tokens(sample) - 8)
+                    kept_head = truncate_to_tokens(body, head_budget)
+                    omitted = max(0, total_bytes - len(kept_head.encode("utf-8", errors="replace")))
+                    body = f"{kept_head}\n\n{runtime_texts.spill_notice(omitted, saved_path)}"
+                else:
+                    body = truncate_to_tokens(body, TASK_AGENT_CHILD_RESULT_MAX_TOKENS)
+            if status in ("failed", "cancelled"):
+                body = (
+                    f"[WARNING: this child task agent ended as {status} and did NOT finish; "
+                    f"any output below is PARTIAL and unverified.]\n{body}"
+                )
+            return body
+
         # What another task agent wrote, like a note from another session:
         # the host says whose it is, and frames it so that nothing in it
         # reads as words of the host or of the user.
@@ -3903,7 +4047,7 @@ class TaskAgentManager(
             message: str = _Unsaid(
                 words.frame(
                     words.ASK_ANSWER_FRAME.format(name=await self._asked_name(commission), status=status, nonce=nonce),
-                    truncate_to_tokens(text, TASK_AGENT_CHILD_RESULT_MAX_TOKENS) or words.ASK_ANSWER_NOTHING,
+                    await _format_child_body(words.ASK_ANSWER_NOTHING),
                     nonce,
                 ),
                 parent_id,
@@ -3911,7 +4055,7 @@ class TaskAgentManager(
         else:
             message = words.frame(
                 words.CHILD_RESULT_FRAME.format(name=commission.name or commission.id, status=status, nonce=nonce),
-                truncate_to_tokens(text, TASK_AGENT_CHILD_RESULT_MAX_TOKENS) or words.CHILD_RESULT_NOTHING,
+                await _format_child_body(words.CHILD_RESULT_NOTHING),
                 nonce,
             )
         try:

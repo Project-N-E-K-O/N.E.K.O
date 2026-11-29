@@ -50,6 +50,7 @@ import subprocess
 import sys
 import threading
 import time
+from collections.abc import Collection
 from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
@@ -456,8 +457,18 @@ def _extract_user_data_dir(arguments: list[str]) -> str | None:
     return None
 
 
+def _excluded_profile_keys(exclude_user_data_dir: str | Collection[str] | None) -> set[str]:
+    if exclude_user_data_dir is None:
+        return set()
+    if isinstance(exclude_user_data_dir, (str, os.PathLike)):
+        items: tuple[str, ...] = (os.fspath(exclude_user_data_dir),)
+    else:
+        items = tuple(os.fspath(item) for item in exclude_user_data_dir if item)
+    return {_profile_key(item) for item in items if item}
+
+
 def _running_browser_profiles(
-    executable: str | None = None, *, exclude_user_data_dir: str | None = None
+    executable: str | None = None, *, exclude_user_data_dir: str | Collection[str] | None = None
 ) -> list[str]:
     """Return ``--user-data-dir`` paths of live browser main processes matching ``executable``. Blocking."""
     try:
@@ -466,7 +477,7 @@ def _running_browser_profiles(
         return []
     wanted_path = _profile_key(executable) if executable else None
     wanted_base = os.path.normcase(os.path.basename(executable)) if executable else None
-    excluded = _profile_key(exclude_user_data_dir) if exclude_user_data_dir else None
+    excluded = _excluded_profile_keys(exclude_user_data_dir)
     profiles: list[str] = []
     seen: set[str] = set()
     for process in psutil.process_iter(["exe", "name", "cmdline"]):
@@ -495,7 +506,7 @@ def _running_browser_profiles(
         if not profile:
             continue
         key = _profile_key(profile)
-        if excluded is not None and key == excluded:
+        if key in excluded:
             continue
         if key not in seen:
             seen.add(key)
@@ -1243,9 +1254,11 @@ async def launch(
     return await asyncio.to_thread(_start, install, user_data_dir, headless, extra, stop)
 
 
-def _attach_profile_dirs(install: BrowserInstall, exclude_user_data_dir: str | None = None) -> list[str]:
+def _attach_profile_dirs(
+    install: BrowserInstall, exclude_user_data_dir: str | Collection[str] | None = None
+) -> list[str]:
     """Return candidate profile directories to check when attaching to ``install``. Blocking."""
-    excluded = _profile_key(exclude_user_data_dir) if exclude_user_data_dir else None
+    excluded = _excluded_profile_keys(exclude_user_data_dir)
     candidates: list[str] = []
     seen: set[str] = set()
 
@@ -1253,7 +1266,7 @@ def _attach_profile_dirs(install: BrowserInstall, exclude_user_data_dir: str | N
         if not path:
             return
         key = _profile_key(path)
-        if excluded is not None and key == excluded:
+        if key in excluded:
             return
         if key not in seen:
             seen.add(key)
@@ -1269,7 +1282,9 @@ def _attach_profile_dirs(install: BrowserInstall, exclude_user_data_dir: str | N
     return candidates
 
 
-async def attach_endpoints(install: BrowserInstall, *, exclude_user_data_dir: str | None = None) -> list[RunningBrowser]:
+async def attach_endpoints(
+    install: BrowserInstall, *, exclude_user_data_dir: str | Collection[str] | None = None
+) -> list[RunningBrowser]:
     """Return every running debugging endpoint found for ``install`` across its candidate profiles.
 
     Raises ``BrowserStartError`` when none of its profiles has remote debugging open.
