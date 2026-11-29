@@ -247,3 +247,28 @@ def test_breathy_styles_pause_at_commas_without_changing_words():
     assert "……" in shaped and "，" not in shaped
     assert shaped.replace("……", "") == text.replace("，", "")
     assert indextts_module._shape_text_for_style("你好，我在。", "happy") == "你好，我在。"
+
+
+def test_prosody_differs_by_emotion_and_sentence():
+    sad = indextts_module._prosody_for("对不起，是我不好，你别难过了。")
+    happy = indextts_module._prosody_for("太好了！好耶！我们终于可以一起去了！")
+    crying = indextts_module._prosody_for("呜……你是不是不要我了，我好想哭……")
+    assert sad["pitch_st"] < 0 < happy["pitch_st"]
+    assert sad["speed"] < 1 < happy["speed"]
+    assert sad.get("end_drop_st", 0) > 0 and happy.get("end_rise_st", 0) > 0
+    assert crying.get("tremor", 0) >= 0.4
+    assert indextts_module._prosody_for("今天早点休息吧。") is None
+    q = indextts_module._prosody_for("你吃饭了吗？")
+    assert q and q["end_rise_st"] > 0
+    a = indextts_module._prosody_for("对不起，是我不好，你别难过了。", 0)
+    b = indextts_module._prosody_for("对不起，是我不好，你别难过了。", 1)
+    assert a != b
+
+
+def test_prosody_stays_within_timbre_safe_limits():
+    for t in ["太好了！好耶！超开心！激动！", "呜呜呜想哭，眼泪……", "嘘，小声，晚安，睡吧，乖，",
+              "哇！竟然！没想到！", "气死我了！闭嘴！滚！"]:
+        p = indextts_module._prosody_for(t)
+        assert abs(p["pitch_st"]) <= 1.3
+        assert 0.8 <= p["range"] <= 1.4
+        assert 0.8 <= p["speed"] <= 1.15

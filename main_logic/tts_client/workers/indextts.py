@@ -184,6 +184,89 @@ def _shape_text_for_style(text: str, style: str) -> str:
     return shaped
 
 
+# 逐句语调：音高高低、起伏大小、语速、哭腔颤抖、尾音上扬/下沉。
+# 大厂情感合成（Azure SSML 的 prosody pitch/rate + style、阿里/讯飞的情感音色）都是
+# 「情感风格 + 音高 + 音高范围 + 语速」这几个维度一起调。IndexTTS 只负责音色和
+# 情感风格；剩下这几项由插件在合成后用 Praat 调（不动共振峰，不换嗓子）。
+# 每项 = (基础值, 满强度值)，跟情绪向量一样按强度插值。
+_PROSODY_STYLES = {
+    # 音高升降超过约 ±1 半音、起伏放大超过约 1.35 倍，和她原声的相似度就明显往下掉
+    # （实测 +2.5 半音只剩 0.70）；起伏压到 0.7 单项就掉到 0.925。所以音高只轻推、
+    # 起伏不压到 0.8 以下，主要靠语速 / 尾音 / 颤抖出情绪。
+    #            pitch_st       range         speed          tremor      tail（负数=下沉，正数=上扬）
+    "happy":     ((0.4, 0.8),   (1.1, 1.2),   (1.03, 1.06), (0, 0),     (0.8, 1.5)),
+    "excited":   ((0.6, 1.0),   (1.2, 1.3),   (1.06, 1.12), (0, 0),     (1.0, 1.8)),
+    "shy":       ((0.3, 0.5),   (0.95, 1.05), (0.95, 0.92), (0, 0.15),  (0.8, 1.2)),
+    "sad":       ((-0.6, -1.0), (0.88, 0.82), (0.93, 0.88), (0, 0.2),   (-1.0, -1.8)),
+    "crying":    ((0.0, 0.3),   (1.1, 1.2),   (0.9, 0.86),  (0.4, 0.6), (-0.8, -1.5)),
+    "lonely":    ((-0.6, -1.0), (0.85, 0.8),  (0.92, 0.88), (0, 0.15),  (-1.2, -1.8)),
+    "whisper":   ((-0.5, -0.8), (0.85, 0.8),  (0.92, 0.88), (0, 0),     (-0.8, -1.2)),
+    "angry":     ((0.3, 0.6),   (1.15, 1.3),  (1.05, 1.1),  (0, 0),     (-0.5, -1.0)),
+    "sulky":     ((0.2, 0.4),   (1.05, 1.15), (0.97, 0.95), (0, 0),     (0.8, 1.2)),
+    "afraid":    ((0.3, 0.5),   (0.9, 0.85),  (1.04, 1.08), (0.25, 0.4), (0.5, 1.0)),
+    "surprised": ((0.6, 1.0),   (1.2, 1.3),   (1.03, 1.06), (0, 0),     (1.5, 2.2)),
+}
+
+
+def _prosody_scale() -> float:
+    raw = os.environ.get("NEKO_INDEXTTS_PROSODY_SCALE", "").strip()
+    try:
+        return max(0.0, min(1.5, float(raw))) if raw else 1.0
+    except ValueError:
+        return 1.0
+
+
+def _emotion_strength(text: str, style: str, hits: int) -> float:
+    k = min(1.0, max(0, hits - 1) / 2)
+    if style in ("crying", "sad", "lonely", "whisper") and ("……" in text or "..." in text):
+        k = min(1.0, k + 0.35)
+    if style in ("excited", "angry", "surprised") and ("！" in text or "!" in text):
+        k = min(1.0, k + 0.35)
+    return k
+
+
+def _prosody_for(text: str, seq: int = 0) -> dict | None:
+    """这句话的语调参数；中性返回 None（原样，不加工）。
+
+    同一情绪里每句也不完全一样：问句尾音上扬、感叹句起伏更大，再按句序轻微
+    错开音高和语速，避免一整段都是同一个调子。
+    """
+    style, hits = _infer_emotion_style(text)
+    t = text.strip()
+    question = t.endswith(("？", "?")) or t.endswith(("吗", "呢", "吧"))
+    exclaim = t.endswith(("！", "!"))
+    if style == "neutral":
+        if not (question or exclaim):
+            return None
+        pros = {"range": 1.1 if exclaim else 1.0}
+        if question:
+            pros["end_rise_st"] = 1.2
+        return pros
+    k = _emotion_strength(text, style, hits)
+    lerp = (lambda pair: pair[0] * (1 - k) + pair[1] * k)
+    p, r, s, tr, tail = (lerp(x) for x in _PROSODY_STYLES[style])
+    # 整体力度：1 = 默认；调小更像原声、调大情绪更外放（音色会更偏离）
+    g = _prosody_scale()
+    p, tr, tail = p * g, tr * g, tail * g
+    r, s = 1 + (r - 1) * g, 1 + (s - 1) * g
+    # 句序轻微错开：±0.3 半音、±2% 语速，按固定序列走，不随机
+    wobble = ((0.0, 0.0), (0.3, 0.02), (-0.2, -0.01), (0.2, -0.02), (-0.3, 0.01))[seq % 5]
+    pros = {"pitch_st": round(p + wobble[0], 2), "range": round(r, 2),
+            "speed": round(s + wobble[1], 3)}
+    if tr > 0.01:
+        pros["tremor"] = round(tr, 2)
+        pros["tremor_hz"] = 6.0
+    if question:
+        tail = max(tail, 1.2)
+    if exclaim:
+        pros["range"] = round(min(1.4, pros["range"] * 1.05), 2)
+    if tail > 0:
+        pros["end_rise_st"] = round(tail, 2)
+    elif tail < 0:
+        pros["end_drop_st"] = round(-tail, 2)
+    return pros
+
+
 def _env_chars(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
     try:
@@ -242,8 +325,14 @@ def indextts_tts_worker(
         # A cold model load (first sentence after the plugin's idle unload) can take ~20 s.
         # 插件空闲卸载后第一句要重新加载模型，约 20 秒。
         client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=5.0), trust_env=False)
+        # 每轮回复里的第几句（用来错开语调）；换一轮回复从 0 重新数
+        seq_counter = [0]
+        last_speech = [None]
 
         async def synthesize(text: str, speech_id: str) -> None:
+            if speech_id != last_speech[0]:
+                last_speech[0] = speech_id
+                seq_counter[0] = 0
             style, _ = _infer_emotion_style(text)
             payload = {
                 "model": effective_model,
@@ -257,6 +346,11 @@ def indextts_tts_worker(
             if vec is not None:
                 payload["emo_vector"] = vec
                 payload["emotion"] = _infer_emotion(text)
+            # 逐句语调（音高 / 起伏 / 语速 / 哭腔颤抖 / 尾音），旧版插件不认会直接忽略
+            pros = _prosody_for(text, seq_counter[0])
+            seq_counter[0] += 1
+            if pros:
+                payload["prosody"] = pros
             async with client.stream("POST", speech_url, json=payload, headers=headers) as response:
                 if response.status_code != 200:
                     await response.aread()
