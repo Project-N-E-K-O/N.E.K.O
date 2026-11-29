@@ -177,8 +177,10 @@ jobs:
         include:
           - platform: linux/amd64
             runner: ubuntu-latest
+            arch: amd64
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
+            arch: arm64
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -328,8 +330,11 @@ jobs:
             NEKO_BUILD_REVISION=${{ github.sha }}
           tags: ${{ steps.meta_ghcr.outputs.tags || steps.meta_both.outputs.tags }}
           labels: ${{ steps.meta_ghcr.outputs.labels || steps.meta_both.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache scope per platform and image kind: without it all four
+          # builds share the default scope and overwrite each other's cache.
+          # matrix.arch keeps the scope name free of the slash in matrix.platform.
+          cache-from: type=gha,scope=linux-${{ matrix.arch }}-standard
+          cache-to: type=gha,mode=max,scope=linux-${{ matrix.arch }}-standard
 
   # ============================================================================
   # Job 3: Build and push FULL version (parallel with standard version)
@@ -355,8 +360,10 @@ jobs:
         include:
           - platform: linux/amd64
             runner: ubuntu-latest
+            arch: amd64
           - platform: linux/arm64
             runner: ubuntu-24.04-arm
+            arch: arm64
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -492,8 +499,11 @@ jobs:
             NEKO_BUILD_REVISION=${{ github.sha }}
           tags: ${{ steps.meta_ghcr.outputs.tags || steps.meta_both.outputs.tags }}
           labels: ${{ steps.meta_ghcr.outputs.labels || steps.meta_both.outputs.labels }}
-          cache-from: type=gha
-          cache-to: type=gha,mode=max
+          # One cache scope per platform and image kind: without it all four
+          # builds share the default scope and overwrite each other's cache.
+          # matrix.arch keeps the scope name free of the slash in matrix.platform.
+          cache-from: type=gha,scope=linux-${{ matrix.arch }}-full
+          cache-to: type=gha,mode=max,scope=linux-${{ matrix.arch }}-full
 
   # ============================================================================
   # Job 4: Create multi-arch manifests (runs after both versions are built)
