@@ -1,0 +1,95 @@
+"use strict";
+const { app, BrowserWindow } = require('electron');
+const fs = require('node:fs');
+const http = require('node:http');
+const path = require('node:path');
+const assert = require('node:assert/strict');
+const { createPageDiagnostics } = require('./remote_voice_page_diagnostics.cjs');
+if (!process.env.NEKO_TEST_ELECTRON_PROFILE) throw Error('Use remote_voice_electron_runner.cjs');
+app.setPath('userData', process.env.NEKO_TEST_ELECTRON_PROFILE);
+app.on('window-all-closed', () => {});
+const diagnostics = createPageDiagnostics('pngtuber-state-electron');
+const assetRoot = process.env.NEKO_YUI_RESOURCE_DIR;
+const png = Buffer.from('iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=', 'base64');
+const clip = playback => ({ playback, duration_ms: 200, width: 2, height: 2, lipsync: false,
+    frames: [0, 1].map(i => ({ image: 'frame.png', time_ms: i * 100, duration_ms: 100, x: 0, y: 0 })) });
+const original = assetRoot ? JSON.parse(fs.readFileSync(path.join(assetRoot, 'metadata.actions.json'), 'utf8')) : {
+    runtime: 'layered_canvas', state_count: 4, canvas: { width: 2, height: 2 }, layers: [{ image: 'frame.png' }],
+    reviewed_actions: { version: 1, groups: { idle: [0], happy: [1], sad: [2], angry: [3] } },
+    state_catalog: ['idle', 'happy', 'sad', 'angry'].map((group, state_index) => ({ group, name: group, state_index })),
+    tracked_animations: { 0: clip('loop'), 1: clip('once'), 2: clip('once'), 3: clip('once') }
+};
+original.tracked_animation ||= original.tracked_animations[original.reviewed_actions.groups.idle[0]];
+const fixture = structuredClone(original);
+const a = fixture.reviewed_actions.groups.happy[0], b = fixture.reviewed_actions.groups.sad[0], talking = fixture.reviewed_actions.groups.angry[0];
+fixture.reviewed_actions.groups.happy = [a];
+fixture.state_catalog.find(r => r.state_index === talking).name = 'talking';
+fixture.tracked_animations[a].playback = fixture.tracked_animations[talking].playback = 'loop';
+let win, finished = false;
+const server = http.createServer((req, res) => {
+    const url = new URL(req.url, 'http://localhost');
+    if (url.pathname === '/favicon.ico') { res.writeHead(204).end(); return; }
+    if (url.pathname === '/') { res.setHeader('Content-Type', 'text/html');res.end('<body class="model-manager-page"><script>window.t=(k,f)=>f||k;window.lanlan_config={model_type:"pngtuber"};</script><script src="/core.js"></script>');return; }
+    if (url.pathname === '/core.js') { res.setHeader('Content-Type', 'text/javascript');res.end(fs.readFileSync(path.join(__dirname, '../../static/pngtuber-core.js')));return; }
+    if (url.pathname === '/assets/meta.json' || url.pathname === '/fixture/meta.json') { res.setHeader('Content-Type', 'application/json');res.end(JSON.stringify(url.pathname.startsWith('/fixture/') ? fixture : original));return; }
+    const relative = url.pathname.replace(/^\/(assets|fixture)\//, '');
+    if (!assetRoot && ['frame.png', 'idle.png'].includes(relative)) { res.setHeader('Content-Type', 'image/png');res.end(png);return; }
+    if (assetRoot && /^\/(assets|fixture)\//.test(url.pathname)) {
+        const file = path.resolve(assetRoot, relative), rel = path.relative(assetRoot, file);
+        if (!rel.startsWith('..') && !path.isAbsolute(rel) && fs.existsSync(file) && fs.statSync(file).isFile()) { res.end(fs.readFileSync(file));return; }
+    }
+    res.writeHead(404).end();
+});
+async function finish(error) {
+    if (finished) return;finished = true;clearTimeout(watchdog);
+    if (error) diagnostics.error(error);
+    try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
+    server.closeAllConnections();await new Promise(resolve => server.close(resolve));
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 6 }, error);
+    if (error) console.error(error);app.exit(error ? 1 : 0);
+}
+const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
+process.on('unhandledRejection', error => void finish(error));
+process.on('uncaughtException', error => void finish(error));
+app.whenReady().then(async () => {
+    await new Promise(resolve => server.listen(0, '127.0.0.1', resolve));
+    win = new BrowserWindow({ show: false, width: 900, height: 900, webPreferences: { sandbox: false, contextIsolation: true, backgroundThrottling: false } });
+    win.webContents.on('console-message', event => diagnostics.log(event.level, event.message));
+    win.webContents.on('render-process-gone', (_event, details) => diagnostics.error(Error(JSON.stringify(details))));
+    win.webContents.debugger.attach('1.3');
+    win.webContents.debugger.on('message', (_event, method, params) => {
+        if (method === 'Runtime.exceptionThrown') diagnostics.error(Error(params.exceptionDetails.exception?.description || params.exceptionDetails.text));
+        if (method === 'Runtime.consoleAPICalled' && params.type === 'error') diagnostics.consoleError(params.args);
+    });
+    const capture = win.webContents.debugger.sendCommand('Runtime.enable');
+    await win.loadURL('http://127.0.0.1:' + server.address().port);
+    await capture;
+    const results = await win.webContents.executeJavaScript(`(async () => {
+        const check=(value,message)=>{if(!value)throw Error(message)};
+        const wait=async predicate=>{const until=performance.now()+12000;while(!predicate()){if(performance.now()>until)throw Error('state wait timeout');await new Promise(r=>setTimeout(r,20));}};
+        const create=async prefix=>{const m=new PNGTuberManager();window.pngtuberManager=m;check(await m.load({adapter:'layered_canvas_v1',idle_image:prefix+'/idle.png',layered_metadata:prefix+'/meta.json',state_priority:'emotion'}),'load failed');m.show();check(m.hasReviewedActions(),'reviewed adapter missing');return m;};
+        let m=await create('/assets');await wait(()=>m.canvasElement.getContext('2d').getImageData(0,0,m.canvasElement.width,m.canvasElement.height).data.some((v,i)=>i%4===3&&v>0));const preview=m.canvasElement.toDataURL();m.dispose();
+        const results=[];
+        for(const cleanup of ['clear','voice-end'])for(const stage of ['queued','preparing','retry']){
+            m=await create('/fixture');m.config.state_priority='talking';
+            m.layeredMetadata.tracked_animations[cleanup==='clear'?${a}:${talking}].playback=stage==='queued'?'once':'loop';
+            if(cleanup==='clear')m.setEmotion('happy',{durationMs:0});else m.startSpeakingMouthAnimation();
+            await wait(()=>m.layeredStateIndex===(cleanup==='clear'?${a}:${talking}));
+            let release,first=true;const gate=new Promise(r=>release=r),prepare=m.prepareReviewedEntry.bind(m);
+            m.prepareReviewedEntry=async index=>{const entries=await prepare(index);if(index===${b}&&first){first=false;if(stage==='retry')throw Error('controlled entry retry');await gate;}return entries;};
+            m.playLayeredAnimation(${b}+1);
+            if(stage==='retry')await wait(()=>Boolean(m._reviewedRetry));
+            const token=m._reviewedRequest;cleanup==='clear'?m.clearEmotion():m.stopSpeakingMouthAnimation();check(m._reviewedRequest===token,'independent request superseded');
+            release();if(stage==='retry')m._reviewedRetry.at=performance.now();if(stage==='queued')m.layeredAnimationStart=performance.now()-m._trackedPlayback.data.duration_ms-10;
+            await wait(()=>m.layeredStateIndex===${b});check(m._trackedPlayback.cache.size>0,'no decoded entry');
+            m.layeredAnimationStart=performance.now()-m._trackedPlayback.data.duration_ms-10;
+            await wait(()=>m.layeredMetadata.reviewed_actions.groups.idle.includes(m.layeredStateIndex));
+            results.push({cleanup,stage,played:true,returnedToIdle:true});m.dispose();
+        }
+        return {results,preview};
+    })()`, true);
+    assert.equal(results.results.length, 6);diagnostics.log('results', JSON.stringify(results.results));
+    fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
+    fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
+    diagnostics.assertClean();await finish();
+}).catch(error => void finish(error));

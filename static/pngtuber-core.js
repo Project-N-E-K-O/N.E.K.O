@@ -1910,7 +1910,8 @@
             if (!this.hasReviewedActions() || this._reviewedPreparing || this._renderingPaused || this._reviewedHidden) return;
             const playback = this._trackedPlayback;
             if (!playback) return;
-            if (this._reviewedRecovery && timestamp >= this._reviewedRecovery.at) {
+            if (this._reviewedRecovery && timestamp >= this._reviewedRecovery.at && !this._reviewedRetry) {
+                if (this._reviewedQueued) { this.finishReviewedAction(); return; }
                 if (this.reviewedIdleChoices(true).length) {
                     const index = this.reviewedChooseIdle();
                     this.requestReviewedState(index, { force: true, reviewedIdleEntry: true, failureFallback: true });
@@ -1950,7 +1951,9 @@
             const activity = this.reviewedActivity();
             if (!this._reviewedRecovery && group === 'leisure' && (this.isSpeaking || activity?.proactiveEnabled || activity?.busy
                 || (activity?.inputAt || 0) > (this._reviewedLeisureInputAt || 0))) {
-                this.requestReviewedState(0, { force: true, source: 'reviewed-interrupt', returnToIdle: true }); return;
+                if (this._reviewedQueued) this.finishReviewedAction();
+                else this.requestReviewedState(0, { force: true, source: 'reviewed-interrupt', returnToIdle: true });
+                return;
             }
             if (!this._reviewedRecovery && playback.data.playback === 'once' && this.reviewedActionComplete(playback, elapsed)
                 && (!this._reviewedHoldLast || this._reviewedQueued)
@@ -5406,6 +5409,10 @@
             }
         }
 
+        hasPendingReviewedAction() {
+            return Boolean(this._reviewedQueued || this._reviewedPreparing || this._reviewedRetry);
+        }
+
         applyLayeredSlotStack() {
             if (!this.isLayeredActive()) return false;
             const stack = this.layeredSlotStack();
@@ -5425,7 +5432,7 @@
                 return false;
             }
             // Releasing the last slot must not replace an already accepted handoff with home.
-            if (!top && this.hasReviewedActions() && this._reviewedQueued) return false;
+            if (!top && this.hasReviewedActions() && this.hasPendingReviewedAction()) return false;
             return this.setLayeredStateIndex(target, {
                 source: top ? `slot:${top.kind}` : 'slot-home',
                 reviewedSlot: top,
@@ -5551,7 +5558,7 @@
                         return true;
                     }
                     // Accepted independent work owns the next handoff; do not replace it with idle.
-                    if (this._reviewedQueued) return true;
+                    if (this.hasPendingReviewedAction()) return true;
                     if (this.isSpeaking) {
                         const idle = this.reviewedChooseIdle();
                         const speech = this.syncLayeredSpeechSlot();

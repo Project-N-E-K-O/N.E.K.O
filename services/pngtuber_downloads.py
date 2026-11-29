@@ -17,8 +17,8 @@ from pathlib import Path
 from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
-from scripts.pngtuber_publish import publication_lock
-from scripts.unpack_builtin_pngtuber import _archive_parts, _validate_package, unpack_private_model
+from .pngtuber_publish import publication_lock
+from .pngtuber_packages import _archive_parts, _validate_package, unpack_private_model
 
 logger = logging.getLogger(__name__)
 
@@ -167,7 +167,7 @@ class PNGTuberDownloads:
                 "error": None,
             }
         try:
-            threading.Thread(target=self._run, args=(row, event), daemon=True).start()
+            threading.Thread(target=self._download_worker, args=(row, event), daemon=True).start()
         except RuntimeError as error:
             with self._lock:
                 if self._cancel.get(model_id) is event:
@@ -217,7 +217,7 @@ class PNGTuberDownloads:
             raise ValueError("Unsafe PNGTuber download cache")
         return root
 
-    def _run(self, row, event):
+    def _download_worker(self, row, event):
         try:
             # Hold the same OS lock for cleanup and the whole download. Another
             # process/manager must never mistake an active cache for crash debris.

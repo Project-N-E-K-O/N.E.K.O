@@ -3308,3 +3308,29 @@ test('clearing emotion invalidates its home restoration already decoding',async 
  assert.ok(m._reviewedPreparingEmotion);const playback=m._trackedPlayback;m.clearEmotion({render:false});assert.equal(m._reviewedPreparing,false);
  complete([{image:{}}]);await flushReviewed();assert.equal(m._trackedPlayback,playback);assert.equal(m.layeredStateIndex,4);
 });
+
+for(const cleanup of ['clear','voice-end'])for(const stage of ['queued','preparing','retry'])test(`implicit ${cleanup} preserves independent ${stage} through actual commit and completion`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());delete m.syncLayeredSpeechSlot;delete m.stopSpeakingMouthAnimation;
+ f.advance(100);m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[cleanup==='clear'?2:4].playback=stage==='queued'?'once':'loop';
+ if(cleanup==='clear')m.requestReviewedState(2,{force:true,emotion:'happy'});else m.startSpeakingMouthAnimation();await flushReviewed();
+ let resolve,reject,calls=0;m.prepareReviewedEntry=index=>index===3&&++calls===1?new Promise((a,b)=>{resolve=a;reject=b}):Promise.resolve([{image:{}}]);
+ m.playLayeredAnimation(4);if(stage==='retry'){reject(Error('independent entry temporarily unavailable'));await flushReviewed();}
+ const token=m._reviewedRequest,queued=m._reviewedQueued,retry=m._reviewedRetry;
+ cleanup==='clear'?m.clearEmotion():m.stopSpeakingMouthAnimation();assert.equal(m._reviewedRequest,token);assert.equal(m._reviewedQueued,queued);assert.equal(m._reviewedRetry,retry);
+ if(stage==='queued'){f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();resolve([{image:{}}]);}
+ else if(stage==='preparing')resolve([{image:{}}]);
+ else{f.advance(500);m.reviewedPlaybackTick(500);}
+ await flushReviewed();assert.equal(m.layeredStateIndex,3);assert.equal(m.currentEmotion,null);
+ f.advance(7000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(7000);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+});
+test('initial idle recovery yields to an independent replacement retry',async t=>{
+ const f=await pendingInitialEntryFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());let reject;
+ m.prepareReviewedEntry=()=>new Promise((_,r)=>reject=r);m.requestReviewedState(3,{force:true});f.fail();assert.equal(await f.loading,true);reject(Error('replacement needs retry'));await flushReviewed();
+ assert.ok(m._reviewedRecovery);assert.equal(m._reviewedRetry.index,3);m.prepareReviewedEntry=async()=>[{image:{}}];const at=Math.max(m._reviewedRecovery.at,m._reviewedRetry.at)+1;
+ f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();assert.equal(m.layeredStateIndex,3);assert.equal(m._reviewedRecovery,null);
+});
+test('leisure interruption hands off accepted independent work rather than replacing it with idle',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());const activity={owner:true,busy:false,proactiveEnabled:false,inputAt:0};f.window.getReviewedPNGTuberActivity=()=>activity;
+ m.requestReviewedState(5,{force:true});await flushReviewed();m.playLayeredAnimation(4);assert.equal(m._reviewedQueued.index,3);activity.busy=true;
+ f.advance(300);m.reviewedPlaybackTick(300);await flushReviewed();assert.equal(m.layeredStateIndex,3);
+});

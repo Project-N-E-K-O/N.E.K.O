@@ -433,6 +433,15 @@ jobs:
           node tests/frontend/remote_voice_electron_runner.cjs tests/frontend/voice_recovery_electron.cjs
           if ($LASTEXITCODE -ne 0) { throw "Voice recovery Electron test failed ($LASTEXITCODE)." }
 
+      - name: Run PNGTuber state handoffs with real Electron decoding
+        shell: pwsh
+        env:
+          NEKO_TEST_ARTIFACT_DIR: ${{ runner.temp }}/pngtuber-state-electron
+          NEKO_TEST_ELECTRON_MODULE: ${{ runner.temp }}/voice-readiness-electron/node_modules/electron
+        run: |
+          node tests/frontend/remote_voice_electron_runner.cjs tests/frontend/pngtuber_state_electron.cjs
+          if ($LASTEXITCODE -ne 0) { throw "PNGTuber state handoff Electron test failed ($LASTEXITCODE)." }
+
       - name: Retain remote voice Electron diagnostics
         if: always()
         uses: actions/upload-artifact@v4
@@ -442,4 +451,5 @@ jobs:
             ${{ runner.temp }}/remote-voice-electron
             ${{ runner.temp }}/voice-preview-electron
             ${{ runner.temp }}/voice-recovery-electron
+            ${{ runner.temp }}/pngtuber-state-electron
           if-no-files-found: warn
