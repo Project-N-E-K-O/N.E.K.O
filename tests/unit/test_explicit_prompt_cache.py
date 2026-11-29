@@ -46,10 +46,11 @@ def test_dashscope_endpoints_resolve_with_body_flag_and_headers(endpoint_url: st
 
 
 def test_non_dashscope_providers_keep_body_flag_disabled() -> None:
-    """Only DashScope entries enable requires_body_flag in CACHE_PROVIDERS."""
+    """Only Anthropic and DashScope entries enable requires_body_flag in CACHE_PROVIDERS."""
     from config.providers import CACHE_PROVIDERS, get_cache_kwargs
 
-    dashscope_ids = {
+    expected_body_flag_ids = {
+        "anthropic",
         "qwen",
         "qwen_intl",
         "qwen_us",
@@ -59,7 +60,7 @@ def test_non_dashscope_providers_keep_body_flag_disabled() -> None:
     }
     for provider_id, cfg in CACHE_PROVIDERS.items():
         kw = get_cache_kwargs(cfg.base_url)
-        if provider_id in dashscope_ids:
+        if provider_id in expected_body_flag_ids:
             assert cfg.requires_body_flag is True
             assert kw["enable_cache_control"] is True
         else:
@@ -310,6 +311,38 @@ def test_inject_cache_control_skips_tool_and_assistant_roles_and_is_idempotent()
     kept = _inject_cache_control(msgs_with_earlier_user, cache_conversation=True)
     assert kept[1]["content"] == "old user"
     assert kept[3]["content"][0]["cache_control"] == {"type": "ephemeral"}
+
+
+def test_cache_conversation_honors_skip_cache_write_override() -> None:
+    """skip_cache_write skips stamping BP2 on a disposable tail user turn."""
+    from utils.llm_client import ChatOpenAI, _inject_cache_control
+
+    msgs = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "history user"},
+        {"role": "assistant", "content": "history reply"},
+        {"role": "user", "content": "one-shot compaction prompt"},
+    ]
+    injected = _inject_cache_control(msgs, cache_conversation=True, skip_cache_write=True)
+    assert injected[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert injected[1]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert isinstance(injected[2]["content"], str)
+    assert isinstance(injected[3]["content"], str)
+
+    client = ChatOpenAI(
+        model="qwen3.8-flash",
+        base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
+        api_key="k",
+        enable_cache_control=True,
+        cache_conversation=True,
+    )
+    try:
+        wire = client._params(msgs, skip_cache_write=True)["messages"]
+    finally:
+        client.close()
+    assert wire[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert wire[1]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert isinstance(wire[3]["content"], str)
 
 
 # ---------------------------------------------------------------------------

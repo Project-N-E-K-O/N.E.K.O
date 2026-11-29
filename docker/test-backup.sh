@@ -47,6 +47,7 @@ make_home() {
     printf '{}\n'        > "$state/nekopower/role_models.json"
     printf '{}\n'        > "$state/nekopower/usage_limit.json"
     printf '{}\n'        > "$state/nekopower/landing.json"
+    printf '{}\n'        > "$state/nekopower/storage.json"
     printf 'space\n'     > "$state/nekopower/task_agent_space/rules.md"
     printf 'scratch\n'   > "$state/nekopower/task_agents/agent1/secret.txt"
     printf 'tpl\n'       > "$state/emote_templates/tpl.zip"
@@ -105,6 +106,7 @@ if sh "$BACKUP" --home "$WORK/t2home" --out "$WORK/t2out" --no-stop >"$WORK/t2.l
                     .local/share/N.E.K.O/nekopower/role_models.json \
                     .local/share/N.E.K.O/nekopower/usage_limit.json \
                     .local/share/N.E.K.O/nekopower/landing.json \
+                    .local/share/N.E.K.O/nekopower/storage.json \
                     .local/share/N.E.K.O/nekopower/task_agent_space/rules.md \
                     .local/share/N.E.K.O/plugin_shared/data.json \
                     .local/share/N.E.K.O/plugins.lock.json \

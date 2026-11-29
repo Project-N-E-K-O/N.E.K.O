@@ -139,8 +139,8 @@ def test_cache_hit_rate_scenarios():
 
 def test_provider_compatibility():
     """enable_cache_control tracks requires_body_flag only, orthogonal to
-    requires_header. DashScope endpoints enable requires_body_flag while all
-    other registered providers keep it False."""
+    requires_header. Anthropic and DashScope endpoints enable
+    requires_body_flag while all other registered providers keep it False."""
     print("\n" + "="*70)
     print("测试: 提供商兼容性检查")
     print("="*70)
@@ -158,7 +158,20 @@ def test_provider_compatibility():
         print(f"  {status} {config['name']}: 缓存控制 = {actual}")
         assert actual == expected, f"{config['name']}: expected {expected}, got {actual}"
 
-    expected_body_flag_providers = {
+    # Only providers with requires_body_flag=True (Anthropic and DashScope) should enable body-level cache_control.
+    body_flag_providers = [
+        name for name, c in PROVIDER_CACHE_CONFIG.items()
+        if get_cache_kwargs(c["base_url"])["enable_cache_control"]
+    ]
+    expected_body_flag = [
+        name for name, c in PROVIDER_CACHE_CONFIG.items() if c["requires_body_flag"]
+    ]
+    assert body_flag_providers == expected_body_flag, (
+        f"enable_cache_control 应仅对 requires_body_flag=True 的 provider 开启: "
+        f"got {body_flag_providers}, expected {expected_body_flag}"
+    )
+    expected_body_flag_set = {
+        "anthropic",
         "qwen",
         "qwen_intl",
         "qwen_us",
@@ -166,13 +179,8 @@ def test_provider_compatibility():
         "qwen_token_plan",
         "qwen_token_plan_intl",
     }
-    actual_body_flag_providers = {
-        pid
-        for pid, cfg in PROVIDER_CACHE_CONFIG.items()
-        if get_cache_kwargs(cfg["base_url"])["enable_cache_control"]
-    }
-    assert actual_body_flag_providers == expected_body_flag_providers, (
-        f"unexpected body-flag providers: {actual_body_flag_providers}"
+    assert set(body_flag_providers) == expected_body_flag_set, (
+        f"unexpected body-flag providers: {body_flag_providers}"
     )
 
 
