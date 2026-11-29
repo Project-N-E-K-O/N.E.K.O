@@ -7372,6 +7372,9 @@ def test_memory_browser_refreshes_search_after_mutation_and_clears_stale_results
         message = toast.inner_text()
         mock_page.keyboard.press("Escape")
         expect(mock_page.locator("#memory-profile-toast-slot [role=status]")).to_have_text(message)
+        for tab in ("imprint", "recent"):
+            mock_page.locator(f"#memory-tab-{tab}").click()
+            expect(mock_page.locator(f"#memory-{tab}-toast-slot [role=status]")).to_have_text(message)
 
 
 @pytest.mark.frontend

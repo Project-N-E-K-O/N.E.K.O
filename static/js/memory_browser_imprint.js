@@ -228,6 +228,7 @@
         const hosts = [
             document.getElementById('memory-imprint-toast-slot'),
             document.getElementById('memory-profile-toast-slot'),
+            document.getElementById('memory-recent-toast-slot'),
             document.getElementById('memory-profile-browse-toast-slot'),
             document.getElementById('memory-profile-vault-toast-slot'),
         ];
@@ -268,7 +269,8 @@
         if (tabName !== 'imprint' && tabName !== 'profile' && tabName !== 'recent') {
             tabName = 'imprint';
         }
-        if (activeTab !== tabName) {
+        const tabChanged = activeTab !== tabName;
+        if (tabChanged) {
             const tools = document.getElementById('memory-tools');
             if (tools) tools.open = false;
         }
@@ -287,6 +289,7 @@
                 panels[key].hidden = key !== tabName;
             }
         });
+        if (tabChanged) renderActiveToastIntoHost();
     }
 
     async function fetchOverview(characterName) {

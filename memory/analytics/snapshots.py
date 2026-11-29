@@ -430,7 +430,13 @@ def _resolve_snapshot_dir(char_dir: Path, snapshot_id: str) -> Path:
 
 
 def _delete_snapshot_sync(
-    character_name: str, snapshot_id: str, *, memory_dir: Path, event_log=None,
+    character_name: str,
+    snapshot_id: str,
+    *,
+    memory_dir: Path,
+    event_log=None,
+    fact_store=None,
+    directives_manager=None,
 ) -> bool:
     if not character_name or Path(character_name).name != character_name or character_name in {".", ".."}:
         raise ValueError("Invalid character name")
@@ -446,22 +452,24 @@ def _delete_snapshot_sync(
         meta = _read_json_safe(snap_dir / "meta.json", None)
         if not isinstance(meta, dict) or (meta.get("snapshot_id") or snap_dir.name) != snapshot_id:
             raise ValueError("Invalid snapshot metadata")
-        # Later successful writes may advance the sentinel past a failed swap.
+        # Read the whole journal before taking store locks: replay takes the
+        # event log lock first, and later writes can advance past a failed swap.
         try:
             if event_log is None:
                 payloads = _journal_restore_payloads(char_dir)
             else:
                 payloads = _restore_payloads(event_log.read_since(character_name, None))
-            if snapshot_id in _pending_restore_snapshot_ids(char_dir, payloads, candidates={snapshot_id}):
-                raise SnapshotInUseError("snapshot_in_use")
+            with ExitStack() as lock_stack:
+                _enter_thread_locks(lock_stack, character_name, fact_store, directives_manager)
+                if snapshot_id in _pending_restore_snapshot_ids(char_dir, payloads, candidates={snapshot_id}):
+                    raise SnapshotInUseError("snapshot_in_use")
+                # A sync client can restore the live directory while cleanup is pending.
+                if deleting.exists():
+                    shutil.rmtree(deleting)
+                # A failed cleanup can then be retried without exposing a partial backup.
+                snap_dir.rename(deleting)
         except UnicodeDecodeError as exc:
             raise OSError("Snapshot restore journal is unreadable") from exc
-        # A sync client can restore the live directory while cleanup is pending.
-        # Clear the old staging directory before moving the live backup back into it.
-        if deleting.exists():
-            shutil.rmtree(deleting)
-        # A failed cleanup can then be retried without exposing a partial backup.
-        snap_dir.rename(deleting)
     elif not deleting.exists():
         return False
 
@@ -1089,16 +1097,16 @@ def make_snapshot_restore_handler(
         char_dir = memory_dir / name
         if not char_dir.is_dir():
             return False
-        if _is_voided(char_dir, payload):
-            logger.info(
-                "[MemorySnapshots] %s: restore of %s was cancelled or superseded; replay leaves it",
-                name, snapshot_id,
-            )
-            return False
         dm = _directives()
 
         with ExitStack() as lock_stack:
             _enter_thread_locks(lock_stack, name, fact_store, dm)
+            if _is_voided(char_dir, payload):
+                logger.info(
+                    "[MemorySnapshots] %s: restore of %s was cancelled or superseded; replay leaves it",
+                    name, snapshot_id,
+                )
+                return False
             state, live, current, relpaths = _compare_with_restore(char_dir, target, pre)
             if state == _RESTORE_CHANGED:
                 if not _is_completed(char_dir, payload):
@@ -1234,6 +1242,8 @@ async def adelete_snapshot(
     views_lock,
     config_manager=None,
     event_log=None,
+    fact_store=None,
+    directives_manager=None,
 ) -> bool:
     """Delete one safety snapshot while serialized with create and restore."""
     cm = config_manager or get_config_manager()
@@ -1246,6 +1256,7 @@ async def adelete_snapshot(
         return await _run_snapshot_worker(
             _delete_snapshot_sync, character_name, snapshot_id,
             memory_dir=Path(cm.memory_dir), event_log=event_log,
+            fact_store=fact_store, directives_manager=directives_manager,
         )
 
 

@@ -919,6 +919,7 @@ async def browser_delete_snapshot(lanlan_name: str, request: _BrowserSnapshotIdR
     name = _routes.validate_lanlan_name(lanlan_name)
     from memory.analytics import adelete_snapshot
     from memory.analytics.snapshots import SnapshotInUseError
+    from memory.user_directives import get_user_directives_manager
     from .long_term_sync import _views_locked
     if (
         _routes.runtime.persona_manager is None
@@ -931,6 +932,7 @@ async def browser_delete_snapshot(lanlan_name: str, request: _BrowserSnapshotIdR
         deleted = await adelete_snapshot(
             name, request.snapshot_id, views_lock=_views_locked,
             config_manager=_routes.runtime._config_manager, event_log=_routes.runtime.event_log,
+            fact_store=_routes.runtime.fact_store, directives_manager=get_user_directives_manager(),
         )
     except MaintenanceModeError:
         raise

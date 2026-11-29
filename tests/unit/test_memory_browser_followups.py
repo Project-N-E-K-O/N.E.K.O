@@ -495,13 +495,13 @@ async def _snapshot(root: Path, **kwargs):
         return await acreate_snapshot(NAME, config_manager=_cm(root), memory_dir=root, **kwargs)
 
 
-async def _delete_snapshot(root: Path, snapshot_id: str, *, event_log=None):
+async def _delete_snapshot(root: Path, snapshot_id: str, *, event_log=None, **kwargs):
     from memory.analytics.snapshots import adelete_snapshot
 
     with patch("memory.analytics.snapshots.assert_cloudsave_writable"):
         return await adelete_snapshot(
             NAME, snapshot_id, config_manager=_cm(root), event_log=event_log,
-            views_lock=lambda _name: nullcontext(),
+            views_lock=lambda _name: nullcontext(), **kwargs,
         )
 
 
@@ -782,6 +782,36 @@ async def test_snapshot_delete_waits_until_the_recovery_can_release_its_backups(
     for snapshot_id in ids:
         assert await _delete_snapshot(tmp_path, snapshot_id, event_log=log) is True
     assert (char_dir / "facts.json").read_bytes() == target["facts.json"]
+
+
+@pytest.mark.asyncio
+async def test_snapshot_delete_holds_store_locks_until_the_outcome_is_recorded(tmp_path, monkeypatch):
+    from memory.analytics import snapshots
+
+    log, char_dir, meta, _pre, _target, _payload = await _restored_with_event(tmp_path)
+    (char_dir / "browser_snapshots" / "completed_restores.json").unlink()
+    facts = _Facts()
+    directives = _Facts()
+    mark = snapshots._mark_restore_outcome
+    compare = snapshots._compare_with_restore
+
+    def check_locks():
+        assert facts._get_lock(NAME).locked()
+        assert directives._get_lock(NAME).locked()
+
+    def compare_under_locks(*args):
+        check_locks()
+        return compare(*args)
+
+    def mark_under_locks(*args):
+        check_locks()
+        return mark(*args)
+
+    monkeypatch.setattr(snapshots, "_compare_with_restore", compare_under_locks)
+    monkeypatch.setattr(snapshots, "_mark_restore_outcome", mark_under_locks)
+    assert await _delete_snapshot(
+        tmp_path, meta["snapshot_id"], event_log=log, fact_store=facts, directives_manager=directives,
+    )
 
 
 @pytest.mark.asyncio
