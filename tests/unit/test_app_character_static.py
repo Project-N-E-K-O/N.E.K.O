@@ -21,9 +21,11 @@ def test_character_switch_resets_avatar_lock_after_successful_model_load():
     vrm_reset = source.index("resetAvatarLockForCharacterSwitch('vrm');")
     assert vrm_load < vrm_reset
 
-    mmd_load = source.index("await window.mmdManager.loadModel(mmdModelUrl, { loadingSessionId: mmdLoadingSessionId });")
+    mmd_load = source.index("await window.mmdManager.loadModel(mmdModelUrl, {")
+    mmd_load_end = source.index("});", mmd_load) + len("});")
+    assert "loadingSessionId: mmdLoadingSessionId" in source[mmd_load:mmd_load_end]
     mmd_reset = source.index("resetAvatarLockForCharacterSwitch('mmd');")
-    assert mmd_load < mmd_reset
+    assert mmd_load < mmd_load_end < mmd_reset
 
     live2d_load = source.index("await window.live2dManager.loadModel(modelConfig, {")
     live2d_reset = source.index("resetAvatarLockForCharacterSwitch('live2d');", live2d_load)
