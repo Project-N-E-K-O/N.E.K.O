@@ -3,6 +3,7 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { createPinia, setActivePinia } from 'pinia'
 import { panel, row } from '@/utils/permissionTab.fixtures'
 import { usePermissionStartDialog } from '@/stores/permissionStartDialog'
+import { usePluginDependencyInstall } from '@/stores/pluginDependencyInstall'
 import { START_REVIEW_TIMEOUT_MS, readStartReview, usePluginStartGate } from './usePluginStartGate'
 
 const api = vi.hoisted(() => ({
@@ -17,6 +18,8 @@ const pluginStore = vi.hoisted(() => ({
   getPluginById: vi.fn((id: string) => ({ id, name: `Plugin ${id}` })),
 }))
 vi.mock('@/stores/plugin', () => ({ usePluginStore: () => pluginStore }))
+const pluginsApi = vi.hoisted(() => ({ getPythonDependencies: vi.fn() }))
+vi.mock('@/api/plugins', () => pluginsApi)
 
 const NET = 'system.network:connect'
 const pending = (over = {}) => ({ first_use: [], incomplete: [], to_confirm: [], upgraded: [], ...over })
@@ -28,6 +31,7 @@ beforeEach(() => {
   setActivePinia(createPinia())
   vi.clearAllMocks()
   pluginStore.start.mockResolvedValue(undefined)
+  pluginsApi.getPythonDependencies.mockResolvedValue({ plugin_id: 'demo', state: null, pending: false })
   dialogModule.preload.mockResolvedValue({ default: {} })
   api.getPermissionPanel.mockResolvedValue(panel({ rows: [row({ state: 'undecided', condition: null })] }))
 })
@@ -190,3 +194,65 @@ describe('usePermissionStartDialog', () => {
     expect(dialog.saved).toEqual({ pluginId: 'demo', revision: 2 })
   })
 })
+
+describe('dependencies locked in uv.lock', () => {
+  beforeEach(() => {
+    api.getPendingPermissions.mockResolvedValue(pending())  // no permission dialog
+    pluginsApi.getPythonDependencies.mockResolvedValue({ plugin_id: 'demo', state: null, pending: true })
+  })
+
+  it('asks for the install first and starts once the dependencies are installed', async () => {
+    const dependencyInstall = usePluginDependencyInstall()
+    const started = usePluginStartGate().startWithReview('demo')
+    await vi.waitFor(() => expect(dependencyInstall.active).toEqual({ pluginId: 'demo', name: 'Plugin demo' }))
+    expect(pluginStore.start).not.toHaveBeenCalled()
+
+    dependencyInstall.finish(true)
+
+    await expect(started).resolves.toBe(true)
+    expect(pluginStore.start).toHaveBeenCalledWith('demo')
+  })
+
+  it('does not start when the dialog is closed before the install', async () => {
+    const dependencyInstall = usePluginDependencyInstall()
+    const started = usePluginStartGate().startWithReview('demo')
+    await vi.waitFor(() => expect(dependencyInstall.active).not.toBeNull())
+
+    dependencyInstall.finish(false)
+
+    await expect(started).resolves.toBe(false)
+    expect(pluginStore.start).not.toHaveBeenCalled()
+  })
+
+  it('a plugin with nothing pending starts without the dialog', async () => {
+    pluginsApi.getPythonDependencies.mockResolvedValue({ plugin_id: 'demo', state: null, pending: false })
+
+    await expect(usePluginStartGate().startWithReview('demo')).resolves.toBe(true)
+    expect(usePluginDependencyInstall().active).toBeNull()
+  })
+
+  it('a failed status read never blocks the start', async () => {
+    pluginsApi.getPythonDependencies.mockRejectedValue(new Error('offline'))
+
+    await expect(usePluginStartGate().startWithReview('demo')).resolves.toBe(true)
+    expect(pluginStore.start).toHaveBeenCalledWith('demo')
+  })
+
+  it('a slow status read is given up after the same short time as the permission reads', async () => {
+    vi.useFakeTimers()
+    pluginsApi.getPythonDependencies.mockReturnValue(new Promise(() => {}))
+    const started = usePluginStartGate().startWithReview('demo')
+    await vi.advanceTimersByTimeAsync(START_REVIEW_TIMEOUT_MS)
+
+    expect(await started).toBe(true)
+    expect(pluginStore.start).toHaveBeenCalledWith('demo')
+    expect(usePluginDependencyInstall().active).toBeNull()
+  })
+
+  it('the probe is silent: it runs before every manual start', async () => {
+    pluginsApi.getPythonDependencies.mockResolvedValue({ plugin_id: 'demo', state: null, pending: false })
+    await usePluginStartGate().startWithReview('demo')
+    expect(pluginsApi.getPythonDependencies).toHaveBeenCalledWith('demo', { suppressErrorMessage: true })
+  })
+})
+
