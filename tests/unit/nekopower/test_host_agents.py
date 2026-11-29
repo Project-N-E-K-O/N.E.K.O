@@ -114,13 +114,19 @@ async def test_a_ledger_of_an_earlier_build_has_its_sessions_given_their_task_ag
     member = await before.create_session(name="Shop/worker", lanlan_name="Lan", kind="line", project="Shop")
     child = await before.create_session(name="helper", lanlan_name="Lan", kind="child", parent_id=member.id)
     await before.close()
-    # As a build before this one left it: no task agents, and the version it wrote.
+    # As a build before this one left it: neither the tables of task agents, nor the column
+    # that says whose a session is, nor its index; and the version that build wrote.
     conn = sqlite3.connect(path)
-    conn.execute("DELETE FROM agents")
-    conn.execute("UPDATE sessions SET agent_id = NULL")
+    conn.execute("DROP INDEX sessions_by_agent")
+    conn.execute("ALTER TABLE sessions DROP COLUMN agent_id")
+    conn.execute("DROP TABLE agents")
+    conn.execute("DROP TABLE agent_events")
     conn.execute("PRAGMA user_version=10")
     conn.commit()
+    columns = {row[1] for row in conn.execute("PRAGMA table_info(sessions)")}
+    tables = {row[0] for row in conn.execute("SELECT name FROM sqlite_master WHERE type = 'table'")}
     conn.close()
+    assert "agent_id" not in columns and not {"agents", "agent_events"} & tables
 
     for _ in range(2):  # opened again, nothing is left to do
         after = Ledger(path)
