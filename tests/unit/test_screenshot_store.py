@@ -77,15 +77,38 @@ def test_purge_only_removes_expired_prefixed_files(tmp_path: Path) -> None:
     assert user_file.exists()
 
 
-def test_existing_dir_is_not_created(tmp_path: Path, monkeypatch) -> None:
+def test_existing_dirs_are_not_created(tmp_path: Path, monkeypatch) -> None:
     monkeypatch.setattr(screenshot_store.Path, "home", classmethod(lambda cls: tmp_path))
     monkeypatch.setattr(screenshot_store, "_app_name", lambda: "N.E.K.O")
 
-    assert screenshot_store.existing_screenshot_dir() is None
+    assert screenshot_store.existing_screenshot_dirs() == []
 
     pictures = tmp_path / "N.E.K.O" / "Pictures"
     pictures.mkdir(parents=True)
-    assert screenshot_store.existing_screenshot_dir() == pictures
+    assert screenshot_store.existing_screenshot_dirs() == [pictures]
+
+
+def test_existing_dirs_covers_fallback_when_preferred_is_unwritable(
+    tmp_path: Path, monkeypatch,
+) -> None:
+    monkeypatch.setattr(screenshot_store.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(screenshot_store, "_app_name", lambda: "N.E.K.O")
+    preferred = tmp_path / "models" / "Pictures"
+    fallback = tmp_path / "N.E.K.O" / "Pictures"
+    preferred.mkdir(parents=True)
+    fallback.mkdir(parents=True)
+    manager = _ConfigManager(tmp_path / "models" / "live2d")
+
+    monkeypatch.setattr(
+        screenshot_store,
+        "_is_writable",
+        lambda directory: Path(directory) == fallback,
+    )
+
+    assert screenshot_store.resolve_screenshot_dir(manager) == fallback
+    # The janitor must still see both folders: captures written while the
+    # preferred folder was unwritable live in the fallback.
+    assert screenshot_store.existing_screenshot_dirs(manager) == [preferred, fallback]
 
 
 def test_save_prunes_expired_captures(tmp_path: Path) -> None:

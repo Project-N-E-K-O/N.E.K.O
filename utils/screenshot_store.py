@@ -96,12 +96,9 @@ def resolve_screenshot_dir(config_manager: Any = None) -> Path:
     raise OSError(f"no writable screenshot directory: {last_error}")
 
 
-def existing_screenshot_dir(config_manager: Any = None) -> Path | None:
-    """Return an existing screenshot folder without creating one."""
-    for candidate in _candidate_dirs(config_manager):
-        if candidate.is_dir():
-            return candidate
-    return None
+def existing_screenshot_dirs(config_manager: Any = None) -> list[Path]:
+    """Return every existing screenshot folder without creating one."""
+    return [candidate for candidate in _candidate_dirs(config_manager) if candidate.is_dir()]
 
 
 def purge_expired_screenshots(
@@ -203,9 +200,12 @@ def start_screenshot_janitor(
     async def _run() -> None:
         while True:
             try:
-                directory = existing_screenshot_dir(config_manager)
-                if directory is not None:
-                    purge_expired_screenshots(directory)
+                directories = await asyncio.to_thread(existing_screenshot_dirs, config_manager)
+                for directory in directories:
+                    try:
+                        await asyncio.to_thread(purge_expired_screenshots, directory)
+                    except Exception:
+                        logger.warning("screenshot cleanup failed for %s", directory, exc_info=True)
             except Exception:
                 logger.warning("screenshot cleanup failed", exc_info=True)
             await asyncio.sleep(interval_seconds)
