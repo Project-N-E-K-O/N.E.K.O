@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Package approved YUI animation images without re-encoding from an approved runtime directory.
 
-Run from a checkout: python scripts/pack_yui_chibi.py --source-dir PATH
+Run from a checkout: python scripts/pack_yui_chibi.py --source-dir PATH --packs-dir OUTSIDE_CHECKOUT
 The source may contain legacy /static/pngtuber/yui-chibi/ URLs. No pixels,
 frame timings, mouth geometry or transition settings are changed.
 """
@@ -59,7 +59,7 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
     with tempfile.TemporaryDirectory(prefix="yui-pack-") as temp:
         stage = Path(temp)
 
-        def copy_asset(raw, relative, *, png=False, body=False):
+        def source_asset(raw):
             raw = unquote(raw)
             prefix = "/static/pngtuber/yui-chibi/"
             if raw.startswith(prefix):
@@ -68,6 +68,10 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
             origin.relative_to(source)
             if not origin.is_file():
                 raise ValueError(f"Missing source asset: {raw}")
+            return origin
+
+        def copy_asset(raw, relative, *, png=False, body=False):
+            origin = source_asset(raw)
             if body:
                 from PIL import Image
                 with Image.open(origin) as decoded:
@@ -91,6 +95,9 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
             )
             return relative
 
+        original_layer = metadata["layers"][0]["image"]
+        first_body = metadata["tracked_animations"]["0"]["frames"][0]["image"]
+        shared_first = source_asset(original_layer) == source_asset(first_body)
         action_names = [state["name"] for state in metadata["state_catalog"]]
         if any(not isinstance(name, str) for name in action_names):
             raise ValueError("Non-portable action identifier")
@@ -118,7 +125,8 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
                     )
         metadata["tracked_animation"] = metadata["tracked_animations"]["0"]
         first = metadata["tracked_animation"]["frames"][0]["image"]
-        metadata["layers"][0]["image"] = first
+        extension = Path(unquote(original_layer)).suffix.lower()
+        metadata["layers"][0]["image"] = first if shared_first else copy_asset(original_layer, f"layers/0000{extension}")
         for index, layer in enumerate(metadata["layers"][1:], 1):
             extension = Path(unquote(layer["image"])).suffix.lower()
             layer["image"] = copy_asset(layer["image"], f"layers/{index:04}{extension}")
@@ -220,7 +228,7 @@ def _build(source: Path, packs: Path, compatibility_dir: Path | None = None):
         )
         outputs["yui-chibi-source/reviewed-resource-manifest.json"] = stage / "reviewed-resource-manifest.json"
         outputs["manifest.json"] = candidate_manifest
-        obsolete = [p.name for p in packs.glob("yui-chibi-*.zip") if p.name not in outputs]
+        obsolete = [p.name for p in packs.glob("yui-chibi-*.zip") if re.fullmatch(r"yui-chibi-[0-9]{3}\.zip", p.name) and p.name not in outputs]
         publish_files(packs, outputs, obsolete)
         return entry
 

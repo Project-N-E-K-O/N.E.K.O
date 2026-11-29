@@ -1,3 +1,4 @@
+import base64
 import importlib.util
 import io
 import json
@@ -19,7 +20,7 @@ spec.loader.exec_module(fixture)
 def write_valid_config(directory):
     directory.mkdir(parents=True, exist_ok=True)
     data = {"model_type": "pngtuber", "name": "Test", "pngtuber": {"idle_image": "idle.png", "layered_metadata": "meta.json"}}
-    (directory / "idle.png").write_bytes(b"png")
+    (directory / "idle.png").write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
     (directory / "meta.json").write_text(json.dumps({"layers": [{"image": "idle.png"}]}))
     (directory / "model.json").write_text(json.dumps(data))
     return data
@@ -183,7 +184,7 @@ def test_download_installs_exact_bytes_and_removes_download_cache(tmp_path):
     assert status["installed"] and "update_available" not in status
     assert (
         manager.output_root / manager.installation_folder(row) / "layers/layer.png"
-    ).read_bytes() == b"png"
+    ).read_bytes() == base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
     assert calls == [p["archive"] for p in row["package"]["archives"]]
     assert not list(tmp_path.glob(".pngtuber-downloads/job-*"))
     assert manager.start("test")
@@ -348,7 +349,7 @@ async def test_model_list_agrees_with_status_before_hiding_builtin(monkeypatch, 
     data = {"model_type": "pngtuber", "name": "Test", "pngtuber": {"idle_image": "idle.png", "layered_metadata": "meta.json"}}
     for directory in (builtin, user):
         directory.mkdir(parents=True)
-        (directory / "idle.png").write_bytes(b"png")
+        (directory / "idle.png").write_bytes(base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="))
         (directory / "meta.json").write_text(json.dumps({"layers": [{"image": "idle.png"}]}))
     checksum = row["package"]["archive_sha256"]
     (builtin / "model.json").write_text(json.dumps(data))
@@ -669,3 +670,51 @@ async def test_model_list_and_download_validation_run_off_event_loop(tmp_path, m
     await router.get_pngtuber_models()
     assert (await router.download_optional_pngtuber("test",None))["model"] == {"id":"test"}
     assert len(calls) == 4 and all(identity != main_thread for identity in calls)
+
+
+@pytest.mark.parametrize("value", [None, [], "invalid", 42])
+def test_remaining_nonobject_catalog_is_value_error(tmp_path, value):
+    manager, _, _, _ = make_manager(tmp_path);manager.catalog.write_text(json.dumps(value))
+    with pytest.raises(ValueError,match="catalog"):manager.entries()
+
+@pytest.mark.parametrize("builtin", [False, True])
+def test_remaining_corrupt_image_does_not_count_as_installed(tmp_path, builtin):
+    manager,row,_,_ = make_manager(tmp_path)
+    manager.start("test");result=wait(manager);assert result["installed"], result
+    target=manager.output_root/manager.installation_folder(row)
+    if builtin:
+        import shutil
+        manager.builtin_root=tmp_path/"builtin";shutil.copytree(target,manager.builtin_root/row["package"]["folder"])
+    (target/"idle.png").write_bytes(b"")
+    status=manager.status("test")
+    assert status["installed"] is builtin
+    if builtin:assert status["installed_location"] == "builtin"
+    else:
+        manager.start("test");result=wait(manager);assert result["installed"], result
+        assert (target/"idle.png").stat().st_size > 0
+
+@pytest.mark.parametrize("cancel",[False,True])
+def test_remaining_cancelled_read_exception_keeps_cancellation(tmp_path,cancel):
+    manager,_,_,_=make_manager(tmp_path);entered=threading.Event();release=threading.Event()
+    class Broken(io.BytesIO):
+        def read1(self,n):
+            entered.set();assert release.wait(5);raise ConnectionError("broken transport")
+    manager._open_url=lambda *a,**kw:Broken()
+    manager.start("test");assert entered.wait(5)
+    if cancel:assert manager.cancel("test")
+    release.set();result=wait(manager)
+    assert result["state"] == ("cancelled" if cancel else "failed")
+    assert (result["error"] is None) is cancel
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("value",[None,[]])
+async def test_remaining_bad_catalog_does_not_hide_local_models(tmp_path,monkeypatch,value):
+    from types import SimpleNamespace
+    from main_routers import pngtuber_router as router
+    manager,_,_,_=make_manager(tmp_path);manager.catalog.write_text(json.dumps(value))
+    config=SimpleNamespace(project_root=tmp_path,pngtuber_dir=tmp_path/"user",ensure_pngtuber_directory=lambda:None)
+    write_valid_config(config.pngtuber_dir/"local")
+    monkeypatch.setattr(router,"_optional_manager",lambda:manager);monkeypatch.setattr(router,"get_config_manager",lambda:config)
+    response=await router.get_pngtuber_models();assert response.status_code==200
+    assert [row["folder"] for row in json.loads(response.body)["models"]]==["local"]

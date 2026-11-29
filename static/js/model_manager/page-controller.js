@@ -3328,6 +3328,8 @@ document.addEventListener('DOMContentLoaded', async () => {
     };
 
     window.addEventListener('pngtuber-optional-installed', async event => {
+        let confirmed = false;
+        try {
         if (currentModelType !== 'pngtuber') return;
         const previous = modelSelect?.value;
         const previousOption = modelSelect?.options[modelSelect.selectedIndex];
@@ -3358,6 +3360,9 @@ document.addEventListener('DOMContentLoaded', async () => {
                 await loadSelectedPNGTuberOption(restore, { markDirty: true });
             }
         }
+        confirmed = ready && !isStale() && Array.from(modelSelect?.options || []).some(option=>
+            option.dataset?.optionalId === event?.detail?.modelId && option.dataset?.optionalUnavailable === 'false');
+        } finally { event?.detail?.complete?.(confirmed); }
     });
 
     async function loadPNGTuberModels(options = {}) {
@@ -7214,23 +7219,14 @@ document.addEventListener('DOMContentLoaded', async () => {
                 window.pngtuberOptionalSelector?.paintSelection();
                 return;
             }
-            // 选择确实会被接受才计为「用户手动选择」。拒绝路径共三条，均不得自增：
-            // ①程序化 dispatch（suppress，链内动作）；②类型切换过渡窗口里下拉残留
-            // 旧 live2d 选项，被 dataset 拒绝；③选项确为 pngtuber 但配置无效——
-            // 后端按 model_type 标记列目录、不做包校验，手工拷贝/遗留的坏包会进
-            // 下拉，previewPNGTuberConfig 会因 idle_image 为空在入口拒绝。
-            // 被拒绝的选择作废角色自动加载链属于误伤。
-            if (!isSuppressedModelManagerChangeEvent(e)
-                && selectedOption && selectedOption.dataset.modelType === 'pngtuber') {
-                let optionHasIdleImage = false;
-                try {
-                    const optionConfig = JSON.parse(selectedOption.getAttribute('data-pngtuber') || '{}');
-                    optionHasIdleImage = !!(optionConfig && optionConfig.idle_image);
-                } catch (_) { /* 解析失败视为无效 */ }
-                if (optionHasIdleImage) {
-                    userModelSelectionGeneration += 1;
-                }
-            }
+            if (selectedOption?.dataset.modelType !== 'pngtuber') return;
+            let optionHasIdleImage = false;
+            try {
+                const optionConfig = JSON.parse(selectedOption.getAttribute('data-pngtuber') || '{}');
+                optionHasIdleImage = !!(optionConfig && optionConfig.idle_image);
+            } catch (_) { /* Invalid packages cannot be previewed. */ }
+            if (!optionHasIdleImage) return;
+            if (!isSuppressedModelManagerChangeEvent(e)) userModelSelectionGeneration += 1;
             await loadSelectedPNGTuberOption(selectedOption, {
                 markDirty: !isSuppressedModelManagerChangeEvent(e)
             });
@@ -9275,6 +9271,7 @@ document.addEventListener('DOMContentLoaded', async () => {
 
     async function deleteSelectedModels() {
         if (selectedDeleteModels.size === 0) return;
+        const generation = deleteModelModalGeneration;
 
         // 解析选中模型的 type:key 格式
         function parseModelId(id) {
@@ -9316,8 +9313,9 @@ document.addEventListener('DOMContentLoaded', async () => {
 
         const message = t('live2d.confirmDelete', '确定要删除选中的 {{count}} 个模型吗？此操作不可恢复。', { count: selectedDeleteModels.size });
         const title = t('live2d.deleteModelTitle', '删除已导入模型');
+        const confirmedModels = [...selectedDeleteModels];
         const confirmDelete = await showConfirm(message, title, { danger: true });
-        if (!confirmDelete) return;
+        if (!confirmDelete || generation !== deleteModelModalGeneration) return;
 
         confirmDeleteBtn.disabled = true;
         confirmDeleteBtn.textContent = t('live2d.deleting', '删除中...');
@@ -9334,7 +9332,8 @@ document.addEventListener('DOMContentLoaded', async () => {
         // 用户点取消/关闭（hideDeleteModelModal 会 clear()）或取消勾选时，未访问项
         // 必须跳过；而删除中途新勾选的项没有经过确认框，不得被访问并删除。
         // 快照+has() 同时保住这两个语义；循环体自身不修改 Set。
-        for (const modelId of [...selectedDeleteModels]) {
+        for (const modelId of confirmedModels) {
+            if (generation !== deleteModelModalGeneration) break;
             if (!selectedDeleteModels.has(modelId)) continue;
             const { type, key } = parseModelId(modelId);
             // DELETE 发出前用最新绑定状态逐项复查：确认框等待期间异步流程可能已把
@@ -9385,9 +9384,11 @@ document.addEventListener('DOMContentLoaded', async () => {
             }
         }
 
-        await loadUserModels();
-        selectedDeleteModels.clear();
-        updateConfirmDeleteButton();
+        await loadUserModels(generation);
+        if (generation === deleteModelModalGeneration) {
+            selectedDeleteModels.clear();
+            updateConfirmDeleteButton();
+        }
 
         // 刷新 Live2D 模型列表
         if (deletedLive2D && currentModelType === 'live2d') {

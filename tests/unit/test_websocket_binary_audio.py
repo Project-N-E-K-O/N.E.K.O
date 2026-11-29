@@ -2626,3 +2626,45 @@ async def test_old_recording_socket_ignores_activity_and_continues_pcm(monkeypat
     finally:
         chat.release.set()
         await displaying
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("end",["send","replaced","expired"])
+async def test_remaining_input_tail_after_sender_lock_wait_is_coalesced_and_revalidated(monkeypatch,end):
+    from types import SimpleNamespace
+    socket=_EventWebSocket([]);clock=[1000.0];sleeping=asyncio.Event();wake=asyncio.Event();delays=[]
+    patch_module_clock(monkeypatch,websocket_router,time=lambda:clock[0],monotonic=lambda:clock[0])
+    real_asyncio=asyncio
+    class ScopedAsyncio:
+        def __getattr__(self,name):return getattr(real_asyncio,name)
+        async def sleep(self,delay):
+            delays.append(delay);sleeping.set();await wake.wait();clock[0]+=delay
+    monkeypatch.setattr(websocket_router,"asyncio",ScopedAsyncio())
+    class SenderLock:
+        async def __aenter__(self):clock[0]+=.7
+        async def __aexit__(self,*args):pass
+    manager=SimpleNamespace(websocket=socket,websocket_lock=SenderLock());previous={}
+    await websocket_router._relay_reviewed_input_activity(socket,manager,{"lanlan_name":"Lan","timestamp":1000000},"Lan",previous)
+    manager.websocket_lock=asyncio.Lock();clock[0]=1001.0
+    for timestamp in [1000900,1000950]:
+        await websocket_router._relay_reviewed_input_activity(socket,manager,{"lanlan_name":"Lan","timestamp":timestamp},"Lan",previous)
+    task=previous.get("task");assert task is not None
+    await asyncio.wait_for(sleeping.wait(),1);assert len(socket.sent_text)==1
+    if end=="replaced":manager.websocket=object()
+    if end=="expired":clock[0]+=6
+    wake.set();await asyncio.wait_for(task,1)
+    events=[json.loads(raw) for raw in socket.sent_text]
+    assert len(events)==(2 if end=="send" else 1)
+    if end=="send":assert events[-1]["timestamp"]==1000950
+    assert len(delays)==1 and 0 < delays[0] <= .5
+
+@pytest.mark.asyncio
+async def test_remaining_disconnect_cancels_delayed_input_tail(monkeypatch):
+    manager=_ProtocolManager();manager.websocket_lock=asyncio.Lock()
+    patch_module_clock(monkeypatch,websocket_router,time=lambda:1000,monotonic=lambda:1000)
+    socket=_EventWebSocket([
+        {"action":"reviewed_input_activity","lanlan_name":"Lan","timestamp":999900},
+        {"action":"reviewed_input_activity","lanlan_name":"Lan","timestamp":1000000}])
+    _install_protocol_endpoint(monkeypatch,manager=manager,websocket=socket)
+    await websocket_router.websocket_endpoint(socket,"Lan")
+    assert not [task for task in asyncio.all_tasks() if task.get_coro().__name__=="_flush_reviewed_input_activity"]

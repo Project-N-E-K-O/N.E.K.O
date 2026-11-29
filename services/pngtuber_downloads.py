@@ -67,7 +67,7 @@ class PNGTuberDownloads:
         if not self.catalog.is_file():
             return []
         data = json.loads(self.catalog.read_text(encoding="utf-8"))
-        if data.get("version") != 1 or not isinstance(data.get("models"), list):
+        if not isinstance(data, dict) or data.get("version") != 1 or not isinstance(data.get("models"), list):
             raise ValueError("Invalid optional model catalog")
         return data["models"]
 
@@ -320,7 +320,8 @@ class PNGTuberDownloads:
         except DownloadCancelled:
             outcome = {"state": "cancelled", "error": None}
         except Exception as error:
-            outcome = {"state": "failed", "error": str(error)}
+            # cancel() cannot accept a new cancellation after the atomic install starts.
+            outcome = {"state": "cancelled", "error": None} if event.is_set() else {"state": "failed", "error": str(error)}
         finally:
             if temporary is not None:
                 shutil.rmtree(temporary, ignore_errors=True)

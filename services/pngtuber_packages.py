@@ -3,6 +3,7 @@
 
 from __future__ import annotations
 
+from functools import lru_cache
 import hashlib
 import json
 import math
@@ -47,7 +48,7 @@ def _safe_relative_path(raw_path: str) -> PurePosixPath | None:
     if path.is_absolute() or any(part in ("", ".", "..") for part in path.parts):
         return None
     for part in path.parts:
-        if part.endswith((".", " ")) or re.search(r'[<>:"|?*\x00-\x1f]', part):
+        if part.endswith((".", " ")) or re.search(r'[<>:"|?*#\x00-\x1f]', part):
             return None
         stem = part.split(".", 1)[0].rstrip(" ").upper()
         if re.fullmatch(r"CON|PRN|AUX|NUL|COM[1-9\u00b9\u00b2\u00b3]|LPT[1-9\u00b9\u00b2\u00b3]|CONIN\$|CONOUT\$", stem):
@@ -71,6 +72,26 @@ def _read_json(path: Path) -> dict:
     return value
 
 
+def _validate_image(path: Path) -> None:
+    fingerprint = path.stat()
+    _decode_image(path.resolve(), (fingerprint.st_dev, fingerprint.st_ino, fingerprint.st_size,
+                                  fingerprint.st_mtime_ns, fingerprint.st_ctime_ns))
+
+
+@lru_cache(maxsize=8192)
+def _decode_image(path: Path, fingerprint: tuple) -> None:
+    from PIL import Image, UnidentifiedImageError
+    try:
+        with Image.open(path) as image:
+            image.verify()
+        with Image.open(path) as image:
+            image.load()
+    except PermissionError:
+        raise
+    except (OSError, ValueError, SyntaxError, UnidentifiedImageError, Image.DecompressionBombError) as error:
+        raise ValueError(f"invalid PNGTuber image: {path.name}") from error
+
+
 def _validate_package(package_dir: Path) -> None:
     model = _read_json(package_dir / "model.json")
     if model.get("model_type") != "pngtuber":
@@ -78,6 +99,13 @@ def _validate_package(package_dir: Path) -> None:
     config = model.get("pngtuber")
     if not isinstance(config, dict):
         raise ValueError("model.json pngtuber config is missing")
+
+    checked_images = set()
+    def validate_image(relative):
+        path = package_dir / relative.as_posix()
+        if path not in checked_images:
+            _validate_image(path)
+            checked_images.add(path)
 
     for key, value in config.items():
         if not key.endswith("_image") or not value:
@@ -87,6 +115,7 @@ def _validate_package(package_dir: Path) -> None:
             raise ValueError(f"invalid PNGTuber image path: {key}")
         if not (package_dir / relative.as_posix()).is_file():
             raise ValueError(f"missing PNGTuber image: {value}")
+        validate_image(relative)
 
     metadata_name = config.get("layered_metadata") or config.get("metadata")
     metadata_relative = (
@@ -107,6 +136,7 @@ def _validate_package(package_dir: Path) -> None:
             raise ValueError("invalid layered image path")
         if not (package_dir / relative.as_posix()).is_file():
             raise ValueError(f"missing layered image: {image_name}")
+        validate_image(relative)
 
     tracks = metadata.get("tracked_animations", {})
     if not isinstance(tracks, dict):
@@ -150,6 +180,7 @@ def _validate_package(package_dir: Path) -> None:
                     raise ValueError("invalid tracked image path")
                 if not (package_dir / relative.as_posix()).is_file():
                     raise ValueError(f"missing tracked image: {name}")
+                validate_image(relative)
 
 
 def _validate_reviewed_track(track):
@@ -169,6 +200,8 @@ def _validate_reviewed_track(track):
         if any(not finite(frame.get(key)) for key in ("x", "y")):
             raise ValueError("invalid reviewed mouth position")
         end += frame["duration_ms"]
+        if not finite(end):
+            raise ValueError("invalid reviewed cumulative duration")
     if not finite(track.get("duration_ms")) or track["duration_ms"] <= 0 or not math.isclose(track["duration_ms"], end, rel_tol=0, abs_tol=1e-6):
         raise ValueError("invalid reviewed duration")
     if track.get("lipsync") is not False:
@@ -185,6 +218,8 @@ def parts_fingerprint(parts: list[dict]) -> str:
 
 
 def _archive_parts(model: dict) -> list[dict]:
+    if not isinstance(model.get("archive_sha256"), str):
+        raise ValueError("invalid built-in PNGTuber archive hash")
     parts = model.get("archives")
     if parts is None:
         parts = [
@@ -229,7 +264,7 @@ def _archive_parts(model: dict) -> list[dict]:
         if name.casefold() in seen:
             raise ValueError("duplicate archive part")
         seen.add(name.casefold())
-        if not re.fullmatch(r"[0-9a-f]{64}", str(part.get("archive_sha256") or "")):
+        if not isinstance(part.get("archive_sha256"), str) or not re.fullmatch(r"[0-9a-f]{64}", part["archive_sha256"]):
             raise ValueError("invalid built-in PNGTuber archive hash")
         count, size = part.get("file_count"), part.get("unpacked_size")
         if (
@@ -389,7 +424,7 @@ def _manifest_models(path: Path) -> list[dict]:
 
 
 def unpack_model(model: dict, packs_root: Path = PACKS_ROOT, output_root: Path = OUTPUT_ROOT) -> Path:
-    with publication_lock(packs_root, "publish"):
+    with publication_lock(packs_root, "publish", immutable=packs_root.resolve() == PACKS_ROOT.resolve()):
         recover_publication(packs_root)
         # A caller may have read this entry before a concurrent publication or recovery.
         manifest = packs_root / "manifest.json"
@@ -441,7 +476,7 @@ def check_optional_build_outputs(catalog: Path, output_root: Path, builtin_model
 
 def main() -> None:
     # Recovery, manifest read and consumption belong to one non-reentrant publication lock.
-    with publication_lock(PACKS_ROOT, "publish"):
+    with publication_lock(PACKS_ROOT, "publish", immutable=True):
         recover_publication(PACKS_ROOT)
         models = _manifest_models(MANIFEST_PATH)
         check_optional_build_outputs(OUTPUT_ROOT.parent / "pngtuber-catalog.json", OUTPUT_ROOT, models)

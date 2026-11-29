@@ -86,6 +86,35 @@ _VOICE_BINARY_HEADER_BYTES = 8
 _VOICE_BINARY_MAX_DURATION_MS = 120
 
 
+async def _flush_reviewed_input_activity(websocket, manager, lanlan_name, previous):
+    """Keep only the newest trailing activity, without blocking the receive loop."""
+    try:
+        while previous.get("pending") is not None:
+            remaining = 500 - (time.monotonic() * 1000 - previous.get("sent_at", float("-inf")))
+            if remaining > 0:
+                await asyncio.sleep(remaining / 1000)
+            async with manager.websocket_lock:
+                timestamp = previous.get("pending")
+                now = time.time() * 1000
+                if (manager.websocket is not websocket or timestamp is None
+                        or not now - 5000 <= timestamp <= now):
+                    previous.pop("pending", None)
+                    return
+                if time.monotonic() * 1000 - previous.get("sent_at", float("-inf")) < 500:
+                    continue
+                previous.pop("pending", None)
+                if timestamp <= previous.get("timestamp", 0):
+                    continue
+                await websocket.send_json({"type": "reviewed_input_activity",
+                                           "lanlan_name": lanlan_name, "timestamp": timestamp})
+                previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        previous.pop("pending", None)
+        logger.debug("Input activity relay ended before its trailing notification")
+
+
 async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_name, previous):
     """Echo bounded UI activity on the existing display socket, never into AI input."""
     timestamp = message.get("timestamp")
@@ -93,18 +122,26 @@ async def _relay_reviewed_input_activity(websocket, manager, message, lanlan_nam
     if (message.get("lanlan_name") != lanlan_name
             or type(timestamp) not in (int, float)
             or not now - 5000 <= timestamp <= now
-            or timestamp <= previous.get("timestamp", 0)):
+            or timestamp <= max(previous.get("timestamp", 0), previous.get("pending", 0))):
         return
     async with manager.websocket_lock:
-        # Currency can change while waiting for the sender lock.
         now = time.time() * 1000
-        sent_at = time.monotonic() * 1000
-        if (manager.websocket is not websocket or not now - 5000 <= timestamp <= now
-                or sent_at - previous.get("sent_at", float("-inf")) < 500):
+        if manager.websocket is not websocket or not now - 5000 <= timestamp <= now:
             return
+        # A delayed sender may have won while this message waited for the lock.
+        if timestamp <= max(previous.get("timestamp", 0), previous.get("pending", 0)):
+            return
+        if time.monotonic() * 1000 - previous.get("sent_at", float("-inf")) < 500:
+            previous["pending"] = timestamp
+            task = previous.get("task")
+            if task is None or task.done():
+                previous["task"] = asyncio.create_task(_flush_reviewed_input_activity(websocket, manager, lanlan_name, previous))
+            return
+        previous.pop("pending", None)
         await websocket.send_json({"type": "reviewed_input_activity",
                                    "lanlan_name": lanlan_name, "timestamp": timestamp})
         previous.update(timestamp=timestamp, sent_at=time.monotonic() * 1000)
+
 
 
 def _log_voice_lifecycle_request(message, *, connection_id, is_current):
@@ -957,13 +994,13 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     # finally must read this variable on every path, including BaseException interrupting
     # try-else; SystemExit/KeyboardInterrupt bypass else.
     _ws_disconnect_reason = "unknown"
+    reviewed_input_activity = {}
     try:
         register_chat_avatar_connection(websocket)
         # Count active connections and always decrement in finally. greeting_check uses this to exclude
         # simultaneous second-window openings from new sessions.
         _ws_active_count[lanlan_name] = _ws_active_count.get(lanlan_name, 0) + 1
         malformed_frames = 0
-        reviewed_input_activity = {}
         while True:
             malformed = False
             message = {}
@@ -1856,6 +1893,9 @@ async def websocket_endpoint(websocket: WebSocket, lanlan_name: str):
     finally:
         unregister_chat_avatar_connection(websocket)
         control_cancellation = None
+        activity_task = reviewed_input_activity.get("task")
+        if activity_task is not None:
+            voice_control_tasks.add(activity_task)
         for task in tuple(voice_control_tasks):
             task.cancel()
         if voice_control_tasks:

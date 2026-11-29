@@ -1,6 +1,6 @@
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),assert=require('node:assert/strict'),test=require('node:test');
 const source=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/pngtuber-downloads.js'),'utf8');
-function fixture({initialFailure=false,beforeReply=null}={}){
+function fixture({initialFailure=false,beforeReply=null,onInstalled=null}={}){
  class Element{
   constructor(){this.style={};this.children=[];this.events={};this.textContent='';this.parentNode=null;}
   appendChild(e){e.parentNode=this;this.children.push(e);}
@@ -11,14 +11,14 @@ function fixture({initialFailure=false,beforeReply=null}={}){
  const panel=new Element(),document={getElementById:()=>panel,createElement:()=>new Element()};const root={};vm.runInNewContext(source,root);
  let data={id:'yui-chibi',name:'YUI',published:true,download_size:280745880,state:'idle',received:0,installed:false};
  const calls=[],timers=[],delays=[],pendingTimers=new Map();let installed=0,fail=initialFailure,nextTimer=0;
- const controller=root.createPNGTuberDownloadPanel({document,request:async(url,options)=>{calls.push({url,options});if(beforeReply)await beforeReply();if(fail)throw Error('offline');return {success:true,models:[data]};},onInstalled:()=>installed++,
+ const controller=root.createPNGTuberDownloadPanel({document,request:async(url,options)=>{calls.push({url,options});if(beforeReply)await beforeReply();if(fail)throw Error('offline');return {success:true,models:[data]};},onInstalled:id=>{installed++;return onInstalled?.(id);},
  setTimer:(fn,delay)=>{const id=++nextTimer;pendingTimers.set(id,fn);timers.push(fn);delays.push(delay);return id;},clearTimer:id=>pendingTimers.delete(id)});
  return {panel,controller,calls,timers,delays,pendingTimers,root,Element,document,setData:next=>data={...data,...next},setFail:value=>fail=value,getInstalled:()=>installed,
  async fireTimer(){const [id,fn]=pendingTimers.entries().next().value;pendingTimers.delete(id);fn();await flush();}};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
 test('optional model is downloaded only on click and never selected automatically',async()=>{
- const f=fixture();await flush();assert.equal(f.calls.length,1);const row=f.panel.children[0],button=row.children[1];assert.equal(button.textContent,'下载模型');assert.match(row.children[0].textContent,/267.7 MiB/);
+ const f=fixture();await flush();assert.equal(f.calls.length,1);assert.equal(f.calls[0].url,'/api/model/pngtuber/optional');assert.equal(f.calls[0].options?.method || 'GET','GET');const row=f.panel.children[0],button=row.children[1];assert.equal(button.textContent,'下载模型');assert.match(row.children[0].textContent,/267.7 MiB/);
  await button.events.click();assert.equal(f.calls.at(-1).options.method,'POST');assert.match(f.calls.at(-1).url,/\/yui-chibi\/download$/);assert.equal(f.getInstalled(),0);
  f.setData({state:'complete',installed:true});await f.controller.refresh();assert.equal(f.getInstalled(),1);await f.controller.refresh();assert.equal(f.getInstalled(),1);
 });
@@ -76,7 +76,7 @@ test('visible-panel and successful-deletion events refresh installed status',asy
  const f=fixture();f.controller.destroy();const listeners={},select={value:'pngtuber',addEventListener:(name,fn)=>listeners['select:'+name]=fn};let installed=true,calls=0;
  f.document.getElementById=id=>id==='model-type-select'?select:f.panel;
  const root={document:f.document,addEventListener:(name,fn)=>listeners[name]=fn,setTimeout:()=>1,clearTimeout:()=>{},
- requestOptionalPNGTuber:async()=>{calls++;return {models:[{id:'x',name:'X',download_size:100,published:true,state:'idle',installed}]};},dispatchEvent:()=>{},CustomEvent:class{constructor(type){this.type=type;}}};
+ requestOptionalPNGTuber:async()=>{calls++;return {models:[{id:'x',name:'X',download_size:100,published:true,state:'idle',installed}]};},dispatchEvent:event=>event.detail?.complete?.(true),CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}}};
  vm.runInNewContext(source,root);listeners.DOMContentLoaded();await flush();let button=f.panel.children[0].children[1];assert.equal(button.disabled,true);
  installed=false;listeners['pngtuber-optional-refresh']();await flush();assert.equal(button.disabled,false);
  installed=true;select.value='live2d';listeners['select:change']();select.value='pngtuber';listeners['select:change']();await flush();assert.equal(button.disabled,true);assert.equal(calls,3);
@@ -107,7 +107,7 @@ for(const scenario of ['optional','suppressed','invalid','other-type','valid'])t
  let handler,previews=0;const option={dataset:{modelType:scenario==='other-type'?'live2d':'pngtuber',optionalUnavailable:['optional','suppressed','other-type'].includes(scenario)?'true':'false'},getAttribute:()=>scenario==='valid'?'{"idle_image":"idle.png"}':'{}'};
  const target={0:option,selectedIndex:0,value:'choice'};
  const box={modelSelect:{addEventListener:(name,fn)=>handler=fn},currentModelType:'pngtuber',userModelSelectionGeneration:0,window:{},
- updateLive2DModelSelectButtonText:()=>{},isSuppressedModelManagerChangeEvent:()=>scenario==='suppressed',loadSelectedPNGTuberOption:async()=>{if(scenario==='valid')previews++;}};
+ updateLive2DModelSelectButtonText:()=>{},isSuppressedModelManagerChangeEvent:()=>scenario==='suppressed',loadSelectedPNGTuberOption:async()=>{previews++;}};
  vm.runInNewContext(src.slice(start,end)+'    });',box);await handler({target});
  assert.equal(box.userModelSelectionGeneration,['optional','valid'].includes(scenario)?1:0);assert.equal(previews,scenario==='valid'?1:0);
 });
@@ -341,4 +341,42 @@ test('superseded install previews the winner even when original fetch never sett
  f.box.updateLive2DModelDropdown=()=>{for(const o of f.select.options){o.dataset.optionalId='yui';o.dataset.optionalUnavailable='false';}};
  f.box.loadSelectedPNGTuberOption=async o=>previews.push(o.value);
  const install=f.install({detail:{modelId:'yui'}}),winner=f.box.loadPNGTuberModels();f.reply(1,'installed-yui');await winner;await install;assert.deepEqual(previews,['installed-yui']);
+});
+
+
+test('remaining: disappearing catalog removes synthetic selection but preserves local models',()=>{
+ const f=selectorFixture(['local']);f.controller.setModels([{id:'x',name:'X',download_size:100,installed:false,state:'idle'}]);
+ f.select.value='optional:x';f.controller.setModels([]);assert.deepEqual(f.select.options.map(o=>o.value),['local']);assert.equal(f.select.value,'local');
+});
+
+test('remaining: failed installed-list notification is retryable without downloading again',async()=>{
+ let ready=false,notifications=0;const f=fixture({onInstalled:()=>{notifications++;return ready;}});await flush();
+ f.setData({state:'complete',installed:true});await f.controller.refresh();const button=f.panel.children[0].children[1];
+ assert.equal(button.disabled,false);assert.equal(button.textContent,'重试加载');const posts=f.calls.filter(c=>c.options?.method==='POST').length;
+ ready=true;await button.events.click();assert.equal(button.disabled,true);assert.equal(notifications,2);assert.equal(f.calls.filter(c=>c.options?.method==='POST').length,posts);
+ await f.controller.refresh();assert.equal(notifications,2);f.controller.destroy();
+});
+
+
+for(const phase of ['confirmation','delete'])test(`remaining: old ${phase} cannot edit a reopened deletion modal`,async()=>{
+ let release;const pending=new Promise(resolve=>release=resolve),requests=[],writes=[];const selected=new Set(['pngtuber:old']);
+ const box={selectedDeleteModels:selected,deleteModelModalGeneration:1,currentModelInfo:null,vrmModelSelect:null,
+ getBoundPNGTuberDeleteKeys:()=>({}),isBoundPNGTuberDeleteKey:()=>false,showStatus(){},updateConfirmDeleteButton:()=>writes.push('button'),
+ t:(_,fallback)=>fallback,showConfirm:async()=>phase==='confirmation'?await pending:true,confirmDeleteBtn:{},
+ RequestHelper:{fetchJson:async(url,options)=>{requests.push({url,options});return await pending;}},
+ loadUserModels:async generation=>{if((generation??box.deleteModelModalGeneration)===box.deleteModelModalGeneration)writes.push('list');},
+ currentModelType:'pngtuber',loadPNGTuberModels:async()=>{},window:{dispatchEvent(){}},CustomEvent:class{},showAlert:async()=>{},console};
+ vm.runInNewContext(pageBlock('    async function deleteSelectedModels()', '    if (deleteModelBtn)'),box);
+ const operation=box.deleteSelectedModels();await flush();box.deleteModelModalGeneration++;selected.clear();selected.add('pngtuber:new');
+ release(phase==='confirmation'?true:{success:true});await operation;
+ assert.deepEqual([...selected],['pngtuber:new']);assert.deepEqual(writes,[]);assert.equal(requests.length,phase==='delete'?1:0);
+});
+
+for(const mode of ['failed','ready','changed-type'])test(`remaining: install acknowledgment confirms real options only (${mode})`,async()=>{
+ let handler,result,calls=0;const option={value:'ready',dataset:{optionalId:'yui',optionalUnavailable:'false'}};
+ const box={window:{addEventListener:(_,fn)=>handler=fn},currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,pngtuberModelListSequence:0,
+ modelSelect:{value:'old',options:[]},updateLive2DModelDropdown(){},updateLive2DModelSelectButtonText(){},setTimeout:fn=>fn(),
+ loadPNGTuberModels:async({onError})=>{calls++;if(mode==='failed'){onError();return null;}box.modelSelect.options=[option];if(mode==='changed-type'){box.currentModelType='live2d';box.modelDisplaySwitchGeneration++;}return true;}};
+ vm.runInNewContext(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);
+ await handler({detail:{modelId:'yui',complete:value=>result=value}});assert.equal(result,mode==='ready');assert.equal(calls,mode==='failed'?3:1);
 });

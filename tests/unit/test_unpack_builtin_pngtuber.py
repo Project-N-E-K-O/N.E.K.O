@@ -1,3 +1,4 @@
+import base64
 import hashlib
 import json
 import zipfile
@@ -14,8 +15,8 @@ PROJECT_ROOT = Path(__file__).resolve().parents[2]
 def _write_valid_pack(packs_root: Path, folder: str = "yui-test") -> dict:
     packs_root.mkdir(parents=True, exist_ok=True)
     members = {
-        "idle.png": b"png",
-        "layers/layer.png": b"png",
+        "idle.png": base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
+        "layers/layer.png": base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="),
         "metadata.pngtube-remix.json": json.dumps(
             {"layers": [{"image": "layers/layer.png"}]}
         ).encode(),
@@ -209,7 +210,7 @@ def test_multipart_unpack_is_complete_and_idempotent(tmp_path, capsys):
     target = unpack_builtin_pngtuber.unpack_model(model, packs, output)
     before = (target / "model.json").stat().st_mtime_ns
     unpack_builtin_pngtuber.unpack_model(model, packs, output)
-    assert (target / "layers/layer.png").read_bytes() == b"png"
+    assert (target / "layers/layer.png").read_bytes() == base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
     assert (target / "model.json").stat().st_mtime_ns == before
     assert "up to date, skip" in capsys.readouterr().out
 
@@ -336,7 +337,7 @@ def test_multipart_uppercase_hashes_are_accepted_without_mutating_manifest(tmp_p
     target = unpack_builtin_pngtuber.unpack_model(model, packs, output)
     unpack_builtin_pngtuber.unpack_model(model, packs, output)
     assert model == before
-    assert (target / "layers/layer.png").read_bytes() == b"png"
+    assert (target / "layers/layer.png").read_bytes() == base64.b64decode("iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")
 
 
 @pytest.mark.parametrize("installer_marker", [False, True])
@@ -435,3 +436,69 @@ def test_optional_recent_install_stage_is_rejected_without_deleting_it(tmp_path,
         unpack_builtin_pngtuber.check_optional_build_outputs(catalog, output, [])
     monkeypatch.setattr(check, "_REQUIRED_ASSETS", []);monkeypatch.setattr(check, "_check_plugin_tomls", lambda root: [])
     assert check.main([str(tmp_path)]) == 1;assert (stage / "body.png").read_bytes() == b"preserve"
+
+
+@pytest.mark.parametrize("frames", [2, 3])
+def test_reviewed_cumulative_integer_overflow_is_a_validation_error(frames):
+    big = 10**308
+    track = {"playback":"loop", "duration_ms":big, "lipsync":False,
+             "frames":[{"time_ms":0 if i == 0 else big,"duration_ms":big,"x":0,"y":0} for i in range(frames)]}
+    with pytest.raises(ValueError, match="cumulative"):
+        unpack_builtin_pngtuber._validate_reviewed_track(track)
+
+
+def test_corrupt_overflowing_installation_rebuilds_from_the_valid_archive(tmp_path):
+    packs = tmp_path / "packs"; model = _write_valid_pack(packs)
+    target = unpack_builtin_pngtuber.unpack_model(model, packs, tmp_path / "output")
+    metadata = target / "metadata.pngtube-remix.json"; original = metadata.read_bytes(); big = 10**308
+    track = {"playback":"loop", "duration_ms":big, "lipsync":False,
+             "frames":[{"time_ms":i*big,"duration_ms":big,"x":0,"y":0,"image":"layers/layer.png"} for i in range(2)]}
+    metadata.write_text(json.dumps({"layers":[{"image":"layers/layer.png"}],"state_count":1,"state_catalog":[{"state_index":0}],
+        "reviewed_actions":{"version":1,"groups":{"idle":[0]}},"tracked_animations":{"0":track}}))
+    unpack_builtin_pngtuber.unpack_model(model, packs, tmp_path / "output")
+    assert metadata.read_bytes() == original
+
+
+def test_finite_large_cumulative_duration_keeps_normal_validation():
+    big = 10**100
+    unpack_builtin_pngtuber._validate_reviewed_track({"playback":"once","duration_ms":2*big,"lipsync":False,
+        "frames":[{"time_ms":i*big,"duration_ms":big,"x":0,"y":0} for i in range(2)]})
+
+
+@pytest.mark.parametrize("part_hash", [False, True])
+def test_archive_parser_rejects_numeric_digest_at_both_manifest_boundaries(tmp_path, part_hash):
+    model = _multipart(tmp_path / "packs") if part_hash else _write_valid_pack(tmp_path / "packs")
+    if part_hash:
+        model["archives"][0]["archive_sha256"] = 10**63
+        model["archive_sha256"] = unpack_builtin_pngtuber.parts_fingerprint(model["archives"])
+    else: model["archive_sha256"] = 10**63
+    with pytest.raises(ValueError, match="archive hash"):
+        unpack_builtin_pngtuber._archive_parts(model)
+
+
+@pytest.mark.parametrize("kind",["config","layer"])
+def test_remaining_corrupt_images_rejected(tmp_path,kind):
+    model=_write_valid_pack(tmp_path/"packs")
+    target=unpack_builtin_pngtuber.unpack_model(model,tmp_path/"packs",tmp_path/"out")
+    image=target/("idle.png" if kind=="config" else "layers/layer.png");image.write_bytes(b"broken")
+    with pytest.raises(ValueError,match="image"):unpack_builtin_pngtuber._validate_package(target)
+
+def test_remaining_fragment_layer_path_is_rejected(tmp_path):
+    model=_write_valid_pack(tmp_path/"packs")
+    target=unpack_builtin_pngtuber.unpack_model(model,tmp_path/"packs",tmp_path/"out")
+    metadata=target/"metadata.pngtube-remix.json";value=json.loads(metadata.read_text())
+    (target/"layers/eye#closed.png").write_bytes((target/"layers/layer.png").read_bytes())
+    value["layers"][0]["image"]="layers/eye#closed.png";metadata.write_text(json.dumps(value))
+    with pytest.raises(ValueError,match="image path"):unpack_builtin_pngtuber._validate_package(target)
+
+
+def test_remaining_repeated_validation_reuses_decode_but_detects_image_changes(tmp_path,monkeypatch):
+    from PIL import Image
+    model=_write_valid_pack(tmp_path/"packs");target=unpack_builtin_pngtuber.unpack_model(model,tmp_path/"packs",tmp_path/"out")
+    unpack_builtin_pngtuber._decode_image.cache_clear();original=Image.open;calls=[]
+    def opened(*args,**kwargs):calls.append(args[0]);return original(*args,**kwargs)
+    monkeypatch.setattr(Image,"open",opened)
+    unpack_builtin_pngtuber._validate_package(target);assert calls
+    calls.clear();unpack_builtin_pngtuber._validate_package(target);assert calls==[]
+    (target/"idle.png").write_bytes(b"")
+    with pytest.raises(ValueError,match="image"):unpack_builtin_pngtuber._validate_package(target)

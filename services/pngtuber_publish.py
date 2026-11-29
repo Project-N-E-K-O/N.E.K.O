@@ -21,7 +21,7 @@ _HELD_LOCKS: set[tuple[str, int]] = set()
 
 
 @contextmanager
-def publication_lock(root: Path, key: str, *, timeout: float = 10.0):
+def publication_lock(root: Path, key: str, *, timeout: float = 10.0, immutable: bool = False):
     identity = os.path.normcase(str(root.resolve())) + ":" + key
     owner = (identity, threading.get_ident())
     if owner in _HELD_LOCKS:
@@ -33,7 +33,7 @@ def publication_lock(root: Path, key: str, *, timeout: float = 10.0):
     mutating = key in {"install", "optional-download"}
     if mutating:
         anchor.mkdir(parents=True, exist_ok=True)
-    using_fallback = not mutating and not anchor.is_dir()
+    using_fallback = immutable and not mutating and not anchor.is_dir()
     lock_root = Path.home() / ".cache" / "neko-pngtuber-locks" if using_fallback else anchor / ".neko-pngtuber-locks"
     flags = os.O_RDWR | os.O_CREAT | getattr(os, "O_NOFOLLOW", 0)
     def open_lock(directory):
@@ -45,8 +45,8 @@ def publication_lock(root: Path, key: str, *, timeout: float = 10.0):
     try:
         descriptor = open_lock(lock_root)
     except OSError as error:
-        # Read-only built-in packs cannot have an active publisher. Mutating locks never fall back.
-        if mutating or using_fallback or error.errno not in {errno.EACCES, errno.EPERM, errno.EROFS}:
+        # Only explicitly immutable distribution packs may use a private read-only lock.
+        if not immutable or mutating or using_fallback or error.errno not in {errno.EACCES, errno.EPERM, errno.EROFS}:
             raise
         # A denied lock cache does not prove that the resource itself is read-only.
         probe = anchor / (".neko-lock-probe-" + uuid.uuid4().hex)

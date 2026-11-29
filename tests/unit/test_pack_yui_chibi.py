@@ -403,7 +403,7 @@ def test_publication_lock_file_does_not_grow_or_require_writable_resource_root(t
     lock_root = tmp_path / ".cache/neko-pngtuber-locks"
     resource_root = tmp_path / "absent-resources"
     for _ in range(3):
-        with publish.publication_lock(resource_root, "publish"):
+        with publish.publication_lock(resource_root, "publish", immutable=True):
             pass
     assert not resource_root.exists()
     assert [path.stat().st_size for path in lock_root.iterdir()] == [1]
@@ -456,7 +456,7 @@ def test_yui_build_requires_integer_reviewed_version_before_publication(tmp_path
 
 def test_additional_layer_image_is_preserved_through_build_and_install(tmp_path):
     src, dest = source(tmp_path), packs(tmp_path)
-    (src / "overlay.png").write_bytes(b"overlay pixels")
+    (src / "overlay.png").write_bytes(body_bytes("overlay"))
     file = src / "metadata.actions.json"
     metadata = json.loads(file.read_text())
     metadata["layers"].append({"image": "overlay.png", "opacity": 0.7})
@@ -464,7 +464,7 @@ def test_additional_layer_image_is_preserved_through_build_and_install(tmp_path)
     entry = pack.build(src, dest)
     target = unpack.unpack_model(entry, dest, tmp_path / "runtime")
     layer = json.loads((target / "metadata.actions.json").read_text())["layers"][1]
-    assert (target / layer["image"]).read_bytes() == b"overlay pixels"
+    assert (target / layer["image"]).read_bytes() == body_bytes("overlay")
     assert layer["opacity"] == 0.7
 
 
@@ -515,11 +515,11 @@ def test_completed_publication_residue_allows_reads_but_blocks_new_write(tmp_pat
 def test_lock_location_is_independent_of_process_temp_settings(tmp_path, monkeypatch):
     monkeypatch.setattr(publish.Path, "home", lambda: tmp_path / "home")
     root = tmp_path / "readonly-resource"
-    with publish.publication_lock(root, "publish"):
+    with publish.publication_lock(root, "publish", immutable=True):
         files = list((tmp_path / "home/.cache/neko-pngtuber-locks").glob("*.lock"))
     assert len(files) == 1
     monkeypatch.setattr(publish.tempfile, "gettempdir", lambda: str(tmp_path / "different-temp"))
-    with publish.publication_lock(root, "publish"):
+    with publish.publication_lock(root, "publish", immutable=True):
         assert list((tmp_path / "home/.cache/neko-pngtuber-locks").glob("*.lock")) == files
     assert not root.exists()
 
@@ -604,7 +604,7 @@ def test_readonly_package_lock_falls_back_without_changing_mutating_lock_identit
             return real_os.open(path, *args, **kwargs)
     monkeypatch.setattr(publish, "os", ScopedOS())
     monkeypatch.setattr(publish.Path, "home", lambda: tmp_path / "home")
-    with publish.publication_lock(root, "publish"):
+    with publish.publication_lock(root, "publish", immutable=True):
         pass
     assert len(list((tmp_path / "home/.cache/neko-pngtuber-locks").glob("*.lock"))) == 1
     with pytest.raises(PermissionError):
@@ -700,3 +700,40 @@ def test_optional_staging_is_rejected_anywhere_in_source_repository(tmp_path, mo
     with pytest.raises(ValueError, match="outside the source repository"):
         pack.build(src, project / relative)
     assert list(project.iterdir()) == []
+
+
+@pytest.mark.parametrize("notes", [False, True])
+def test_remaining_first_layer_preserves_distinct_source_and_nonpart_zip(tmp_path, notes):
+    src, dest = source(tmp_path), packs(tmp_path)
+    (src / "pose.png").write_bytes(body_bytes("pose"))
+    path = src / "metadata.actions.json"
+    metadata = json.loads(path.read_text());metadata["layers"][0]["image"] = "pose.png"
+    path.write_text(json.dumps(metadata))
+    if notes:(dest / "yui-chibi-notes.zip").write_bytes(b"notes")
+    entry = pack.build(src, dest);target = unpack.unpack_model(entry, dest, tmp_path / "runtime")
+    layer = json.loads((target / "metadata.actions.json").read_text())["layers"][0]
+    assert (target / layer["image"]).read_bytes() == body_bytes("pose")
+    if notes:assert (dest / "yui-chibi-notes.zip").read_bytes() == b"notes"
+
+def test_remaining_corrupt_static_layer_does_not_publish(tmp_path):
+    src, dest = source(tmp_path), packs(tmp_path);before = snapshot(dest)
+    path = src / "metadata.actions.json";metadata = json.loads(path.read_text())
+    metadata["layers"].append({"image":"overlay.png"});path.write_text(json.dumps(metadata))
+    (src / "overlay.png").write_bytes(b"not a png")
+    with pytest.raises(ValueError, match="image"):
+        pack.build(src, dest)
+    assert snapshot(dest) == before
+
+def test_remaining_shared_readonly_reader_never_enters_recovery_under_home_lock(tmp_path, monkeypatch):
+    import errno
+    root = packs(tmp_path);real_os = publish.os;entered = []
+    class DeniedOS:
+        def __getattr__(self,name): return getattr(real_os,name)
+        def open(self,path,*args,**kwargs):
+            if Path(path).is_relative_to(root):raise PermissionError(errno.EACCES,"reader denied")
+            return real_os.open(path,*args,**kwargs)
+    monkeypatch.setattr(publish,"os",DeniedOS());monkeypatch.setattr(publish.Path,"home",lambda:tmp_path/"reader-home")
+    monkeypatch.setattr(unpack,"recover_publication",lambda root:entered.append(root))
+    with pytest.raises(PermissionError):unpack.unpack_model({"folder":"test"},root,tmp_path/"out")
+    assert entered == []
+    assert not (tmp_path/"reader-home/.cache/neko-pngtuber-locks").exists()

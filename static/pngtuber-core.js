@@ -662,6 +662,7 @@
             if (options.reviewedCommit) {
                 this.seedReviewedEntry(options.reviewedEntries);
                 if (this._trackedPlayback) this._trackedPlayback.entryPending = false;
+                this._reviewedSlotNeedsSync = null;
             }
             // 显式的状态切换（情绪、快捷键、外部 API）重定义"家"，并作废旧的瞬时槽：
             // 槽里的动作此刻已被盖掉，留着它只会在结束时把用户刚选中的状态抢走。
@@ -1527,7 +1528,7 @@
 
         cancelReviewedRequests(release = false) {
             // A released slot may still own playback while its home entry is decoding.
-            if (!release && this._reviewedPreparing && this._trackedPlayback?.reviewedSlot
+            if (!release && (this._reviewedPreparing || this._reviewedRetry) && this._trackedPlayback?.reviewedSlot
                 && !this.layeredSlotStack().includes(this._trackedPlayback.reviewedSlot)) {
                 this._reviewedSlotNeedsSync = this.layeredMetadata;
             }
@@ -1578,16 +1579,19 @@
 
         releaseReviewedDrag(gesture) {
             if (!gesture) return;
+            let cancelled = false;
             if (this._reviewedPreparingDrag?.gesture === gesture) {
+                cancelled = true;
                 this._reviewedEntries?.delete(this._reviewedPreparingDrag.index);
                 this._reviewedRequest = (this._reviewedRequest || 0) + 1;
                 this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
                 this._reviewedPreparingDrag = null;
             }
             if (this._reviewedQueued?.options.source === 'reviewed-drag'
-                && this._reviewedQueued.options.dragGesture === gesture) this._reviewedQueued = null;
+                && this._reviewedQueued.options.dragGesture === gesture) { this._reviewedQueued = null; cancelled = true; }
             if (this._reviewedRetry?.options?.source === 'reviewed-drag'
-                && this._reviewedRetry.options.dragGesture === gesture) this._reviewedRetry = null;
+                && this._reviewedRetry.options.dragGesture === gesture) { this._reviewedRetry = null; cancelled = true; }
+            if (cancelled) this.flushReviewedSlotSync();
         }
 
         reviewedLeisureDelay() {
@@ -1631,7 +1635,10 @@
             if (!options.force && index === this.layeredStateIndex && current?.data === data) {
                 if ((options.reviewedIdleEntry || idleIndices.includes(index) || options.emotion || options.returnToDefaultAfterMs !== undefined)
                     && (this._reviewedPreparing || this._reviewedRetry || this._reviewedRecovery || this._reviewedQueued)) this.cancelReviewedRequests();
-                if (!/^slot(:|-)/.test(String(options.source || ''))) this._reviewedSlotHomePolicy = null;
+                if (!/^slot(:|-)/.test(String(options.source || ''))) {
+                    this._reviewedSlotHomePolicy = null;
+                    this._reviewedSlotNeedsSync = null;
+                }
                 this.applyReviewedPlaybackOptions(options);
                 return true;
             }
@@ -1655,14 +1662,16 @@
                 || (options.source === 'slot-home' && index === this.activeLayeredEmotionIndex);
             this._reviewedPreparingDrag = options.source === 'reviewed-drag' ? { gesture: options.dragGesture, index } : null;
             const inputAt = options.leisureInputAt ?? (this.reviewedActivity()?.inputAt || 0);
+            const ownerIsCurrent = () => (!options.reviewedSlot || this.layeredSlotStack().at(-1) === options.reviewedSlot)
+                && (options.source !== 'reviewed-drag' || this.reviewedDragEligible(options))
+                && (!visitOnly || options.visitPermit === this._reviewedVisitPermit)
+                && (options.source !== 'reviewed-leisure' || (this.reviewedLeisureEligible() && (this.reviewedActivity()?.inputAt || 0) === inputAt));
             this.prepareReviewedEntry(index).then(entries => {
                 if (this.layeredMetadata !== metadata || this._reviewedRequest !== token || !this.hasReviewedActions()) return;
-                if (this._renderingPaused || this._reviewedHidden
-                    || (options.reviewedSlot && this.layeredSlotStack().at(-1) !== options.reviewedSlot)
-                    || (options.source === 'reviewed-drag' && !this.reviewedDragEligible(options)) || (visitOnly && options.visitPermit !== this._reviewedVisitPermit)
-                    || (options.source === 'reviewed-leisure' && (!this.reviewedLeisureEligible() || (this.reviewedActivity()?.inputAt || 0) !== inputAt))) {
+                if (this._renderingPaused || this._reviewedHidden || !ownerIsCurrent()) {
                     this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
                     this._reviewedPreparingDrag = null;
+                    this.flushReviewedSlotSync();
                     return;
                 }
                 if (options.reviewedHomePolicy?.deadline != null && performance.now() >= options.reviewedHomePolicy.deadline) {
@@ -1710,8 +1719,10 @@
                 if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
                 this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
                 this._reviewedPreparingDrag = null;
-                if (options.reviewedSlot && this.layeredSlotStack().at(-1) !== options.reviewedSlot) return;
-                if (options.source === 'reviewed-drag' && !this.reviewedDragEligible(options)) return;
+                if (this._renderingPaused || this._reviewedHidden || !ownerIsCurrent()) {
+                    this.flushReviewedSlotSync();
+                    return;
+                }
                 const attempts = (options.retryAttempt || 0) + 1;
                 if (attempts < 3) {
                     this._reviewedRetry = { index, options: { ...options, force: true, retryAttempt: attempts },
@@ -1719,7 +1730,10 @@
                 } else {
                     // A failed fallback must settle, not create an every-frame request loop.
                     if (this._reviewedQueued === options.reviewedQueueEntry) this._reviewedQueued = null;
-                    if (this._reviewedQueued) {
+                    if (options.reviewedSlot?.kind === 'click' && this._trackedPlayback?.reviewedSlot !== options.reviewedSlot) {
+                        // An entry that never took ownership must not dismiss the visible emotion.
+                        this.clearLayeredTransientSlot('click');
+                    } else if (this._reviewedQueued) {
                         this._reviewedRetry = { handoff: true, at: performance.now() + 1000 };
                     } else if (!idleIndices.includes(index) && !options.failureFallback) {
                         this._reviewedRetry = { index: this.reviewedChooseIdle(), options: { force: true, reviewedIdleEntry: true, failureFallback: true }, at: performance.now() + 1000 };
@@ -1924,7 +1938,7 @@
                 if (timestamp >= retry.at) {
                     this._reviewedRetry = null;
                     if (retry.handoff) this.finishReviewedAction();
-                    else this.requestReviewedState(retry.index, retry.options);
+                    else if (!this.requestReviewedState(retry.index, retry.options)) this.flushReviewedSlotSync();
                 }
                 return;
             }
@@ -1955,7 +1969,9 @@
                 else this.requestReviewedState(0, { force: true, source: 'reviewed-interrupt', returnToIdle: true });
                 return;
             }
+            const speakingOwnsPlayback = slot?.kind === 'talking' && this.isSpeaking && this.layeredSlotStack().at(-1) === slot;
             if (!this._reviewedRecovery && playback.data.playback === 'once' && this.reviewedActionComplete(playback, elapsed)
+                && (!speakingOwnsPlayback || this._reviewedQueued)
                 && (!this._reviewedHoldLast || this._reviewedQueued)
                 && this._reviewedReturnDeadline == null) {
                 this.finishReviewedAction(); return;
@@ -5413,7 +5429,7 @@
             return Boolean(this._reviewedQueued || this._reviewedPreparing || this._reviewedRetry);
         }
 
-        applyLayeredSlotStack() {
+        applyLayeredSlotStack({ restartClick = false } = {}) {
             if (!this.isLayeredActive()) return false;
             const stack = this.layeredSlotStack();
             const top = stack.length ? stack[stack.length - 1] : null;
@@ -5425,14 +5441,27 @@
                 this.layeredSlotHomeIndex = target;
                 this._reviewedSlotHomePolicy = homePolicy = null;
             }
-            const repeatClick = this.hasReviewedActions() && top?.kind === 'click' && this._trackedPlayback?.reviewedSlot?.kind === 'click';
-            if (!Number.isFinite(target) || (target === this.layeredStateIndex && !repeatClick)) return false;
+            const repeatClick = restartClick && this.hasReviewedActions() && top?.kind === 'click'
+                && (target === this.layeredStateIndex || this._trackedPlayback?.reviewedSlot?.kind === 'click');
+            if (!Number.isFinite(target)) return false;
+            if (target === this.layeredStateIndex && !repeatClick) {
+                if (!top && this.hasReviewedActions() && !this.hasPendingReviewedAction()
+                    && this._trackedPlayback?.reviewedSlot) {
+                    this._trackedPlayback.reviewedSlot = null;
+                    if (homePolicy) this.applyReviewedPlaybackOptions({ reviewedHomePolicy: homePolicy });
+                    this._reviewedSlotHomePolicy = null;
+                }
+                return false;
+            }
             if (this.hasReviewedActions() && (this._renderingPaused || this._reviewedHidden)) {
                 this._reviewedSlotNeedsSync = this.layeredMetadata;
                 return false;
             }
             // Releasing the last slot must not replace an already accepted handoff with home.
-            if (!top && this.hasReviewedActions() && this.hasPendingReviewedAction()) return false;
+            if (!top && this.hasReviewedActions() && this.hasPendingReviewedAction()) {
+                this._reviewedSlotNeedsSync = this.layeredMetadata;
+                return false;
+            }
             return this.setLayeredStateIndex(target, {
                 source: top ? `slot:${top.kind}` : 'slot-home',
                 reviewedSlot: top,
@@ -5447,7 +5476,9 @@
             const index = this.layeredSlotStateIndex(kind);
             if (index === null) return false;
             const stack = this.layeredSlotStack();
-            if (!stack.length) {
+            const hadSlots = stack.length > 0;
+            if (kind === 'talking' && this.hasReviewedActions()) this.clearLayeredTransientSlot('click', { apply: false });
+            if (!stack.length && !hadSlots) {
                 this.layeredSlotHomeIndex = this.layeredStateIndex;
                 if (this.hasReviewedActions()) this._reviewedSlotHomePolicy = { metadata: this.layeredMetadata, index: this.layeredStateIndex, deadline: this._reviewedReturnDeadline, holdLast: this._reviewedHoldLast };
             }
@@ -5457,11 +5488,11 @@
             const drag = kind === 'talking' ? stack.findIndex((slot) => slot.kind === 'drag') : -1;
             if (drag >= 0) stack.splice(drag, 0, { kind, index });
             else stack.push({ kind, index });
-            this.applyLayeredSlotStack();
+            this.applyLayeredSlotStack({ restartClick: kind === 'click' });
             return true;
         }
 
-        clearLayeredTransientSlot(kind) {
+        clearLayeredTransientSlot(kind, { apply = true } = {}) {
             const stack = this.layeredSlotStack();
             const before = stack.length;
             for (let i = stack.length - 1; i >= 0; i -= 1) {
@@ -5476,7 +5507,7 @@
             }
             if (this._reviewedQueued?.options.reviewedSlot && !stack.includes(this._reviewedQueued.options.reviewedSlot)) this._reviewedQueued = null;
             if (this._reviewedRetry?.options?.reviewedSlot && !stack.includes(this._reviewedRetry.options.reviewedSlot)) this._reviewedRetry = null;
-            return this.applyLayeredSlotStack();
+            return apply ? this.applyLayeredSlotStack() : true;
         }
 
         resetLayeredTransientSlots() {
@@ -5558,7 +5589,10 @@
                         return true;
                     }
                     // Accepted independent work owns the next handoff; do not replace it with idle.
-                    if (this.hasPendingReviewedAction()) return true;
+                    if (this.hasPendingReviewedAction()) {
+                        this._reviewedSlotNeedsSync = this.layeredMetadata;
+                        return true;
+                    }
                     if (this.isSpeaking) {
                         const idle = this.reviewedChooseIdle();
                         const speech = this.syncLayeredSpeechSlot();

@@ -3334,3 +3334,101 @@ test('leisure interruption hands off accepted independent work rather than repla
  m.requestReviewedState(5,{force:true});await flushReviewed();m.playLayeredAnimation(4);assert.equal(m._reviewedQueued.index,3);activity.busy=true;
  f.advance(300);m.reviewedPlaybackTick(300);await flushReviewed();assert.equal(m.layeredStateIndex,3);
 });
+
+function closureFixture(t) {
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>{m.stopSpeakingMouthAnimation();m.clearLayeredTimers()});delete m.syncLayeredSpeechSlot;delete m.stopSpeakingMouthAnimation;
+ m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ m.rememberDragScreenPoint=m.resetLayeredDragVelocity=m.setModelDraggingState=()=>{};m.checkAndSwitchDisplayAfterDrag=async()=>false;m.isDragCompletionCurrent=()=>true;
+ m.recordDragHintPointerEdgeRelease=m.snapModelIntoScreen=m.saveOrStageCurrentConfig=async()=>{};m.image=null;
+ m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.reviewed_actions.groups.drag=[5];return {...f,m};
+}
+for(const touch of [false,true])for(const stage of ['queued','preparing','retry'])for(const late of stage==='preparing'?['success','failure']:['none'])test(`review closure: cancelled ${touch?'pinch':'pointer'} ${stage} restores released speech home (${late})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback=stage==='queued'?'once':'loop';m.setSpeaking(true);await flushReviewed();
+ let resolve,reject;m.prepareReviewedEntry=index=>index===5?new Promise((a,b)=>{resolve=a;reject=b}):Promise.resolve([{image:{}}]);
+ const gesture=touch?{changed:true}:{moved:true,pointerId:7};m[touch?'_touchZoomState':'_dragState']=gesture;m.showDragImage();
+ if(stage==='retry'){reject(Error('controlled gesture retry'));await flushReviewed();}m.setSpeaking(false);
+ if(touch)await m.endTouchZoom();else await m.endDrag({pointerId:7});
+ if(stage==='preparing'){late==='success'?resolve([{image:{}}]):reject(Error('late cancelled decode'));}await flushReviewed();
+ f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.equal(m.isSpeaking,false);assert.equal(m._reviewedPreparing,false);assert.equal(m._reviewedRetry,null);assert.equal(m._reviewedSlotNeedsSync,null);
+});
+for(const successor of ['commit','replacement'])test(`review closure: old gesture cancellation cannot rewind a newer ${successor}`,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback='loop';m.setSpeaking(true);await flushReviewed();
+ let resolve;m.prepareReviewedEntry=index=>index===5?new Promise(r=>resolve=r):Promise.resolve([{image:{}}]);const gesture={moved:true,pointerId:7};m._dragState=gesture;m.showDragImage();m.setSpeaking(false);
+ if(successor==='commit'){m.requestReviewedState(3,{force:true});await flushReviewed();}
+ else {m.layeredMetadata=JSON.parse(JSON.stringify(m.layeredMetadata));m.layeredStateIndex=3;m.initializeTrackedPlayback(m.layeredMetadata,'/replacement/meta.json');}
+ const playback=m._trackedPlayback,start=m.layeredAnimationStart;await m.endDrag({pointerId:7});resolve([{image:{}}]);await flushReviewed();assert.equal(m._trackedPlayback,playback);assert.equal(m.layeredStateIndex,3);assert.equal(m.layeredAnimationStart,start);
+});
+test('review closure: a successful independent drag consumes the deferred return and completes naturally',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback='loop';m.setSpeaking(true);await flushReviewed();let resolve;
+ m.prepareReviewedEntry=index=>index===5?new Promise(r=>resolve=r):Promise.resolve([{image:{}}]);m._dragState={moved:true,pointerId:7};m.showDragImage();m.setSpeaking(false);resolve([{image:{}}]);await flushReviewed();assert.equal(m.layeredStateIndex,5);assert.equal(m._reviewedSlotNeedsSync,null);
+ const playback=m._trackedPlayback,start=m.layeredAnimationStart;await m.endDrag({pointerId:7});assert.equal(m._trackedPlayback,playback);assert.equal(m.layeredAnimationStart,start);
+ f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+});
+for(const entry of ['setSpeaking','mouth','analyser'])for(const phase of ['preparing','retry','committed'])for(const talkingPlayback of ['once','loop'])test(`review closure: ${entry} interrupts ${phase} click without replay (${talkingPlayback})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.state_catalog[2].name='click';m.layeredMetadata.tracked_animations[4].playback=talkingPlayback;let resolve,reject;
+ m.prepareReviewedEntry=index=>index===2&&phase!=='committed'?new Promise((a,b)=>{resolve=a;reject=b}):Promise.resolve([{image:{}}]);m.handleClick(avatarClickEvent());
+ if(phase==='retry'){reject(Error('controlled click retry'));await flushReviewed();}if(phase==='committed')await flushReviewed();
+ if(entry==='setSpeaking')m.setSpeaking(true);else if(entry==='mouth')m.startSpeakingMouthAnimation();else m.startLipSync({fftSize:32,getByteTimeDomainData:buffer=>buffer.fill(128)});
+ await flushReviewed();assert.equal(m.layeredStateIndex,4);assert.equal(m.layeredSlotHomeIndex,0);assert.ok(!m.layeredSlotStack().some(slot=>slot.kind==='click'));assert.notEqual(m._reviewedQueued?.options?.source,'slot:click');
+ if(phase==='preparing'){resolve([{image:{}}]);await flushReviewed();}m.setSpeaking(false);f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.ok(!m.layeredSlotStack().some(slot=>slot.kind==='click'));assert.notEqual(m._reviewedQueued?.options?.source,'slot:click');
+});
+for(const playback of ['once','loop'])test(`review closure: first click on the current ${playback} gets a real slot owner and releases it`,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.state_catalog[2].name='click';m.layeredMetadata.tracked_animations[2].playback=playback;
+ m.playLayeredAnimation(3,{returnToDefaultAfterMs:0});await flushReviewed();f.advance(400);m.handleClick(avatarClickEvent());await flushReviewed();
+ assert.equal(m._trackedPlayback.reviewedSlot,m.layeredSlotStack().at(-1));assert.equal(m.layeredAnimationStart,400);
+ f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();assert.ok(!m.layeredSlotStack().some(slot=>slot.kind==='click'));assert.notEqual(m._reviewedQueued?.options?.source,'slot:click');
+});
+
+for(const owner of ['leisure','visit'])for(const phase of ['preparing','retry'])for(const completion of phase==='preparing'?['success','failure']:['none'])test(`review closure: invalidated ${owner} ${phase} restores deferred home (${completion})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback='loop';m.setSpeaking(true);await flushReviewed();
+ const activity={owner:true,busy:false,proactiveEnabled:false,inputAt:0};f.window.getReviewedPNGTuberActivity=()=>activity;
+ let resolve,reject;m.prepareReviewedEntry=index=>index===(owner==='visit'?7:5)?new Promise((a,b)=>{resolve=a;reject=b}):Promise.resolve([{image:{}}]);
+ if(owner==='visit')m.handleReviewedVisit({action:'departed',visit_id:'closure-visit',side:'guest'});
+ else {m.isSpeaking=false;m.requestReviewedState(5,{source:'reviewed-leisure'});m.isSpeaking=true;}
+ m.setSpeaking(false);if(phase==='retry'){reject(Error('controlled owner retry'));await flushReviewed();}
+ if(owner==='visit')m.handleReviewedVisit({action:'ended',visit_id:'closure-visit',side:'guest',recovery:true});else activity.busy=true;
+ if(phase==='preparing'){completion==='success'?resolve([{image:{}}]):reject(Error('invalidated owner failure'));await flushReviewed();}
+ else {const at=m._reviewedRetry.at+1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();}
+ assert.equal(m.layeredStateIndex,0);assert.equal(m._reviewedRetry,null);assert.equal(m._reviewedSlotNeedsSync,null);
+});
+
+test('review closure: stopping lower speech does not rewind a newer active click',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.state_catalog[2].name='click';m.layeredMetadata.tracked_animations[4].playback='loop';m.setSpeaking(true);await flushReviewed();
+ f.advance(100);m.handleClick(avatarClickEvent());await flushReviewed();const playback=m._trackedPlayback,start=m.layeredAnimationStart;
+ f.advance(500);m.setSpeaking(false);await flushReviewed();assert.equal(m._trackedPlayback,playback);assert.equal(m.layeredAnimationStart,start);assert.equal(m.layeredSlotStack().at(-1).kind,'click');
+ f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+});
+test('review closure: a new click still explicitly restarts its committed click clock',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.state_catalog[2].name='click';m.handleClick(avatarClickEvent());await flushReviewed();const old=m.layeredSlotStack().at(-1);
+ f.advance(500);m.handleClick(avatarClickEvent());await flushReviewed();assert.notEqual(m.layeredSlotStack().at(-1),old);assert.equal(m._trackedPlayback.reviewedSlot,m.layeredSlotStack().at(-1));assert.equal(m.layeredAnimationStart,500);
+});
+
+for(const lifecycle of ['pause','hide'])test(`review closure: ${lifecycle} preserves released speech home during return retry`,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback='loop';m.setSpeaking(true);await flushReviewed();
+ m.prepareReviewedEntry=index=>index===0?Promise.reject(Error('home unavailable')):Promise.resolve([{image:{}}]);m.setSpeaking(false);await flushReviewed();assert.ok(m._reviewedRetry);
+ lifecycle==='pause'?m.pauseRendering():m.hide();assert.equal(m._reviewedSlotNeedsSync,m.layeredMetadata);m.prepareReviewedEntry=async()=>[{image:{}}];
+ lifecycle==='pause'?m.resumeRendering():m.show();await flushReviewed();assert.equal(m.layeredStateIndex,0);assert.equal(m._reviewedSlotNeedsSync,null);
+});
+test('review closure: same-index click release restores original deadline without rewinding',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.state_catalog[2].name='click';m.layeredMetadata.tracked_animations[2].playback='loop';
+ m.playLayeredAnimation(3,{returnToDefaultAfterMs:5000});await flushReviewed();const deadline=m._reviewedReturnDeadline;f.advance(100);m.handleClick(avatarClickEvent());await flushReviewed();const start=m.layeredAnimationStart;
+ f.advance(3000);m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredAnimationStart,start);assert.equal(m._reviewedReturnDeadline,deadline);assert.equal(m._trackedPlayback.reviewedSlot,null);
+ f.advance(deadline+1);m.reviewedPlaybackTick(deadline+1);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+});
+test('review closure: exhausted uncommitted click preserves visible emotion and policy',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.state_catalog[3].name='click';m.layeredMetadata.tracked_animations[2].playback='loop';m.requestReviewedState(2,{emotion:'happy',returnToDefaultAfterMs:0});await flushReviewed();const playback=m._trackedPlayback;
+ m.prepareReviewedEntry=index=>index===3?Promise.reject(Error('click unavailable')):Promise.resolve([{image:{}}]);m.handleClick(avatarClickEvent());await flushReviewed();
+ for(let i=0;i<2;i++){assert.ok(m._reviewedRetry);const at=m._reviewedRetry.at+1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();}
+ assert.equal(m._trackedPlayback,playback);assert.equal(m.currentEmotion,'happy');assert.equal(m._reviewedHoldLast,true);assert.equal(m._reviewedRetry,null);assert.equal(m.layeredSlotStack().length,0);
+});
+
+
+test('remaining: once speech holds its last frame until real speech end but yields accepted work',async t=>{
+ const f=closureFixture(t),m=f.m;m.setSpeaking(true);await flushReviewed();const slot=m.layeredSlotStack().at(-1);
+ f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();
+ assert.equal(m.layeredStateIndex,4);assert.equal(m._trackedPlayback.reviewedSlot,slot);assert.equal(m.isSpeaking,true);
+ m.playLayeredAnimation(4);await flushReviewed();m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredStateIndex,3);
+ m.setSpeaking(false);await flushReviewed();assert.equal(m.layeredStateIndex,3);
+});

@@ -653,7 +653,7 @@ test('删除防护：已提交模型与加载中预览必须同时护住（Codex
     // TOCTOU 复查：确认框 await 期间异步流程（角色配置重载/跨窗口切换）可能登记新
     // pending 或提交新模型，删除循环必须在每个 DELETE 前用最新状态复查，
     // 不得沿用确认前的旧快照
-    const loopEndIdx = source.indexOf('await loadUserModels();', confirmIdx);
+    const loopEndIdx = source.indexOf('await loadUserModels(generation);', confirmIdx);
     assert.ok(loopEndIdx > confirmIdx, '删除循环区块不存在');
     const deleteLoopBlock = source.slice(confirmIdx, loopEndIdx);
     assert.ok(deleteLoopBlock.includes('if (isDeleteBoundModel(type, key)) {'));
@@ -662,7 +662,7 @@ test('删除防护：已提交模型与加载中预览必须同时护住（Codex
     // 中途取消/取消勾选（hideDeleteModelModal 会 clear()）要跳过未访问项（wehos 第 3 轮 🔴），
     // 中途新勾选的项没经过确认框、不得被访问并删除（wehos 第 4 轮更正）。
     // 纯活遍历会删掉新勾选项，纯副本会无视取消，两者都不合格。
-    assert.ok(deleteLoopBlock.includes('for (const modelId of [...selectedDeleteModels]) {'));
+    assert.ok(deleteLoopBlock.includes('for (const modelId of confirmedModels) {') && preCheckBlock.includes('const confirmedModels = [...selectedDeleteModels];'));
     assert.ok(deleteLoopBlock.includes('if (!selectedDeleteModels.has(modelId)) continue;'));
     // 结果弹窗必带跳过数量后，循环后的 2 秒状态条属于重复反馈，不得保留
     // （确认前过滤循环的同款提示在 confirmIdx 之前，不在本区块内）
@@ -800,13 +800,13 @@ test('角色自动加载链携带手动选择世代号：同模式手选使自�
     // 自增必须以「选项确为 pngtuber 模型」为门槛：类型切换过渡窗口里下拉可能仍是
     // 旧 live2d 选项，选中会被 loadSelectedPNGTuberOption 按 dataset 拒绝，
     // 被拒绝的选择不得作废角色自动加载链（Codex P2@6724）
-    assert.ok(pngBranchBlock.includes("selectedOption.dataset.modelType === 'pngtuber'"),
+    assert.ok(pngBranchBlock.includes("selectedOption?.dataset.modelType !== 'pngtuber') return;"),
         'pngtuber 分支自增必须先验证选项类型');
     // 配置有效性门槛：后端按 model_type 标记列目录、不做包校验，坏包（idle_image
     // 为空）会进下拉并被 previewPNGTuberConfig 入口拒绝，同样不得计数（Codex P2@6748）
     assert.ok(pngBranchBlock.includes("JSON.parse(selectedOption.getAttribute('data-pngtuber')"),
         'pngtuber 分支自增前必须解析选项配置');
-    const idleGateIdx = pngBranchBlock.indexOf('if (optionHasIdleImage) {');
+    const idleGateIdx = pngBranchBlock.indexOf('if (!optionHasIdleImage) return;');
     // Explicit optional-download choices have a separate intent-only guard; ordinary invalid packages still cannot advance it.
     const bumpIdxInBranch = pngBranchBlock.indexOf('userModelSelectionGeneration += 1;', idleGateIdx);
     assert.ok(idleGateIdx > 0 && bumpIdxInBranch > idleGateIdx,

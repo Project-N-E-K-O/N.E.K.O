@@ -21,8 +21,8 @@
             if (!model.published && !model.installed) status = '资源待发布';
             if (working(model) && model.total) status += ` ${Math.min(100, Math.floor(model.received / model.total * 100))}%`;
             view.label.textContent = `${model.name} · ${size} MiB · ${status}`;
-            view.button.textContent = working(model) ? '取消下载' : model.installed ? '已安装' : model.state === 'failed' ? '重试下载' : '下载模型';
-            view.button.disabled = view.pending || (model.installed) || !model.published || ['installing','cancelling'].includes(model.state);
+            view.button.textContent = view.listRefreshFailed ? '重试加载' : working(model) ? '取消下载' : model.installed ? '已安装' : model.state === 'failed' ? '重试下载' : '下载模型';
+            view.button.disabled = view.pending || (model.installed && !view.listRefreshFailed) || (!model.published && !model.installed) || ['installing','cancelling'].includes(model.state);
             view.error.textContent = model.error || view.operationError || '';
             view.error.hidden = !view.error.textContent;
         }
@@ -35,6 +35,7 @@
             const view = {row,label,button,error,model,pending:false,operationError:''};
             view.act = async () => {
                 if (closed || view.pending || button.disabled) return;
+                if (view.listRefreshFailed) { await notifyInstalled(view);return; }
                 const action = working(view.model) ? 'cancel' : 'download';
                 view.pending=true;view.operationError='';update(view,view.model);publish();
                 try {
@@ -47,6 +48,24 @@
             };
             button.addEventListener('click',view.act);
             return view;
+        }
+        async function notifyInstalled(view) {
+            view.pending = true;view.listRefreshFailed = false;view.operationError = '';
+            update(view, view.model);publish();
+            let loaded = false;
+            try { loaded = await onInstalled(view.model.id) !== false; }
+            catch (error) { view.operationError = error.message; }
+            finally {
+                view.pending = false;
+                if (!closed && view.model.installed) {
+                    if (loaded) notified.add(view.model.id);
+                    else {
+                        view.listRefreshFailed = true;
+                        view.operationError ||= '模型已安装，列表加载失败，请重试加载';
+                    }
+                    update(view, view.model);publish();
+                }
+            }
         }
         async function refresh() {
             if (closed) return;
@@ -63,9 +82,10 @@
                     let view=rows.get(model.id);
                     if(!view){view=createRow(model);rows.set(model.id,view);}
                     update(view,model);active ||= working(model);
-                    if(!model.installed)notified.delete(model.id);
-                    if(model.state==='complete' && model.installed && !notified.has(model.id)) {
-                        notified.add(model.id);onInstalled(model.id);
+                    if(!model.installed){notified.delete(model.id);view.listRefreshFailed=false;}
+                    if(model.state==='complete' && model.installed && !notified.has(model.id) && !view.listRefreshFailed) {
+                        await notifyInstalled(view);
+                        if(closed)return;
                     }
                 }
                 for(const [id,view] of rows)if(!present.has(id)){view.row.remove();rows.delete(id);notified.delete(id);}
@@ -86,7 +106,8 @@
             onUpdate([...rows.values()].map(view=>view.model), {
                 error:statusError.hidden?'':statusError.textContent,
                 operationErrors:new Map([...rows].map(([id,view])=>[id,view.error.textContent])),
-                pending:new Set([...rows].filter(([,view])=>view.pending).map(([id])=>id))
+                pending:new Set([...rows].filter(([,view])=>view.pending).map(([id])=>id)),
+                refreshFailed:new Set([...rows].filter(([,view])=>view.listRefreshFailed).map(([id])=>id))
             });
         }
         function schedule(delay=500) {
@@ -109,11 +130,12 @@
             if(details.pending.has(model.id)&&!working(model))return 'downloading';
             if(working(model))return model.state;
             if(details.pending.has(model.id))return 'downloading';
-            if(model.installed)return option?.dataset.optionalReady==='true'?'installed':'verifying';
+            if(model.installed)return option?.dataset.optionalReady==='true'?'installed':details.refreshFailed?.has(model.id)?'reload':'verifying';
             return 'download';
         }
         function caption(model,mode) {
             if(mode==='installed')return '';
+            if(mode==='reload')return '已安装，重试加载';
             if(mode==='downloading')return `下载中 ${model.total?Math.min(100,Math.floor(model.received/model.total*100)):0}%`;
             if(mode==='verifying')return '校验中';
             if(mode==='installing')return '安装中';
@@ -134,7 +156,7 @@
             const header=document.getElementById('live2d-model-select-btn');header.title=option.textContent;header.setAttribute('aria-label',option.textContent);
             const busy=['downloading','verifying','installing','cancelling'].includes(mode);
             button.dataset.mode=busy?'busy':mode;button.setAttribute('aria-busy',String(busy));
-            const title=mode==='installed'?(model.installed_location==='builtin'?'内置模型已安装，不支持在此删除':'删除模型'):mode==='downloading'?'下载中，点击取消下载':mode==='cancelling'?'正在取消下载':busy?'正在校验安装模型':'下载模型';
+            const title=mode==='reload'?'重试加载已安装模型':mode==='installed'?(model.installed_location==='builtin'?'内置模型已安装，不支持在此删除':'删除模型'):mode==='downloading'?'下载中，点击取消下载':mode==='cancelling'?'正在取消下载':busy?'正在校验安装模型':'下载模型';
             button.title=title;button.setAttribute('aria-label',title);
             button.disabled=(mode==='installed'&&model.installed_location==='builtin')||(busy&&mode!=='downloading')||details.pending.has(model.id)||(mode==='download'&&!model.published);
             const icon=button.querySelector('img');const src=mode==='installed'?'/static/icons/delete_model_button.png?v=1':busy?'/static/icons/pngtuber_loading.svg':'/static/icons/pngtuber_download_button.svg';
@@ -144,6 +166,18 @@
         function syncOptions({notifyChange=true}={}) {
             if(type?.value!=='pngtuber'){paintSelection();return;}
             const old=selected(),oldId=old?.dataset.optionalId,oldValue=select.value;
+            const ids = new Set(models.map(model=>model.id));
+            for (const option of Array.from(select.options)) {
+                const id = option.dataset.optionalId;
+                if (!id || ids.has(id)) continue;
+                if (option.value === `optional:${id}`) option.remove();
+                else {
+                    delete option.dataset.optionalId;delete option.dataset.optionalReady;delete option.dataset.optionalUnavailable;
+                }
+            }
+            if (old && !Array.from(select.options).includes(old)) {
+                select.value = Array.from(select.options).find(option=>option.dataset.optionalUnavailable!=='true')?.value || '';
+            }
             for(const model of models){
                 const options=Array.from(select.options);
                 const verified=Boolean(model.installed);
@@ -184,7 +218,7 @@
         root.pngtuberOptionalSelector=selector;
         const mount=()=>root.createPNGTuberDownloadPanel({document:root.document,
             request:(...args)=>root.requestOptionalPNGTuber(...args),
-            onInstalled:modelId=>root.dispatchEvent(new CustomEvent('pngtuber-optional-installed',{detail:{modelId}})),
+            onInstalled:modelId=>new Promise(resolve=>root.dispatchEvent(new CustomEvent('pngtuber-optional-installed',{detail:{modelId,complete:resolve}}))),
             onUpdate:(rows,extra)=>selector?.setModels(rows,extra),
             setTimer:root.setTimeout.bind(root),clearTimer:root.clearTimeout.bind(root)});
         const refresh=()=>{selector?.syncOptions();if(type?.value==='pngtuber')void controller?.refresh();};
