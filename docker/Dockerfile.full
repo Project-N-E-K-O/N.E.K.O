@@ -316,10 +316,19 @@ RUN cd /app && for model in yui-origin yui-lolita yui-sister; do \
     done
 
 # 8. Install Python dependencies using uv
+# Retried up to 3 times: uv downloads occasionally time out (UV_HTTP_TIMEOUT)
+# on CI runners (seen on arm64, where aiotieba has no Linux aarch64 wheel and
+# its build dependencies are fetched at build time). Files a failed attempt
+# already downloaded stay in uv's cache, so a retry only fetches the rest.
 RUN cd /app && \
     if [ -n "$HTTP_PROXY" ]; then export http_proxy=$HTTP_PROXY; fi; \
     if [ -n "$HTTPS_PROXY" ]; then export https_proxy=$HTTPS_PROXY; fi; \
-    uv sync --frozen && \
+    for attempt in 1 2 3; do \
+        uv sync --frozen && break; \
+        if [ "$attempt" = 3 ]; then exit 1; fi; \
+        echo "uv sync failed (attempt $attempt/3), retrying in 15s"; \
+        sleep 15; \
+    done && \
     unset http_proxy && \
     unset https_proxy
 
