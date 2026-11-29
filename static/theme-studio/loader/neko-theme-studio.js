@@ -191,7 +191,12 @@
   //          switches light/dark mode (data-theme / class / neko-theme-changed).
   //   1.6.56 Only refresh material pointer cache when data-theme actually changes,
   //          avoiding extra getComputedStyle calls on unrelated html class toggles.
-  var SCRIPT_VERSION = '1.6.56';
+  //   1.6.57 The .chat-window dye drift no longer animates background-position (that
+  //          repainted the entire window every frame at display refresh rate and pegged
+  //          laptop GPUs); the dye moved to a ::after layer animated with a compositor-only
+  //          transform (nts-mt-drift-x, vars --nts-mt-drift-x/-h/-shift/--nts-mt-anim-x).
+  //          The 54px compact capsule keeps the old background-position mechanism.
+  var SCRIPT_VERSION = '1.6.57';
 
   // Allowed colour value shapes. Deliberately conservative: only plain colours, so
   // arbitrary CSS can never be injected into a variable.
@@ -1764,15 +1769,67 @@
     '  transition: box-shadow var(--nts-mt-hover-duration) var(--nts-mt-easing) !important;',
     '}',
     '',
-    '/* ---- Motion: slow dye drift + ambient reflection sweep (none when --nts-mt-anim is off) ---- */',
+    '/* ---- Motion: slow dye drift + ambient reflection sweep (none when --nts-mt-anim is off) ----',
+    '   Two mechanisms: the 54px compact capsule keeps the background-position keyframes below (its',
+    '   repaint area is ~20k px, negligible), while the big .chat-window moves its dye layer with a',
+    '   compositor-only transform (see the ::after rule after the keyframes). ---- */',
     '@keyframes nts-mt-drift {',
     '  0%   { background-position: 0 0, 0 0, 0 0, 0 0, center, 0 0, 0 0, 0 0, 0% 50%; }',
     '  50%  { background-position: 0 0, 0 0, 3% 3%, 0 0, center, 0 0, 0 0, 0 0, 100% 50%; }',
     '  100% { background-position: 0 0, 0 0, 0 0, 0 0, center, 0 0, 0 0, 0 0, 0% 50%; }',
     '}',
-    ':root[data-nts-mt] .compact-chat-surface-frame,',
-    ':root[data-nts-mt] .chat-window {',
+    ':root[data-nts-mt] .compact-chat-surface-frame {',
     '  animation: var(--nts-mt-anim) !important;',
+    '}',
+    '',
+    '/* ---- GPU: the .chat-window dye drift runs as a compositor-only transform ----',
+    '   Animating background-position on .chat-window repainted the entire window (9 background',
+    '   layers + 14 box-shadows) at display refresh rate forever, which pegged laptop GPUs',
+    '   (RTX 4060 fully loaded). The host solved the same problem on the compact capsule with',
+    '   .compact-chat-refraction: rasterize once, move the texture on the compositor. Here the',
+    '   dye (layer 9) moves to a ::after whose translateX keyframes never invalidate paint.',
+    '   Geometry: the overlay is drift-x% wide and drift-h% tall (the two parts of',
+    '   --nts-mt-drift-size); a translateX of --nts-mt-drift-shift percent of the overlay width',
+    '   at the 50% keyframe lands exactly on the old background-position 0% 50% -> 100% 50% travel.',
+    '   z-index -1 is safe because the material blur rule gives .chat-window a backdrop-filter,',
+    '   i.e. its own stacking context and containing block, and the window clips the oversized',
+    '   overlay with its overflow and border-radius. ---- */',
+    ':root[data-nts-mt]:root:root:root:root:root body .chat-window::after {',
+    '  content: "" !important;',
+    '  position: absolute !important;',
+    '  left: 0 !important;',
+    '  top: 0 !important;',
+    '  bottom: 0 !important;',
+    '  right: auto !important;',
+    '  width: var(--nts-mt-drift-x, 145%) !important;',
+    '  pointer-events: none !important;',
+    '  z-index: -1 !important;',
+    '  background-image: var(--nts-mt-dye) !important;',
+    '  background-repeat: no-repeat !important;',
+    '  background-size: 100% var(--nts-mt-drift-h, 130%) !important;',
+    '  background-position: 50% 50% !important;',
+    '  animation: var(--nts-mt-anim-x, none) !important;',
+    '  will-change: transform !important;',
+    '}',
+    '@keyframes nts-mt-drift-x {',
+    '  0%, 100% { transform: translateX(0); }',
+    '  50%      { transform: translateX(var(--nts-mt-drift-shift, -31.03%)); }',
+    '}',
+    '/* The window element keeps the 8 static layers (dye moved to the ::after above);',
+    '   one extra :root so this beats the shared base surfaces rule. */',
+    ':root[data-nts-mt]:root:root:root:root:root body .chat-window {',
+    '  background-image:',
+    '    var(--nts-mt-inner-img),',
+    '    var(--nts-mt-inner2),',
+    '    var(--nts-mt-rim-img),',
+    '    var(--nts-mt-sheen-img),',
+    '    var(--nts-mt-spot),',
+    '    var(--nts-mt-noise-img),',
+    '    var(--nts-mt-ambient-img),',
+    '    linear-gradient(var(--nts-mt-refract-tint), var(--nts-mt-refract-tint)) !important;',
+    '  background-size: auto, auto, auto, auto, auto, auto, var(--nts-mt-ambient-size) var(--nts-mt-ambient-size),',
+    '    var(--nts-mt-refract-size) var(--nts-mt-refract-size) !important;',
+    '  background-position: 0 0, 0 0, 0 0, 0 0, center, 0 0, 0 0, 0 0 !important;',
     '}',
     '',
     '/* ---- Interaction motion: enter / expand / hover / press ---- */',
@@ -1830,6 +1887,13 @@
     '    background-size: auto, auto, auto, auto, auto, auto, auto, var(--nts-mt-drift-size) !important;',
     '    background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0% 50% !important;',
     '  }',
+    // Without backdrop-filter the window is no longer a containing block for the
+    // absolute ::after, so the drift overlay would anchor to the wrong ancestor.
+    // No blur means no glass anyway; the dye simply does not show in this fallback.
+    '  :root[data-nts-mt]:root:root:root:root:root body .chat-window::after {',
+    '    content: none !important;',
+    '    animation: none !important;',
+    '  }',
     '}',
     '',
     '/* ---- System reduced motion: materials run no drift/enter animations ---- */',
@@ -1842,6 +1906,10 @@
     '  :root[data-nts-mt] .composer-overflow-popover,',
     ':root[data-nts-mt] .composer-icon-popover,',
     '  :root[data-nts-mt] .modal-dialog { animation: none !important; }',
+    // The ::after drift rule above carries 5 extra :root, so the low-specificity
+    // heads in this block cannot beat it; mirror its head here (same specificity,
+    // later in source order wins).
+    '  :root[data-nts-mt]:root:root:root:root:root body .chat-window::after { animation: none !important; }',
     '}',
     '',
     '/* ---- Compact chat (/chat floating capsule): outer wrappers stay transparent ----',
@@ -1862,6 +1930,14 @@
     // No animation here: .compact-chat-surface-shell relies on the host's
     // neko-compact-collapse-wipe / expand-wipe animations to collapse / expand;
     // touching it here kills the transition.
+    '}',
+    // Compact mode kills the window-level ::after drift layer with it: the outer window is
+    // transparent here, a leftover overlay would show a stray dye band. Scope is deliberately
+    // body-class-agnostic (any host page that runs the compact shell), and the id beats the
+    // 6 x :root head of the ::after rule.
+    ':root[data-nts-mt]:root:root:root:root:root:root body #react-chat-window-shell[data-chat-surface-mode="compact"] .chat-window::after {',
+    '  content: none !important;',
+    '  animation: none !important;',
     '}',
     '',
     // Host overrides that the layered material rules would otherwise outrank
@@ -1887,6 +1963,11 @@
     ':root[data-nts-mt]:root:root:root:root:root body.yui-taking-over #react-chat-window-root .composer-input-shell:focus-within {',
     '  border-color: transparent !important;',
     '  box-shadow: none !important;',
+    '}',
+    '/* Window hidden (loader data-nts-paused on visibilitychange): the FX ::after animations are',
+    '   paused by the palette section; the compositor drift here needs the same treatment. */',
+    ':root[data-nts-paused]:root:root:root:root:root:root:root body .chat-window::after {',
+    '  animation-play-state: paused !important;',
     '}',
     '}'
   ].join('\n');
@@ -2878,7 +2959,7 @@
         if (cs && cs.getPropertyValue) {
           var sampleNames = ['--nts-mt-under-glow', '--nts-mt-rim-img', '--nts-mt-rim-shade',
             '--nts-mt-disp-warm', '--nts-mt-lens-glow', '--nts-mt-sheen-img',
-            '--nts-mt-bg', '--nts-mt-anim'];
+            '--nts-mt-bg', '--nts-mt-anim', '--nts-mt-anim-x'];
           for (var si = 0; si < sampleNames.length; si++) {
             var sv = cs.getPropertyValue(sampleNames[si]);
             if (sv) samples[sampleNames[si]] = String(sv).slice(0, 160);
