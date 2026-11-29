@@ -3096,7 +3096,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         await ledger.mark_session_cleared(s_qc.id)
         await ledger.update_session(s_qc.id, space_tainted=1)
         await ledger.append_event(c_qcan.id, "queued", {"ahead": 0})
-        await ledger.append_event(c_qcan.id, "status", {"status": "cancelled"})
+        await ledger.transition(c_qcan.id, "cancelled", reason="stopped before opening")
         assert await ledger.commission_is_space_tainted(c_qcan.id) is False
 
         # 1d. >256 descendants with pre-checked extra_commission_ids still fails closed (4730562309).
@@ -3141,7 +3141,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         # Model outputs malformed handle "n01" (prompt showed "n1").
         class RejectedHandleLLM:
             async def complete(self, _tier: str, _messages: list[dict[str, Any]]) -> str:
-                return '{"operations":[{"op":"flag_conflict","entry":"n01","reason":"conflicts with rules"}]}'
+                return '{"operations":[{"op":"flag_rule_conflict","entry":"n01","reason":"conflicts with rules"}]}'
 
         keeper_k = SpaceKeeper(ledger=ledger_k, space=space_k, llm=RejectedHandleLLM())
         await keeper_k.tidy_now(DEFAULT_PROJECT)
@@ -3175,13 +3175,15 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         await space_rj.write_rules("Always verify outputs.", DEFAULT_PROJECT)
         e_rj, _ = await space_rj.file_entry(DEFAULT_PROJECT, title="Reject Check", content="Alpha check body.")
         orig_tidy_entries = space_rj.tidy_entries
+        refused_called = [False]
 
         async def refuse_tidy(*args: Any, **kwargs: Any) -> tuple[str, dict[str, str | None]]:
+            refused_called[0] = True
             return f"{e_rj.id} changed since it was looked over", {}
 
         class FlagLLM:
             async def complete(self, _tier: str, _messages: list[dict[str, Any]]) -> str:
-                return '{"operations":[{"op":"flag_conflict","entry":"n1","reason":"conflicts"}]}'
+                return '{"operations":[{"op":"flag_rule_conflict","entry":"n1","reason":"conflicts"}]}'
 
         space_rj.tidy_entries = refuse_tidy  # type: ignore[method-assign]
         try:
@@ -3189,6 +3191,7 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
             await keeper_rj.tidy_now(DEFAULT_PROJECT)
         finally:
             space_rj.tidy_entries = orig_tidy_entries  # type: ignore[method-assign]
+        assert refused_called[0] is True
         rec_rj = ((await space_rj.read_state()).get("consolidated") or {}).get("_daily") or {}
         assert rec_rj.get("rules_mark") is None
         assert e_rj.id not in (rec_rj.get("rules_checked") or [])

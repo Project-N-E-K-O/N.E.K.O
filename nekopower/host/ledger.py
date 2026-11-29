@@ -5978,14 +5978,15 @@ class Ledger:
             k = len(cid_cleans)
             active_gens: set[int] = {max(0, num_batches - k)}
             ev_rows = conn.execute(
-                "SELECT rowid, type, payload FROM events WHERE commission_id = ? AND type NOT IN ('session_cleaned', 'queued')",
+                "SELECT rowid, type, payload FROM events WHERE commission_id = ? "
+                "AND type NOT IN ('session_cleaned', 'queued', 'transition_refused')",
                 (cid,),
             ).fetchall()
             ev_rowids: list[int] = []
             for erow in ev_rows:
                 if erow["type"] == "status":
                     sp = _load(erow["payload"])
-                    if isinstance(sp, dict) and sp.get("status") in ("queued", "cancelled"):
+                    if isinstance(sp, dict) and (sp.get("to") or sp.get("status")) in ("queued", "cancelled"):
                         continue
                 ev_rowids.append(int(erow["rowid"]))
             for er in ev_rowids:
