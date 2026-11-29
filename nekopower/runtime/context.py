@@ -954,10 +954,24 @@ class ContextManager:
         system_tokens: int = 0,
         tools_tokens: int = 0,
         space_brief_tokens: int = 0,
+        snapshot: tuple[int | None, int, int, ContextPolicy] | None = None,
     ) -> dict[str, Any]:
         """Return a 6-part transparent breakdown matching the console /context schema."""
-        measured_total = await self.measure(messages)
-        fixed = max(0, int(self.fixed_tokens))
+        if snapshot is not None:
+            eff_anchor_tokens, eff_anchor_count, eff_fixed, eff_policy = snapshot
+        else:
+            eff_anchor_tokens = self._anchor_tokens
+            eff_anchor_count = self._anchor_count
+            eff_fixed = self.fixed_tokens
+            eff_policy = self.policy
+        anchored = eff_anchor_tokens is not None and eff_anchor_count <= len(messages)
+        if anchored:
+            assert eff_anchor_tokens is not None
+            added = await estimate_many(messages[eff_anchor_count:], eff_policy.image_tokens)
+            measured_total = eff_anchor_tokens + added
+        else:
+            measured_total = eff_fixed + await estimate_many(messages, eff_policy.image_tokens)
+        fixed = max(0, int(eff_fixed))
         sys_tok = max(0, int(system_tokens))
         space_tok = max(0, min(int(space_brief_tokens), sys_tok))
         sys_base_tok = max(0, sys_tok - space_tok)
@@ -965,8 +979,8 @@ class ContextManager:
         if sys_tok == 0 and tools_tok == 0 and fixed > 0:
             sys_base_tok = fixed
         messages_tok = max(0, measured_total - (sys_base_tok + space_tok + tools_tok))
-        window = max(0, int(self.policy.window))
-        threshold = max(0, int(self.policy.threshold))
+        window = max(0, int(eff_policy.window))
+        threshold = max(0, int(eff_policy.threshold))
         compact_buffer = max(0, window - threshold)
         free = max(0, threshold - measured_total)
         free_hard = max(0, window - measured_total)
@@ -981,7 +995,7 @@ class ContextManager:
             "total_used": measured_total,
             "compaction_window": threshold,
             "hard_limit": window,
-            "estimated": False,
+            "estimated": not anchored,
         }
 
     async def precompute(

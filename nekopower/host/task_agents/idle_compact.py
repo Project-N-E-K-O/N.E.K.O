@@ -453,7 +453,7 @@ class IdleCompactMixin:
         # What the gateway knows this opening of the session by: no
         # commission's name, so no commission's token is touched.
         grant = f"session:{session_id}"
-        marked = opened = compacted = asked = cut_short = False
+        marked = opened = compacted = staged = asked = cut_short = False
         # Set when the timer brought this here a moment early: how long to wait still.
         too_early: float | None = None
         try:
@@ -557,7 +557,7 @@ class IdleCompactMixin:
             await runtime.start(spec)
 
             async def summed_up() -> None:
-                nonlocal asked, compacted
+                nonlocal asked, compacted, staged
                 while True:
                     event = await events.get()
                     kind = event.get("type")
@@ -589,14 +589,17 @@ class IdleCompactMixin:
                         await self._note_usage(session_id, None, event)
                     elif kind == "compacted":
                         # Written, whatever becomes of this from here on.
-                        compacted = True
+                        if event.get("staged"):
+                            staged = True
+                        else:
+                            compacted = True
                     elif kind in ("ended", "error"):
                         # The summing up is over, or was refused; or the
                         # session could not be opened at all.
                         return
 
             await asyncio.wait_for(summed_up(), TASK_AGENT_IDLE_COMPACT_SECONDS)
-            return compacted
+            return compacted or staged
         except asyncio.TimeoutError:
             logger.warning("summing up idle session %s took too long; given up", session_id)
             return False
@@ -621,7 +624,7 @@ class IdleCompactMixin:
             over = asyncio.ensure_future(
                 self._idle_compact_over(
                     session_id, task, runtime=runtime, events=events, opened=opened, grant=grant,
-                    marked=marked, compacted=compacted, too_early=too_early, stops=stops,
+                    marked=marked, compacted=compacted, staged=staged, too_early=too_early, stops=stops,
                     asked=asked, cut_short=cut_short, idle_for=after, model=model,
                 )
             )
@@ -670,6 +673,7 @@ class IdleCompactMixin:
         grant: str,
         marked: bool,
         compacted: bool,
+        staged: bool = False,
         too_early: float | None,
         stops: int | None,
         asked: bool = False,
@@ -685,16 +689,28 @@ class IdleCompactMixin:
         ``_stop_compacting`` waits for this.
         """
         try:
+            service_staged = getattr(self, "_service_staged", None)
+            if service_staged is not None:
+                service_staged.discard(session_id)
             if await self._end_service(session_id, runtime, events, opened):
                 # Said while the session was being closed.
                 compacted = True
-            self._note_idle_compact_result(session_id, compacted=compacted, asked=asked, cut_short=cut_short)
+            if service_staged is not None and session_id in service_staged:
+                service_staged.discard(session_id)
+                staged = True
+            self._note_idle_compact_result(
+                session_id, compacted=compacted or staged, asked=asked, cut_short=cut_short
+            )
             if self._gateway is not None:
                 self._gateway.revoke(grant)
             if marked and compacted:
+                self._last_cache_request_at.pop(session_id, None)
                 await self._length_is_stale(session_id)
             if marked:
                 try:
+                    # Only clear recorded context_tokens and advance compacted_at when
+                    # transcript.jsonl was actually rewritten (not when a non-destructive
+                    # precompact.json sidecar was staged).
                     await self._ledger.end_compacting(session_id, compacted=compacted)
                 except Exception:  # noqa: BLE001 - the status is for showing
                     logger.warning("noting that a session is no longer being summed up failed", exc_info=True)
@@ -735,7 +751,12 @@ class IdleCompactMixin:
                     if kind == "usage":
                         await self._note_usage(session_id, None, event)
                     elif kind == "compacted":
-                        summed_up = True
+                        if event.get("staged"):
+                            service_staged = getattr(self, "_service_staged", None)
+                            if service_staged is not None:
+                                service_staged.add(session_id)
+                        else:
+                            summed_up = True
                     elif kind == "ended" and event.get("reason") == "closed":
                         return
                     elif kind == "error" and event.get("command") in ("close", "start"):

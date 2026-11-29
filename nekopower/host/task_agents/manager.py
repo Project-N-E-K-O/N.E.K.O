@@ -375,8 +375,11 @@ class TaskAgentManager(
         self._ephemeral_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
         # Idle timers unloading long-unanswered waiting_user runtime sessions.
         self._wait_unload_timers: dict[str, asyncio.TimerHandle] = {}
-        # Subagents currently winding up under interrupt_agent(graceful=True).
-        self._graceful_wind_up: dict[str, int] = {}
+        # Subagents currently winding up under interrupt_agent(graceful=True):
+        # commission_id -> (remaining_wrap_up_requests, steered_notice_input_num).
+        self._graceful_wind_up: dict[str, tuple[int, int]] = {}
+        # Sessions whose idle service teardown observed a staged sidecar event.
+        self._service_staged: set[str] = set()
         # Sessions a copy is being made from right now, each with how many:
         # what was said in them is not removed until the copy is on record
         # (``hold_files``), or it would be made of a record that is going,
@@ -533,8 +536,8 @@ class TaskAgentManager(
         # Space brief fingerprints and prefetched keys awaiting runtime acceptance of their prompt.
         self._pending_space_fp: dict[str, tuple[int, dict[str, Any]]] = {}
         self._pending_prefetched: dict[str, tuple[int, list[str]]] = {}
-        # Staged post-compaction space marks awaiting runtime confirmation that instructions applied.
-        self._pending_compaction_fp: dict[str, tuple[str, str, dict[str, Any]]] = {}
+        # Staged post-compaction space marks & recovered lazy groups awaiting ack_token.
+        self._pending_compaction_fp: dict[str, tuple[str, str, dict[str, Any] | None, tuple[str, ...]]] = {}
         # In-flight read tool calls and authorized space entry paths awaiting successful tool_end.
         self._pending_space_reads: dict[str, dict[str, str]] = {}
         self._authorized_space_reads: dict[str, list[Any]] = {}
@@ -1779,10 +1782,12 @@ class TaskAgentManager(
             if brief is None:
                 brief_loaded = False
                 loaded_space_fp = None
-                spec = spec.model_copy(update={"workspace_brief_unavailable": True})
+                spec = spec.model_copy(update={"workspace_brief_unavailable": True, "space_brief_tokens": 0})
             else:
                 brief_loaded = True
                 if brief:
+                    from utils.tokenize import count_tokens
+
                     if spec.instructions_encoded:
                         from nekopower.runtime.prompt import escape_system_prompt_boundary
 
@@ -1790,7 +1795,10 @@ class TaskAgentManager(
                         joined = f"{spec.instructions}\n\n{encoded_brief}" if spec.instructions else encoded_brief
                     else:
                         joined = f"{spec.instructions}\n\n{brief}" if spec.instructions else brief
-                    spec = spec.model_copy(update={"instructions": joined})
+                    brief_tokens = await asyncio.to_thread(count_tokens, brief)
+                    spec = spec.model_copy(update={"instructions": joined, "space_brief_tokens": brief_tokens})
+                else:
+                    spec = spec.model_copy(update={"space_brief_tokens": 0})
             await runtime.start(spec)
             session.opened_in_runtime = True
             if kept.model_was and choice.ident:
@@ -2504,7 +2512,7 @@ class TaskAgentManager(
             # prompt, it is the user's until the run is seen at work.
             for note in self._notes.pop(commission.id, []):
                 session.carried.append(note)
-                note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote))
+                note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
                 if not await self._send_text(runtime, session, "steer", note, human=note_human):
                     await self._wake_working(
                         commission.id,
@@ -3429,6 +3437,20 @@ class TaskAgentManager(
             if waiter is not None and not waiter.done():
                 waiter.set_result(event)
             return
+        if kind == "error" and event.get("command") == "ask_ephemeral":
+            ask_id = str(event.get("ask_id") or "")
+            waiter = self._ephemeral_waiters.pop(ask_id, None)
+            if waiter is not None and not waiter.done():
+                waiter.set_result(
+                    {
+                        "ask_id": ask_id,
+                        "answer": "",
+                        "needs_disk": False,
+                        "cancelled": False,
+                        "error": str(event.get("message") or "ask_ephemeral rejected by runtime"),
+                    }
+                )
+            return
         forking = self._forks.get(spoken_of)
         if forking is not None and (kind == "forked" or (kind == "error" and event.get("command") == "fork")):
             # The runtime's word on a session it was asked to make from another.
@@ -3675,7 +3697,9 @@ class TaskAgentManager(
             # A summary made in the course of a commission ends the count
             # of failed ones while idle (``_idle_compact_failures``).
             self._idle_compact_failures.pop(session.session_id, None)
-            await self._ledger.update_session(session.session_id, compacted_at=self._ledger._clock())
+            if not event.get("staged"):
+                self._last_cache_request_at.pop(session.session_id, None)
+                await self._ledger.update_session(session.session_id, compacted_at=self._ledger._clock())
 
     async def _record_space_read(self, candidate_path: str, commission_id: str, expected_token: Any) -> None:
         """Record best-effort space entry read telemetry off the event pump with a strict timeout."""
@@ -4077,8 +4101,8 @@ class TaskAgentManager(
         reason = event.get("reason")
         if "waking_jobs" in event and isinstance(event.get("waking_jobs"), int):
             session.waking_jobs = max(0, int(event["waking_jobs"]))
-        if reason == "aborted" and event.get("redirected") is True:
-            # Soft redirect (LOOP-16): the runtime aborted the previous turn to
+        if reason != "closed" and event.get("redirected") is True:
+            # Soft redirect (LOOP-16): the runtime ended the previous turn to
             # launch the redirected turn inside this exact hot session; keep
             # the commission working and do not close the session.
             return
@@ -4546,7 +4570,30 @@ class TaskAgentManager(
                 # likewise (``_handed_over``).
                 await self._handed_over(session)
                 return
+            kept, session.held_answer = session.held_answer, None
+            unloaded, session.unloaded_answer = session.unloaded_answer, None
+            untaken, session.untaken_answer = session.untaken_answer, None
+            claimed = (kept is not None or unloaded is not None or untaken is not None) and not self._closed
+            if claimed:
+                self._answering_closed.add(commission_id)
             await self._release(commission_id)
+            if not claimed:
+                return
+            if kept is not None:
+                self._spawn(self._answer_closed(commission_id, kept, claimed=True))
+            elif unloaded is not None:
+                self._spawn(
+                    self._answer_closed(
+                        commission_id,
+                        unloaded[0],
+                        claimed=True,
+                        question_id=unloaded[1],
+                        selected=unloaded[2],
+                        replied_in_chat=unloaded[3],
+                    )
+                )
+            else:
+                self._spawn(self._answer_untaken(commission_id, str(untaken)))
 
     async def _close_session(self, session: _Session) -> None:
         self._graceful_wind_up.pop(session.commission_id, None)
@@ -4847,7 +4894,10 @@ class TaskAgentManager(
             await self._tell_parent(commission, status, text, child_tainted=child_tainted)
             return
         propagate_direct = child_tainted and commission.source != "ask"
-        outbound = self._TaintedNote(message) if propagate_direct else _NonHumanNote(message)
+        if isinstance(message, _Unsaid):
+            outbound: str = message
+        else:
+            outbound = self._TaintedNote(message) if propagate_direct else _NonHumanNote(message)
         parent = self._sessions.get(parent_id)
         if parent is None:
             await self._wake_closed_parent(parent_id, outbound)
@@ -5093,7 +5143,13 @@ class TaskAgentManager(
             await self._ledger.append_event(commission_id, "told", {"text": text, "queued": True})
             return True
         if session is not None and self._runtime_of(session) is not None and session.awaiting_prompt:
-            return await self.answer(commission_id, text, replied_in_chat=True)
+            if human:
+                return await self.answer(commission_id, text, replied_in_chat=True)
+            # Non-human inter-agent messages must never answer a user prompt;
+            # queue them so they are steered once the user answers and work resumes.
+            self._notes.setdefault(commission_id, []).append(outbound)
+            await self._ledger.append_event(commission_id, "told", {"text": text, "queued": True})
+            return True
         if commission_id in self._asking_beside and commission.status == "waiting_user":
             # Not started yet, the user being asked whether another member is to do it: this
             # is no answer to that (which is a choice), and goes along with the work when it
@@ -5105,7 +5161,11 @@ class TaskAgentManager(
             return True
         if session is None and commission.status == "waiting_user":
             # Its session was closed while it waited (an idle runtime exits).
-            return await self.answer(commission_id, text, replied_in_chat=True)
+            if human:
+                return await self.answer(commission_id, text, replied_in_chat=True)
+            self._notes.setdefault(commission_id, []).append(outbound)
+            await self._ledger.append_event(commission_id, "told", {"text": text, "queued": True})
+            return True
         if commission.status in ("blocked", "failed"):
             # Take it up again where its transcript ends: unless its session
             # has ended (a session of one commission, over for long), which
@@ -5721,6 +5781,12 @@ class TaskAgentManager(
                 cap = standing.allowed if standing.allowed is not None else limit
                 if standing.used + owed >= cap:
                     raise RuntimeError("commission token budget exhausted")
+        if self._closed:
+            from nekopower.host.service import HostShuttingDown
+
+            raise HostShuttingDown("the host is shutting down")
+        if self._sessions.get(commission_id) is not session or session.closing:
+            raise LookupError("commission has no active session")
         if session.free and self._meter is not None:
             if self._quota_out:
                 raise RuntimeError("daily free quota exhausted")
@@ -5734,7 +5800,6 @@ class TaskAgentManager(
             self._note_quota(bool(allowed))
             if not allowed:
                 raise RuntimeError("daily free quota exhausted")
-            session.prepaid_requests += 1
         if self._closed:
             from nekopower.host.service import HostShuttingDown
 
@@ -5814,7 +5879,11 @@ class TaskAgentManager(
             cfg = choice.config if choice is not None else None
             if isinstance(cfg, dict) and cfg.get("model"):
                 resolved_window = int(cfg.get("context_window") or await self._context_window(cfg))
-                resolved_compact_at = await self._compact_at(cfg)
+                raw_compact_at = cfg.get("compact_at")
+                if isinstance(raw_compact_at, int) and not isinstance(raw_compact_at, bool) and raw_compact_at > 0:
+                    resolved_compact_at = raw_compact_at
+                else:
+                    resolved_compact_at = await self._compact_at(cfg)
                 if cfg.get("max_output_tokens"):
                     resolved_max_output = int(cfg["max_output_tokens"])
                 if cfg.get("base_url") is not None:
@@ -5901,11 +5970,15 @@ class TaskAgentManager(
         if self._sessions.get(commission_id) is not session or session.untaken_answer != text:
             # Closed while the status was written: its end has the answer.
             return True
+        runtime = self._runtime_of(session)
         try:
-            await self._send_text(self._runtime_of(session), session, "prompt", text)
+            await self._send_text(runtime, session, "prompt", text)
         except BaseException:
             session.untaken_answer = None
             raise
+        for note in self._notes.pop(commission_id, []):
+            note_human = not isinstance(note, (_Handed, _Unsaid, _Found, _NonHumanNote, self._TaintedNote))
+            await self._send_text(runtime, session, "steer", note, human=note_human)
         return True
 
     async def _answer_untaken(self, commission_id: str, text: str) -> None:

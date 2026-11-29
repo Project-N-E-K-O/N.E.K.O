@@ -746,7 +746,14 @@ def make_permission_hook(
                     f"plan mode is active: only read-only exploration and editing {plan_state.plan_path} "
                     "are allowed until exit_plan_mode is approved",
                 )
-            if call.name in _COMMAND_TOOLS or call.name in ("capability_call", "hand_over", "start_team"):
+            if call.name in _COMMAND_TOOLS or call.name in (
+                "capability_call",
+                "hand_over",
+                "start_team",
+                "send_message",
+                "message_session",
+                "schedule_wake",
+            ):
                 return (
                     True,
                     f"plan mode is active: {call.name} is locked until exit_plan_mode is approved "

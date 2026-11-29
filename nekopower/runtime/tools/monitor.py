@@ -117,6 +117,17 @@ def _format_batch(
     return frame_untrusted_notification("monitor", texts.MONITOR_NOTIFICATION_PREAMBLE, raw), omitted_for_cap
 
 
+@dataclass
+class PendingMonitorNotice:
+    """A managed monitor notification held until model-request boundary re-authorization."""
+
+    handle: object
+    monitor_id: str
+    origin: str
+    text: str
+    admitted: bool = False
+
+
 class MonitorRegistry:
     """Manages streaming monitors owned by one task agent session."""
 
@@ -130,8 +141,26 @@ class MonitorRegistry:
         self._authorize = authorize
         self._monitors: dict[str, MonitorHandle] = {}
         self._tasks: dict[asyncio.Task[None], MonitorHandle] = {}
+        self.pending_notices: list[PendingMonitorNotice] = []
         self._counter = 0
         self._closing = False
+
+    async def _deliver_framed(self, handle: MonitorHandle, framed: str) -> None:
+        """Deliver a framed monitor notice, gating managed monitors at the request boundary."""
+        if not await self._can_deliver(handle):
+            return
+        if handle.origin:
+            notice_handle = self._deliver("pending_monitor", f"Monitor {handle.id} update.")
+            self.pending_notices.append(
+                PendingMonitorNotice(
+                    handle=notice_handle,
+                    monitor_id=handle.id,
+                    origin=handle.origin,
+                    text=framed,
+                )
+            )
+            return
+        self._deliver("monitor", framed)
 
     async def _can_deliver(self, handle: MonitorHandle) -> bool:
         """Validate managed-delivery policy before streaming a monitor batch into the session."""
@@ -212,6 +241,7 @@ class MonitorRegistry:
     def kill(self, handle: MonitorHandle, reason: str | None = None, *, suppress_notice: bool = True) -> bool:
         if suppress_notice:
             handle.notice_suppressed = True
+            self.pending_notices = [n for n in self.pending_notices if n.monitor_id != handle.id]
         if not handle.active:
             return False
         handle.status = "stopping"
@@ -221,6 +251,7 @@ class MonitorRegistry:
 
     def stop_all(self, reason: str) -> int:
         stopped = 0
+        self.pending_notices.clear()
         for item in list(self._monitors.values()):
             item.notice_suppressed = True
             if item.active:
@@ -361,6 +392,8 @@ class MonitorRegistry:
                     if len(new_lines) > room:
                         dropped_count += len(new_lines) - room
                         cycle_overloaded = True
+                    elif len(pending_lines) >= 200:
+                        cycle_overloaded = True
 
                 if pending_lines:
                     if tokens >= 1.0:
@@ -375,11 +408,12 @@ class MonitorRegistry:
                             dropped=batch_dropped,
                             batch_max_chars=MONITOR_BATCH_MAX_CHARS,
                         )
-                        if batch_dropped > 0 or omitted_for_cap > 0 or tokens < 1.0:
+                        # Only actual loss/truncation (dropped lines or batch-cap omissions)
+                        # counts as congestion; normal token-bucket batching without loss does not.
+                        if batch_dropped > 0 or omitted_for_cap > 0:
                             cycle_overloaded = True
-                        if await self._can_deliver(handle):
-                            self._deliver("monitor", text)
-                    else:
+                        await self._deliver_framed(handle, text)
+                    elif dropped_count > 0 or len(pending_lines) >= 200:
                         cycle_overloaded = True
 
                 if cycle_overloaded:
@@ -390,7 +424,7 @@ class MonitorRegistry:
                         handle.stop_reason = "sustained congestion"
                         handle.process.kill()
                         break
-                elif not pending_lines and dropped_count == 0 and tokens >= 1.0:
+                elif dropped_count == 0 and len(pending_lines) < 200:
                     congested_since = None
 
                 if not handle.process.running:
@@ -418,14 +452,14 @@ class MonitorRegistry:
                     pending_lines.extend(tail_lines[:room])
                 if len(tail_lines) > room:
                     dropped_count += len(tail_lines) - room
-            if pending_lines and not congested_stop and await self._can_deliver(handle):
+            if pending_lines and not congested_stop:
                 text, _omitted = _format_batch(
                     handle,
                     pending_lines,
                     dropped=dropped_count,
                     batch_max_chars=MONITOR_BATCH_MAX_CHARS,
                 )
-                self._deliver("monitor", text)
+                await self._deliver_framed(handle, text)
                 pending_lines.clear()
         finally:
             proc = handle.process
@@ -458,7 +492,7 @@ class MonitorRegistry:
                         f"[status: {handle.status}, {handle.detail}]."
                     )
                 framed = frame_untrusted_notification("monitor", texts.MONITOR_NOTIFICATION_PREAMBLE, msg)
-                self._deliver("monitor", framed)
+                await self._deliver_framed(handle, framed)
 
 
 def build_monitor_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list[AgentTool]:

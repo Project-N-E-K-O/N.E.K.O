@@ -174,17 +174,38 @@ class RuntimeCore:
             return False
         return not any(session.busy for session in self._sessions.values())
 
-    def _reject(self, session_id: str, command: str, message: str, serial: int | None = None) -> None:
+    def _reject(
+        self,
+        session_id: str,
+        command: str,
+        message: str,
+        serial: int | None = None,
+        *,
+        ask_id: str | None = None,
+    ) -> None:
         self._emit(
             protocol.dump(
-                protocol.ErrorEvent(session_id=session_id, command=command, message=message, serial=serial)
+                protocol.ErrorEvent(
+                    session_id=session_id,
+                    command=command,
+                    message=message,
+                    serial=serial,
+                    ask_id=ask_id,
+                )
             )
         )
 
-    def _session(self, session_id: str, command: str, serial: int | None = None) -> TaskAgentSession | None:
+    def _session(
+        self,
+        session_id: str,
+        command: str,
+        serial: int | None = None,
+        *,
+        ask_id: str | None = None,
+    ) -> TaskAgentSession | None:
         session = self._sessions.get(session_id)
         if session is None:
-            self._reject(session_id, command, f'unknown session "{session_id}"', serial)
+            self._reject(session_id, command, f'unknown session "{session_id}"', serial, ask_id=ask_id)
         return session
 
     # -- commands -------------------------------------------------------------
@@ -447,15 +468,15 @@ class RuntimeCore:
 
     def ask_ephemeral(self, session_id: str, ask_id: str, question: str) -> None:
         if self._shutdowns:
-            self._reject(session_id, "ask_ephemeral", "the runtime is shutting down")
+            self._reject(session_id, "ask_ephemeral", "the runtime is shutting down", ask_id=ask_id)
             return
-        session = self._session(session_id, "ask_ephemeral")
+        session = self._session(session_id, "ask_ephemeral", ask_id=ask_id)
         if session is None:
             return
         try:
             session.ask_ephemeral(ask_id, question)
         except SessionError as exc:
-            self._reject(session_id, "ask_ephemeral", str(exc))
+            self._reject(session_id, "ask_ephemeral", str(exc), ask_id=ask_id)
 
     def cancel_ephemeral(self, session_id: str, ask_id: str) -> None:
         session = self._session(session_id, "cancel_ephemeral")

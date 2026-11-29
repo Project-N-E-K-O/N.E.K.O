@@ -808,11 +808,10 @@ class CallbacksMixin:
         text = str(answer.get("text") or "").strip()
         choice = str(answer.get("choice") or "").strip().lower()
         selected_map = answer.get("selected") if isinstance(answer.get("selected"), dict) else {}
+        q0_labels = selected_map.get("0")
         selected_labels = {
             str(label).strip().lower()
-            for labels in selected_map.values()
-            if isinstance(labels, list)
-            for label in labels
+            for label in (q0_labels if isinstance(q0_labels, list) else ())
             if str(label).strip()
         }
         # Fail-closed: only lift the plan write lock on an explicit structured
@@ -1091,12 +1090,16 @@ class CallbacksMixin:
             staged = self._pending_compaction_fp.get(commission.id)
             if staged is not None and staged[0] == ack_token:
                 self._pending_compaction_fp.pop(commission.id, None)
-                await self._record_space_marks(staged[1], staged[2])
-                overflow = staged[2].get("overflowed_by_scope") if isinstance(staged[2], dict) else None
-                if isinstance(overflow, dict):
-                    self._snapshot_overflow_by_session[staged[1]] = overflow
-                else:
-                    self._snapshot_overflow_by_session.pop(staged[1], None)
+                if staged[2] is not None:
+                    await self._record_space_marks(staged[1], staged[2])
+                    overflow = staged[2].get("overflowed_by_scope") if isinstance(staged[2], dict) else None
+                    if isinstance(overflow, dict):
+                        self._snapshot_overflow_by_session[staged[1]] = overflow
+                    else:
+                        self._snapshot_overflow_by_session.pop(staged[1], None)
+                staged_groups = staged[3] if len(staged) > 3 else ()
+                if staged_groups and self._gateway is not None:
+                    self._gateway.commit_compaction_recovery(commission.id, staged_groups)
             return {"committed": True}
         kept = await self._ledger.get_session(commission.session_id or session_id)
         if kept is None:
@@ -1120,6 +1123,7 @@ class CallbacksMixin:
         }
         if self._space is not None:
             result["space_root"] = str(self._paths.space().root)
+        pending_recovery_groups: list[str] = []
         if self._gateway is not None:
             raw_compactions = payload.get("compactions") if isinstance(payload, dict) else None
             compactions = (
@@ -1129,7 +1133,10 @@ class CallbacksMixin:
             )
             try:
                 recovered_caps = await self._gateway.compaction_recovery_context(
-                    commission.id, compactions=compactions
+                    commission.id,
+                    compactions=compactions,
+                    commit=False,
+                    pending_out=pending_recovery_groups,
                 )
             except asyncio.CancelledError:
                 raise
@@ -1140,18 +1147,25 @@ class CallbacksMixin:
                 result["recovered_capabilities"] = recovered_caps
         if brief is None:
             result["workspace_brief_unavailable"] = True
+            if pending_recovery_groups:
+                token = uuid.uuid4().hex
+                self._pending_compaction_fp[commission.id] = (token, kept.id, None, tuple(pending_recovery_groups))
+                result["ack_token"] = token
             return result
-        if fp is not None:
+        if fp is not None or pending_recovery_groups:
             token = uuid.uuid4().hex
-            self._pending_compaction_fp[commission.id] = (token, kept.id, fp)
+            self._pending_compaction_fp[commission.id] = (token, kept.id, fp, tuple(pending_recovery_groups))
             result["ack_token"] = token
         if brief:
             from nekopower.runtime.prompt import escape_system_prompt_boundary
+            from utils.tokenize import count_tokens
 
             encoded_brief = escape_system_prompt_boundary(brief)
             result["instructions"] = f"{base}\n\n{encoded_brief}" if base else encoded_brief
+            result["space_brief_tokens"] = await asyncio.to_thread(count_tokens, brief)
         else:
             result["instructions"] = base
+            result["space_brief_tokens"] = 0
         result["instructions_encoded"] = True
         result["workspace_brief_unavailable"] = False
         return result

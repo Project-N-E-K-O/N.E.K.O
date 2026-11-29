@@ -1167,15 +1167,23 @@ class CapabilityGateway:
             del grant.discovered_capabilities[:-COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS]
 
     async def compaction_recovery_context(
-        self, commission_id: str, *, compactions: int | None = None
+        self,
+        commission_id: str,
+        *,
+        compactions: int | None = None,
+        commit: bool = True,
+        pending_out: list[str] | None = None,
     ) -> str | None:
         """Build a compact post-compaction block restoring prior lazy groups and discovered capabilities.
 
-        Also re-marks recovered lazy built-in groups in ``grant.loaded_groups``
-        so the first tool call after compaction does not waste a round on
-        ``TOOL_GROUP_NOT_LOADED``. When ``compactions`` is supplied, advances
-        the grant epoch first so sessions without device tools still fold and
-        recover previously loaded lazy groups.
+        When ``commit`` is True (default), immediately re-marks recovered lazy
+        built-in groups in ``grant.loaded_groups`` so the first tool call after
+        compaction does not waste a round on ``TOOL_GROUP_NOT_LOADED``. Callers
+        with an acknowledgement round-trip can pass ``commit=False`` and a
+        ``pending_out`` list, then call ``commit_compaction_recovery`` once the
+        runtime acknowledges applying the refreshed context. When ``compactions``
+        is supplied, advances the grant epoch first so sessions without device
+        tools still fold and recover previously loaded lazy groups.
         """
         from config.nekopower_settings import (
             COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS,
@@ -1210,8 +1218,11 @@ class CapabilityGateway:
             used += cost
             recovered_groups.append(group)
         if recovered_groups:
-            grant.loaded_groups.update(recovered_groups)
-            grant.prior_loaded_groups.difference_update(recovered_groups)
+            if commit:
+                grant.loaded_groups.update(recovered_groups)
+                grant.prior_loaded_groups.difference_update(recovered_groups)
+            elif pending_out is not None:
+                pending_out.extend(recovered_groups)
 
         cap_blocks: list[str] = []
         for tool_name in discovered:
@@ -1232,6 +1243,18 @@ class CapabilityGateway:
         if not sections:
             return None
         return "\n\n".join(sections)
+
+    def commit_compaction_recovery(self, commission_id: str, groups: list[str] | tuple[str, ...]) -> None:
+        """Commit staged recovered lazy groups after the runtime confirms applying the recovery block."""
+        if not groups:
+            return
+        grant = next((g for g in self._grants.values() if g.commission_id == commission_id), None)
+        if grant is None or grant.reads_only:
+            return
+        valid = [g for g in groups if g in grant.prior_loaded_groups and g not in grant.mounted_groups]
+        if valid:
+            grant.loaded_groups.update(valid)
+            grant.prior_loaded_groups.difference_update(valid)
 
     @staticmethod
     def _offered(grant: Grant, capabilities: list[Capability]) -> list[Capability]:

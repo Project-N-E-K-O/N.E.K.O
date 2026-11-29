@@ -153,6 +153,10 @@ class RequestRefusedError(Exception):
     is for the session to judge, which knows how long it was.
     """
 
+    def __init__(self, message: str, *, error_kind: ErrorKind | None = None) -> None:
+        super().__init__(message)
+        self.error_kind: ErrorKind | None = error_kind
+
 
 class ModelRequestError(Exception):
     """A one-shot model request (see ``complete``) failed."""
@@ -892,7 +896,9 @@ def classify_model_error(exc: BaseException | str, status_code: int | None = Non
                 code = resp_code
     text = str(exc)
     if (isinstance(exc, BaseException) and is_context_overflow(exc)) or (
-        isinstance(exc, str) and says_context_overflow(text)
+        isinstance(exc, str)
+        and (code is None or code in OVERFLOW_STATUSES)
+        and says_context_overflow(text)
     ):
         return "context_overflow"
     if code in (401, 403):
@@ -1297,7 +1303,7 @@ class _ResponseBuilder:
         events.append(AssistantDoneEvent(reason=reason, message=self.partial))  # type: ignore[arg-type]
         return events
 
-    def fail(self, reason: str, message: str) -> AssistantErrorEvent:
+    def fail(self, reason: str, message: str, *, error_kind: str | None = None) -> AssistantErrorEvent:
         if reason == "aborted":
             # Flush any buffered visible text so soft redirects keep partial prose.
             thinking, visible = self._splitter.flush()
@@ -1306,7 +1312,7 @@ class _ResponseBuilder:
             self._close_open_block()
         self.partial.stop_reason = reason  # type: ignore[assignment]
         self.partial.error_message = message
-        return AssistantErrorEvent(reason=reason, error=self.partial)  # type: ignore[arg-type]
+        return AssistantErrorEvent(reason=reason, error=self.partial, error_kind=error_kind)  # type: ignore[arg-type]
 
 
 def _merge(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
@@ -1757,14 +1763,15 @@ class LLMClientProvider:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - reported to the loop as a failed response
-            self.last_error_kind = classify_model_error(exc)
+            kind = classify_model_error(exc)
+            self.last_error_kind = kind
             if not builder.emitted_output and is_context_overflow(exc):
                 self.last_error_kind = "context_overflow"
                 raise ContextOverflowError(str(exc)) from exc
             if not builder.emitted_output and getattr(exc, "status_code", None) in OVERFLOW_STATUSES:
                 # Told as it would be reported, for whoever does report it.
-                raise RequestRefusedError(f"{type(exc).__name__}: {exc}") from exc
-            logger.warning("model request failed (%s): %s", self.last_error_kind, exc)
-            yield builder.fail("error", f"{type(exc).__name__}: {exc}")
+                raise RequestRefusedError(f"{type(exc).__name__}: {exc}", error_kind=kind) from exc
+            logger.warning("model request failed (%s): %s", kind, exc)
+            yield builder.fail("error", f"{type(exc).__name__}: {exc}", error_kind=kind)
         finally:
             await _close_stream()

@@ -90,10 +90,22 @@ class PrecompactSidecar:
             expires_at = float(raw_expires) if raw_expires is not None else None
             if not math.isfinite(created_at) or (expires_at is not None and not math.isfinite(expires_at)):
                 return None
-            anchor = str(raw["anchor_entry_id"])
-            tail = str(raw["tail_entry_id"])
-            replaced = tuple(str(item) for item in raw["replaced_entry_ids"] if str(item))
-            summary = str(raw["stored_summary"])
+            raw_anchor = raw["anchor_entry_id"]
+            raw_tail = raw["tail_entry_id"]
+            raw_replaced = raw["replaced_entry_ids"]
+            raw_summary = raw["stored_summary"]
+            if (
+                not isinstance(raw_anchor, str)
+                or not isinstance(raw_tail, str)
+                or not isinstance(raw_summary, str)
+                or not isinstance(raw_replaced, list)
+                or not all(isinstance(item, str) and item for item in raw_replaced)
+            ):
+                return None
+            anchor = raw_anchor
+            tail = raw_tail
+            replaced = tuple(raw_replaced)
+            summary = raw_summary
             raw_tokens = raw["tokens_before"]
             if isinstance(raw_tokens, bool) or (
                 isinstance(raw_tokens, float) and not math.isfinite(raw_tokens)

@@ -910,6 +910,13 @@ for it (owner decision D19): every request of the copy would send all of it at
 full price, where waiting sends it from the cache of the commission at work
 before it."""
 
+TASK_AGENT_FORK_CONTINUE_COLD_MAX_TOKENS = 20_000
+"""Maximum parent context size (in tokens) allowed for ``subagent(fork=True)``
+when the parent's prompt cache is already cold (older than
+``TASK_AGENT_FORK_CONTINUE_HOT_SECONDS``). Small cold contexts can still be
+forked cheaply; larger cold prefixes are rejected so the caller starts a fresh
+subagent instead of paying full cold re-prefill."""
+
 TASK_AGENT_FORK_HAND_BACK_TOOLS = ("write", "edit", "bash", "pwsh", "subagent", "capability_call")
 """The tools whose call in a copy hands the commission back to the session
 itself: it needs a file written, a command run, a capability called, or a

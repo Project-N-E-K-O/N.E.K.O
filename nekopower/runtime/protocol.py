@@ -198,6 +198,9 @@ class TaskAgentSpec(_Strict):
     idle_compaction: bool = False
     # A fresh snapshot without the workspace brief should be retried on the next opening.
     workspace_brief_unavailable: bool = False
+    # Token count of the host-injected workspace brief portion of ``instructions``
+    # (0 when no workspace brief was injected; used by diagnostic /context breakdown).
+    space_brief_tokens: int = 0
     # What the head of the session's requests is for, by a name of the host's
     # (the session's preset): the system prompt and the tool definitions kept
     # with a session that were put together for another are put together anew
@@ -467,6 +470,13 @@ class UsageEvent(_SessionEvent):
     # with what the session used, and says nothing of how long the
     # conversation is (``context_tokens`` is 0).
     summary: bool = False
+    # True for zero-tool ephemeral side-question requests (LOOP-19/20): counted
+    # in the ledger and metered upfront without consuming main-run wind-up turns.
+    ephemeral: bool = False
+    # True when the prompt prefix (system prompt, tool set, or compacted head)
+    # changed since the prior main request, so a cache miss does not indicate
+    # provider cache TTL expiry.
+    prefix_changed: bool = False
     # Wall-clock epoch seconds when this model request began (used by host
     # prompt-cache TTL learning so generation latency never inflates ttl_low).
     request_started_at: float | None = None
@@ -525,6 +535,9 @@ class CompactedEvent(_SessionEvent):
     # Lifetime count and pre-summary size, when the runtime measured them.
     count: int | None = 0
     tokens_before: int | None = 0
+    # True when idle pre-compaction staged a precompact.json sidecar without
+    # rewriting transcript.jsonl yet.
+    staged: bool = False
 
 
 # ``EndedEvent.error`` of a session whose runtime process went away. Nothing
@@ -593,6 +606,8 @@ class ErrorEvent(_SessionEvent):
     # Of a text that was refused: the number it was sent under
     # (``PromptCommand.serial``), where it had one.
     serial: int | None = None
+    # Of a refused ``ask_ephemeral`` command: the request id to wake immediately.
+    ask_id: str | None = None
     error_kind: ErrorKind | None = None
 
 
