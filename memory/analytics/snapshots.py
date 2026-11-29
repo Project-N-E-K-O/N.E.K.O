@@ -456,7 +456,7 @@ def _delete_snapshot_sync(
         # event log lock first, and later writes can advance past a failed swap.
         try:
             if event_log is None:
-                payloads = _journal_restore_payloads(char_dir)
+                payloads = list(_journal_restore_payloads(char_dir))
             else:
                 payloads = _restore_payloads(event_log.read_since(character_name, None))
             with ExitStack() as lock_stack:

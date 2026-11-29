@@ -929,10 +929,17 @@ async def browser_delete_snapshot(lanlan_name: str, request: _BrowserSnapshotIdR
     ):
         raise HTTPException(status_code=503, detail="Memory managers not ready")
     try:
+        directives_manager = get_user_directives_manager()
+    except MaintenanceModeError:
+        raise
+    except Exception:
+        # Keep the backup when the lock needed to verify the restore is unavailable.
+        return JSONResponse({"success": False, "error": "snapshot_delete_failed"}, status_code=500)
+    try:
         deleted = await adelete_snapshot(
             name, request.snapshot_id, views_lock=_views_locked,
             config_manager=_routes.runtime._config_manager, event_log=_routes.runtime.event_log,
-            fact_store=_routes.runtime.fact_store, directives_manager=get_user_directives_manager(),
+            fact_store=_routes.runtime.fact_store, directives_manager=directives_manager,
         )
     except MaintenanceModeError:
         raise

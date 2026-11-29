@@ -7315,6 +7315,8 @@ def test_memory_browser_refreshes_search_after_mutation_and_clears_stale_results
     mock_page: Page, running_server: str, seed_memory_file, initial_request_pending: bool,
 ):
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    if not initial_request_pending:
+        mock_page.clock.install()
     old_record = {
         "kind": "persona", "id": "prom_1", "entity": "master", "text": "写入前的搜索结果",
     }
@@ -7358,12 +7360,13 @@ def test_memory_browser_refreshes_search_after_mutation_and_clears_stale_results
         expect(card).to_contain_text(old_record["text"])
         card.get_by_role("button", name="修改", exact=True).click()
         card.locator("textarea").fill("写入后的内容")
-        card.get_by_role("button", name="保存", exact=True).click()
+        mock_page.clock.pause_at(mock_page.evaluate("Date.now() + 100"))
+        card.get_by_role("button", name="保存", exact=True).press("Enter")
 
     expect(results).to_contain_text("搜索暂不可用")
     expect(search_input).to_have_value("燕麦拿铁")
     expect(results.locator(".memory-entry-card")).to_have_count(0)
-    results.get_by_role("button", name="重试").click()
+    results.get_by_role("button", name="重试").press("Enter")
     expect(results).to_contain_text("没有找到与该关键词相关的长期记忆")
     assert queries == ["燕麦拿铁"] * 3
     if not initial_request_pending:
@@ -7373,8 +7376,10 @@ def test_memory_browser_refreshes_search_after_mutation_and_clears_stale_results
         mock_page.keyboard.press("Escape")
         expect(mock_page.locator("#memory-profile-toast-slot [role=status]")).to_have_text(message)
         for tab in ("imprint", "recent"):
-            mock_page.locator(f"#memory-tab-{tab}").click()
+            mock_page.locator(f"#memory-tab-{tab}").press("Enter")
             expect(mock_page.locator(f"#memory-{tab}-toast-slot [role=status]")).to_have_text(message)
+        mock_page.clock.fast_forward(3600)
+        expect(mock_page.locator("#memory-recent-toast-slot")).to_be_empty()
 
 
 @pytest.mark.frontend

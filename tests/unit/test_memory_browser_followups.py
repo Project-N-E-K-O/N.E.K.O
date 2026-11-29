@@ -682,6 +682,12 @@ async def test_snapshot_delete_through_browser_proxy(tmp_path, monkeypatch):
         assert (char_dir / "browser_snapshots" / snapshot_id).is_dir()
 
         headers = {"Origin": origin, "X-CSRF-Token": "snapshot-test-token"}
+        with patch("memory.user_directives.get_user_directives_manager", side_effect=RuntimeError("not ready")):
+            response = await browser.post(endpoint, json={"snapshot_id": snapshot_id}, headers=headers)
+        assert response.status_code == 500
+        assert response.json()["error"] == "snapshot_delete_failed"
+        assert (char_dir / "browser_snapshots" / snapshot_id).is_dir()
+
         with patch("memory.analytics.snapshots.shutil.rmtree", side_effect=PermissionError):
             response = await browser.post(endpoint, json={"snapshot_id": snapshot_id}, headers=headers)
         assert response.status_code == 500
