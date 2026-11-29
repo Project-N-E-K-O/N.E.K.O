@@ -81,15 +81,30 @@ async def test_the_tools_are_the_built_in_runtimes_by_name_and_definition(tmp_pa
         "web_search",
     ]
     assert [tool["name"] for tool in listed] == names == tools.names("s1")
+    from config.prompts.prompts_nekopower_space import (
+        NOTE_LESSON_FORGET_PARAMETER,
+        NOTE_LESSON_SUPERSEDES_PARAMETER,
+    )
     from config.prompts.prompts_nekopower_tools import REPORT_DUTY_PARAMETER
 
     schemas = tool_schemas()
     # As in the built-in runtime: a session of its own says what it takes with its report.
     plain = schemas["report"]["parameters"]
     with_duty = {**plain, "properties": {**plain["properties"], "duty": REPORT_DUTY_PARAMETER}}
+    plain_note = schemas["note_lesson"]["parameters"]
+    with_note_corrections = {
+        **plain_note,
+        "properties": {
+            **plain_note["properties"],
+            "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
+            "forget": NOTE_LESSON_FORGET_PARAMETER,
+        },
+        "required": [f for f in plain_note.get("required", ()) if f != "content"],
+    }
+    overrides = {"report": with_duty, "note_lesson": with_note_corrections}
     for tool in listed:
         assert tool["description"] == schemas[tool["name"]]["description"]
-        assert tool["inputSchema"] == (with_duty if tool["name"] == "report" else schemas[tool["name"]]["parameters"])
+        assert tool["inputSchema"] == overrides.get(tool["name"], schemas[tool["name"]]["parameters"])
     assert "duty" not in plain["properties"]
     # A task agent another one started is offered report as the catalog has it.
     _open(tools, tmp_path, "s2", top_level=False)

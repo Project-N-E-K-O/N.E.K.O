@@ -797,7 +797,10 @@ async def test_a_copy_that_ends_before_a_summary_holds_the_conversation_as_it_wa
             assert ("s0w10 s0w11" in said) is not summed
             # Nothing is put together anew for it: it begins as the session it was copied from does.
             assert not copy_events.of("compacted")
-            assert _system_of(asked.requests[0]) == read_snapshot(source_dir).system
+            from nekopower.runtime.prompt import strip_system_prompt_boundary
+
+            assert _system_of(asked.requests[0]) == strip_system_prompt_boundary(read_snapshot(source_dir).system)
+            assert read_snapshot(Path(target.session_dir)).system == read_snapshot(source_dir).system
         finally:
             await copy.close()
 
@@ -869,8 +872,12 @@ async def test_a_summary_cut_short_says_so_where_the_conversation_has_to_get_sho
 def test_what_limits_the_work_comes_before_the_long_quotes_in_a_summary() -> None:
     # A summary that reaches its length limit loses its end: that is to be the quotes, not the constraints.
     text = texts.COMPACTION_INSTRUCTION
-    assert text.index("## Critical Context") < text.index("## Next Step") < text.index("Rules:")
-    assert text.index("## Current Work") < text.index("## Critical Context")
+    assert (
+        text.index("## All User Messages")
+        < text.index("## Current Work")
+        < text.index("## Optional Next Step")
+        < text.index("Rules:")
+    )
 
 
 async def test_a_summing_up_that_is_stopped_before_it_took_a_step_is_over_all_the_same(tmp_path: Path) -> None:
@@ -1181,7 +1188,9 @@ async def test_a_tool_called_in_place_of_a_summary_is_a_summary_that_failed(tmp_
     try:
         await _seed(session, events, llm)
         # The request offers the tools, as every request of the session does, and the model calls one.
+        # Tier-2 retries once with tools disabled; if that retry also yields no summary, fall back.
         llm.add(say("Let me look at the files first."), call("glob", {"pattern": "*"}), usage(2_400, 40), finish("tool_calls"))
+        llm.add(finish())
 
         # As after a request that was refused as too long: the older part goes either way.
         await session._fit(force=True)

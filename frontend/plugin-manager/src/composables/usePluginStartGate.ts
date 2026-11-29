@@ -1,62 +1,116 @@
-import { ElMessage } from 'element-plus'
-import { i18n } from '@/i18n'
 import {
-  PluginConsentInvalidated,
-  usePluginConsentState,
-  type ConsentRequestPlugin,
-} from '@/stores/pluginConsentState'
+  getPendingPermissions,
+  getPermissionPanel,
+  type PendingPermissions,
+  type PermissionPanel,
+} from '@/api/pluginPermissions'
+import { PermissionStartDialog } from '@/components/plugin/permissionStartDialog'
+import { usePermissionStartDialog } from '@/stores/permissionStartDialog'
 import { usePluginStore } from '@/stores/plugin'
+import { usePluginDependencyInstall } from '@/stores/pluginDependencyInstall'
+import { getPythonDependencies } from '@/api/plugins'
+import { startRequest, type DialogRequest } from '@/utils/permissionDialogs'
+import { validPanel, validPending } from '@/utils/permissionTab'
+
+/** How long a manual start waits for the permission reads before it starts anyway. */
+export const START_REVIEW_TIMEOUT_MS = 3000
+
+/** Plugins whose manual start is in progress: a second click starts nothing. */
+const starting = new Set<string>()
+
+export interface StartReview {
+  panel: PermissionPanel
+  pending: PendingPermissions
+  request: DialogRequest
+}
+
+function withTimeout<T>(work: Promise<T>, ms: number): Promise<T | null> {
+  let timer: ReturnType<typeof setTimeout> | undefined
+  const timeout = new Promise<null>((resolve) => {
+    timer = setTimeout(() => resolve(null), ms)
+  })
+  return Promise.race([work, timeout]).finally(() => clearTimeout(timer))
+}
 
 /**
- * Manual-start consent gate. Programmatic/internal starts and reloads call
- * the plugin store directly; every user-initiated start goes through here.
+ * What to show before starting: dialog ① while the plugin was never decided,
+ * ③ when an update asks for more. Null (start at once) when nothing waits,
+ * or when a read fails or is too slow.
+ */
+export async function readStartReview(
+  pluginId: string,
+  timeoutMs = START_REVIEW_TIMEOUT_MS,
+): Promise<StartReview | null> {
+  // Loaded alongside the first read; only waited for when a dialog is shown.
+  const dialogModule = PermissionStartDialog.preload()
+  dialogModule.catch(() => undefined)
+  const read = async (): Promise<StartReview | null> => {
+    const pending = await getPendingPermissions()
+    if (!validPending(pending)) return null
+    const request = startRequest(pending, pluginId)
+    if (!request) return null
+    const [panel] = await Promise.all([getPermissionPanel(pluginId), dialogModule])
+    if (!validPanel(panel)) return null
+    return { panel, pending, request }
+  }
+  try {
+    return await withTimeout(read(), timeoutMs)
+  } catch {
+    return null
+  }
+}
+
+/**
+ * A manual start from the plugin's own start button. The dialog never blocks
+ * the start: "Start" is always there. Other starts call the store directly.
  */
 export function usePluginStartGate() {
   const pluginStore = usePluginStore()
-  const consentState = usePluginConsentState()
+  const dialog = usePermissionStartDialog()
 
   /**
-   * Returns the ids that may start now plus whether the confirmation dialog
-   * was accepted. Unfinished analysis warns on the first click and a second
-   * click within 30 seconds bypasses; a failed consent read never blocks.
+   * A plugin that ships uv.lock instead of vendor/ installs its Python
+   * dependencies first, after the user confirms the list. False when the
+   * dialog was closed before they were installed. A failed or slow status read
+   * never blocks: the start itself then reports what is wrong.
    */
-  async function prepareBatchStart(pluginIds: string[]) {
-    const loaded = await Promise.allSettled(pluginIds.map((id) => consentState.load(id)))
-    const allowed: string[] = []
-    const pending: string[] = []
-    const confirm: ConsentRequestPlugin[] = []
-    pluginIds.forEach((id, index) => {
-      const result = loaded[index]
-      if (result?.status === 'rejected' && result.reason instanceof PluginConsentInvalidated) return
-      const consent = result?.status === 'fulfilled' ? result.value : null
-      if (!consent || consent.state === 'clear') {
-        allowed.push(id)
-        return
-      }
-      if (consent.state === 'analyzing') {
-        if (consentState.allowStartDuringAnalysis(consent)) allowed.push(id)
-        else pending.push(id)
-        return
-      }
-      const plugin = pluginStore.getPluginById(id)
-      confirm.push({ id, name: plugin?.name || id, version: plugin?.version })
-    })
-    if (pending.length) {
-      const names = pending.map((id) => pluginStore.getPluginById(id)?.name || id).join('、')
-      ElMessage.warning(i18n.global.t('pluginConsent.analysisPending', { names }))
+  async function ensureDependencies(pluginId: string) {
+    let pending = false
+    try {
+      // Silent: this probe runs before every manual start; the start reports real problems.
+      // Bounded like the permission reads: a slow server never holds the
+      // start; the server's own start gate still refuses a pending plugin.
+      const status = await withTimeout(
+        getPythonDependencies(pluginId, { suppressErrorMessage: true }),
+        START_REVIEW_TIMEOUT_MS,
+      )
+      pending = status?.pending === true
+    } catch {
+      return true
     }
-    const confirmed = confirm.length > 0 && (await consentState.requestConfirmation(confirm))
-    if (confirmed) allowed.push(...confirm.map((plugin) => plugin.id))
-    return { allowed, confirmed }
+    if (!pending) return true
+    const plugin = pluginStore.getPluginById(pluginId)
+    // Resolved lazily: callers that never start a pending plugin need no store for it.
+    return usePluginDependencyInstall().request(pluginId, plugin?.name || pluginId)
   }
 
-  /** Returns true when the plugin actually started (false on cancel/bypass). */
-  async function startWithConsent(pluginId: string) {
-    const { allowed } = await prepareBatchStart([pluginId])
-    if (!allowed.includes(pluginId)) return false
-    await pluginStore.start(pluginId)
-    return true
+  /** True when the plugin was started; false when the user chose not to, or a start was already on its way. */
+  async function startWithReview(pluginId: string): Promise<boolean> {
+    if (starting.has(pluginId)) return false
+    starting.add(pluginId)
+    try {
+      const review = await readStartReview(pluginId)
+      if (review) {
+        const pluginName = pluginStore.getPluginById(pluginId)?.name || pluginId
+        if (!(await dialog.ask({ ...review, pluginName }))) return false
+      }
+      if (!(await ensureDependencies(pluginId))) return false
+      await pluginStore.start(pluginId)
+      return true
+    } finally {
+      starting.delete(pluginId)
+    }
   }
 
-  return { startWithConsent, prepareBatchStart }
+  return { startWithReview }
 }

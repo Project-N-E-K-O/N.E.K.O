@@ -355,6 +355,7 @@ test('F0053: deleteSelectedModels preserves vrm/mmd selection and saveModelToCha
     let vrmButtonTextRefreshed = 0;
 
     const deleteCtx = vm.createContext({
+        deleteModelModalGeneration: 0,
         selectedDeleteModels: new Set(['vrm:/user_vrm/A.vrm']),
         selectedDeleteCount: null,
         deleteSelectedInfo: null,
@@ -952,6 +953,7 @@ test('PR3976 #14 & #15: switchModelDisplay aborts stale live2d switch before MMD
 
     let resolveReloadLive3D;
     const deleteCtx = vm.createContext({
+        deleteModelModalGeneration: 0,
         userModelSelectionGeneration: 1,
         vrmAdmittedSelectionLoad: { modelUrl: '/user_vrm/A.vrm' },
         vrmSelectionLoad: { modelUrl: '/user_vrm/A.vrm' },
@@ -1007,6 +1009,7 @@ test('PR3976 #14 & #15: switchModelDisplay aborts stale live2d switch before MMD
     let resolveReload2;
     const pendingBJob = { modelUrl: '/user_vrm/B.vrm', admitted: false, vetoed: false };
     const vetoCtx = vm.createContext({
+        deleteModelModalGeneration: 0,
         userModelSelectionGeneration: 1,
         vrmAdmittedSelectionLoad: null,
         vrmSelectionLoad: pendingBJob,

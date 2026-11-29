@@ -145,10 +145,11 @@ async def test_a_session_of_one_commission_is_general_and_is_opened_as_it_always
     assert specs[0].disabled_tools == NOT_A_LEADER and specs[0].limits.max_turns is None
     assert issued == [(done.id, False)]
     assert {"write", "edit", SHELL, "subagent", "note_lesson", "capability_call"} <= set(_tools(llm))
-    # What the host tells it is what it always told, word for word, and after that the presets
-    # it can start task agents with. It is told nothing of a role.
-    own = brain.TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + brain.TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
-    assert own + "\n\n" + _roster("worker", "scout", "inspector", "planner") + "\n\nWorking directory: " in _system(llm)
+    # What the host tells it places static gateway guidance and presets ahead of the
+    # per-companion session frame and working directory. It is told nothing of a role.
+    session_frame = brain.TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
+    static_head = brain.TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + _roster("worker", "scout", "inspector", "planner")
+    assert static_head + "\n\n" + session_frame + "\n\nWorking directory: " in _system(llm)
     assert "Your role" not in _system(llm)
 
 
@@ -165,9 +166,15 @@ async def test_the_session_of_a_project_is_its_lead_and_is_opened_as_it_always_w
     assert (session.kind, session.project, session.preset) == ("line", "Budget app", "general")
     assert specs[0].disabled_tools == NOT_A_LEADER and specs[0].limits.max_turns is None
     assert {"write", "edit", SHELL, "subagent", "note_lesson", "capability_call"} <= set(_tools(llm))
-    # As before, then the presets; it is told nothing of a role. What the space adds follows.
-    own = brain.TASK_AGENT_BRIEF_GATEWAY_NOTE + "\n\n" + brain.TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
-    told = own + "\n\n" + _roster("worker", "scout", "inspector", "planner")
+    # Static gateway note and presets precede the dynamic companion frame; what the space adds follows.
+    session_frame = brain.TASK_AGENT_SESSION_FRAME.format(lanlan_name="Lan")
+    told = (
+        brain.TASK_AGENT_BRIEF_GATEWAY_NOTE
+        + "\n\n"
+        + _roster("worker", "scout", "inspector", "planner")
+        + "\n\n"
+        + session_frame
+    )
     assert _system(llm).count(told + "\n\n") == 1
     assert "Your role:" not in _system(llm)
 
@@ -972,7 +979,7 @@ async def test_the_sessions_of_a_ledger_made_before_presets_are_given_theirs_by_
         await second.close()
     conn = sqlite3.connect(path)
     try:
-        assert conn.execute("PRAGMA user_version").fetchone()[0] == 9
+        assert conn.execute("PRAGMA user_version").fetchone()[0] == 12
     finally:
         conn.close()
     # Opened again nothing is left to do, and a preset that was named since stays.

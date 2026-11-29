@@ -12,6 +12,7 @@ from __future__ import annotations
 
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -20,7 +21,7 @@ import pytest
 from config.prompts import prompts_nekopower as texts
 from config.prompts.prompts_nekopower_tools import DSH_TOOL_SCHEMAS, NEKOPOWER_TOOL_SCHEMAS
 from nekopower.runtime.host import HOST_CALLS
-from nekopower.runtime.prompt import build_system_prompt
+from nekopower.runtime.prompt import build_system_prompt, split_system_prompt, strip_system_prompt_boundary
 from nekopower.runtime.protocol import RuntimeLimits
 from nekopower.runtime.tools import PARALLEL_TOOLS, build_tools
 from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext
@@ -153,6 +154,10 @@ def test_subagent_tools_need_all_four_host_callbacks() -> None:
 
 
 def test_tool_definitions_are_exactly_those_in_config() -> None:
+    from config.prompts.prompts_nekopower_space import (
+        NOTE_LESSON_FORGET_PARAMETER,
+        NOTE_LESSON_SUPERSEDES_PARAMETER,
+    )
     from config.prompts.prompts_nekopower_tools import REPORT_DUTY_PARAMETER
 
     tools, _system, schemas = _build("win32", "C:\\w", frozenset(HOST_CALLS), images=True)
@@ -164,8 +169,22 @@ def test_tool_definitions_are_exactly_those_in_config() -> None:
         **plain,
         "parameters": {**plain["parameters"], "properties": {**plain["parameters"]["properties"], "duty": REPORT_DUTY_PARAMETER}},
     }
+    plain_note = catalog["note_lesson"]
+    with_note_corrections = {
+        **plain_note,
+        "parameters": {
+            **plain_note["parameters"],
+            "properties": {
+                **plain_note["parameters"]["properties"],
+                "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
+                "forget": NOTE_LESSON_FORGET_PARAMETER,
+            },
+            "required": [f for f in plain_note["parameters"].get("required", ()) if f != "content"],
+        },
+    }
+    overrides = {"report": with_duty, "note_lesson": with_note_corrections}
     for schema in schemas:
-        assert schema == (with_duty if schema["name"] == "report" else catalog[schema["name"]])
+        assert schema == overrides.get(schema["name"], catalog[schema["name"]])
     reported = next(schema for schema in schemas if schema["name"] == "report")
     assert list(reported["parameters"]["properties"]) == [*plain["parameters"]["properties"], "duty"]
     # The catalog itself is as it was: a task agent another one started is offered report without it.
@@ -187,8 +206,9 @@ def test_the_prompt_has_no_unrendered_placeholders_and_no_banned_words() -> None
         assert check_text_for_leaks(system) == []
         assert "<<" not in system
         text = (system + json.dumps(schemas)).lower()
-        for banned in ("skill", "master", "deepseek"):
+        for banned in ("skill", "master", "deepseek", "claude code", "anthropic", "claude.md", "advisor", "observer"):
             assert banned not in text
+        assert not re.search(r"\bfamiliar\b", text)
 
 
 def test_the_tools_of_the_host_gateway_add_nothing_to_the_system_prompt() -> None:
@@ -229,12 +249,27 @@ def test_dsh_paragraph_variants_follow_the_offered_tools() -> None:
 
     assert "Read an existing file before overwriting it with write." in prompt("write")
     assert "and prefer edit for targeted changes." in prompt("write", "edit")
-    # (The paragraph ends there; what follows it is the environment.)
-    assert "to search file contents.\n\nWorking directory: /w" in prompt("grep")
+    # (The static section ends at the dynamic boundary; the environment follows it.)
+    assert (
+        f"to search file contents.\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\nWorking directory: /w"
+        in prompt("grep")
+    )
+    assert "to search file contents.\n\nWorking directory: /w" in strip_system_prompt_boundary(prompt("grep"))
     assert "Use read on a matched file" in prompt("grep", "read")
     assert "Use the returned source snippets when available" in prompt("web_search")
     assert "Follow up with web_fetch" in prompt("web_search", "web_fetch")
     assert texts.TASK_AGENT_IDENTITY in prompt()
+    # Caller instructions containing an explicit dynamic boundary place static host content before it.
+    mixed = build_system_prompt(
+        tool_names=("read", "report"),
+        workdir="/w",
+        platform="linux",
+        instructions=f"Static preset notes.\n\n{texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY}\n\nDynamic space notes.",
+        instructions_encoded=True,
+    )
+    static_part, dynamic_part = split_system_prompt(mixed)
+    assert static_part.endswith("Static preset notes.")
+    assert dynamic_part.startswith("Dynamic space notes.\n\nWorking directory: /w")
 
 
 def test_what_differs_from_one_session_to_the_next_comes_last() -> None:
@@ -269,3 +304,47 @@ def test_what_differs_from_one_session_to_the_next_comes_last() -> None:
     # Without the host's tools, too, the environment is the end of it.
     plain = build_system_prompt(tool_names=("read",), workdir="/w", platform="linux", instructions="Yours.")
     assert plain.endswith("Yours.\n\nWorking directory: /w\nPlatform: Linux\nShell tool: (none)")
+
+
+def test_literal_boundary_in_preset_and_space_brief_survives_split_and_strip() -> None:
+    from nekopower.runtime.prompt import escape_system_prompt_boundary
+
+    boundary = texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY
+    preset_literal = f"Static preset mentions {boundary} and \\{boundary}."
+    space_literal = f"Dynamic frame.\n\nSpace notes mention {boundary}."
+    instructions = (
+        f"{escape_system_prompt_boundary(preset_literal)}"
+        f"\n\n{boundary}\n\n"
+        f"{escape_system_prompt_boundary(space_literal)}"
+    )
+
+    assert strip_system_prompt_boundary(instructions) == f"{preset_literal}\n\n{space_literal}"
+
+    assembled = build_system_prompt(
+        tool_names=("read", "report"),
+        workdir="/w",
+        platform="linux",
+        instructions=instructions,
+        instructions_encoded=True,
+    )
+    static_part, dynamic_part = split_system_prompt(assembled)
+    assert preset_literal in static_part
+    assert boundary not in static_part.replace(preset_literal, "")
+    assert space_literal in dynamic_part
+    assert boundary not in dynamic_part.replace(space_literal, "")
+    assert f"{preset_literal}\n\n{space_literal}" in strip_system_prompt_boundary(assembled)
+
+    # Raw protocol instructions (instructions_encoded=False) preserve backslashes and literal
+    # boundary strings even when both appear together in the same string.
+    raw_instructions = f"Keep \\{boundary} and {boundary} verbatim."
+    assert strip_system_prompt_boundary(f"Keep \\{boundary} verbatim.") == f"Keep \\{boundary} verbatim."
+    raw_assembled = build_system_prompt(
+        tool_names=("read", "report"),
+        workdir="/w",
+        platform="linux",
+        instructions=raw_instructions,
+        instructions_encoded=False,
+    )
+    _raw_static, raw_dynamic = split_system_prompt(raw_assembled)
+    assert raw_dynamic.startswith(raw_instructions)
+    assert raw_instructions in strip_system_prompt_boundary(raw_assembled)

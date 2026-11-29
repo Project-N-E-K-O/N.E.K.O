@@ -2800,8 +2800,8 @@ def test_a_task_agent_is_told_what_to_file_and_how_to_read_what_was_filed():
     reading = texts.SPACE_BRIEF_NOTE
     for said in (
         "A note says what held when it was written",
-        "check that the files and commands it names are still there",
-        "go by what you find and submit a correction",
+        "verify that its files, symbols, and commands still match the current workspace",
+        "trust current reality and submit a correction",
     ):
         assert said in reading
     # How it is known and the files that show it are asked for with the tool itself.
@@ -3876,12 +3876,12 @@ async def test_a_guess_is_not_added_to_an_entry_in_effect_about_a_similar_topic(
 
     # Alike enough to be added to that entry if it were in effect; a guess adds nothing to what is.
     reply = await space.submit(
-        _commission(workdir, id="c2"), _lesson("npm install fails on Windows", "A missing compiler, perhaps.")
+        _commission(workdir, id="c2"), _lesson("pip install fails on Windows path", "A missing compiler, perhaps.")
     )
 
-    assert reply == _held("npm-install-fails-on-windows")
+    assert reply == _held("pip-install-fails-on-windows-path")
     assert "A missing compiler" not in (_memory(root) / "pip-install-fails-on-windows.md").read_text(encoding="utf-8")
-    assert similarity("pip install fails on Windows", "npm install fails on Windows") >= SPACE_SAME_TOPIC_SIMILARITY
+    assert similarity("pip install fails on Windows", "pip install fails on Windows path") >= SPACE_SAME_TOPIC_SIMILARITY
 
 
 async def test_removing_an_entry_leaves_the_entries_in_effect_that_say_the_same(space, root, workdir):

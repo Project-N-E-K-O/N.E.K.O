@@ -39,6 +39,7 @@ took. No sentence is kept there, only names and numbers.
 from __future__ import annotations
 
 import asyncio
+import inspect
 import logging
 import time
 from collections.abc import Awaitable, Callable
@@ -56,7 +57,20 @@ logger = logging.getLogger(__name__)
 
 # Asked with the request that says which candidate a sentence belongs with;
 # returns what the small model answered, None when it could not be asked.
-Judge = Callable[[list[dict[str, Any]]], Awaitable["str | None"]]
+def _takes_candidates(judge: Any) -> bool:
+    """Whether a judge can be told how many candidates the request shows."""
+    try:
+        # The whole call must bind: a judge whose one parameter happens to be
+        # called "candidates" is still asked with the messages only.
+        inspect.signature(judge).bind([], candidates=0)
+    except (TypeError, ValueError):
+        return False
+    return True
+
+
+# Asked with the request and how many candidates it shows (``candidates=``);
+# answers the raw answer, or the answer and how many requests it made.
+Judge = Callable[..., Awaitable["str | tuple[str | None, int] | None"]]
 
 # Why a project got its leader.
 # The presets of a member that works: the one a member has that nobody
@@ -82,6 +96,24 @@ def family_is_busy(waiting: int) -> bool:
     given the same and answers the same question.
     """
     return waiting >= settings.LEADER_WHEN_UNDER_WAY
+
+
+def _idle_seconds(session: Session, agent: Any, now: float) -> float:
+    """Return for how long a session with nothing under way has been out of use, as what is chosen from goes by it.
+
+    Since its last commission was over, or since the user recalled its
+    task agent if that was later. For ever where the user dismissed
+    its task agent, or that works in another session by now
+    (``ledger.Agent``): it is given no work until the user recalls it.
+    (Whose a session is is another matter: the sessions that did a
+    thing that came up often enough become a project's all the same,
+    shelved ones among them, and stay shelved there.)
+    """
+    if agent is None:
+        return max(0.0, now - session.last_active_at)
+    if agent.session_id != session.id or agent.dismissed_at is not None:
+        return float("inf")
+    return max(0.0, now - max(session.last_active_at, agent.recalled_at or 0.0))
 
 
 class Families:
@@ -150,6 +182,9 @@ class Families:
         came_up = await self._ledger.came_up([row.session.id for row in rows], skip=commission.id)
         # And whether anything is under way in it, which an early commission that still waits may be.
         busy = await self._ledger.under_way_in([row.session.id for row in rows], skip=commission.id)
+        # And the task agent each is a session of: one the user dismissed, or that works in
+        # another session by now, takes no work however lately its session was in use.
+        lasting = await self._ledger.agents_of([row.session.id for row in rows])
         agents: list[Agent] = []
         for row in rows:
             session = row.session
@@ -190,7 +225,7 @@ class Families:
                     title=session.title,
                     duty=session.duty,
                     summary=session.summary,
-                    idle_seconds=0.0 if under_way else max(0.0, now - session.last_active_at),
+                    idle_seconds=0.0 if under_way else _idle_seconds(session, lasting.get(session.id), now),
                     came_up=came_up.get(session.id, 0),
                     # (Asked of the members of projects that have a leader only: nothing else goes by it.)
                     changes_files=(
@@ -315,6 +350,22 @@ class Families:
         verdict.seconds = round(time.perf_counter() - started, 4)
         return verdict
 
+    async def _on_staff(self, members: list[Session]) -> int:
+        """Return how many of a project's members count towards its getting a leader: all but those the user dismissed.
+
+        One that was out of use for long counts, as it did before
+        there was a library. One the user dismissed, and a session
+        its task agent left for another, does not: the next
+        commission of a project whose members were dismissed is a
+        new member's to do, not a leader's to hand out.
+        """
+        lasting = await self._ledger.agents_of([member.id for member in members])
+        return sum(
+            1
+            for member in members
+            if (agent := lasting.get(member.id)) is None or (agent.session_id == member.id and agent.dismissed_at is None)
+        )
+
     async def _changes_files(self, session: Session) -> bool:
         """Whether a member can change files, by the template it is opened by; False when that cannot be told.
 
@@ -382,8 +433,16 @@ class Families:
             standing,
             line_max_tokens=settings.ORCHESTRATOR_CANDIDATE_MAX_TOKENS,
         )
+        calls = 1
         try:
-            raw = await self._judge(messages)
+            if _takes_candidates(self._judge):
+                raw = await self._judge(messages, candidates=len(keys))
+            else:
+                # A judge of the older form, asked with the messages only.
+                raw = await self._judge(messages)
+            if isinstance(raw, tuple):
+                # A judge that counts its requests (``LexicalDecisionModel.belongs_counted``).
+                raw, calls = raw
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - not told: a new loose commission
@@ -391,8 +450,8 @@ class Families:
             raw = None
         answer = orch.read_answer(raw or "", keys)
         if answer is None:
-            return settled(None, orch.NEW, "unreadable", 1)
-        return settled(answer[0], answer[1], "model", 1)
+            return settled(None, orch.NEW, "unreadable", calls)
+        return settled(answer[0], answer[1], "model", calls)
 
     # -- setting it up ----------------------------------------------------
 
@@ -494,7 +553,7 @@ class Families:
                 # A member that takes work is there after all: no other is started beside it.
                 session, action, moved = takes[0], orch.CONTINUE, True
                 commission = await self._file(commission, project, known, session_id=session.id)
-            elif len(members) + 1 >= settings.LEADER_AT_MEMBERS:
+            elif await self._on_staff(members) + 1 >= settings.LEADER_AT_MEMBERS:
                 # The third task agent of a project is its leader's to start.
                 action, moved = orch.TO_LEADER, True
                 verdict = replace(verdict, reason=LEADER_THIRD)

@@ -139,16 +139,23 @@ PRESET_BODIES: dict[str, str] = {
     "inspector": (
         "Your role: inspector. You check work someone else did. You are given what was to be done "
         "and what was changed, and nothing of how it was made: judge the result, not an account of "
-        "it. Read the changed files yourself and run the checks yourself (the tests, a build, the "
-        "command that was to work); that something is said to pass is not its passing. Look for "
-        "what was asked and is missing, what was changed without being asked, and what the change "
-        "breaks; try the inputs most likely to break it.\n"
+        "it. Do NOT take the author's summary or passing unit tests at face value; read the changed "
+        "files and run the checks yourself (tests, builds, commands), and never rubber-stamp an "
+        "account without verifying it.\n"
+        "Verify at runtime whenever the change touches a runnable surface. Type checking and isolated "
+        "tests verify code correctness, not feature correctness; running means launching or calling "
+        "the actual surface and observing real behavior (CLI command exit code and output; HTTP "
+        "route status, response body, and server logs; UI interactions via browser and screenshots, "
+        "where a blank frame or console error is a failure). Push on edge and failure paths "
+        "(missing/empty inputs, error states, persistence across reload), and check what was asked "
+        "and is missing, what was changed unasked, and what regresses.\n"
         "You point out problems and do not repair them: you cannot edit files, and a command that "
         "rewrites one is a repair too. What is wrong goes back to whoever did the work.\n"
-        "Hand back a verdict first: it holds, or it does not. Then each problem with where it is "
-        "(path and line), what you read or ran that shows it, and how much it matters. A check you "
-        "could not run is not a pass: say which. Leave out remarks on style unless they were asked "
-        "for."
+        "Hand back a verdict first: it holds, or it does not. Keep findings high-signal: report "
+        "real defects, regressions, broken invariants, and unverified surfaces with `file_path:line`, "
+        "the exact command or observation that proves it, and severity; omit style nitpicks unless "
+        "asked. Score each acceptance check as `PASS` (observed end-to-end after final changes), "
+        "`FAIL`, `BLOCKED`, or `NOT VERIFIED` (state explicitly why it could not be run)."
     ),
     "planner": (
         "Your role: planner. You lay out how a large piece of work is to be done and do none of it: "
@@ -190,6 +197,42 @@ PRESET_COPIED_TOO_OFTEN = (
     "this session is a copy of a copy more than {most} times over; the preset of the session it began "
     "with is not followed back that far, and it is not opened without it"
 )
+
+# What a session is told with the first message of the start after its
+# preset was changed (``TaskAgentManager._start``): once for a change. The
+# head of its requests was put together anew for that start, so its system
+# prompt and its tools are the new preset's; what was said before is not.
+# Rendered with str.format: was, now (as a model reads a preset called).
+PRESET_CHANGED = (
+    "A note from the host, not from the user: this session's preset was changed from {was} to "
+    "{now}. What your system prompt says of your role, and the tools you have, are those of {now} "
+    "from here on; what is above this was done as {was}."
+)
+# The same for a session in dsh, whose system prompt is the process's and
+# says nothing of a role: it was told of its role with its first message,
+# and is told of the new one here. Rendered with str.format: was, now, role.
+PRESET_CHANGED_IN_DSH = (
+    "A note from the host, not from the user: this session's preset was changed from {was} to "
+    "{now}. What you were told of your role before no longer holds; what is above this was done as "
+    "{was}. {role}"
+)
+# What stands for the role of a preset that says nothing of one.
+PRESET_CHANGED_NO_ROLE = "You have no role beyond what every session is told."
+# Said to a session in dsh of a preset that is without tools dsh has of its
+# own, which the host cannot keep from a session there: it is held to its
+# preset by being told. With the first message of such a session, behind the
+# host's instructions, and after the role where it is told of a change. Rendered with str.format:
+# now, what (``PRESET_IN_DSH_FILES``, ``PRESET_IN_DSH_COMMANDS`` or both, joined by `` or ``).
+PRESET_IN_DSH_KEEPS_OFF = (
+    "This runtime still offers you tools of its own that {what}; as {now} you do not use them, "
+    "whatever is said above of having none."
+)
+PRESET_IN_DSH_FILES = "write or edit files"
+PRESET_IN_DSH_COMMANDS = "run commands"
+
+# Why a preset is not changed by anyone but the user to one that can change
+# files. Rendered with str.format: reason.
+PRESET_CHANGE_NOT_ALLOWED = "the user did not allow this task agent a preset that can change files ({reason})"
 
 # What a task agent is told when it says what its session takes (``duty`` of
 # ``report``) and the user has written that line of the card.

@@ -20,6 +20,14 @@
 
     <p v-if="members.length && !selected && !selectedId" class="muted">{{ t('power.space.familiars.pick') }}</p>
 
+    <!-- Those of it that take no work any more, to be recalled: under the ones that do. Shown
+         with whatever board was read: something that was not taken (a sentence, a dismissal)
+         is said above, and takes nothing off the page. -->
+    <LibraryPane
+      v-if="loaded && board" :project="project" :selected-id="selectedId" :refresh="`${board?.revision}:${libraryTurn}`"
+      @select="emit('select', $event)" @recalled="crewChanged"
+    />
+
     <!-- One the address names that is not on the board (not in use for days, its work long over):
          what was said in it and what it used are kept, and are read by its session all the same.
          Said only of a board that was read, and that is the one the address means. -->
@@ -39,6 +47,7 @@
         >{{ t(`power.space.familiars.views.${name}`) }}</button>
       </div>
       <TranscriptPane v-if="pastView === 'talk'" :session-id="selectedId" />
+      <ResumePane v-else-if="pastView === 'resume'" :session-id="selectedId" :refresh="libraryTurn" />
       <UsagePane v-else :session-id="selectedId" />
     </article>
 
@@ -48,8 +57,16 @@
           <h3>{{ selected.name }}</h3>
           <p class="muted">{{ shownTitle }}<template v-if="selected.duty"> · {{ selected.duty }}</template></p>
         </div>
-        <el-button size="small" data-testid="card-edit" @click="edit">{{ t('power.space.familiars.editCard') }}</el-button>
+        <div class="tools">
+          <el-button size="small" data-testid="card-edit" @click="edit">{{ t('power.space.familiars.editCard') }}</el-button>
+          <!-- One that works in a project or on its own: not a leader, a copy or one another started. -->
+          <el-button v-if="dismissable" size="small" :disabled="busy !== ''" data-testid="familiar-dismiss" @click="dismissing = true">
+            {{ t('power.space.familiars.dismiss') }}
+          </el-button>
+        </div>
       </header>
+      <!-- Out of use for long: it takes no work until it is recalled, from the library below. -->
+      <p v-if="selected.shelved === 'idle'" class="muted" data-testid="familiar-shelved">{{ t('power.space.familiars.shelvedIdle') }}</p>
 
       <dl class="facts">
         <div v-if="selected.runtime"><dt>{{ t('power.space.familiars.runtime') }}</dt><dd>{{ selected.runtime === 'builtin' ? t('power.space.familiars.builtinRuntime') : selected.runtime }}</dd></div>
@@ -64,6 +81,11 @@
         </div>
         <div v-if="selected.context_tokens">
           <dt>{{ t('power.space.familiars.context') }}</dt><dd>{{ selected.context_tokens.toLocaleString() }}</dd>
+        </div>
+        <!-- Made another kind since it last started work: it is that from its next start. -->
+        <div v-if="selected.preset_was" data-testid="familiar-kind-pending">
+          <dt>{{ t('power.home.preset') }}</dt>
+          <dd>{{ t('power.space.familiars.presetPending', { now: kindName(selected.preset, selected.label), was: kindName(selected.preset_was) }) }}</dd>
         </div>
       </dl>
 
@@ -86,7 +108,7 @@
 
       <div class="views" role="tablist">
         <button
-          v-for="name in VIEWS"
+          v-for="name in views"
           :key="name"
           type="button"
           role="tab"
@@ -98,7 +120,8 @@
         >{{ t(`power.space.familiars.views.${name}`) }}</button>
       </div>
       <TranscriptPane v-if="view === 'talk'" :session-id="selected.id" />
-      <!-- Read again whenever the board says it used more, not only when what it has in hand changes. -->
+      <!-- Read again whenever the board says something of it changed (`resumeKey`). -->
+      <ResumePane v-else-if="view === 'resume'" :session-id="selected.id" :refresh="resumeKey" />
       <UsagePane
         v-else-if="view === 'usage'" :session-id="selected.id"
         :refresh="`${selected.commission?.id}:${selected.state}:${selected.usage?.tokens ?? 0}:${selected.context_tokens ?? 0}`"
@@ -140,12 +163,33 @@
         <el-form-item :label="t('power.space.familiars.summary')">
           <el-input v-model="draft.summary" type="textarea" :autosize="{ minRows: 3, maxRows: 8 }" maxlength="600" data-testid="card-summary" />
         </el-form-item>
+        <!-- What kind of familiar it is: for one that works in a project or on its own, not a leader, a copy or one another started. -->
+        <el-form-item v-if="kindChanges" :label="t('power.home.preset')">
+          <el-select v-model="draft.preset" data-testid="card-preset" :loading="!kindsRead" :disabled="!kindsRead">
+            <el-option v-for="item in kinds" :key="item.name" :label="kindName(item.name, item.label)" :value="item.name" />
+          </el-select>
+          <p class="muted kind-hint">{{ t('power.space.familiars.presetHint') }}</p>
+          <p v-if="kindWidens" class="kind-hint" data-testid="card-preset-widens">{{ t('power.space.familiars.presetWidens') }}</p>
+          <p v-if="kindInDsh" class="kind-hint" data-testid="card-preset-in-dsh">{{ t('power.space.familiars.presetInDsh') }}</p>
+        </el-form-item>
       </el-form>
       <!-- Said here as well: the page behind the editor is covered by it. -->
       <el-alert v-if="cardError" :title="cardError" type="error" :closable="false" show-icon data-testid="card-error" />
       <template #footer>
         <el-button @click="editing = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy === 'card'" data-testid="card-save" @click="saveCard">{{ t('power.space.familiars.save') }}</el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="dismissing" :title="t('power.space.familiars.dismissTitle', { name: selected?.name ?? '' })" width="440px">
+      <p class="muted">{{ t('power.space.familiars.dismissText') }}</p>
+      <!-- Said here as well: the page behind the dialog is covered by it. -->
+      <el-alert v-if="dismissError" :title="dismissError" type="error" :closable="false" show-icon data-testid="dismiss-error" />
+      <template #footer>
+        <el-button @click="dismissing = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="danger" :loading="busy === 'dismiss'" data-testid="familiar-dismiss-confirm" @click="dismiss">
+          {{ t('power.space.familiars.dismiss') }}
+        </el-button>
       </template>
     </el-dialog>
 
@@ -163,8 +207,10 @@
 <script setup lang="ts">
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
-import { getProjectBoard, stopCommission, tellCommission, writeCard } from '@/api/console'
-import type { Board, BoardCard } from '@/api/console'
+import {
+  changeDuty, consoleErrorCode, dismissFamiliar, getProjectBoard, getTemplates, stopCommission, tellCommission, writeCard,
+} from '@/api/console'
+import type { Board, BoardCard, FamiliarTemplate } from '@/api/console'
 import AskBox from '../AskBox.vue'
 import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '../ask'
 import type { GivenAnswer } from '../ask'
@@ -174,7 +220,9 @@ import FamiliarCard from '../home/FamiliarCard.vue'
 import { describeConsoleError } from '../powerFormat'
 import { sendAnswer } from '../useAskAnswers'
 import CrewTools from './CrewTools.vue'
+import LibraryPane from './LibraryPane.vue'
 import ProjectTrees from './ProjectTrees.vue'
+import ResumePane from './ResumePane.vue'
 import TranscriptPane from './TranscriptPane.vue'
 import TreeActions from './TreeActions.vue'
 import UsagePane from './UsagePane.vue'
@@ -211,21 +259,54 @@ const busy = ref('')
 const sentence = ref('')
 // Enter that picks a word of an input method is not Enter that sends.
 const enterKey = useEnterKey()
-// Which of the three views of the chosen familiar is open: what it has in hand, what was said in it, what it used.
-const VIEWS = ['doing', 'talk', 'usage'] as const
+// Which of the views of the chosen familiar is open: what it has in hand, what was said in it, what it used, what it has done so far.
+const VIEWS = ['doing', 'talk', 'usage', 'resume'] as const
 const startingView = (): (typeof VIEWS)[number] => (props.startView === 'talk' ? 'talk' : 'doing')
 const view = ref<(typeof VIEWS)[number]>(startingView())
 // Of one that is not on the board there is no card to show what it is doing.
-const PAST_VIEWS = ['talk', 'usage'] as const
+const PAST_VIEWS = ['talk', 'usage', 'resume'] as const
 const pastView = ref<(typeof PAST_VIEWS)[number]>('talk')
 const editing = ref(false)
 const stopping = ref(false)
-const draft = reactive({ title: '', duty: '', summary: '' })
+const dismissing = ref(false)
+// Why it was not dismissed, for the dialog alone.
+const dismissError = ref('')
+// Counted up when a familiar was dismissed here: the library under the board is read again at once.
+const libraryTurn = ref(0)
+// Counted up whenever the editor is opened: what a save that was under way meanwhile finds out it is no longer the editor's by.
+let editorTurn = 0
+const draft = reactive({ title: '', duty: '', summary: '', preset: '' })
 // The card as it was when the editor was opened, and whose it is.
-const opened = reactive({ id: '', title: '', duty: '', summary: '' })
+const opened = reactive({ id: '', title: '', duty: '', summary: '', preset: '', kind: '', runtime: '' })
+// The kinds a familiar can be made, read when the editor is opened: the project's own templates among them.
+const templates = ref<FamiliarTemplate[]>([])
+const kindsRead = ref(false)
+// Only one that works in a project or on its own is made another kind; a leader is no kind a member is made.
+const kindChanges = computed(() => opened.kind === 'line' || opened.kind === 'single')
+const kinds = computed(() => {
+  const offered = templates.value.filter(item => item.valid && item.name !== 'boss')
+  // The kind it is stays among them, also while the list is not read or its template cannot be used.
+  if (opened.preset && !offered.some(item => item.name === opened.preset)) {
+    offered.unshift({ name: opened.preset, label: '', description: '', avatar: 'general', source: '', valid: true, error: '' })
+  }
+  return offered
+})
+const kindOf = (name: string) => templates.value.find(item => item.name === name)
+// To a kind that changes files, from one that is not known to: said before it is saved. (One whose
+// template is gone or wrong is opened with nothing, and the host takes it for one that changes none.)
+const kindWidens = computed(() =>
+  draft.preset !== opened.preset && kindOf(draft.preset)?.changes_files === true && kindOf(opened.preset)?.changes_files !== true)
+// Begun in the other runtime, and to be a kind that withholds tools: it stays there, where the host
+// cannot keep that runtime's own tools from it, and is held to its kind by what it is told.
+const kindInDsh = computed(() =>
+  draft.preset !== opened.preset && !!opened.runtime && opened.runtime !== 'builtin' && kindOf(draft.preset)?.needs_builtin === true)
 // Asked for as often as the home panel asks: it answers "unchanged" quickly.
 const POLL_MS = 2000
 const POLL_FAILED_MS = 15000
+// The library is read again when the board moves on, and now and then besides: one that is off
+// the board is shelved by how long it was out of use alone, which changes nothing on the board.
+const LIBRARY_EVERY_MS = 5 * 60_000
+let libraryAt = Date.now()
 let timer: ReturnType<typeof setTimeout> | null = null
 let alive = true
 let turn = 0
@@ -240,12 +321,36 @@ const hasLeader = computed(() => members.value.some(card => card.leader))
 // Whose familiars they are: a new one of the project is that character's as well.
 const lanlanName = computed(() => members.value.find(card => card.lanlan_name)?.lanlan_name ?? null)
 const selected = computed(() => members.value.find(card => card.id === props.selectedId) ?? null)
+// What the record of the chosen one is read again by: what it has in hand, what it used and when
+// it was last in use (a commission that began and was over between two readings of the board
+// leaves it with nothing in hand, as it was before), and the same of the copies of it shown
+// under it. A commission of it carried on in a copy is its own, and changes the copy's card and
+// not its. Not of the familiars it started, which are shown under it as well: what those do is
+// no part of its record, and one at work would have it read over and over.
+// Not by every change of the board: what another familiar does is nothing of this one's record.
+const resumeKey = computed(() => {
+  const card = selected.value
+  if (!card) return ''
+  const of = (item: BoardCard) =>
+    `${item.id}:${item.commission?.id}:${item.state}:${item.usage?.tokens ?? 0}:${item.last_active_at ?? ''}`
+  const copies = members.value.filter(item => item.kind === 'fork' && item.parent === card.id)
+  return [card.preset, of(card), ...copies.map(of)].join('|')
+})
 // The one the address names is not on the board. Known only once the board was read, of the
 // project the address means: a board that could not be read, or another project's, holds nobody.
 const offBoard = computed(() => Boolean(
   loaded.value && board.value && !error.value && props.settled && props.selectedId && !selected.value,
 ))
 const ask = computed(() => (selected.value?.state === 'waiting_user' ? selected.value.commission?.ask ?? null : null))
+// What it has done is its familiar's record: one another familiar started, and a copy, have none of
+// their own (what they did is part of the thing they were started for, or of the one they copy).
+const views = computed(() => VIEWS.filter(name => name !== 'resume' || Boolean(selected.value?.agent_id)))
+watch(views, allowed => {
+  if (!allowed.includes(view.value)) view.value = 'doing'
+})
+// Only one that works in a project or on its own is dismissed, and not one that was already.
+const dismissable = computed(() =>
+  (selected.value?.kind === 'line' || selected.value?.kind === 'single') && selected.value?.shelved !== 'dismissed')
 // Whether another familiar is to do what waits for the one chosen, busy with something else (as
 // the home page asks it). Looked for only while one of a project is chosen that is at something:
 // of none other is it shown here.
@@ -279,6 +384,10 @@ async function load() {
     if (mine !== turn) return
     if (!answer.unchanged) board.value = answer
     error.value = ''
+    if (Date.now() - libraryAt >= LIBRARY_EVERY_MS) {
+      libraryAt = Date.now()
+      libraryTurn.value += 1
+    }
   } catch (failure) {
     if (mine !== turn) return
     error.value = describeConsoleError(failure, t, te)
@@ -338,13 +447,65 @@ async function stop() {
   stopping.value = false
 }
 
+/** Dismiss the chosen familiar: it takes no work until it is recalled from the library, and nothing of it is removed. */
+async function dismiss() {
+  const card = selected.value
+  if (!card || busy.value) return
+  dismissError.value = ''
+  // In the words for dismissing where the pages have some for why it was not.
+  const words: typeof describeConsoleError = (failure, translate, exists) => {
+    const code = consoleErrorCode(failure)
+    return code && exists(`power.errors.dismiss_${code}`) ? translate(`power.errors.dismiss_${code}`) : describeConsoleError(failure, translate, exists)
+  }
+  const took = await act('dismiss', () => dismissFamiliar(card.id), t('power.space.familiars.dismissed', { name: card.name }), words)
+  if (!took) {
+    // In the dialog of the one that was to be dismissed, while it is open: another may be
+    // chosen by now, whose dialog says nothing of this one; and a dialog that was closed
+    // meanwhile (another was chosen, and then this one again) is opened anew with nothing in it.
+    if (props.selectedId === card.id && dismissing.value) dismissError.value = error.value
+    return
+  }
+  dismissing.value = false
+  libraryTurn.value += 1
+}
+
+/** Return the name a kind of familiar is shown by: the page's own for a built-in one, else the template's. */
+function kindName(preset: string, label = ''): string {
+  const key = `power.home.presets.${preset}`
+  return te(key) ? t(key) : label || kindOf(preset)?.label || preset
+}
+
+async function readKinds() {
+  // Of this opening of the editor: one that was closed and opened again meanwhile, for the same
+  // familiar too, reads its own list, and what an earlier reading comes back with is not its.
+  const turn = editorTurn
+  const mine = () => editorTurn === turn && editing.value
+  kindsRead.value = false
+  // What was read for the editor before is another familiar's, maybe another project's: nothing
+  // is chosen, nor said of what a kind can do, by that list while this one is read.
+  templates.value = []
+  try {
+    const read = (await getTemplates(props.project)).templates
+    if (mine()) templates.value = read
+  } catch {
+    // Not read: the kind it is stays the one choice, and its card can be written all the same.
+    if (mine()) templates.value = []
+  }
+  if (mine()) kindsRead.value = true
+}
+
 function edit() {
   const card = selected.value
   if (!card) return
-  Object.assign(opened, { id: card.id, title: card.title, duty: card.duty, summary: card.summary ?? '' })
-  Object.assign(draft, { title: opened.title, duty: opened.duty, summary: opened.summary })
+  Object.assign(opened, {
+    id: card.id, title: card.title, duty: card.duty, summary: card.summary ?? '', preset: card.preset, kind: card.kind,
+    runtime: card.runtime ?? '',
+  })
+  Object.assign(draft, { title: opened.title, duty: opened.duty, summary: opened.summary, preset: opened.preset })
+  editorTurn += 1
   cardError.value = ''
   editing.value = true
+  if (kindChanges.value) void readKinds()
 }
 
 async function saveCard() {
@@ -356,13 +517,36 @@ async function saveCard() {
   if (draft.duty !== opened.duty) lines.duty = draft.duty
   if (draft.summary !== opened.summary) lines.summary = draft.summary
   const id = opened.id
+  // All of what is saved, as it stands now: while a write is under way the editor may be closed and
+  // opened for another familiar, whose choices are not this one's to be sent.
+  const kind = kindChanges.value && draft.preset && draft.preset !== opened.preset ? draft.preset : ''
+  const turn = editorTurn
+  // Whether the editor is still the one this save began in: only then is anything said or closed there.
+  const mine = () => editorTurn === turn && editing.value
   // Not taken: the editor stays open with what was typed, and why is said.
   cardError.value = ''
   if (Object.keys(lines).length && !(await act('card', () => writeCard(id, lines)))) {
-    cardError.value = error.value
+    if (mine()) cardError.value = error.value
     return
   }
-  editing.value = false
+  if (kind) {
+    // After its card: a kind that is not taken leaves the lines that were, written.
+    let atWork = false
+    const change = async () => {
+      atWork = (await changeDuty(id, kind)).at_work
+    }
+    if (!(await act('card', change))) {
+      if (mine()) {
+        cardError.value = error.value
+        // What was written of its card is the card's by now: not sent again with the next try. Only
+        // the lines that were sent: one typed while this waited is still to be written.
+        Object.assign(opened, lines)
+      }
+      return
+    }
+    note.value = t(atWork ? 'power.space.familiars.presetChangedAtWork' : 'power.space.familiars.presetChanged')
+  }
+  if (mine()) editing.value = false
 }
 
 function treeChanged(tree: string, said: string) {
@@ -379,7 +563,11 @@ async function crewChanged(sessionId: string) {
 }
 
 function onVisibility() {
-  if (!document.hidden && alive) void load()
+  if (document.hidden || !alive) return
+  // (Nothing was read while the page was not looked at: who is in the library may be others by now.)
+  libraryAt = Date.now()
+  libraryTurn.value += 1
+  void load()
 }
 
 watch(() => props.project, () => {
@@ -390,6 +578,8 @@ watch(() => props.project, () => {
 watch(() => props.selectedId, () => {
   // The editor was opened for the one the user has left.
   editing.value = false
+  dismissing.value = false
+  dismissError.value = ''
   note.value = ''
   treeSaid.value = { tree: '', said: '' }
   sentence.value = ''
@@ -409,8 +599,10 @@ onBeforeUnmount(() => {
 .members { display: grid; grid-template-columns: repeat(auto-fill, minmax(240px, 1fr)); gap: 10px; }
 .members .chosen { border-color: var(--el-color-primary); box-shadow: 0 0 0 1px var(--el-color-primary); }
 .muted { color: var(--el-text-color-secondary); font-size: 13px; line-height: 1.6; margin: 0; }
+.kind-hint { width: 100%; margin: 4px 0 0; font-size: 13px; line-height: 1.6; }
 .detail { margin-top: 16px; padding-top: 16px; border-top: 1px solid var(--el-border-color-lighter); }
 .detail header { display: flex; align-items: flex-start; justify-content: space-between; gap: 12px; }
+.tools { display: flex; gap: 8px; flex-shrink: 0; }
 .detail h3 { margin: 0 0 2px; font-size: 17px; overflow-wrap: anywhere; }
 .detail h4 { margin: 16px 0 6px; font-size: 13px; font-weight: 600; color: var(--el-text-color-secondary); }
 .facts { display: flex; flex-wrap: wrap; gap: 6px 24px; margin: 10px 0 0; font-size: 13px; }

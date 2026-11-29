@@ -26,6 +26,8 @@ const api = vi.hoisted(() => ({
   getUsageLimit: vi.fn(), setUsageLimit: vi.fn(), getMcp: vi.fn(), setMcpPermission: vi.fn(),
   listCommissions: vi.fn(), listProjects: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(), stopCommission: vi.fn(),
   getTimeline: vi.fn(), getTimelineStart: vi.fn(), getProjectBoard: vi.fn(),
+  // Nobody is shelved, and nothing is on record, unless a test says so.
+  getLibrary: vi.fn(async () => ({ familiars: [], total: 0 })), getResume: vi.fn(async () => null),
   consoleErrorCode: (error: unknown) => (error as { code?: string })?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -470,6 +472,19 @@ describe('the model of each kind of familiar', () => {
     expect(template).toContain('Translator')
     expect(template).toContain(words.roles.invalid)
     expect(document.querySelector('[data-preset="scout"]')?.textContent).toContain(words.roles.advice.scout)
+  })
+
+  it('names the advanced familiar model as the default of a kind that goes by it', async () => {
+    const view = roles()
+    view.presets.push({
+      preset: 'planner', label: '', source: 'builtin', valid: true, setting: null, default: 'advanced', can_inherit: true,
+      in_effect: { follows: null, slot: null, model: 'advanced-model', agent: false, free: false, fallback: null },
+    })
+    api.getRoleModels.mockResolvedValue(view)
+    await mount(RoleModelsTab)
+    expect(options('planner')[0]).toEqual(['', words.roles.default.replace('{what}', words.roles.advancedModel)])
+    expect(options('boss')[0]).toEqual(['', words.roles.default.replace('{what}', words.roles.agentModel)])
+    expect(document.querySelector('[data-effect="planner"]')?.textContent).toContain('advanced-model')
   })
 
   it('sets what was chosen and shows what the host then says; a choice that is refused goes back', async () => {

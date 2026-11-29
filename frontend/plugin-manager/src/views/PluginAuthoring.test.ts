@@ -39,6 +39,7 @@ const api = vi.hoisted(() => ({
   startPluginProjectPublish: vi.fn(),
   cancelPluginProjectPublishTask: vi.fn(),
   getPluginToolchain: vi.fn(),
+  preparePluginToolEnvironment: vi.fn(),
   buildPluginCli: vi.fn(),
   downloadPluginPackage: vi.fn(),
   fetchMarketPluginVersions: vi.fn(),
@@ -71,6 +72,7 @@ vi.mock('@/api/pluginProjects', async (importOriginal) => ({
   startPluginProjectPublish: api.startPluginProjectPublish,
   cancelPluginProjectPublishTask: api.cancelPluginProjectPublishTask,
   getPluginToolchain: api.getPluginToolchain,
+  preparePluginToolEnvironment: api.preparePluginToolEnvironment,
 }))
 vi.mock('vue-router', () => ({
   useRoute: () => api.route,
@@ -151,6 +153,7 @@ function publishStatus(overrides: {
   remote?: Partial<NonNullable<PublishStatus['remote']>> | null
   actions?: PublishStatus['actions']
   workspace?: PublishStatus['workspace']
+  plugin_dir_argument?: string | null
 } = {}): PublishStatus {
   return {
     plugin_id: listed.plugin_id!,
@@ -166,6 +169,9 @@ function publishStatus(overrides: {
       head: 'abc',
       detached: false,
       head_pushed: true,
+      push_command: null,
+      branch_argument: 'main',
+      upstream_argument: 'origin/main',
       worktree_clean: true,
       dirty_paths: [],
       tag_exists: false,
@@ -185,6 +191,7 @@ function publishStatus(overrides: {
             tag: 'missing',
             ...overrides.remote,
           },
+    plugin_dir_argument: overrides.plugin_dir_argument === undefined ? '/work/hello_world' : overrides.plugin_dir_argument,
     workspace: overrides.workspace ?? null,
   }
 }
@@ -240,9 +247,23 @@ const readyToolchain = (overrides: Partial<Toolchain> = {}): Toolchain => ({
   git: { installed: true, version: '2.55.0', user_name: 'Dev', user_email: 'dev@example.com' },
   uv: { installed: true, version: '0.12.18' },
   gh: { installed: true, version: '2.101.0', authenticated: true, login: 'octocat' },
-  source_checkout: true,
+  tool_environment: 'source',
+  tool_environment_error: null,
+  tool_environment_error_code: null,
+  tool_progress: null,
+  tools: {
+    state: 'source', packaged: false, uv_version: '0.13.6', python: '/usr/bin/python3', uv: '/usr/bin/uv',
+    progress: null, error_code: null, error_detail: null,
+  },
   ...overrides,
 })
+const preparing = {
+  state: 'preparing' as const,
+  error: null,
+  error_code: null,
+  tool_progress: null,
+  tools: readyToolchain().tools,
+}
 const NativeMutationObserver = globalThis.MutationObserver
 let cleanup: (() => void) | undefined
 
@@ -947,7 +968,7 @@ describe('authoring workbench backed by the server project list', () => {
       readyToolchain({
         uv: { installed: false, version: null },
         gh: { installed: true, version: '2.101.0', authenticated: false, login: null },
-        source_checkout: false,
+        tool_environment: 'ready',
       })
     )
     const container = await mount()
@@ -983,6 +1004,179 @@ describe('authoring workbench backed by the server project list', () => {
     await settle()
     expect(page('toolchain').style.display).not.toBe('none')
     expect(api.startPluginProjectPublish).not.toHaveBeenCalled()
+  })
+
+  it('tells the precheck that a package without tool resources cannot be prepared', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    api.getPluginToolchain.mockResolvedValue(
+      readyToolchain({ tool_environment: 'unavailable', tool_environment_error_code: 'resources_unavailable' })
+    )
+    const container = await mount()
+    await openPublish(container)
+    const verify = page('verify')
+    expect(verify.textContent).toContain(en.toolEnvironmentUnavailable)
+    expect(verify.textContent).not.toContain(en.toolEnvironmentNotReady)
+    expect(buttons(en.toolEnvironmentPrepare)).toHaveLength(0)
+  })
+
+  it('offers to prepare the plugin tools, then polls until the environment is ready', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'missing' }))
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    api.preparePluginToolEnvironment.mockResolvedValue(preparing)
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    expect(tools.textContent).toContain(en.toolEnvironmentMissing)
+    await click(en.toolEnvironmentPrepare)
+    expect(api.preparePluginToolEnvironment).toHaveBeenCalled()
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+    expect(buttons(en.toolEnvironmentPrepare)).toHaveLength(0)
+  })
+
+  it('keeps polling after a failed toolchain read instead of trusting the stale state', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'missing' }))
+      .mockRejectedValueOnce(new Error('temporarily unavailable'))
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    api.preparePluginToolEnvironment.mockResolvedValue(preparing)
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    await click(en.toolEnvironmentPrepare)
+    await new Promise((resolve) => setTimeout(resolve, 4_300))
+    await settle()
+    expect(api.getPluginToolchain.mock.calls.length).toBeGreaterThanOrEqual(3)
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+  }, 10_000)
+
+  it('shows the phase of the shared tool layer while preparing, and a localized failure', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({
+        tool_environment: 'preparing',
+        tool_progress: { phase: 'downloading_uv', downloaded_bytes: 5 * 1024 * 1024, total_bytes: 20 * 1024 * 1024 },
+      }))
+      .mockResolvedValue(readyToolchain({
+        tool_environment: 'failed',
+        tool_environment_error: 'GET https://pypi.org/... failed',
+        tool_environment_error_code: 'download_failed',
+      }))
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    expect(tools.textContent).toContain(`${en.toolDownloadingUv} (5.0 / 20.0 MB)`)
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentFailed.replace('{error}', en.toolErrorDownloadFailed))
+    expect(buttons(en.toolEnvironmentPrepare)).toHaveLength(1)
+  })
+
+  it('ignores a toolchain read that answers after a newer one', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    let answerStale: (value: Toolchain) => void = () => {}
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'missing' }))
+      .mockReturnValueOnce(new Promise<Toolchain>((resolve) => { answerStale = resolve }))
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    await click(en.publishRefresh) // this read stays pending
+    await click(en.publishRefresh) // a newer read answers ready
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+    answerStale(readyToolchain({ tool_environment: 'missing' }))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+    expect(tools.textContent).not.toContain(en.toolEnvironmentMissing)
+  })
+
+  it('keeps polling when a poll read is overtaken by a newer read that fails', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    let answerPoll: (value: Toolchain) => void = () => {}
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'missing' }))
+      .mockReturnValueOnce(new Promise<Toolchain>((resolve) => { answerPoll = resolve }))
+      .mockRejectedValueOnce(new Error('temporarily unavailable'))
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    api.preparePluginToolEnvironment.mockResolvedValue(preparing)
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    await click(en.toolEnvironmentPrepare)
+    await new Promise((resolve) => setTimeout(resolve, 2_300)) // the poll read is pending
+    await click(en.publishRefresh) // a newer read, which fails
+    await settle()
+    answerPoll(readyToolchain({ tool_environment: 'preparing' })) // dropped: overtaken
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentMissing)
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+  }, 10_000)
+
+  it('does not count an overtaken poll failure toward the polling limit', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    let failPoll: (error: Error) => void = () => {}
+    const unavailable = new Error('temporarily unavailable')
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'preparing' }))
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockReturnValueOnce(new Promise<Toolchain>((_, reject) => { failPoll = reject })) // poll 5
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'preparing' })) // Refresh
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    // Four failed polls, and the fifth one is the pending read: 1 load + 5 polls.
+    await vi.waitFor(() => expect(api.getPluginToolchain).toHaveBeenCalledTimes(6), { timeout: 14_000, interval: 20 })
+    await click(en.publishRefresh)
+    expect(api.getPluginToolchain).toHaveBeenCalledTimes(7)
+    await settle()
+    failPoll(unavailable) // overtaken by Refresh: not a fifth failure
+    await settle()
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+  }, 25_000)
+
+  it('polls the toolchain when it loads while the environment is preparing', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'preparing' }))
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    expect(tools.textContent).toContain(en.toolEnvironmentPreparing)
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(api.getPluginToolchain.mock.calls.length).toBeGreaterThanOrEqual(2)
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
   })
 
   it('lists uncommitted files and recent commits on the repository page', async () => {
@@ -1038,14 +1232,61 @@ describe('authoring workbench backed by the server project list', () => {
       expect(guide!.querySelectorAll('.authoring-guide__section').length).toBeGreaterThan(1)
     }
     const repository = page('repository').querySelector('.authoring-guide')!.textContent
-    expect(repository).toContain('git push -u origin main')
+    expect(repository).toContain('git init -b main')
+    expect(repository).toContain('git push -u origin HEAD')
     expect(repository).toContain('n.e.k.o_plugin_hello_world')
     expect(page('release').querySelector('.authoring-guide')!.textContent).toContain('v0.2.0')
     expect(page('verify').querySelector('.authoring-guide')!.textContent).toContain(
       'https://github.com/owner/hello_world/actions'
     )
     // Unfilled placeholders never leak into the text.
-    expect(container.querySelector('.authoring-publish')!.textContent).not.toMatch(/\{(repo|tag|version|branch|pluginId|dir)\}/)
+    expect(container.querySelector('.authoring-publish')!.textContent).not.toMatch(/\{(repo|tag|version|branch|firstPush|pluginId|dirArg)\}/)
+  })
+
+  it('fills the guide commands with the branch the server quoted', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(
+      publishStatus({ repository: { branch: 'feat;$(x)', branch_argument: "'feat;$(x)'" } })
+    )
+    const container = await mount()
+    await openPublish(container)
+    const commands = [...page('repository').querySelectorAll('.authoring-guide-command code')].map(
+      (node) => node.textContent
+    )
+    expect(commands).toContain("git init -b 'feat;$(x)'")
+    // HEAD stands for the branch: its name is never typed.
+    expect(commands).toContain('git push -u origin HEAD')
+    expect(commands).toContain('uv run neko-plugin setup-repo /work/hello_world --upgrade-github-actions')
+    expect(page('repository').querySelector('.authoring-guide')!.textContent).not.toContain('origin feat;$(x)')
+    expect(page('repository').querySelector('.authoring-guide-command__note')).toBeNull()
+  })
+
+  it.each([
+    ['$(calc)', 'PowerShell would run $(calc)'],
+    ['a%PATH%&calc&', 'cmd would expand %PATH% and split at &'],
+  ])('asks to rename what no quoting keeps literal (%s), without its raw value', async (name) => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    // The server sends no argument for a value it cannot quote.
+    api.getPluginProjectPublishStatus.mockResolvedValue(
+      publishStatus({ repository: { branch: name, branch_argument: null }, plugin_dir_argument: null })
+    )
+    const container = await mount()
+    await openPublish(container)
+    const figures = [...page('repository').querySelectorAll('.authoring-guide-command')]
+    const byCommand = (command: string) => figures.find((node) => node.querySelector('code')!.textContent === command)!
+    // A name to rename only exists in a repository, so the note sits on the push.
+    expect(byCommand('git push -u origin HEAD').querySelector('.authoring-guide-command__note')!.textContent).toBe(
+      en.publishGuideBranchUnsafe
+    )
+    expect(byCommand('git init -b main').querySelector('.authoring-guide-command__note')).toBeNull()
+    expect(
+      byCommand('uv run neko-plugin setup-repo "<plugin directory>" --upgrade-github-actions').querySelector(
+        '.authoring-guide-command__note'
+      )!.textContent
+    ).toBe(en.publishGuideDirUnsafe)
+    expect(page('repository').querySelector('.authoring-guide')!.textContent).not.toContain('calc')
   })
 
   it('opens the page a blocker dialog points to', async () => {
@@ -1142,13 +1383,65 @@ describe('authoring workbench backed by the server project list', () => {
     ],
     [
       'the branch has no upstream',
-      publishStatus({ repository: { upstream: null, head_pushed: null } }),
-      'Branch main has no upstream; run git push -u origin main.',
+      // The command comes from the server; HEAD stands for the branch.
+      // Names beside the command are the server-quoted ones.
+      publishStatus({
+        repository: {
+          branch: 'feat;$(x)',
+          branch_argument: "'feat;$(x)'",
+          upstream: null,
+          upstream_argument: null,
+          head_pushed: null,
+          push_command: 'git push -u origin HEAD',
+        },
+      }),
+      "Branch 'feat;$(x)' has no upstream; run git push -u origin HEAD.",
+    ],
+    [
+      'the branch has no upstream and a name no quoting keeps literal',
+      publishStatus({
+        repository: {
+          branch: 'a%PATH%&calc&',
+          branch_argument: null,
+          upstream: null,
+          upstream_argument: null,
+          head_pushed: null,
+          push_command: 'git push -u origin HEAD',
+        },
+      }),
+      'The current branch has no upstream; run git push -u origin HEAD.',
     ],
     [
       'the upstream is not on origin',
-      publishStatus({ repository: { upstream: 'fork/main', head_pushed: false } }),
-      'Branch main tracks fork/main, not origin; run git push -u origin main.',
+      publishStatus({
+        repository: {
+          upstream: 'fork/main',
+          upstream_argument: 'fork/main',
+          head_pushed: false,
+          push_command: 'git push -u origin HEAD',
+        },
+      }),
+      'Branch main tracks fork/main, not origin; run git push -u origin HEAD.',
+    ],
+    [
+      'the upstream is not on origin and has a name no quoting keeps literal',
+      publishStatus({
+        repository: {
+          upstream: 'fork/$(calc)',
+          upstream_argument: null,
+          head_pushed: false,
+          push_command: 'git push -u origin HEAD',
+        },
+      }),
+      'The current branch does not track a branch on origin; run git push -u origin HEAD.',
+    ],
+    [
+      'the origin branch name cannot be quoted',
+      // No command and no raw name to paste.
+      publishStatus({
+        repository: { upstream: 'origin/a%PATH%&calc&', head_pushed: false, push_command: null },
+      }),
+      'HEAD is not pushed to its origin branch, and that branch name cannot be typed safely into a terminal; push to an origin branch with a plain name instead.',
     ],
     [
       'HEAD is detached',
