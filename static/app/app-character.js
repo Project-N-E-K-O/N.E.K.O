@@ -472,11 +472,12 @@
                 // A newer stamped receipt can invalidate the follower's old portrait without reloading the model.
                 if (switchRevision) {
                     if (isChatFollower) S._committedChatScopeRevision = switchRevision;
-                    const revalidateFollowerModel = options.refreshFollowerModel === true
-                        || (isChatFollower && advancedPageRevision);
-                    // A verified change of renderer type is not a duplicate switch.
+                    const queuedModelRecovery = options.refreshFollowerModel === true;
+                    const refreshFollowerTypeOnly = isChatFollower && advancedPageRevision && !queuedModelRecovery;
+                    // Only replay recovery can re-enter the full switch. An idle
+                    // follower has no renderer to reload when revalidating its avatar.
                     const attemptAtRequest = S._switchAttemptCounter;
-                    const reloadOnTypeChange = revalidateFollowerModel ? (currentRevision) => {
+                    const reloadOnTypeChange = queuedModelRecovery ? (currentRevision) => {
                         // Even an unstamped switch to another role can have taken over.
                         if (S._switchAttemptCounter !== attemptAtRequest) return;
                         return handleCatgirlSwitch(newCatgirl, oldCatgirl, {
@@ -484,7 +485,8 @@
                         });
                     } : undefined;
                     window.appChatAvatar?.onCharacterScopeCommitted?.(
-                        newCatgirl, switchRevision, revalidateFollowerModel, undefined, reloadOnTypeChange
+                        newCatgirl, switchRevision, queuedModelRecovery || refreshFollowerTypeOnly,
+                        undefined, reloadOnTypeChange, refreshFollowerTypeOnly
                     );
                 }
                 console.log('[猫娘切换] 已经是当前角色', newCatgirl, '，跳过重复事件（BC + WS 双通道收到同一切换）');
@@ -519,6 +521,7 @@
                 }
             }
             window.appChatAvatarState?.rollbackCharacterSwitch(myAttemptId);
+            if (isChatFollower) window.appChatAvatar?.resumeRestoredFollowerLookup?.();
         };
         // 给延迟 UI 回调用的角色归属守护：handleCatgirlSwitch 完成后挂着的 setTimeout
         // (line 964/1187/1357 那些 300ms ensure-visible 回调）触发时如果用户已切到别的角色，
@@ -2134,7 +2137,9 @@
                 uid: catgirlConfig._reserved?.character_uid || '',
                 name: newCatgirl
             });
-            window.appChatAvatar?.onCharacterScopeCommitted?.(newCatgirl, switchRevision, true);
+            window.appChatAvatar?.onCharacterScopeCommitted?.(
+                newCatgirl, switchRevision, true, undefined, undefined, isChatFollower && !!switchRevision
+            );
             // commit 之后再 dispose 延后保留的旧 MMD 实例（MMD→非 MMD 路径）。
             // commit 前 dispose 会让中途失败的 rollback 没法恢复旧 MMD（容器没渲染 + 实例已销毁）。
             _disposeDeferredMmd();

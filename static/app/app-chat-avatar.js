@@ -1462,14 +1462,14 @@
             if (window.__NEKO_MULTI_WINDOW__ === true && captureIdentity && cacheKey.endsWith(':')) {
                 // A cold IPC window can already have a committed revision but still lack the model path.
                 const bootstrapIdentity = captureIdentity;
-                const modelType = getCurrentModelType();
+                const bootstrapAttempt = S._switchAttemptCounter;
                 const signal = window.AbortSignal?.timeout?.(5000);
                 await mod.onCharacterScopeCommitted(bootstrapIdentity.name, bootstrapIdentity.revision, true, signal);
                 cacheKey = getCurrentModelCacheKey();
                 captureIdentity = getFollowerPreviewIdentity(cacheKey);
                 if (token !== activeCaptureToken || captureRevision !== cardDropModelRevision ||
                     captureIdentity?.name !== bootstrapIdentity.name || captureIdentity.revision !== bootstrapIdentity.revision ||
-                    getCurrentModelType() !== modelType) return;
+                    S._switchAttemptCounter !== bootstrapAttempt) return;
                 if (!isCaptureRoleCurrent(captureIdentity)) {
                     throw new Error(translateLabel('chat.avatarPreviewUnavailable', '头像预览功能尚未就绪。'));
                 }
@@ -1917,7 +1917,8 @@
 
     // Observe the character commit, not the early configuration/revision assignment.
     // The Pet and its follower can finish the same switch in either order.
-    mod.onCharacterScopeCommitted = function (name, revision, refreshFollowerModel = false, signal, onFollowerModelTypeChanged) {
+    mod.onCharacterScopeCommitted = function (name, revision, refreshFollowerModel = false, signal,
+        onFollowerModelTypeChanged, refreshFollowerTypeOnly = false) {
         const config = window.lanlan_config;
         if (!name || name !== config?.lanlan_name) return;
         if (isCardDropIdentityFollowerWindow() && (refreshFollowerModel ||
@@ -1930,14 +1931,17 @@
             const previous = followerCommittedModel;
             const type = getCurrentModelType();
             const samePendingModel = previous?.name === name && previous.type === type && !previous.key;
+            const attempt = S._switchAttemptCounter || 0;
             if (samePendingModel && previous.revision === revision && previous.lookup) {
                 if (onFollowerModelTypeChanged) previous.onTypeChange = onFollowerModelTypeChanged;
+                if (refreshFollowerTypeOnly) previous.typeOnlyAttempt = attempt;
                 return waitForFollowerModelLookup(previous.lookup, signal);
             }
             // A newer stamped receipt for the same role can supersede the request, not its recovery intent.
-            const onTypeChange = onFollowerModelTypeChanged
-                || (samePendingModel && revision > 0 && revision >= previous.revision ? previous.onTypeChange : undefined);
-            const model = {name, revision, type, key: '', onTypeChange};
+            const carryIntent = samePendingModel && revision > 0 && revision >= previous.revision;
+            const onTypeChange = onFollowerModelTypeChanged || (carryIntent ? previous.onTypeChange : undefined);
+            const typeOnlyAttempt = refreshFollowerTypeOnly ? attempt : (carryIntent ? previous.typeOnlyAttempt : undefined);
+            const model = {name, revision, type, key: '', onTypeChange, typeOnlyAttempt};
             followerCommittedModel = model;
             const lookupSignal = window.AbortSignal?.timeout?.(5000);
             model.lookup = fetch('/api/config/page_config?lanlan_name=' + encodeURIComponent(name), {
@@ -1945,24 +1949,35 @@
             })
                 .then(response => response.ok ? response.json() : null)
                 .then(data => {
+                    const currentConfig = window.lanlan_config;
                     if (!data?.success || data.lanlan_name !== name || model !== followerCommittedModel ||
-                        window.lanlan_config?.lanlan_name !== name || getCurrentModelType() !== model.type ||
-                        window.lanlan_config.switch_revision !== observedRevision) return;
+                        currentConfig?.lanlan_name !== name || getCurrentModelType() !== model.type ||
+                        currentConfig.switch_revision !== observedRevision) return;
                     const reportedType = String(data.model_type || '').toLowerCase();
+                    const subType = String(data.live3d_sub_type || '').toLowerCase();
                     const hasValidType = ['live2d', 'vrm', 'mmd', 'pngtuber'].includes(reportedType)
-                        || (reportedType === 'live3d' && ['vrm', 'mmd'].includes(String(data.live3d_sub_type || '').toLowerCase()));
-                    if (modelTypeFromConfig(data) !== model.type) {
+                        || (reportedType === 'live3d' && ['vrm', 'mmd'].includes(subType));
+                    const resolvedType = modelTypeFromConfig(data);
+                    const typeChanged = resolvedType !== model.type;
+                    if (typeChanged) {
                         // Recover only from a verified, current response with a real type change.
                         if (!hasValidType) return;
                         const recover = model.onTypeChange;
                         model.onTypeChange = undefined;
-                        return recover?.(revision);
+                        if (recover) return recover(revision);
+                        // An unstamped role switch can already be under way without changing the page revision.
+                        if (model.typeOnlyAttempt !== (S._switchAttemptCounter || 0)) return;
                     }
                     const path = typeof data.model_path === 'string' ? data.model_path.trim() : '';
-                    const key = model.type === 'pngtuber' ? pngtuberCacheKey(data.pngtuber)
-                        : model.type === 'vrm' ? vrmCacheKey(path) : model.type + ':' + path;
+                    const key = resolvedType === 'pngtuber' ? pngtuberCacheKey(data.pngtuber)
+                        : resolvedType === 'vrm' ? vrmCacheKey(path) : resolvedType + ':' + path;
                     if (key.endsWith(':')) return;
                     const previousDataUrl = mod.getCurrentAvatarDataUrl();
+                    if (typeChanged) {
+                        currentConfig.model_type = reportedType;
+                        currentConfig.live3d_sub_type = reportedType === 'live3d' ? subType : '';
+                        model.type = resolvedType;
+                    }
                     model.key = key;
                     model.onTypeChange = undefined;
                     const dataUrl = mod.getCurrentAvatarDataUrl();
@@ -1984,6 +1999,24 @@
         if (isCommittedBroadcastAvatarScope(scope)) return;
         committedBroadcastAvatarScope = scope;
         window.dispatchEvent(new CustomEvent('neko:avatar-scope-committed', { detail: { ...scope } }));
+    };
+
+    mod.resumeRestoredFollowerLookup = function () {
+        const model = followerCommittedModel;
+        const {lanlan_name: name, switch_revision: revision} = window.lanlan_config || {};
+        const attempt = S._switchAttemptCounter;
+        const needsLookup = () => model && model === followerCommittedModel && !model.key &&
+            model.name === name && model.revision === revision && model.type === getCurrentModelType() &&
+            name === window.lanlan_config?.lanlan_name && revision === window.lanlan_config.switch_revision &&
+            S._switchAttemptCounter === attempt;
+        if (!isCardDropIdentityFollowerWindow() || !needsLookup()) return;
+        // Any prior full-recovery callback belongs to the switch attempt before this rollback.
+        model.onTypeChange = undefined;
+        const refresh = () => mod.onCharacterScopeCommitted(name, revision, true, undefined, undefined, !!revision);
+        const pending = model.lookup;
+        const lookup = refresh();
+        // A response discarded just before the rollback can still be in its final microtask.
+        return pending ? lookup.then(() => { if (needsLookup()) return refresh(); }) : lookup;
     };
 
     mod.getScopedOwnerPreview = function (scope) {
