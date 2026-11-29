@@ -162,9 +162,10 @@ jobs:
     # runner for public repos), so nothing runs under QEMU emulation. The
     # matrix keeps the `platform` key: tag suffixes below are derived from it.
     runs-on: ${{ matrix.runner }}
-    # Normal runs take 4-14 min; the cap leaves room for a cold build cache
-    # while stopping a hung build long before the 6 h default, which would
-    # otherwise hold the concurrency group and queue every later push.
+    # Recent successful runs took 4-14 min (arm64 still under QEMU then). The
+    # cap leaves room for a cold build cache while stopping a hung build long
+    # before the 6 h default, which would otherwise hold the concurrency group
+    # and queue every later push.
     timeout-minutes: 60
     permissions:
       contents: read
@@ -341,9 +342,10 @@ jobs:
     # runner for public repos), so nothing runs under QEMU emulation. The
     # matrix keeps the `platform` key: tag suffixes below are derived from it.
     runs-on: ${{ matrix.runner }}
-    # Normal runs take 4-14 min; the cap leaves room for a cold build cache
-    # while stopping a hung build long before the 6 h default, which would
-    # otherwise hold the concurrency group and queue every later push.
+    # Recent successful runs took 4-14 min (arm64 still under QEMU then). The
+    # cap leaves room for a cold build cache while stopping a hung build long
+    # before the 6 h default, which would otherwise hold the concurrency group
+    # and queue every later push.
     timeout-minutes: 60
     permissions:
       contents: read
