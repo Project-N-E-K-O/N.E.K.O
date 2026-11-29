@@ -59,6 +59,19 @@ function asrSlotShortVendorLabel(vendor) {
     return label.replace(/\s*[（(][^（()）]*[)）]\s*$/, '') || label;
 }
 
+// What the server counts as whitespace: Python's str.isspace(), which its
+// strip() and its URL check use. JS \s and trim() differ on two characters,
+// U+0085 (Python only) and U+FEFF (JS only), so everything the page checks or
+// sends as the slot URL is trimmed and checked with this set instead.
+const SERVER_WHITESPACE = '\\t\\n\\v\\f\\r\\x1c-\\x1f \\x85\\xa0\\u1680\\u2000-\\u200a\\u2028\\u2029\\u202f\\u205f\\u3000';
+const SERVER_TRIM = new RegExp(`^[${SERVER_WHITESPACE}]+|[${SERVER_WHITESPACE}]+$`, 'g');
+const SERVER_REFUSED_URL_CHAR = new RegExp(`[${SERVER_WHITESPACE}\\u0000-\\u001f\\u007f]`);
+
+/** The value as the server's str.strip() leaves it. */
+function trimLikeServer(value) {
+    return String(value || '').replace(SERVER_TRIM, '');
+}
+
 /**
  * The request URL a custom endpoint resolves to, or '' when it is unusable.
  * Mirrors main_logic/asr_client/slot.py normalize_custom_asr_url: an absolute
@@ -66,10 +79,10 @@ function asrSlotShortVendorLabel(vendor) {
  * /v1/audio/transcriptions, a /v1-style path gets /audio/transcriptions.
  */
 function normalizeCustomAsrUrl(rawUrl) {
-    const url = String(rawUrl || '').trim();
+    const url = trimLikeServer(rawUrl);
     // Like the server: whitespace and ASCII control characters (NUL, DEL...)
     // are refused, although URL() would quietly percent-encode them.
-    if (!url || /[\s\u0000-\u001f\u007f]/.test(url)) return '';
+    if (!url || SERVER_REFUSED_URL_CHAR.test(url)) return '';
     // URL() accepts "http:///v1" (host "v1") and an empty port; check the
     // authority by hand first so the result matches the server.
     const authority = /^https?:\/\/(?:[^/?#@]*@)?(\[[^\]/?#]+\]|[^/?#:@[\]]+)(?::(\d*))?(?=[/?#]|$)/i.exec(url);
@@ -100,7 +113,7 @@ function normalizeCustomAsrUrl(rawUrl) {
 // one trailing dot on a DNS name is the same host (only one: "host.." is not).
 function asrEndpointIdentity(rawUrl) {
     const normalized = normalizeCustomAsrUrl(rawUrl);
-    if (!normalized) return String(rawUrl || '').trim();
+    if (!normalized) return trimLikeServer(rawUrl);
     const parts = new URL(normalized);
     const userinfo = parts.username
         ? `${parts.username}${parts.password ? ':' + parts.password : ''}@`
@@ -291,7 +304,8 @@ function asrSlotSettingsPayload() {
     const read = id => {
         const value = asrSlotElement(id).value;
         // Unknown providers (metadata missing) round-trip verbatim.
-        return known ? value.trim() : value;
+        if (!known) return value;
+        return id === 'asrModelUrl' ? trimLikeServer(value) : value.trim();
     };
     return {
         asrModelProvider: vendor,
@@ -308,10 +322,12 @@ function asrSlotSettingsPayload() {
  * Whether this save leaves the slot able to run. With the master switch off
  * the slot does not run and its card is hidden, so the server does not check
  * that it could run either (main_routers/config_router/core_config.py).
+ * A page without the switch saves it off (saveApiKey sends false), so it
+ * reads as off here too.
  */
 function asrSlotRunsAfterSave() {
     const toggle = document.getElementById('enableCustomApi');
-    return !toggle || !!toggle.checked;
+    return !!(toggle && toggle.checked);
 }
 
 /** A localized reason the server would reject the slot, or null. */
@@ -329,7 +345,7 @@ function validateAsrSlotSettings() {
     const key = getRealKey(asrSlotElement('asrModelApiKey'));
     // An unchanged address (even an empty or half-filled draft) keeps the key
     // where it was; the server compares the same way, without blanks.
-    const urlUnchanged = url.trim() === String(_asrSlotSaved.url || '').trim();
+    const urlUnchanged = trimLikeServer(url) === trimLikeServer(_asrSlotSaved.url);
     if (isMaskedAsrKey(key) && !urlUnchanged && !sameAsrEndpoint(_asrSlotSaved.url, url)) {
         return asrSlotText(
             'api.asrSlot.keyRetype',
@@ -353,7 +369,7 @@ function resolveAsrModelPickerRequest() {
     if (vendor === ASR_SLOT_FOLLOW_CORE) return { reason: 'follow' };
     if (vendor === ASR_SLOT_CUSTOM_VENDOR) {
         return buildCustomModelListRequest(
-            asrSlotElement('asrModelUrl').value.trim(),
+            trimLikeServer(asrSlotElement('asrModelUrl').value),
             getRealKey(asrSlotElement('asrModelApiKey')),
             'asr'
         );
@@ -438,7 +454,7 @@ function asrSlotTestRequestBody() {
     const custom = vendor === ASR_SLOT_CUSTOM_VENDOR;
     return {
         provider_key: vendor,
-        url: custom ? asrSlotElement('asrModelUrl').value.trim() : '',
+        url: custom ? trimLikeServer(asrSlotElement('asrModelUrl').value) : '',
         // A masked value means the saved key.
         api_key: custom
             ? getRealKey(asrSlotElement('asrModelApiKey'))

@@ -30,7 +30,7 @@ function selectElement() {
     });
 }
 
-function setup({ restricted = [], book = {}, fetchResult = { success: true }, fetchGate = null } = {}) {
+function setup({ restricted = [], book = {}, fetchResult = { success: true }, fetchGate = null, masterSwitch = true } = {}) {
     const elements = {
         asrModelProvider: selectElement(),
         asrModelUrl: element(), asrModelId: element(), asrModelApiKey: element(),
@@ -38,6 +38,7 @@ function setup({ restricted = [], book = {}, fetchResult = { success: true }, fe
         asrSlotTestBtn: element(), asrSlotTestResult: element(),
         enableCustomApi: element({ checked: true }),
     };
+    if (!masterSwitch) delete elements.enableCustomApi;
     const calls = { keyBookLinks: [], removedLinks: 0, fetches: [], pickerRefreshes: [] };
     const documentListeners = {};
     const context = vm.createContext({
@@ -184,6 +185,13 @@ test('a half-filled custom URL only blocks a save that runs the slot', () => {
     assert.match(env.context.validateAsrSlotSettings(), /Key/);
 });
 
+test('a page without the master switch checks the slot as saveApiKey saves it: off', () => {
+    const env = setup({ masterSwitch: false });
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'custom', asrModelUrl: '', asrModelId: '', asrModelApiKey: '' });
+    env.elements.asrModelUrl.value = '192.168.1.5:8081';
+    assert.equal(env.context.validateAsrSlotSettings(), null);
+});
+
 test('a half-filled draft with its key saves again until its URL changes', () => {
     // Saved with the switch off: the address is not usable yet, but leaving
     // it as it was moves the key nowhere.
@@ -217,6 +225,20 @@ test('an unknown provider named like an Object property is kept as it was saved'
         assert.equal(env.elements.asrModelApiKey.disabled, false, provider);
         assert.deepEqual(plain(env.context.asrSlotSettingsPayload()), saved, provider);
     }
+});
+
+test('a custom URL is trimmed, checked and sent as the server strips it', () => {
+    const env = setup();
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'custom', asrModelUrl: '', asrModelId: '', asrModelApiKey: '' });
+    // U+0085 is whitespace to the server only: trimmed off, the URL is fine.
+    env.elements.asrModelUrl.value = '\u0085http://lan-box:8081/v1\u0085';
+    assert.equal(env.context.validateAsrSlotSettings(), null);
+    assert.equal(env.context.asrSlotSettingsPayload().asrModelUrl, 'http://lan-box:8081/v1');
+    assert.equal(env.context.asrSlotTestRequestBody().url, 'http://lan-box:8081/v1');
+    // U+FEFF is whitespace to JS only: the server keeps it and refuses the URL.
+    env.elements.asrModelUrl.value = '\ufeffhttp://lan-box:8081/v1';
+    assert.match(env.context.validateAsrSlotSettings(), /http/);
+    assert.equal(env.context.asrSlotSettingsPayload().asrModelUrl, '\ufeffhttp://lan-box:8081/v1');
 });
 
 test('a saved provider is matched the way the server reads it', () => {

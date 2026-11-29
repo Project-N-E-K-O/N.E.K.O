@@ -29,7 +29,7 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // 删去喵能力面板已不再使用的 agent.status.noCapability 文案，刷新语言包缓存。
+    // 新增语音识别槽位（API 设置里的卡片和麦克风面板）的文案，刷新语言包缓存。
     const LOCALE_VERSION = '2026-11-29-asr-slot-hint-trim';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {

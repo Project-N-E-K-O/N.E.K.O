@@ -27,10 +27,15 @@ URLS = [
     "http://lan box:8081", "http://lan-box:8081/v 1",
     # Out-of-range IPv4: URL() and httpx both refuse it.
     "http://256.1.1.1:8081",
+    # Whitespace to Python only (U+0085) or to JS only (U+FEFF).
+    "\x85http://lan-box:8081/v1\x85", "http://lan-box:8081/v\x851",
+    "\ufeffhttp://lan-box:8081/v1",
     "http://lan-box:8081/v1\x00", "http://lan-box:8081/v\x7f1", "\x00http://lan-box:8081",
 ]
 SPELLED_DIFFERENTLY = [
     "HTTP://LAN-BOX:8081/v1", "https://asr.example:443/v1", "http://lan-box:/v1",
+    # URL() percent-encodes a non-ASCII path; the server keeps it as typed.
+    "http://lan-box:8081/v\ufeff1",
 ]
 
 _NORMALIZE_SCRIPT = """
@@ -70,6 +75,50 @@ def test_page_and_server_agree_on_custom_asr_urls():
         assert bool(page[url]) == bool(server), (url, page[url], server)
         if url in URLS:
             assert page[url] == server, url
+
+
+_WHITESPACE_SCRIPT = r"""
+const fs = require('node:fs');
+const vm = require('node:vm');
+const context = vm.createContext({ URL, window: {}, document: {} });
+vm.runInContext(fs.readFileSync('static/js/asr_slot_settings.js', 'utf8'), context);
+const jsWhitespace = [];
+for (let code = 0; code <= 0x10ffff; code += 1) {
+    if (code >= 0xd800 && code <= 0xdfff) continue;
+    if (/\s/.test(String.fromCodePoint(code))) jsWhitespace.push(code);
+}
+const urls = __URLS__;
+process.stdout.write(JSON.stringify({
+    jsWhitespace,
+    page: urls.map(url => [context.trimLikeServer(url), context.normalizeCustomAsrUrl(url)]),
+}));
+"""
+
+
+def _page_whitespace(urls: list[str]) -> dict:
+    script = _WHITESPACE_SCRIPT.replace("__URLS__", json.dumps(urls))
+    result = run_node_stdin(_node(), script, cwd=ROOT, capture_output=True, text=True, timeout=60)
+    assert result.returncode == 0, result.stdout + result.stderr
+    return json.loads(result.stdout)
+
+
+def test_page_and_server_agree_on_every_whitespace_character():
+    # Python's isspace() and JS \s disagree on some characters (U+0085 and
+    # U+FEFF today). Whatever either side calls whitespace, the page must trim
+    # it as the server's strip() does -- that trimmed URL is what it sends --
+    # and accept or refuse the URL as the server does. (Only acceptance is
+    # compared: URL() percent-encodes a non-ASCII path the server keeps.)
+    js_whitespace = set(_page_whitespace([])["jsWhitespace"])
+    candidates = sorted(js_whitespace | {code for code in range(0x110000) if chr(code).isspace()})
+    assert {0x85, 0xFEFF} <= set(candidates)
+    base = "http://lan-box:8081/v1"
+    urls = [
+        url for code in candidates
+        for url in (chr(code) + base, base + chr(code), base[:-1] + chr(code) + base[-1])
+    ]
+    for url, (trimmed, page) in zip(urls, _page_whitespace(urls)["page"], strict=True):
+        assert trimmed == url.strip(), repr(url)
+        assert bool(page) == bool(normalize_custom_asr_url(url)), repr(url)
 
 
 def _server_test_error_codes() -> set[str]:
