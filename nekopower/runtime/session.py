@@ -915,8 +915,11 @@ class TaskAgentSession(SessionInbox):
             self.context.fixed_tokens = await self._fixed_tokens()
             self.context.invalidate()
 
-    async def _renew_snapshot(self, reason: str) -> None:
-        """Put the system prompt and the tool definitions together from what there is now, and keep them."""
+    async def _renew_snapshot(self, reason: str) -> bool:
+        """Put the system prompt and the tool definitions together from what there is now, and keep them.
+
+        Returns True when ``system.json`` was written cleanly to disk, False if persisting failed.
+        """
         spec = self.spec
         scoped = {tool.name for tool in self._commission_tools}
         if spec.idle_compaction and reason == REASON_COMPACTED:
@@ -947,10 +950,12 @@ class TaskAgentSession(SessionInbox):
         )
         try:
             await asyncio.to_thread(write_snapshot, self._session_dir, snapshot)
+            return True
         except Exception:  # noqa: BLE001 - the session works without the file
             # Opened again, it finds the snapshot from before or none, and
             # goes on with that or with one put together then.
             logger.warning("the system snapshot of session %s could not be written", self.session_id, exc_info=True)
+            return False
 
     async def _fixed_tokens(self) -> int:
         """Return the size of what every request begins with: the system prompt and the tool definitions."""
@@ -1010,6 +1015,15 @@ class TaskAgentSession(SessionInbox):
                     raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
                     if isinstance(raw, str) and raw.strip():
                         self._file_state.record_restored_path(resolve_path(self._workdir, raw))
+            for message in self.harness.message_list:
+                if (
+                    isinstance(message, CustomMessage)
+                    and message.custom_type == "notice:compaction_reread"
+                    and isinstance(message.details, dict)
+                ):
+                    for raw_path in message.details.get("paths") or ():
+                        if isinstance(raw_path, str) and raw_path.strip():
+                            self._file_state.record_restored_path(resolve_path(self._workdir, raw_path))
 
     # ------------------------------------------------------------------
     # Events and persistence
@@ -1797,8 +1811,8 @@ class TaskAgentSession(SessionInbox):
             raw_space_root = refreshed.get("space_root")
             if isinstance(raw_space_root, str) and raw_space_root:
                 self._space_root = Path(raw_space_root)
-        await self._renew_snapshot(REASON_COMPACTED)
-        if ack_token is not None:
+        snapshot_saved = await self._renew_snapshot(REASON_COMPACTED)
+        if ack_token is not None and snapshot_saved:
             try:
                 await self._host.call(self.session_id, "refresh_space_brief", {"ack_token": ack_token})
             except asyncio.CancelledError:
@@ -1820,7 +1834,12 @@ class TaskAgentSession(SessionInbox):
                 managed_ok = refreshed.get("reread_managed_allowed", True) is True
                 workdir_ok = managed_ok and refreshed.get("reread_workdir_allowed", True) is True
                 outside_ok = managed_ok and refreshed.get("reread_outside_allowed") is True
-            await self._reread_after_compaction(workdir_allowed=workdir_ok, outside_allowed=outside_ok)
+            await self._reread_after_compaction(
+                workdir_allowed=workdir_ok,
+                outside_allowed=outside_ok,
+                filter_supported=refreshed.get("reread_filter_supported") is True,
+                managed_host=managed_host,
+            )
         # Re-arm runtime context so todos, running jobs, active goal, and reply
         # language are re-injected on the next turn after compaction.
         self._context_due = True
@@ -1841,7 +1860,12 @@ class TaskAgentSession(SessionInbox):
         )
 
     async def _reread_after_compaction(
-        self, *, workdir_allowed: bool = True, outside_allowed: bool = False
+        self,
+        *,
+        workdir_allowed: bool = True,
+        outside_allowed: bool = False,
+        filter_supported: bool = False,
+        managed_host: bool = False,
     ) -> None:
         """Re-inject fresh excerpts of recently read files after compaction within strict token caps."""
         if self._file_state is None or (not workdir_allowed and not outside_allowed):
@@ -1902,7 +1926,7 @@ class TaskAgentSession(SessionInbox):
         if overhead >= available:
             return
 
-        def collect() -> str:
+        def plan_candidates() -> list[Path]:
             space_paths: list[Path] = []
             other_paths: list[Path] = []
             for path in recent:
@@ -1924,10 +1948,35 @@ class TaskAgentSession(SessionInbox):
                     continue
                 elif outside_allowed:
                     other_paths.append(resolved)
-            ordered = [*space_paths, *other_paths][:COMPACTION_REREAD_MAX_FILES]
-            if not ordered:
-                return ""
+            return [*space_paths, *other_paths]
+
+        candidates = await asyncio.to_thread(plan_candidates)
+        if not candidates:
+            return
+        if "refresh_space_brief" in self._host.capabilities and (filter_supported or managed_host):
+            try:
+                filtered = await self._host.call(
+                    self.session_id,
+                    "refresh_space_brief",
+                    {"filter_reread_paths": [str(path) for path in candidates]},
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - fail closed when host session-record check cannot run
+                logger.warning("filtering compaction reread paths failed; skipping reread", exc_info=True)
+                return
+            if isinstance(filtered, dict) and isinstance(filtered.get("allowed_paths"), list):
+                allowed_set = {os.path.normcase(str(item)) for item in filtered["allowed_paths"] if isinstance(item, str)}
+                candidates = [path for path in candidates if os.path.normcase(str(path)) in allowed_set]
+            elif filter_supported:
+                return
+        ordered = candidates[:COMPACTION_REREAD_MAX_FILES]
+        if not ordered:
+            return
+
+        def collect() -> tuple[str, list[str]]:
             blocks: list[str] = []
+            reread_paths: list[str] = []
             used = overhead
             max_read_bytes = 262_144
             for path in ordered:
@@ -1978,19 +2027,28 @@ class TaskAgentSession(SessionInbox):
                 if used + cost > available:
                     continue
                 blocks.append(block)
+                reread_paths.append(str(path))
                 used += cost
                 if whole_file:
                     file_state.record_read(path, raw=raw, stat_result=st, is_partial=truncated)
                 # For files larger than max_read_bytes, preserve the prior snapshot
                 # rather than triggering a full-file hash scan on disk.
             if not blocks:
-                return ""
-            return "\n\n".join([space_texts.COMPACTION_REREAD_HEADER, *blocks, space_texts.COMPACTION_REREAD_FOOTER])
+                return "", []
+            return (
+                "\n\n".join([space_texts.COMPACTION_REREAD_HEADER, *blocks, space_texts.COMPACTION_REREAD_FOOTER]),
+                reread_paths,
+            )
 
-        text = await asyncio.to_thread(collect)
+        text, reread_paths = await asyncio.to_thread(collect)
         if not text:
             return
-        message = CustomMessage(custom_type="notice:compaction_reread", content=text, display=False)
+        message = CustomMessage(
+            custom_type="notice:compaction_reread",
+            content=text,
+            display=False,
+            details={"paths": reread_paths} if reread_paths else None,
+        )
         self.harness.message_list.append(message)
         self._record(message)
         self.context.invalidate()

@@ -315,6 +315,7 @@ class NekoPowerHost:
             forget_dsh_session=self.dsh.forget_session,
             reap_work_dirs=self.storage.reap_work_dirs,
             reap_worktrees=self.storage.reap_worktrees,
+            is_tainted=self.task_agents.is_commission_tainted,
         )
         self.storage.attach_space_keeper(self.space_keeper)
         self.ledger.subscribe(self.space_keeper.watch)
@@ -2008,9 +2009,17 @@ class NekoPowerHost:
                 return False
             if still_wanted is not None and not still_wanted():
                 return False
-            if not manual and not self._cron_enabled():
+            if not self._cron_enabled():
                 return False
-            if not manual and self.cron.in_resume_buffer():
+            if manual:
+                if not self.ledger.cron_exists_cached(job.id):
+                    return False
+                return True
+            if self.cron.in_resume_buffer():
+                return False
+            if not self.ledger.cron_claim_live(
+                job.id, job.claim_token, job.schedule_revision, float(self.cron._clock())
+            ):
                 return False
             return True
 
@@ -2027,9 +2036,10 @@ class NekoPowerHost:
         if job.session_id:
             session = await self.ledger.get_session(job.session_id)
             if session is not None and await self.ledger.session_alive(session):
-                target_session_id = session.id
-                if target_project is None:
-                    target_project = session.project
+                if target_project is None or target_project == session.project:
+                    target_session_id = session.id
+                    if target_project is None:
+                        target_project = session.project
         if not wanted():
             return None
         lanlan_name = job.lanlan_name or "default"

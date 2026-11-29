@@ -808,8 +808,12 @@ def build_console_router(
         return {"success": True, "removed": notes.get("removed", [])}
 
     @router.delete("/space/removed")
-    async def unremove_note(title: str = "", project: str | None = None) -> dict[str, Any]:
+    async def unremove_note(
+        title: str = "", project: str | None = None, archive_year: str | None = None
+    ) -> dict[str, Any]:
         """Remove a title from the removed-entry blacklist so future lessons can be filed again."""
+        if archive_year is not None and str(archive_year).strip():
+            raise _refuse(400, "space_refused")
         clean_title = str(title or "").strip()
         if not clean_title:
             raise _refuse(400, "bad_text", field="title")
@@ -1716,7 +1720,13 @@ def build_console_router(
         no_expiry = body.get("no_expiry", False)
         if not isinstance(no_expiry, bool):
             raise _refuse(400, "bad_flag", field="no_expiry")
-        delivery = str(body.get("delivery") or "passive")
+        if "delivery" not in body or body["delivery"] is None:
+            delivery = "passive"
+        else:
+            raw_delivery = body["delivery"]
+            if not isinstance(raw_delivery, str):
+                raise _refuse(400, "bad_delivery")
+            delivery = raw_delivery.strip()
         project_raw = body.get("project")
         project = scope(project_raw)[0] if project_raw is not None else None
         session_id = text_of(body, "session_id")
@@ -1749,7 +1759,12 @@ def build_console_router(
             code = str(exc)
             if code == "too_many_jobs":
                 raise _refuse(409, "too_many_jobs") from None
-            raise _refuse(400, code if code in ("bad_name", "bad_prompt", "bad_delivery", "expires_before_next_run") else "bad_cron_job") from None
+            raise _refuse(
+                400,
+                code
+                if code in ("bad_name", "bad_prompt", "bad_delivery", "expires_before_next_run", "session_project_mismatch")
+                else "bad_cron_job",
+            ) from None
         return {"success": True, "job": job.to_json()}
 
     @router.patch("/cron/jobs/{job_id}")
@@ -1784,7 +1799,10 @@ def build_console_router(
             raise _refuse(400, "bad_schedule", message=str(exc)) from None
         except ValueError as exc:
             code = str(exc)
-            raise _refuse(400, code if code in ("bad_name", "bad_prompt", "bad_delivery") else "bad_cron_job") from None
+            raise _refuse(
+                400,
+                code if code in ("bad_name", "bad_prompt", "bad_delivery", "session_project_mismatch") else "bad_cron_job",
+            ) from None
         if job is None:
             raise _refuse(404, "no_cron_job")
         return {"success": True, "job": job.to_json()}

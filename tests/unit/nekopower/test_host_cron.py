@@ -497,6 +497,7 @@ async def test_cron_in_flight_dispatch_cancelled_by_stop_all_and_restored(tmp_pa
         return "c-real"
 
     sched = CronScheduler(ledger, slow_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    tick_task: asyncio.Task[Any] | None = None
     try:
         job = await sched.create_job(
             name="Stop-all race", schedule="* * * * *", prompt="Tick", lanlan_name="Lan", jitter_seconds=0.0
@@ -507,11 +508,11 @@ async def test_cron_in_flight_dispatch_cancelled_by_stop_all_and_restored(tmp_pa
         mono[0] += 65.0
 
         tick_task = asyncio.create_task(sched.tick())
-        await started_dispatch.wait()
+        await asyncio.wait_for(started_dispatch.wait(), timeout=5.0)
         # stop-all arrives while dispatch is mid-flight!
         sched.hold()
         allow_finish.set()
-        await tick_task
+        await asyncio.wait_for(tick_task, timeout=5.0)
 
         assert committed == []
         # The interrupted occurrence must stay pending (next_run_at restored), not lost!
@@ -523,6 +524,11 @@ async def test_cron_in_flight_dispatch_cancelled_by_stop_all_and_restored(tmp_pa
         await sched.tick()
         assert committed == [job.id]
     finally:
+        allow_finish.set()
+        if tick_task is not None and not tick_task.done():
+            tick_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await tick_task
         await sched.close()
         await ledger.close()
 
@@ -536,6 +542,8 @@ async def test_host_dispatch_cron_job_cancels_commission_when_stop_all_mid_submi
         task_agent_model=fake_model,
         decision_llm=FakeDecisionLLM(),
     )
+    dispatch_task: asyncio.Task[Any] | None = None
+    release_submit = asyncio.Event()
     try:
         job = await host.create_cron_job(
             name="Host stop-all race",
@@ -545,7 +553,6 @@ async def test_host_dispatch_cron_job_cancels_commission_when_stop_all_mid_submi
             jitter_seconds=0.0,
         )
         entered_submit = asyncio.Event()
-        release_submit = asyncio.Event()
         orig_submit = host.task_agents.submit
 
         async def paused_submit(commission: Any, **kwargs: Any) -> bool:
@@ -558,15 +565,20 @@ async def test_host_dispatch_cron_job_cancels_commission_when_stop_all_mid_submi
         dispatch_task = asyncio.create_task(
             host._dispatch_cron_job(job, 0, False, still_wanted=lambda: not host.cron.holding)
         )
-        await entered_submit.wait()
+        await asyncio.wait_for(entered_submit.wait(), timeout=5.0)
         async with host.stopping_everything():
             release_submit.set()
-            cid = await dispatch_task
+            cid = await asyncio.wait_for(dispatch_task, timeout=5.0)
         assert cid is None
         assert llm.requests == []
         all_comms = await host.ledger.select(limit=10)
         assert len(all_comms) == 1 and all_comms[0].status == "cancelled"
     finally:
+        release_submit.set()
+        if dispatch_task is not None and not dispatch_task.done():
+            dispatch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await dispatch_task
         await host.shutdown()
 
 
@@ -590,6 +602,7 @@ async def test_cron_shutdown_cancellation_does_not_restore_already_advanced_due_
         ledger, blocking_dispatch_after_handoff, clock=lambda: wall[0], monotonic=lambda: mono[0]
     )
     sched.kick = lambda: None  # type: ignore[method-assign]
+    tick_task: asyncio.Task[Any] | None = None
     try:
         job = await sched.create_job(
             name="Shutdown cancel after handoff",
@@ -604,7 +617,7 @@ async def test_cron_shutdown_cancellation_does_not_restore_already_advanced_due_
         mono[0] += 65.0
 
         tick_task = asyncio.create_task(sched.tick())
-        await in_dispatch.wait()
+        await asyncio.wait_for(in_dispatch.wait(), timeout=5.0)
         # Once work has crossed the handoff boundary, cancellation must NOT restore the old due time.
         tick_task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -614,6 +627,10 @@ async def test_cron_shutdown_cancellation_does_not_restore_already_advanced_due_
         assert after is not None and after.next_run_at is not None and after.next_run_at > wall[0]
         assert after.next_run_at != original_due
     finally:
+        if tick_task is not None and not tick_task.done():
+            tick_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await tick_task
         await sched.close()
         await ledger.close()
 
@@ -634,6 +651,7 @@ async def test_cron_shutdown_cancellation_before_handoff_restores_one_shot_job(t
     host.cron._clock = lambda: wall[0]
     host.cron._mono = lambda: mono[0]
     host.cron.kick = lambda: None  # type: ignore[method-assign]
+    tick_task: asyncio.Task[Any] | None = None
     try:
         due_at = wall[0] + 60.0
         one_shot = await host.create_cron_job(
@@ -656,7 +674,7 @@ async def test_cron_shutdown_cancellation_before_handoff_restores_one_shot_job(t
         mono[0] += 65.0
 
         tick_task = asyncio.create_task(host.cron.tick())
-        await in_get_session.wait()
+        await asyncio.wait_for(in_get_session.wait(), timeout=5.0)
         # Cancel during get_session (before commission creation / handoff) -> one-shot job MUST be restored!
         tick_task.cancel()
         with pytest.raises(asyncio.CancelledError):
@@ -666,6 +684,10 @@ async def test_cron_shutdown_cancellation_before_handoff_restores_one_shot_job(t
         assert restored is not None and restored.enabled is True and restored.next_run_at == due_at
         assert await host.ledger.select(limit=10) == []
     finally:
+        if tick_task is not None and not tick_task.done():
+            tick_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await tick_task
         await host.shutdown()
 
 
@@ -1207,9 +1229,18 @@ async def test_cron_post_claim_sleep_buffer_restores_and_expiry_in_tx_skips_inse
         assert restored is not None and restored.enabled is True and restored.next_run_at == due_at
         assert restored.claim_token is None
 
-        # Expiry checked inside the ledger transaction prevents inserting any commission row.
+        # Expiry checked inside the ledger transaction prevents inserting any commission row even when wanted=True.
+        exp_job = await sched.create_job(
+            name="Tx expiry check",
+            schedule=str(wall[0] + 30.0),
+            prompt="Nope",
+            lanlan_name="Lan",
+            recurring=False,
+            expires_at=wall[0] + 60.0,
+        )
         expired_comm = await ledger.create_if_wanted(
-            wanted=lambda: False,
+            wanted=lambda: True,
+            cron_claim_check=(exp_job.id, exp_job.claim_token, exp_job.schedule_revision, lambda: wall[0] + 60.0),
             lanlan_name="Lan",
             title="Expired in tx",
             dispatch_text="Nope",
@@ -1325,3 +1356,179 @@ async def test_cron_round4_disable_then_reschedule_jitter_renewal_and_real_dispa
         await wait_status(host, res_ok, "done")
     finally:
         await host.shutdown()
+
+
+async def test_cron_round5_dow_7_7_non_ascii_digits_run_now_switches_and_claim_lifecycle(tmp_path):
+    # 1. 7-7 matches Sunday only ({0}); FRI-SUN still wraps; superscript digits raise CronExpressionError.
+    assert parse_cron("0 9 * * 7-7").dows == frozenset({0})
+    assert parse_cron("0 9 * * FRI-SUN").dows == frozenset({5, 6, 0})
+    with pytest.raises(CronExpressionError):
+        parse_cron("² * * * *")
+    with pytest.raises(CronExpressionError):
+        parse_cron("*/² * * * *")
+
+    # 2. run_now respects enabled switch + disabling a claimed job mid-launch aborts runtime start.
+    enabled_flag = [True]
+    llm = ScriptedLLM([[call("report", {"status": "ready", "summary": "ran"}), finish("tool_calls")]])
+    host = make_host(
+        tmp_path / "r5_host",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+        enabled=lambda: enabled_flag[0],
+    )
+    host.cron.kick = lambda: None  # type: ignore[method-assign]
+    dispatch_task: asyncio.Task[Any] | None = None
+    release_submit = asyncio.Event()
+    try:
+        j = await host.create_cron_job(
+            name="Switch check",
+            schedule="* * * * *",
+            prompt="Ping",
+            lanlan_name="Lan",
+            jitter_seconds=0.0,
+        )
+        enabled_flag[0] = False
+        skipped = await host.run_cron_job_now(j.id)
+        assert skipped is not None and skipped["status"] == "skipped" and skipped["commission_id"] is None
+        assert await host.ledger.select(limit=10) == []
+
+        # Disabling job after create_if_wanted() returns prevents runtime start (Greptile P1).
+        enabled_flag[0] = True
+        entered_submit = asyncio.Event()
+        orig_submit = host.task_agents.submit
+
+        async def pause_submit(commission: Any, **kwargs: Any) -> bool:
+            entered_submit.set()
+            await release_submit.wait()
+            return await orig_submit(commission, **kwargs)
+
+        host.task_agents.submit = pause_submit  # type: ignore[method-assign]
+        dispatch_task = asyncio.create_task(host._dispatch_cron_job(j, 0, False))
+        await asyncio.wait_for(entered_submit.wait(), timeout=5.0)
+        await host.update_cron_job(j.id, enabled=False)
+        release_submit.set()
+        res = await asyncio.wait_for(dispatch_task, timeout=5.0)
+        assert res is None
+        assert llm.requests == []
+
+        # Session/project scope validation rejects mismatched project and derives project when unset.
+        sess = await host.ledger.create_session(name="alpha-s", lanlan_name="Lan", kind="project", project="alpha")
+        with pytest.raises(ValueError, match="session_project_mismatch"):
+            await host.create_cron_job(
+                name="Bad scope",
+                schedule="0 * * * *",
+                prompt="Check",
+                lanlan_name="Lan",
+                project="beta",
+                session_id=sess.id,
+            )
+        derived = await host.create_cron_job(
+            name="Derived scope",
+            schedule="0 * * * *",
+            prompt="Check",
+            lanlan_name="Lan",
+            session_id=sess.id,
+        )
+        assert derived.project == "alpha"
+    finally:
+        release_submit.set()
+        if dispatch_task is not None and not dispatch_task.done():
+            dispatch_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await dispatch_task
+        await host.shutdown()
+
+    # 3. Shortening/extending expires_at on claimed recurring jobs preserves active claim semantics (#8 & #9),
+    #    and cancellation during post-dispatch cron_get restores unhanded-over one-shot job (#10).
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    ledger = Ledger(tmp_path / "r5_exp.db", clock=lambda: wall[0])
+    in_dispatch = asyncio.Event()
+    allow_finish = asyncio.Event()
+
+    async def hold_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str | None:
+        del job, missed, manual, still_wanted
+        in_dispatch.set()
+        await allow_finish.wait()
+        return None
+
+    sched = CronScheduler(ledger, hold_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched.kick = lambda: None  # type: ignore[method-assign]
+    t1: asyncio.Task[Any] | None = None
+    t2: asyncio.Task[Any] | None = None
+    t3: asyncio.Task[Any] | None = None
+    try:
+        # Case #8: shorten expires_at from 12:00 to 10:30 while 10:00 run is claimed (next_run_at=11:00).
+        j8 = await sched.create_job(
+            name="Shorten expiry",
+            schedule="0 * * * *",
+            prompt="Hourly",
+            lanlan_name="Lan",
+            jitter_seconds=0.0,
+            expires_at=wall[0] + 7200.0,
+        )
+        # Advance to 11:00:05 so first fire (11:00) is claimed and next_run_at becomes 12:00... make expires 13:00 first.
+        await sched.update_job(j8.id, expires_at=wall[0] + 10800.0)
+        wall[0] += 3605.0  # 11:00:05
+        mono[0] += 3605.0
+        t1 = asyncio.create_task(sched.tick())
+        await asyncio.wait_for(in_dispatch.wait(), timeout=5.0)
+        claimed8 = await sched.get_job(j8.id)
+        assert claimed8 is not None and claimed8.claim_token is not None
+        # Shorten expiry to 11:30 (still future relative to 11:00:05, before 12:00 next_run_at).
+        shortened = await sched.update_job(j8.id, expires_at=wall[0] + 1800.0)
+        assert shortened is not None
+        assert shortened.claim_token == claimed8.claim_token
+        assert shortened.schedule_revision == claimed8.schedule_revision
+        assert shortened.enabled is False and shortened.next_run_at is None
+        # Case #9: now extend expiry to 13:00 -> restores 12:00 next_run_at AND still keeps active claim_token!
+        extended = await sched.update_job(j8.id, expires_at=wall[0] + 7200.0)
+        assert extended is not None
+        assert extended.claim_token == claimed8.claim_token
+        assert extended.enabled is True and extended.next_run_at is not None
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t1
+
+        # Case #10: cancellation during post-dispatch cron_get restores unhanded-over one-shot job.
+        in_dispatch.clear()
+        allow_finish.set()
+        due10 = wall[0] + 60.0
+        j10 = await sched.create_job(
+            name="Cancel in post-dispatch",
+            schedule=str(due10),
+            prompt="Once",
+            lanlan_name="Lan",
+            recurring=False,
+        )
+        in_post_get = asyncio.Event()
+        orig_get = ledger.cron_get
+
+        async def blocking_get(jid: str) -> Any:
+            if jid == j10.id:
+                in_post_get.set()
+                await asyncio.Future()
+            return await orig_get(jid)
+
+        ledger.cron_get = blocking_get  # type: ignore[method-assign]
+        wall[0] = due10 + 1.0
+        mono[0] += 61.0
+        t3 = asyncio.create_task(sched.tick())
+        await asyncio.wait_for(in_post_get.wait(), timeout=5.0)
+        t3.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t3
+        ledger.cron_get = orig_get  # type: ignore[method-assign]
+        after10 = await sched.get_job(j10.id)
+        assert after10 is not None and after10.enabled is True and after10.next_run_at == due10
+    finally:
+        allow_finish.set()
+        for task in (t1, t2, t3):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        await sched.close()
+        await ledger.close()

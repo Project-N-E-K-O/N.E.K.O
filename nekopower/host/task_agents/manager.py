@@ -37,7 +37,15 @@ from typing import Any
 from nekopower.host import call_audit
 from nekopower.host.capabilities import CapabilityRegistry
 from nekopower.host.execution_audit import ExecutionAudit
-from nekopower.host.ledger import ACTIVE_STATUSES, ENDED_STATUSES, Commission, Ledger, Session, Transition
+from nekopower.host.ledger import (
+    ACTIVE_STATUSES,
+    ENDED_STATUSES,
+    Commission,
+    Ledger,
+    Session,
+    Transition,
+    is_external_taint_tool,
+)
 from nekopower.host.paths import DEFAULT_PROJECT, HostPaths
 from nekopower.host.permissions import DENIED_BY_SETTINGS, PermissionDecision, PermissionGate, SessionActionScope
 from nekopower.host.plugin_runs import PluginRunner
@@ -490,12 +498,18 @@ class TaskAgentManager(
         # Commissions and sessions that ingested external untrusted input (for space taint checks).
         self._tainted_commissions: set[str] = set()
         self._tainted_sessions: set[str] = set()
+        # Session IDs whose space_tainted=1 write failed and should be retried on next boundary.
+        self._unpersisted_tainted_sessions: set[str] = set()
+        # Staged answer taint per commission indexed by sent input number; committed on ``taken``, dropped on refusal.
+        self._pending_input_taint: dict[str, dict[int, str]] = {}
         # In-flight external tool calls per commission (taint is applied on non-error tool_end).
         self._pending_external_calls: dict[str, dict[str, tuple[str, str]]] = {}
         # Active working directory per commission for resolving relative read paths.
         self._session_workdirs: dict[str, str] = {}
         # Space overflow entry keys already prefetched per session to avoid cross-commission repeats.
         self._prefetched_by_session: dict[str, set[str]] = {}
+        # Overflow entry map from each session's active system prompt snapshot (used on snapshot reuse).
+        self._snapshot_overflow_by_session: dict[str, dict[str, set[str]]] = {}
         # Space brief fingerprints and prefetched keys awaiting runtime acceptance of their prompt.
         self._pending_space_fp: dict[str, tuple[int, dict[str, Any]]] = {}
         self._pending_prefetched: dict[str, tuple[int, list[str]]] = {}
@@ -504,6 +518,7 @@ class TaskAgentManager(
         # In-flight read tool calls and authorized space entry paths awaiting successful tool_end.
         self._pending_space_reads: dict[str, dict[str, str]] = {}
         self._authorized_space_reads: dict[str, list[Any]] = {}
+        self._space_read_tasks: set[asyncio.Task[Any]] = set()
         self._events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
         self._closed = False
@@ -881,15 +896,7 @@ class TaskAgentManager(
             tool_name = str(event.get("tool_name") or "")
             raw_args = event.get("args")
             target_name = str(raw_args.get("name") or "") if isinstance(raw_args, dict) else ""
-            if (
-                tool_name in ("web_fetch", "web_search")
-                or tool_name.startswith(("browser_", "mcp__"))
-                or (
-                    tool_name == "capability_call"
-                    and target_name
-                    and not target_name.startswith(("enable_capability", "capability_search", "desktop_"))
-                )
-            ):
+            if is_external_taint_tool(tool_name, target_name):
                 call_id = str(event.get("tool_call_id") or "")
                 self._pending_external_calls.setdefault(commission_id, {})[call_id] = (
                     tool_name,
@@ -928,13 +935,16 @@ class TaskAgentManager(
     async def _persist_session_taint(self, session_id: str, tainted: bool) -> None:
         try:
             await self._ledger.update_session(session_id, space_tainted=1 if tainted else 0)
+            self._unpersisted_tainted_sessions.discard(session_id)
         except Exception:  # noqa: BLE001 - best-effort persistence; in-memory set stays authoritative
+            if tainted:
+                self._unpersisted_tainted_sessions.add(session_id)
             logger.warning("persisting session taint for %s failed", session_id, exc_info=True)
 
     def _on_runtime_event(self, event: dict[str, Any]) -> None:
         """Enqueue a runtime event after applying synchronous external-source taint tracking."""
         self._track_external_taint(event)
-        self._events.put_nowait(event)
+        self._events.put_nowait({**event, "_taint_tracked": True})
 
     async def _pump_events(self) -> None:
         """Handle runtime events one at a time, in the order they arrived."""
@@ -964,6 +974,8 @@ class TaskAgentManager(
     async def settle(self) -> None:
         """Wait until every event received so far has been handled."""
         await self._events.join()
+        if self._space_read_tasks:
+            await asyncio.gather(*list(self._space_read_tasks), return_exceptions=True)
 
     def _mark(self, then: Callable[[], None] | None = None) -> "asyncio.Future[None] | None":
         """Mark where what the runtimes have said up to now ends; None when nothing handles what they say.
@@ -1945,6 +1957,7 @@ class TaskAgentManager(
                     return False
                 session_path, workdir, begun_in = prepared
                 home = workdir
+                self._session_workdirs[commission_id] = workdir
                 commission = await self._ledger.update(commission.id, workdir=workdir) or commission
             # (A session of one commission may have been made a project's member since it
             # was read, by a commission that came for the same matter: ``Ledger.adopt``. This
@@ -2057,6 +2070,7 @@ class TaskAgentManager(
             documents = "" if not opens_now else await self._repository_documents(workdir, session_path)
             if session.cleared_before:
                 self._prefetched_by_session.pop(session.session_id, None)
+                self._snapshot_overflow_by_session.pop(session.session_id, None)
             reused_snapshot = (
                 begun_in == runtime_name
                 and not session.cleared_before
@@ -2074,13 +2088,18 @@ class TaskAgentManager(
                         # on transient read failure, keep prior marks so the next
                         # reused turn still delivers the notice once readable.
                         space_fp = updates_fp
+                    overflow_for_prefetch = self._snapshot_overflow_by_session.get(session.session_id)
                 else:
                     space_updates, space_fp = "", loaded_space_fp
-                overflow_for_prefetch = (
-                    loaded_space_fp.get("overflowed_by_scope")
-                    if isinstance(loaded_space_fp, dict)
-                    else None
-                )
+                    overflow_for_prefetch = (
+                        loaded_space_fp.get("overflowed_by_scope")
+                        if isinstance(loaded_space_fp, dict)
+                        else None
+                    )
+                    if isinstance(overflow_for_prefetch, dict):
+                        self._snapshot_overflow_by_session[session.session_id] = overflow_for_prefetch
+                    else:
+                        self._snapshot_overflow_by_session.pop(session.session_id, None)
                 space_prefetch, prefetched_keys = (
                     ("", [])
                     if not opens_now
@@ -2595,9 +2614,10 @@ class TaskAgentManager(
                     and all(part.recipient == owner for part in texts if isinstance(part, _Unsaid))
                 ):
                     record.status = "running"  # The runtime's taken or refusal event settles the row.
-                    session.answer_receipts[session.sent + 1] = (record, texts[0] if steer else None)
+                    input_num = session.sent + 1
+                    session.answer_receipts[input_num] = (record, texts[0] if steer else None)
                     if has_tainted:
-                        self._mark_tainted(owner, session.session_id)
+                        self._pending_input_taint.setdefault(owner, {})[input_num] = session.session_id
                     return "\n\n".join(texts)
                 record.status = "denied"
                 if not decision.allow and decision.reason != DENIED_BY_SETTINGS:
@@ -2675,7 +2695,10 @@ class TaskAgentManager(
                 await getattr(runtime, command)(session.session_id, text, serial=serial, **said)
         except BaseException:
             # By its own number: another text may have been sent meanwhile.
-            failed = session.answer_receipts.pop(session.numbered.get(serial), None)
+            failed_num = session.numbered.get(serial)
+            failed = session.answer_receipts.pop(failed_num, None)
+            if failed_num is not None:
+                self._withdraw_pending_space(session.commission_id, failed_num)
             _withdraw(session, serial)
             if opening:
                 session.opening_sent = False
@@ -2765,6 +2788,7 @@ class TaskAgentManager(
         self._pending_space_fp.pop(commission_id, None)
         self._pending_prefetched.pop(commission_id, None)
         self._pending_compaction_fp.pop(commission_id, None)
+        self._pending_input_taint.pop(commission_id, None)
         self._pending_external_calls.pop(commission_id, None)
         self._pending_space_reads.pop(commission_id, None)
         self._authorized_space_reads.pop(commission_id, None)
@@ -2773,6 +2797,8 @@ class TaskAgentManager(
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)
         if session_id and not self._closed:
+            if session_id in self._unpersisted_tainted_sessions:
+                self._spawn(self._persist_session_taint(session_id, True))
             self._spawn(self._settle_hold(session_id))
 
     async def _settle_hold(self, session_id: str) -> None:
@@ -2867,6 +2893,7 @@ class TaskAgentManager(
             self._side_said.pop(commission.id, None)
         if commission.status in ("done", "cancelled"):
             self._tainted_commissions.discard(commission.id)
+            self._pending_input_taint.pop(commission.id, None)
             self._pending_external_calls.pop(commission.id, None)
             self._pending_compaction_fp.pop(commission.id, None)
             self._pending_space_reads.pop(commission.id, None)
@@ -3070,7 +3097,7 @@ class TaskAgentManager(
 
         compact: dict[str, Any] = {}
         for key, value in event.items():
-            if key in ("type", "session_id"):
+            if key in ("type", "session_id", "_taint_tracked"):
                 continue
             if isinstance(value, (dict, list)):
                 dumped = json.dumps(value, ensure_ascii=False, default=str)
@@ -3146,7 +3173,7 @@ class TaskAgentManager(
             if refused_answer is not None:
                 self._settle_call_soon(refused_answer[0], "failed")
             self._copies_dropped(session)
-        if kind in ("tool_start", "tool_end"):
+        if kind in ("tool_start", "tool_end") and not event.get("_taint_tracked"):
             self._track_external_taint(event)
         if kind == "tool_start":
             tool_name = str(event.get("tool_name") or "")
@@ -3162,20 +3189,18 @@ class TaskAgentManager(
                 pending_reads = self._pending_space_reads.get(session.commission_id)
                 call_id = str(event.get("tool_call_id") or "")
                 raw_read_path = pending_reads.pop(call_id, None) if pending_reads is not None else None
-                if raw_read_path is None and pending_reads:
-                    _, raw_read_path = pending_reads.popitem()
                 if pending_reads is not None and not pending_reads:
                     self._pending_space_reads.pop(session.commission_id, None)
-                auth_paths = self._authorized_space_reads.get(session.commission_id)
-                resolved_read_path: str | None = None
-                expected_read_token: Any = None
-                resolved_raw_path: str | None = raw_read_path
-                if raw_read_path and not os.path.isabs(raw_read_path):
-                    workdir = self._session_workdirs.get(session.commission_id)
-                    if workdir:
-                        resolved_raw_path = os.path.join(workdir, raw_read_path)
-                if auth_paths:
-                    if resolved_raw_path:
+                if raw_read_path is not None:
+                    auth_paths = self._authorized_space_reads.get(session.commission_id)
+                    resolved_read_path: str | None = None
+                    expected_read_token: Any = None
+                    resolved_raw_path: str = raw_read_path
+                    if not os.path.isabs(raw_read_path):
+                        workdir = self._session_workdirs.get(session.commission_id)
+                        if workdir:
+                            resolved_raw_path = os.path.join(workdir, raw_read_path)
+                    if auth_paths:
                         raw_norm = os.path.normcase(os.path.normpath(resolved_raw_path))
                         for idx, cand in enumerate(auth_paths):
                             cand_path, cand_token = cand if isinstance(cand, tuple) else (cand, None)
@@ -3184,17 +3209,16 @@ class TaskAgentManager(
                                 resolved_read_path = cand_path
                                 expected_read_token = cand_token
                                 break
-                    else:
-                        popped = auth_paths.pop(0)
-                        resolved_read_path, expected_read_token = popped if isinstance(popped, tuple) else (popped, None)
-                    if not auth_paths:
-                        self._authorized_space_reads.pop(session.commission_id, None)
-                if not event.get("is_error"):
-                    candidate_path = resolved_read_path or resolved_raw_path
-                    if candidate_path and await self._space.contains(candidate_path):
-                        await self._space.record_read(
-                            candidate_path, session.commission_id, expected_token=expected_read_token
-                        )
+                        if not auth_paths:
+                            self._authorized_space_reads.pop(session.commission_id, None)
+                    if not event.get("is_error") and not self._closed:
+                        candidate_path = resolved_read_path or resolved_raw_path
+                        if candidate_path:
+                            read_task = self._spawn(
+                                self._record_space_read(candidate_path, session.commission_id, expected_read_token)
+                            )
+                            self._space_read_tasks.add(read_task)
+                            read_task.add_done_callback(self._space_read_tasks.discard)
             if session.control_calls:
                 self._finish_control_event(session, event)
         if session.untaken_answer is not None and _shows_work_taken(event, session.sent):
@@ -3303,8 +3327,23 @@ class TaskAgentManager(
             self._idle_compact_failures.pop(session.session_id, None)
             await self._ledger.update_session(session.session_id, compacted_at=self._ledger._clock())
 
+    async def _record_space_read(self, candidate_path: str, commission_id: str, expected_token: Any) -> None:
+        """Record best-effort space entry read telemetry off the event pump with a strict timeout."""
+        if self._space is None:
+            return
+        try:
+            if await asyncio.wait_for(self._space.contains(candidate_path), timeout=5.0):
+                await asyncio.wait_for(
+                    self._space.record_read(candidate_path, commission_id, expected_token=expected_token),
+                    timeout=5.0,
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - best-effort telemetry never breaks event handling
+            logger.debug("recording space read telemetry for %s failed", candidate_path, exc_info=True)
+
     def _withdraw_pending_space(self, commission_id: str, refused_num: int) -> None:
-        """Drop or shift staged space marks/prefetches when a sent message is refused."""
+        """Drop or shift staged space marks/prefetches/taint when a sent message is refused."""
         staged_fp = self._pending_space_fp.get(commission_id)
         if staged_fp is not None:
             num, fp = staged_fp
@@ -3319,9 +3358,20 @@ class TaskAgentManager(
                 self._pending_prefetched.pop(commission_id, None)
             elif num > refused_num:
                 self._pending_prefetched[commission_id] = (num - 1, keys)
+        staged_taint = self._pending_input_taint.get(commission_id)
+        if staged_taint:
+            shifted: dict[int, str] = {}
+            for num, sid in staged_taint.items():
+                if num == refused_num:
+                    continue
+                shifted[num - 1 if num > refused_num else num] = sid
+            if shifted:
+                self._pending_input_taint[commission_id] = shifted
+            else:
+                self._pending_input_taint.pop(commission_id, None)
 
     async def _note_space_delivered(self, session: _Session, *, number: int | None = None) -> None:
-        """Commit staged space marks and prefetched keys once the runtime accepts their message."""
+        """Commit staged space marks, prefetched keys, and answer taint once the runtime accepts their message."""
         staged_fp = self._pending_space_fp.get(session.commission_id)
         if staged_fp is not None and (number is None or number >= staged_fp[0]):
             self._pending_space_fp.pop(session.commission_id, None)
@@ -3331,6 +3381,14 @@ class TaskAgentManager(
             self._pending_prefetched.pop(session.commission_id, None)
             if staged_pre[1]:
                 self._prefetched_by_session.setdefault(session.session_id, set()).update(staged_pre[1])
+        staged_taint = self._pending_input_taint.get(session.commission_id)
+        if staged_taint:
+            delivered_nums = [num for num in staged_taint if number is None or number >= num]
+            for num in delivered_nums:
+                sid = staged_taint.pop(num)
+                self._mark_tainted(session.commission_id, sid)
+            if not staged_taint:
+                self._pending_input_taint.pop(session.commission_id, None)
 
     async def _note_opened(self, session: _Session) -> None:
         """Put on record that a commission's opening message is in its session.

@@ -22,6 +22,7 @@ mixins contribute methods only.
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -46,6 +47,7 @@ from .models import (
     ENTRY_EXPIRED,
     _OUTDATED,
     _SUPERSEDED_BY,
+    _RETIRED,
     _RULE_CONFLICT,
     _WRITE_ATTEMPTS,
     redact,
@@ -173,6 +175,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # Per-(project, entry_id) deletion generation counter so late read
         # recordings from before a deletion never attach to a recreated slug.
         self._usage_gen: dict[tuple[str | None, str], int] = {}
+        # Deleted (project, entry_id) pairs whose usage.json purge failed on
+        # disk so stale stats are suppressed in memory and purged on next write.
+        self._usage_tombstone: set[tuple[str | None, str]] = set()
         # How far the last look at what the entries rest on got, among
         # all their files; the next one goes on from there.
         self._evidence_looked_until = 0
@@ -388,6 +393,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             outdated=document.get(_OUTDATED) if _status_of(document) == ENTRY_EXPIRED else "",
             rule_conflict=document.get(_RULE_CONFLICT),
             tainted=document.get("tainted").strip().lower() in ("yes", "true", "1"),
+            retired=document.get(_RETIRED).strip().lower() in ("yes", "true", "1"),
         )
 
     def _entries(self, directory: Path, project: str | None, *, with_content: bool = False) -> list[Entry]:
@@ -426,6 +432,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         best: tuple[float, Entry] | None = None
         for entry in self._entries(directory, project):
             if entry.status == ENTRY_PENDING or entry.id in excluded:
+                continue
+            if entry.status == ENTRY_EXPIRED and entry.retired:
                 continue
             if normalize_name(entry.title) == wanted:
                 return entry
@@ -480,7 +488,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 waits.append((entry, has))
             elif has:
                 there = there or entry
-            else:
+            elif not (entry.status == ENTRY_EXPIRED and entry.retired):
                 called = called or entry
         if there is not None:
             return there, True, waits
@@ -647,6 +655,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # What is known of it beyond its words is kept on the same
                 # terms: only in an entry the host made. One the user wrote
                 # is theirs; it is given no evidence, no count and no state.
+                if not pending and document.get(_RETIRED).strip().lower() in ("yes", "true", "1"):
+                    raise SpaceError("this entry was explicitly retired; restore it from the console or file updated guidance")
                 try:
                     noted = bool(marks) and _keep_known(
                         document,
@@ -1335,6 +1345,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         if _removed_note(removed, _digest(content), title):
             raise NoteRemoved("the user removed this note from the space, and it is not kept again")
         same, has_text, found = self._same_note(directory, project, title, content)
+        if same is not None and same.status == ENTRY_EXPIRED and same.retired and has_text:
+            raise SpaceError("this note was explicitly retired; restore it from the console or file updated guidance")
         superseded_ids: set[str] = set()
         if note.supersedes_lookups:
             layer_entries = self._entries(directory, project)
@@ -1456,8 +1468,44 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # about once more as it is written, they are all it stands on
         # then: one that is gone or not told of has it judged anew. A
         # note that was checked by hand, or seen by enough commissions,
-        # is written whatever became of the files.
-        by_files = not settled and known.confidence != VERIFIED and seen < SPACE_SEEN_TO_TAKE_EFFECT
+        # is written whatever became of the files — unless externally
+        # tainted, which always requires live verified local evidence.
+        force_pending = note.force_pending
+        if note.external_tainted and not force_pending:
+            if project is None:
+                force_pending = True
+            else:
+                local_candidates = [
+                    path for path in known.evidence if path not in known.outside and path not in known.untold
+                ]
+                live_local = _space_facade._stood(local_candidates) if local_candidates else {}
+                live_gone = {path for path, stands in live_local.items() if stands is False}
+                live_untold = {path for path, stands in live_local.items() if stands is None}
+                if live_gone:
+                    gone = gone | live_gone
+                if live_untold:
+                    untold_now = untold_now | live_untold
+                if live_gone or live_untold:
+                    remaining_ev = tuple(path for path in known.evidence if path not in live_gone)
+                    known = replace(
+                        known,
+                        evidence=remaining_ev,
+                        outside=tuple(path for path in remaining_ev if path in apart),
+                        untold=tuple(path for path in remaining_ev if path in untold_now),
+                        gone=tuple(dict.fromkeys((*known.gone, *(p for p in live_gone if p not in remaining_ev)))),
+                    )
+                if not any(live_local.get(path) is True for path in local_candidates):
+                    force_pending = True
+                    lead = own
+                    observer = None
+                    source = None
+                    known = replace(known, confidence=INFERRED, observer=None)
+                    if same is None:
+                        observers = {seen_by for pending, _has in waits for seen_by in pending.seen_by}
+                        seen = len(observers)
+        by_files = (
+            not settled and known.confidence != VERIFIED and seen < SPACE_SEEN_TO_TAKE_EFFECT
+        ) or (note.external_tainted and not force_pending)
 
         def spoke(later: dict[str, bool | None]) -> tuple[str, ...]:
             # Of the files the note named, the ones that spoke for it in
@@ -1497,7 +1545,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             # Checked by hand under its title, or seen by a commission that had not seen it.
             return known.confidence == VERIFIED or any(item not in pending.seen_by for item in arriving)
 
-        if note.force_pending or not (settled or vouched or seen >= SPACE_SEEN_TO_TAKE_EFFECT):
+        if force_pending or not (settled or vouched or seen >= SPACE_SEEN_TO_TAKE_EFFECT):
             if own is None and not may_use_place:
                 raise _NoPlace("the commission has no place left for a note that would wait")
             # Raises OSError when the file it would wait in cannot be
@@ -1522,7 +1570,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 pending=True,
                 dated=note.waited,
                 allowed=allowed,
-                tainted=note.force_pending,
+                tainted=force_pending,
             )
             # No more wait in a layer than may: the ones filed longest ago
             # go, never the one just filed. One that was brought along was
@@ -1541,6 +1589,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 charged=not paid and how in (_CREATED, _ADDED),
                 gone=found_gone({}),
                 spoke=spoke({}),
+                tainted_held=force_pending,
             )
         charged = not paid and not there
         if charged and not may_use_place:
@@ -1725,6 +1774,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         has_content = bool(str(lesson.get("content") or "").strip())
         expired_ids: list[str] = []
         pending_supersede_lookups: list[str] = []
+        uncapped_supersede_lookups: list[str] = []
+        reserved_supersedes = 0
         supersede_reason = ""
         if supersedes_targets or forget_only:
             if forget_only and has_content:
@@ -1744,7 +1795,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     f"not kept: this commission has already superseded {SPACE_SUPERSEDES_PER_COMMISSION} "
                     "notes, which is the most one commission may expire"
                 )
-            lookups = supersedes_targets or [str(lesson.get("title") or "").strip()]
+            lookups = list(dict.fromkeys(x for x in (supersedes_targets or [str(lesson.get("title") or "").strip()]) if x))
             supersede_reason = _space_facade._cut(
                 _one_line(
                     "forgotten at user request"
@@ -1757,8 +1808,6 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # Pure forget with no replacement note: expire immediately, reserving quota upfront.
                 index_pending: list[str] = []
                 for lookup in lookups:
-                    if not lookup:
-                        continue
                     if not self._reserve_supersede(counted, SPACE_SUPERSEDES_PER_COMMISSION):
                         break
                     expired_id: str | None = None
@@ -1780,7 +1829,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                             index_pending.append(expired_id)
                 if not expired_ids:
                     await self._note_unkept(commission, lesson, "not_found")
-                    return f"not kept: no active host-made note matching {lookups[0]!r} was found to forget"
+                    return f"not kept: no active host-made note matching {(lookups[0] if lookups else '')!r} was found to forget"
                 where = "the space of every project" if project is None else f"project {project}"
                 names = ", ".join(f"{eid}.md" for eid in expired_ids)
                 if index_pending:
@@ -1789,10 +1838,27 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         "index removal failed and will be cleaned up on next maintenance)"
                     )
                 return f"expired {names} in {where} (removed from index; file kept for audit)"
-            # Replacement note with supersedes: defer expiring targets until the
-            # replacement itself passes cap/removal checks and is saved, so a
-            # refused correction never removes an existing active note.
-            pending_supersede_lookups = lookups
+            # Replacement note with supersedes: reserve supersede quota upfront
+            # BEFORE saving the replacement so concurrent subagents cannot both
+            # save contradictory replacements for the last remaining quota slot.
+            for _ in lookups:
+                if not self._reserve_supersede(counted, SPACE_SUPERSEDES_PER_COMMISSION):
+                    break
+                reserved_supersedes += 1
+            if lookups and reserved_supersedes == 0:
+                await self._note_unkept(commission, lesson, "supersede_cap")
+                return (
+                    f"not kept: this commission has already superseded {SPACE_SUPERSEDES_PER_COMMISSION} "
+                    "notes, which is the most one commission may expire"
+                )
+            pending_supersede_lookups = lookups[:reserved_supersedes]
+            uncapped_supersede_lookups = lookups[reserved_supersedes:]
+
+        def release_unused_supersedes() -> None:
+            nonlocal reserved_supersedes
+            while reserved_supersedes > 0:
+                reserved_supersedes -= 1
+                self._settle_supersede(counted, False)
         # What a task agent files goes into an index as it is, and the newest
         # lines of an index are what later task agents are shown. One
         # commission adds so many and no more, so that one that was led
@@ -1820,11 +1886,16 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             # more that speaks for it, as it was told it could (that used
             # its place when it began to wait); or one whose text is in an
             # entry already. It is judged without a place.
-            waits = await self._read(self._uses_no_place, project, counted, lesson.get("title"), lesson.get("content"))
+            try:
+                waits = await self._read(self._uses_no_place, project, counted, lesson.get("title"), lesson.get("content"))
+            except BaseException:
+                release_unused_supersedes()
+                raise
             # As it is by now: a place may have come free meanwhile.
             added = self._added_by.get(counted, 0) + self._adding.get(counted, 0)
             if added >= SPACE_LESSONS_PER_COMMISSION:
                 if not waits:
+                    release_unused_supersedes()
                     return await turned_down()
                 reserved = False
         if reserved:
@@ -1912,6 +1983,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 ),
                 files_vouch=files_vouch,
                 force_pending=force_pending,
+                external_tainted=external_tainted,
                 supersedes_lookups=tuple(pending_supersede_lookups),
             )
             def as_judged(gone: tuple[str, ...], spoke: tuple[str, ...]) -> None:
@@ -1940,88 +2012,92 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         listed = True
         seen: int | None = None
         newly_seen = revived = False
+        failed_supersedes: list[str] = []
         try:
             try:
-                bases = await self._read(
-                    self._bases, getattr(commission, "workdir", None), getattr(commission, "project", None)
-                )
-                looked.append(await self._evidence_before(lesson.get("evidence"), bases))
-                taken = await self._write_judged(work)
-            finally:
-                # However it ended, the place is settled here and nowhere
-                # else, and before anything else is waited for: refused,
-                # unwritable, a failure nobody expected, or the session
-                # stopped while the note waited for its turn or was written
-                # (the writing is finished all the same). Only a note that
-                # was added has used a place; one that never got as far
-                # would leave the commission and its other task agents one
-                # short for nothing. One that begins to wait to take effect
-                # was added, to the ones that wait; filed again while it
-                # waits, or once it takes effect, it uses no second place.
-                settle(bool(charged) and charged[0])
-        except _NoPlace:
-            # It would have used a place after all (what waited is gone by
-            # now, or is another note than it looked): turned down like any
-            # note of a commission that has none left.
-            return await turned_down()
-        except NoteRemoved as exc:
-            await self._note_unkept(commission, lesson, "removed")
-            return f"not kept: {exc}"
-        except (SpaceError, ValueError) as exc:
-            await self._note_unkept(commission, lesson, "refused")
-            return f"not kept: {exc}"
-        except _LineNotAdded as exc:
-            # The note is in its file, and stays there: it is told and
-            # counted as what it is, kept. Said to be not kept, its place
-            # would be given back with the file left behind, and a
-            # commission could add more files than it may. Only its line in
-            # the index is missing; that is put there the next time
-            # something is added to the entry.
-            logger.warning("a lesson is kept, and the index could not be given a line for it", exc_info=True)
-            entry_id, how, listed = exc.entry_id, exc.how, False
-            seen = getattr(exc.entry, "seen", None)
-        except OSError as exc:
-            logger.warning("a lesson could not be written into the task agent space (%s)", type(exc).__name__)
-            await self._note_unkept(commission, lesson, "unwritable")
-            return "not kept: the files of the task agent space could not be written"
-        except Exception:
-            # Nothing that is expected. What the task agent wrote is put on
-            # the record of its commission before the failure goes on.
-            await self._note_unkept(commission, lesson, "error")
-            raise
-        else:
-            how = taken.how
-            if how == _HELD:
-                # Not in effect yet. Said as it is, with where it is kept
-                # and what would change it.
-                await self._note_unkept(commission, {**dict(lesson), "entry": taken.entry.id}, "held")
-                if tainted_downgrade:
-                    why = texts.SPACE_NOTE_HELD_TAINTED
-                elif taken.confidence == OBSERVED:
-                    why = texts.SPACE_NOTE_HELD_NO_EVIDENCE
-                else:
-                    why = texts.SPACE_NOTE_HELD_INFERRED
-                return texts.SPACE_NOTE_HELD.format(why=why, entry=taken.entry.id) + _uncounted(other_files)
-            entry_id, seen = taken.entry.id, taken.entry.seen
-            newly_seen, revived = taken.counted, taken.revived
-        if pending_supersede_lookups and listed:
-            for lookup in pending_supersede_lookups:
-                if not lookup:
-                    continue
-                if not self._reserve_supersede(counted, SPACE_SUPERSEDES_PER_COMMISSION):
-                    break
-                expired_id = None
-                did_expire = []
                 try:
-                    expired_id = await self._expire_for_correction(
-                        project, lookup, reason=supersede_reason, exclude_id=entry_id, committed=did_expire
+                    bases = await self._read(
+                        self._bases, getattr(commission, "workdir", None), getattr(commission, "project", None)
                     )
-                except OSError:
-                    logger.warning("superseded entry %s could not be expired after correction", lookup, exc_info=True)
+                    looked.append(await self._evidence_before(lesson.get("evidence"), bases))
+                    taken = await self._write_judged(work)
                 finally:
-                    self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
-                if expired_id is not None:
-                    expired_ids.append(expired_id)
+                    # However it ended, the place is settled here and nowhere
+                    # else, and before anything else is waited for: refused,
+                    # unwritable, a failure nobody expected, or the session
+                    # stopped while the note waited for its turn or was written
+                    # (the writing is finished all the same). Only a note that
+                    # was added has used a place; one that never got as far
+                    # would leave the commission and its other task agents one
+                    # short for nothing. One that begins to wait to take effect
+                    # was added, to the ones that wait; filed again while it
+                    # waits, or once it takes effect, it uses no second place.
+                    settle(bool(charged) and charged[0])
+            except _NoPlace:
+                # It would have used a place after all (what waited is gone by
+                # now, or is another note than it looked): turned down like any
+                # note of a commission that has none left.
+                return await turned_down()
+            except NoteRemoved as exc:
+                await self._note_unkept(commission, lesson, "removed")
+                return f"not kept: {exc}"
+            except (SpaceError, ValueError) as exc:
+                await self._note_unkept(commission, lesson, "refused")
+                return f"not kept: {exc}"
+            except _LineNotAdded as exc:
+                # The note is in its file, and stays there: it is told and
+                # counted as what it is, kept. Said to be not kept, its place
+                # would be given back with the file left behind, and a
+                # commission could add more files than it may. Only its line in
+                # the index is missing; that is put there the next time
+                # something is added to the entry.
+                logger.warning("a lesson is kept, and the index could not be given a line for it", exc_info=True)
+                entry_id, how, listed = exc.entry_id, exc.how, False
+                seen = getattr(exc.entry, "seen", None)
+            except OSError as exc:
+                logger.warning("a lesson could not be written into the task agent space (%s)", type(exc).__name__)
+                await self._note_unkept(commission, lesson, "unwritable")
+                return "not kept: the files of the task agent space could not be written"
+            except Exception:
+                # Nothing that is expected. What the task agent wrote is put on
+                # the record of its commission before the failure goes on.
+                await self._note_unkept(commission, lesson, "error")
+                raise
+            else:
+                how = taken.how
+                if how == _HELD:
+                    # Not in effect yet. Said as it is, with where it is kept
+                    # and what would change it.
+                    await self._note_unkept(commission, {**dict(lesson), "entry": taken.entry.id}, "held")
+                    if tainted_downgrade or taken.tainted_held:
+                        why = texts.SPACE_NOTE_HELD_TAINTED
+                    elif taken.confidence == OBSERVED:
+                        why = texts.SPACE_NOTE_HELD_NO_EVIDENCE
+                    else:
+                        why = texts.SPACE_NOTE_HELD_INFERRED
+                    return texts.SPACE_NOTE_HELD.format(why=why, entry=taken.entry.id) + _uncounted(other_files)
+                entry_id, seen = taken.entry.id, taken.entry.seen
+                newly_seen, revived = taken.counted, taken.revived
+            if pending_supersede_lookups and listed:
+                for lookup in pending_supersede_lookups:
+                    if not lookup or reserved_supersedes <= 0:
+                        continue
+                    reserved_supersedes -= 1
+                    expired_id = None
+                    did_expire = []
+                    try:
+                        expired_id = await self._expire_for_correction(
+                            project, lookup, reason=supersede_reason, exclude_id=entry_id, committed=did_expire
+                        )
+                    except OSError:
+                        failed_supersedes.append(lookup)
+                        logger.warning("superseded entry %s could not be expired after correction", lookup, exc_info=True)
+                    finally:
+                        self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
+                    if expired_id is not None:
+                        expired_ids.append(expired_id)
+        finally:
+            release_unused_supersedes()
         if self._ledger is not None:
             # On the commission's record too, so the board can show it.
             await self._ledger.append_event(
@@ -2038,6 +2114,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     **({"seen": seen} if newly_seen and seen else {}),
                     **({"revived": True} if revived else {}),
                     **({"superseded": list(expired_ids)} if expired_ids else {}),
+                    **({"supersede_failed": list(failed_supersedes)} if failed_supersedes else {}),
+                    **({"supersede_skipped_cap": list(uncapped_supersede_lookups)} if uncapped_supersede_lookups else {}),
                     **({} if listed else {"listed": False}),
                 },
             )
@@ -2045,15 +2123,20 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # Of an entry that was there before it is not known whether a line
         # lists it: the index may be one that cannot be read.
         unlisted = "" if listed else "; the index could not be read or written, so it may have no line there yet"
-        superseded_note = (
-            f" Superseded: {', '.join(f'{eid}.md' for eid in expired_ids)}."
-            if expired_ids
-            else (
-                " Previous entries were kept because the replacement could not be listed in the index yet."
-                if pending_supersede_lookups and not listed
-                else ""
+        superseded_parts: list[str] = []
+        if expired_ids:
+            superseded_parts.append(f" Superseded: {', '.join(f'{eid}.md' for eid in expired_ids)}.")
+        elif pending_supersede_lookups and not listed:
+            superseded_parts.append(" Previous entries were kept because the replacement could not be listed in the index yet.")
+        if failed_supersedes:
+            superseded_parts.append(
+                f" Could not expire: {', '.join(failed_supersedes)} (still active; retry or remove from console)."
             )
-        )
+        if uncapped_supersede_lookups:
+            superseded_parts.append(
+                f" Skipped due to per-commission supersede cap: {', '.join(uncapped_supersede_lookups)}."
+            )
+        superseded_note = "".join(superseded_parts)
         more = (" It had expired and is in effect again." if revived else "") + superseded_note + _uncounted(other_files)
         if more:
             # Sentences of their own, after the one that says what became of it.
@@ -2126,6 +2209,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         bases: Iterable[str] = (),
         evidence: Iterable[Any] = (),
         waits: list[str] | None = None,
+        external_tainted: bool = False,
     ) -> tuple[Entry | None, bool]:
         """Keep an entry a model made of what it read, if it takes effect: for a review, a summary for the archive.
 
@@ -2178,27 +2262,43 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
         def work(allowed: bool) -> _Taken:
             found, _others, apart, untold = self._at_its_turn(*looked, allowed)
+            counted_found = [path for path in found if path not in untold]
+            local_found = [path for path in counted_found if path not in apart]
+            force_pending = bool(external_tainted and (project is None or not local_found))
+            if project is not None and not force_pending:
+                known = _Known(
+                    # Seen, when a file it names is there to be seen.
+                    confidence=OBSERVED if counted_found else INFERRED,
+                    evidence=tuple(found),
+                    outside=tuple(apart),
+                    untold=tuple(untold),
+                    observer=observer,
+                )
+                files_vouch = True
+            elif project is not None:
+                known = _Known(
+                    confidence=INFERRED,
+                    evidence=tuple(found),
+                    outside=tuple(apart),
+                    untold=tuple(untold),
+                    observer=observer,
+                )
+                files_vouch = False
+            else:
+                # For every project: what one project's files show is
+                # noted, and nothing more.
+                known = _Known(confidence=INFERRED, observer=observer, noted=tuple(found))
+                files_vouch = False
             note = _Note(
                 title=title,
                 content=content,
                 kind=kind,
                 description=description,
                 source=source,
-                known=(
-                    _Known(
-                        # Seen, when a file it names is there to be seen.
-                        confidence=OBSERVED if any(path not in untold for path in found) else INFERRED,
-                        evidence=tuple(found),
-                        outside=tuple(apart),
-                        untold=tuple(untold),
-                        observer=observer,
-                    )
-                    if project is not None
-                    # For every project: what one project's files show is
-                    # noted, and nothing more.
-                    else _Known(confidence=INFERRED, observer=observer, noted=tuple(found))
-                ),
-                files_vouch=project is not None,
+                known=known,
+                files_vouch=files_vouch,
+                force_pending=force_pending,
+                external_tainted=external_tainted,
             )
             return self._take_note(project, note, allowed=allowed)
 
@@ -2476,18 +2576,14 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         """Resolve an active supersede target: exact entry ID first, then normalized title."""
         wanted_id = target.removesuffix(".md").strip()
         wanted_norm = _normal(target)
-        eligible = [
-            entry
-            for entry in entries
-            if entry.status == ENTRY_ACTIVE and (exclude_id is None or entry.id != exclude_id)
-        ]
+        all_entries = [entry for entry in entries if exclude_id is None or entry.id != exclude_id]
         if wanted_id:
-            for entry in eligible:
+            for entry in all_entries:
                 if entry.id == wanted_id:
-                    return entry
+                    return entry if entry.status == ENTRY_ACTIVE else None
         if wanted_norm:
-            for entry in eligible:
-                if _normal(entry.title) == wanted_norm:
+            for entry in all_entries:
+                if entry.status == ENTRY_ACTIVE and _normal(entry.title) == wanted_norm:
                     return entry
         return None
 
@@ -2536,6 +2632,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     return raw
                 doc.set("status", ENTRY_EXPIRED)
                 doc.set("expired", today)
+                doc.set(_RETIRED, "true")
                 doc.drop("notice")
                 doc.drop(_RULE_CONFLICT)
                 doc.set(_OUTDATED, reason)
@@ -2623,13 +2720,24 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 doc.drop("expired")
                 doc.drop(_OUTDATED)
                 doc.drop(_SUPERSEDED_BY)
+                doc.drop(_RETIRED)
                 doc.drop(_RULE_CONFLICT)
                 doc.drop("tainted")
                 return _render_document(doc)
 
-            self._edit_text(path, activate)
             target = f"{paths.MEMORY_DIR}/{name}.md"
+            # Write the index line before activating the entry file (matching
+            # ``_set_standing``): if ``MEMORY.md`` is unwritable, the entry
+            # keeps its original pending/expired/tainted metadata intact.
             self._index_add(paths.index(project), _index_line(title, target, description), target)
+            try:
+                self._edit_text(path, activate)
+            except OSError:
+                now_text = self._read_text(path)
+                if now_text is None or _status_of(_parse_document(now_text)) != ENTRY_ACTIVE:
+                    with contextlib.suppress(OSError):
+                        self._index_remove(paths.index(project), target)
+                raise
             entry = self._entry_from(path, project, with_content=True)
             if entry is None:
                 return None
@@ -2982,7 +3090,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         indexes[scope] = self._read_text(paths.index(scope)) or ""
                     return self._index_line_in(indexes[scope], f"{paths.MEMORY_DIR}/{name}.md") is not None
 
-                if expired and document.get(_OUTDATED) and _listed(document, "texts"):
+                if expired and (document.get(_OUTDATED) or document.get(_RETIRED)) and _listed(document, "texts"):
                     # Tidying found it out of date (``tidy_entries``): it
                     # does not come back because its files are there, and
                     # whether it rests on any is no matter. Only a line it
@@ -3179,6 +3287,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 and bool(found[0])
                 and bool(_listed(document, "texts"))
                 and _status_of(document) != ENTRY_PENDING
+                and document.get(_RETIRED).strip().lower() not in ("yes", "true", "1")
                 and (tuple(_evidence_in(document)), tuple(_outside_in(document))) == found
             )
 
@@ -3479,32 +3588,36 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         if not kept:
             return "", {}, {}, fingerprint
         note = texts.SPACE_BRIEF_RULES_NOTE if rules_only else texts.SPACE_BRIEF_NOTE.format(root=str(paths.root), project=name)
-        link_re = re.compile(r"\(memory/([^)/]+)\.md\)")
+        link_re = re.compile(r"\(<?memory/([^)>/]+)\.md>?\)")
 
         def _usage_boosted_lines(raw_text: str, usage: dict[str, dict[str, Any]]) -> list[str]:
-            """Promote frequently read evergreen entries when usage stats exist, preserving order otherwise."""
+            """Promote frequently read evergreen entries within each contiguous link block, preserving headings."""
             raw_lines = raw_text.split("\n")
             if not usage:
                 return raw_lines
-            scored: list[tuple[int, float, int, str]] = []
-            has_boosted = False
+            out: list[str] = []
+            block: list[tuple[int, float, int, str]] = []
+
+            def flush_block() -> None:
+                if not block:
+                    return
+                if any(item[0] > 0 for item in block):
+                    block.sort(key=lambda item: (item[0] > 0, item[0], item[1], -item[2]), reverse=True)
+                out.extend(item[3] for item in block)
+                block.clear()
+
             for idx, line in enumerate(raw_lines):
                 match = link_re.search(line)
                 if match:
                     stats = usage.get(match.group(1))
                     reads = int(stats.get("reads") or 0) if stats else 0
                     last_at = float(stats.get("last_read_at") or 0.0) if stats else 0.0
-                    if reads > 0:
-                        has_boosted = True
-                    scored.append((reads, last_at, idx, line))
+                    block.append((reads, last_at, idx, line))
                 else:
-                    scored.append((0, 0.0, idx, line))
-            if not has_boosted:
-                return raw_lines
-            header_lines = [line for idx, line in enumerate(raw_lines) if not link_re.search(line)]
-            entry_items = [item for item in scored if link_re.search(item[3])]
-            entry_items.sort(key=lambda item: (item[0] > 0, item[0], item[1], -item[2]), reverse=True)
-            return [*header_lines, *(item[3] for item in entry_items)]
+                    flush_block()
+                    out.append(line)
+            flush_block()
+            return out
 
         # An index has no cap on its length, and counting its tokens takes as long
         # as it is long: every text is counted once, and not on the event loop.
@@ -3520,14 +3633,14 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 cut_note = texts.SPACE_BRIEF_CUT_NOTE
                 if is_index:
                     all_lines = text.split("\n")
-                    total_entries = sum(1 for item in all_lines if item.strip())
+                    total_entries = sum(1 for item in all_lines if link_re.search(item))
                     lines, _dropped = take_lines_within_token_budget(all_lines, cap)
                     text = "\n".join(lines)
                     if count_tokens(text) > cap:
                         text = ""
                         shown_entries = 0
                     else:
-                        shown_entries = sum(1 for item in lines if item.strip())
+                        shown_entries = sum(1 for item in lines if link_re.search(item))
                     if shown_entries > 0 and total_entries > shown_entries:
                         cut_note = texts.SPACE_BRIEF_INDEX_CUT_NOTE.format(
                             shown=shown_entries, total=total_entries

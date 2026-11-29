@@ -57,6 +57,11 @@ _OUTDATED = "outdated"
 
 _SUPERSEDED_BY = "superseded_by"
 
+# Front-matter flag written when an entry is explicitly retired via ``forget``
+# or ``supersedes`` so ordinary submissions cannot auto-revive it while console
+# confirmation can still explicitly restore it.
+_RETIRED = "retired"
+
 # Front-matter note written when consolidation flags an entry as potentially
 # newer than and contradicting AGENTS.md so the user can verify which is current.
 _RULE_CONFLICT = "rule_conflict"
@@ -161,6 +166,9 @@ class Entry:
     # True when a pending entry was filed under external untrusted taint and
     # must stay isolated from title-based auto-promotion until explicitly verified.
     tainted: bool = False
+    # True when an expired entry was explicitly retired via ``forget`` or
+    # ``supersedes`` rather than auto-expiring due to missing evidence files.
+    retired: bool = False
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -347,6 +355,11 @@ class _Note:
     # mutate an existing active entry, and never earn sighting credit toward
     # automatic activation.
     force_pending: bool = False
+    # True whenever the originating commission/session ingested untrusted
+    # external content, even when initial local file evidence allowed a
+    # project-level submission; write-time checks re-verify local evidence
+    # under the lock and downgrade to pending if none remain valid.
+    external_tainted: bool = False
     # Target entry ids or titles this verified correction is superseding: those
     # active host-made entries must not absorb the replacement via title merge.
     supersedes_lookups: tuple[str, ...] = ()
@@ -377,6 +390,9 @@ class _Taken:
     # Of the files the note named, the ones that spoke for it in the
     # end: found, and not found gone or untold of by any later look.
     spoke: tuple[str, ...] = ()
+    # True when the note was held specifically due to external untrusted taint
+    # (including when local evidence vanished before write-time verification).
+    tainted_held: bool = False
 
 # What became of an entry that was filed: a new file, added to one, or there already.
 _CREATED, _ADDED, _THERE = "created", "added", "there"

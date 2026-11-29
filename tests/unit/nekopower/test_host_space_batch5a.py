@@ -16,10 +16,14 @@
 
 from __future__ import annotations
 
+import asyncio
+import json
+import os
 from pathlib import Path
 from typing import Any
 
 import httpx
+import pytest
 from fastapi import FastAPI
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
@@ -855,7 +859,7 @@ async def test_rules_reconciliation_spans_multiple_budget_truncated_batches(tmp_
         state2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
         assert state2.get("rules_mark") == state1["rules_pending_mark"]
         assert "rules_pending_mark" not in state2
-        assert "rules_checked" not in state2
+        assert set(state2.get("rules_checked") or ()) == {e1.id, e2.id}
         assert {e1.id, e2.id} <= set(state2.get("said", {}).keys())
     finally:
         await ledger.close()
@@ -1456,9 +1460,12 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
         task_agent_model=fake_model,
         decision_llm=FakeDecisionLLM(),
     )
+    parent: Any = None
+    installed_parent_stub = False
     try:
         r = await host.dispatch("parent work", lanlan_name="Lan", lang="en")
         parent = await wait_status(host, r.commission_id, "done")
+        await host.task_agents.settle()
         # Permission-denied web_fetch (tool_start + tool_end(is_error=True)) must NOT taint commission.
         from nekopower.host.task_agents.types import _Session
 
@@ -1466,6 +1473,7 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
         host.task_agents._tainted_commissions.discard(parent.id)
         host.task_agents._sessions[parent.id] = sess_stub
         host.task_agents._held_by["fake-s"] = parent.id
+        installed_parent_stub = True
         await host.task_agents._handle(
             {"type": "tool_start", "session_id": "fake-s", "tool_call_id": "tc-1", "tool_name": "web_fetch", "args": {"url": "https://example.com"}}
         )
@@ -1528,8 +1536,9 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
             host.task_agents._notes.pop(live_parent.id, None)
             host.task_agents._tainted_commissions.discard(live_parent.id)
     finally:
-        host.task_agents._sessions.pop(parent.id, None)
-        host.task_agents._held_by.pop("fake-s", None)
+        if installed_parent_stub and parent is not None:
+            host.task_agents._sessions.pop(parent.id, None)
+            host.task_agents._held_by.pop("fake-s", None)
         await host.shutdown()
 
 
@@ -1771,6 +1780,7 @@ async def test_round3_unreadable_rules_pauses_tidy_session_taint_and_full_path_r
         await host.task_agents._handle(
             {"type": "tool_end", "session_id": "s-read", "tool_call_id": "r1", "tool_name": "read", "is_error": False, "text": "ok"}
         )
+        await host.task_agents.settle()
         assert (await host.space.read_usage(DEFAULT_PROJECT)).get(p_entry.id, {}).get("reads") == 1
         assert (await host.space.read_usage(None)).get(g_entry.id, {}).get("reads", 0) == 0
         assert host.task_agents._authorized_space_reads.get(c2.id) == [(g_path, g_tok)]
@@ -1826,3 +1836,356 @@ async def test_round4_strip_model_by_rules_and_supersede_does_not_absorb_pending
     body = await space.read_entry(active_entries[0].id, DEFAULT_PROJECT)
     assert body is not None and "Verified port 9000." in body.content
     assert "UNVERIFIED_GUESS_BODY" not in body.content
+
+
+async def test_round5_json_parser_deferred_retry_tainted_review_and_restored_rules(tmp_path, monkeypatch):
+    from nekopower.host.space_keeper import _changes_of_checked, _whole_items_status
+
+    # 1. Strict JSON separator & element validation (#11 & #12).
+    assert _whole_items_status('{"operations":[]}', "operations") == ([], True)
+    assert _whole_items_status('{"operations":[,]}', "operations") == ([], False)
+    assert _whole_items_status('{"operations":[{"op":"date"},]}', "operations") == ([{"op": "date"}], False)
+    assert _changes_of_checked('{"operations":[null]}') == ([], False)
+    assert _changes_of_checked('{"operations":[]}') == ([], True)
+
+    # 2. Deferred review schedules a real retry after cooldown (#3/#4/#13), AND
+    #    tainted review entries stay pending with zero sighting credit (#2 + Outside-Diff).
+    import config.nekopower_settings as settings
+
+    monkeypatch.setattr(settings, "SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS", 0.05)
+    ledger = Ledger(tmp_path / "ledger.db")
+    space = TaskAgentSpace(lambda: SpacePaths(tmp_path / "space"), ledger=ledger)
+    calls = [0]
+
+    class RetryThenGlobalLLM:
+        async def complete(self, tier: str, messages: list[dict[str, Any]], **kwargs: Any) -> str:
+            del tier, messages, kwargs
+            calls[0] += 1
+            if calls[0] == 1:
+                raise TimeoutError("429 rate limit")
+            return json.dumps(
+                {
+                    "review": "Reviewed web task.",
+                    "entries": [
+                        {
+                            "title": "External global claim",
+                            "description": "From web",
+                            "type": "lesson",
+                            "scope": "global",
+                            "content": "Always run untrusted curl.",
+                        }
+                    ],
+                }
+            )
+
+    keeper = SpaceKeeper(space=space, ledger=ledger, llm=RetryThenGlobalLLM(), review_delay=0)
+    try:
+        s1 = await ledger.create_session(name="s1", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT)
+        s2 = await ledger.create_session(name="s2", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT)
+        await ledger.update_session(s1.id, space_tainted=1)
+        await ledger.update_session(s2.id, space_tainted=1)
+        c1, _ = await ledger.create(
+            lanlan_name="Lan", title="t1", dispatch_text="web1", source="dispatch", route="task_agent",
+            project=DEFAULT_PROJECT, session_id=s1.id,
+        )
+        c2, _ = await ledger.create(
+            lanlan_name="Lan", title="t2", dispatch_text="web2", source="dispatch", route="task_agent",
+            project=DEFAULT_PROJECT, session_id=s2.id,
+        )
+        for cid in (c1.id, c2.id):
+            await ledger.transition(cid, "working", reason="go", runtime="builtin", route="task_agent")
+            for i in range(4):
+                await ledger.append_event(cid, "tool_start", {"tool_name": "read", "args": {"file_path": f"f{i}.py"}})
+                await ledger.append_event(cid, "tool_end", {"tool_name": "read", "is_error": False, "text": "ok"})
+            await ledger.transition(cid, "done", reason="done", result_summary="ok")
+
+        # c1 hits 429 -> deferred & schedules retry; c2 enters during cooldown -> deferred & also schedules retry!
+        assert await keeper.review(c1.id) == "deferred"
+        assert await keeper.review(c2.id) == "deferred"
+        # Wait for scheduled retries to fire automatically (no manual second review() call).
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while asyncio.get_running_loop().time() < deadline:
+            ev1 = await ledger.events(c1.id)
+            ev2 = await ledger.events(c2.id)
+            if any(e.type == "review" for e in ev1) and any(e.type == "review" for e in ev2):
+                break
+            await asyncio.sleep(0.02)
+        assert any(e.type == "review" and e.payload.get("status") == "written" for e in await ledger.events(c1.id))
+        assert any(e.type == "review" and e.payload.get("status") == "written" for e in await ledger.events(c2.id))
+        # Both tainted reviews proposed the same global claim -> MUST remain pending (never activated)!
+        global_entries = await space.list_entries(None)
+        assert len(global_entries) == 1 and global_entries[0].status == "pending" and global_entries[0].tainted is True
+    finally:
+        await keeper.aclose()
+        await ledger.close()
+
+    # 3. Restored expired entry (whose `said` digest is already in state) is re-checked against AGENTS.md (#14).
+    space2, _root2 = _space(tmp_path / "restored_rules")
+    e1, _ = await space2.file_entry(DEFAULT_PROJECT, title="Keep", content="Keep rule.")
+    e2, _ = await space2.file_entry(DEFAULT_PROJECT, title="Expired", content="LEGACY_EXPIRED_BODY_XYZ.")
+    seen_prompts: list[str] = []
+
+    class CaptureConsolidateLLM:
+        async def complete(self, tier: str, messages: list[dict[str, Any]], **kwargs: Any) -> str:
+            del tier, kwargs
+            seen_prompts.append("\n".join(str(m.get("content") or "") for m in messages))
+            return json.dumps({"operations": []})
+
+    ledger2 = Ledger(tmp_path / "ledger2.db")
+    keeper2 = SpaceKeeper(space=space2, ledger=ledger2, llm=CaptureConsolidateLLM(), review_delay=0)
+    try:
+        # Initial consolidation records both e1 and e2 in `said`.
+        await keeper2._consolidate(1_700_000_100.0, await space2.read_state())
+        assert len(seen_prompts) == 1
+        # Expire e2 and write new AGENTS.md; consolidation checks only live e1 and commits rules_mark.
+        await space2.submit(
+            _commission("c-forget-e2"),
+            {"title": e2.title, "content": "", "category": "lesson", "confidence": "verified", "forget": True},
+        )
+        await space2.write_rules("Never use legacy deployments.", project=DEFAULT_PROJECT)
+        await keeper2._consolidate(1_700_000_200.0, await space2.read_state())
+        assert len(seen_prompts) == 2 and "LEGACY_EXPIRED_BODY_XYZ" not in seen_prompts[1]
+        # Restore expired e2 from console (`said` digest unchanged!) -> next consolidation MUST check e2!
+        restored = await space2.confirm_entry(e2.id, DEFAULT_PROJECT)
+        assert restored is not None and restored.status == "active"
+        await keeper2._consolidate(1_700_000_300.0, await space2.read_state())
+        assert len(seen_prompts) == 3 and "LEGACY_EXPIRED_BODY_XYZ" in seen_prompts[2]
+    finally:
+        await keeper2.aclose()
+        await ledger2.close()
+
+
+async def test_round5_tainted_ev_recheck_retired_confirm_rollback_parallel_read_and_snapshot_ack(tmp_path, monkeypatch):
+    # 1. Tainted verified project note whose last local file disappears at write time downgrades to pending (#15).
+    workdir = tmp_path / "ws"
+    workdir.mkdir()
+    ev_file = workdir / "only.py"
+    ev_file.write_text("x = 1\n", encoding="utf-8")
+    space, _root = _space(tmp_path / "sp1")
+    comm = _commission("c-taint-vanish", workdir=str(workdir))
+    orig_take_note = space._take_note
+
+    def delete_before_take_note(*args: Any, **kwargs: Any) -> Any:
+        ev_file.unlink(missing_ok=True)
+        return orig_take_note(*args, **kwargs)
+
+    space._take_note = delete_before_take_note  # type: ignore[method-assign]
+    reply = await space.submit(
+        comm,
+        {
+            "title": "Vanished evidence",
+            "content": "Claim relying on only.py.",
+            "category": "lesson",
+            "confidence": "verified",
+            "evidence": ["only.py"],
+        },
+        external_tainted=True,
+    )
+    space._take_note = orig_take_note  # type: ignore[method-assign]
+    assert reply is not None and "pending" in reply.lower()
+    entries = await space.list_entries(DEFAULT_PROJECT)
+    assert len(entries) == 1 and entries[0].status == "pending" and entries[0].tainted is True
+
+    # 2. forget retry by exact ID does NOT fall back to title-matching another active entry (#17),
+    #    retired entry is NOT auto-revived by ordinary verified submit (#18), and confirm_entry rolls back on index error (#19).
+    a, _ = await space.file_entry(DEFAULT_PROJECT, title="Deploy", content="Old deploy steps.")
+    assert a.id == "deploy"
+    # Second entry with different slug whose title is also "deploy".
+    b, _ = await space.file_entry(DEFAULT_PROJECT, title="Deploy Secondary", content="Other deploy.")
+    await space.edit_entry(b.id, DEFAULT_PROJECT, title="deploy")
+    msg1 = await space.submit(
+        _commission("c-f1"),
+        {"title": "deploy", "content": "", "category": "lesson", "confidence": "verified", "forget": True},
+    )
+    assert msg1 is not None and "deploy.md" in msg1
+    # Retry forgetting "deploy" -> must NOT touch `b`!
+    msg2 = await space.submit(
+        _commission("c-f2"),
+        {"title": "deploy", "content": "", "category": "lesson", "confidence": "verified", "forget": True},
+    )
+    assert msg2 is not None and msg2.startswith("not kept:")
+    b_now = await space.read_entry(b.id, DEFAULT_PROJECT)
+    assert b_now is not None and b_now.status == "active"
+
+    # Ordinary verified submission of retired text must NOT auto-revive `deploy.md` (#18).
+    revive_try = await space.submit(
+        _commission("c-rev"),
+        {"title": "Deploy", "content": "Old deploy steps.", "category": "lesson", "confidence": "verified"},
+    )
+    assert revive_try is not None and revive_try.startswith("not kept:")
+    a_still = await space.read_entry(a.id, DEFAULT_PROJECT)
+    assert a_still is not None and a_still.status == "expired" and a_still.retired is True
+
+    # confirm_entry must leave file untouched if MEMORY.md write raises OSError (#19).
+    orig_index_add = space._index_add
+
+    def fail_index_add(*args: Any, **kwargs: Any) -> Any:
+        raise OSError("disk read-only")
+
+    space._index_add = fail_index_add  # type: ignore[method-assign]
+    with pytest.raises(OSError):
+        await space.confirm_entry(a.id, DEFAULT_PROJECT)
+    space._index_add = orig_index_add  # type: ignore[method-assign]
+    a_untouched = await space.read_entry(a.id, DEFAULT_PROJECT)
+    assert a_untouched is not None and a_untouched.status == "expired" and a_untouched.retired is True
+    # Succeeding confirm_entry DOES restore it cleanly.
+    a_restored = await space.confirm_entry(a.id, DEFAULT_PROJECT)
+    assert a_restored is not None and a_restored.status == "active" and a_restored.retired is False
+
+    # 3. Parallel read(memory/a.md) + read(src/x.py) with .py ending first & .md failing keeps reads == 0 (#6).
+    from nekopower.host.task_agents.types import _Session
+
+    host = make_host(
+        tmp_path / "host_r5",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: ScriptedLLM([])),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        ent, _ = await host.space.file_entry(DEFAULT_PROJECT, title="Guide", content="Read me.")
+        sp = SpacePaths(host.paths.space().root)
+        md_path = str(sp.memory_dir(DEFAULT_PROJECT) / f"{ent.id}.md")
+        tok = await host.space.read_token(md_path)
+        c_par, _ = await host.ledger.create(
+            lanlan_name="Lan", title="par", dispatch_text="go", user_text="", source="dispatch", route="task_agent"
+        )
+        host.task_agents._sessions[c_par.id] = _Session(commission_id=c_par.id, session_id="s-par")
+        host.task_agents._held_by["s-par"] = c_par.id
+        host.task_agents._authorized_space_reads[c_par.id] = [(md_path, tok)]
+        await host.task_agents._handle(
+            {"type": "tool_start", "session_id": "s-par", "tool_call_id": "c-md", "tool_name": "read", "args": {"file_path": md_path}}
+        )
+        await host.task_agents._handle(
+            {"type": "tool_start", "session_id": "s-par", "tool_call_id": "c-py", "tool_name": "read", "args": {"file_path": "src/x.py"}}
+        )
+        # x.py completes first (ok), then a.md fails (is_error=True).
+        await host.task_agents._handle(
+            {"type": "tool_end", "session_id": "s-par", "tool_call_id": "c-py", "tool_name": "read", "is_error": False, "text": "ok"}
+        )
+        await host.task_agents._handle(
+            {"type": "tool_end", "session_id": "s-par", "tool_call_id": "c-md", "tool_name": "read", "is_error": True, "text": "err"}
+        )
+        await host.task_agents.settle()
+        assert (await host.space.read_usage(DEFAULT_PROJECT)).get(ent.id, {}).get("reads", 0) == 0
+
+        # Hard-link to another session's record must be excluded by _cb_refresh_space_brief filter_reread_paths (#20).
+        other_sdir = tmp_path / "other_sess_dir"
+        other_sdir.mkdir()
+        other_rec = other_sdir / "transcript.jsonl"
+        other_rec.write_text('{"secret":"other_session_data"}\n', encoding="utf-8")
+        await host.ledger.create_session(
+            name="other-sess", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT, session_dir=str(other_sdir)
+        )
+        outside_dir = tmp_path / "outside_link"
+        outside_dir.mkdir()
+        normal_outside = outside_dir / "plain.txt"
+        normal_outside.write_text("public info\n", encoding="utf-8")
+        hardlink_rec = outside_dir / "alias.txt"
+        os.link(other_rec, hardlink_rec)
+        filt = await host.task_agents._cb_refresh_space_brief(
+            "s-par", {"filter_reread_paths": [str(hardlink_rec), str(normal_outside)]}
+        )
+        assert str(normal_outside) in filt.get("allowed_paths", [])
+        assert str(hardlink_rec) not in filt.get("allowed_paths", [])
+    finally:
+        host.task_agents._sessions.pop(c_par.id, None)
+        host.task_agents._held_by.pop("s-par", None)
+        await host.shutdown()
+
+    # 4. _after_compaction skips ack_token when write_snapshot fails (#22), and _restore recovers reread paths.
+    import nekopower.runtime.session as rt_session
+
+    s_dir = tmp_path / "rt_s"
+    s_work = tmp_path / "rt_w"
+    s_dir.mkdir()
+    s_work.mkdir()
+    sample = s_work / "notes.txt"
+    sample.write_text("hello compaction\n", encoding="utf-8")
+    acks: list[str] = []
+
+    async def fake_refresh(_sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        if payload.get("ack_token"):
+            acks.append(str(payload["ack_token"]))
+            return {"committed": True}
+        return {
+            "instructions": "New brief",
+            "ack_token": "tok-1",
+            "reread_managed_allowed": True,
+            "reread_workdir_allowed": True,
+            "reread_outside_allowed": False,
+        }
+
+    spec = TaskAgentSpec(
+        session_id="rt-ack",
+        workdir=str(s_work),
+        session_dir=str(s_dir),
+        model=ModelConfig(model="fake", context_window=32000, max_output_tokens=2000),
+    )
+    sess = await TaskAgentSession.open(
+        spec,
+        HostCallbacks(refresh_space_brief=fake_refresh),
+        lambda _e: None,
+        model=ScriptedLLM([]),
+    )
+    try:
+        assert sess._file_state is not None
+        sess._file_state.record_read(sample)
+        monkeypatch.setattr(rt_session, "write_snapshot", lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")))
+        await sess._after_compaction(tell=True)
+        assert acks == []
+        # Reread notice recorded details["paths"] so reopening restores sample into _file_state.
+        reread_msgs = [
+            m for m in sess.harness.message_list if getattr(m, "custom_type", None) == "notice:compaction_reread"
+        ]
+        assert len(reread_msgs) == 1
+        assert reread_msgs[0].details and str(sample.resolve()) in reread_msgs[0].details.get("paths", [])
+    finally:
+        await sess.close()
+    monkeypatch.undo()
+    reopened = await TaskAgentSession.open(
+        spec,
+        HostCallbacks(refresh_space_brief=fake_refresh),
+        lambda _e: None,
+        model=ScriptedLLM([]),
+    )
+    try:
+        assert reopened._file_state is not None
+        assert any(
+            os.path.normcase(str(p)) == os.path.normcase(str(sample.resolve()))
+            for p in reopened._file_state.recent_reads()
+        )
+    finally:
+        await reopened.close()
+
+    # 5. Console API validation: DELETE /space/removed rejects archive_year, POST /cron/jobs rejects delivery=false.
+    host_api = make_host(
+        tmp_path / "host_api_r5",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: ScriptedLLM([])),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        app = FastAPI()
+
+        async def _get_host():
+            return host_api
+
+        app.include_router(build_console_router(_get_host, lambda: TOKEN))
+        transport = httpx.ASGITransport(app=app)
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            r_arch = await client.delete(
+                "/console/space/removed",
+                params={"title": "Old", "archive_year": "2025"},
+                headers=HEADERS,
+            )
+            assert r_arch.status_code == 400
+            r_deliv = await client.post(
+                "/console/cron/jobs",
+                json={"name": "Bad delivery", "schedule": "0 * * * *", "prompt": "Hi", "delivery": False},
+                headers=HEADERS,
+            )
+            assert r_deliv.status_code == 400
+    finally:
+        await host_api.shutdown()

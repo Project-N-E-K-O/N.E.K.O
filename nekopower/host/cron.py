@@ -268,7 +268,7 @@ def _parse_value(token: str, low: int, high: int, names: dict[str, int] | None, 
     if names and cleaned in names:
         val = names[cleaned]
     else:
-        if not cleaned.isdigit():
+        if not (cleaned.isascii() and cleaned.isdigit()):
             raise CronExpressionError(f"invalid cron value {token!r}")
         val = int(cleaned)
     if normalize_sunday and val == 7:
@@ -294,9 +294,10 @@ def _parse_field(
         had_step = "/" in part
         if had_step:
             pieces = part.split("/")
-            if len(pieces) != 2 or not pieces[1].strip().isdigit():
+            step_str = pieces[1].strip() if len(pieces) == 2 else ""
+            if len(pieces) != 2 or not (step_str.isascii() and step_str.isdigit()):
                 raise CronExpressionError(f"invalid step in cron field {raw!r}")
-            step = int(pieces[1].strip())
+            step = int(step_str)
             if step <= 0:
                 raise CronExpressionError(f"cron step must be positive in {raw!r}")
             part = pieces[0].strip()
@@ -309,11 +310,8 @@ def _parse_field(
                 raise CronExpressionError(f"invalid range in cron field {raw!r}")
             start = _parse_value(bounds[0], low, high, names, normalize_sunday=False)
             end = _parse_value(bounds[1], low, high, names, normalize_sunday=False)
-            if normalize_sunday:
-                if start == 7:
-                    start = 0
-                if end == 0 and start > 0:
-                    end = 7
+            if normalize_sunday and end == 0 and start > 0:
+                end = 7
             if start > end:
                 raise CronExpressionError(f"inverted range {part!r} in cron field {raw!r}")
         else:
@@ -656,6 +654,7 @@ class CronScheduler:
         if delivery not in DELIVERIES:
             raise ValueError("bad_delivery")
         clean_schedule = validate_schedule(schedule, recurring=recurring)
+        resolved_project = await self._resolve_session_project(session_id or None, project or None)
 
         now = float(self._clock())
         job_id = await self._new_job_id()
@@ -684,7 +683,7 @@ class CronScheduler:
             schedule=clean_schedule,
             recurring=recurring,
             prompt=clean_prompt,
-            project=project or None,
+            project=resolved_project,
             session_id=session_id or None,
             lanlan_name=str(lanlan_name or ""),
             delivery=delivery,
@@ -697,6 +696,21 @@ class CronScheduler:
         if job.enabled:
             self.kick()
         return job
+
+    async def _resolve_session_project(self, session_id: str | None, project: str | None) -> str | None:
+        """Ensure cron ``project`` and ``session_id`` agree on scope, deriving project from the session when unset."""
+        if not session_id:
+            return project
+        session = await self._ledger.get_session(session_id)
+        if session is None:
+            return project
+        if session.project is not None:
+            if project is not None and project != session.project:
+                raise ValueError("session_project_mismatch")
+            return session.project
+        if project is not None:
+            raise ValueError("session_project_mismatch")
+        return None
 
     async def _new_job_id(self) -> str:
         from nekopower.host.ledger import new_cron_job_id
@@ -731,6 +745,12 @@ class CronScheduler:
             updates["project"] = changes["project"] or None
         if "session_id" in changes:
             updates["session_id"] = changes["session_id"] or None
+        if "session_id" in changes or "project" in changes:
+            eff_session = updates.get("session_id", existing.session_id)
+            eff_project = updates.get("project", existing.project)
+            resolved_project = await self._resolve_session_project(eff_session, eff_project)
+            if resolved_project != existing.project:
+                updates["project"] = resolved_project
         if "catch_up" in changes:
             updates["catch_up"] = bool(changes["catch_up"])
         if "expires_at" in changes:
@@ -761,15 +781,14 @@ class CronScheduler:
                     raise ValueError("bad_number")
                 jitter = max(0.0, min(jitter_val, CRON_MAX_JITTER_SECONDS))
             updates["jitter_seconds"] = jitter
-        # One-shot claims temporarily set enabled=False, next_run_at=None while
-        # awaiting handoff; a schedule-only edit must not treat that transient
-        # claim state as an explicit user disable. Explicit schedule/enabled
-        # edits clear claim_token in Ledger.cron_update(), so a prior disable
-        # is never mistaken for a transient claim disable.
+        # Claims can temporarily set enabled=False, next_run_at=None (one-shot
+        # jobs, or recurring jobs whose next run fell past the previous expiry)
+        # while awaiting handoff. Explicit schedule/enabled edits clear
+        # claim_token in Ledger.cron_update(), so an explicit user disable is
+        # never mistaken for a transient claim disable.
         transient_claim_disable = (
             "enabled" not in changes
             and not existing.enabled
-            and not existing.recurring
             and existing.claim_token is not None
         )
         effective_jitter_change = "jitter_seconds" in changes and (recurring or existing.recurring)
@@ -780,17 +799,22 @@ class CronScheduler:
 
         schedule_changed = schedule_only_keys or "enabled" in changes
         expires_only = "expires_at" in changes and not schedule_changed
+        preserve_claim = False
         if schedule_changed or expires_only:
             now = float(self._clock())
             expires = updates.get("expires_at", existing.expires_at)
             if enabled:
                 if expires_only and existing.next_run_at is not None:
-                    # Extending or updating expiry alone preserves an already-pending
-                    # (possibly overdue) scheduled occurrence as long as it still falls
-                    # within the updated expiry window.
-                    if expires is not None and (existing.next_run_at >= expires or now >= expires):
+                    # Evaluate current claim validity separately from subsequent next_run_at:
+                    # if already expired now, cancel both; if only next_run_at falls past the
+                    # shortened expiry, keep any active claim alive while disabling future runs.
+                    if expires is not None and now >= expires:
                         updates["enabled"] = False
                         updates["next_run_at"] = None
+                    elif expires is not None and existing.next_run_at >= expires:
+                        updates["enabled"] = False
+                        updates["next_run_at"] = None
+                        preserve_claim = True
                 else:
                     nxt = next_fire_time(schedule, now, recurring=recurring, jitter_seconds=jitter)
                     if nxt is None or (expires is not None and nxt >= expires):
@@ -799,16 +823,23 @@ class CronScheduler:
                     else:
                         updates["next_run_at"] = nxt
             elif expires_only and transient_claim_disable:
-                # Extending or updating expiry on a claimed one-shot job without changing
-                # its schedule: disable only if already expired now, otherwise keep the
-                # active claim's restore path intact.
+                # Updating expiry on a transiently claim-disabled job: cancel if already
+                # expired now; if recurring and extended, restore future scheduling while
+                # preserving the active claim.
                 if expires is not None and now >= expires:
                     updates["enabled"] = False
                     updates["next_run_at"] = None
+                elif existing.recurring:
+                    anchor = max(now, existing.last_run_at) if existing.last_run_at is not None else now
+                    nxt = next_fire_time(schedule, anchor, recurring=True, jitter_seconds=jitter)
+                    if nxt is not None and (expires is None or nxt < expires):
+                        updates["enabled"] = True
+                        updates["next_run_at"] = nxt
+                        preserve_claim = True
             else:
                 updates["next_run_at"] = None
 
-        updated = await self._ledger.cron_update(job_id, **updates)
+        updated = await self._ledger.cron_update(job_id, preserve_claim=preserve_claim, **updates)
         if updated is not None and updated.enabled:
             self.kick()
         return updated
@@ -825,7 +856,7 @@ class CronScheduler:
         gen = self._generation
 
         def still_wanted() -> bool:
-            return not self._closed and self._holds == 0 and self._generation == gen
+            return not self._closed and self._holds == 0 and self._generation == gen and self._enabled()
 
         now = float(self._clock())
         commission_id = await self._dispatch(job, 0, True, still_wanted) if still_wanted() else None
@@ -905,7 +936,9 @@ class CronScheduler:
             job_now, _job_mono, rem = self._observe_clocks()
             if rem > 0.0:
                 return rem
-            await self._process_due_job(job, job_now, max_catchup=CRON_CATCHUP_MAX_RUNS)
+            await self._process_due_job(
+                job, job_now, max_catchup=CRON_CATCHUP_MAX_RUNS, tick_wall_now=wall_now
+            )
             rem_after = max(0.0, self._resume_not_before - float(self._mono()))
             if rem_after > 0.0:
                 return rem_after
@@ -916,7 +949,14 @@ class CronScheduler:
         wait = max(0.0, next_due - float(self._clock()))
         return min(wait, self._poll_interval())
 
-    async def _process_due_job(self, job: CronJob, wall_now: float, *, max_catchup: int) -> None:
+    async def _process_due_job(
+        self,
+        job: CronJob,
+        wall_now: float,
+        *,
+        max_catchup: int,
+        tick_wall_now: float | None = None,
+    ) -> None:
         gen = self._generation
 
         def still_wanted() -> bool:
@@ -948,8 +988,10 @@ class CronScheduler:
         )
         # How many earlier occurrences were missed before the single run we may fire now.
         missed_earlier = max(0, missed_total - 1)
-        # Grace window: within 60s of the scheduled time is an on-time fire, not a catch-up.
-        overdue_seconds = max(0.0, wall_now - first_due)
+        # Grace window: within 60s of the scheduled time (measured at tick start so a
+        # slow earlier job in the same tick never penalizes a peer due on time).
+        overdue_ref = tick_wall_now if tick_wall_now is not None else wall_now
+        overdue_seconds = max(0.0, overdue_ref - first_due)
         is_catchup = missed_earlier > 0 or overdue_seconds > 60.0
 
         # Compute next strictly future run before firing so a single dispatch never loops.
@@ -1034,6 +1076,7 @@ class CronScheduler:
             return
         guard = _DispatchGuard(still_wanted, on_launch_done=_on_launch_done)
         claim_attempted = False
+        dispatch_failed = False
         try:
             # Atomically claim the job only if it still exists, is enabled, and
             # matches the due schedule we selected; persist next_run_at before
@@ -1060,50 +1103,54 @@ class CronScheduler:
             if rem_after_claim > 0.0:
                 await _restore_interrupted()
                 return
-            commission_id = await self._dispatch(claimed, missed_earlier, False, guard)
-            status = "dispatched" if commission_id else "skipped"
-        except asyncio.CancelledError:
-            # Restore only if cancellation struck before handoff (including
-            # mid-claim on the SQLite worker thread: cron_restore_claim runs
-            # strictly after cron_claim on the same serialized DB thread and
-            # only rolls back a committed claim matching claim_token). If
-            # cancellation struck after handoff to a shielded launch, mark the
-            # guard so the launch finalizer restores iff the launch aborts
-            # without starting.
-            if not guard.handed_over:
-                if claim_attempted:
-                    await asyncio.shield(_restore_interrupted())
-            else:
-                await asyncio.shield(guard.on_caller_cancelled())
-            raise
-        except Exception as exc:  # noqa: BLE001 - one bad job never stops the scheduler
-            logger.warning("dispatching cron job %s failed (%s)", job.id, type(exc).__name__, exc_info=True)
-            commission_id = None
-            status = f"failed:{type(exc).__name__}"
-        if commission_id is None:
-            live = await self._ledger.cron_get(job.id)
-            if live is not None and live.expires_at is not None and float(self._clock()) >= live.expires_at:
-                if await _mark_expired_claim():
+            try:
+                commission_id = await self._dispatch(claimed, missed_earlier, False, guard)
+                status = "dispatched" if commission_id else "skipped"
+                if commission_id is not None:
+                    guard.mark_handed_over()
+            except Exception as exc:  # noqa: BLE001 - one bad job never stops the scheduler
+                logger.warning("dispatching cron job %s failed (%s)", job.id, type(exc).__name__, exc_info=True)
+                commission_id = None
+                status = f"failed:{type(exc).__name__}"
+                dispatch_failed = True
+            if commission_id is None:
+                live = await self._ledger.cron_get(job.id)
+                if live is not None and live.expires_at is not None and float(self._clock()) >= live.expires_at:
+                    if await _mark_expired_claim():
+                        return
+                    await _restore_interrupted()
                     return
-                await _restore_interrupted()
-                return
-            if not still_wanted() or self.in_resume_buffer():
-                await _restore_interrupted()
+                if not dispatch_failed and (
+                    not guard.handed_over or not still_wanted() or self.in_resume_buffer()
+                ):
+                    await _restore_interrupted()
+                    return
+                await self._ledger.cron_update(
+                    job.id,
+                    clear_claim_token=claim_token,
+                    only_if_dispatching_status=True,
+                    last_status=status,
+                )
                 return
             await self._ledger.cron_update(
                 job.id,
                 clear_claim_token=claim_token,
-                only_if_dispatching_status=True,
+                last_run_at=max(wall_now, float(self._clock())),
+                last_commission_id=commission_id,
                 last_status=status,
             )
-            return
-        await self._ledger.cron_update(
-            job.id,
-            clear_claim_token=claim_token,
-            last_run_at=max(wall_now, float(self._clock())),
-            last_commission_id=commission_id,
-            last_status=status,
-        )
+        except asyncio.CancelledError:
+            # Restore only if cancellation struck before handoff (including
+            # mid-claim on the SQLite worker thread or during post-dispatch
+            # unhanded-over finalization). If cancellation struck after handoff
+            # to a shielded launch, mark the guard so the launch finalizer
+            # restores iff the launch aborts without starting.
+            if not guard.handed_over:
+                if claim_attempted and not dispatch_failed:
+                    await asyncio.shield(_restore_interrupted())
+            else:
+                await asyncio.shield(guard.on_caller_cancelled())
+            raise
 
     async def _run(self) -> None:
         while not self._closed:

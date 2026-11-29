@@ -1735,7 +1735,7 @@ CRON_DEFAULT_EXPIRES_SECONDS = 7 * 24 * 3600.0
 marked non-expiring, preventing forgotten jobs from running indefinitely."""
 
 CRON_MAX_JOBS = 50
-"""Maximum number of enabled Cron jobs kept in the ledger at one time."""
+"""Maximum total number of Cron jobs persisted in the ledger at one time."""
 
 CRON_MAX_JITTER_SECONDS = 30.0
 """Maximum deterministic per-job jitter applied to recurring Cron schedules."""

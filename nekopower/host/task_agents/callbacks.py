@@ -24,9 +24,11 @@ import asyncio
 import json
 import uuid
 from collections.abc import Callable
+from pathlib import Path
 from typing import Any
 
 from nekopower.host.ledger import Commission
+from nekopower.runtime.permissions import is_inside
 from nekopower.host.permissions import (
     CHOICES,
     DENIED_BY_SETTINGS,
@@ -662,9 +664,14 @@ class CallbacksMixin:
         """Whether this commission, its session, or its parent ingested external untrusted content."""
         return (
             commission.id in self._tainted_commissions
+            or bool(self._pending_input_taint.get(commission.id))
             or bool(commission.session_id and commission.session_id in self._tainted_sessions)
             or bool(commission.parent_id and commission.parent_id in self._tainted_commissions)
         )
+
+    def is_commission_tainted(self, commission: Commission) -> bool:
+        """Public hook for host collaborators (such as ``SpaceKeeper``) to query live external taint."""
+        return self._is_externally_tainted(commission)
 
     async def _cb_refresh_space_brief(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Return freshly assembled session instructions after in-turn compaction, or commit staged marks on ack."""
@@ -672,12 +679,33 @@ class CallbacksMixin:
         commission = await self._ledger.get(commission_id)
         if commission is None:
             return {}
+        filter_paths = payload.get("filter_reread_paths") if isinstance(payload, dict) else None
+        if isinstance(filter_paths, list):
+            allowed_paths: list[str] = []
+            workdir_raw = self._session_workdirs.get(commission.id) or commission.workdir
+            workdir_path = Path(workdir_raw) if workdir_raw else None
+            for item in filter_paths:
+                if not isinstance(item, str) or not item:
+                    continue
+                inside = bool(workdir_path is not None and is_inside(Path(item), workdir_path))
+                ruled = await self._rule_on_other_session(
+                    commission.id, item, writes=False, names_only=False, inside=inside
+                )
+                if ruled is not None and not ruled.get("allow", False):
+                    continue
+                allowed_paths.append(item)
+            return {"allowed_paths": allowed_paths}
         ack_token = payload.get("ack_token") if isinstance(payload, dict) else None
         if isinstance(ack_token, str) and ack_token:
             staged = self._pending_compaction_fp.get(commission.id)
             if staged is not None and staged[0] == ack_token:
                 self._pending_compaction_fp.pop(commission.id, None)
                 await self._record_space_marks(staged[1], staged[2])
+                overflow = staged[2].get("overflowed_by_scope") if isinstance(staged[2], dict) else None
+                if isinstance(overflow, dict):
+                    self._snapshot_overflow_by_session[staged[1]] = overflow
+                else:
+                    self._snapshot_overflow_by_session.pop(staged[1], None)
             return {"committed": True}
         kept = await self._ledger.get_session(commission.session_id or session_id)
         if kept is None:
@@ -697,6 +725,7 @@ class CallbacksMixin:
             "reread_managed_allowed": reread_managed,
             "reread_workdir_allowed": reread_workdir,
             "reread_outside_allowed": reread_outside,
+            "reread_filter_supported": True,
         }
         if self._space is not None:
             result["space_root"] = str(self._paths.space().root)
@@ -746,22 +775,14 @@ class CallbacksMixin:
                     f"{PREFERENCE_INFERRED_THRESHOLD} sightings before active)"
                 )
             }
+        if commission.session_id and commission.session_id in self._unpersisted_tainted_sessions:
+            await self._persist_session_taint(commission.session_id, True)
         tainted = self._is_externally_tainted(commission)
-        if not tainted and commission.session_id:
-            sess_row = await self._ledger.get_session(commission.session_id)
-            if sess_row is not None and sess_row.space_tainted and sess_row.status != "cleared":
-                self._tainted_sessions.add(commission.session_id)
+        if not tainted:
+            if await self._ledger.commission_is_space_tainted(commission.id):
+                if commission.session_id:
+                    self._tainted_sessions.add(commission.session_id)
                 tainted = True
-        if not tainted and commission.parent_id:
-            parent_comm = await self._ledger.get(commission.parent_id)
-            if parent_comm is not None and parent_comm.session_id:
-                if parent_comm.session_id in self._tainted_sessions:
-                    tainted = True
-                else:
-                    parent_sess = await self._ledger.get_session(parent_comm.session_id)
-                    if parent_sess is not None and parent_sess.space_tainted and parent_sess.status != "cleared":
-                        self._tainted_sessions.add(parent_comm.session_id)
-                        tainted = True
         # Re-check in-memory taint synchronously after the final await so any
         # concurrent external tool completion during ledger lookup cannot be missed.
         tainted = tainted or self._is_externally_tainted(commission)

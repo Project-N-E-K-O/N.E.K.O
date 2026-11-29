@@ -32,6 +32,7 @@ from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
 
 from .models import logger, T, _STATE_FILE_VERSION, _WRITE_ATTEMPTS, SpaceError, _NotAsWritten, _WorkdirClearing
 from .markdown import (
+    _digest,
     _listed,
     _one_line,
     _parse_document,
@@ -560,14 +561,47 @@ class StorageMixin:
                     "reads": safe_int(item.get("reads")),
                     "last_read_at": safe_float(item.get("last_read_at")),
                     "last_commission_id": str(item.get("last_commission_id") or ""),
+                    **({"identity": str(item["identity"])} if isinstance(item.get("identity"), str) and item["identity"] else {}),
                 }
             if cleaned:
                 out[scope_key] = cleaned
         return out
 
+    @staticmethod
+    def _entry_usage_tag(text: str) -> str:
+        """Return a stable content/creation identity tag binding usage stats to one entry lifecycle."""
+        doc = _parse_document(text)
+        texts_list = _listed(doc, "texts")
+        body_id = texts_list[0] if texts_list else _digest(doc.body)
+        return f"{doc.get('created')}|{body_id}"
+
+    def _purge_usage_tombstones(self, data: dict[str, dict[str, dict[str, Any]]]) -> None:
+        """Remove any previously failed delete-time tombstones from an in-memory usage map."""
+        for tomb_project, tomb_id in list(self._usage_tombstone):
+            tomb_scope = self._usage_key(tomb_project)
+            bucket = data.get(tomb_scope)
+            if isinstance(bucket, dict):
+                bucket.pop(tomb_id, None)
+                if not bucket:
+                    data.pop(tomb_scope, None)
+
     def _usage_for_layer(self, project: str | None) -> dict[str, dict[str, Any]]:
         """Return read-activity stats for one layer (global when ``project`` is None). Blocking."""
-        return dict(self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {}))
+        raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
+        if not raw:
+            return {}
+        mem_dir = self._paths().memory_dir(project)
+        filtered: dict[str, dict[str, Any]] = {}
+        for eid, stats in raw.items():
+            if (project, eid) in self._usage_tombstone:
+                continue
+            expected_id = stats.get("identity")
+            if expected_id:
+                raw_text = self._read_text(mem_dir / f"{eid}.md")
+                if raw_text is None or self._entry_usage_tag(raw_text) != expected_id:
+                    continue
+            filtered[eid] = stats
+        return filtered
 
     async def read_usage(self, project: str | None = None) -> dict[str, dict[str, Any]]:
         """Return read-activity stats for one layer without touching entry files."""
@@ -640,20 +674,31 @@ class StorageMixin:
             if expected_token is not None and current_identity != expected_token:
                 return False
             project, entry_id = located
+            raw_text = self._read_text(Path(raw_path))
+            if raw_text is None:
+                return False
+            current_tag = self._entry_usage_tag(raw_text)
             scope_key = self._usage_key(project)
             path = self._paths().usage_file()
             data = self._usage_in(path, strict_io=True)
+            was_tombstoned = (project, entry_id) in self._usage_tombstone
+            self._purge_usage_tombstones(data)
             bucket = data.setdefault(scope_key, {})
-            prev = bucket.get(entry_id) or {}
+            prev = {} if was_tombstoned else (bucket.get(entry_id) or {})
+            prev_identity = prev.get("identity")
+            if prev_identity and prev_identity != current_tag:
+                prev = {}
             reads = int(prev.get("reads") or 0) + 1
             now = float(self._clock())
             bucket[entry_id] = {
                 "reads": reads,
                 "last_read_at": now,
                 "last_commission_id": str(commission_id or ""),
+                "identity": current_tag,
             }
             path.parent.mkdir(parents=True, exist_ok=True)
             atomic_write_json(path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
+            self._usage_tombstone.clear()
             return True
 
         try:
@@ -671,17 +716,15 @@ class StorageMixin:
         try:
             data = self._usage_in(usage_path, strict_io=True)
         except OSError:
+            self._usage_tombstone.add((project, entry_id))
             logger.debug("clearing usage stats for deleted entry %s failed", entry_id, exc_info=True)
             return
-        scope_key = self._usage_key(project)
-        bucket = data.get(scope_key)
-        if not isinstance(bucket, dict) or entry_id not in bucket:
-            return
-        bucket.pop(entry_id, None)
-        if not bucket:
-            data.pop(scope_key, None)
+        self._usage_tombstone.add((project, entry_id))
+        self._purge_usage_tombstones(data)
         try:
-            atomic_write_json(usage_path, {"version": 1, "entries": data})
+            if usage_path.exists():
+                atomic_write_json(usage_path, {"version": 1, "entries": data}, ensure_ascii=False, indent=2)
+            self._usage_tombstone.clear()
         except OSError:
             logger.debug("persisting cleared usage stats for deleted entry %s failed", entry_id, exc_info=True)
 

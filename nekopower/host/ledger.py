@@ -55,8 +55,9 @@ from __future__ import annotations
 
 import asyncio
 import json
-import os
 import logging
+import os
+import re
 import sqlite3
 import threading
 import time
@@ -1075,6 +1076,30 @@ _CRON_SCHEDULE_FIELDS: frozenset[str] = frozenset(
     {"schedule", "recurring", "enabled", "next_run_at"}
 )
 
+_CAPABILITY_NAME_RE = re.compile(r'"name"\s*:\s*"([^"]+)"')
+
+
+def is_external_taint_tool(tool_name: str, target_name: str = "") -> bool:
+    """Return whether a tool call ingests untrusted external content for space-taint tracking."""
+    if tool_name in ("web_fetch", "web_search") or tool_name.startswith(("browser_", "mcp__")):
+        return True
+    return (
+        tool_name == "capability_call"
+        and bool(target_name)
+        and not target_name.startswith(("enable_capability", "capability_search", "desktop_"))
+    )
+
+
+def _extract_capability_target(raw_args: Any) -> str:
+    if isinstance(raw_args, dict):
+        return str(raw_args.get("name") or "")
+    if isinstance(raw_args, str):
+        match = _CAPABILITY_NAME_RE.search(raw_args)
+        if match:
+            return match.group(1)
+        return "<truncated>"
+    return ""
+
 
 def _cron_job(row: sqlite3.Row | None) -> CronJob | None:
     if row is None:
@@ -1327,6 +1352,8 @@ class Ledger:
         self._conn: sqlite3.Connection | None = None
         self._open_lock = asyncio.Lock()
         self._closed = False
+        # Latest committed cron claim state per job_id: (claim_token, schedule_revision, expires_at).
+        self._cron_claims: dict[str, tuple[str | None, int, float | None]] = {}
         # Tells this process's rows from those a previous process left behind.
         self.instance = uuid.uuid4().hex
         self.path: Path | None = None
@@ -4852,6 +4879,90 @@ class Ledger:
 
         return await self.run(work)
 
+    async def commission_is_space_tainted(self, commission_id: str) -> bool:
+        """Return whether a commission, its active session, or its parent lineage ingested external untrusted content.
+
+        Checks persisted ``sessions.space_tainted`` flags first and falls back to
+        scanning persisted ``tool_start``/``tool_end`` events for non-cleared
+        sessions so a failed taint write before restart still fails closed.
+        """
+
+        def _events_have_external_success(rows: list[sqlite3.Row]) -> bool:
+            pending_by_cid: dict[str, dict[str, tuple[str, str]]] = {}
+            for row in rows:
+                cid = str(row["commission_id"] or "")
+                kind = str(row["type"] or "")
+                payload = _load(row["payload"])
+                if not isinstance(payload, dict):
+                    continue
+                if kind == "tool_start":
+                    tool_name = str(payload.get("tool_name") or "")
+                    target_name = _extract_capability_target(payload.get("args"))
+                    if is_external_taint_tool(tool_name, target_name):
+                        call_id = str(payload.get("tool_call_id") or "")
+                        pending_by_cid.setdefault(cid, {})[call_id] = (tool_name, target_name)
+                elif kind == "tool_end":
+                    pending = pending_by_cid.get(cid)
+                    if not pending:
+                        continue
+                    call_id = str(payload.get("tool_call_id") or "")
+                    matched = pending.pop(call_id, None)
+                    if matched is None and not call_id:
+                        tool_name = str(payload.get("tool_name") or "")
+                        for key_id, pair in list(pending.items()):
+                            if pair[0] == tool_name:
+                                matched = pending.pop(key_id)
+                                break
+                    if matched is not None and not payload.get("is_error"):
+                        return True
+            return False
+
+        def work(conn: sqlite3.Connection) -> bool:
+            seen_cids: set[str] = set()
+            seen_sids: set[str] = set()
+            cur_cid: str | None = commission_id
+            for _ in range(16):
+                if not cur_cid or cur_cid in seen_cids:
+                    break
+                seen_cids.add(cur_cid)
+                crow = conn.execute(
+                    "SELECT session_id, parent_id FROM commissions WHERE id = ?",
+                    (cur_cid,),
+                ).fetchone()
+                if crow is None:
+                    break
+                sid = crow["session_id"]
+                if sid and sid not in seen_sids:
+                    seen_sids.add(sid)
+                    srow = conn.execute(
+                        "SELECT status, space_tainted FROM sessions WHERE id = ?",
+                        (sid,),
+                    ).fetchone()
+                    if srow is not None and srow["status"] != "cleared":
+                        if srow["space_tainted"]:
+                            return True
+                        ev_rows = conn.execute(
+                            "SELECT e.commission_id, e.type, e.payload FROM events e "
+                            "JOIN commissions c ON c.id = e.commission_id "
+                            "WHERE c.session_id = ? AND e.type IN ('tool_start', 'tool_end') "
+                            "ORDER BY e.commission_id, e.seq",
+                            (sid,),
+                        ).fetchall()
+                        if _events_have_external_success(ev_rows):
+                            return True
+                elif not sid:
+                    ev_rows = conn.execute(
+                        "SELECT commission_id, type, payload FROM events "
+                        "WHERE commission_id = ? AND type IN ('tool_start', 'tool_end') ORDER BY seq",
+                        (cur_cid,),
+                    ).fetchall()
+                    if _events_have_external_success(ev_rows):
+                        return True
+                cur_cid = crow["parent_id"]
+            return False
+
+        return await self.run(work)
+
     # -- what happened between sessions, for a screen ------------------------
 
     async def timeline(
@@ -4988,6 +5099,34 @@ class Ledger:
 
     # -- cron jobs --------------------------------------------------------
 
+    def _note_cron_claim(self, job: CronJob | None) -> None:
+        if job is not None:
+            self._cron_claims[job.id] = (job.claim_token, job.schedule_revision, job.expires_at)
+
+    def _seed_cron_claim(self, job: CronJob | None) -> None:
+        if job is not None:
+            self._cron_claims.setdefault(job.id, (job.claim_token, job.schedule_revision, job.expires_at))
+
+    def cron_claim_live(
+        self, job_id: str, claim_token: str | None, schedule_revision: int, now: float
+    ) -> bool:
+        """Synchronously check whether a committed cron claim still exists, matches revision, and is unexpired."""
+        state = self._cron_claims.get(job_id)
+        if state is None:
+            return False
+        cur_token, cur_rev, cur_expires = state
+        if cur_rev != schedule_revision:
+            return False
+        if claim_token is not None and cur_token != claim_token:
+            return False
+        if cur_expires is not None and now >= cur_expires:
+            return False
+        return True
+
+    def cron_exists_cached(self, job_id: str) -> bool:
+        """Return whether a cron job id is currently present in the committed in-memory cache."""
+        return job_id in self._cron_claims
+
     async def cron_create(self, *, max_jobs: int | None = None, **values: Any) -> CronJob:
         """Persist a new scheduled cron job, optionally enforcing ``max_jobs`` atomically."""
         unknown = set(values) - set(_CRON_COLUMNS)
@@ -5036,7 +5175,7 @@ class Ledger:
             assert created is not None
             return created
 
-        return await self.run(work)
+        return await self.run(work, written=self._note_cron_claim)
 
     async def cron_get(self, job_id: str) -> CronJob | None:
         """Return one cron job by id, or None."""
@@ -5044,7 +5183,7 @@ class Ledger:
         def work(conn: sqlite3.Connection) -> CronJob | None:
             return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
 
-        return await self.run(work)
+        return await self.run(work, written=self._seed_cron_claim)
 
     async def cron_list(
         self, *, lanlan_name: str | None = None, enabled_only: bool = False, limit: int = 200
@@ -5067,7 +5206,7 @@ class Ledger:
             ).fetchall()
             return [job for row in rows if (job := _cron_job(row)) is not None]
 
-        return await self.run(work)
+        return await self.run(work, written=lambda jobs: [self._seed_cron_claim(j) for j in jobs] and None)
 
     async def cron_count(self) -> int:
         """Return total number of stored cron jobs."""
@@ -5084,6 +5223,7 @@ class Ledger:
         *,
         clear_claim_token: str | None = None,
         only_if_dispatching_status: bool = False,
+        preserve_claim: bool = False,
         **changes: Any,
     ) -> CronJob | None:
         """Update allowed fields on a cron job; return the updated job or None if missing."""
@@ -5108,7 +5248,7 @@ class Ledger:
                 else:
                     set_clauses.append(f"{col} = ?")
                     set_params.append(val)
-            schedule_edit = bool(set(changes) & _CRON_SCHEDULE_FIELDS)
+            schedule_edit = bool(set(changes) & _CRON_SCHEDULE_FIELDS) and not preserve_claim
             if schedule_edit:
                 set_clauses.append("claim_token = NULL")
             elif clear_claim_token is not None:
@@ -5124,7 +5264,7 @@ class Ledger:
             )
             return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
 
-        return await self.run(work)
+        return await self.run(work, written=self._note_cron_claim)
 
     async def cron_claim(
         self,
@@ -5171,7 +5311,7 @@ class Ledger:
                 return None
             return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
 
-        return await self.run(work)
+        return await self.run(work, written=self._note_cron_claim)
 
     async def cron_restore_claim(
         self,
@@ -5197,7 +5337,7 @@ class Ledger:
         schedule instead.
         """
 
-        def work(conn: sqlite3.Connection) -> bool:
+        def work(conn: sqlite3.Connection) -> tuple[bool, CronJob | None]:
             now = self._clock()
             where = "id = ? AND claim_token = ? AND schedule_revision = ?"
             where_params: list[Any] = [job_id, claim_token, int(claimed_schedule_revision)]
@@ -5221,7 +5361,8 @@ class Ledger:
                 ],
             )
             if cursor.rowcount == 1:
-                return True
+                latest = _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
+                return True, latest
             if only_if_expired_at is not None:
                 # If our claim still owns the row, expires_at was extended concurrently:
                 # leave claim_token intact so the caller restores the original due time.
@@ -5230,7 +5371,8 @@ class Ledger:
                     (job_id, claim_token, int(claimed_schedule_revision)),
                 ).fetchone()
                 if still_ours is not None:
-                    return False
+                    latest = _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
+                    return False, latest
             # Schedule changed concurrently (e.g. user disabled or rescheduled);
             # keep user schedule intact but release our claim token and clear
             # any lingering 'dispatching' marker.
@@ -5242,9 +5384,18 @@ class Ledger:
                 "WHERE id = ? AND (claim_token = ? OR (claim_token IS NULL AND last_status = 'dispatching'))",
                 [last_run_at, last_status, now, job_id, claim_token],
             )
-            return False
+            latest = _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
+            return False, latest
 
-        return await self.run(work)
+        def _after_restore(outcome: tuple[bool, CronJob | None]) -> None:
+            latest = outcome[1]
+            if latest is None:
+                self._cron_claims.pop(job_id, None)
+            else:
+                self._note_cron_claim(latest)
+
+        applied, _latest = await self.run(work, written=_after_restore)
+        return applied
 
     async def cron_delete(self, job_id: str) -> bool:
         """Delete a cron job by id; return True if a row was removed."""
@@ -5253,7 +5404,7 @@ class Ledger:
             cursor = conn.execute("DELETE FROM cron_jobs WHERE id = ?", (job_id,))
             return cursor.rowcount > 0
 
-        return await self.run(work)
+        return await self.run(work, written=lambda deleted: self._cron_claims.pop(job_id, None) if deleted else None)
 
     async def cron_due(self, now: float, *, limit: int = 50) -> list[CronJob]:
         """Return enabled cron jobs whose ``next_run_at`` is due by ``now``."""
@@ -5266,7 +5417,7 @@ class Ledger:
             ).fetchall()
             return [job for row in rows if (job := _cron_job(row)) is not None]
 
-        return await self.run(work)
+        return await self.run(work, written=lambda jobs: [self._seed_cron_claim(j) for j in jobs] and None)
 
     async def cron_next_due(self) -> float | None:
         """Return the earliest ``next_run_at`` among enabled cron jobs, or None."""
