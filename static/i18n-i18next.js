@@ -30,7 +30,7 @@
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
     // Refresh cached locale keys after merging upstream and PNGTuber downloads.
-    const LOCALE_VERSION = '2026-11-29-pngtuber-downloads-main-merge';
+    const LOCALE_VERSION = '2026-11-29-pngtuber-review-fixes';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

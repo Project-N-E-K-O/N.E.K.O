@@ -407,6 +407,8 @@ def main(argv: list[str] | None = None) -> int:
 
     issues: list[str] = []
     optional_root = dist_root / "static/pngtuber"
+    if any((path / ".neko-pngtuber-locks").exists() for path in (optional_root, optional_root.parent)):
+        issues.append("PNGTuber installation lock files must not be bundled")
     if (any((optional_root / name).exists() for name in ("yui-chibi", ".yui-chibi.backup"))
             or any(re.fullmatch(r"\.yui-chibi\.[0-9a-f]{32}\.tmp", path.name) for path in optional_root.glob(".yui-chibi.*.tmp"))):
         issues.append("optional YUI Chibi assets must not be bundled; use the optional resource download")

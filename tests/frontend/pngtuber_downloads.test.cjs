@@ -22,6 +22,45 @@ function fixture({initialFailure=false,beforeReply=null,onInstalled=null}={}){
  async fireTimer(){const [id,fn]=pendingTimers.entries().next().value;pendingTimers.delete(id);fn();await flush();}};
 }
 const flush=()=>new Promise(resolve=>setImmediate(resolve));
+
+test('deferred install notification retries after switching back without a false load error',async()=>{
+ let active=false;const f=fixture({onInstalled:()=>active?true:'deferred'});await flush();
+ f.setData({state:'complete',installed:true});await f.controller.refresh();
+ assert.equal(f.panel.children[0].children[2].textContent,'');assert.equal(f.getInstalled(),1);
+ active=true;await f.controller.refresh();assert.equal(f.getInstalled(),2);
+ await f.controller.refresh();assert.equal(f.getInstalled(),2);
+});
+test('install receiver acknowledges other model types as deferred rather than failed',async()=>{
+ let listener,result;const box={window:{addEventListener:(name,fn)=>listener=fn},currentModelType:'live2d'};
+ runInstallBlock(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);
+ await listener({detail:{complete:value=>result=value}});assert.equal(result,'deferred');
+});
+test('a later confirmed model list clears a real previous load failure without redownloading',async()=>{
+ const f=fixture({onInstalled:()=>false});await flush();f.setData({state:'complete',installed:true});await f.controller.refresh();
+ const row=f.panel.children[0];assert.match(row.children[2].textContent,/列表加载失败/);
+ f.controller.acknowledgeLoaded(['unrelated']);assert.match(row.children[2].textContent,/列表加载失败/);
+ f.controller.acknowledgeLoaded(['yui-chibi']);assert.equal(row.children[2].textContent,'');assert.equal(row.children[1].disabled,true);
+ await f.controller.refresh();assert.equal(f.getInstalled(),1);assert.ok(f.calls.every(call=>!call.options));
+});
+test('dynamic resource action owns its aria translation during delayed page translation',()=>{
+ const f=selectorFixture(['ready']);const button=f.nodes['pngtuber-resource-action'];button.setAttribute('data-i18n-aria','live2d.pngtuberDownload.download');
+ f.controller.setModels([{id:'yui',name:'YUI',installed:true,installed_folder:'ready',installed_location:'user',download_size:100,state:'complete'}]);
+ assert.equal(button.getAttribute('data-i18n-aria'),null);assert.equal(button.getAttribute('aria-label'),'删除模型');
+});
+test('cached ready options do not acknowledge a failed list until a fresh list succeeds',()=>{
+ const ready=[];const f=selectorFixture(['ready'],ids=>ready.push(Array.from(ids)));
+ f.controller.setModels([{id:'yui',name:'YUI',installed:true,installed_folder:'ready',download_size:100,state:'complete'}]);
+ f.controller.syncOptions();f.controller.paintSelection();assert.deepEqual(ready,[]);
+ f.controller.syncOptions({acknowledgeLoaded:true});assert.deepEqual(ready,[['yui']]);
+ f.controller.setModels([{id:'missing',name:'Missing',installed:true,installed_folder:'absent',download_size:100,state:'complete'}]);
+ f.controller.syncOptions({acknowledgeLoaded:true});assert.deepEqual(ready.at(-1),[]);
+});
+test('save blocked notification uses the translation wrapper and exists in all supported locales',()=>{
+ const block=pageBlock("        if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave())",'        savingInProgress = true;');
+ let message;vm.runInNewContext('function save(){'+block+'};save()', {currentModelType:'pngtuber',optionalPNGTuberSelectionReadyToSave:()=>false,t:key=>key==='live2d.pngtuberDownload.saveBlocked'?'localized save message':key,showStatus:value=>message=value});
+ assert.equal(message,'localized save message');
+ for(const language of ['zh-CN','zh-TW','en','ja','ko','ru','es','pt'])assert.ok(localeTranslator(language)('live2d.pngtuberDownload.saveBlocked'));
+});
 test('optional model is downloaded only on click and never selected automatically',async()=>{
  const f=fixture();await flush();assert.equal(f.calls.length,1);assert.equal(f.calls[0].url,'/api/model/pngtuber/optional');assert.equal(f.calls[0].options?.method || 'GET','GET');const row=f.panel.children[0],button=row.children[1];assert.equal(button.textContent,'下载模型');assert.match(row.children[0].textContent,/267.7 MiB/);
  await button.events.click();assert.equal(f.calls.at(-1).options.method,'POST');assert.match(f.calls.at(-1).url,/\/yui-chibi\/download$/);assert.equal(f.getInstalled(),0);
@@ -131,7 +170,7 @@ for(const scenario of ['old-loaded','old-runtime','loading','failed','ready','or
 
 for(const failure of [false,true])test(`late model list ${failure?'failure':'success'} cannot overwrite newer installed list`,async()=>{
  const requests=[],select={innerHTML:'',options:[],appendChild(o){this.options.push(o);}};let writes=0,status=0;
- const box={pngtuberModelListSequence:0,pngtuberModelListJob:null,currentModelType:'pngtuber',RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},modelSelect:select,live2dModelSelectBtn:{},document:{createElement:()=>({setAttribute(){}})},updateLive2DModelDropdown:()=>writes++,updateLive2DModelSelectButtonText:()=>writes++,showStatus:()=>status++,t:()=>'',console};
+ const box={window:{},pngtuberModelListSequence:0,pngtuberModelListJob:null,currentModelType:'pngtuber',RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},modelSelect:select,live2dModelSelectBtn:{},document:{createElement:()=>({setAttribute(){}})},updateLive2DModelDropdown:()=>writes++,updateLive2DModelSelectButtonText:()=>writes++,showStatus:()=>status++,t:()=>'',console};
  vm.runInNewContext(pageBlock('    async function loadPNGTuberModels(', '    function clearPNGTuberPreviewControls('),box);
  const old=box.loadPNGTuberModels(),fresh=box.loadPNGTuberModels();
  requests[1].resolve({success:true,models:[{folder:'installed-yui',name:'YUI',pngtuber:{idle_image:'new.png'}}]});assert.equal(await fresh,true);const before=writes;
@@ -144,7 +183,7 @@ test('superseded install list refresh cannot restore selection',async()=>{
  runInstallBlock(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);await listener();assert.equal(box.modelSelect.value,'new-choice');
 });
 
-function selectorFixture(localFolders=[]){
+function selectorFixture(localFolders=[],onReady=()=>{}){
  class Element{
   constructor(){this.children=[];this.dataset={};this.attrs={};this.events={};this.classList={add(){},remove(){},toggle(){}};this.textContent='';this.value='';}
   setAttribute(k,v){this.attrs[k]=v;if(k.startsWith('data-'))this.dataset[k.slice(5).replace(/-([a-z])/g,(_,c)=>c.toUpperCase())]=v;}
@@ -156,7 +195,7 @@ function selectorFixture(localFolders=[]){
  nodes['model-type-select'].value='pngtuber';nodes['pngtuber-resource-action'].icon=new Element();
  function add(folder){const o=new Element();o.value=folder;o.textContent=folder;o.setAttribute('data-folder',folder);o.setAttribute('data-model-type','pngtuber');o.setAttribute('data-pngtuber',JSON.stringify({idle_image:folder+'.png'}));select.appendChild(o);return o;}
  for(const f of localFolders)add(f);select.value=localFolders[0]||'';
- const root={};vm.runInNewContext(source,root);const controller=root.createPNGTuberResourceSelector({document:{getElementById:id=>nodes[id],createElement:()=>new Element()},performAction:()=>{},onDelete:()=>{},notify:()=>{}});
+ const root={};vm.runInNewContext(source,root);const controller=root.createPNGTuberResourceSelector({document:{getElementById:id=>nodes[id],createElement:()=>new Element()},performAction:()=>{},onDelete:()=>{},notify:()=>{},onReady});
  return {root,controller:{...controller,setModels:rows=>controller.setModels(rows,{error:'',operationErrors:new Map(),pending:new Set()})},select,add,nodes};
 }
 for(const status of [{installed:false},{installed:true}])test(`usable same-folder local model stays independent (${JSON.stringify(status)})`,()=>{
@@ -383,7 +422,7 @@ for(const mode of ['failed','ready','changed-type'])test(`remaining: install ack
  modelSelect:{value:'old',options:[]},updateLive2DModelDropdown(){},updateLive2DModelSelectButtonText(){},setTimeout:fn=>fn(),
  loadPNGTuberModels:async({onError})=>{calls++;if(mode==='failed'){onError();return null;}box.modelSelect.options=[option];if(mode==='changed-type'){box.currentModelType='live2d';box.modelDisplaySwitchGeneration++;}return true;}};
  runInstallBlock(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);
- await handler({detail:{modelId:'yui',complete:value=>result=value}});assert.equal(result,mode==='ready');assert.equal(calls,mode==='failed'?3:1);
+ await handler({detail:{modelId:'yui',complete:value=>result=value}});assert.equal(result,mode==='changed-type'?'deferred':mode==='ready');assert.equal(calls,mode==='failed'?3:1);
 });
 
 

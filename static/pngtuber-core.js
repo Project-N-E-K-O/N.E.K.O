@@ -1704,12 +1704,14 @@
                 this._reviewedLeisureInputAt = inputAt;
                 if (idleIndices.includes(index)) {
                     this._reviewedIdleEntryFailures?.delete(index);
+                }
+                if (options.emotion) { this.currentEmotion = options.emotion; this.activeLayeredEmotionIndex = index; }
+                else if (idleIndices.includes(index)) {
                     this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
                 }
-                else if (options.emotion) { this.currentEmotion = options.emotion; this.activeLayeredEmotionIndex = index; }
                 this.setLayeredStateIndex(index, {
                     source: options.source || 'reviewed', reviewedCommit: true,
-                    returnToDefaultAfterMs: options.returnToDefaultAfterMs, reviewedEntries: entries, reviewedHomePolicy: options.reviewedHomePolicy
+                    emotion: options.emotion, returnToDefaultAfterMs: options.returnToDefaultAfterMs, reviewedEntries: entries, reviewedHomePolicy: options.reviewedHomePolicy
                 });
                 // A state-event listener may have accepted a newer direct request synchronously.
                 if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
@@ -1760,7 +1762,7 @@
                 this.currentEmotion = options.emotion;
                 this.activeLayeredEmotionIndex = this.layeredStateIndex;
             }
-            if (!newPlayback && options.returnToDefaultAfterMs === undefined && !options.reviewedHomePolicy) return;
+            if (!newPlayback && !options.emotion && options.returnToDefaultAfterMs === undefined && !options.reviewedHomePolicy) return;
             if (this.layeredStateReturnTimer) clearTimeout(this.layeredStateReturnTimer);
             this.layeredStateReturnTimer = null;
             const policy = options.reviewedHomePolicy;
@@ -5453,7 +5455,8 @@
             let target = top ? top.index : this.layeredHomeStateIndex();
             let homePolicy = !top && this._reviewedSlotHomePolicy?.metadata === this.layeredMetadata
                 && target === this._reviewedSlotHomePolicy.index ? this._reviewedSlotHomePolicy : null;
-            if (homePolicy?.deadline != null && performance.now() >= homePolicy.deadline) {
+            const expiredHome = homePolicy?.deadline != null && performance.now() >= homePolicy.deadline;
+            if (expiredHome) {
                 target = this.reviewedChooseIdle();
                 this.layeredSlotHomeIndex = target;
                 this._reviewedSlotHomePolicy = homePolicy = null;
@@ -5473,6 +5476,10 @@
                 if (!top && this.hasReviewedActions() && !this.hasPendingReviewedAction()
                     && this._trackedPlayback?.reviewedSlot) {
                     this._trackedPlayback.reviewedSlot = null;
+                    if (expiredHome) {
+                        this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
+                        this.applyReviewedPlaybackOptions({}, true);
+                    }
                     if (homePolicy) this.applyReviewedPlaybackOptions({ reviewedHomePolicy: homePolicy });
                     this._reviewedSlotHomePolicy = null;
                 }

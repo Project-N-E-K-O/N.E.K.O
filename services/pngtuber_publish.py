@@ -28,8 +28,11 @@ def publication_lock(root: Path, key: str, *, timeout: float = 10.0, immutable: 
         raise BlockingIOError("PNGTuber publication lock is not reentrant")
     name = hashlib.sha256(identity.encode()).hexdigest()
     # Writable shared resources must not depend on either HOME or TEMP.
-    # Install targets move during replacement, so bind those locks to the stable output parent.
-    anchor = root.parent if key == "install" else root
+    # Install targets move during replacement. Keep their stable locks outside
+    # the model output directory, which may be copied wholesale into a release.
+    anchor = root.parent.parent if key == "install" else root
+    if key == "install" and anchor.name == "static" and root.parent.name == "pngtuber":
+        anchor = anchor.parent
     mutating = key in {"install", "optional-download"}
     if mutating:
         anchor.mkdir(parents=True, exist_ok=True)

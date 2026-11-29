@@ -10,6 +10,96 @@ import pytest
 
 from services import pngtuber_downloads as downloads
 
+
+def test_installed_probe_does_not_decode_or_walk_animation_frames(tmp_path, monkeypatch):
+    manager, row, _, _ = make_manager(tmp_path)
+    manager.start("test")
+    assert wait(manager)["installed"]
+    def unexpected(*args, **kwargs):
+        pytest.fail("status probe must not validate/decode the full package")
+    from services import pngtuber_packages
+    monkeypatch.setattr(pngtuber_packages, "_validate_image", unexpected)
+    monkeypatch.setattr(Path, "rglob", unexpected)
+    assert manager.has_valid_user_installation(row)
+    assert manager.status("test")["installed"]
+
+
+def test_cache_accepts_symlinked_ancestor_but_rejects_cache_redirect(tmp_path):
+    real = tmp_path / "real"
+    real.mkdir()
+    alias = tmp_path / "alias"
+    try:
+        alias.symlink_to(real, target_is_directory=True)
+    except OSError:
+        import sys
+        if sys.platform != "win32":
+            raise
+        import _winapi
+        _winapi.CreateJunction(str(real), str(alias))
+    manager, _, _, _ = make_manager(tmp_path)
+    manager.output_root = alias / "models"
+    assert manager._cache_root() == real / ".pngtuber-downloads"
+    manager._cache_root().rmdir()
+    cache = real / ".pngtuber-downloads"
+    try:
+        cache.symlink_to(tmp_path, target_is_directory=True)
+    except OSError:
+        import _winapi
+        _winapi.CreateJunction(str(tmp_path), str(cache))
+    with pytest.raises(ValueError, match="Unsafe"):
+        manager._cache_root()
+
+
+def test_install_lock_is_outside_distributed_model_directory(tmp_path):
+    manager, _, _, _ = make_manager(tmp_path)
+    manager.start("test")
+    assert wait(manager)["installed"]
+    assert not (manager.output_root / ".neko-pngtuber-locks").exists()
+    assert list((manager.output_root.parent / ".neko-pngtuber-locks").glob("*.lock"))
+
+
+@pytest.mark.asyncio
+async def test_optional_manager_creation_and_cancel_run_off_loop(monkeypatch):
+    from main_routers import pngtuber_router as router
+    from types import SimpleNamespace
+    main_thread = threading.get_ident()
+    calls = []
+    def checked(result):
+        def call(*args):
+            calls.append(threading.get_ident())
+            return result
+        return call
+    manager = SimpleNamespace(entries=checked([]), status=checked({}),
+                              start=checked(True), cancel=checked(True))
+    monkeypatch.setattr(router, "_optional_manager", checked(manager))
+    monkeypatch.setattr(router, "_validate_local_mutation_request", lambda *a, **kw: None)
+    await router.optional_pngtuber_models()
+    await router.optional_pngtuber_status("test")
+    await router.download_optional_pngtuber("test", None)
+    assert (await router.cancel_optional_pngtuber("test", None))["success"]
+    assert len(calls) == 9 and all(identity != main_thread for identity in calls)
+
+
+def test_concurrent_optional_routes_share_one_manager(tmp_path, monkeypatch):
+    from concurrent.futures import ThreadPoolExecutor
+    from types import SimpleNamespace
+    from main_routers import pngtuber_router as router
+    barrier = threading.Barrier(4)
+    config = SimpleNamespace(project_root=tmp_path, pngtuber_dir=tmp_path / "models",
+                             ensure_pngtuber_directory=lambda: barrier.wait(timeout=5))
+    created = []
+    def create(*args, **kwargs):
+        time.sleep(0.01)
+        manager = object()
+        created.append(manager)
+        return manager
+    monkeypatch.setattr(router, "get_config_manager", lambda: config)
+    monkeypatch.setattr(router, "PNGTuberDownloads", create)
+    monkeypatch.setattr(router, "_optional_downloads", {})
+    with ThreadPoolExecutor(max_workers=4) as workers:
+        managers = list(workers.map(lambda _: router._optional_manager(), range(4)))
+    assert len(created) == 1 and all(manager is created[0] for manager in managers)
+
 spec = importlib.util.spec_from_file_location(
     "download_pack_fixture", Path(__file__).with_name("test_unpack_builtin_pngtuber.py")
 )

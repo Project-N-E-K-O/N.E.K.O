@@ -18,7 +18,7 @@ from urllib.parse import urlsplit
 from urllib.request import HTTPRedirectHandler, Request, build_opener
 
 from .pngtuber_publish import publication_lock
-from .pngtuber_packages import _archive_parts, _validate_package, unpack_private_model
+from .pngtuber_packages import _archive_parts, _safe_relative_path, unpack_private_model
 
 logger = logging.getLogger(__name__)
 
@@ -92,17 +92,33 @@ class PNGTuberDownloads:
 
     @staticmethod
     def _installation_hash(directory, expected_hash):
+        # Unpacking already validates every frame before committing this marker.
+        # Polling must remain independent of animation length, even on a cold process.
         try:
-            installed_hash = (directory / ".builtin-pack-sha256").read_text(encoding="utf-8").strip().lower()
-        except (FileNotFoundError, UnicodeError):
-            return None
-        if installed_hash == expected_hash.lower() and (directory / "model.json").is_file():
-            try:
-                _validate_package(directory)
-            except (ValueError, FileNotFoundError):
+            marker = directory / ".builtin-pack-sha256"
+            if marker.stat().st_size > 128:
                 return None
+            installed_hash = marker.read_text(encoding="utf-8").strip().lower()
+            config_path = directory / "model.json"
+            if installed_hash != expected_hash.lower() or config_path.stat().st_size > 1024 * 1024:
+                return None
+            model = json.loads(config_path.read_text(encoding="utf-8"))
+            config = model.get("pngtuber") if isinstance(model, dict) else None
+            if not isinstance(config, dict) or model.get("model_type") != "pngtuber":
+                return None
+            metadata = config.get("layered_metadata") or config.get("metadata")
+            names = [metadata, *(value for key, value in config.items() if key.endswith("_image") and value)]
+            for name in names:
+                relative = _safe_relative_path(name) if isinstance(name, str) else None
+                if relative is None:
+                    return None
+                path = directory / relative.as_posix()
+                path.resolve().relative_to(directory.resolve())
+                if not path.is_file() or path.stat().st_size == 0:
+                    return None
             return installed_hash
-        return None
+        except (FileNotFoundError, UnicodeError, ValueError, TypeError):
+            return None
 
     def has_valid_user_installation(self, row):
         return self._installation_hash(
@@ -209,7 +225,7 @@ class PNGTuberDownloads:
             self._jobs[model_id].update(values)
 
     def _cache_root(self):
-        root = self.output_root.parent / ".pngtuber-downloads"
+        root = self.output_root.parent.resolve() / ".pngtuber-downloads"
         if root.is_symlink():
             raise ValueError("Unsafe PNGTuber download cache")
         root.mkdir(parents=True, exist_ok=True)

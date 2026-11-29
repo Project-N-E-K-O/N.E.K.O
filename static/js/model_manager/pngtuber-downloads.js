@@ -63,13 +63,13 @@
             view.pending = true;view.listRefreshFailed = false;view.listRefreshError = '';view.operationError = '';
             update(view, view.model);publish();
             let loaded = false;
-            try { loaded = await onInstalled(view.model.id) !== false; }
+            try { loaded = await onInstalled(view.model.id); }
             catch (error) { view.listRefreshError = error.message; }
             finally {
                 view.pending = false;
                 if (!closed && view.model.installed) {
-                    if (loaded) notified.add(view.model.id);
-                    else {
+                    if (loaded !== false && loaded !== 'deferred') notified.add(view.model.id);
+                    else if (loaded !== 'deferred') {
                         view.listRefreshFailed = true;
                     }
                     update(view, view.model);publish();
@@ -133,10 +133,20 @@
             timer=null;
             if(!closed)timer=setTimer(()=>{timer=null;void refresh();},delay);
         }
+        function acknowledgeLoaded(ids) {
+            let changed = false;
+            for (const id of ids) {
+                const view = rows.get(id);
+                if (!view?.model.installed || view.pending || !view.listRefreshFailed) continue;
+                view.listRefreshFailed = false;view.listRefreshError = '';
+                notified.add(id);update(view,view.model);changed = true;
+            }
+            if (changed) publish();
+        }
         void refresh();
-        return {refresh,refreshLabels,performAction:id=>rows.get(id)?.act(),destroy(){closed=true;rerun=false;if(timer!==null)clearTimer(timer);timer=null;}};
+        return {refresh,refreshLabels,acknowledgeLoaded,performAction:id=>rows.get(id)?.act(),destroy(){closed=true;rerun=false;if(timer!==null)clearTimer(timer);timer=null;}};
     };
-    root.createPNGTuberResourceSelector = function ({document, performAction, onDelete, notify}) {
+    root.createPNGTuberResourceSelector = function ({document, performAction, onDelete, notify, onReady = () => {}}) {
         const select=document.getElementById('model-select'),type=document.getElementById('model-type-select');
         const button=document.getElementById('pngtuber-resource-action'),message=document.getElementById('pngtuber-resource-status');
         const picker=document.getElementById('pngtuber-model-picker'),text=document.getElementById('live2d-model-select-text');
@@ -175,13 +185,14 @@
             const busy=['downloading','verifying','installing','cancelling'].includes(mode);
             button.dataset.mode=busy?'busy':mode;button.setAttribute('aria-busy',String(busy));
             const title=mode==='reload'?tr('retryLoad','重试加载'):mode==='installed'?(model.installed_location==='builtin'?tr('builtinProtected','内置模型已安装，不支持在此删除'):tr('deleteModel','删除模型')):mode==='downloading'?tr('downloadCancel','下载中，点击取消下载'):mode==='cancelling'?tr('cancelling','正在取消'):busy?tr('verifyingInstall','正在校验安装模型'):tr('download','下载模型');
+            button.removeAttribute('data-i18n-aria');
             button.title=title;button.setAttribute('aria-label',title);
             button.disabled=(mode==='installed'&&model.installed_location==='builtin')||(busy&&mode!=='downloading')||details.pending.has(model.id)||(mode==='download'&&!model.published);
             const icon=button.querySelector('img');const src=mode==='installed'?'/static/icons/delete_model_button.png?v=1':busy?'/static/icons/pngtuber_loading.svg':'/static/icons/pngtuber_download_button.svg';
             if(icon.getAttribute('src')!==src)icon.setAttribute('src',src);
             message.textContent=model.error||details.operationErrors.get(model.id)||details.error||'';message.hidden=!message.textContent;
         }
-        function syncOptions({notifyChange=true}={}) {
+        function syncOptions({notifyChange=true,acknowledgeLoaded=false}={}) {
             if(type?.value!=='pngtuber'){paintSelection();return;}
             const old=selected(),oldId=old?.dataset.optionalId,oldValue=select.value;
             const ids = new Set(models.map(model=>model.id));
@@ -213,6 +224,7 @@
                 }
                 if(oldId===model.id || oldValue===`optional:${model.id}`)select.value=option.value;
             }
+            if(acknowledgeLoaded)onReady(Array.from(select.options).filter(option=>option.dataset.optionalReady==='true').map(option=>option.dataset.optionalId));
             if(notifyChange)notify();
             paintSelection();
         }
@@ -232,6 +244,7 @@
         let controller=null;
         const selector=root.createPNGTuberResourceSelector({document:root.document,
             performAction:id=>controller?.performAction(id),onDelete:folder=>root.openOptionalPNGTuberDelete?.(folder),
+            onReady:ids=>controller?.acknowledgeLoaded(ids),
             notify:()=>root.refreshOptionalPNGTuberDropdown?.()});
         root.pngtuberOptionalSelector=selector;
         const mount=()=>root.createPNGTuberDownloadPanel({document:root.document,

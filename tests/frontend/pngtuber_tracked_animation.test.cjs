@@ -3342,6 +3342,26 @@ function closureFixture(t) {
  m.recordDragHintPointerEdgeRelease=m.snapModelIntoScreen=m.saveOrStageCurrentConfig=async()=>{};m.image=null;
  m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.reviewed_actions.groups.drag=[5];return {...f,m};
 }
+test('current review: expired shared idle emotion releases speech without retaining emotion identity',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.reviewed_actions.groups.happy=[0];m.layeredMetadata.state_catalog[0].name='talking';
+ m.setEmotion('happy',{durationMs:500});await flushReviewed();m.setSpeaking(true);await flushReviewed();const start=m.layeredAnimationStart;
+ f.advance(700);m.setSpeaking(false);await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);assert.equal(m.layeredAnimationStart,start);
+ assert.equal(m.reviewedLeisureEligible({proactiveEnabled:false,owner:true,busy:false}),true);
+});
+test('current review: explicit persistent emotion can commit onto a shared idle index',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.reviewed_actions.groups.happy=[0];m.config.state_priority='emotion';
+ m.layeredMetadata.tracked_animations[3].playback='loop';
+ m.requestReviewedState(3,{force:true});await flushReviewed();m.setEmotion('happy',{durationMs:0});await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,'happy');assert.equal(m.activeLayeredEmotionIndex,0);assert.equal(m._reviewedHoldLast,true);
+ assert.equal(m.reviewedLeisureEligible({proactiveEnabled:false,owner:true,busy:false}),false);
+});
+test('current review: default once emotion replaces persistent hold policy on the same track',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.tracked_animations[2].playback='once';
+ m.setEmotion('happy',{durationMs:0});await flushReviewed();const start=m.layeredAnimationStart;
+ f.advance(300);m.setEmotion('happy');await flushReviewed();assert.equal(m._reviewedHoldLast,false);assert.equal(m.layeredAnimationStart,start);
+ m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(3000);m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+});
 for(const touch of [false,true])for(const stage of ['queued','preparing','retry'])for(const late of stage==='preparing'?['success','failure']:['none'])test(`review closure: cancelled ${touch?'pinch':'pointer'} ${stage} restores released speech home (${late})`,async t=>{
  const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback=stage==='queued'?'once':'loop';m.setSpeaking(true);await flushReviewed();
  let resolve,reject;m.prepareReviewedEntry=index=>index===5?new Promise((a,b)=>{resolve=a;reject=b}):Promise.resolve([{image:{}}]);

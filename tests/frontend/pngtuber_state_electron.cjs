@@ -46,7 +46,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 35 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 38 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -166,9 +166,25 @@ app.whenReady().then(async () => {
             m.setSpeaking(false);await wait(()=>m.layeredMetadata.reviewed_actions.groups.idle.includes(m.layeredStateIndex));results.push({speechReplacesReturnPolicy:playback});m.dispose();
         }
 
+        m=await create('/fixture');m.config.state_priority='talking';const shared=m.layeredStateIndex;
+        m.layeredMetadata.reviewed_actions.groups.idle=[shared];m.layeredMetadata.reviewed_actions.groups.happy=[shared];
+        for(const row of m.layeredMetadata.state_catalog)if(row.name==='talking')row.name='unused-talking';
+        m.layeredMetadata.state_catalog.find(row=>row.state_index===shared).name='talking';
+        m.setEmotion('happy',{durationMs:150});const sharedDeadline=m._reviewedReturnDeadline,sharedClock=m.layeredAnimationStart;m.setSpeaking(true);
+        check(m._trackedPlayback.reviewedSlot?.kind==='talking','shared idle speech did not take ownership');
+        await wait(()=>performance.now()>sharedDeadline+30);m.setSpeaking(false);await wait(()=>m.currentEmotion===null);
+        check(m.activeLayeredEmotionIndex===null&&m.layeredAnimationStart===sharedClock,'shared speech expiry retained emotion or restarted idle');results.push({expiredSharedSpeechEmotionCleared:true});m.dispose();
+
+        m=await create('/fixture');const sharedIdle=m.layeredStateIndex;m.setEmotion('happy',{durationMs:0});await wait(()=>m.layeredStateIndex===${a});
+        m.layeredMetadata.reviewed_actions.groups.happy=[sharedIdle];m.setEmotion('happy',{durationMs:0});await wait(()=>m.layeredStateIndex===sharedIdle);
+        check(m.currentEmotion==='happy'&&m.activeLayeredEmotionIndex===sharedIdle&&m._reviewedHoldLast,'async shared idle emotion lost identity');results.push({explicitSharedIdleEmotionRetained:true});m.dispose();
+
+        m=await create('/fixture');m.layeredMetadata.tracked_animations[${a}].playback='once';m.setEmotion('happy',{durationMs:0});await wait(()=>m.layeredStateIndex===${a});const onceClock=m.layeredAnimationStart;
+        m.setEmotion('happy');check(!m._reviewedHoldLast&&m.layeredAnimationStart===onceClock,'default once retained persistent hold or restarted body');
+        m.layeredAnimationStart=performance.now()-m._trackedPlayback.data.duration_ms-10;await wait(()=>m.layeredMetadata.reviewed_actions.groups.idle.includes(m.layeredStateIndex));results.push({defaultOnceReleasesPreviousHold:true});m.dispose();
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 35);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 38);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();

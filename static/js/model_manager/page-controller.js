@@ -3330,7 +3330,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     window.addEventListener('pngtuber-optional-installed', async event => {
         let confirmed = false;
         try {
-        if (currentModelType !== 'pngtuber') return;
+        if (currentModelType !== 'pngtuber') { confirmed = 'deferred'; return; }
         const previous = modelSelect?.value;
         const previousOption = modelSelect?.options[modelSelect.selectedIndex];
         const previousOptionalId = previousOption?.dataset?.optionalId;
@@ -3360,7 +3360,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                 await loadSelectedPNGTuberOption(restore, { markDirty: true });
             }
         }
-        confirmed = ready && !isStale() && Array.from(modelSelect?.options || []).some(option=>
+        confirmed = isStale() ? 'deferred' : ready && Array.from(modelSelect?.options || []).some(option=>
             option.dataset?.optionalId === event?.detail?.modelId && option.dataset?.optionalUnavailable === 'false');
         } finally { event?.detail?.complete?.(confirmed); }
     });
@@ -3408,6 +3408,7 @@ document.addEventListener('DOMContentLoaded', async () => {
                     modelSelect.innerHTML = '<option value="">未找到PNGTuber模型</option>';
                 }
                 updateLive2DModelDropdown();
+                window.pngtuberOptionalSelector?.syncOptions({ notifyChange: false, acknowledgeLoaded: true });
                 if (options.preserveSelection) {
                     const current = Array.from(modelSelect.options).find(option => option.value === selectedValue)
                         || Array.from(modelSelect.options).find(option => selectedId && option.dataset.optionalId === selectedId);
@@ -7878,7 +7879,7 @@ document.addEventListener('DOMContentLoaded', async () => {
     savePositionBtn.addEventListener('click', async () => {
         if (savingInProgress) return;
         if(currentModelType === 'pngtuber' && !optionalPNGTuberSelectionReadyToSave()) {
-            showStatus('请先下载并选中模型，等待加载完成后再保存设置。',3000);
+            showStatus(t('live2d.pngtuberDownload.saveBlocked','请先下载并选中模型，等待加载完成后再保存设置。'),3000);
             return;
         }
 

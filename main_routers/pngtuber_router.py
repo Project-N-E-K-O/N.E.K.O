@@ -6,6 +6,7 @@ import json
 import math
 import re
 import shutil
+import threading
 from pathlib import Path, PurePosixPath
 from urllib.parse import urlsplit
 
@@ -326,16 +327,20 @@ async def upload_pngtuber_model(files: list[UploadFile] = File(...)):
 
 @router.get("/models")
 async def get_pngtuber_models():
+    return await asyncio.to_thread(_get_pngtuber_models)
+
+
+def _get_pngtuber_models():
     try:
         config_mgr = get_config_manager()
         config_mgr.ensure_pngtuber_directory()
         models = []
         try:
             manager = _optional_manager()
-            optional_folders = await asyncio.to_thread(lambda: {
+            optional_folders = {
                 row["package"]["folder"] for row in manager.entries()
                 if manager.has_valid_user_installation(row)
-            })
+            }
         except (ValueError, OSError, KeyError, TypeError) as error:
             logger.warning("Optional PNGTuber catalog unavailable: %s", error)
             optional_folders = set()
@@ -352,7 +357,7 @@ async def get_pngtuber_models():
                 if location == "builtin" and package_dir.name in optional_folders:
                     continue
                 try:
-                    model_json = await asyncio.to_thread(_read_model_json, package_dir)
+                    model_json = _read_model_json(package_dir)
                     if model_json.get("model_type") != "pngtuber":
                         continue
                     pngtuber = _normalize_pngtuber_config(package_dir.name, model_json, url_root)
@@ -400,24 +405,26 @@ async def delete_pngtuber_model(payload: dict = Body(...)):
 
 
 _optional_downloads = {}
+_optional_downloads_lock = threading.Lock()
 
 
 def _optional_manager():
     config = get_config_manager()
     config.ensure_pngtuber_directory()
     key = (str(config.project_root), str(config.pngtuber_dir))
-    if key not in _optional_downloads:
-        _optional_downloads[key] = PNGTuberDownloads(
-            config.project_root / "static/pngtuber-catalog.json", config.pngtuber_dir,
-            builtin_root=config.project_root / "static/pngtuber"
-        )
-    return _optional_downloads[key]
+    with _optional_downloads_lock:
+        if key not in _optional_downloads:
+            _optional_downloads[key] = PNGTuberDownloads(
+                config.project_root / "static/pngtuber-catalog.json", config.pngtuber_dir,
+                builtin_root=config.project_root / "static/pngtuber"
+            )
+        return _optional_downloads[key]
 
 
 @router.get("/optional")
 async def optional_pngtuber_models():
     try:
-        manager = _optional_manager()
+        manager = await asyncio.to_thread(_optional_manager)
         return {"success": True, "models": await asyncio.to_thread(lambda: [manager.status(row["id"]) for row in manager.entries()])}
     except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
@@ -428,7 +435,7 @@ async def optional_pngtuber_models():
 @router.get("/optional/{model_id}")
 async def optional_pngtuber_status(model_id: str):
     try:
-        return {"success": True, "model": await asyncio.to_thread(_optional_manager().status, model_id)}
+        return {"success": True, "model": await asyncio.to_thread(lambda: _optional_manager().status(model_id))}
     except (ValueError, KeyError, TypeError) as error:
         return JSONResponse(status_code=400, content={"success": False, "error": str(error)})
     except OSError as error:
@@ -441,7 +448,7 @@ async def download_optional_pngtuber(model_id: str, request: Request):
     if rejected is not None:
         return rejected
     try:
-        manager = _optional_manager()
+        manager = await asyncio.to_thread(_optional_manager)
         await asyncio.to_thread(manager.start, model_id)
         return {"success": True, "model": await asyncio.to_thread(manager.status, model_id)}
     except (ValueError, KeyError, TypeError) as error:
@@ -458,7 +465,7 @@ async def cancel_optional_pngtuber(model_id: str, request: Request):
     if rejected is not None:
         return rejected
     try:
-        if not _optional_manager().cancel(model_id):
+        if not await asyncio.to_thread(lambda: _optional_manager().cancel(model_id)):
             return JSONResponse(status_code=409, content={"success": False, "error": "Download is not cancellable during installation"})
         return {"success": True}
     except (ValueError, KeyError, TypeError) as error:

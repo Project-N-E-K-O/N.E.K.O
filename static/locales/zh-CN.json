@@ -2025,6 +2025,7 @@
         "pngtuberImportFolder": "导入文件夹",
         "pngtuberImportSuccess": "PNGTuber 模型导入成功。",
         "pngtuberDownload": {
+            "saveBlocked": "请先下载并选中模型，等待加载完成后再保存设置。",
             "idle": "未下载",
             "downloading": "下载中",
             "verifying": "校验中",
