@@ -261,6 +261,10 @@ class FileStateTracker:
         self._lock = threading.Lock()
 
     @staticmethod
+    def _canonical(path: Path) -> Path:
+        return Path(os.path.realpath(path))
+
+    @staticmethod
     def _key(path: Path) -> str:
         return os.path.normcase(os.path.realpath(path))
 
@@ -300,7 +304,8 @@ class FileStateTracker:
         is_partial: bool = False,
         track_read: bool = True,
     ) -> None:
-        key = self._key(path)
+        canonical = self._canonical(path)
+        key = os.path.normcase(str(canonical))
         digest_hex = sha256 if sha256 is not None else (hashlib.sha256(raw).hexdigest() if raw is not None else None)
         if digest_hex is not None and stat_result is not None:
             state = FileState(stat_result.st_mtime_ns, stat_result.st_size, digest_hex, is_partial=is_partial)
@@ -323,8 +328,10 @@ class FileStateTracker:
                 state = FileState(state.mtime_ns, state.size, state.sha256, is_partial=False)
             self._files[key] = state
             if track_read:
+                # Store the canonical target resolved at read time so retargeting a
+                # symlink before compaction cannot redirect reread to an unread file.
                 self._recent_reads.pop(key, None)
-                self._recent_reads[key] = path
+                self._recent_reads[key] = canonical
 
     def record_read(
         self,
@@ -341,10 +348,11 @@ class FileStateTracker:
 
     def record_restored_path(self, path: Path) -> None:
         """Record a file path read in an earlier run from transcript history without touching disk."""
-        key = self._key(path)
+        canonical = self._canonical(path)
+        key = os.path.normcase(str(canonical))
         with self._lock:
             self._recent_reads.pop(key, None)
-            self._recent_reads[key] = path
+            self._recent_reads[key] = canonical
 
     def recent_reads(self, limit: int | None = None) -> list[Path]:
         """Return recently read file paths, newest first."""

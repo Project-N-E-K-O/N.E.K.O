@@ -3002,6 +3002,12 @@ class TaskAgentManager(
         session = self._sessions.pop(commission_id, None)
         self._starting_workdirs.pop(commission_id, None)
         if session is not None:
+            if (
+                session.handing_back is not None
+                and session.carries_on_for
+                and (session.session_id in self._tainted_sessions or commission_id in self._tainted_commissions)
+            ):
+                self._mark_tainted(commission_id, session_id=str(session.carries_on_for))
             session.first_output.set()
             self._close_answer_receipts(session)
         self._candidates.pop(commission_id, None)
@@ -5142,6 +5148,8 @@ class TaskAgentManager(
             copy_id, main = place.id, str(place.forked_from)
             moved_at = await self._ledger.append_event(commission.id, "back_from_copy", {"copy": copy_id, "to": main})
             await self._ledger.update(commission.id, session_id=main)
+            if copy_id in self._tainted_sessions or commission.id in self._tainted_commissions:
+                self._mark_tainted(commission.id, session_id=main)
         else:
             # Moved before, and not opened in the session itself since (its
             # taking up was called off then): told now what it was to be told.

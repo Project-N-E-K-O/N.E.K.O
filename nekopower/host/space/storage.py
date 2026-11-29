@@ -52,6 +52,14 @@ from .markdown import (
 from nekopower.host import space as _space_facade
 
 
+class _BeforeWriteError(Exception):
+    """Sentinel wrapping an authorization/pre-write check error raised under the space lock."""
+
+    def __init__(self, inner: BaseException) -> None:
+        super().__init__(str(inner))
+        self.inner = inner
+
+
 class StorageMixin:
     """Low-level locking, file I/O, index manipulation, rules, and upkeep state methods."""
 
@@ -63,7 +71,9 @@ class StorageMixin:
     async def _read(self, work: Callable[..., T], *args: Any) -> T:
         return await asyncio.to_thread(work, *args)
 
-    async def _write(self, work: Callable[..., T], *args: Any) -> T:
+    async def _write(
+        self, work: Callable[..., T], *args: Any, before_write: Callable[[], None] | None = None
+    ) -> T:
         """Run blocking work that changes files, one piece at a time.
 
         A caller that is cancelled still waits for the work, so the lock is
@@ -76,6 +86,11 @@ class StorageMixin:
         while True:
             try:
                 async with self._lock:
+                    if before_write is not None:
+                        try:
+                            before_write()
+                        except BaseException as exc:
+                            raise _BeforeWriteError(exc) from exc
                     return await to_thread_through_cancellation(work, *args)
             except _WorkdirClearing as blocked:
                 wait = getattr(self, "_wait_workdir_clear", None)
@@ -83,7 +98,9 @@ class StorageMixin:
                     raise
                 await wait(blocked.workdir)
 
-    async def _write_judged(self, work: Callable[[bool], T]) -> T:
+    async def _write_judged(
+        self, work: Callable[[bool], T], *, before_write: Callable[[], None] | None = None
+    ) -> T:
         """Run blocking work that judges notes, told whether files outside the working directories may be looked at.
 
         Like ``_write``. Whether they may is asked once its turn has
@@ -99,6 +116,11 @@ class StorageMixin:
             try:
                 async with self._lock:
                     allowed = await self._outside_allowed()
+                    if before_write is not None:
+                        try:
+                            before_write()
+                        except BaseException as exc:
+                            raise _BeforeWriteError(exc) from exc
                     return await to_thread_through_cancellation(work, allowed)
             except _WorkdirClearing as blocked:
                 wait = getattr(self, "_wait_workdir_clear", None)

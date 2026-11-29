@@ -2468,12 +2468,42 @@ class Ledger:
     def _write(self, conn: sqlite3.Connection, commission_id: str, values: dict[str, Any]) -> Commission | None:
         """Write these columns (none of them the status) and return the commission; None for an unknown one."""
         if values:
+            propagate_taint_to: str | None = None
+            if "session_id" in values and values["session_id"]:
+                prev = conn.execute(
+                    "SELECT session_id, status FROM commissions WHERE id = ?",
+                    (commission_id,),
+                ).fetchone()
+                new_sid = str(values["session_id"])
+                if prev is not None and prev["session_id"] and str(prev["session_id"]) != new_sid:
+                    old_sid = str(prev["session_id"])
+                    old_srow = conn.execute(
+                        "SELECT kind, forked_from FROM sessions WHERE id = ?",
+                        (old_sid,),
+                    ).fetchone()
+                    if old_srow is not None and old_srow["kind"] == "fork" and old_srow["forked_from"] == new_sid:
+                        had_copy = (
+                            prev["status"] != "queued"
+                            or conn.execute(
+                                "SELECT 1 FROM events WHERE commission_id = ? "
+                                "AND type IN ('carried_on_in_copy', 'handed_back', 'back_from_copy') LIMIT 1",
+                                (commission_id,),
+                            ).fetchone()
+                            is not None
+                        )
+                        if had_copy and self._session_is_tainted_conn(conn, old_sid):
+                            propagate_taint_to = new_sid
             changes = {**values, "updated_at": self._clock()}
             assignments = ", ".join(f"{name} = ?" for name in changes)
             conn.execute(
                 f"UPDATE commissions SET {assignments} WHERE id = ?",
                 [*changes.values(), commission_id],
             )
+            if propagate_taint_to is not None:
+                conn.execute(
+                    "UPDATE sessions SET space_tainted = 1 WHERE id = ?",
+                    (propagate_taint_to,),
+                )
         return _commission(conn.execute("SELECT * FROM commissions WHERE id = ?", (commission_id,)).fetchone())
 
     async def file_under_project(self, commission_id: str, project: str, **values: Any) -> Commission | None:
@@ -5972,6 +6002,22 @@ class Ledger:
             ).fetchall()
             if self._events_have_external_success(own_ev):
                 return True
+            # Check any fork copy sessions this commission worked in before handing back
+            # to its source session so taint recorded on the fork is never missed after hand-back.
+            copy_rows = conn.execute(
+                "SELECT type, payload FROM events WHERE commission_id = ? "
+                "AND type IN ('carried_on_in_copy', 'handed_back', 'back_from_copy')",
+                (cid,),
+            ).fetchall()
+            cur_sid_str = str(crow["session_id"] or "")
+            for copy_row in copy_rows:
+                cp = _load(copy_row["payload"])
+                if not isinstance(cp, dict):
+                    continue
+                copy_sid = cp.get("session_id") if copy_row["type"] == "carried_on_in_copy" else cp.get("copy")
+                if copy_sid and str(copy_sid) != cur_sid_str:
+                    if self._session_is_tainted_conn(conn, str(copy_sid), seen_sids=seen_sids):
+                        return True
             sid = crow["session_id"]
             if not sid:
                 return False

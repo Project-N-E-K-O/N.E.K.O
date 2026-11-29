@@ -840,7 +840,12 @@ class CallbacksMixin:
         if action is not None:
             action.require()
         if self._lessons is self._space and self._space is not None:
-            message = await self._space.submit(commission, payload, external_tainted=tainted)
+            message = await self._space.submit(
+                commission,
+                payload,
+                external_tainted=tainted,
+                before_write=action.require if action is not None else None,
+            )
         else:
             message = await self._lessons.submit(commission, payload)
         return {"message": message} if message else None

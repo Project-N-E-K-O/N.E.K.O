@@ -17,8 +17,10 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
+import re
 from pathlib import Path
 from typing import Any
 
@@ -3170,8 +3172,18 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
             )
             ov_entries.append(ent_i)
 
+        title_to_id = {e.title: e.id for e in ov_entries}
+        handle_to_id: dict[str, str] = {}
+
         class OverflowLLM:
-            async def complete(self, _tier: str, _messages: list[dict[str, Any]]) -> str:
+            async def complete(self, _tier: str, messages: list[dict[str, Any]]) -> str:
+                # Parse actual handle -> entry id mapping from the prompt so assertions verify
+                # exact sequential execution of n1..nN and skipping of n{N+1}.
+                prompt_text = "\n".join(str(m.get("content") or "") for m in messages)
+                for match in re.finditer(r"(?:^- |\n- )(n\d+):\s+([^\n(—]+)", prompt_text):
+                    title_key = match.group(2).strip()
+                    if title_key in title_to_id:
+                        handle_to_id[match.group(1)] = title_to_id[title_key]
                 # Emit SPACE_CONSOLIDATE_MAX_OPERATIONS + 1 distinct valid ops (one per entry)
                 # so every op within the cap succeeds and overflow is the sole rejection reason.
                 ops = [
@@ -3198,10 +3210,11 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
             space_ov.tidy_entries = orig_ov_tidy  # type: ignore[method-assign]
         assert len(ov_calls) == SPACE_CONSOLIDATE_MAX_OPERATIONS
         assert all(out == "made" for out in ov_outcomes)
-        touched_ids = {op["entry"] for op in ov_calls}
-        untouched_entries = [e for e in ov_entries if e.id not in touched_ids]
-        assert len(untouched_entries) == 1
-        ov_untouched_after = await space_ov.read_entry(untouched_entries[0].id, DEFAULT_PROJECT)
+        expected_ids = [handle_to_id[f"n{i + 1}"] for i in range(SPACE_CONSOLIDATE_MAX_OPERATIONS)]
+        assert [op["entry"] for op in ov_calls] == expected_ids
+        overflow_id = handle_to_id[f"n{SPACE_CONSOLIDATE_MAX_OPERATIONS + 1}"]
+        assert overflow_id not in expected_ids
+        ov_untouched_after = await space_ov.read_entry(overflow_id, DEFAULT_PROJECT)
         assert ov_untouched_after is not None and "yesterday" in ov_untouched_after.content
         rec_ov = ((await space_ov.read_state()).get("consolidated") or {}).get("_daily") or {}
         assert rec_ov.get("rules_mark") is None
@@ -3670,10 +3683,10 @@ async def test_round11_review_regressions(tmp_path: Path) -> None:
     f_written.write_text("gen", encoding="utf-8")
     tracker.record_read(f_read)
     tracker.record_write(f_written)
-    assert tracker.recent_reads() == [f_read]
+    assert tracker.recent_reads() == [Path(os.path.realpath(f_read))]
     assert tracker.get(f_written) is not None
     tracker.record_edit(f_written)
-    assert tracker.recent_reads() == [f_read]
+    assert tracker.recent_reads() == [Path(os.path.realpath(f_read))]
 
     # 5. Generation-scoped _unpersisted_tainted_sessions (4730603332) +
     #    reused session with space_rules_mark=None delivers rules notice & defers truncated index_mark (4730603336, 680).
@@ -3835,6 +3848,8 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
         # User changes rules to S and edits entry A1 -> A2; model keeps emitting an unapplied op until retries exhaust.
         await space_k.write_rules("Rule S.", DEFAULT_PROJECT)
         await space_k.edit_entry(e_k.id, DEFAULT_PROJECT, content="Body A2.")
+        layer_s = await space_k.read_layer(DEFAULT_PROJECT)
+        assert layer_s.rules_mark and layer_s.rules_mark != r1_mark
 
         class _AlwaysUnappliedLLM:
             async def complete(self, _tier: str, _messages: list[dict[str, str]]) -> str:
@@ -3846,7 +3861,7 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
         rec_after = ((await space_k.read_state()).get("consolidated") or {}).get(DEFAULT_PROJECT) or {}
         assert rec_after.get("rules_mark") == r1_mark
         assert rec_after.get("rules_checked") == []
-        assert rec_after.get("rules_failed_mark") != r1_mark
+        assert rec_after.get("rules_failed_mark") == layer_s.rules_mark
     finally:
         await ledger_k.close()
 
@@ -3884,7 +3899,14 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
             )
         finally:
             space_s._expire_for_correction = orig_exp  # type: ignore[method-assign]
-        assert rep_fb is not None and fa.id in rep_fb and fc.id in rep_fb and fb.id in rep_fb
+        assert rep_fb is not None and f"expired {fa.id}.md, {fc.id}.md" in rep_fb
+        assert f"Could not expire: {fb.id}" in rep_fb
+        fa_after = await space_s.read_entry(fa.id, DEFAULT_PROJECT)
+        fb_after = await space_s.read_entry(fb.id, DEFAULT_PROJECT)
+        fc_after = await space_s.read_entry(fc.id, DEFAULT_PROJECT)
+        assert fa_after is not None and fa_after.status == "expired"
+        assert fb_after is not None and fb_after.status == "active"
+        assert fc_after is not None and fc_after.status == "expired"
 
         # confirm_entry rollback failure queues stale pending line: brief filters it, check_evidence removes it.
         c_st, _ = await ledger_s.create(
@@ -3923,7 +3945,7 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
     finally:
         await ledger_s.close()
 
-    # 4. FileStateTracker.record_restored_path updates display path to latest read (4730723909).
+    # 4. FileStateTracker.record_restored_path records canonical target path (4730723909 / 4730790780).
     p_real = tmp_path / "real_target.md"
     p_real.write_text("hi", encoding="utf-8")
     p_alias = tmp_path / "sub" / ".." / "real_target.md"
@@ -3931,10 +3953,10 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
     ft = FileStateTracker()
     ft.record_restored_path(p_alias)
     ft.record_restored_path(p_real)
-    assert ft.recent_reads() == [p_real]
+    assert ft.recent_reads() == [Path(os.path.realpath(p_real))]
 
     # 5. _handle commits _pending_input_taint synchronously before awaiting _on_taken (4730723905)
-    #    and _cb_note_lesson re-checks action.require() before submit (4730723899).
+    #    and _cb_note_lesson re-checks action.require() after taint lookup before submit (4730723899).
     host_r12 = make_host(
         tmp_path / "r12_host",
         None,
@@ -3954,26 +3976,38 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
         host_r12.task_agents._held_by[s_tk.id] = c_tk.id
         host_r12.task_agents._pending_input_taint[c_tk.id] = {1: s_tk.id}
         entered_on_taken = asyncio.Event()
+        release_persist = asyncio.Event()
         orig_on_taken = host_r12.task_agents._on_taken
+        orig_update_session = host_r12.ledger.update_session
 
         async def slow_on_taken(session: Any, event: dict[str, Any]) -> None:
             entered_on_taken.set()
             await asyncio.sleep(60.0)
 
+        async def gated_update_session(session_id: str, **values: Any) -> Any:
+            if session_id == s_tk.id and values.get("space_tainted"):
+                await release_persist.wait()
+            return await orig_update_session(session_id, **values)
+
         host_r12.task_agents._on_taken = slow_on_taken  # type: ignore[method-assign]
+        host_r12.ledger.update_session = gated_update_session  # type: ignore[method-assign]
+        task_h: asyncio.Task[Any] | None = None
         try:
             task_h = asyncio.create_task(
                 host_r12.task_agents._handle({"type": "taken", "session_id": s_tk.id, "inputs": 1})
             )
             await asyncio.wait_for(entered_on_taken.wait(), timeout=5.0)
-            # Even before _on_taken resumes (and if cancelled mid-await), taint is already committed!
+            # While ledger taint persistence is held, taint is already committed and tracked as unpersisted.
             assert s_tk.id in host_r12.task_agents._tainted_sessions
             assert s_tk.id in host_r12.task_agents._unpersisted_tainted_sessions
-            task_h.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task_h
         finally:
+            release_persist.set()
+            if task_h is not None:
+                task_h.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task_h
             host_r12.task_agents._on_taken = orig_on_taken  # type: ignore[method-assign]
+            host_r12.ledger.update_session = orig_update_session  # type: ignore[method-assign]
 
         # _cb_note_lesson re-checks action.require() after taint lookup before submit().
         c_nl, _ = await host_r12.ledger.create(
@@ -3981,7 +4015,16 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
         )
         c_nl, s_nl = await host_r12.ledger.give_session(c_nl.id, kind="single", name="nl", duty="nl")
         host_r12.task_agents._held_by[s_nl.id] = c_nl.id
-        require_calls = [0]
+        revoked = [False]
+        taint_lookup_entered = asyncio.Event()
+        resume_taint_lookup = asyncio.Event()
+        orig_taint_check = host_r12.ledger.commission_is_space_tainted
+
+        async def paused_taint_check(cid: str, *args: Any, **kwargs: Any) -> bool:
+            if cid == c_nl.id:
+                taint_lookup_entered.set()
+                await resume_taint_lookup.wait()
+            return await orig_taint_check(cid, *args, **kwargs)
 
         class _RevokingAction:
             class _Rec:
@@ -3990,17 +4033,330 @@ async def test_round12_review_regressions(tmp_path: Path) -> None:
             record = _Rec()
 
             def require(self) -> None:
-                require_calls[0] += 1
-                if require_calls[0] >= 2:
+                if revoked[0]:
                     raise PermissionError("revoked mid-callback")
 
-        with pytest.raises(PermissionError, match="revoked mid-callback"):
-            await host_r12.task_agents._cb_note_lesson(
-                s_nl.id,
-                {"title": "Revoked Note", "content": "Should not write.", "category": "lesson"},
-                action=_RevokingAction(),
+        host_r12.ledger.commission_is_space_tainted = paused_taint_check  # type: ignore[method-assign]
+        cb_task: asyncio.Task[Any] | None = None
+        try:
+            cb_task = asyncio.create_task(
+                host_r12.task_agents._cb_note_lesson(
+                    s_nl.id,
+                    {"title": "Revoked Note", "content": "Should not write.", "category": "lesson"},
+                    action=_RevokingAction(),
+                )
             )
-        assert require_calls[0] == 2
+            await asyncio.wait_for(taint_lookup_entered.wait(), timeout=5.0)
+            revoked[0] = True
+            resume_taint_lookup.set()
+            with pytest.raises(PermissionError, match="revoked mid-callback"):
+                await cb_task
+        finally:
+            resume_taint_lookup.set()
+            if cb_task is not None and not cb_task.done():
+                cb_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await cb_task
+            host_r12.ledger.commission_is_space_tainted = orig_taint_check  # type: ignore[method-assign]
         assert all(e.title != "Revoked Note" for e in await host_r12.space.list_entries(DEFAULT_PROJECT))
     finally:
         await host_r12.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round13_review_regressions(tmp_path: Path) -> None:
+    """Regression coverage for Round 13 Greptile P2 and CodeRabbit findings."""
+    from nekopower.host.space.models import SpaceError
+    from nekopower.runtime.tools.base import FileStateTracker
+
+    # 1. Fork hand-back preserves taint for delayed review and propagates taint to source session (4730790748).
+    ledger_f = Ledger(tmp_path / "r13_fork.db")
+    try:
+        c_src, _ = await ledger_f.create(
+            lanlan_name="Lan", title="src", dispatch_text="src", source="dispatch", route="task_agent"
+        )
+        c_src, s_src = await ledger_f.give_session(c_src.id, kind="single", name="src", duty="src")
+        c_hb, _ = await ledger_f.create(
+            lanlan_name="Lan", title="hb", dispatch_text="hb", source="dispatch", route="task_agent"
+        )
+        s_copy = await ledger_f.create_session(
+            lanlan_name="Lan", kind="fork", name="copy-tainted", forked_from=s_src.id, forked_at=10.0
+        )
+        await ledger_f.append_event(c_hb.id, "carried_on_in_copy", {"session_id": s_copy.id, "of": s_src.id})
+        await ledger_f.update(c_hb.id, session_id=s_copy.id)
+        await ledger_f.transition(c_hb.id, "working")
+        # Taint is persisted only on the fork session (no tool_start/tool_end events on c_hb).
+        await ledger_f.update_session(s_copy.id, space_tainted=1)
+        await ledger_f.append_event(c_hb.id, "handed_back", {"tool": "edit", "to": s_src.id, "copy": s_copy.id})
+        await ledger_f.update(c_hb.id, session_id=s_src.id)
+        # Hand-back propagates taint to s_src AND delayed review still recognizes c_hb as tainted.
+        assert await ledger_f.commission_is_space_tainted(c_hb.id) is True
+        s_src_after = await ledger_f.get_session(s_src.id)
+        assert s_src_after is not None and bool(s_src_after.space_tainted) is True
+        # Even after s_src is later cleared, c_hb (which ran in tainted s_copy) remains tainted.
+        await ledger_f.update_session(s_src.id, status="cleared", space_tainted=0)
+        assert await ledger_f.commission_is_space_tainted(c_hb.id) is True
+
+        # Clean fork hand-back must NOT falsely taint source session.
+        c_clean_base, _ = await ledger_f.create(
+            lanlan_name="Lan", title="cln", dispatch_text="cln", source="dispatch", route="task_agent"
+        )
+        c_clean_base, s_clean_main = await ledger_f.give_session(c_clean_base.id, kind="single", name="cln", duty="cln")
+        c_clean_hb, _ = await ledger_f.create(
+            lanlan_name="Lan", title="cln-hb", dispatch_text="cln-hb", source="dispatch", route="task_agent"
+        )
+        s_clean_copy = await ledger_f.create_session(
+            lanlan_name="Lan", kind="fork", name="copy-clean", forked_from=s_clean_main.id, forked_at=10.0
+        )
+        await ledger_f.append_event(c_clean_hb.id, "carried_on_in_copy", {"session_id": s_clean_copy.id, "of": s_clean_main.id})
+        await ledger_f.update(c_clean_hb.id, session_id=s_clean_copy.id)
+        await ledger_f.transition(c_clean_hb.id, "working")
+        await ledger_f.append_event(c_clean_hb.id, "handed_back", {"tool": "edit", "to": s_clean_main.id, "copy": s_clean_copy.id})
+        await ledger_f.update(c_clean_hb.id, session_id=s_clean_main.id)
+        assert await ledger_f.commission_is_space_tainted(c_clean_hb.id) is False
+    finally:
+        await ledger_f.close()
+
+    # 2. _preserve_prior_rules does not copy excluded pending mark's rules_checked onto prev_mark (4730790753),
+    #    and _rules_progress respects final saved `remembered` on revert (4730790765).
+    sp_r = SpacePaths(tmp_path / "r13_rules")
+    space_r = TaskAgentSpace(lambda: sp_r)
+    await space_r.write_rules("Rule R.", DEFAULT_PROJECT)
+    ea, _ = await space_r.file_entry(DEFAULT_PROJECT, title="Rule Entry A", content="Body A1.")
+    layer_r = await space_r.read_layer(DEFAULT_PROJECT)
+    assert layer_r.rules_mark
+    r_mark = layer_r.rules_mark
+    a1_said = layer_r.said[ea.id]
+
+    await space_r.write_rules("Rule S.", DEFAULT_PROJECT)
+    layer_s = await space_r.read_layer(DEFAULT_PROJECT)
+    assert layer_s.rules_mark and layer_s.rules_mark != r_mark
+    s_mark = layer_s.rules_mark
+
+    # Pending mark == exclude_mark: rules_checked belongs to S, NOT R!
+    preserved = SpaceKeeper._preserve_prior_rules(
+        {"rules_mark": r_mark, "rules_pending_mark": s_mark, "rules_checked": [ea.id]},
+        layer_s,
+        {ea.id: a1_said},
+        {},
+        exclude_mark=s_mark,
+    )
+    assert preserved == {"rules_mark": r_mark, "rules_checked": []}
+
+    # Model viewed A2 under S (remembered[A]=A2), user reverted disk back to R + A1 during run:
+    # _rules_progress must NOT keep A checked under R when remembered saves A2.
+    await space_r.edit_entry(ea.id, DEFAULT_PROJECT, content="Body A2.")
+    layer_s_a2 = await space_r.read_layer(DEFAULT_PROJECT)
+    a2_said = layer_s_a2.said[ea.id]
+    assert a2_said != a1_said
+    await space_r.write_rules("Rule R.", DEFAULT_PROJECT)
+    await space_r.edit_entry(ea.id, DEFAULT_PROJECT, content="Body A1.")
+    layer_reverted = await space_r.read_layer(DEFAULT_PROJECT)
+    prog = SpaceKeeper._rules_progress(
+        {"rules_mark": r_mark, "rules_checked": [ea.id]},
+        layer_s_a2,
+        layer_reverted,
+        {ea.id},
+        set(),
+        before={ea.id: a1_said},
+        written={},
+        remembered={ea.id: a2_said},
+    )
+    assert prog == {"rules_mark": r_mark, "rules_checked": []}
+
+    # 3. Zero-success mixed missing + failed forget reports both (4730790768);
+    #    stale index lines survive restart (4730790771), ignore superseded cleanup (4730790773),
+    #    defer on transient OSError without deleting active note's link, and clear on _confirm (4730774247).
+    sp_st = SpacePaths(tmp_path / "r13_space")
+    ledger_st = Ledger(tmp_path / "r13_space.db")
+    space_st = TaskAgentSpace(lambda: sp_st, ledger=ledger_st)
+    try:
+        fb_only, _ = await space_st.file_entry(DEFAULT_PROJECT, title="Fail Only B", content="B body.")
+        orig_exp_st = space_st._expire_for_correction
+
+        async def fail_b_only(*args: Any, **kwargs: Any) -> Any:
+            raise OSError("disk error on B")
+
+        space_st._expire_for_correction = fail_b_only  # type: ignore[method-assign]
+        try:
+            c_mix, _ = await ledger_st.create(
+                lanlan_name="Lan", title="mix", dispatch_text="mix", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+            )
+            rep_mix = await space_st.submit(
+                c_mix,
+                {
+                    "title": "Forget mixed zero",
+                    "content": "",
+                    "category": "lesson",
+                    "confidence": "verified",
+                    "forget": True,
+                    "supersedes": ["missing-note-a", fb_only.id],
+                },
+            )
+        finally:
+            space_st._expire_for_correction = orig_exp_st  # type: ignore[method-assign]
+        assert rep_mix is not None
+        assert "missing-note-a" in rep_mix and fb_only.id in rep_mix
+        assert "could not expire" in rep_mix
+
+        # Create a pending note, force confirm_entry rollback failure -> persists to state.json.
+        c_p1, _ = await ledger_st.create(
+            lanlan_name="Lan", title="p1", dispatch_text="p1", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+        )
+        await space_st.submit(
+            c_p1, {"title": "Restart Pending", "content": "Pending v1.", "category": "lesson", "confidence": "inferred"}
+        )
+        p_entry = next(e for e in await space_st.list_entries(DEFAULT_PROJECT) if e.title == "Restart Pending")
+        p_path = sp_st.memory_dir(DEFAULT_PROJECT) / f"{p_entry.id}.md"
+        orig_edit_st = space_st._edit_text
+        orig_rm_st = space_st._index_remove
+
+        def race_edit_st(path: Path, fn: Any, *args: Any, **kwargs: Any) -> Any:
+            if path == p_path:
+                path.write_text(path.read_text(encoding="utf-8").replace("Pending v1.", "Pending v2."), encoding="utf-8")
+            return orig_edit_st(path, fn, *args, **kwargs)
+
+        def fail_rm_st(*args: Any, **kwargs: Any) -> Any:
+            raise OSError("index locked")
+
+        space_st._edit_text = race_edit_st  # type: ignore[method-assign]
+        space_st._index_remove = fail_rm_st  # type: ignore[method-assign]
+        try:
+            with pytest.raises(SpaceError, match="changed while being confirmed"):
+                await space_st.confirm_entry(p_entry.id, DEFAULT_PROJECT)
+        finally:
+            space_st._edit_text = orig_edit_st  # type: ignore[method-assign]
+            space_st._index_remove = orig_rm_st  # type: ignore[method-assign]
+
+        # Simulate process restart with a fresh TaskAgentSpace instance.
+        space_restarted = TaskAgentSpace(lambda: sp_st, ledger=ledger_st)
+        brief_after_restart = await space_restarted.brief(DEFAULT_PROJECT)
+        assert p_entry.id not in brief_after_restart
+
+        # Old cleanup with mismatched expected_line must NOT remove the newer persisted record (4730790773).
+        await space_restarted._write(
+            space_restarted._cleanup_stale_index_line, DEFAULT_PROJECT, p_entry.id, "- [Old Line](memory/other.md)"
+        )
+        assert p_entry.id not in await space_restarted.brief(DEFAULT_PROJECT)
+
+        # Transient OSError reading entry file defers cleanup and preserves index link & record (4730774247).
+        orig_ttc = space_restarted._text_to_change
+
+        def fail_read_entry(path: Path) -> str:
+            if path == p_path:
+                raise OSError("temporary lock")
+            return orig_ttc(path)
+
+        space_restarted._text_to_change = fail_read_entry  # type: ignore[method-assign]
+        try:
+            await space_restarted.check_evidence()
+        finally:
+            space_restarted._text_to_change = orig_ttc  # type: ignore[method-assign]
+        assert p_entry.id in sp_st.index(DEFAULT_PROJECT).read_text(encoding="utf-8")
+        assert (DEFAULT_PROJECT, p_entry.id) in space_restarted._effective_stale_index_lines(sp_st)
+
+        # Once readable, check_evidence removes the stale pending link and clears persisted state.
+        await space_restarted.check_evidence()
+        assert p_entry.id not in sp_st.index(DEFAULT_PROJECT).read_text(encoding="utf-8")
+        assert (DEFAULT_PROJECT, p_entry.id) not in space_restarted._effective_stale_index_lines(sp_st)
+
+        # If a clean commission activates a tracked pending note via _confirm, the stale record is cleared
+        # and a subsequent transient OSError in check_evidence never deletes its active link (4730774247).
+        await space_restarted._write(
+            space_restarted._save_stale_index_line_locked, DEFAULT_PROJECT, p_entry.id, "- [Restart Pending](memory/restart-pending.md)"
+        )
+        c_p2, _ = await ledger_st.create(
+            lanlan_name="Lan", title="p2", dispatch_text="p2", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+        )
+        await space_restarted.submit(
+            c_p2, {"title": "Restart Pending", "content": "Pending v2.", "category": "lesson", "confidence": "inferred"}
+        )
+        p_active = await space_restarted.read_entry(p_entry.id, DEFAULT_PROJECT)
+        assert p_active is not None and p_active.status == ENTRY_ACTIVE
+        assert (DEFAULT_PROJECT, p_entry.id) not in space_restarted._effective_stale_index_lines(sp_st)
+        assert p_entry.id in sp_st.index(DEFAULT_PROJECT).read_text(encoding="utf-8")
+    finally:
+        await ledger_st.close()
+
+    # 4. Revoking action while submit() awaits evidence/write lock blocks _take_note() (4730790777).
+    host_r13 = make_host(
+        tmp_path / "r13_host",
+        None,
+        runtime_factory=scripted_runtime(
+            lambda _spec: ScriptedLLM([[call("report", {"status": "ready", "summary": "ok"}), finish("tool_calls")]])
+        ),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        c_bw, _ = await host_r13.ledger.create(
+            lanlan_name="Lan", title="bw", dispatch_text="bw", source="dispatch", route="task_agent"
+        )
+        c_bw, s_bw = await host_r13.ledger.give_session(c_bw.id, kind="single", name="bw", duty="bw")
+        host_r13.task_agents._held_by[s_bw.id] = c_bw.id
+        bw_revoked = [False]
+        ev_entered = asyncio.Event()
+        ev_resume = asyncio.Event()
+        orig_ev_before = host_r13.space._evidence_before
+
+        async def paused_evidence_before(*args: Any, **kwargs: Any) -> Any:
+            ev_entered.set()
+            await ev_resume.wait()
+            return await orig_ev_before(*args, **kwargs)
+
+        class _LateRevokingAction:
+            class _Rec:
+                scope_ref: str | None = None
+
+            record = _Rec()
+
+            def require(self) -> None:
+                if bw_revoked[0]:
+                    raise RuntimeError("revoked during submit wait")
+
+        host_r13.space._evidence_before = paused_evidence_before  # type: ignore[method-assign]
+        submit_task: asyncio.Task[Any] | None = None
+        try:
+            submit_task = asyncio.create_task(
+                host_r13.task_agents._cb_note_lesson(
+                    s_bw.id,
+                    {"title": "Late Revoked Note", "content": "Must not land on disk.", "category": "lesson"},
+                    action=_LateRevokingAction(),
+                )
+            )
+            await asyncio.wait_for(ev_entered.wait(), timeout=5.0)
+            bw_revoked[0] = True
+            ev_resume.set()
+            with pytest.raises(RuntimeError, match="revoked during submit wait"):
+                await submit_task
+        finally:
+            ev_resume.set()
+            if submit_task is not None and not submit_task.done():
+                submit_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await submit_task
+            host_r13.space._evidence_before = orig_ev_before  # type: ignore[method-assign]
+        assert all(e.title != "Late Revoked Note" for e in await host_r13.space.list_entries(DEFAULT_PROJECT))
+    finally:
+        await host_r13.shutdown()
+
+    # 5. FileStateTracker pins canonical target so symlink retargeting cannot redirect reread to unread file (4730790780).
+    file_a = tmp_path / "sym_a.md"
+    file_b = tmp_path / "sym_b.md"
+    file_a.write_text("alpha", encoding="utf-8")
+    file_b.write_text("beta", encoding="utf-8")
+    link_path = tmp_path / "sym_link.md"
+    try:
+        link_path.symlink_to(file_a)
+    except OSError:
+        # Windows without developer-mode symlink privilege: still verify non-symlink canonical storage.
+        ft_ns = FileStateTracker()
+        ft_ns.record_restored_path(file_a)
+        assert ft_ns.recent_reads() == [Path(os.path.realpath(file_a))]
+    else:
+        ft_sym = FileStateTracker()
+        ft_sym.record_restored_path(file_a)
+        ft_sym.record_restored_path(link_path)
+        link_path.unlink()
+        link_path.symlink_to(file_b)
+        assert ft_sym.recent_reads() == [Path(os.path.realpath(file_a))]

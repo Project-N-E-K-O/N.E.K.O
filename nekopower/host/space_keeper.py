@@ -808,6 +808,9 @@ class SpaceKeeper:
                 preserved["rules_mark"] = prev_mark
             return preserved
         if prev_mark and prev_mark != exclude_mark:
+            if prev_pending and prev_pending == exclude_mark:
+                # rules_checked belongs to the excluded pending mark, not prev_mark.
+                return {"rules_mark": prev_mark, "rules_checked": []}
             if "rules_checked" in record:
                 base_ids = {eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str)}
             else:
@@ -826,6 +829,7 @@ class SpaceKeeper:
         *,
         before: dict[str, str],
         written: dict[str, str | None],
+        remembered: dict[str, str] | None = None,
         rules_truncated: bool = False,
         truncated_bodies: set[str] | tuple[str, ...] = (),
     ) -> dict[str, Any]:
@@ -842,7 +846,9 @@ class SpaceKeeper:
             # content stayed unchanged since they were previously checked against the
             # recorded mark so newly written/modified entries are never paired with an
             # old rules_mark.
-            return SpaceKeeper._preserve_prior_rules(record, after, before, written)
+            return SpaceKeeper._preserve_prior_rules(
+                record, after, before, written, remembered=remembered
+            )
         legacy_unchanged: set[str] = set()
         if (
             record.get("rules_mark") == after.rules_mark
@@ -852,7 +858,10 @@ class SpaceKeeper:
             legacy_unchanged = {
                 eid
                 for eid in after_live
-                if eid not in written and eid in before and after.said.get(eid) == before.get(eid)
+                if eid not in written
+                and eid in before
+                and after.said.get(eid) == before.get(eid)
+                and (remembered is None or remembered.get(eid) == before.get(eid))
             }
             if after_live <= legacy_unchanged:
                 return {"rules_mark": after.rules_mark, "rules_checked": sorted(legacy_unchanged)}
@@ -861,12 +870,23 @@ class SpaceKeeper:
             # checked, while preserving version-bound prior progress (including empty
             # rules_checked) so reverting to an earlier rules mark re-checks modified entries.
             fields: dict[str, Any] = {"rules_truncated_mark": look.rules_mark}
-            fields.update(SpaceKeeper._preserve_prior_rules(record, after, before, written, exclude_mark=look.rules_mark))
+            fields.update(
+                SpaceKeeper._preserve_prior_rules(
+                    record,
+                    after,
+                    before,
+                    written,
+                    exclude_mark=look.rules_mark,
+                    remembered=remembered,
+                )
+            )
             return fields
         prior_verified = {
             eid
             for eid in (prior_checked | legacy_unchanged)
-            if eid in after_live and after.said.get(eid) == before.get(eid)
+            if eid in after_live
+            and after.said.get(eid) == before.get(eid)
+            and (remembered is None or remembered.get(eid) == before.get(eid))
         }
         shown_verified: set[str] = set()
         for eid in shown:
@@ -889,7 +909,10 @@ class SpaceKeeper:
         prior_truncated = {
             eid
             for eid in (prior_truncated_raw or ())
-            if isinstance(eid, str) and eid in after_live and after.said.get(eid) == before.get(eid)
+            if isinstance(eid, str)
+            and eid in after_live
+            and after.said.get(eid) == before.get(eid)
+            and (remembered is None or remembered.get(eid) == before.get(eid))
         }
         now_truncated = {
             eid
@@ -1033,6 +1056,7 @@ class SpaceKeeper:
                             prior_checked,
                             before=before,
                             written=written,
+                            remembered=remembered,
                             rules_truncated=rules_truncated,
                             truncated_bodies=truncated_bodies,
                         )
@@ -2218,6 +2242,7 @@ class SpaceKeeper:
                         prior_checked,
                         before=before,
                         written=written,
+                        remembered=remembered,
                         rules_truncated=rules_truncated,
                         truncated_bodies=truncated_bodies,
                     )

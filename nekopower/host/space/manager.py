@@ -49,6 +49,7 @@ from .models import (
     _SUPERSEDED_BY,
     ENTRY_RETIRED_KEY,
     _RULE_CONFLICT,
+    _STATE_FILE_VERSION,
     _WRITE_ATTEMPTS,
     redact,
     Entry,
@@ -125,7 +126,7 @@ from .evidence import (
     _keep_known,
 )
 from .projects import ProjectsMixin
-from .storage import StorageMixin
+from .storage import StorageMixin, _BeforeWriteError
 from .tidy import TidyMixin
 
 # Late-binding read point for symbols that tests rebind on
@@ -194,8 +195,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # restart such an entry waits like any other.
         self._unsettled: dict[tuple[str | None, str], str] = {}
         # Index lines added by ``confirm_entry()`` whose rollback failed with OSError
-        # after activation was refused; filtered from briefs and retried on maintenance.
+        # after activation was refused; persisted in ``state.json``, filtered from
+        # briefs, and retried on maintenance across restarts.
         self._stale_index_lines: dict[tuple[str | None, str], str] = {}
+        self._stale_index_disk_present: bool | None = None
+        self._stale_index_gen: int = 0
         # Lines of an index that tidying changed an entry for and could not
         # write; put right by a later round, by what the entry is then
         # (``settle_tidied``).
@@ -780,6 +784,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             if pending:
                 # Not in effect: no index has a line for it.
                 return self._entry_from(path, project, with_content=True) or existing, how
+            self._drop_stale_index_line_locked(project, existing.id)
             # Its line in the index is left as it is (the user may have
             # reworded it); only a missing one is put back.
             unlisted: OSError | None = None
@@ -1201,6 +1206,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 entry = self._entry_of(took[0], path.stem, project, self._clock(), with_content=True)
         if entry is None or entry.status != ENTRY_ACTIVE:
             return entry or pending, None
+        self._drop_stale_index_line_locked(project, entry.id)
         target = f"{paths.MEMORY_DIR}/{entry.id}.md"
         try:
             self._index_add(paths.index(project), _index_line(entry.title, target, entry.description), target)
@@ -1882,7 +1888,12 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 del self._superseded_by[k]
 
     async def submit(
-        self, commission: Commission, lesson: dict[str, Any], *, external_tainted: bool = False
+        self,
+        commission: Commission,
+        lesson: dict[str, Any],
+        *,
+        external_tainted: bool = False,
+        before_write: Callable[[], None] | None = None,
     ) -> str | None:
         """Keep what a task agent filed with ``note_lesson``; the ``LessonSink`` of the manager.
 
@@ -2000,7 +2011,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                             expected_mark=expected_mark,
                             committed=did_expire,
                             index_removed=did_unindex,
+                            before_write=before_write,
                         )
+                    except _BeforeWriteError as exc:
+                        raise exc.inner from exc
                     except OSError:
                         failed_io = True
                         failed_forgets.append(raw_target)
@@ -2030,7 +2044,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         details_parts.append(f"skipped due to supersede cap: {', '.join(capped_forgets)}")
                         return f"not kept: no notes were forgotten ({'; '.join(details_parts)})"
                     await self._note_unkept(commission, lesson, "not_found")
-                    if failed_forgets and not missing_forgets:
+                    if failed_forgets and missing_forgets:
+                        return (
+                            "not kept: no notes were forgotten "
+                            f"(not found or not host-managed: {', '.join(missing_forgets)}; "
+                            f"could not expire: {', '.join(failed_forgets)})"
+                        )
+                    if failed_forgets:
                         return f"not kept: could not expire {', '.join(failed_forgets)} (changed concurrently or unreadable)"
                     return f"not kept: no active host-made note matching {(missing_forgets[0] if missing_forgets else (lookups[0] if lookups else ''))!r} was found to forget"
                 where = "the space of every project" if project is None else f"project {project}"
@@ -2241,7 +2261,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         self._bases, getattr(commission, "workdir", None), getattr(commission, "project", None)
                     )
                     looked.append(await self._evidence_before(lesson.get("evidence"), bases))
-                    taken = await self._write_judged(work)
+                    if before_write is not None:
+                        taken = await self._write_judged(work, before_write=before_write)
+                    else:
+                        taken = await self._write_judged(work)
                 finally:
                     # However it ended, the place is settled here and nowhere
                     # else, and before anything else is waited for: refused,
@@ -2254,6 +2277,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     # was added, to the ones that wait; filed again while it
                     # waits, or once it takes effect, it uses no second place.
                     settle(bool(charged) and charged[0])
+            except _BeforeWriteError as exc:
+                raise exc.inner from exc
             except _NoPlace:
                 # It would have used a place after all (what waited is gone by
                 # now, or is another note than it looked): turned down like any
@@ -2848,6 +2873,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         expected_mark: str | None = None,
         committed: list[bool] | None = None,
         index_removed: list[bool] | None = None,
+        before_write: Callable[[], None] | None = None,
     ) -> str | None:
         """Expire one active host-made entry named by id or title for an explicit correction or forget.
 
@@ -2922,6 +2948,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 logger.warning("expired entry %s could not be removed from index", target_id, exc_info=True)
             return target_id
 
+        if before_write is not None:
+            return await self._write(work, before_write=before_write)
         return await self._write(work)
 
     # -- for the console: entries -----------------------------------------
@@ -3038,7 +3066,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 try:
                     self._index_remove(index_path, target, expected_line=added_line)
                 except OSError:
-                    self._stale_index_lines[(project, name)] = added_line
+                    self._save_stale_index_line_locked(project, name, added_line)
                     logger.warning(
                         "rollback of unconfirmed index line for %s failed; queued for maintenance cleanup",
                         name,
@@ -3057,7 +3085,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 if changed[0] == "blank":
                     raise SpaceError("an entry needs a text")
                 raise SpaceError("this note changed while being confirmed; refresh and try again")
-            self._stale_index_lines.pop((project, name), None)
+            self._drop_stale_index_line_locked(project, name)
             updated_raw = self._read_text(path)
             if updated_raw is None:
                 return None
@@ -3554,26 +3582,151 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 continue
             if changed:
                 outcome["expired" if expire else "restored"] += 1
-        if self._stale_index_lines:
-            for (proj_key, eid_key), stale_line in list(self._stale_index_lines.items()):
-                try:
-                    await self._write(self._cleanup_stale_index_line, proj_key, eid_key, stale_line)
-                except (OSError, ValueError):
-                    logger.warning("stale unconfirmed index line for %s could not be cleaned up", eid_key, exc_info=True)
+        stale_to_clean = await self._read(self._effective_stale_index_lines, self._paths())
+        for (proj_key, eid_key), stale_line in list(stale_to_clean.items()):
+            try:
+                await self._write(self._cleanup_stale_index_line, proj_key, eid_key, stale_line)
+            except (OSError, ValueError):
+                logger.warning("stale unconfirmed index line for %s could not be cleaned up", eid_key, exc_info=True)
         return outcome
 
+    def _read_persisted_stale_index_lines(self, paths: SpacePaths) -> dict[tuple[str | None, str], str]:
+        """Read persisted rollback-failed index lines from ``state.json``; raises OSError on read failure."""
+        data = self._state_in(paths.state_file())
+        raw_items = data.get("stale_index_lines")
+        if not isinstance(raw_items, list):
+            return {}
+        found: dict[tuple[str | None, str], str] = {}
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            eid = item.get("id")
+            line = item.get("line")
+            proj = item.get("project")
+            if isinstance(eid, str) and eid and isinstance(line, str) and line:
+                found[(proj if isinstance(proj, str) else None, eid)] = line
+        return found
+
+    def _effective_stale_index_lines(self, paths: SpacePaths) -> dict[tuple[str | None, str], str]:
+        """Return merged persisted and in-memory stale index lines for read paths without mutating entries."""
+        if self._stale_index_disk_present is False:
+            return dict(self._stale_index_lines)
+        gen = self._stale_index_gen
+        try:
+            persisted = self._read_persisted_stale_index_lines(paths)
+        except OSError:
+            logger.warning("persisted stale index lines could not be read", exc_info=True)
+            return dict(self._stale_index_lines)
+        if not persisted and self._stale_index_gen == gen:
+            self._stale_index_disk_present = False
+        return {**persisted, **self._stale_index_lines}
+
+    def _save_stale_index_line_locked(self, project: str | None, entry_id: str, line: str) -> None:
+        """Record a rollback-failed index line in memory and best-effort persist to ``state.json`` under write lock."""
+        from utils.file_utils import atomic_write_json
+
+        key = (project, entry_id)
+        self._stale_index_lines[key] = line
+        self._stale_index_gen += 1
+        state_path = self._paths().state_file()
+        try:
+            data = self._state_in(state_path)
+            raw_items = data.get("stale_index_lines")
+            kept_items: list[dict[str, Any]] = []
+            if isinstance(raw_items, list):
+                for item in raw_items:
+                    if not isinstance(item, dict):
+                        continue
+                    item_proj = item.get("project") if isinstance(item.get("project"), str) else None
+                    if item_proj == project and item.get("id") == entry_id:
+                        continue
+                    kept_items.append(item)
+            kept_items.append({"project": project, "id": entry_id, "line": line})
+            data["stale_index_lines"] = kept_items
+            data["version"] = _STATE_FILE_VERSION
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(state_path, data, ensure_ascii=False, indent=2)
+            self._stale_index_disk_present = True
+        except OSError:
+            logger.warning("stale index cleanup state could not be persisted for %s", entry_id, exc_info=True)
+
+    def _drop_stale_index_line_locked(
+        self, project: str | None, entry_id: str, *, expected_line: str | None = None
+    ) -> None:
+        """Remove a tracked stale index line from memory and ``state.json`` under write lock."""
+        from utils.file_utils import atomic_write_json
+
+        key = (project, entry_id)
+        in_mem = self._stale_index_lines.get(key)
+        if expected_line is not None and in_mem is not None and in_mem != expected_line:
+            return
+        if key in self._stale_index_lines:
+            self._stale_index_lines.pop(key, None)
+        self._stale_index_gen += 1
+        if self._stale_index_disk_present is False:
+            return
+        state_path = self._paths().state_file()
+        if not state_path.is_file():
+            self._stale_index_disk_present = False
+            return
+        try:
+            data = self._state_in(state_path)
+        except OSError:
+            logger.warning("stale index cleanup state could not be read for %s", entry_id, exc_info=True)
+            return
+        raw_items = data.get("stale_index_lines")
+        if not isinstance(raw_items, list) or not raw_items:
+            self._stale_index_disk_present = False
+            return
+        kept_items: list[dict[str, Any]] = []
+        changed = False
+        for item in raw_items:
+            if not isinstance(item, dict):
+                continue
+            item_proj = item.get("project") if isinstance(item.get("project"), str) else None
+            if item_proj == project and item.get("id") == entry_id:
+                if expected_line is None or item.get("line") == expected_line:
+                    changed = True
+                    continue
+            kept_items.append(item)
+        if not changed:
+            return
+        if kept_items:
+            data["stale_index_lines"] = kept_items
+        else:
+            data.pop("stale_index_lines", None)
+        data["version"] = _STATE_FILE_VERSION
+        try:
+            state_path.parent.mkdir(parents=True, exist_ok=True)
+            atomic_write_json(state_path, data, ensure_ascii=False, indent=2)
+            self._stale_index_disk_present = bool(kept_items)
+        except OSError:
+            logger.warning("stale index cleanup state could not be saved for %s", entry_id, exc_info=True)
+
     def _cleanup_stale_index_line(self, project: str | None, entry_id: str, expected_line: str) -> None:
-        """Remove an index line left by a failed ``confirm_entry()`` rollback if the entry is still not active."""
+        """Remove an index line left by a failed ``confirm_entry()`` rollback if still tracked and inactive."""
         paths = self._paths()
+        key = (project, entry_id)
+        if key in self._stale_index_lines:
+            current_line: str | None = self._stale_index_lines.get(key)
+        elif self._stale_index_disk_present is not False:
+            current_line = self._read_persisted_stale_index_lines(paths).get(key)
+        else:
+            current_line = None
+        if current_line != expected_line:
+            return
         path = paths.memory_dir(project) / f"{safe_segment(entry_id)}.md"
-        text = self._read_text(path)
-        if text is not None and _status_of(_parse_document(text)) == ENTRY_ACTIVE:
-            self._stale_index_lines.pop((project, entry_id), None)
+        # Use ``_text_to_change`` so a transient OSError raises and defers cleanup
+        # (preserving both the link and tracking record) instead of treating an
+        # unreadable active note as inactive.
+        text = self._text_to_change(path)
+        if text and _status_of(_parse_document(text)) == ENTRY_ACTIVE:
+            self._drop_stale_index_line_locked(project, entry_id, expected_line=expected_line)
             return
         self._index_remove(
             paths.index(project), f"{paths.MEMORY_DIR}/{path.stem}.md", expected_line=expected_line
         )
-        self._stale_index_lines.pop((project, entry_id), None)
+        self._drop_stale_index_line_locked(project, entry_id, expected_line=expected_line)
 
     def _drop_pending(self, project: str | None, entry_id: str, oldest: str) -> bool:
         """Remove a pending entry that was last filed before the day ``oldest``. Returns whether it was.
@@ -3715,6 +3868,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     )
         if failed is not None:
             raise failed
+        if changed:
+            self._drop_stale_index_line_locked(project, item.id)
         # The line was made from what the entry said when it was read, and
         # the entry was written only as it still said that: the line calls
         # it what it is called.
@@ -3861,17 +4016,25 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
     # -- what a task agent is handed --------------------------------------
 
-    def _filter_stale_index_lines(self, project: str | None, index_text: str) -> str:
+    def _filter_stale_index_lines(
+        self,
+        project: str | None,
+        index_text: str,
+        stale_lines: dict[tuple[str | None, str], str],
+    ) -> str:
         """Exclude tracked unconfirmed rollback-failed lines from rendered briefs until cleaned up. Blocking."""
-        if not index_text or not self._stale_index_lines:
+        if not index_text or not stale_lines:
             return index_text
         paths = self._paths()
         blocked: set[str] = set()
-        for (proj_key, eid_key), stale_line in list(self._stale_index_lines.items()):
+        for (proj_key, eid_key), stale_line in stale_lines.items():
             if proj_key != project:
                 continue
-            entry_text = self._read_text(paths.memory_dir(project) / f"{safe_segment(eid_key)}.md")
-            if entry_text is not None and _status_of(_parse_document(entry_text)) == ENTRY_ACTIVE:
+            try:
+                entry_text = self._text_to_change(paths.memory_dir(project) / f"{safe_segment(eid_key)}.md")
+            except OSError:
+                continue
+            if entry_text and _status_of(_parse_document(entry_text)) == ENTRY_ACTIVE:
                 continue
             blocked.add(stale_line)
         if not blocked:
@@ -3919,9 +4082,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 logger.warning("project space index could not be read; preserving rules in brief", exc_info=True)
                 p_index = ""
                 index_readable = False
-            if self._stale_index_lines:
-                g_index = self._filter_stale_index_lines(None, g_index)
-                p_index = self._filter_stale_index_lines(name, p_index)
+            stale_lines = self._effective_stale_index_lines(paths)
+            if stale_lines:
+                g_index = self._filter_stale_index_lines(None, g_index, stale_lines)
+                p_index = self._filter_stale_index_lines(name, p_index, stale_lines)
         fingerprint = self._fingerprint_from_texts(
             paths, name, g_rules, p_rules, g_index, p_index, index_readable=index_readable
         )
