@@ -1064,6 +1064,11 @@
             var recapturing = false;
             var session = null;
 
+            function setCropperStatus(status, statusOptions) {
+                setPreviewStatus(status, statusOptions);
+                options.onStatus?.(status);
+            }
+
             function initLayout() {
                 // 计算可用宽度：需扣除控制面板宽度、弹窗 padding/border
                 // popup max-width: calc(100vw - 24px), padding: 14px×2, border: 1px×2
@@ -1249,7 +1254,7 @@
                 recapturing = true;
                 if (retakeBtn) retakeBtn.disabled = true;
                 if (saveBtn) saveBtn.disabled = true;
-                setPreviewStatus(translateLabel('chat.avatarCropRetaking', '正在重新拍照...'));
+                setCropperStatus(translateLabel('chat.avatarCropRetaking', '正在重新拍照...'));
                 setPreviewNote(translateLabel('chat.avatarPreviewCardNote', '将基于当前显示中的 Live2D / VRM / MMD 模型生成头像。'));
                 try {
                     var next = await recaptureFn();
@@ -1258,10 +1263,10 @@
                         throw new Error(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
                     }
                     applySource(next);
-                    setPreviewStatus(translateLabel('chat.avatarPreviewCropping', '请调整裁剪区域'));
+                    setCropperStatus(translateLabel('chat.avatarPreviewCropping', '请调整裁剪区域'));
                 } catch (error) {
                     if (!settled) {
-                        setPreviewStatus(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
+                        setCropperStatus(translateLabel('chat.avatarPreviewFailed', '生成头像失败'));
                         setPreviewNote(getErrorMessage(error));
                     }
                 } finally {
@@ -1333,7 +1338,7 @@
             if (controlsEl) controlsEl.addEventListener('click', onCtrlAction);
 
             popup.classList.add('is-cropping');
-            setPreviewStatus(translateLabel('chat.avatarCropperTitle', '调整头像裁剪区域'), {
+            setCropperStatus(translateLabel('chat.avatarCropperTitle', '调整头像裁剪区域'), {
                 rememberModel: !window.appChatAvatarEditor?.getState().editing
             });
 
@@ -1453,7 +1458,7 @@
             setPreviewVisible(true, trigger);
         }
         setLoadingState(true);
-        const captureStatus = forceRefresh
+        let captureStatus = forceRefresh
             ? translateLabel('chat.avatarPreviewRefreshing', '正在刷新当前头像...')
             : translateLabel('chat.avatarPreviewGenerating', '正在生成当前头像...');
         setPreviewStatus(captureStatus, { background: !showCard });
@@ -1468,6 +1473,13 @@
                 ? translateLabel('chat.avatarPreviewReady', '头像已更新') + ' · ' + normalizeModelLabel(preview.modelType)
                 : translateLabel('chat.avatarPreviewCardStatus', '点击上方按钮生成当前模型头像'),
                 { background: !activeCaptureCardVisible });
+        }
+
+        function isStaleCropCapture() {
+            if (token !== activeCaptureToken) return true;
+            if (captureRevision === cardDropModelRevision && isCaptureRoleCurrent(captureIdentity)) return false;
+            settleStaleFollowerCapture();
+            return true;
         }
 
         try {
@@ -1523,12 +1535,9 @@
             }
 
             if (manualCrop && result.sourceDataUrl) {
-                setLoadingState(false);
-                setPreviewStatus(translateLabel('chat.avatarPreviewCropping', '请调整裁剪区域'));
-
                 var srcDims = await measureImageDataUrl(result.sourceDataUrl);
-                if (token !== activeCaptureToken || captureRevision !== cardDropModelRevision ||
-                    !isCaptureRoleCurrent(captureIdentity)) return;
+                if (isStaleCropCapture()) return;
+                setLoadingState(false);
                 var defRect = result.cropRectPixels || null;
 
                 async function recaptureCropperSource() {
@@ -1561,13 +1570,14 @@
                     modelType: result.modelType || getCurrentModelType(),
                     cacheKey: cacheKey,
                     modelRevision: captureRevision,
+                    onStatus: status => { captureStatus = status; },
                     recaptureFn: recaptureCropperSource
                 });
-                if (token !== activeCaptureToken || !isCaptureRoleCurrent(captureIdentity)) return;
+                if (isStaleCropCapture()) return;
 
                 if (userCrop) {
                     var croppedDataUrl = await cropSourceToAvatar(userCrop.sourceDataUrl, userCrop.cropRect);
-                    if (token !== activeCaptureToken) return;
+                    if (isStaleCropCapture()) return;
                     applyPreviewResult(
                         { dataUrl: croppedDataUrl, modelType: userCrop.modelType || result.modelType },
                         userCrop.cacheKey || cacheKey,

@@ -64,6 +64,7 @@ function fixture(route, type, options = {}) {
     const firstCharacterRead = options.beforeFirstCharacterRead;
     const ctx = vm.createContext({
         window,
+        Image: options.Image,
         document: { readyState: 'loading', body: { classList: { add() {} } }, getElementById: id => options.dom?.[id] || null, querySelectorAll: () => [], addEventListener() {} },
         console: { log() {}, info() {}, warn() {}, error() {} },
         Event: class { constructor(type) { this.type = type; } },
@@ -1412,3 +1413,75 @@ for (const route of ['/chat', '/chat_full']) {
         });
     }
 }
+
+for (const route of ['/chat', '/chat_full']) {
+    test(route + ' settles the owned manual crop feedback if the role advances during image measurement', async () => {
+        windows.length = 0; queue.length = 0;
+        const measurement = hold();
+        const status = {textContent:''}, refresh = {disabled:false,addEventListener(){}};
+        let measuring = false;
+        const follower = fixture(route,'live2d',{
+            dom: {'chat-avatar-preview-status':status,chatAvatarPreviewRefreshButton:refresh},
+            Image: class {
+                constructor() { this.naturalWidth = 1200; this.naturalHeight = 1200; }
+                set src(_url) { measuring = true; measurement.promise.then(() => this.onload()); }
+            },
+        });
+        follower.window.avatarPortrait = {capture:async () => ({
+            dataUrl:wrong,sourceDataUrl:wrong,modelType:'live2d'
+        })};
+        await switchFollower(follower,'B','A',11);
+        const popup = follower.window.appChatAvatar.showPopup(null,{forceRefresh:true,manualCrop:true});
+        await settleSwitch();
+        assert.equal(measuring,true);
+        assert.equal(refresh.disabled,true,'do not advertise a cropper while the image is still being measured');
+        assert.match(status.textContent,/正在刷新/);
+        await queueSwitch(follower,'B','B',12);
+        await settleSwitch();
+        measurement.release();
+        await popup;
+        assert.equal(follower.window.lanlan_config.switch_revision,12);
+        assert.equal(follower.dataUrl(),'');
+        assert.equal(refresh.disabled,false);
+        assert.match(status.textContent,/生成当前模型头像/);
+        assert.deepEqual(follower.effects,{clears:1,reconnects:1});
+    });
+}
+
+test('an old crop measurement cannot settle a newer popup capture', async () => {
+    windows.length = 0; queue.length = 0;
+    const measurement = hold(), currentFrame = hold();
+    const status = {textContent:''}, refresh = {disabled:false,addEventListener(){}};
+    let measuring = false, count = 0;
+    const follower = fixture('/chat_full','live2d',{
+        dom: {'chat-avatar-preview-status':status,chatAvatarPreviewRefreshButton:refresh},
+        Image: class {
+            constructor() { this.naturalWidth = 1200; this.naturalHeight = 1200; }
+            set src(_url) { measuring = true; measurement.promise.then(() => this.onload()); }
+        },
+    });
+    follower.window.avatarPortrait = {capture:async () => {
+        if (++count === 1) return {dataUrl:wrong,sourceDataUrl:wrong,modelType:'live2d'};
+        await currentFrame.promise;
+        return {dataUrl:portraitA,modelType:'live2d'};
+    }};
+    await switchFollower(follower,'B','A',11);
+    const old = follower.window.appChatAvatar.showPopup(null,{forceRefresh:true,manualCrop:true});
+    await settleSwitch();
+    assert.equal(measuring,true);
+    await queueSwitch(follower,'B','B',12);
+    await settleSwitch();
+    follower.window.appChatAvatar.cancelModelPreviewCapture();
+    const now = follower.window.appChatAvatar.showPopup(null,{forceRefresh:true});
+    await settleSwitch();
+    measurement.release();
+    await old;
+    assert.equal(refresh.disabled,true);
+    assert.match(status.textContent,/正在刷新/);
+    currentFrame.release();
+    await now;
+    assert.equal(refresh.disabled,false);
+    assert.match(status.textContent,/头像已更新/);
+    assert.equal(follower.dataUrl(),portraitA);
+    assert.deepEqual(follower.writes,[]);
+});
