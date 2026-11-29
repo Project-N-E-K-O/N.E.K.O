@@ -394,7 +394,7 @@
         }
     }
 
-    function refreshMemoryVaultSection() {
+    function refreshMemoryVaultSection(snapshotId, action) {
         const existing = document.getElementById('memory-vault-section');
         if (!existing) {
             renderProfilePanel();
@@ -406,7 +406,12 @@
         existing.replaceWith(next);
         const nextInput = next.querySelector('input');
         nextInput.value = previousInput.value;
-        if (wasFocused) nextInput.focus({ preventScroll: true });
+        if (snapshotId && action) {
+            const row = next.querySelector('[data-snapshot-id="' + CSS.escape(snapshotId) + '"]');
+            row?.querySelector('[data-snapshot-action="' + action + '"]')?.focus({ preventScroll: true });
+        } else if (wasFocused) {
+            nextInput.focus({ preventScroll: true });
+        }
     }
 
     async function handleCreateSnapshot(labelText) {
@@ -494,6 +499,7 @@
                     ? tr('memory.snapshotDeleteInUse', '这条备份正在用于恢复，请稍后再试。')
                     : failure;
                 snapshotDeleteError = { id: snapshotId, message };
+                if (data.error === 'snapshot_delete_failed') await fetchSnapshots(targetChar);
             } else {
                 snapshotsList = snapshotsList.filter(function (snap) { return snap.snapshot_id !== snapshotId; });
                 showToast(tr('memory.snapshotDeletedToast', '已删除备份'), false);
@@ -1126,8 +1132,10 @@
     function renderImprintPanel() {
         const panel = document.getElementById('memory-panel-imprint');
         if (!panel) return;
+        let starMapView = null;
         if (typeof unmountStarMap === 'function') {
-            unmountStarMap();
+            const previousView = unmountStarMap();
+            if (starMapData) starMapView = previousView;
             unmountStarMap = null;
         }
         panel.textContent = '';
@@ -1299,6 +1307,7 @@
 
         if (starMapData && window.nekoMemoryStarMap && typeof window.nekoMemoryStarMap.mount === 'function') {
             unmountStarMap = window.nekoMemoryStarMap.mount(starMapHost, starMapData, {
+                view: starMapView,
                 onTrace: loadMemoryLineage,
                 onCorrect: function (point, opener) {
                     if (point?.text && window.nekoMemoryAuxiliaryPanels?.open('profile-browse', opener)) {
@@ -2550,20 +2559,33 @@
                 const confirmDelete = confirmation === 'delete';
                 const isRestoring = snapshotRestoringId === snap.snapshot_id;
                 const isDeleting = snapshotDeletion?.id === snap.snapshot_id;
-                const deleteError = snapshotDeleteError?.id === snap.snapshot_id ? snapshotDeleteError.message : '';
+                const pendingDelete = Boolean(snap.pending_delete);
+                const deleteError = snapshotDeleteError?.id === snap.snapshot_id ? snapshotDeleteError.message
+                    : (pendingDelete && !isDeleting ? tr('memory.snapshotDeleteFailed', '删除备份失败，请重试。') : '');
                 const reasonLabel = tr('memory.snapshotReason_' + (snap.reason || 'manual'), snap.reason || 'manual');
 
                 function requestConfirmation(action) {
                     snapshotConfirmation = { id: snap.snapshot_id, action };
                     snapshotDeleteError = null;
-                    refreshMemoryVaultSection();
+                    refreshMemoryVaultSection(snap.snapshot_id, 'confirm');
                 }
 
                 const actions = el('div', { className: 'memory-card-actions' });
-                if (confirmation) {
+                if (pendingDelete) {
+                    actions.appendChild(el('button', {
+                        type: 'button',
+                        className: 'memory-pill-btn is-danger is-sm',
+                        disabled: busy,
+                        textContent: isDeleting
+                            ? tr('memory.snapshotDeleting', '删除中…')
+                            : tr('memory.retry', '重试'),
+                        onClick: function () { handleDeleteSnapshot(snap.snapshot_id); },
+                    }));
+                } else if (confirmation) {
                     actions.appendChild(el('button', {
                         type: 'button',
                         className: 'memory-pill-btn is-sm ' + (confirmDelete ? 'is-danger' : 'is-primary'),
+                        'data-snapshot-action': 'confirm',
                         disabled: busy,
                         textContent: confirmDelete
                             ? tr('memory.snapshotConfirmDeleteBtn', '确认删除')
@@ -2579,13 +2601,14 @@
                         textContent: tr('memory.cancel', '取消'),
                         onClick: function () {
                             snapshotConfirmation = null;
-                            refreshMemoryVaultSection();
+                            refreshMemoryVaultSection(snap.snapshot_id, confirmation);
                         },
                     }));
                 } else {
                     actions.appendChild(el('button', {
                         type: 'button',
                         className: 'memory-pill-btn is-sm',
+                        'data-snapshot-action': 'restore',
                         disabled: busy,
                         textContent: isRestoring
                             ? tr('memory.snapshotRestoring', '恢复中...')
@@ -2595,6 +2618,7 @@
                     actions.appendChild(el('button', {
                         type: 'button',
                         className: 'memory-pill-btn is-danger is-sm',
+                        'data-snapshot-action': 'delete',
                         disabled: busy,
                         textContent: isDeleting
                             ? tr('memory.snapshotDeleting', '删除中…')
@@ -2603,13 +2627,13 @@
                     }));
                 }
 
-                list.appendChild(el('div', { className: 'memory-vault-row' }, [
+                list.appendChild(el('div', { className: 'memory-vault-row', 'data-snapshot-id': snap.snapshot_id }, [
                     el('div', { className: 'memory-vault-info' }, [
                         el('div', { className: 'memory-vault-row-head' }, [
                             el('span', { className: 'memory-vault-label', textContent: snap.label || snap.snapshot_id }),
-                            el('span', { className: 'memory-mini-badge', textContent: reasonLabel }),
+                            pendingDelete ? null : el('span', { className: 'memory-mini-badge', textContent: reasonLabel }),
                         ]),
-                        el('div', {
+                        pendingDelete ? null : el('div', {
                             className: 'imprint-note-meta',
                             textContent: formatShortDate(snap.created_at) + ' · ' + tr(
                                 'memory.snapshotStatsLine',

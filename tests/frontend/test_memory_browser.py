@@ -7523,7 +7523,7 @@ def test_memory_browser_star_map_renders_clusters_and_manual_name_refresh(
 
     mock_page.route("**/api/memory/search/**", lambda route: route.fulfill(json={
         "success": True,
-        "results": [{"kind": "persona", "id": "prom_1", "entity": "master", "text": "最近改喝燕麦拿铁"}],
+        "results": [{"kind": "persona", "id": "rel_1", "entity": "relationship", "text": "约定每周五晚上一起看电影"}],
     }))
     correction = star_map.get_by_role("button", name="去校准")
     selected_map = canvas.evaluate("node => node.toDataURL()")
@@ -7531,7 +7531,7 @@ def test_memory_browser_star_map_renders_clusters_and_manual_name_refresh(
     browse = mock_page.locator("#memory-profile-browse-panel")
     expect(browse).to_be_visible()
     expect(mock_page.locator("#memory-tab-imprint")).to_have_attribute("aria-selected", "true")
-    expect(browse.get_by_role("searchbox")).to_have_value("最近改喝燕麦拿铁")
+    expect(browse.get_by_role("searchbox")).to_have_value("约定每周五晚上一起看电影")
     expect(browse).to_contain_text("搜索结果 (1)")
     expect(browse.get_by_role("button", name="修改")).to_be_visible()
     mock_page.keyboard.press("Escape")
@@ -7654,19 +7654,26 @@ def test_memory_browser_star_map_lineage_opens_in_detail_card_and_restores_memor
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.set_viewport_size({"width": 1440, "height": 1000})
     conversation = "早上的咖啡改成了燕麦拿铁，原来真的很喜欢这个味道。" * 24
+    archived_facts: list[str] = []
+    mock_page.emulate_media(reduced_motion="reduce")
 
     def handle_lineage(route):
-        assert parse_qs(urlparse(route.request.url).query)["entry_id"] == ["prom_1"]
+        entry_id = parse_qs(urlparse(route.request.url).query)["entry_id"][0]
         route.fulfill(json={
             "success": True,
-            "target": {"id": "prom_1", "text": "最近改喝燕麦拿铁"},
+            "target": {"id": entry_id, "text": "记下的印象"},
             "steps": {
                 "conversations": [{"role": "human", "text": conversation}],
-                "facts": [{"id": "root", "text": "改喝燕麦拿铁"}],
+                "facts": [{"id": "root", "text": "记下的源头事件", "archived": "root" in archived_facts}],
             },
         })
 
+    def archive_fact(route):
+        archived_facts.append(_request_json(route)["fact_id"])
+        route.fulfill(json={"success": True})
+
     mock_page.route("**/api/memory/lineage/**", handle_lineage)
+    mock_page.route("**/api/memory/fact/archive", archive_fact)
     mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
     detail = mock_page.locator(".starmap-detail-card")
     original_height = detail.bounding_box()["height"]
@@ -7692,6 +7699,23 @@ def test_memory_browser_star_map_lineage_opens_in_detail_card_and_restores_memor
     mock_page.keyboard.press("Escape")
     expect(heading).to_be_hidden()
     expect(trigger).to_be_focused()
+
+    canvas = mock_page.locator(".starmap-canvas")
+    width, height = canvas.evaluate("canvas => [canvas.clientWidth, canvas.clientHeight]")
+    radius = max(40, min(width, height) / 2 - 42)
+    canvas.click(position={"x": width / 2 + 0.45 * radius, "y": height / 2 + 0.3 * radius})
+    expect(detail.locator(".starmap-detail-text")).to_contain_text("每周五晚上一起看电影")
+    trigger.click()
+    expect(story.get_by_role("button", name="忘掉这条源头记忆")).to_be_visible()
+    focused_canvas = canvas.evaluate("canvas => canvas.toDataURL()")
+    story.get_by_role("button", name="忘掉这条源头记忆").click()
+    expect(story).to_contain_text("已归档事件")
+    mock_page.wait_for_load_state("networkidle")
+    expect(heading).to_be_visible()
+    assert canvas.evaluate("canvas => canvas.toDataURL()") == focused_canvas
+    detail.get_by_role("button", name="返回", exact=True).click()
+    expect(detail.locator(".starmap-detail-text")).to_contain_text("每周五晚上一起看电影")
+    assert archived_facts == ["root"]
 
 
 @pytest.mark.frontend
@@ -7862,6 +7886,10 @@ def test_memory_browser_vault_deletes_manual_and_automatic_backups_individually(
     def handle_delete(route):
         snapshot_id = _request_json(route)["snapshot_id"]
         delete_calls.append(snapshot_id)
+        if snapshot_id == "manual_one" and delete_calls.count("manual_one") == 1:
+            backups[0]["pending_delete"] = True
+            route.fulfill(status=500, json={"success": False, "error": "snapshot_delete_failed"})
+            return
         if snapshot_id == "auto_one" and delete_calls.count("auto_one") == 1:
             route.fulfill(status=409, json={"success": False, "error": "snapshot_in_use"})
             return
@@ -7876,15 +7904,24 @@ def test_memory_browser_vault_deletes_manual_and_automatic_backups_individually(
     manual = vault.locator(".memory-vault-row").filter(has_text="整理前的手动安全点")
     automatic = vault.locator(".memory-vault-row").filter(has_text="恢复前的备份")
 
-    manual.get_by_role("button", name="删除", exact=True).click()
+    delete_button = manual.get_by_role("button", name="删除", exact=True)
+    confirm_button = manual.get_by_role("button", name="确认删除")
+    delete_button.press("Enter")
+    expect(confirm_button).to_be_focused()
     expect(manual).to_contain_text("这条备份将无法用于恢复")
     expect(automatic.get_by_role("button", name="确认删除")).to_have_count(0)
-    manual.get_by_role("button", name="取消").click()
+    manual.get_by_role("button", name="取消").press("Enter")
+    expect(delete_button).to_be_focused()
     expect(manual.get_by_role("button", name="恢复至此")).to_be_visible()
     assert delete_calls == []
 
-    manual.get_by_role("button", name="删除", exact=True).click()
-    manual.get_by_role("button", name="确认删除").click()
+    delete_button.press("Enter")
+    confirm_button.press("Enter")
+    expect(manual.get_by_role("button", name="重试", exact=True)).to_be_enabled()
+    mock_page.reload(wait_until="networkidle")
+    _open_auxiliary_panel(mock_page, "profile-vault")
+    expect(manual.get_by_role("button", name="恢复至此")).to_have_count(0)
+    manual.get_by_role("button", name="重试", exact=True).click()
     expect(manual).to_have_count(0)
     expect(automatic.get_by_role("button", name="删除", exact=True)).to_be_enabled()
 
@@ -7894,7 +7931,7 @@ def test_memory_browser_vault_deletes_manual_and_automatic_backups_individually(
     automatic.get_by_role("button", name="删除", exact=True).click()
     automatic.get_by_role("button", name="确认删除").click()
     expect(vault).to_contain_text("还没有安全点")
-    assert delete_calls == ["manual_one", "auto_one", "auto_one"]
+    assert delete_calls == ["manual_one", "manual_one", "auto_one", "auto_one"]
 
 
 @pytest.mark.frontend

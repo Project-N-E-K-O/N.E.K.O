@@ -280,23 +280,34 @@ def list_snapshots(
     character_name: str,
     *,
     memory_dir: Path | None = None,
+    include_pending_deletions: bool = False,
 ) -> list[dict[str, Any]]:
-    """Synchronously list available safety snapshots for a character (newest first)."""
+    """List restorable snapshots, optionally including records awaiting cleanup."""
     base = Path(memory_dir) if memory_dir is not None else Path(get_config_manager().memory_dir)
     root = _snapshots_root(base / character_name)
     if not root.is_dir():
         return []
     out: list[dict[str, Any]] = []
     for child in root.iterdir():
-        if child.name.startswith(_DELETING_SNAPSHOT_PREFIX) or not child.is_dir():
+        pending_delete = child.name.startswith(_DELETING_SNAPSHOT_PREFIX)
+        if (pending_delete and not include_pending_deletions) or not child.is_dir():
             continue
+        if pending_delete:
+            snap_id = child.name.removeprefix(_DELETING_SNAPSHOT_PREFIX)
+            if not _SAFE_SNAPSHOT_ID_RE.fullmatch(snap_id) or child.resolve() != root.resolve() / child.name:
+                continue
         meta = _read_json_safe(child / "meta.json", None)
-        if not isinstance(meta, dict):
-            continue
-        snap_id = str(meta.get("snapshot_id") or child.name)
-        if not _SAFE_SNAPSHOT_ID_RE.match(snap_id):
+        if pending_delete:
+            # Cleanup may have removed the metadata before it failed.
+            meta = meta if isinstance(meta, dict) else {}
+        elif isinstance(meta, dict):
+            snap_id = str(meta.get("snapshot_id") or child.name)
+            if not _SAFE_SNAPSHOT_ID_RE.fullmatch(snap_id):
+                continue
+        else:
             continue
         out.append({
+            **({"pending_delete": True} if pending_delete else {}),
             "snapshot_id": snap_id,
             "label": str(meta.get("label") or snap_id),
             "reason": str(meta.get("reason") or "manual"),
@@ -1132,9 +1143,13 @@ async def alist_snapshots(
     character_name: str,
     *,
     memory_dir: Path | None = None,
+    include_pending_deletions: bool = False,
 ) -> list[dict[str, Any]]:
     """Non-blocking async wrapper around ``list_snapshots``."""
-    return await asyncio.to_thread(list_snapshots, character_name, memory_dir=memory_dir)
+    return await asyncio.to_thread(
+        list_snapshots, character_name, memory_dir=memory_dir,
+        include_pending_deletions=include_pending_deletions,
+    )
 
 
 async def _run_snapshot_worker(function, *args, **kwargs):

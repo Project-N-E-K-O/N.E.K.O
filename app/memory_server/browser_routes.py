@@ -827,7 +827,9 @@ async def browser_list_snapshots(lanlan_name: str):
     name = _routes.validate_lanlan_name(lanlan_name)
     from memory.analytics import alist_snapshots
     try:
-        items = await alist_snapshots(name, memory_dir=_routes.runtime._config_manager.memory_dir)
+        items = await alist_snapshots(
+            name, memory_dir=_routes.runtime._config_manager.memory_dir, include_pending_deletions=True,
+        )
         return {"success": True, "snapshots": items}
     except Exception as exc:
         _routes.logger.exception("[MemoryBrowser] list_snapshots failed for %s", name)

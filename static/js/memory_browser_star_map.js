@@ -200,12 +200,13 @@
 
         // Camera state
         const reducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)');
-        let scale = 1.0;
-        let offsetX = 0;
-        let offsetY = 0;
+        const previousView = pointByUid[options.view?.selectedUid] ? options.view : null;
+        let scale = previousView?.scale ?? 1.0;
+        let offsetX = previousView?.offsetX ?? 0;
+        let offsetY = previousView?.offsetY ?? 0;
         let cameraFrame = null;
         let hoveredUid = null;
-        let selectedUid = points.length ? points[0].uid : null;
+        let selectedUid = previousView?.selectedUid ?? points[0]?.uid ?? null;
         let isDragging = false;
         let dragMoved = false;
         let dragStartX = 0;
@@ -338,7 +339,7 @@
             return best;
         }
 
-        function showLineage(point, summaryBody, trigger) {
+        function showLineage(point, summaryBody, trigger, focus = true) {
             const summary = Array.from(detail.children);
             const scrollTop = summaryBody.scrollTop;
             const header = document.createElement('header');
@@ -363,11 +364,11 @@
             };
             back.addEventListener('click', closeLineage);
             detail.replaceChildren(header, story);
-            back.focus({ preventScroll: true });
+            if (focus) back.focus({ preventScroll: true });
             options.onTrace(point, story);
         }
 
-        function renderDetail(point) {
+        function renderDetail(point, restoreView = null) {
             closeLineage = null;
             detail.textContent = '';
             if (!point) {
@@ -434,9 +435,10 @@
 
             const actions = document.createElement('div');
             actions.className = 'memory-card-actions';
+            let traceBtn = null;
 
             if (point.id && typeof options.onTrace === 'function') {
-                const traceBtn = document.createElement('button');
+                traceBtn = document.createElement('button');
                 traceBtn.type = 'button';
                 traceBtn.className = 'memory-pill-btn is-sm';
                 traceBtn.textContent = tr('memory.actionWhyRemember', '为什么这么记？');
@@ -453,6 +455,9 @@
                 actions.appendChild(fixBtn);
             }
             detail.appendChild(actions);
+            if (traceBtn && restoreView?.lineageOpen) {
+                showLineage(point, body, traceBtn, restoreView.focusLineage);
+            }
         }
 
         function selectPoint(point) {
@@ -578,7 +583,7 @@
             draw();
         });
 
-        renderDetail(selectedUid ? pointByUid[selectedUid] : null);
+        renderDetail(selectedUid ? pointByUid[selectedUid] : null, previousView);
         window.requestAnimationFrame(draw);
 
         let ro = null;
@@ -596,6 +601,11 @@
                 ro.disconnect();
                 ro = null;
             }
+            return {
+                selectedUid, scale, offsetX, offsetY,
+                lineageOpen: Boolean(closeLineage),
+                focusLineage: Boolean(closeLineage && detail.contains(document.activeElement)),
+            };
         };
     }
 

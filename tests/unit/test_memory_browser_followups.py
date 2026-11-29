@@ -629,6 +629,10 @@ async def test_snapshot_delete_retries_cleanup_without_listing_a_partial_backup(
         await _delete_snapshot(tmp_path, snapshot_id)
 
     assert await alist_snapshots(NAME, memory_dir=tmp_path) == []
+    pending_dir = char_dir / "browser_snapshots" / (".deleting-" + snapshot_id)
+    (pending_dir / "meta.json").unlink()
+    pending = await alist_snapshots(NAME, memory_dir=tmp_path, include_pending_deletions=True)
+    assert [(item["snapshot_id"], item["pending_delete"]) for item in pending] == [(snapshot_id, True)]
     assert await _delete_snapshot(tmp_path, snapshot_id) is True
     assert list((char_dir / "browser_snapshots").iterdir()) == []
 
@@ -670,10 +674,18 @@ async def test_snapshot_delete_through_browser_proxy(tmp_path, monkeypatch):
         assert response.status_code == 403
         assert (char_dir / "browser_snapshots" / snapshot_id).is_dir()
 
-        response = await browser.post(
-            endpoint, json={"snapshot_id": snapshot_id},
-            headers={"Origin": origin, "X-CSRF-Token": "snapshot-test-token"},
-        )
+        headers = {"Origin": origin, "X-CSRF-Token": "snapshot-test-token"}
+        with patch("memory.analytics.snapshots.shutil.rmtree", side_effect=PermissionError):
+            response = await browser.post(endpoint, json={"snapshot_id": snapshot_id}, headers=headers)
+        assert response.status_code == 500
+        assert response.json()["error"] == "snapshot_delete_failed"
+
+        response = await browser.get(f"/api/memory/snapshots/{NAME}")
+        assert [(item["snapshot_id"], item["pending_delete"]) for item in response.json()["snapshots"]] == [
+            (snapshot_id, True)
+        ]
+
+        response = await browser.post(endpoint, json={"snapshot_id": snapshot_id}, headers=headers)
         assert response.json() == {"success": True, "deleted": True}
         response = await browser.get(f"/api/memory/snapshots/{NAME}")
         assert response.json() == {"success": True, "snapshots": []}
