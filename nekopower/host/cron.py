@@ -34,6 +34,7 @@ from __future__ import annotations
 
 import asyncio
 import calendar
+import contextlib
 import hashlib
 import logging
 import math
@@ -879,7 +880,9 @@ class CronScheduler:
             commission_id = await self._dispatch(job, missed_earlier, False, still_wanted)
             status = "dispatched" if commission_id else "skipped"
         except asyncio.CancelledError:
-            await _restore_interrupted()
+            # Never roll back next_run_at on task cancellation (e.g. shutdown):
+            # a shielded runtime launch may already have received the prompt, and
+            # restoring the old due time would repeat the same occurrence on restart.
             raise
         except Exception as exc:  # noqa: BLE001 - one bad job never stops the scheduler
             logger.warning("dispatching cron job %s failed (%s)", job.id, type(exc).__name__, exc_info=True)
@@ -914,7 +917,5 @@ class CronScheduler:
             if delay <= 0.0:
                 await asyncio.sleep(0)
                 continue
-            try:
+            with contextlib.suppress(asyncio.TimeoutError):
                 await asyncio.wait_for(self._wake.wait(), timeout=delay)
-            except asyncio.TimeoutError:
-                pass

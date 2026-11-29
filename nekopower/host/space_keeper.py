@@ -685,13 +685,11 @@ class SpaceKeeper:
         after: Layer,
         shown: set[str],
         prior_checked: set[str],
-        *,
-        force_complete: bool = False,
     ) -> dict[str, Any]:
         """Compute updated rules-reconciliation state without skipping truncated batches."""
         if not after.rules_mark:
             return {}
-        if force_complete or record.get("rules_mark") == after.rules_mark:
+        if record.get("rules_mark") == after.rules_mark:
             return {"rules_mark": after.rules_mark}
         if after.rules_mark != look.rules_mark:
             # Rules changed again while the model ran; keep prior mark so the next pass starts fresh.
@@ -744,8 +742,8 @@ class SpaceKeeper:
                     break
                 try:
                     await self._space.settle_tidied(layer)
-                except (SpaceError, OSError, ValueError):
-                    pass
+                except (SpaceError, OSError, ValueError) as exc:
+                    logger.warning("what earlier tidying left could not be finished (%s)", type(exc).__name__)
                 look = await self._layer_or_none(layer)
                 if look is None:
                     continue
@@ -767,7 +765,7 @@ class SpaceKeeper:
                     else set()
                 )
                 unchecked = [eid for eid in live if eid not in prior_checked] if rules_pending else []
-                ordered_targets = list(dict.fromkeys([*unchecked, *live]))
+                ordered_targets = unchecked if unchecked else live
                 seen = await self._look_over(look, ordered_targets, now)
                 after = await self._layer_or_none(look.project) if seen is not None else None
                 if seen is None or after is None:
@@ -1806,7 +1804,9 @@ class SpaceKeeper:
                     state_updated = True
                     continue
             else:
-                if len(live) < SPACE_CONSOLIDATE_MIN_ENTRIES:
+                if not look.rules_mark and len(live) < SPACE_CONSOLIDATE_MIN_ENTRIES:
+                    continue
+                if not live:
                     continue
                 changed = [entry_id for entry_id in live if before.get(entry_id) != look.said.get(entry_id)]
                 if not changed:
@@ -1861,7 +1861,7 @@ class SpaceKeeper:
                         # change once more.
                         remembered.pop(entry_id, None)
                 rules_fields = self._rules_progress(
-                    record, look, after, shown, prior_checked, force_complete=not parsed_ok
+                    record, look, after, shown, prior_checked
                 )
                 kept[key] = {
                     "at": now,

@@ -29,7 +29,6 @@ from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from config.nekopower_settings import (
     CRON_DEFAULT_EXPIRES_SECONDS,
     CRON_MAX_JITTER_SECONDS,
-    CRON_MAX_JOBS,
     CRON_SLEEP_RESUME_BUFFER_SECONDS,
 )
 from nekopower.host.cron import (
@@ -37,7 +36,6 @@ from nekopower.host.cron import (
     CronScheduler,
     count_missed_runs,
     deterministic_jitter,
-    next_fire_time,
     parse_cron,
 )
 from nekopower.host.ledger import CronJob, Ledger
@@ -569,6 +567,44 @@ async def test_host_dispatch_cron_job_cancels_commission_when_stop_all_mid_submi
         assert len(all_comms) == 1 and all_comms[0].status == "cancelled"
     finally:
         await host.shutdown()
+
+
+async def test_cron_shutdown_cancellation_does_not_restore_already_advanced_due_time(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    in_dispatch = asyncio.Event()
+
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+
+    async def blocking_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str | None:
+        del job, missed, manual, still_wanted
+        in_dispatch.set()
+        await asyncio.Future()
+        return None
+
+    sched = CronScheduler(ledger, blocking_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    try:
+        job = await sched.create_job(
+            name="Shutdown cancel", schedule="* * * * *", prompt="Tick", lanlan_name="Lan", jitter_seconds=0.0
+        )
+        original_due = job.next_run_at
+        assert original_due is not None
+        wall[0] += 65.0
+        mono[0] += 65.0
+
+        tick_task = asyncio.create_task(sched.tick())
+        await in_dispatch.wait()
+        # Simulate scheduler shutdown cancelling the in-flight tick while a shielded launch may already be running.
+        tick_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick_task
+
+        after = await sched.get_job(job.id)
+        assert after is not None and after.next_run_at is not None and after.next_run_at > wall[0]
+        assert after.next_run_at != original_due
+    finally:
+        await sched.close()
+        await ledger.close()
 
 
 async def _async_val(val: str) -> str:

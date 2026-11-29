@@ -1648,7 +1648,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             single_target = str(raw_supersedes or "").strip()
             supersedes_targets = [single_target] if single_target else []
         forget_only = bool(lesson.get("forget"))
+        has_content = bool(str(lesson.get("content") or "").strip())
         expired_ids: list[str] = []
+        pending_supersede_lookups: list[str] = []
+        supersede_reason = ""
         if supersedes_targets or forget_only:
             requested_conf = _confidence(lesson.get("confidence")) or INFERRED
             if external_tainted:
@@ -1665,7 +1668,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     "notes, which is the most one commission may expire"
                 )
             lookups = supersedes_targets or [str(lesson.get("title") or "").strip()]
-            reason = _space_facade._cut(
+            supersede_reason = _space_facade._cut(
                 _one_line(
                     "forgotten at user request"
                     if forget_only
@@ -1673,26 +1676,31 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 ),
                 SPACE_CONSOLIDATE_REASON_MAX_TOKENS,
             )
-            for lookup in lookups:
-                if not lookup:
-                    continue
-                if self._superseded_by.get(counted, 0) >= SPACE_SUPERSEDES_PER_COMMISSION:
-                    break
-                expired_id = await self._expire_for_correction(project, lookup, reason=reason)
-                if expired_id is not None:
-                    expired_ids.append(expired_id)
-                    self._superseded_by[counted] = self._superseded_by.pop(counted, 0) + 1
-                    if len(self._superseded_by) > _space_facade._COUNTED_COMMISSIONS:
-                        oldest_key = next(iter(self._superseded_by))
-                        if oldest_key != counted:
-                            del self._superseded_by[oldest_key]
-            if not expired_ids and forget_only:
-                await self._note_unkept(commission, lesson, "not_found")
-                return f"not kept: no active host-made note matching {lookups[0]!r} was found to forget"
-            if expired_ids and forget_only and not str(lesson.get("content") or "").strip():
+            if forget_only and not has_content:
+                # Pure forget with no replacement note: expire immediately.
+                for lookup in lookups:
+                    if not lookup:
+                        continue
+                    if self._superseded_by.get(counted, 0) >= SPACE_SUPERSEDES_PER_COMMISSION:
+                        break
+                    expired_id = await self._expire_for_correction(project, lookup, reason=supersede_reason)
+                    if expired_id is not None:
+                        expired_ids.append(expired_id)
+                        self._superseded_by[counted] = self._superseded_by.pop(counted, 0) + 1
+                        if len(self._superseded_by) > _space_facade._COUNTED_COMMISSIONS:
+                            oldest_key = next(iter(self._superseded_by))
+                            if oldest_key != counted:
+                                del self._superseded_by[oldest_key]
+                if not expired_ids:
+                    await self._note_unkept(commission, lesson, "not_found")
+                    return f"not kept: no active host-made note matching {lookups[0]!r} was found to forget"
                 where = "the space of every project" if project is None else f"project {project}"
                 names = ", ".join(f"{eid}.md" for eid in expired_ids)
                 return f"expired {names} in {where} (removed from index; file kept for audit)"
+            # Replacement note with supersedes: defer expiring targets until the
+            # replacement itself passes cap/removal checks and is saved, so a
+            # refused correction never removes an existing active note.
+            pending_supersede_lookups = lookups
         # What a task agent files goes into an index as it is, and the newest
         # lines of an index are what later task agents are shown. One
         # commission adds so many and no more, so that one that was led
@@ -1903,6 +1911,26 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 return texts.SPACE_NOTE_HELD.format(why=why, entry=taken.entry.id) + _uncounted(other_files)
             entry_id, seen = taken.entry.id, taken.entry.seen
             newly_seen, revived = taken.counted, taken.revived
+        if pending_supersede_lookups:
+            for lookup in pending_supersede_lookups:
+                if not lookup:
+                    continue
+                if self._superseded_by.get(counted, 0) >= SPACE_SUPERSEDES_PER_COMMISSION:
+                    break
+                try:
+                    expired_id = await self._expire_for_correction(
+                        project, lookup, reason=supersede_reason, exclude_id=entry_id
+                    )
+                except OSError:
+                    logger.warning("superseded entry %s could not be expired after correction", lookup, exc_info=True)
+                    continue
+                if expired_id is not None:
+                    expired_ids.append(expired_id)
+                    self._superseded_by[counted] = self._superseded_by.pop(counted, 0) + 1
+                    if len(self._superseded_by) > _space_facade._COUNTED_COMMISSIONS:
+                        oldest_key = next(iter(self._superseded_by))
+                        if oldest_key != counted:
+                            del self._superseded_by[oldest_key]
         if self._ledger is not None:
             # On the commission's record too, so the board can show it.
             await self._ledger.append_event(
@@ -2345,7 +2373,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         return list(dict.fromkeys(went))
 
     async def _expire_for_correction(
-        self, project: str | None, target: str, *, reason: str
+        self, project: str | None, target: str, *, reason: str, exclude_id: str | None = None
     ) -> str | None:
         """Expire one active host-made entry named by id or title for an explicit correction or forget.
 
@@ -2363,6 +2391,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             matched: Entry | None = None
             for entry in self._entries(directory, project):
                 if entry.status != ENTRY_ACTIVE:
+                    continue
+                if exclude_id is not None and entry.id == exclude_id:
                     continue
                 if entry.id == wanted_id or (wanted_norm and _normal(entry.title) == wanted_norm):
                     matched = entry

@@ -16,19 +16,16 @@
 
 from __future__ import annotations
 
-import json
 from pathlib import Path
 from typing import Any
 
 import httpx
-import pytest
 from fastapi import FastAPI
 
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from config.nekopower_settings import (
     PREFERENCE_INFERRED_THRESHOLD,
     PREFERENCE_TEXT_MAX_TOKENS,
-    SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS,
     SPACE_SUPERSEDES_PER_COMMISSION,
 )
 from config.prompts import prompts_nekopower_space as space_texts
@@ -1050,3 +1047,107 @@ async def test_runtime_note_lesson_tool_exposes_and_forwards_supersedes_and_forg
         assert new_after is not None and new_after.status == ENTRY_EXPIRED
     finally:
         await host.shutdown()
+
+
+async def test_refused_correction_does_not_expire_existing_active_note(tmp_path):
+    from config.nekopower_settings import SPACE_LESSONS_PER_COMMISSION
+
+    space, _root = _space(tmp_path)
+    old, _ = await space.file_entry(DEFAULT_PROJECT, title="Old deploy port", content="Uses port 8000.")
+    removed, _ = await space.file_entry(DEFAULT_PROJECT, title="Blocked title", content="User removed this.")
+    assert await space.delete_entry(removed.id, DEFAULT_PROJECT) is True
+
+    # 1) Replacement with a user-removed title is refused and MUST NOT expire ``old``.
+    msg_removed = await space.submit(
+        _commission("c-removed"),
+        {
+            "title": "Blocked title",
+            "content": "Fresh replacement text.",
+            "category": "lesson",
+            "scope": "project",
+            "confidence": "verified",
+            "supersedes": old.id,
+        },
+    )
+    assert msg_removed is not None and msg_removed.startswith("not kept:")
+    still_active = await space.read_entry(old.id, DEFAULT_PROJECT)
+    assert still_active is not None and still_active.status == ENTRY_ACTIVE
+
+    # 2) Commission that already exhausted its per-commission lesson cap MUST NOT expire ``old``.
+    c_capped = _commission("c-capped")
+    for idx in range(SPACE_LESSONS_PER_COMMISSION):
+        await space.submit(
+            c_capped,
+            {
+                "title": f"Filler note {idx}",
+                "content": f"Distinct content {idx}.",
+                "category": "lesson",
+                "scope": "project",
+                "confidence": "verified",
+            },
+        )
+    msg_cap = await space.submit(
+        c_capped,
+        {
+            "title": "New deploy port",
+            "content": "Uses port 9000.",
+            "category": "lesson",
+            "scope": "project",
+            "confidence": "verified",
+            "supersedes": old.id,
+        },
+    )
+    assert msg_cap is not None and "not kept" in msg_cap.lower() or "already" in (msg_cap or "").lower()
+    after_cap = await space.read_entry(old.id, DEFAULT_PROJECT)
+    assert after_cap is not None and after_cap.status == ENTRY_ACTIVE
+    assert f"(memory/{old.id}.md)" in (await space.brief(DEFAULT_PROJECT))
+
+
+async def test_tidy_now_rules_pending_prioritizes_unchecked_and_single_entry_checked_against_rules(
+    tmp_path, monkeypatch
+):
+    import config.nekopower_settings as np_settings
+
+    # Fit only 1 full entry text per consolidation pass.
+    monkeypatch.setattr(np_settings, "SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS", 70)
+    space, _root = _space(tmp_path)
+    e_pop, _ = await space.file_entry(DEFAULT_PROJECT, title="Popular rule note", content="Popular detail " * 10)
+    e_other, _ = await space.file_entry(DEFAULT_PROJECT, title="Other rule note", content="Other detail " * 10)
+    # Give e_pop high read counts so naive live ordering would always put it first!
+    e_pop_path = str(space._paths().memory_dir(DEFAULT_PROJECT) / f"{e_pop.id}.md")
+    for idx in range(5):
+        await space.record_read(e_pop_path, f"c-r-{idx}")
+    await space.write_rules("Never deploy on Friday.", project=DEFAULT_PROJECT)
+
+    seen_prompts: list[str] = []
+
+    class RecordingLLM:
+        async def complete(self, tier: str, messages: list[dict[str, str]]) -> str:
+            del tier
+            seen_prompts.append(messages[1]["content"])
+            return '{"operations": []}'
+
+    ledger = Ledger(tmp_path / "ledger.db")
+    keeper = SpaceKeeper(ledger=ledger, space=space, llm=RecordingLLM(), clock=lambda: 1_700_000_000.0)
+    try:
+        # Pass 1: e_pop (higher reads) is checked first; rules_mark stays pending with rules_checked=[e_pop.id].
+        await keeper.tidy_now(DEFAULT_PROJECT)
+        st1 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        assert "rules_mark" not in st1 and st1.get("rules_checked") == [e_pop.id]
+
+        # Pass 2: e_other MUST be prioritized ahead of popular e_pop and finish rules_mark!
+        await keeper.tidy_now(DEFAULT_PROJECT)
+        st2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        assert st2.get("rules_mark") == st1["rules_pending_mark"]
+        assert "rules_pending_mark" not in st2
+        assert e_other.title in seen_prompts[1]
+
+        # Single-entry check against unchanged AGENTS.md when a brand-new note arrives in a 1-entry layer:
+        await space.delete_entry(e_pop.id, DEFAULT_PROJECT)
+        await space.delete_entry(e_other.id, DEFAULT_PROJECT)
+        await space.file_entry(DEFAULT_PROJECT, title="Solo Friday note", content="Deploy on Friday evenings.")
+        seen_prompts.clear()
+        await keeper._consolidate(1_700_000_500.0, await space.read_state())
+        assert len(seen_prompts) == 1 and "Solo Friday note" in seen_prompts[0]
+    finally:
+        await ledger.close()
