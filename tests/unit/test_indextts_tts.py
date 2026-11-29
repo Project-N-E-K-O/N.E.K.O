@@ -272,3 +272,30 @@ def test_prosody_stays_within_timbre_safe_limits():
         assert abs(p["pitch_st"]) <= 1.3
         assert 0.8 <= p["range"] <= 1.4
         assert 0.8 <= p["speed"] <= 1.15
+
+
+def test_scene_detection_and_interjection_rewrites():
+    cases = {
+        "啊啊啊！！！小心！！！快跑！": ("danger", "啊，小心，快跑！"),
+        "♪啦啦啦～我是快乐的小猫咪～♪": ("singing", "啦啦，啦，我是快乐的小猫咪"),
+        "哈哈哈哈，你好笨啊！": ("laughing", "哈哈，你好笨啊！"),
+        "喂～你在哪呀～": ("calling", "喂，你在哪呀"),
+        "略略略，才不告诉你～": ("teasing", "略略略，才不告诉你"),
+        "好困啊，眼皮都睁不开了……": ("sleepy", "好困啊，眼皮都睁不开了……"),
+    }
+    for text, (scene, spoken) in cases.items():
+        out, _, _, got = indextts_module._apply_scene(text, None, None)
+        assert got == scene, (text, got)
+        assert out == spoken, (text, out)
+    assert indextts_module._detect_scene("好呀～") is None
+    assert indextts_module._detect_scene("今天早点休息吧。") is None
+
+
+def test_scene_overrides_prosody_and_adds_emotion():
+    _, pros, vec, _ = indextts_module._apply_scene("小心！快跑！", None, None)
+    assert pros["speed"] > 1 and pros["pitch_st"] > 0
+    dims = indextts_module._EMO_DIMS
+    assert vec[dims.index("surprised")] > 0
+    sad_pros = indextts_module._prosody_for("对不起，我好难过。")
+    _, merged, _, scene = indextts_module._apply_scene("唉，对不起，我好难过。", sad_pros, None)
+    assert scene == "sighing" and merged.get("end_drop_st", 0) > 0 and "end_rise_st" not in merged

@@ -225,6 +225,136 @@ def _emotion_strength(text: str, style: str, hits: int) -> float:
     return k
 
 
+# ── 场景：同一种情绪，场景不同，语气词和说法也不一样 ──────────────────────────
+# 情绪说的是「她心里什么感觉」，场景说的是「她这会儿在干嘛」：唱歌、遇到危险、
+# 大笑、叹气、犯困、喊加油……场景决定语气词怎么念、尾音拖不拖、语速快慢。
+#
+# 实测这把声音对符号和语气词的处理（每种合成 2 次，听写回来比对）：
+#   「～」「——」「♪」基本被忽略，拖长音全靠我们自己放慢、尾音拉长；
+#   「啊啊啊！！！」常被念成别的字（「喔 加油」「呀啊」），「啊，」单个最稳；
+#   「哈哈哈」三连会念乱，「哈哈，」两个最稳；「啦啦，啦，」比「啦啦啦」清楚；
+#   「唉……」偶尔念成「嗨」，「唉，」更稳。
+# 所以场景层做两件事：①把语气词改写成模型念得准的形式；②按场景覆盖语调参数。
+
+_SCENE_RULES = (
+    # (场景, 触发正则)；顺序 = 优先级
+    ("danger", re.compile(r"小心|危险|快跑|快躲|快闪|救命|当心|躲开|别过来|着火|快走|出事了|不好了|停下|快停")),
+    ("singing", re.compile(r"[♪♫🎵🎶]|啦啦|lalala|唱(首|个|歌|给你)|哼(着|一段|歌)")),
+    ("laughing", re.compile(r"哈哈|嘿嘿嘿|嘻嘻嘻|笑死|噗|hhh")),
+    ("cheering", re.compile(r"加油|冲鸭|冲啊|干杯|万岁|赢了|我们赢|好耶|耶！")),
+    ("sighing", re.compile(r"^\s*(唉|哎|嗐|害)[，。…\s]|叹气|唉……|哎……")),
+    ("sleepy", re.compile(r"好困|困了|好累|哈欠|呵欠|眼皮|迷迷糊糊|想睡|睡不醒")),
+    ("teasing", re.compile(r"略略略|哼哼|笨蛋～|才不告诉你|你猜|嘿嘿～")),
+    ("calling", re.compile(r"^\s*(喂+|欸+|诶+|哎+)[，！!～~]|你在哪|快过来|回来啦|我回来了")),
+    # 句子里一堆「～」拖音、别的都没命中时，按哼唱处理（「～」单独出现很常见，所以排最后）
+    ("singing", re.compile(r"([^～~]+[～~]){2,}")),
+)
+
+# 语气词改写：(正则, 替换)。只动语气词和拖音符号，不动正文。
+_INTERJECTION_FIXES = (
+    (re.compile(r"啊{2,}"), "啊"),
+    (re.compile(r"哈{3,}"), "哈哈"),
+    (re.compile(r"嘿{3,}"), "嘿嘿"),
+    (re.compile(r"嘻{3,}"), "嘻嘻"),
+    (re.compile(r"呜{3,}"), "呜呜"),
+    (re.compile(r"啦{3,}"), "啦啦，啦"),
+    (re.compile(r"[！!]{2,}"), "！"),
+    (re.compile(r"[？?]{2,}"), "？"),
+    (re.compile(r"[♪♫🎵🎶]+"), ""),
+    (re.compile(r"\s*[～~]+\s*"), "，"),          # 拖长音交给语速 / 尾音，不留符号让模型乱念
+    (re.compile(r"——+"), "，"),
+    (re.compile(r"(唉|哎)……"), r"\1，"),
+    (re.compile(r"，+"), "，"),
+    (re.compile(r"，([。！？])"), r"\1"),
+)
+
+# 每个场景的语调覆盖（在情绪语调之后应用，覆盖同名字段）
+_SCENE_PROSODY = {
+    # 危险：语速快、音调抬高、起伏大、尾音短促上扬（喊出来）
+    "danger":   {"pitch_st": 1.0, "range": 1.3, "speed": 1.12, "end_rise_st": 1.0},
+    # 唱歌：放慢、起伏放大、尾音拖长上挑，像哼唱
+    "singing":  {"pitch_st": 0.6, "range": 1.4, "speed": 0.88, "end_rise_st": 1.8},
+    # 大笑：音调高、快、起伏大，带一点颤（笑到发抖）
+    "laughing": {"pitch_st": 0.6, "range": 1.25, "speed": 1.04, "tremor": 0.15, "tremor_hz": 7.0,
+                 "end_rise_st": 1.0},
+    # 喊加油：响亮上扬
+    "cheering": {"pitch_st": 1.0, "range": 1.3, "speed": 1.08, "end_rise_st": 1.6},
+    # 叹气：低、慢、平，尾音下沉
+    "sighing":  {"pitch_st": -0.6, "range": 0.9, "speed": 0.93, "end_drop_st": 1.5},
+    # 犯困：低、慢、平，带一点含糊的抖
+    # 犯困不加颤抖：4Hz 的抖让字变糊（实测「好困」→「好灌」）
+    "sleepy":   {"pitch_st": -0.6, "range": 0.88, "speed": 0.9, "end_drop_st": 1.2},
+    # 逗人：语速正常偏快，尾音俏皮上挑
+    "teasing":  {"pitch_st": 0.5, "range": 1.2, "speed": 1.03, "end_rise_st": 1.5},
+    # 喊人：开头扬起、尾音上挑
+    "calling":  {"pitch_st": 0.6, "range": 1.15, "speed": 1.0, "end_rise_st": 1.4},
+}
+
+# 场景对情绪向量的影响：有些场景本身就带情绪（危险 → 紧张；唱歌、大笑 → 开心）
+_SCENE_EMOTION = {
+    "danger":   {"surprised": 0.35, "angry": 0.15, "sad": 0.1},
+    "singing":  {"happy": 0.45, "calm": 0.1},
+    "laughing": {"happy": 0.6, "surprised": 0.1},
+    "cheering": {"happy": 0.5, "surprised": 0.15},
+    "sighing":  {"sad": 0.3, "calm": 0.2},
+    "sleepy":   {"calm": 0.45, "melancholic": 0.1},
+    "teasing":  {"happy": 0.35, "surprised": 0.1},
+}
+
+
+def _detect_scene(text: str) -> str | None:
+    t = text or ""
+    for scene, pat in _SCENE_RULES:
+        if pat.search(t):
+            return scene
+    return None
+
+
+def _fix_interjections(text: str) -> str:
+    out = text
+    for pat, rep in _INTERJECTION_FIXES:
+        out = pat.sub(rep, out)
+    out = out.strip("，, ")
+    return out or text
+
+
+def _apply_scene(text: str, pros: dict | None, vec: list[float] | None):
+    """按场景改写语气词，并覆盖语调、补情绪。返回 (文本, 语调, 情绪向量, 场景)。"""
+    scene = _detect_scene(text)
+    fixed = _fix_interjections(text)
+    if scene == "danger":
+        # 连喊的短句（「啊！小心！快跑！」）中间用逗号连起来更清楚（实测念对 6/8 → 7/8），只留句末感叹号
+        body = fixed.rstrip("！!")
+        fixed = re.sub(r"[！!]", "，", body) + "！"
+    if scene is None:
+        return fixed, pros, vec, None
+    merged = dict(pros or {})
+    sp = dict(_SCENE_PROSODY.get(scene, {}))
+    g = _prosody_scale()
+    for k in ("pitch_st", "end_rise_st", "end_drop_st", "tremor"):
+        if k in sp:
+            sp[k] = sp[k] * g
+    for k in ("range", "speed"):
+        if k in sp:
+            sp[k] = 1 + (sp[k] - 1) * g
+    if "end_rise_st" in sp:
+        merged.pop("end_drop_st", None)
+    if "end_drop_st" in sp:
+        merged.pop("end_rise_st", None)
+    merged.update({k: round(v, 3) for k, v in sp.items()})
+    sv = _SCENE_EMOTION.get(scene)
+    if sv:
+        base = list(vec) if vec else [0.0] * 8
+        # 场景情绪和文本情绪各占一半，避免互相盖掉
+        scene_vec = [sv.get(d, 0.0) for d in _EMO_DIMS]
+        mix = [(b + s) / 2 if vec else s for b, s in zip(base, scene_vec)]
+        total = sum(mix)
+        if total > _EMO_SUM_CAP:
+            mix = [m * _EMO_SUM_CAP / total for m in mix]
+        vec = [round(m, 4) for m in mix]
+    return fixed, merged or None, vec, scene
+
+
 def _prosody_for(text: str, seq: int = 0) -> dict | None:
     """这句话的语调参数；中性返回 None（原样，不加工）。
 
@@ -334,21 +464,23 @@ def indextts_tts_worker(
                 last_speech[0] = speech_id
                 seq_counter[0] = 0
             style, _ = _infer_emotion_style(text)
+            vec = _emotion_vector(text)
+            pros = _prosody_for(text, seq_counter[0])
+            seq_counter[0] += 1
+            # 场景（唱歌 / 危险 / 大笑 / 叹气 / 犯困 ……）：改写语气词、覆盖语调、补情绪
+            spoken, pros, vec, scene = _apply_scene(text.strip(), pros, vec)
             payload = {
                 "model": effective_model,
-                "input": _shape_text_for_style(text.strip(), style),
+                "input": _shape_text_for_style(spoken, style),
                 "voice": effective_voice,
                 "response_format": "pcm",
             }
             # 情绪 → 语气：直接传 8 维情绪向量（插件优先用 emo_vector，其次 emotion 标签；
             # 旧版插件不认 emo_vector 时仍能按 emotion 标签粗略注入）。中性不注入、走原声。
-            vec = _emotion_vector(text)
             if vec is not None:
                 payload["emo_vector"] = vec
                 payload["emotion"] = _infer_emotion(text)
             # 逐句语调（音高 / 起伏 / 语速 / 哭腔颤抖 / 尾音），旧版插件不认会直接忽略
-            pros = _prosody_for(text, seq_counter[0])
-            seq_counter[0] += 1
             if pros:
                 payload["prosody"] = pros
             async with client.stream("POST", speech_url, json=payload, headers=headers) as response:
