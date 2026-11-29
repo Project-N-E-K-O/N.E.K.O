@@ -1182,6 +1182,70 @@ def test_model_list_keeps_the_saved_asr_key_across_url_spellings() -> None:
     assert moved["error_code"] == "key_required"
 
 
+def _capture_sent_requests(monkeypatch, body: dict) -> list:
+    # Below every client (the slot's own and the OpenAI SDK's): the headers
+    # recorded here are the ones that really go out, after httpx auth.
+    sent = []
+
+    async def handle(self, request):
+        sent.append(request)
+        return httpx.Response(200, json=body)
+
+    monkeypatch.setattr(httpx.AsyncHTTPTransport, "handle_async_request", handle)
+    return sent
+
+
+_URL_CREDENTIALS_CASES = [
+    # (slot key, URL has user:pw@, expected Authorization)
+    ("lan-key", True, "Bearer lan-key"),
+    ("", True, "Basic " + base64.b64encode(b"user:pw").decode()),
+    ("lan-key", False, "Bearer lan-key"),
+    ("", False, None),
+]
+
+
+@pytest.mark.parametrize(("key", "with_credentials", "authorization"), _URL_CREDENTIALS_CASES)
+async def test_the_slot_key_wins_over_credentials_in_a_custom_url(
+    monkeypatch, key, with_credentials, authorization
+) -> None:
+    # httpx turns user:pw@ into Basic auth that replaces the Bearer header;
+    # a key typed into the slot is the explicit choice, so it goes out.
+    sent = _capture_sent_requests(monkeypatch, {"text": "ok"})
+    host = "user:pw@lan-box:8081" if with_credentials else "lan-box:8081"
+    endpoint = _custom_endpoint(url=f"http://{host}/v1/audio/transcriptions")
+    client = slot_request.create_slot_client(endpoint, key)
+    try:
+        assert await slot_request.request_slot_transcript(client, endpoint, key, b"RIFF") == "ok"
+    finally:
+        await client.aclose()
+    (request,) = sent
+    assert request.headers.get("Authorization") == authorization
+    assert request.url.host == "lan-box"
+    assert request.url.path == "/v1/audio/transcriptions"
+    if key:
+        assert request.url.userinfo == b""
+
+
+@pytest.mark.parametrize(("key", "with_credentials", "authorization"), _URL_CREDENTIALS_CASES[:3])
+async def test_the_asr_model_list_follows_the_same_credential_rule(
+    monkeypatch, key, with_credentials, authorization
+) -> None:
+    sent = _capture_sent_requests(monkeypatch, {"object": "list", "data": [{"id": "gigaam-v3", "object": "model"}]})
+    host = "user:pw@lan-box:8081" if with_credentials else "lan-box:8081"
+    target = model_catalog._resolve_custom_target(
+        model_catalog.ModelListRequest(url=f"http://{host}/v1", api_key=key, model_type="asr"),
+        {},
+    )
+    result = await model_catalog._fetch_models(target["urls"][0], target["api_key"], target["provider_type"])
+    assert result["success"] is True, result
+    (request,) = sent
+    assert request.url.path == "/v1/models"
+    # Without a slot key the URL credentials are still what authenticates.
+    assert request.headers.get("Authorization") == authorization
+    if key:
+        assert request.url.userinfo == b""
+
+
 def test_asr_test_endpoint_keeps_a_saved_key_on_its_own_url() -> None:
     saved = {"asrModelUrl": "http://lan-box:8081/v1", "asrModelApiKey": "lan-key"}
     request = asr_connectivity.AsrConnectivityTestRequest(

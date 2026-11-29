@@ -45,7 +45,7 @@ from ..delivery import (
     complete_transport_write,
     retire_interval_deliveries,
 )
-from ..slot import AsrSlotEndpoint
+from ..slot import AsrSlotEndpoint, custom_asr_url_for_key
 from . import gemini as _gemini
 from ._http_transcription import HttpClient, post_wav_transcription
 from ._shared import (
@@ -280,7 +280,8 @@ async def request_slot_transcript(
         form_fields["language"] = hint
     return await post_wav_transcription(
         client,
-        url=endpoint.url,
+        # The slot key wins over credentials in a custom URL.
+        url=custom_asr_url_for_key(endpoint.url, api_key),
         api_key=api_key,
         wav_audio=wav_audio,
         form_fields=form_fields,

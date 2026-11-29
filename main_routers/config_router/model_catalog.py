@@ -194,6 +194,10 @@ def _resolve_custom_target(req: ModelListRequest, core_cfg: dict) -> dict[str, A
         url = custom_asr_models_base_url(url)
         if not url:
             return _failure("unsupported", "只有 HTTP(S) 端点支持拉取模型列表")
+        from main_logic.asr_client.slot import custom_asr_url_for_key
+
+        # Same rule as the slot's own request: its key wins over URL credentials.
+        url = custom_asr_url_for_key(url, api_key)
 
     provider_type = _normalize_provider_type({"provider_type": req.provider_type}, url)
     return {

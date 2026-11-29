@@ -221,6 +221,27 @@ def normalize_custom_asr_url(raw_url: object) -> str:
     return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
 
 
+def custom_asr_url_for_key(url: str, api_key: str) -> str:
+    """The URL to send a request to when it carries ``api_key``.
+
+    One ``Authorization`` header cannot carry both a Bearer key and the
+    ``user:pw@`` of the URL, and httpx (also under the OpenAI SDK) turns URL
+    credentials into Basic auth that replaces the Bearer header. A key the
+    user typed into the slot is the explicit choice, so it wins: the URL
+    credentials are dropped from the request. Without a key they still apply
+    (a server behind a Basic-auth proxy). The saved URL itself is unchanged,
+    so the key-to-endpoint pairing still compares the full address.
+    """
+
+    if not api_key.strip():
+        return url
+    parts = urllib.parse.urlsplit(url)
+    if "@" not in parts.netloc:
+        return url
+    host = parts.netloc.rpartition("@")[2]
+    return urllib.parse.urlunsplit((parts.scheme, host, parts.path, parts.query, parts.fragment))
+
+
 def custom_asr_models_base_url(raw_url: object) -> str:
     """The OpenAI-compatible base (``.../v1``) whose ``/models`` lists models."""
 
