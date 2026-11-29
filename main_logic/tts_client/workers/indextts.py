@@ -463,9 +463,11 @@ def build_request(text: str, seq: int = 0, heart: dict | None = None) -> dict:
         # 文本看不出情绪：借她此刻的心境（她的心插件），强度打折
         hs, hk = _xp.heart_style(heart)
         if hs != "neutral":
+            # 只借语气做整句快慢 / 音量，不注入情绪向量：情绪向量会改模型的口吻
+            # （实测 16 句：注入后字准 0.86 → 0.82、音色相似度 0.860 → 0.841），
+            # 平常话保持她训练出来的原本口吻
             style, strength, borrowed = hs, hk, True
-            base, _full = _EMOTION_STYLES.get(hs, ({}, {}))
-            vec = [round(base.get(d, 0.0) * 0.6, 4) for d in _EMO_DIMS] if base else None
+            vec = None
     spoken, _pros, vec, scene = _apply_scene(text.strip(), None, vec)
     tone = scene if scene and scene != "singing" else style
     if scene == "singing":

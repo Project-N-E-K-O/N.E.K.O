@@ -341,7 +341,7 @@ def test_heart_state_bias_and_fallback_style():
     assert b["pitch"] < 0 and b["speed"] < 0 and b["gain"] < 0
     assert xp.heart_bias(None)["pitch"] == 0
     body = indextts_module.build_request("我知道了，你先去忙吧。", 0, low)
-    assert body.get("emo_vector") and body["prosody"]["speed"] < 1
+    assert body.get("emo_vector") is None and body["prosody"]["speed"] < 1   # 心境只改快慢，不改口吻
     # 文本自己有场景时，不借心境的语气
     shout = indextts_module.build_request("小心！快跑！", 0, low)
     assert shout["plan"]["phrases"][0]["gain_db"] > 0
