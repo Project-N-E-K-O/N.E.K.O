@@ -290,6 +290,9 @@ plugin-tools = [
     "tiktoken",
     "toml",
     "tomli-w",
+    # Never imported by name: zmq.asyncio needs its selector adapter under a
+    # Windows ProactorEventLoop (see the host dependency above).
+    "tornado>=6.6.1,<7",
 ]
 dev = [
     "hypothesis>=6.100",

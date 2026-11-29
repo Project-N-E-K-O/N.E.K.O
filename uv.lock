@@ -1445,6 +1445,7 @@ plugin-tools = [
     { name = "tiktoken" },
     { name = "toml" },
     { name = "tomli-w" },
+    { name = "tornado" },
 ]
 
 [package.metadata]
@@ -1554,6 +1555,7 @@ plugin-tools = [
     { name = "tiktoken" },
     { name = "toml" },
     { name = "tomli-w" },
+    { name = "tornado", specifier = ">=6.6.1,<7" },
 ]
 
 [[package]]

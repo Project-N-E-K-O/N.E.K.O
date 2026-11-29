@@ -142,17 +142,18 @@ def test_plugin_tools_group_carries_what_the_sdk_imports_in_plugin_tests():
     # The CLI wheel is installed with --no-deps, so the group is all the tool
     # environment gets. A real PluginContext probes ``images``, which imports PIL;
     # ``ctx.models.get_client()`` imports openai; the activity helpers read
-    # utils.preferences, which imports filelock.
+    # utils.preferences, which imports filelock; zmq.asyncio needs tornado under
+    # a Windows ProactorEventLoop without importing it by name.
     import tomllib
     from pathlib import Path
 
     root = Path(__file__).resolve().parents[2]
     group = tomllib.loads((root / "pyproject.toml").read_text(encoding="utf-8"))["dependency-groups"]["plugin-tools"]
     names = {canonicalize_name(Requirement(entry).name) for entry in group}
-    assert {"pillow", "openai", "filelock", "pytest", "portalocker", "httpx"} <= names
+    assert {"pillow", "openai", "filelock", "tornado", "pyzmq", "pytest", "portalocker", "httpx"} <= names
     locked = tomllib.loads((root / "uv.lock").read_text(encoding="utf-8"))
     (project,) = [package for package in locked["package"] if package.get("source", {}).get("editable") == "."]
-    assert {"pillow", "openai", "filelock"} <= {entry["name"] for entry in project["dev-dependencies"]["plugin-tools"]}
+    assert {"pillow", "openai", "filelock", "tornado"} <= {entry["name"] for entry in project["dev-dependencies"]["plugin-tools"]}
 
 
 def test_plugin_tools_group_carries_the_pytest_plugins_pytest_ini_configures():
