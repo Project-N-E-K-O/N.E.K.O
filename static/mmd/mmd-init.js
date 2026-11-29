@@ -547,7 +547,27 @@ async function autoInitMMDOnMainPage() {
         while (window.appState?.isSwitchingCatgirl && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 50));
         }
-        if (window.appState?.isSwitchingCatgirl && (refreshAttempt != null || (!mounted?.mesh && !loadStarted))) {
+        if (window.appState?.isSwitchingCatgirl && loadStarted) {
+            // Keep the same post-load continuation without polling or reloading
+            // a mesh that may already be mounted behind the hidden canvas.
+            window.MMDLoadingOverlay.end(loadingSessionId);
+            const settled = await new Promise(resolve => {
+                const finish = result => {
+                    window.removeEventListener('neko-character-switch-settled', onSettled);
+                    window.removeEventListener('pagehide', onPageHide);
+                    resolve(result);
+                };
+                const onSettled = () => {
+                    if (!window.appState?.isSwitchingCatgirl) finish(true);
+                };
+                const onPageHide = event => {
+                    if (!event.persisted) finish(false);
+                };
+                window.addEventListener('neko-character-switch-settled', onSettled);
+                window.addEventListener('pagehide', onPageHide);
+            });
+            if (!settled || window.appCharacter?.committedPageModelAttempt?.() !== bootOwnerAttempt) return false;
+        } else if (window.appState?.isSwitchingCatgirl && (refreshAttempt != null || !mounted?.mesh)) {
             // A cold boot and an accepted path refresh can both outlive the
             // bounded wait. Retry only if the same role and owner survive it.
             const resumeBoot = () => {

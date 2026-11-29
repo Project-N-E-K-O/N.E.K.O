@@ -4958,10 +4958,18 @@ for (const replaceBeforeAmmo of [false, true]) {
     });
 }
 
-for (const cold of [false, true]) for (const terminal of ['rollback', 'watchdog', 'commit']) test(
-    (cold ? 'cold MMD boot' : 'accepted MMD refresh') + ' across a 46-second queued wait: ' + terminal, { timeout: 5000 }, async () => {
+for (const stage of ['accepted refresh', 'cold before model load', 'cold after model load'])
+for (const terminal of ['rollback', 'watchdog', 'commit', ...(stage === 'cold after model load' ? ['pagehide'] : [])]) test(
+    'MMD ' + stage + ' across a 46-second queued wait: ' + terminal, { timeout: 5000 }, async () => {
     const h = setupReviewWindow('/'), w = h.window;
-    const pageHeld = deferred(), prefsEntered = deferred(), prefsHeld = deferred();
+    const cold = stage !== 'accepted refresh', postLoad = stage === 'cold after model load';
+    const canvas = { dataset: {}, style: {}, classList: { add() {}, remove() {} } };
+    const getElement = h.context.document.getElementById;
+    if (postLoad) h.context.document.getElementById = id => id === 'mmd-canvas' ? canvas : getElement(id);
+    const pageHeld = deferred(), bootPaused = deferred(), releaseBoot = deferred();
+    const appearance = [], animations = [], confirmations = [];
+    let originalManager, originalMesh, ownToken;
+    const idle = '/static/mmd/A-idle.vmd';
     const bEnter = deferred(), bReply = deferred(), cEnter = deferred(), cReply = deferred();
     const old = '/static/mmd/A-old.pmx', accepted = '/static/mmd/A-accepted.pmx', newer = '/static/mmd/C.pmx';
     const role = (name, path, rev) => ({
@@ -4982,29 +4990,57 @@ for (const cold of [false, true]) for (const terminal of ['rollback', 'watchdog'
                 if (roleFetches === 1 || terminal !== 'commit') return { ok: false, status: 503 };
             }
             return { ok: true, json: async () => ({'猫娘': {
-                A: role('A', old, 83), B: role('B','/static/mmd/B.pmx',84), C: role('C',newer,85)
+                A: { ...role('A', old, 83), mmd_idle_animations: postLoad ? [idle] : [] },
+                B: role('B','/static/mmd/B.pmx',84), C: role('C',newer,85)
             }}) };
         }
         if (String(url).endsWith('/A/mmd_settings') && holdRefresh) {
             holdRefresh = false;
-            prefsEntered.resolve();
-            await prefsHeld.promise;
+            bootPaused.resolve();
+            await releaseBoot.promise;
         }
+        if (postLoad && String(url).endsWith('/A/mmd_settings')) return {
+            ok: true, json: async () => ({ success: true, settings: { lighting: { brightness: 0.8 } } })
+        };
         return { ok: true, json: async () => ({success: false}) };
+    }, false, {
+        async mmdLoadModel({ url, manager }) {
+            if (!postLoad || url !== accepted || originalManager) return;
+            originalManager = manager;
+            originalMesh = manager.currentModel = { url, mesh: {} };
+            ownToken = manager._activeLoadToken;
+            manager.applySettings = settings => appearance.push(settings.lighting?.brightness);
+            manager.loadAnimation = async path => animations.push(path);
+            manager.playAnimation = () => animations.push('play');
+            bootPaused.resolve();
+            await releaseBoot.promise;
+            return originalMesh;
+        }
     });
+    if (postLoad) {
+        const confirm = w.appCharacter.confirmRestoredRenderer;
+        w.appCharacter.confirmRestoredRenderer = (name, type, mesh) => {
+            confirmations.push([name, type, mesh]);
+            return confirm(name, type, mesh);
+        };
+    }
     w.location = {pathname:'/',search:'',href:'https://example.test/'};
     w.__NEKO_MULTI_WINDOW__ = false;
     Object.assign(w.lanlan_config, {lanlan_name:'',model_type:'',live3d_sub_type:''});
     if (!cold) assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision:83}), true);
-    holdRefresh = true;
+    holdRefresh = !postLoad;
     pageHeld.resolve();
     assert.equal(await started.ready, true);
-    await prefsEntered.promise;
+    await bootPaused.promise;
+    if (postLoad) {
+        assert.equal(w.mmdManager.currentModel, originalMesh);
+        assert.equal(canvas.style.visibility, 'hidden');
+    }
     heldRoles = true;
     const b = w.handleCatgirlSwitch('B','A',{switchRevision:84});
     await bEnter.promise;
     const c = w.handleCatgirlSwitch('C','B',{switchRevision:85});
-    prefsHeld.resolve();
+    releaseBoot.resolve();
     const settlements = async () => {
         await new Promise(setImmediate);
         for (const [id, timer] of [...h.timers.entries()]) {
@@ -5025,8 +5061,17 @@ for (const cold of [false, true]) for (const terminal of ['rollback', 'watchdog'
     assert.equal(w.appState._currentSwitchAttemptId, cold ? 2 : 3);
     clock += 3000;
     await settlements();
-    const alreadyLoaded = cold ? [] : [old];
+    const alreadyLoaded = postLoad ? [accepted] : cold ? [] : [old];
     assert.deepEqual(started.loads, alreadyLoaded, 'startup did not steal the provisional C renderer');
+    const listening = type => (h.listeners.get(type) || []).length;
+    const pendingListeners = listening('neko-character-switch-settled');
+    if (terminal === 'pagehide') {
+        const leave = (persisted) => w.dispatchEvent(Object.assign(new h.context.Event('pagehide'), { persisted }));
+        leave(true);
+        assert.equal(listening('neko-character-switch-settled'), 1, 'a bfcache freeze is not teardown');
+        leave(false);
+        assert.equal(listening('neko-character-switch-settled'), 0, 'teardown retires suspended work');
+    }
     if (terminal === 'watchdog') {
         clock += 42000;
         await advanceModelBootTimer(h, 45000);
@@ -5035,9 +5080,25 @@ for (const cold of [false, true]) for (const terminal of ['rollback', 'watchdog'
     for (let i = 0; i < 8; i++) await settlements();
     const tookOver = terminal === 'commit';
     assert.equal(w.lanlan_config.lanlan_name, tookOver ? 'C' : 'A');
-    assert.deepEqual(started.loads, [...alreadyLoaded, tookOver ? newer : accepted],
-        'resume accepted A after failed/expired C, but never after a real C commit');
+    const remainingLoads = tookOver ? [newer] : postLoad ? [] : [accepted];
+    assert.deepEqual(started.loads, [...alreadyLoaded, ...remainingLoads],
+        'resume accepted A after failed/expired C, but never reload an already mounted startup mesh');
     assert.equal(w.mmdManager.currentModel.url, tookOver ? newer : accepted);
+    if (postLoad) {
+        const resumed = !tookOver && terminal !== 'pagehide';
+        assert.deepEqual(appearance, resumed ? [0.8] : []);
+        assert.deepEqual(animations, resumed ? [idle, 'play'] : []);
+        assert.deepEqual(confirmations, resumed ? [['A', 'mmd', originalMesh.mesh]] : []);
+        if (!tookOver) {
+            assert.equal(w.mmdManager, originalManager);
+            assert.equal(w.mmdManager.currentModel, originalMesh);
+            assert.equal(w.mmdManager._activeLoadToken, ownToken);
+            assert.equal(canvas.style.visibility, resumed ? 'visible' : 'hidden');
+        }
+        assert.equal(pendingListeners, 1, 'handoff must wait by event after the last timed poll');
+        assert.equal(listening('neko-character-switch-settled'), 0);
+        assert.equal(listening('pagehide'), 0);
+    }
 });
 
 for (const [scenario, moduleEarly] of [['matched', true], ['matched', false], ['foreign', true], ['failed', true]]) {
