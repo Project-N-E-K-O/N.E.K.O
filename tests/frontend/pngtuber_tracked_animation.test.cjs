@@ -3232,3 +3232,26 @@ for(const lifecycle of ['active','pause','hide'])test(`clearing emotion hands on
  assert.equal(m.layeredSlotHomeIndex,0);assert.equal(m._reviewedSlotHomePolicy,null);
  m.isSpeaking=false;m.syncLayeredSpeechSlot();await flushReviewed();assert.equal(m.layeredStateIndex,0);
 });
+
+for(const lifecycle of ['pause','hide'])test(`deferred clear preserves a newer pending emotion through ${lifecycle} and speech end`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());delete m.syncLayeredSpeechSlot;
+ m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ m.config.state_priority='talking';m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
+ lifecycle==='pause'?m.pauseRendering():m.hide();m.clearEmotion();m.isSpeaking=true;m.setEmotion('happy');const pending=m.pendingEmotion;assert.equal(pending.name,'happy');
+ lifecycle==='pause'?m.resumeRendering():m.show();await flushReviewed();assert.equal(m.pendingEmotion,pending);assert.equal(m.layeredStateIndex,4);
+ m.isSpeaking=false;m.syncLayeredSpeechSlot();m.flushPendingEmotion();await flushReviewed();assert.equal(m.currentEmotion,'happy');assert.ok([2,3].includes(m.layeredStateIndex));
+});
+for(const failure of [false,true])test(`clear emotion invalidates in-flight decode without rewinding talking (failure=${failure})`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());delete m.syncLayeredSpeechSlot;
+ m.config.state_priority='emotion';m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.isSpeaking=true;m.syncLayeredSpeechSlot();await flushReviewed();assert.equal(m.layeredStateIndex,4);const playback=m._trackedPlayback,start=m.layeredAnimationStart;
+ let resolve,reject;m.prepareReviewedEntry=()=>new Promise((a,b)=>{resolve=a;reject=b});m.setEmotion('happy');assert.equal(m._reviewedPreparing,true);
+ m.clearEmotion();assert.equal(m._reviewedPreparing,false);failure?reject(Error('old decode failed')):resolve([{image:{}}]);await flushReviewed();
+ assert.equal(m.currentEmotion,null);assert.equal(m.layeredStateIndex,4);assert.equal(m._trackedPlayback,playback);assert.equal(m.layeredAnimationStart,start);assert.equal(m._reviewedRetry,null);
+});
+for(const independent of [false,true])test(`clear emotion retires queued/retry emotions while preserving independent work (${independent})`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ const options=independent?{source:'slot:click'}:{emotion:'happy'};
+ const queued={index:2,options},retry={index:2,options,at:250};m._reviewedQueued=queued;m._reviewedRetry=retry;
+ m.clearEmotion({render:false});assert.equal(m._reviewedQueued,independent?queued:null);assert.equal(m._reviewedRetry,independent?retry:null);
+});

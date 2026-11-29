@@ -1533,7 +1533,7 @@
             }
             this._reviewedRequest = (this._reviewedRequest || 0) + 1;
             this._reviewedWarmGeneration = (this._reviewedWarmGeneration || 0) + 1;
-            this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
+            this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
             this._reviewedPreparingDrag = null;
             this._reviewedQueued = null;
             this._reviewedRetry = null;
@@ -1581,7 +1581,7 @@
             if (this._reviewedPreparingDrag?.gesture === gesture) {
                 this._reviewedEntries?.delete(this._reviewedPreparingDrag.index);
                 this._reviewedRequest = (this._reviewedRequest || 0) + 1;
-                this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
+                this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
                 this._reviewedPreparingDrag = null;
             }
             if (this._reviewedQueued?.options.source === 'reviewed-drag'
@@ -1651,6 +1651,7 @@
             this._reviewedRecovery = null;
             this._reviewedPreparing = true;
             this._reviewedPreparingSlot = options.reviewedSlot || null;
+            this._reviewedPreparingEmotion = options.emotion || null;
             this._reviewedPreparingDrag = options.source === 'reviewed-drag' ? { gesture: options.dragGesture, index } : null;
             const inputAt = options.leisureInputAt ?? (this.reviewedActivity()?.inputAt || 0);
             this.prepareReviewedEntry(index).then(entries => {
@@ -1659,12 +1660,12 @@
                     || (options.reviewedSlot && this.layeredSlotStack().at(-1) !== options.reviewedSlot)
                     || (options.source === 'reviewed-drag' && !this.reviewedDragEligible(options)) || (visitOnly && options.visitPermit !== this._reviewedVisitPermit)
                     || (options.source === 'reviewed-leisure' && (!this.reviewedLeisureEligible() || (this.reviewedActivity()?.inputAt || 0) !== inputAt))) {
-                    this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
+                    this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
                     this._reviewedPreparingDrag = null;
                     return;
                 }
                 if (options.reviewedHomePolicy?.deadline != null && performance.now() >= options.reviewedHomePolicy.deadline) {
-                    this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
+                    this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
                     this._reviewedPreparingDrag = null;
                     this._reviewedSlotHomePolicy = null;
                     this.layeredSlotHomeIndex = this.reviewedChooseIdle();
@@ -1682,7 +1683,7 @@
                     snapshot.getContext('2d').drawImage(canvas, 0, 0);
                     this._reviewedTransition = { snapshot, at: performance.now() };
                 }
-                this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
+                this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
                 this._reviewedPreparingDrag = null;
                 if (this._reviewedQueued === options.reviewedQueueEntry) this._reviewedQueued = null;
                 this._reviewedLeisureInputAt = inputAt;
@@ -1706,7 +1707,7 @@
                     || (data.playback === 'loop' && this._reviewedReturnDeadline == null))) this.finishReviewedAction();
             }).catch(error => {
                 if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
-                this._reviewedPreparing = false; this._reviewedPreparingSlot = null;
+                this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
                 this._reviewedPreparingDrag = null;
                 if (options.reviewedSlot && this.layeredSlotStack().at(-1) !== options.reviewedSlot) return;
                 if (options.source === 'reviewed-drag' && !this.reviewedDragEligible(options)) return;
@@ -5518,13 +5519,22 @@
             if (!this._reviewedClearEmotionMetadata || this._renderingPaused || this._reviewedHidden) return;
             const current = this._reviewedClearEmotionMetadata === this.layeredMetadata;
             this._reviewedClearEmotionMetadata = null;
-            if (current && this.hasReviewedActions()) this.clearEmotion();
+            if (current && this.hasReviewedActions()) this.clearEmotion({ preservePending: true });
         }
 
         clearEmotion(options = {}) {
             if (this.hasReviewedActions()) {
                 if (this.emotionTimer) { clearTimeout(this.emotionTimer); this.emotionTimer = null; }
-                this.currentEmotion = null; this.activeLayeredEmotionIndex = null; this.clearPendingEmotion();
+                // Retire only emotion work: independent queued slots/actions remain valid.
+                if (this._reviewedPreparingEmotion) {
+                    this._reviewedRequest = (this._reviewedRequest || 0) + 1;
+                    this._reviewedPreparing = false;
+                    this._reviewedPreparingEmotion = null;
+                }
+                if (this._reviewedQueued?.options.emotion) this._reviewedQueued = null;
+                if (this._reviewedRetry?.options?.emotion) this._reviewedRetry = null;
+                this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
+                if (!options.preservePending) this.clearPendingEmotion();
                 this._reviewedSlotHomePolicy = null;
                 if (options.render !== false) {
                     if (this._renderingPaused || this._reviewedHidden) {
