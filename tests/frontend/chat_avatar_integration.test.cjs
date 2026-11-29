@@ -4958,7 +4958,8 @@ for (const replaceBeforeAmmo of [false, true]) {
     });
 }
 
-for (const terminal of ['rollback', 'watchdog', 'commit']) test('accepted MMD refresh across a 46-second queued wait: ' + terminal, { timeout: 5000 }, async () => {
+for (const cold of [false, true]) for (const terminal of ['rollback', 'watchdog', 'commit']) test(
+    (cold ? 'cold MMD boot' : 'accepted MMD refresh') + ' across a 46-second queued wait: ' + terminal, { timeout: 5000 }, async () => {
     const h = setupReviewWindow('/'), w = h.window;
     const pageHeld = deferred(), prefsEntered = deferred(), prefsHeld = deferred();
     const bEnter = deferred(), bReply = deferred(), cEnter = deferred(), cReply = deferred();
@@ -4994,7 +4995,7 @@ for (const terminal of ['rollback', 'watchdog', 'commit']) test('accepted MMD re
     w.location = {pathname:'/',search:'',href:'https://example.test/'};
     w.__NEKO_MULTI_WINDOW__ = false;
     Object.assign(w.lanlan_config, {lanlan_name:'',model_type:'',live3d_sub_type:''});
-    assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision:83}), true);
+    if (!cold) assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision:83}), true);
     holdRefresh = true;
     pageHeld.resolve();
     assert.equal(await started.ready, true);
@@ -5021,10 +5022,11 @@ for (const terminal of ['rollback', 'watchdog', 'commit']) test('accepted MMD re
     await cEnter.promise;
     assert.equal(await c,false, 'the third role queued during the second role is replayed separately');
     assert.equal(w.appState.isSwitchingCatgirl, true, 'the queued attempt is now active');
-    assert.equal(w.appState._currentSwitchAttemptId, 3);
+    assert.equal(w.appState._currentSwitchAttemptId, cold ? 2 : 3);
     clock += 3000;
     await settlements();
-    assert.deepEqual(started.loads,[old], 'the old refresh did not steal the provisional C renderer');
+    const alreadyLoaded = cold ? [] : [old];
+    assert.deepEqual(started.loads, alreadyLoaded, 'startup did not steal the provisional C renderer');
     if (terminal === 'watchdog') {
         clock += 42000;
         await advanceModelBootTimer(h, 45000);
@@ -5033,7 +5035,51 @@ for (const terminal of ['rollback', 'watchdog', 'commit']) test('accepted MMD re
     for (let i = 0; i < 8; i++) await settlements();
     const tookOver = terminal === 'commit';
     assert.equal(w.lanlan_config.lanlan_name, tookOver ? 'C' : 'A');
-    assert.deepEqual(started.loads, [old, tookOver ? newer : accepted],
+    assert.deepEqual(started.loads, [...alreadyLoaded, tookOver ? newer : accepted],
         'resume accepted A after failed/expired C, but never after a real C commit');
     assert.equal(w.mmdManager.currentModel.url, tookOver ? newer : accepted);
 });
+
+for (const [scenario, moduleEarly] of [['matched', true], ['matched', false], ['foreign', true], ['failed', true]]) {
+    test('pinned standalone IPC portrait waits for A identity after real B commit: ' + scenario + '/' + moduleEarly, { timeout:5000 }, async () => {
+        const h = setupReviewWindow('/chat','?lanlan_name=A'), w = h.window;
+        const started = deferred(), release = deferred(), saved = [], posted = [];
+        const pic = portraitInitNodes(h), avatar = 'data:image/png;base64,YQ==';
+        const a = '/static/vrm/A.vrm', b = '/static/vrm/B.vrm';
+        const role = (name, path, rev) => ({
+            ...desktopAvatarConfig(name,'vrm',rev,path), vrm:path,
+            _reserved: {character_uid: name === 'A' ? UID_A : UID_B}
+        });
+        Object.assign(w.lanlan_config,{lanlan_name:'',model_type:'',live3d_sub_type:''});
+        h.context.localStorage = {getItem(){return null;},setItem(...args){saved.push(args);}};
+        h.context.fetch = async (url, options) => {
+            if(options?.method==='POST')posted.push(String(url));
+            if(String(url).startsWith('/api/config/page_config')) {
+                started.resolve();
+                await release.promise;
+                if(scenario==='failed')return {ok:false,status:404};
+                return {ok:true,json:async()=>role('A',a,0)};
+            }
+            if(url==='/api/characters')return {ok:true,json:async()=>({'猫娘':{A:role('A',a,0),B:role('B',b,83)}})};
+            return {ok:true,json:async()=>({})};
+        };
+        h.load('static/js/index.js');
+        h.load('static/app/app-character.js');
+        if(moduleEarly)h.load('static/app/app-chat-avatar.js');
+        assert.equal(await w.handleCatgirlSwitch('B','',{switchRevision:83}),true);
+        assert.equal(w.lanlan_config.lanlan_name,'B');
+        w.__nekoInjectedConfig={lanlan_name:scenario==='foreign'?'C':'A',avatarDataUrl:avatar,avatarModelType:'vrm'};
+        const ready=w.startPageConfigLoad();
+        await started.promise;
+        assert.equal(w.appChatAvatar?.getExternalAvatar()??null,null,'a named IPC avatar is not B');
+        assert.notEqual(pic.src,avatar);
+        release.resolve();
+        assert.equal(await ready,scenario!=='failed');
+        if(!moduleEarly)h.load('static/app/app-chat-avatar.js');
+        assert.equal(w.getPageSwitchRevision(),83);
+        assert.equal(w.lanlan_config.lanlan_name,scenario==='failed'?'B':'A');
+        assert.equal(w.appChatAvatar.getExternalAvatar()?.dataUrl??null,scenario==='matched'?avatar:null);
+        if(scenario==='matched')assert.equal(pic.src,avatar);
+        assert.deepEqual({saved,posted},{saved:[],posted:[]},'pinned IPC stays display-only');
+    });
+}

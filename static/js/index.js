@@ -623,6 +623,10 @@ function startMultiWindowPageConfigLoad() {
             function publishMatchingAvatar() {
                 if (!avatar?.avatarDataUrl || (revision && revision < latestPageSwitchRevision())
                     || (!pinned && window.lanlan_config?.lanlan_name !== name)) return;
+                // Keep an unstamped pinned portrait local until the named
+                // snapshot is applied. Publishing against a different owner
+                // would make the IPC gate drop it before the pin is ready.
+                if (pinned && !revision && pageAvatarIdentity?.name !== name) return;
                 // Secondary windows can show the matching portrait without
                 // publishing the Pet window's canonical card-drop identity.
                 applyInjectedAvatar(avatar, revision, { displayOnly: true })

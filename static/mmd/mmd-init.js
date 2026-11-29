@@ -516,9 +516,10 @@ async function autoInitMMDOnMainPage() {
     // A timed-out switch can have attached a mesh without committing its owner.
     if (mounted?.mesh && mounted.url === resolvedMmdPath(startupMmdPath) && !rendererNeedsRecovery()) return;
     const revision = window.lanlan_config?.switch_revision;
+    const bootOwnerAttempt = window.appCharacter?.committedPageModelAttempt?.();
     const refreshAttempt = mounted?.mesh && mounted.url !== resolvedMmdPath(startupMmdPath)
         && window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision)
-        ? window.appCharacter?.committedPageModelAttempt?.() : null;
+        ? bootOwnerAttempt : null;
     const mountedToken = mountedManager?._activeLoadToken;
     // A failed switch can leave the same accepted refresh and the same old mesh alive.
     const ownsAcceptedRefresh = () => refreshAttempt != null
@@ -546,17 +547,17 @@ async function autoInitMMDOnMainPage() {
         while (window.appState?.isSwitchingCatgirl && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 50));
         }
-        if (window.appState?.isSwitchingCatgirl && refreshAttempt != null) {
-            // Two valid switches can span this startup wait. Retry only the
-            // same accepted asset, and only after the entire switch chain settles.
-            const resumeRefresh = () => {
-                window.removeEventListener('neko-character-switch-settled', resumeRefresh);
+        if (window.appState?.isSwitchingCatgirl && (refreshAttempt != null || (!mounted?.mesh && !loadStarted))) {
+            // A cold boot and an accepted path refresh can both outlive the
+            // bounded wait. Retry only if the same role and owner survive it.
+            const resumeBoot = () => {
+                window.removeEventListener('neko-character-switch-settled', resumeBoot);
                 if (currentStillTargetsMmd() && currentMmdPath() === startupMmdPath
-                    && window.appCharacter?.committedPageModelAttempt?.() === refreshAttempt) {
+                    && window.appCharacter?.committedPageModelAttempt?.() === bootOwnerAttempt) {
                     scheduleCurrentMmdRecovery();
                 }
             };
-            window.addEventListener('neko-character-switch-settled', resumeRefresh, { once: true });
+            window.addEventListener('neko-character-switch-settled', resumeBoot, { once: true });
         }
         const owns = stillOwnsStartup();
         if (!owns && currentStillTargetsMmd()) {
