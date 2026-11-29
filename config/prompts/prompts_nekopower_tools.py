@@ -273,7 +273,7 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             'Perform exact string replacements in an existing UTF-8 text file.\n'
             'Usage:\n'
             '- You MUST `read` the file at least once in this conversation before editing (edits '
-            'fail if unread or modified on disk since your last read).\n'
+            'fail if a previously read file changed on disk since your last read).\n'
             '- Strip the `read` line-number prefix (line number + delimiter) from `old_string` and '
             '`new_string`, while preserving exact indentation (tabs/spaces) after that prefix.\n'
             '- Keep `old_string` minimal (usually 1–3 lines, enough to be unique). The edit FAILS '
@@ -671,9 +671,10 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             'Send a message to an agent by its name from `list_agents`. Your plain text output is '
             'NOT visible to other agents — you MUST call this tool (or `message_session` for '
             'sibling sessions) to communicate or follow up.\n'
-            '- A working agent receives it at its next step; an idle or completed agent resumes '
-            'with full context in a new turn. Never send permission-denied work to another agent '
-            'to bypass restrictions (permission laundering).'
+            '- A working agent receives it at its next step; a waiting or resting agent wakes in a '
+            'new turn with its context. Completed agents cannot be resumed with this tool. Never '
+            'send permission-denied work to another agent to bypass restrictions (permission '
+            'laundering).'
         ),
         'parameters': {
             'type': 'object',
@@ -697,7 +698,8 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             'self-contained work (research, scoped edits, analysis) so intermediate output does '
             'not fill this conversation. Returns its name immediately; when it finishes while '
             'you remain active, the runtime delivers its completion notice with the final answer '
-            '(unless it messaged you first). Use `send_message` to steer or resume it.\n'
+            '(unless it messaged you first). Use `send_message` to steer it while active or '
+            'waiting (completed agents cannot be resumed).\n'
             '\n'
             'Usage notes:\n'
             '- Start independent delegations together in one response (parallel tool calls) and '
@@ -916,8 +918,8 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         'description': (
             'Create a new UTF-8 text file or overwrite an existing one.\n'
             'Usage:\n'
-            '- If this is an existing file, you MUST `read` it completely before overwriting (fails '
-            'on stale/unread existing files).\n'
+            '- If this is an existing file, you MUST `read` it before overwriting (writes fail '
+            'if a previously read file changed or was deleted externally since your last read).\n'
             '- Prefer `edit` for modifying existing files — `write` rewrites the whole file.\n'
             '- NEVER create documentation files (`*.md`) or README files unless explicitly '
             'requested by the commission or user. Avoid adding emojis unless asked.'

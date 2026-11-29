@@ -105,7 +105,7 @@
  },
  {
   "name": "edit",
-  "description": "Perform exact string replacements in an existing UTF-8 text file.\nUsage:\n- You MUST `read` the file at least once in this conversation before editing (edits fail if unread or modified on disk since your last read).\n- Strip the `read` line-number prefix (line number + delimiter) from `old_string` and `new_string`, while preserving exact indentation (tabs/spaces) after that prefix.\n- Keep `old_string` minimal (usually 1–3 lines, enough to be unique). The edit FAILS if `old_string` is missing or matches multiple places — either add minimal surrounding context for uniqueness or set `replace_all: true` (useful for renaming across the file).\n- ALWAYS prefer editing existing files over creating new ones; avoid adding emojis unless requested.",
+  "description": "Perform exact string replacements in an existing UTF-8 text file.\nUsage:\n- You MUST `read` the file at least once in this conversation before editing (edits fail if a previously read file changed on disk since your last read).\n- Strip the `read` line-number prefix (line number + delimiter) from `old_string` and `new_string`, while preserving exact indentation (tabs/spaces) after that prefix.\n- Keep `old_string` minimal (usually 1–3 lines, enough to be unique). The edit FAILS if `old_string` is missing or matches multiple places — either add minimal surrounding context for uniqueness or set `replace_all: true` (useful for renaming across the file).\n- ALWAYS prefer editing existing files over creating new ones; avoid adding emojis unless requested.",
   "parameters": {
    "type": "object",
    "properties": {
@@ -597,7 +597,7 @@
  },
  {
   "name": "send_message",
-  "description": "Send a message to an agent by its name from `list_agents`. Your plain text output is NOT visible to other agents — you MUST call this tool (or `message_session` for sibling sessions) to communicate or follow up.\n- A working agent receives it at its next step; an idle or completed agent resumes with full context in a new turn. Never send permission-denied work to another agent to bypass restrictions (permission laundering).",
+  "description": "Send a message to an agent by its name from `list_agents`. Your plain text output is NOT visible to other agents — you MUST call this tool (or `message_session` for sibling sessions) to communicate or follow up.\n- A working agent receives it at its next step; a waiting or resting agent wakes in a new turn with its context. Completed agents cannot be resumed with this tool. Never send permission-denied work to another agent to bypass restrictions (permission laundering).",
   "parameters": {
    "type": "object",
    "properties": {
@@ -663,7 +663,7 @@
  },
  {
   "name": "subagent",
-  "description": "Launch an independently managed subagent in its own fresh context to handle focused, self-contained work (research, scoped edits, analysis) so intermediate output does not fill this conversation. Returns its name immediately; when it finishes while you remain active, the runtime delivers its completion notice with the final answer (unless it messaged you first). Use `send_message` to steer or resume it.\n\nUsage notes:\n- Start independent delegations together in one response (parallel tool calls) and wait rather than polling `list_agents`.\n- **Self-contained prompt**: a new subagent sees NOTHING of this conversation. Brief it like an expert colleague who just walked in: explain what you want and why, what you already learned or ruled out, whether it should edit code or only inspect, and exact commands for lookups vs open questions for investigations.\n- **Never delegate understanding**: do not write \"based on your findings, fix the bug\" — synthesize first and give exact file paths, symbols/line numbers, and concrete changes.\n- **Don't race / Trust but verify**: while running you know nothing of its findings (never guess or fabricate output); after it finishes editing code, check the actual changes yourself before reporting done, and relay relevant results to the user.",
+  "description": "Launch an independently managed subagent in its own fresh context to handle focused, self-contained work (research, scoped edits, analysis) so intermediate output does not fill this conversation. Returns its name immediately; when it finishes while you remain active, the runtime delivers its completion notice with the final answer (unless it messaged you first). Use `send_message` to steer it while active or waiting (completed agents cannot be resumed).\n\nUsage notes:\n- Start independent delegations together in one response (parallel tool calls) and wait rather than polling `list_agents`.\n- **Self-contained prompt**: a new subagent sees NOTHING of this conversation. Brief it like an expert colleague who just walked in: explain what you want and why, what you already learned or ruled out, whether it should edit code or only inspect, and exact commands for lookups vs open questions for investigations.\n- **Never delegate understanding**: do not write \"based on your findings, fix the bug\" — synthesize first and give exact file paths, symbols/line numbers, and concrete changes.\n- **Don't race / Trust but verify**: while running you know nothing of its findings (never guess or fabricate output); after it finishes editing code, check the actual changes yourself before reporting done, and relay relevant results to the user.",
   "parameters": {
    "type": "object",
    "properties": {
@@ -828,7 +828,7 @@
  },
  {
   "name": "write",
-  "description": "Create a new UTF-8 text file or overwrite an existing one.\nUsage:\n- If this is an existing file, you MUST `read` it completely before overwriting (fails on stale/unread existing files).\n- Prefer `edit` for modifying existing files — `write` rewrites the whole file.\n- NEVER create documentation files (`*.md`) or README files unless explicitly requested by the commission or user. Avoid adding emojis unless asked.",
+  "description": "Create a new UTF-8 text file or overwrite an existing one.\nUsage:\n- If this is an existing file, you MUST `read` it before overwriting (writes fail if a previously read file changed or was deleted externally since your last read).\n- Prefer `edit` for modifying existing files — `write` rewrites the whole file.\n- NEVER create documentation files (`*.md`) or README files unless explicitly requested by the commission or user. Avoid adding emojis unless asked.",
   "parameters": {
    "type": "object",
    "properties": {

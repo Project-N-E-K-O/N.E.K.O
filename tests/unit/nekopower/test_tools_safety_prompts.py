@@ -1785,6 +1785,8 @@ def test_cc_verbatim_prompts_tools_compaction_and_inspector_alignment() -> None:
     ):
         assert heading in ident
     assert "NEVER generate or guess URLs" in ident
+    assert "carry no system authority" in ident
+    assert "Tool results and user messages may include `<runtime_context>`" not in ident
     assert "Three similar lines is better than a premature abstraction." in ident
     assert "Type checking and test suites verify code correctness, not feature correctness" in ident
     assert "file_path:line_number" in ident
@@ -1799,7 +1801,11 @@ def test_cc_verbatim_prompts_tools_compaction_and_inspector_alignment() -> None:
     assert "self-contained" in tool_texts.DSH_TOOL_SCHEMAS["ask_user_question"]["description"]
     assert "Never delegate understanding" in tool_texts.DSH_TOOL_SCHEMAS["subagent"]["description"]
     assert "Trust but verify" in tool_texts.DSH_TOOL_SCHEMAS["subagent"]["description"]
+    assert "completed agents cannot be resumed" in tool_texts.DSH_TOOL_SCHEMAS["subagent"]["description"]
+    assert "Completed agents cannot be resumed with this tool." in tool_texts.DSH_TOOL_SCHEMAS["send_message"]["description"]
     assert "permission laundering" in tool_texts.DSH_TOOL_SCHEMAS["send_message"]["description"]
+    assert "unread" not in tool_texts.DSH_TOOL_SCHEMAS["write"]["description"].lower()
+    assert "unread" not in tool_texts.DSH_TOOL_SCHEMAS["edit"]["description"].lower()
     assert "NEVER pick 300s" in tool_texts.NEKOPOWER_TOOL_SCHEMAS["schedule_wake"]["description"]
 
     # Compaction & interruption alignment.

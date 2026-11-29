@@ -54,7 +54,7 @@
  },
  {
   "name": "edit",
-  "description": "Perform exact string replacements in an existing UTF-8 text file.\nUsage:\n- You MUST `read` the file at least once in this conversation before editing (edits fail if unread or modified on disk since your last read).\n- Strip the `read` line-number prefix (line number + delimiter) from `old_string` and `new_string`, while preserving exact indentation (tabs/spaces) after that prefix.\n- Keep `old_string` minimal (usually 1–3 lines, enough to be unique). The edit FAILS if `old_string` is missing or matches multiple places — either add minimal surrounding context for uniqueness or set `replace_all: true` (useful for renaming across the file).\n- ALWAYS prefer editing existing files over creating new ones; avoid adding emojis unless requested.",
+  "description": "Perform exact string replacements in an existing UTF-8 text file.\nUsage:\n- You MUST `read` the file at least once in this conversation before editing (edits fail if a previously read file changed on disk since your last read).\n- Strip the `read` line-number prefix (line number + delimiter) from `old_string` and `new_string`, while preserving exact indentation (tabs/spaces) after that prefix.\n- Keep `old_string` minimal (usually 1–3 lines, enough to be unique). The edit FAILS if `old_string` is missing or matches multiple places — either add minimal surrounding context for uniqueness or set `replace_all: true` (useful for renaming across the file).\n- ALWAYS prefer editing existing files over creating new ones; avoid adding emojis unless requested.",
   "parameters": {
    "type": "object",
    "properties": {
@@ -341,7 +341,7 @@
  },
  {
   "name": "write",
-  "description": "Create a new UTF-8 text file or overwrite an existing one.\nUsage:\n- If this is an existing file, you MUST `read` it completely before overwriting (fails on stale/unread existing files).\n- Prefer `edit` for modifying existing files — `write` rewrites the whole file.\n- NEVER create documentation files (`*.md`) or README files unless explicitly requested by the commission or user. Avoid adding emojis unless asked.",
+  "description": "Create a new UTF-8 text file or overwrite an existing one.\nUsage:\n- If this is an existing file, you MUST `read` it before overwriting (writes fail if a previously read file changed or was deleted externally since your last read).\n- Prefer `edit` for modifying existing files — `write` rewrites the whole file.\n- NEVER create documentation files (`*.md`) or README files unless explicitly requested by the commission or user. Avoid adding emojis unless asked.",
   "parameters": {
    "type": "object",
    "properties": {
