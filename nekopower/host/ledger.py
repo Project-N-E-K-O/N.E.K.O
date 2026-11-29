@@ -2355,6 +2355,51 @@ class Ledger:
             )
         )
 
+    async def leader_dismissed(self, lanlan_name: str, project: str) -> bool:
+        """Whether a project has a leader, for one character, that the user dismissed and did not recall.
+
+        Its session of that kind whose task agent works in it and was
+        dismissed. (One that leads again, or another that leads by now,
+        is found by ``lead_session``; whoever asks this found none.)
+        """
+        return await self.run(
+            lambda conn: conn.execute(
+                "SELECT 1 FROM sessions s JOIN agents a ON a.id = s.agent_id WHERE s.lanlan_name = ? AND s.project = ? "
+                "AND s.kind = 'project' AND a.session_id = s.id AND a.dismissed_at IS NOT NULL LIMIT 1",
+                (lanlan_name, project),
+            ).fetchone()
+            is not None
+        )
+
+    async def staffing_declined(self, lanlan_name: str, project: str, action: str, *, since: float, member: str = "") -> bool:
+        """Whether the user declined a change to who works on a project since ``since`` (``staffing`` events).
+
+        ``action`` is what was asked (``leader``, ``merge``, ...) and
+        ``member`` whom it was about, where it was about one. On record
+        with the commission the question was asked under, of the same
+        character; which project it was about is in the event itself
+        (the commission may be filed under it only later, or not at all).
+        """
+
+        def work(conn: sqlite3.Connection) -> bool:
+            rows = conn.execute(
+                "SELECT e.payload FROM events e JOIN commissions c ON c.id = e.commission_id "
+                "WHERE e.type = 'staffing' AND e.ts >= ? AND c.lanlan_name = ? ORDER BY e.ts DESC",
+                (since, lanlan_name),
+            ).fetchall()
+            for row in rows:
+                said = _load(row["payload"])
+                if (
+                    said.get("outcome") == "declined"
+                    and said.get("action") == action
+                    and said.get("project") == project
+                    and str(said.get("member") or "") == member
+                ):
+                    return True
+            return False
+
+        return await self.run(work)
+
     async def leaders(self, lanlan_name: str) -> dict[str, str]:
         """Return the leader of every project that has one for one character: its session's id, by project.
 

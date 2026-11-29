@@ -1144,6 +1144,8 @@ PERMISSION_DETAIL_CUT_HINT = {
 # asked each time a task agent that finds one of those switched off asks the
 # user to turn it on (``nekopower.host.gateway``, ``enable_capability``); they
 # name no ``{detail}``, as nothing a task agent wrote is part of the question.
+# ``staffing_leader``: a change to who works on a project that the user did not make
+# (``permissions.STAFFING``), by what is to be changed; ``{detail}`` is the project's name.
 PERMISSION_CATEGORY_TEXTS = {
     'zh': {"run_command": "运行命令 {detail}", "outside_write": "在工作目录以外写文件 {detail}",
            "outside_read": "读取工作目录以外的文件 {detail}", "workdir_files": "读写工作目录里的文件 {detail}",
@@ -1153,6 +1155,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "usage_limit": "再用约 {more} token 接着办，用到了会再问一次（这件事已经用了 {used} token，到了一件事的用量上限）",
            "open_session": "另开一只能改文件的使魔来办这件事：{detail}", "open_session_tree": "另开一只能改文件的使魔来办这件事，它在一份独立的副本里改，做完合回项目目录（副本建不成时排队在项目目录里改）：{detail}", "open_beside": "另开一只能改文件的使魔同时办这件事，在独立副本里改，做完合回项目目录（副本建不成时排队在项目目录里改）：{detail}",
            "open_session_team": "为这件事组一支队伍：{count} 只使魔同时改文件，各在独立的副本里改，做完合回项目目录（{detail}）",
+           "staffing_leader": "给项目「{detail}」配一只猫老大，之后这个项目的事由它分派",
            "plugin_entry": "调用 {detail}", "other": "使用 {detail}",
            "enable_browser": "开启浏览器控制", "enable_headless_browser": "开启无头浏览器", "enable_keyboard_mouse": "开启键鼠控制", "enable_plugins": "开启用户插件"},
     'zh-TW': {"run_command": "執行命令 {detail}", "outside_write": "在工作目錄以外寫檔案 {detail}",
@@ -1163,6 +1166,7 @@ PERMISSION_CATEGORY_TEXTS = {
               "usage_limit": "再用約 {more} token 接著辦，用到了會再問一次（這件事已經用了 {used} token，到了一件事的用量上限）",
               "open_session": "另開一隻能改檔案的使魔來辦這件事：{detail}", "open_session_tree": "另開一隻能改檔案的使魔辦這件事，在獨立副本裡改，做完合回專案目錄（建不成副本就在專案目錄裡排隊改）：{detail}", "open_beside": "另開一隻使魔同時辦這件事，在獨立副本裡改，做完合回專案目錄（建不成副本就在專案目錄裡排隊改）：{detail}",
               "open_session_team": "為這件事組一支隊伍：{count} 隻使魔同時改檔案，各在獨立的副本裡改，做完合回專案目錄（{detail}）",
+              "staffing_leader": "給專案「{detail}」配一隻貓老大，之後這個專案的事由它分派",
               "plugin_entry": "呼叫 {detail}", "other": "使用 {detail}",
               "enable_browser": "開啟瀏覽器控制", "enable_headless_browser": "開啟無頭瀏覽器", "enable_keyboard_mouse": "開啟鍵鼠控制", "enable_plugins": "開啟使用者外掛"},
     'en': {"run_command": "run the command {detail}", "outside_write": "write the file {detail} outside the working directory",
@@ -1176,6 +1180,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "usage_limit": "go on with about {more} more tokens, after which it asks again (it has used {used} tokens, the limit set for one task)",
            "mcp_server": "use the MCP server {detail}", "open_session": "start another familiar that can change files for this task: {detail}", "open_session_tree": "start another familiar that can change files for this task; it works in a copy of its own, merged back into the project folder when it is done (in the project folder itself, in its turn, where no copy can be made): {detail}", "open_beside": "start another familiar beside the busy one for this task; it works in a copy of its own, merged back into the project folder when it is done (in the project folder itself, in its turn, where no copy can be made): {detail}",
            "open_session_team": "form a team for this task: {count} familiars change files at the same time, each in a copy of its own, merged back into the project folder when done ({detail})",
+           "staffing_leader": "give the project {detail} a boss cat, which hands out its tasks from then on",
            "plugin_entry": "call {detail}", "other": "use {detail}",
            "enable_browser": "turn on browser control", "enable_headless_browser": "turn on the headless browser", "enable_keyboard_mouse": "turn on keyboard and mouse control",
            "enable_plugins": "turn on user plugins"},
@@ -1187,6 +1192,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "usage_limit": "さらに約 {more} token を使って続けること（使い切ったらもう一度確認します。この用件はすでに {used} token を使い、1 件あたりの使用量の上限に達しました）",
            "open_session": "ファイルを変更できる使い魔をもう一体呼んでこの件を任せること：{detail}", "open_session_tree": "ファイルを変更できる使い魔をもう一体呼ぶこと（専用のコピーで作業し終われば反映。作れなければプロジェクトのフォルダーで順番に変更）：{detail}", "open_beside": "使い魔をもう一体呼んで並行して任せること（専用のコピーで作業し終われば反映。作れなければプロジェクトのフォルダーで順番に変更）：{detail}",
            "open_session_team": "チームを組むこと：使い魔 {count} 体が各自のコピーで同時にファイルを変更し、終われば反映（{detail}）",
+           "staffing_leader": "プロジェクト「{detail}」にボス猫を付けること（以後このプロジェクトの仕事はボス猫が割り振ります）",
            "plugin_entry": "{detail} の呼び出し", "other": "{detail} の利用",
            "enable_browser": "ブラウザ操作をオンにすること", "enable_headless_browser": "ヘッドレスブラウザをオンにすること", "enable_keyboard_mouse": "キーボード・マウス操作をオンにすること",
            "enable_plugins": "ユーザープラグインをオンにすること"},
@@ -1198,6 +1204,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "usage_limit": "약 {more} token을 더 써서 계속하기(다 쓰면 다시 묻습니다. 이 일은 이미 {used} token을 써서 한 건의 사용량 한도에 이르렀습니다)",
            "open_session": "파일을 바꿀 수 있는 사역마를 하나 더 불러 이 일을 맡기기: {detail}", "open_session_tree": "파일을 바꿀 수 있는 사역마를 하나 더 부르기(자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영, 사본을 못 만들면 프로젝트 폴더에서 차례대로 작업): {detail}", "open_beside": "사역마를 하나 더 불러 동시에 맡기기(자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영, 사본을 못 만들면 프로젝트 폴더에서 차례대로 작업): {detail}",
            "open_session_team": "이 일을 위해 팀 꾸리기: 사역마 {count}마리가 동시에 파일을 바꾸며, 각자 자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영합니다({detail})",
+           "staffing_leader": "프로젝트 '{detail}'에 대장 고양이를 두기(이후 이 프로젝트의 일은 대장 고양이가 나눠 줍니다)",
            "plugin_entry": "{detail} 호출", "other": "{detail} 사용",
            "enable_browser": "브라우저 제어 켜기", "enable_headless_browser": "헤드리스 브라우저 켜기", "enable_keyboard_mouse": "키보드·마우스 제어 켜기",
            "enable_plugins": "사용자 플러그인 켜기"},
@@ -1211,6 +1218,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "usage_limit": "продолжить, израсходовав ещё около {more} токенов, после чего будет новый запрос (на задачу уже ушло {used} токенов, это предел для одной задачи)",
            "mcp_server": "использовать MCP-сервер {detail}", "open_session": "вызвать ещё одного фамильяра, который может менять файлы, для этой задачи: {detail}", "open_session_tree": "вызвать ещё одного фамильяра, который может менять файлы, для этой задачи; он работает в собственной копии, а по окончании изменения вносятся в папку проекта (если копию создать нельзя, он работает в папке проекта в свою очередь): {detail}", "open_beside": "вызвать ещё одного фамильяра параллельно с занятым для этой задачи; он работает в собственной копии, а по окончании изменения вносятся в папку проекта (если копию создать нельзя, он работает в папке проекта в свою очередь): {detail}",
            "open_session_team": "собрать для этой задачи команду: {count} фамильяров одновременно меняют файлы, каждый в собственной копии, а по окончании изменения вносятся в папку проекта ({detail})",
+           "staffing_leader": "назначить проекту «{detail}» кота-вожака, который дальше будет распределять его задачи",
            "plugin_entry": "вызвать {detail}", "other": "использовать {detail}",
            "enable_browser": "включить управление браузером", "enable_headless_browser": "включить безголовый браузер", "enable_keyboard_mouse": "включить управление клавиатурой и мышью",
            "enable_plugins": "включить пользовательские плагины"},
@@ -1225,6 +1233,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "usage_limit": "seguir gastando unos {more} tokens más, tras lo cual volverá a preguntar (ya ha gastado {used} tokens, el límite fijado para una tarea)",
            "mcp_server": "usar el servidor MCP {detail}", "open_session": "iniciar otro familiar que puede cambiar archivos para esta tarea: {detail}", "open_session_tree": "iniciar otro familiar que puede cambiar archivos para esta tarea; trabaja en una copia propia que se fusiona en la carpeta del proyecto al terminar (si no se puede crear la copia, trabaja en la carpeta del proyecto cuando le toque): {detail}", "open_beside": "iniciar otro familiar junto al ocupado para esta tarea; trabaja en una copia propia que se fusiona en la carpeta del proyecto al terminar (si no se puede crear la copia, trabaja en la carpeta del proyecto cuando le toque): {detail}",
            "open_session_team": "formar un equipo para esta tarea: {count} familiares cambian archivos a la vez, cada uno en una copia propia que se fusiona en la carpeta del proyecto al terminar ({detail})",
+           "staffing_leader": "dar al proyecto «{detail}» un gato jefe, que repartirá sus tareas a partir de ahora",
            "plugin_entry": "llamar a {detail}", "other": "usar {detail}",
            "enable_browser": "activar el control del navegador", "enable_headless_browser": "activar el navegador sin cabeza", "enable_keyboard_mouse": "activar el control de teclado y ratón",
            "enable_plugins": "activar los plugins de usuario"},
@@ -1239,6 +1248,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "usage_limit": "continuar gastando cerca de mais {more} tokens, e depois perguntará de novo (já gastou {used} tokens, o limite definido para uma tarefa)",
            "mcp_server": "usar o servidor MCP {detail}", "open_session": "iniciar outro familiar que pode alterar arquivos para esta tarefa: {detail}", "open_session_tree": "iniciar outro familiar que pode alterar arquivos para esta tarefa; ele trabalha em uma cópia própria, mesclada na pasta do projeto ao terminar (se a cópia não puder ser criada, trabalha na pasta do projeto na sua vez): {detail}", "open_beside": "iniciar outro familiar junto ao ocupado para esta tarefa; ele trabalha em uma cópia própria, mesclada na pasta do projeto ao terminar (se a cópia não puder ser criada, trabalha na pasta do projeto na sua vez): {detail}",
            "open_session_team": "formar uma equipe para esta tarefa: {count} familiares alteram arquivos ao mesmo tempo, cada um em uma cópia própria, mesclada na pasta do projeto ao terminar ({detail})",
+           "staffing_leader": "dar ao projeto «{detail}» um gato chefe, que passa a distribuir as tarefas dele",
            "plugin_entry": "chamar {detail}", "other": "usar {detail}",
            "enable_browser": "ativar o controle do navegador", "enable_headless_browser": "ativar o navegador sem interface", "enable_keyboard_mouse": "ativar o controle de teclado e mouse",
            "enable_plugins": "ativar os plugins de usuário"},

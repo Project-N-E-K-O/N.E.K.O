@@ -21,6 +21,7 @@ that lasts, and sets which model one task agent is sent to
 
 from __future__ import annotations
 
+import asyncio
 import sqlite3
 from pathlib import Path
 from typing import Any
@@ -547,3 +548,189 @@ async def test_the_route_sets_a_model_for_one_task_agent_and_says_why_not(hosts,
         assert await post(f"{member}/model", {"slot": OWN_SLOT}) == (409, "ended")
     # (Kept for the linter: slots a test above writes anew.)
     assert _own().model == "own-model"
+
+
+# -- a rule of the host would give a project a leader: the user is asked first ---
+
+
+async def _in_a_repository(hosts: list[Any], tmp_path: Path, monkeypatch: Any, llm: Any = None) -> tuple[Any, Clock]:
+    """A host with the project "Shop site" in a git repository, where the settings say such a one is to have a leader."""
+    monkeypatch.setattr(settings, "LEADER_IN_GIT_REPOSITORIES", True)
+    host = _host(hosts, tmp_path, lambda spec: llm if llm is not None else ScriptedLLM([_report()]), None)
+    workdir = tmp_path / "shop"
+    workdir.mkdir()
+    await host.space.touch_project("Shop site", workdir=str(workdir))
+
+    async def probe(directory: str) -> bool:
+        return directory == str(workdir)
+
+    host.task_agents.families._probe = probe
+    clock = Clock(host.ledger._clock())
+    host.ledger._clock = clock
+    host.task_agents.families._clock = clock
+    return host, clock
+
+
+async def _asked(host: Any, text: str) -> tuple[Any, dict[str, Any]]:
+    receipt = await host.dispatch(text, lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    waiting = await wait_status(host, receipt.commission_id, "waiting_user")
+    return receipt, waiting.question()
+
+
+async def _settled(host: Any, commission_id: str) -> Any:
+    """Wait until a commission that was asked about is given its session, or is over."""
+    for _ in range(500):
+        commission = await host.ledger.get(commission_id)
+        if commission_id not in host.task_agents._asking_beside and (
+            commission.session_id or commission.status not in ("queued", "waiting_user")
+        ):
+            return commission
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"commission {commission_id} was not settled")
+
+
+async def _staffing(host: Any, commission_id: str) -> list[dict[str, Any]]:
+    return [event.payload for event in await host.ledger.events(commission_id) if event.type == "staffing"]
+
+
+async def test_no_rule_gives_a_project_a_leader_before_the_user_said_so(hosts, tmp_path, monkeypatch):
+    from nekopower.host.reports import describe_permission
+
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    receipt, question = await _asked(host, "fix the header of the Shop site")
+
+    # Asked before it starts anywhere, with nothing to allow it for good.
+    assert (question["kind"], question["category"], question["options"]) == ("permission", "staffing", ["once", "deny"])
+    assert question["detail"] == {
+        "tool": "staff", "action": "leader", "title": "Shop site", "project": "Shop site", "reason": "git", "by": "host",
+    }
+    assert describe_permission(question, "en").startswith("give the project Shop site a boss cat")
+    assert "猫老大" in describe_permission(question, "zh") and "Shop site" in describe_permission(question, "zh")
+    waiting = await host.ledger.get(receipt.commission_id)
+    assert waiting.session_id is None and waiting.started_at is None
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+    assert await host.ledger.members("Lan", "Shop site") == []
+
+    assert await host.answer(receipt.commission_id, "yes", choice="once")
+    done = await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    leader = await host.ledger.lead_session("Lan", "Shop site")
+    assert leader is not None and done.session_id == leader.id
+    assert await _staffing(host, receipt.commission_id) == [
+        {"action": "leader", "project": "Shop site", "reason": "git", "by": "host", "outcome": "allowed"}
+    ]
+    derived = [e.payload for e in await host.ledger.events(receipt.commission_id) if e.type == "leader_derived"]
+    assert derived == [{"project": "Shop site", "reason": "git", "session_id": leader.id, "asked": True}]
+    # With a leader there, nothing is asked: what comes is the leader's.
+    again = await host.dispatch("fix the footer of the Shop site", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    assert (await wait_status(host, again.commission_id, "done")).session_id == leader.id
+
+
+async def test_declined_the_commission_goes_to_a_member_and_nobody_is_asked_again_for_a_while(hosts, tmp_path, monkeypatch):
+    llm = ScriptedLLM([_report("header fixed"), _report("footer fixed"), _report("menu fixed")])
+    host, clock = await _in_a_repository(hosts, tmp_path, monkeypatch, llm)
+    receipt, _question = await _asked(host, "fix the header of the Shop site")
+
+    assert await host.answer(receipt.commission_id, "no", choice="deny")
+    done = await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+    (member,) = await host.ledger.members("Lan", "Shop site")
+    assert done.session_id == member.id and done.result_summary == "header fixed"
+    assert [item["outcome"] for item in await _staffing(host, receipt.commission_id)] == ["declined"]
+    assert not await host.task_agents.families.may_ask_for_leader("Lan", "Shop site")
+
+    # The same rule is met by the next one: placed as in a project that is to have no leader, with nobody asked.
+    second = await host.dispatch("fix the footer of the Shop site", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    assert (await wait_status(host, second.commission_id, "done")).session_id == member.id
+    await let_go(host)
+    assert await _staffing(host, second.commission_id) == []
+
+    # Once the while is over, they are asked again.
+    clock.now += settings.STAFFING_DECLINED_COOLDOWN_SECONDS + 1
+    assert await host.task_agents.families.may_ask_for_leader("Lan", "Shop site")
+    third, question = await _asked(host, "fix the menu of the Shop site")
+    assert question["category"] == "staffing"
+    assert await host.answer(third.commission_id, "no", choice="deny")
+    assert (await wait_status(host, third.commission_id, "done")).session_id == member.id
+
+
+async def test_a_commission_stopped_while_the_user_is_asked_about_a_leader_starts_nowhere(hosts, tmp_path, monkeypatch):
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    receipt, _question = await _asked(host, "fix the header of the Shop site")
+
+    await host.abort(receipt.commission_id)
+    stopped = await _settled(host, receipt.commission_id)
+    assert stopped.status == "cancelled" and stopped.session_id is None
+    assert await host.ledger.lead_session("Lan", "Shop site") is None and await host.ledger.members("Lan", "Shop site") == []
+    # Nothing is on record of an answer nobody gave, and the next one is asked about.
+    assert await _staffing(host, receipt.commission_id) == []
+    assert not await host.answer(receipt.commission_id, "yes", choice="once")
+    assert await host.task_agents.families.may_ask_for_leader("Lan", "Shop site")
+    assert host.task_agents._leader_rulings == {} and receipt.commission_id not in host.task_agents._candidates
+
+
+async def test_what_is_said_to_a_commission_while_the_user_is_asked_about_a_leader_goes_along_with_it(
+    hosts, tmp_path, monkeypatch
+):
+    llm = ScriptedLLM([_report("header fixed")])
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch, llm)
+    receipt, question = await _asked(host, "fix the header of the Shop site")
+
+    # No answer to what is asked (that is a choice): said to the work, when it is given.
+    assert await host.tell(receipt.commission_id, "keep the logo where it is")
+    still = await host.ledger.get(receipt.commission_id)
+    assert (still.status, still.question()["id"]) == ("waiting_user", question["id"])
+    assert await host.answer(receipt.commission_id, "no", choice="deny")
+    await wait_status(host, receipt.commission_id, "done")
+    assert any("keep the logo where it is" in str(message["content"]) for request in llm.requests for message in request)
+
+
+async def test_a_project_whose_leader_the_user_dismissed_is_not_asked_about_another(hosts, tmp_path, monkeypatch):
+    llm = ScriptedLLM([_report("first"), _report("second")])
+    host, clock = await _in_a_repository(hosts, tmp_path, monkeypatch, llm)
+    leader = (await host.derive_leader("Shop site", "Lan"))["session_id"]
+    await host.dismiss(leader)
+    clock.now += settings.STAFFING_DECLINED_COOLDOWN_SECONDS * 3
+
+    # The rule is met, and nobody is asked: the user said what the project is to have.
+    assert not await host.task_agents.families.may_ask_for_leader("Lan", "Shop site")
+    receipt = await host.dispatch("fix the header of the Shop site", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    done = await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    (member,) = await host.ledger.members("Lan", "Shop site")
+    assert done.session_id == member.id and await host.ledger.lead_session("Lan", "Shop site") is None
+    # Recalled, it leads again, and what comes is its own.
+    await host.recall(leader)
+    again = await host.dispatch("fix the footer of the Shop site", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    assert (await wait_status(host, again.commission_id, "done")).session_id == leader
+
+
+async def test_a_leader_the_user_made_while_they_were_asked_has_the_commission_whatever_they_answer(
+    hosts, tmp_path, monkeypatch
+):
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    receipt, _question = await _asked(host, "fix the header of the Shop site")
+    leader = (await host.derive_leader("Shop site", "Lan"))["session_id"]
+
+    assert await host.answer(receipt.commission_id, "no", choice="deny")
+    done = await wait_status(host, receipt.commission_id, "done")
+    # Looked at once more as it is placed: the project has a leader by now, and its commissions are the leader's.
+    assert done.session_id == leader and await host.ledger.members("Lan", "Shop site") == []
+    derived = [e.payload for e in await host.ledger.events(receipt.commission_id) if e.type == "leader_derived"]
+    assert derived == []
+
+
+async def test_a_commission_the_user_is_asked_about_ends_with_the_host(hosts, tmp_path, monkeypatch):
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    receipt, _question = await _asked(host, "fix the header of the Shop site")
+    task_agents = host.task_agents
+    await task_agents.shutdown()
+    ended = await host.ledger.get(receipt.commission_id)
+    assert ended.status == "failed" and ended.session_id is None
+    assert receipt.commission_id not in task_agents._asking_beside

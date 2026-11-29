@@ -313,10 +313,16 @@ that point back or add to something left out as well, 5 of them are, and 2
 of the eighteen above are missed: ``orchestrator.apart_from``.)"""
 
 LEADER_AT_MEMBERS = 3
-"""A project gets a leader when this many task agents would be its members,
-those that take no more work counted: the third is the leader's to start.
-The backstop; one whose member has too much waiting gets one sooner
-(``LEADER_WHEN_UNDER_WAY``)."""
+"""The user is asked whether a project gets a leader when this many task
+agents would be its members, those that take no more work counted: the third
+is the leader's to start. The backstop; one whose member has too much waiting
+is asked about sooner (``LEADER_WHEN_UNDER_WAY``). No rule makes a leader by
+itself: one is made once the user said so (``families.LeaderWanted``)."""
+
+STAFFING_DECLINED_COOLDOWN_SECONDS = 24 * 3600.0
+"""For how long the user is not asked again about a change to who works on a
+project that they declined: a leader for it (a rule of the host or a member
+asking), and what a task agent proposes of the same member."""
 
 LEADER_IN_GIT_REPOSITORIES = False
 """Whether a project whose directory is in a git repository gets a leader
@@ -328,9 +334,9 @@ work to hand out: a third member, a member with too much waiting, or the
 user asking."""
 
 LEADER_WHEN_UNDER_WAY = 3
-"""A project without a leader gets one when a new commission would be this
-many under way in the member it would go to, or more: the one it is at, and those that
-wait for it (``families.family_is_busy``)."""
+"""The user is asked whether a project without a leader gets one when a new
+commission would be this many under way in the member it would go to, or more:
+the one it is at, and those that wait for it (``families.family_is_busy``)."""
 
 LEADER_GIT_PROBE_SECONDS = 300.0
 """How long it is remembered whether a project's directory is in a git

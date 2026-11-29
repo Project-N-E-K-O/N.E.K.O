@@ -270,6 +270,21 @@ class _Beside:
     # Nothing starts in the session until this is seen to (``_handing_back_to``): it came free
     # meanwhile.
     held: bool = False
+    # Asked of a commission that waits for no session yet (whether its project is to get a
+    # leader, ``_ask_for_leader``): not taken back because a session came free.
+    stays: bool = False
+
+
+class _LeaderAsk(Exception):
+    """A commission is not given its session yet: the user is asked first whether its project gets a leader.
+
+    Raised where it would be placed (``_give_session``) with what the
+    rule that was met returned (``families.LeaderWanted``).
+    """
+
+    def __init__(self, wanted: Any) -> None:
+        super().__init__("the user is asked whether the project gets a leader")
+        self.wanted = wanted
 
 
 @dataclass(slots=True)

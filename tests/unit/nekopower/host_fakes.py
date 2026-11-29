@@ -352,6 +352,28 @@ def make_host(tmp_path: Path, server: Any = None, **kwargs: Any) -> Any:
     return NekoPowerHost(**kwargs)
 
 
+def allow_leaders(host: Any) -> None:
+    """Have the user of a host say yes, at once, whenever a rule of the host asks whether a project gets a leader.
+
+    No rule makes one by itself (``Families.place``): the user is asked first. Asked and
+    allowed here, so that a project of a test that is not about that question gets its
+    leader as soon as the rule is met. What is asked, and what a no does, is in
+    ``test_host_staff.py``.
+    """
+    from nekopower.host.permissions import STAFFING, PermissionDecision
+
+    gate = host.task_agents._permissions
+    asks = gate.ask_each_time
+
+    async def answered(commission_id: str, category: str, **kwargs: Any) -> Any:
+        detail = kwargs.get("detail") or {}
+        if category == STAFFING and detail.get("action") == "leader" and detail.get("by") == "host":
+            return PermissionDecision(True, asked=True)
+        return await asks(commission_id, category, **kwargs)
+
+    gate.ask_each_time = answered
+
+
 async def wait_status(host: Any, commission_id: str, *statuses: str, timeout: float = 15.0) -> Any:
     """Wait until a commission has one of ``statuses`` and return it."""
     deadline = asyncio.get_running_loop().time() + timeout

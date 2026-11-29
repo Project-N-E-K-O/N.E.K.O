@@ -77,6 +77,7 @@ from .types import (
     _SessionAction,
     _WorkdirHold,
     _Beside,
+    _LeaderAsk,
     _Session,
     _carried_on,
     _number,
@@ -483,6 +484,10 @@ class TaskAgentManager(
         # made for: whether another member is to do them beside the busy one they wait
         # for (``_beside``). They keep their places in the queue meanwhile.
         self._asking_beside: dict[str, _Beside] = {}
+        # What the user said of a leader for the project of a commission that was asked about
+        # before it was placed, with what the rule that was met returned
+        # (``families.LeaderWanted``): from the answer to where it is placed again (``_give_session``).
+        self._leader_rulings: dict[str, tuple[bool, Any]] = {}
         self._starting: set[asyncio.Task[Any]] = set()
         self._control_settlements: set[asyncio.Task[None]] = set()
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}
@@ -947,6 +952,13 @@ class TaskAgentManager(
                 self._excerpts.pop(commission.id, None)
                 self._apart.pop(commission.id, None)
                 raise
+            except _LeaderAsk as ask:
+                # It starts nowhere until the user said whether its project gets a leader, and is
+                # handed over again then (``_ask_for_leader``). On record as asked about from
+                # here, with nothing awaited between: whoever stops it meanwhile takes that back.
+                self._asking_beside[commission.id] = _Beside("", asyncio.get_running_loop().create_future(), stays=True)
+                self._spawn(self._ask_for_leader(commission.id, ask.wanted, still_wanted))
+                return True
             except Exception as exc:  # noqa: BLE001 - the commission fails with the reason
                 logger.warning("giving commission %s a session failed: %s", commission.id, exc)
                 self._candidates.pop(commission.id, None)
@@ -1185,8 +1197,21 @@ class TaskAgentManager(
             # One of hers that starts for the first time: where it goes is
             # worked out from what it says and what is there (``families.py``).
             # A project its words name has it, as ever.
-            verdict = await self.families.decide(commission)
-            commission, session = await self.families.place(commission, verdict)
+            from nekopower.host.families import LeaderWanted
+
+            ruled = self._leader_rulings.pop(commission.id, None)
+            if ruled is not None:
+                # Asked about before (``_ask_for_leader``): placed with what the user said, as
+                # things stand by now.
+                verdict = ruled[1].verdict
+                placed = await self.families.place(commission, verdict, derive=ruled[0], carried=ruled[1])
+            else:
+                verdict = await self.families.decide(commission)
+                placed = await self.families.place(commission, verdict)
+            if isinstance(placed, LeaderWanted):
+                # A rule would give its project a leader: nothing is given to it until the user said.
+                raise _LeaderAsk(placed)
+            commission, session = placed
             self._session_of[commission.id] = session.id
             if verdict.apart and verdict.agent:
                 # Should it wait for that member, the user may be asked whether another is to do it (``_try_beside``).

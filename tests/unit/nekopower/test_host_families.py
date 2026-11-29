@@ -35,9 +35,11 @@ import pytest
 from config import nekopower_settings as settings
 from config.prompts import prompts_nekopower_brain as brain_texts
 from nekopower.host import orchestrator as orch
+from nekopower.host.families import LeaderWanted
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
+    allow_leaders,
     fake_model,
     make_host,
     scripted_runtime,
@@ -87,6 +89,7 @@ def _host(hosts: list[Any], tmp_path: Path, pick: Any, **kwargs: Any) -> Any:
         return False
 
     host.task_agents.families._probe = nowhere
+    allow_leaders(host)
     hosts.append(host)
     return host
 
@@ -129,6 +132,16 @@ def _by_role(leader: ScriptedLLM, members: Any) -> Any:
         return by_commission(spec) if by_commission is not None else members
 
     return pick
+
+
+async def _placed(host: Any, commission_id: str) -> Any:
+    """Wait until a commission was given its session: one a rule asks the user about is placed once that is answered."""
+    for _ in range(500):
+        commission = await host.ledger.get(commission_id)
+        if commission.session_id and commission_id not in host.task_agents._asking_beside:
+            return commission
+        await asyncio.sleep(0.02)
+    raise AssertionError(f"commission {commission_id} was not placed")
 
 
 async def _events(host: Any, commission_id: str, kind: str) -> list[dict[str, Any]]:
@@ -515,7 +528,8 @@ async def test_a_project_in_a_git_repository_has_a_leader_from_its_first_commiss
     leader = await host.ledger.lead_session("Lan", "Shop site")
     assert leader is not None and (leader.kind, leader.preset, leader.id) == ("project", "boss", receipt.commission_id)
     (derived,) = await _events(host, receipt.commission_id, "leader_derived")
-    assert derived == {"project": "Shop site", "reason": "git", "session_id": leader.id}
+    # (Asked of the user first, who said yes: ``_allows_leaders``.)
+    assert derived == {"project": "Shop site", "reason": "git", "session_id": leader.id, "asked": True}
     # The leader has no tool that writes or edits a file or runs a command, and may hand over.
     assert set(LEADER_TOOLS) <= set(specs[leader.id].disabled_tools)
     assert "hand_over" not in specs[leader.id].disabled_tools and "subagent" not in specs[leader.id].disabled_tools
@@ -652,6 +666,7 @@ async def test_a_member_with_too_much_waiting_gets_its_project_a_leader(hosts, t
     assert await host.ledger.lead_session("Lan", "Budget app") is None
 
     fourth = await _dispatch(host, "translate the whole budget app into French")
+    await _placed(host, fourth.commission_id)
     (derived,) = await _events(host, fourth.commission_id, "leader_derived")
     assert derived["reason"] == "busy"
     # On record as decided, and as where it went instead.
@@ -3062,7 +3077,13 @@ async def test_a_member_found_as_another_would_be_started_gets_its_project_a_lea
     # As where the member was not among the sessions looked at: decided to start another in the project.
     verdict = orch.Verdict(action=orch.SUMMON_IN_PROJECT, project="Budget app", preset="general", relation=orch.FOLLOW_UP)
 
-    placed, session = await host.task_agents.families.place(commission, verdict)
+    # No leader is made for it by the rule alone: the user is asked first, and nothing is given to it meanwhile.
+    wanted = await host.task_agents.families.place(commission, verdict)
+    assert isinstance(wanted, LeaderWanted) and (wanted.reason, wanted.project) == ("busy", "Budget app")
+    assert (await host.ledger.get(commission.id)).session_id is None
+    assert await host.ledger.lead_session("Lan", "Budget app") is None
+
+    placed, session = await host.task_agents.families.place(commission, wanted.verdict, derive=True, carried=wanted)
 
     # Not handed to the member that has enough, nor to another beside it: the project gets a leader.
     assert (session.kind, session.preset, placed.session_id) == ("project", "boss", session.id)

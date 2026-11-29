@@ -54,6 +54,7 @@ from nekopower.host.worktrees import (
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
+    allow_leaders,
     fake_model,
     make_host,
     scripted_runtime,
@@ -232,6 +233,8 @@ def _host(hosts: list[Any], tmp_path: Path, pick: Any, **kwargs: Any) -> tuple[A
         return False
 
     host.task_agents.families._probe = nowhere
+    # (Asked of the user first, who says yes here: no rule makes a leader by itself.)
+    allow_leaders(host)
     hosts.append(host)
     return host, trees
 

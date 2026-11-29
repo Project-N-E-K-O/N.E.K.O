@@ -32,6 +32,7 @@ from .types import (
     logger,
     LEAD_NAME,
     _NO_PLACE_REASON,
+    _SHUT_DOWN_REASON,
     _STILL_WORKING,
     _Session,
     _Found,
@@ -85,6 +86,79 @@ class DelegationMixin:
             until = asyncio.get_running_loop().time() + GATEWAY_CLEARED_CALL_SECONDS
             self._open_rulings[commission_id] = (detail, decision, until)
         return decision
+
+    async def _ask_for_leader(
+        self, commission_id: str, wanted: Any, still_wanted: Callable[[], bool] | None = None
+    ) -> None:
+        """Ask the user whether a project gets a leader, a rule of the host being met for a commission; then place it.
+
+        No rule gives a project a leader by itself (the owner,
+        2026-11-29): the user is asked each time (``STAFFING``, with
+        nothing to allow it for good), before the commission starts
+        anywhere. It waits for the answer as one that is asked whether
+        another member is to do it does (``_ask_beside``): on record as
+        waiting for the user, at no session, and taken back when it is
+        stopped or the host shuts down. Answered, it is handed over
+        again (``submit``) and placed with what the user said
+        (``Families.place``): a leader is made and it is the leader's,
+        or it goes to a member as in a project that is to have none.
+        What they said is on record with it (``staffing``): declined,
+        nobody is asked about a leader for that project again for a
+        while (``Families.may_ask_for_leader``). Where nobody can be
+        asked, it is placed as declined, and nothing is on record of a
+        refusal.
+        """
+        from nekopower.host.permissions import DENIED_BY_USER, STAFFING
+
+        asking = self._asking_beside[commission_id]
+        derive = False
+        try:
+            decision = await self._permissions.ask_each_time(
+                commission_id,
+                STAFFING,
+                detail={
+                    "tool": "staff", "action": "leader", "title": wanted.project, "project": wanted.project,
+                    "reason": wanted.reason, "by": "host",
+                },
+            )
+            if not asking.withdrawn:
+                derive = bool(decision.allow)
+                if decision.allow or decision.reason == DENIED_BY_USER:
+                    await self._ledger.append_event(
+                        commission_id,
+                        "staffing",
+                        {
+                            "action": "leader", "project": wanted.project, "reason": wanted.reason, "by": "host",
+                            "outcome": "allowed" if decision.allow else "declined",
+                        },
+                    )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - placed as in a project that gets none
+            logger.warning("asking whether the project of commission %s gets a leader failed", commission_id, exc_info=True)
+            derive = False
+        finally:
+            self._asking_beside.pop(commission_id, None)
+        if asking.withdrawn or self._closed:
+            self._candidates.pop(commission_id, None)
+            self._excerpts.pop(commission_id, None)
+            if asking.withdrawn != "stopped":
+                # The host shuts down: it ends with those that were queued, which it was not among.
+                await self._ledger.transition(commission_id, "failed", reason=_SHUT_DOWN_REASON, only_from=("queued", "waiting_user"))
+            return
+        commission = await self._ledger.get(commission_id)
+        if commission is None or commission.status != "queued":
+            # Over meanwhile, some other way.
+            self._candidates.pop(commission_id, None)
+            self._excerpts.pop(commission_id, None)
+            return
+        self._leader_rulings[commission_id] = (derive, wanted)
+        try:
+            await self.submit(
+                commission, candidate_plugin_ids=self._candidates.get(commission_id, ()), still_wanted=still_wanted
+            )
+        finally:
+            self._leader_rulings.pop(commission_id, None)
 
     async def _cb_hand_over(self, session_id: str, payload: dict[str, Any], *, ahead: bool = False) -> dict[str, Any]:
         """Hand the commission a leader is at over to a member of its project (the ``hand_over`` tool).

@@ -38,7 +38,14 @@ import pytest
 from config import nekopower_settings as settings
 from nekopower.host.reports import describe_permission
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
-from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime, wait_until
+from tests.unit.nekopower.host_fakes import (
+    FakeDecisionLLM,
+    allow_leaders,
+    fake_model,
+    make_host,
+    scripted_runtime,
+    wait_until,
+)
 from tests.unit.nekopower.test_host_tree_work import (  # noqa: F401 - the fixtures are used by name
     CHECK,
     FIRST,
@@ -946,6 +953,7 @@ async def _real_shop(hosts: list[Any], tmp_path: Path, project: Path, pick: Any)
         tmp_path, None, runtime_factory=scripted_runtime(pick), task_agent_model=fake_model, decision_llm=FakeDecisionLLM()
     )
     hosts.append(host)
+    allow_leaders(host)
     await host.space.touch_project("Shop site", workdir=str(project))
 
     async def probe(directory: str) -> bool:

@@ -146,6 +146,9 @@ def _wording(question: dict[str, Any]) -> str:
         # question says what a plugin may do, around the whole command.
         if adds_plugin(str(detail.get("command") or "")):
             return "dsh_plugin_add"
+    if category == "staffing":
+        # A change to who works on a project, by what is to be changed (``permissions.STAFFING``).
+        return f"staffing_{detail.get('action')}"
     if category == "open_session":
         # A team of several, or one that changes files in a git worktree of its own:
         # said as that, with what becomes of what they change.
