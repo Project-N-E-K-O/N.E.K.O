@@ -3255,3 +3255,16 @@ for(const independent of [false,true])test(`clear emotion retires queued/retry e
  const queued={index:2,options},retry={index:2,options,at:250};m._reviewedQueued=queued;m._reviewedRetry=retry;
  m.clearEmotion({render:false});assert.equal(m._reviewedQueued,independent?queued:null);assert.equal(m._reviewedRetry,independent?retry:null);
 });
+
+for(const scenario of ['ordinary','held','paused','speaking','empty'])test(`clearing emotion preserves the full independent action handoff (${scenario})`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.container={classList:{contains(){return false}},style:{display:'block'}};
+ m.requestReviewedState(2,{force:true,emotion:'happy',...(scenario==='held'?{returnToDefaultAfterMs:0}:{})});await flushReviewed();
+ if(scenario!=='empty')m.playLayeredAnimation(5);const queued=m._reviewedQueued;
+ if(scenario==='paused')m.pauseRendering();if(scenario==='speaking'){delete m.syncLayeredSpeechSlot;m.isSpeaking=true;m.layeredMetadata.state_catalog[3].name='talking';}
+ m.clearEmotion();if(scenario==='paused')m.resumeRendering();
+ if(scenario!=='empty')assert.equal(m._reviewedQueued,queued);
+ f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();
+ assert.equal(m.layeredStateIndex,scenario==='empty'?0:4);assert.equal(m.currentEmotion,null);
+ if(scenario!=='empty'){f.advance(6000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(6000);await flushReviewed();assert.equal(m.layeredStateIndex,0);}
+});

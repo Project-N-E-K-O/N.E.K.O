@@ -5541,6 +5541,8 @@
                         this._reviewedClearEmotionMetadata = this.layeredMetadata;
                         return true;
                     }
+                    // Accepted independent work owns the next handoff; do not replace it with idle.
+                    if (this._reviewedQueued) return true;
                     if (this.isSpeaking) {
                         const idle = this.reviewedChooseIdle();
                         const speech = this.syncLayeredSpeechSlot();
