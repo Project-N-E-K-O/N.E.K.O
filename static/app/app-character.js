@@ -11,6 +11,14 @@
 
     const mod = {};
     const S = window.appState;
+
+    const notifySettledSwitch = () => {
+        // A queued replay starts in an earlier microtask. If it did not take
+        // ownership, tell interested boot code the renderer is now stable.
+        Promise.resolve().then(() => {
+            if (!S.isSwitchingCatgirl) window.dispatchEvent(new Event('neko-character-switch-settled'));
+        });
+    };
     // const C = window.appConst;  // available if needed
 
     // ======================================================================
@@ -798,6 +806,7 @@
                 } else if (pendingAlreadySatisfied) {
                     console.log('[character switch] watchdog target already satisfied; skip duplicate replay:', newCatgirl);
                 }
+                notifySettledSwitch();
                 if (!switchAlreadyCompleted) {
                     try {
                         showStatusToast((window.t && window.t('app.switchCatgirlWatchdog')) || '上次切换似乎卡住了，请再点一次切换', 5000);
@@ -2435,6 +2444,7 @@
                 } else if (pendingAlreadySatisfied) {
                     console.log('[character switch] latest target already satisfied; skip duplicate replay:', newCatgirl);
                 }
+                notifySettledSwitch();
                 // window._currentCatgirlSwitchId 故意不清——它是 VRM applyLighting retry loop
                 // 的 ownership token（line 794-800 用 Symbol() 标识 attempt，retry 比对
                 // !== currentSwitchId 自我退出）。retry 是 setTimeout 链，可能跨 finally 还在跑；

@@ -4803,10 +4803,11 @@ for(const desired of ['https://cdn.example.test/null-island.vrm','https://cdn.ex
     assert.equal(w.vrmManager.currentModel.url,desired);
 });
 
-test('unavailable A MMD preferences cannot inherit reused B physics', {timeout:5000}, async()=>{
+for (const quality of ['medium', 'low']) test('unavailable A MMD preferences cannot inherit reused B physics at ' + quality, {timeout:5000}, async()=>{
     const h=harness(),w=h.window,started=deferred(),page=deferred(),idle=deferred(),resume=deferred(), observed=[];
     const a='/static/mmd/A/A.pmx',b='/static/mmd/B/B.pmx',cfgA=desktopAvatarConfig('A','mmd',0,a);
     let retained;
+    w.renderQuality = quality;
     const startup=startDesktopAvatarBootstrap(h,undefined,async u=>{
         if(String(u).startsWith('/api/config/page_config')){started.resolve();await page.promise;return{ok:true,json:async()=>cfgA};}
         if(u==='/api/characters')return{ok:true,json:async()=>({'猫娘':{A:{...cfgA,mmd:a},B:{model_type:'mmd',mmd:b,mmd_idle_animation:'/B.vmd'}}})};
@@ -4814,7 +4815,7 @@ test('unavailable A MMD preferences cannot inherit reused B physics', {timeout:5
         return{ok:true,json:async()=>({})};
     },false,{async mmdLoadModel({manager,loads}){
         if(loads.length===1){
-            retained=manager;manager.enablePhysics=false;manager.physicsStrength=0.4;
+            retained=manager;manager.enablePhysics = quality === 'low'; manager.physicsStrength = 0.4;
             manager.loadAnimation=async()=>{idle.resolve();await resume.promise;};
             manager.playAnimation=()=>{};
         } else observed.push([manager===retained,manager.enablePhysics,manager.physicsStrength]);
@@ -4830,8 +4831,51 @@ test('unavailable A MMD preferences cannot inherit reused B physics', {timeout:5
     try{assert.equal(await startup.ready,true);await startup.vrmBoot;await new Promise(setImmediate);}
     finally{resume.resolve();assert.equal(await switching,false);}
     assert.deepEqual(startup.loads,[b,a]);
-    assert.deepEqual(observed,[[true,true,1]],'fresh A should use constructor-equivalent physics despite reusing WebGL');
+    assert.deepEqual(observed,[[true, quality !== 'low', 1]], 'A should use quality defaults despite reusing B’s WebGL manager');
 });
+
+for (const [quality, saved, expected] of [
+    ['low', null, [false, 1]],
+    ['high', null, [true, 1]],
+    ['low', { strength: 0.6 }, [false, 0.6]],
+    ['low', { enabled: true }, [true, 1]],
+    ['medium', { enabled: false }, [false, 1]],
+]) {
+    test(`cold MMD startup preserves quality defaults and saved physics: ${quality}/${JSON.stringify(saved)}`, {timeout:2000}, async () => {
+        const h = harness(), w = h.window, observed = [], configReply = deferred();
+        const path = '/static/mmd/A/A.pmx';
+        w.renderQuality = quality;
+        const startup = startDesktopAvatarBootstrap(h, undefined, async url => {
+            if (String(url).startsWith('/api/config/page_config')) {
+                await configReply.promise;
+                return { ok: true, json: async () => desktopAvatarConfig('A', 'mmd', 83, path) };
+            }
+            if (String(url).endsWith('/A/mmd_settings')) {
+                return saved ? { ok: true, json: async () => ({ success: true, settings: { physics: saved } }) }
+                    : { ok: false, status: 503 };
+            }
+            return { ok: true, json: async () => ({}) };
+        }, false, {
+            mmdInit({ manager }) {
+                manager.enablePhysics = quality !== 'low';
+                manager.physicsStrength = 1;
+                manager.applySettings = () => {};
+            },
+            async mmdLoadModel({ manager }) {
+                observed.push([manager.enablePhysics, manager.physicsStrength]);
+            },
+        });
+        w.location = { pathname: '/', search: '', href: 'https://example.test/' };
+        w.__NEKO_MULTI_WINDOW__ = false;
+        Object.assign(w.lanlan_config, {lanlan_name:'', model_type:'', live3d_sub_type:''});
+        configReply.resolve();
+        assert.equal(await startup.ready, true);
+        await startup.vrmBoot;
+        await new Promise(setImmediate);
+        assert.deepEqual(startup.loads, [path]);
+        assert.deepEqual(observed, [expected], 'physics settings must be correct before model load and warmup');
+    });
+}
 
 test('successful MMD switch keeps ownership for late texture callbacks until replacement', async () => {
     const h = setupReviewWindow('/'), w = h.window, owners = [];
@@ -4859,4 +4903,137 @@ test('successful MMD switch keeps ownership for late texture callbacks until rep
     assert.equal(await w.handleCatgirlSwitch('B', 'A', {switchRevision:84}), true);
     assert.equal(owners[0](), false, 'committed B replaced A');
     assert.equal(owners[1](), true);
+});
+
+for (const replaceBeforeAmmo of [false, true]) {
+    test('retired MMD warmup cannot attach or touch a replacement: ' + replaceBeforeAmmo, { timeout: 2500 }, async () => {
+        const h = setupReviewWindow('/'), w = h.window;
+        h.context.console.debug = () => {};
+        h.context.requestAnimationFrame = () => 0;
+        h.context.document.querySelector = () => null;
+        w.THREE = { LoadingManager: class {} };
+        h.load('static/mmd/mmd-core.js');
+        h.load('static/mmd/mmd-manager.js');
+        const manager = new w.MMDManager(), pending = deferred(), resume = deferred();
+        const attached = new Set(), added = [], released = [], binds = [], steps = [];
+        const model = name => ({
+            mesh: { name, updateMatrixWorld() {}, geometry: { dispose() { released.push(name); } } },
+            setPhysics() { binds.push(name); this.physics = { dispose() {} }; },
+            update() { steps.push(name); }
+        });
+        manager.renderer = {};
+        manager._shouldRender = true;
+        manager.scene = {
+            add(mesh) { attached.add(mesh); added.push(mesh.name); },
+            remove(mesh) { attached.delete(mesh); }
+        };
+        const old = model('old'), winner = model('winner');
+        manager.core._getMMDModule = async () => ({
+            MMDLoader: class { load(path, done) { queueMicrotask(() => done(path.endsWith('old.pmx') ? old : winner)); } }
+        });
+        manager.core._getPhysicsModule = async () => ({
+            initAmmo: async () => { pending.resolve(); await resume.promise; },
+            MMDAmmoPhysics: class {}
+        });
+        manager.core._postProcessMaterials = () => {};
+        manager.core._logMaterialDiagnostics = () => {};
+        manager.core._buildModelInfo = mmd => ({ name: mmd.mesh.name });
+        manager.core._restoreUserPreferences = async () => {};
+        let owner = true;
+        const loading = manager.loadModel('/static/mmd/old.pmx', { ownsLoad: () => owner, embed: true });
+        await pending.promise;
+        owner = false;
+        if (replaceBeforeAmmo) {
+            manager.enablePhysics = false;
+            await manager.loadModel('/static/mmd/winner.pmx', { embed: true });
+        }
+        resume.resolve();
+        assert.equal(await loading, null);
+        assert.deepEqual(added, replaceBeforeAmmo ? ['winner'] : [], 'never mount a PMX waiting to survive warmup');
+        assert.deepEqual(binds, [], 'the retired model must not bind a physics world after Ammo returns');
+        assert.deepEqual(steps, [], 'no warmup step may run for a retired load');
+        assert.deepEqual(released, ['old'], 'dispose only the retired model exactly once');
+        assert.equal(manager.currentModel, replaceBeforeAmmo ? winner : null);
+        assert.deepEqual([...attached], replaceBeforeAmmo ? [winner.mesh] : []);
+    });
+}
+
+for (const terminal of ['rollback', 'watchdog', 'commit']) test('accepted MMD refresh across a 46-second queued wait: ' + terminal, { timeout: 5000 }, async () => {
+    const h = setupReviewWindow('/'), w = h.window;
+    const pageHeld = deferred(), prefsEntered = deferred(), prefsHeld = deferred();
+    const bEnter = deferred(), bReply = deferred(), cEnter = deferred(), cReply = deferred();
+    const old = '/static/mmd/A-old.pmx', accepted = '/static/mmd/A-accepted.pmx', newer = '/static/mmd/C.pmx';
+    const role = (name, path, rev) => ({
+        ...desktopAvatarConfig(name, 'mmd', rev, path), mmd: path,
+        _reserved: { character_uid: { A: UID_A, B: UID_B, C: 'c'.repeat(32) }[name] }
+    });
+    let clock = 100000, roleFetches = 0, holdRefresh = false, heldRoles = false;
+    h.context.Date = class extends Date { static now() { return clock; } };
+    const started = startDesktopAvatarBootstrap(h, null, async url => {
+        if (String(url).startsWith('/api/config/page_config')) {
+            await pageHeld.promise;
+            return { ok: true, json: async () => role('A', accepted, 83) };
+        }
+        if (url === '/api/characters') {
+            if (heldRoles && ++roleFetches <= 2) {
+                (roleFetches === 1 ? bEnter : cEnter).resolve();
+                await (roleFetches === 1 ? bReply : cReply).promise;
+                if (roleFetches === 1 || terminal !== 'commit') return { ok: false, status: 503 };
+            }
+            return { ok: true, json: async () => ({'猫娘': {
+                A: role('A', old, 83), B: role('B','/static/mmd/B.pmx',84), C: role('C',newer,85)
+            }}) };
+        }
+        if (String(url).endsWith('/A/mmd_settings') && holdRefresh) {
+            holdRefresh = false;
+            prefsEntered.resolve();
+            await prefsHeld.promise;
+        }
+        return { ok: true, json: async () => ({success: false}) };
+    });
+    w.location = {pathname:'/',search:'',href:'https://example.test/'};
+    w.__NEKO_MULTI_WINDOW__ = false;
+    Object.assign(w.lanlan_config, {lanlan_name:'',model_type:'',live3d_sub_type:''});
+    assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision:83}), true);
+    holdRefresh = true;
+    pageHeld.resolve();
+    assert.equal(await started.ready, true);
+    await prefsEntered.promise;
+    heldRoles = true;
+    const b = w.handleCatgirlSwitch('B','A',{switchRevision:84});
+    await bEnter.promise;
+    const c = w.handleCatgirlSwitch('C','B',{switchRevision:85});
+    prefsHeld.resolve();
+    const settlements = async () => {
+        await new Promise(setImmediate);
+        for (const [id, timer] of [...h.timers.entries()]) {
+            if (timer.delay !== 50) continue;
+            h.timers.delete(id);
+            timer.callback();
+        }
+        await new Promise(setImmediate);
+    };
+    await settlements();
+    assert.ok([...h.timers.values()].some(t => t.delay === 50), 'boot is waiting for a real in-flight switch');
+    clock += 44000;
+    bReply.resolve();
+    assert.equal(await b,false);
+    await cEnter.promise;
+    assert.equal(await c,false, 'the third role queued during the second role is replayed separately');
+    assert.equal(w.appState.isSwitchingCatgirl, true, 'the queued attempt is now active');
+    assert.equal(w.appState._currentSwitchAttemptId, 3);
+    clock += 3000;
+    await settlements();
+    assert.deepEqual(started.loads,[old], 'the old refresh did not steal the provisional C renderer');
+    if (terminal === 'watchdog') {
+        clock += 42000;
+        await advanceModelBootTimer(h, 45000);
+    }
+    cReply.resolve();
+    for (let i = 0; i < 8; i++) await settlements();
+    const tookOver = terminal === 'commit';
+    assert.equal(w.lanlan_config.lanlan_name, tookOver ? 'C' : 'A');
+    assert.deepEqual(started.loads, [old, tookOver ? newer : accepted],
+        'resume accepted A after failed/expired C, but never after a real C commit');
+    assert.equal(w.mmdManager.currentModel.url, tookOver ? newer : accepted);
 });

@@ -546,6 +546,18 @@ async function autoInitMMDOnMainPage() {
         while (window.appState?.isSwitchingCatgirl && Date.now() < deadline) {
             await new Promise(resolve => setTimeout(resolve, 50));
         }
+        if (window.appState?.isSwitchingCatgirl && refreshAttempt != null) {
+            // Two valid switches can span this startup wait. Retry only the
+            // same accepted asset, and only after the entire switch chain settles.
+            const resumeRefresh = () => {
+                window.removeEventListener('neko-character-switch-settled', resumeRefresh);
+                if (currentStillTargetsMmd() && currentMmdPath() === startupMmdPath
+                    && window.appCharacter?.committedPageModelAttempt?.() === refreshAttempt) {
+                    scheduleCurrentMmdRecovery();
+                }
+            };
+            window.addEventListener('neko-character-switch-settled', resumeRefresh, { once: true });
+        }
         const owns = stillOwnsStartup();
         if (!owns && currentStillTargetsMmd()) {
             const activeManager = window.mmdManager;
@@ -649,10 +661,10 @@ async function autoInitMMDOnMainPage() {
             while (!stillOwnsStartup()) {
                 if (!await ownsStartupAfterSwitchSettlement()) return;
             }
-            // Apply this role's settings before warmup. A reused manager must not inherit
-            // the previous role's physics when settings are absent (constructor defaults).
+            // Fall back to the active quality preset, not the previous role's settings.
+            // An explicit per-role override still wins before any physics warmup.
             const physics = savedSettings?.physics;
-            manager.enablePhysics = physics?.enabled == null ? true : !!physics.enabled;
+            manager.enablePhysics = physics?.enabled == null ? window.renderQuality !== 'low' : !!physics.enabled;
             manager.physicsStrength = physics?.strength == null ? 1.0 : Math.max(0.1, Math.min(2.0, physics.strength));
             const loading = manager.loadModel(resolvedPath, { loadingSessionId });
             loadToken = manager._activeLoadToken;
