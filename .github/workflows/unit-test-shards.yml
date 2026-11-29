@@ -22,13 +22,21 @@ jobs:
     strategy:
       fail-fast: false
       matrix:
+        # --max-worker-restart 0 on the two xdist lanes, as in unit-tests.yml:
+        # Windows has only pytest-timeout's thread method, which ends the
+        # worker; without the flag xdist re-queues the timed-out test with the
+        # rest of its file and it can hang for another 300 s on every
+        # replacement worker. With 0 the first crash ends the run red: a crash
+        # while running a test is reported as a failure (exit 1), and a crash
+        # before the worker reported its collection is turned from exit 0/5
+        # into 1 by tests/xdist_crash_guard.py (loaded by tests/conftest.py).
         include:
           - name: unit-fast
             marker: unit_fast
-            pytest_args: "-n auto --dist loadfile"
+            pytest_args: "-n auto --dist loadfile --max-worker-restart 0"
           - name: runtime
             marker: runtime
-            pytest_args: "-n 2 --dist loadfile"
+            pytest_args: "-n 2 --dist loadfile --max-worker-restart 0"
           - name: integration-serial
             marker: integration_serial
             pytest_args: "-n 0"
@@ -55,6 +63,11 @@ jobs:
         run: |
           uv pip install pyclipper==1.4.0
           uv pip install kaldi-native-fbank==1.22.3
+
+      - name: Warm tiktoken cache (o200k_base)
+        timeout-minutes: 5
+        shell: pwsh
+        run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
 
       - name: Prepare isolated pytest temp directory
         shell: pwsh

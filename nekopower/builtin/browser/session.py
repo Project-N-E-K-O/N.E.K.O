@@ -135,9 +135,9 @@ class _DialogOpened(Exception):
 class PageClosed(BrowserError):
     """The page an action was meant for is no longer open."""
 
-    def __init__(self) -> None:
+    def __init__(self, tool_prefix: str = "browser_") -> None:
         super().__init__(
-            "That page is no longer open (it was closed, or it crashed). Call browser_list_pages to see the open pages."
+            f"That page is no longer open (it was closed, or it crashed). Call {tool_prefix}list_pages to see the open pages."
         )
 
 
@@ -530,9 +530,13 @@ class BrowserSession:
         settings: BrowserSettingsStore | None = None,
         fallback_endpoint: FallbackEndpoint | None = None,
         own_ports: Callable[[], Iterable[int]] | None = None,
+        headless_only: bool = False,
+        tool_prefix: str | None = None,
     ) -> None:
         self._settings = settings or BrowserSettingsStore()
         self._fallback_endpoint = fallback_endpoint
+        self._headless_only = bool(headless_only)
+        self._tool_prefix = tool_prefix if tool_prefix is not None else ("headless_" if self._headless_only else "browser_")
         # Returns the ports this application's own services listen on. The
         # browser is kept from reaching them: see ``_keep_from_own_ports``.
         self._own_ports = own_ports
@@ -665,12 +669,16 @@ class BrowserSession:
         await self._settle_abandoned()
         await self._drop_connection(preserve_ownership=self._browser is not None)
         settings = await asyncio.to_thread(self._settings.load)
-        attach = settings.mode == MODE_ATTACH
+        attach = settings.mode == MODE_ATTACH and not self._headless_only
         attach_browsers: list[launcher.RunningBrowser] = []
         try:
             install = await asyncio.to_thread(launcher.pick_browser, settings.executable)
         except launcher.NoBrowserError as exc:
-            endpoint = await self._fallback_endpoint() if self._fallback_endpoint is not None else None
+            endpoint = (
+                await self._fallback_endpoint()
+                if (self._fallback_endpoint is not None and not self._headless_only)
+                else None
+            )
             if not endpoint:
                 raise BrowserError(
                     f"There is no usable browser: {exc}. Install one (Chrome or Edge, for instance) and try again."
@@ -679,7 +687,10 @@ class BrowserSession:
         else:
             try:
                 if attach:
-                    own_profile = str(await asyncio.to_thread(self._settings.profile_dir))
+                    own_profiles = (
+                        str(await asyncio.to_thread(self._settings.profile_dir)),
+                        str(await asyncio.to_thread(self._settings.headless_profile_dir)),
+                    )
                     candidates = await asyncio.to_thread(
                         launcher.attach_candidates, install, executable=settings.executable
                     )
@@ -687,7 +698,7 @@ class BrowserSession:
                     for candidate in candidates:
                         try:
                             attach_browsers.extend(
-                                await launcher.attach_endpoints(candidate, exclude_user_data_dir=own_profile)
+                                await launcher.attach_endpoints(candidate, exclude_user_data_dir=own_profiles)
                             )
                         except launcher.BrowserStartError as exc:
                             last_attach_error = exc
@@ -702,10 +713,12 @@ class BrowserSession:
                         ) from last_attach_error
                     browser = attach_browsers[0]
                 else:
-                    profile = await asyncio.to_thread(self._settings.profile_dir)
+                    profile = await asyncio.to_thread(
+                        self._settings.profile_dir, headless_only=self._headless_only
+                    )
                     # Without a display a window cannot be shown; the browser
                     # is then started without one whatever the settings say.
-                    headless = settings.headless or not launcher.display_available()
+                    headless = True if self._headless_only else (settings.headless or not launcher.display_available())
                     stop = threading.Event()
                     self._starting_stop = stop
                     starting = asyncio.ensure_future(
@@ -1484,6 +1497,8 @@ class BrowserSession:
         that is not listed as a page still is one: the window it is in is
         there for the user.
         """
+        if self._headless_only:
+            return False
         browser = self._browser
         return (
             browser is not None
@@ -1506,6 +1521,8 @@ class BrowserSession:
         could not be determined, after the user closed every window, or once
         closing has begun.
         """
+        if self._headless_only:
+            return False
         browser = self._browser
         return (
             self._ready
@@ -1532,6 +1549,8 @@ class BrowserSession:
         Not one this process is closing or has closed, nor one without a
         window (nobody can have closed that by hand), nor the user's own.
         """
+        if self._headless_only:
+            return False
         if self._closed_by_user_noted:
             return True
         browser = self._browser
@@ -2007,10 +2026,10 @@ class BrowserSession:
             if self.pages(owner):
                 raise BrowserError(
                     "The tab this work was done in is closed, and the tabs that are left are the user's own. "
-                    "Open a tab with browser_new_page; select one of theirs with browser_select_page only "
-                    "when the task is about that very tab."
+                    f"Open a tab with {self._tool_prefix}new_page; select one of theirs with "
+                    f"{self._tool_prefix}select_page only when the task is about that very tab."
                 )
-            raise BrowserError("The browser has no open page. Open one with browser_new_page.")
+            raise BrowserError(f"The browser has no open page. Open one with {self._tool_prefix}new_page.")
         return page
 
     def page_by_id(self, page_id: Any, *, owner: str | None = None) -> Page:
@@ -2019,10 +2038,10 @@ class BrowserSession:
                 if owner is not None and page.owner not in (None, owner):
                     raise BrowserError(
                         f"Page {page_id} is currently in use by another task. "
-                        "Call browser_list_pages to see your available pages."
+                        f"Call {self._tool_prefix}list_pages to see your available pages."
                     )
                 return page
-        raise BrowserError(f"There is no page {page_id}. Call browser_list_pages to see the open pages.")
+        raise BrowserError(f"There is no page {page_id}. Call {self._tool_prefix}list_pages to see the open pages.")
 
     async def _attached(self, page: Page) -> str:
         """Return the session of a page, attaching to it and setting it up on first use."""
@@ -2053,7 +2072,7 @@ class BrowserSession:
                     raise BrowserError(
                         "This page was open before the browser was connected to, and it could not be kept from "
                         "this application's own services, so it is not worked on. Open the address in a new tab "
-                        "with browser_new_page instead."
+                        f"with {self._tool_prefix}new_page instead."
                     ) from exc
                 logger.warning("a page cannot be kept from this application's own ports", exc_info=True)
         try:
@@ -2086,7 +2105,7 @@ class BrowserSession:
         if session_id is None or session_id == page.session_id:
             return await self._send(page, method, params, timeout=timeout)
         if not self.is_open(page):
-            raise PageClosed()
+            raise PageClosed(self._tool_prefix)
         if session_id not in page.child_sessions.values():
             raise CdpError(method, SESSION_GONE_CODE, "Cross-process frame session is no longer attached.")
         try:
@@ -2099,13 +2118,13 @@ class BrowserSession:
             raise BrowserError(f"The page did not respond ({exc}). It may be busy or frozen; try reloading it.") from exc
         except CdpError as exc:
             if not self.is_open(page):
-                raise PageClosed() from exc
+                raise PageClosed(self._tool_prefix) from exc
             raise
 
     async def _send(self, page: Page, method: str, params: dict[str, Any] | None = None, *, timeout: float = 30.0) -> dict[str, Any]:
         """Send a command to a page. ``PageClosed`` when the page is gone, before or while it is sent."""
         if not self.is_open(page):
-            raise PageClosed()
+            raise PageClosed(self._tool_prefix)
         try:
             session_id = await self._attached(page)
         except CdpError as exc:
@@ -2114,7 +2133,7 @@ class BrowserSession:
             # A page on the list that cannot be attached to has closed, and
             # the news of it has not arrived yet.
             self._forget_page(page.target_id)
-            raise PageClosed() from exc
+            raise PageClosed(self._tool_prefix) from exc
         try:
             return await self._require_connection().send(method, params, session_id=session_id, timeout=timeout)
         except CdpClosed as exc:
@@ -2125,7 +2144,7 @@ class BrowserSession:
             raise BrowserError(f"The page did not respond ({exc}). It may be busy or frozen; try reloading it.") from exc
         except CdpError as exc:
             if exc.code == SESSION_GONE_CODE or not self.is_open(page):
-                raise PageClosed() from exc
+                raise PageClosed(self._tool_prefix) from exc
             raise
 
     async def _answer_unless_dialog(
@@ -2221,7 +2240,7 @@ class BrowserSession:
             )
         else:
             said = f"The page opened {kind} dialog; it has no text of its own."
-        return f"# Open dialog\n{said}\nCall browser_handle_dialog to handle it before continuing."
+        return f"# Open dialog\n{said}\nCall {self._tool_prefix}handle_dialog to handle it before continuing."
 
     def require_no_dialog(self, page: Page) -> None:
         if page.dialog is not None:
@@ -2245,13 +2264,15 @@ class BrowserSession:
         connection = self._require_connection()
         async with self._tab_alloc_lock:
             if not self._can_create_tabs:
-                raise BrowserError("This browser cannot open new tabs. Use browser_navigate_page on the current page instead.")
+                raise BrowserError(
+                    f"This browser cannot open new tabs. Use {self._tool_prefix}navigate_page on the current page instead."
+                )
             try:
                 created = await connection.send("Target.createTarget", {"url": "about:blank", "background": bool(background)})
             except CdpError as exc:
                 self._can_create_tabs = False
                 raise BrowserError(
-                    "This browser cannot open new tabs. Use browser_navigate_page on the current page instead."
+                    f"This browser cannot open new tabs. Use {self._tool_prefix}navigate_page on the current page instead."
                 ) from exc
             target_id = str(created.get("targetId") or "")
             self._note_target({"targetId": target_id, "type": "page", "url": "about:blank"}, own=True, owner=owner)
@@ -2395,7 +2416,7 @@ class BrowserSession:
         budget, unlisted = [MAX_IFRAMES], [0]
         await self._attach_frames(page, root, verbose, depth=0, budget=budget, unlisted=unlisted)
         if page.main_frame_id != pre_main_frame or page.frame_loaders.get(pre_main_frame, "") != pre_main_loader:
-            raise BrowserError("The page navigated while taking a snapshot. Call browser_take_snapshot again.")
+            raise BrowserError(f"The page navigated while taking a snapshot. Call {self._tool_prefix}take_snapshot again.")
         tree = await asyncio.to_thread(
             serialize_tree,
             root,
@@ -2409,7 +2430,7 @@ class BrowserSession:
         self._next_snapshot_id += 1
         by_uid = await asyncio.to_thread(assign_uids, tree, snapshot_id, page.known_uids)
         if page.main_frame_id != pre_main_frame or page.frame_loaders.get(pre_main_frame, "") != pre_main_loader:
-            raise BrowserError("The page navigated while taking a snapshot. Call browser_take_snapshot again.")
+            raise BrowserError(f"The page navigated while taking a snapshot. Call {self._tool_prefix}take_snapshot again.")
         page.snapshot = Snapshot(
             snapshot_id=snapshot_id, root=tree, verbose=verbose, by_uid=by_uid, unlisted_frames=unlisted[0]
         )
@@ -2569,16 +2590,16 @@ class BrowserSession:
         its element is gone; nothing is ever acted on from an older state.
         """
         if page.snapshot is None:
-            raise BrowserError(f"No snapshot found for page {page.id}. Use browser_take_snapshot to capture one.")
+            raise BrowserError(f"No snapshot found for page {page.id}. Use {self._tool_prefix}take_snapshot to capture one.")
         node = page.snapshot.by_uid.get(str(uid))
         if node is None or node.backend_node_id is None:
             raise BrowserError(
                 f'Element uid "{uid}" not found on page {page.id}. Use a uid of the latest snapshot; '
-                "take a new one with browser_take_snapshot."
+                f"take a new one with {self._tool_prefix}take_snapshot."
             )
         gone = BrowserError(
             f"Element with uid {uid} no longer exists on the page. The page has changed; take a new snapshot "
-            "with browser_take_snapshot and use a uid from it."
+            f"with {self._tool_prefix}take_snapshot and use a uid from it."
         )
         if page.frame_loaders.get(node.frame_id) != node.loader_id:
             raise gone
@@ -3385,6 +3406,9 @@ class BrowserSession:
 
     async def refresh_window(self, owner: str | None = None) -> dict[str, Any] | None:
         """Find out where the window of the selected page is on the screen; for the banner."""
+        if self._headless_only:
+            self._window = None
+            return None
         connection = self._connection
         page = self.current(owner)
         if connection is None or connection.closed or page is None:

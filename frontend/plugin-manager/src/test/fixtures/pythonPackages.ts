@@ -5,8 +5,8 @@ import type {
   PythonPackagesSnapshot,
   PythonPackagesTask,
   PythonRequirement,
-  ToolRuntimeStatus,
 } from '@/api/projectPythonPackages'
+import type { ToolRuntimeStatus } from '@/api/pluginToolRuntime'
 
 export function pythonRequirement(
   name: string,

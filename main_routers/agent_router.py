@@ -144,6 +144,7 @@ _AGENT_OFF_FLAGS = {
     "agent_enabled": False,
     "computer_use_enabled": False,
     "browser_use_enabled": False,
+    "headless_browser_enabled": False,
     "user_plugin_enabled": False,
 }
 
@@ -396,6 +397,8 @@ async def update_agent_flags(request: Request):
                 forward_payload['computer_use_enabled'] = bool(flags['computer_use_enabled'])
             if 'browser_use_enabled' in flags:
                 forward_payload['browser_use_enabled'] = bool(flags['browser_use_enabled'])
+            if 'headless_browser_enabled' in flags:
+                forward_payload['headless_browser_enabled'] = bool(flags['headless_browser_enabled'])
             # Forward user_plugin_enabled as well so agent_server receives UI toggles
             if 'user_plugin_enabled' in flags:
                 forward_payload['user_plugin_enabled'] = bool(flags['user_plugin_enabled'])
@@ -410,6 +413,7 @@ async def update_agent_flags(request: Request):
                 'agent_enabled': False,
                 'computer_use_enabled': False,
                 'browser_use_enabled': False,
+                'headless_browser_enabled': False,
                 'user_plugin_enabled': False,
             }
             mgr.update_agent_flags(off)
@@ -500,11 +504,12 @@ async def post_agent_command(request: Request):
                     "agent_enabled": False,
                     "computer_use_enabled": False,
                     "browser_use_enabled": False,
+                    "headless_browser_enabled": False,
                     "user_plugin_enabled": False,
                 })
         elif mgr and command == "set_flag":
             key = data.get("key")
-            if key in {"computer_use_enabled", "browser_use_enabled", "user_plugin_enabled"}:
+            if key in {"computer_use_enabled", "browser_use_enabled", "headless_browser_enabled", "user_plugin_enabled"}:
                 write({key: bool(data.get("value"))})
 
         from utils.internal_http_client import InternalServiceSigningError
@@ -623,16 +628,25 @@ async def proxy_up_availability():
         return JSONResponse({"ready": False, "reasons": [f"proxy error: {e}"]}, status_code=502)
 
 
-@router.get('/browser_use/availability')
-async def proxy_browser_availability():
+async def _proxy_browser_availability(upstream_path: str):
     try:
         client = _get_http_client()
-        r = await client.get(f"{TOOL_SERVER_BASE}/browser_use/availability", timeout=1.5)
+        r = await client.get(f"{TOOL_SERVER_BASE}{upstream_path}", timeout=1.5)
         if not r.is_success:
             return JSONResponse({"ready": False, "reasons": [f"tool_server responded {r.status_code}"]}, status_code=502)
         return r.json()
     except Exception as e:
         return JSONResponse({"ready": False, "reasons": [f"proxy error: {e}"]}, status_code=502)
+
+
+@router.get('/browser_use/availability')
+async def proxy_browser_availability():
+    return await _proxy_browser_availability('/browser_use/availability')
+
+
+@router.get('/headless_browser/availability')
+async def proxy_headless_browser_availability():
+    return await _proxy_browser_availability('/headless_browser/availability')
 
 
 

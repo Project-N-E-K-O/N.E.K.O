@@ -120,6 +120,7 @@ from .api_routes import (  # noqa: F401
     computer_use_availability,
     get_agent_flags,
     get_agent_state,
+    headless_browser_availability,
     list_tasks,
     notify_config_changed,
     set_agent_flags,

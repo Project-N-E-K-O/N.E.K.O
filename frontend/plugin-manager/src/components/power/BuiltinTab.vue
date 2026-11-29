@@ -103,21 +103,42 @@
               <el-option v-for="found in browser.browsers" :key="found.executable" :value="found.executable" :label="found.name" />
             </el-select>
           </div>
-          <div class="row">
+          <div v-if="browser.settings.headless" class="row">
             <div class="label">
-              {{ t('power.runtime.builtin.headless') }}
-              <small>{{ t('power.runtime.builtin.headlessHint') }}</small>
+              {{ t('power.runtime.builtin.headlessLegacy') }}
+              <small>{{ t('power.runtime.builtin.headlessLegacyHint') }}</small>
             </div>
             <el-switch
               :model-value="browser.settings.headless"
               :disabled="saving"
-              :aria-label="t('power.runtime.builtin.headless')"
+              :aria-label="t('power.runtime.builtin.headlessLegacy')"
               data-testid="browser-headless"
               @change="(value: string | number | boolean) => save({ headless: value === true })"
             />
           </div>
           <p class="muted">{{ t('power.runtime.builtin.changeNote') }}</p>
         </template>
+      </section>
+
+      <section class="panel">
+        <h2>{{ t('power.runtime.builtin.headlessBrowser') }}</h2>
+        <div class="row">
+          <div class="label">
+            {{ t('power.runtime.builtin.headlessBrowserSwitch') }}
+            <small>{{ t('power.runtime.builtin.headlessBrowserHint') }}</small>
+            <small v-if="reasonOf('headless_browser')" class="warn" data-testid="headless-browser-reason">
+              {{ t('power.runtime.builtin.notReady', { reason: reasonOf('headless_browser') }) }}
+            </small>
+          </div>
+          <el-switch
+            :model-value="!!switches.flags.headless_browser_enabled"
+            :loading="switching === 'headless_browser_enabled'"
+            :disabled="switching !== ''"
+            :aria-label="t('power.runtime.builtin.headlessBrowserSwitch')"
+            data-testid="switch-headless-browser"
+            @change="(value: string | number | boolean) => flip('headless_browser_enabled', value === true)"
+          />
+        </div>
       </section>
 
       <!-- Not a capability, and not held by the switch for all of it: whether the main page shows the task HUD. -->
@@ -158,7 +179,7 @@ const saving = ref(false)
 const error = ref('')
 
 /** Why a capability that is switched on cannot be used right now, or '' when it can or is off. */
-function reasonOf(capability: 'computer_use' | 'browser_use'): string {
+function reasonOf(capability: 'computer_use' | 'browser_use' | 'headless_browser'): string {
   const now = switches.value
   if (!now?.flags[`${capability}_enabled`]) return ''
   const state = now.capabilities[capability]

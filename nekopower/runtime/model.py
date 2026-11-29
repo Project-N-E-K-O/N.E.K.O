@@ -652,9 +652,30 @@ def to_wire_messages(
     tool results of that turn. ``withheld`` names pictures (``_image_key``)
     the provider refused: a line of text stands in their place.
     """
+    from nekopower.runtime.prompt import split_system_prompt, strip_system_prompt_boundary
+
     wire: list[dict[str, Any]] = []
     if system:
-        wire.append({"role": "system", "content": system})
+        if anthropic:
+            static, dynamic = split_system_prompt(system)
+            if static and dynamic:
+                wire.append(
+                    {
+                        "role": "system",
+                        "content": [
+                            {
+                                "type": "text",
+                                "text": static,
+                                "cache_control": {"type": "ephemeral", "scope": "global"},
+                            },
+                            {"type": "text", "text": dynamic},
+                        ],
+                    }
+                )
+            else:
+                wire.append({"role": "system", "content": static or dynamic})
+        else:
+            wire.append({"role": "system", "content": strip_system_prompt_boundary(system)})
     deferred_images: list[dict[str, Any]] = []
 
     def flush_images() -> None:
@@ -718,7 +739,10 @@ def to_wire_messages(
             wire.append({"role": "tool", "tool_call_id": message.tool_call_id, "content": content})
         elif isinstance(message, BashExecutionMessage):
             if not message.exclude_from_context:
-                wire.append({"role": "user", "content": _bounded(message.output, part_max_tokens)})
+                header = f"[Command output: `{message.command}`]" if message.command else "[Command output]"
+                wire.append(
+                    {"role": "user", "content": _bounded(f"{header}\n{message.output}", part_max_tokens)}
+                )
         else:
             wire.append({"role": "user", "content": _bounded(message_text(message), part_max_tokens)})
     flush_images()

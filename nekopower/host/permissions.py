@@ -93,6 +93,7 @@ AUTO_POLICY: dict[str, str] = {
     # Capabilities behind the gateway.
     "keyboard_mouse": "first_ask",
     "browser": "first_ask",
+    "headless_browser": "first_ask",
     "plugin_entry": "allow",
     "managed_delivery": "first_ask",
     MCP_SERVER_CATEGORY: "first_ask",
@@ -137,8 +138,8 @@ RUN_SCOPED_CATEGORIES: frozenset[str] = frozenset({"keyboard_mouse"})
 
 # Categories where one approval covers the rest of the commission (and its
 # sharing team), in both first_ask and always_ask modes. Under ``auto`` an
-# already-open visible window is reused without asking again.
-COMMISSION_SCOPED_CATEGORIES: frozenset[str] = frozenset({"browser"})
+# already-open visible window is reused without asking again for ``browser``.
+COMMISSION_SCOPED_CATEGORIES: frozenset[str] = frozenset({"browser", "headless_browser"})
 
 DENIED_BY_SETTINGS = "permission denied: the permission settings forbid this"
 DENIED_BY_USER = "permission denied: the user declined"
@@ -177,6 +178,7 @@ USAGE_LIMIT = "usage_limit"
 # whatever the settings say. A category the settings forbid is never asked
 # about: ``deny`` stays ``deny``.
 ENABLE_BROWSER = "enable_browser"
+ENABLE_HEADLESS_BROWSER = "enable_headless_browser"
 ENABLE_KEYBOARD_MOUSE = "enable_keyboard_mouse"
 ENABLE_PLUGINS = "enable_plugins"
 
@@ -699,14 +701,25 @@ class PermissionGate:
     def run_grants(self, commission_id: str) -> frozenset[tuple[str, str | None]]:
         """Return what the user allowed "once" for this commission's run under way."""
         return frozenset(self._run_grants.get(commission_id, ())) | frozenset(
-            loan.slot for loan in self._loans.values() if loan.owner == commission_id and loan.lifetime == 'run'
+            loan.slot
+            for loan in self._loans.values()
+            if loan.owner == commission_id and loan.lifetime == "run" and self.grant_active(loan.id)
         )
 
     def session_grants(self, commission_id: str) -> frozenset[tuple[str, str | None]]:
         """Return what the user allowed for this commission's own session."""
-        return frozenset(self._session_grants.get(commission_id, ())) | frozenset(
-            loan.slot for loan in self._loans.values() if loan.owner == commission_id and loan.lifetime == 'session'
+        unscoped = frozenset(
+            slot
+            for slot in self._session_grants.get(commission_id, ())
+            if (saved := self._session_grant_revisions.get((commission_id, slot))) is None
+            or saved == self._store.revision(*slot)
         )
+        scoped = frozenset(
+            loan.slot
+            for loan in self._loans.values()
+            if loan.owner == commission_id and loan.lifetime == "session" and self.grant_active(loan.id)
+        )
+        return unscoped | scoped
 
     async def _lineage(self, commission_id: str, received: set[str], *, verified: bool = False) -> list[str]:
         """Return the commission and the commissions it descends from, nearest first."""
@@ -764,93 +777,103 @@ class PermissionGate:
         # is then read again together with its version, with nothing awaited
         # between the two.
         commission_scoped = category in COMMISSION_SCOPED_CATEGORIES
+        verify_lineage = allow_on_auto is not None
         received: set[str] = set()
-        lineage = (
-            await self._lineage(commission_id, received)
-            if (mode == "first_ask" or commission_scoped or allow_on_auto is not None)
-            else [commission_id]
-        )
-        configured = await self._store.configured_mode(category, key)
-        mode = await self._store.mode(category, key)
-        version = self._store.version
-        if mode == "allow":
-            return PermissionDecision(True)
-        if mode == "deny":
-            return PermissionDecision(False, DENIED_BY_SETTINGS)
-        slot = _slot(category, key)
-        sharing = self._sharing_lineage(lineage, received)
-        sharing_root = sharing[-1]
-        if mode == "first_ask" or commission_scoped:
-            current_revision = self._store.revision(*slot)
-            for item in sharing:
-                grants = self._session_grants.get(item)
-                if not grants or slot not in grants:
-                    continue
-                saved_revision = self._session_grant_revisions.get((item, slot))
-                if saved_revision is not None and saved_revision != current_revision:
-                    grants.discard(slot)
-                    self._session_grant_revisions.pop((item, slot), None)
-                    continue
-                # Allowed for this commission, or for the commission that started
-                # this one. Commission-scoped categories honour this in always_ask too.
-                return PermissionDecision(True)
-        if (
-            configured == "auto"
-            and allow_on_auto is not None
-            and not self._has_external_input(lineage, received)
-            and allow_on_auto()
-        ):
-            return PermissionDecision(True, reused=True)
-        run_scoped = category in RUN_SCOPED_CATEGORIES
-        if run_scoped and slot in self._run_grants.get(commission_id, ()):
-            # Allowed "once" earlier in this run. Only the commission that
-            # asked is covered: a task agent it started has runs of its own.
-            return PermissionDecision(True)
-        if self._asker is None:
-            return PermissionDecision(False, DENIED_NO_ANSWER)
-        options = _options_for(category, mode)
-        ask = PermissionAsk(category=category, key=key, detail=dict(detail or {}), options=options)
-        # The session this question is asked in. A "session" answer goes
-        # into this very set. ``end_session`` drops it, so an answer that
-        # comes in after the commission ended is kept for nobody, instead of
-        # starting a new session for a commission that is over. The same
-        # holds for a "once" answer and the run it is asked in.
-        owner = sharing_root if commission_scoped else commission_id
-        live_actors = lineage if commission_scoped else (commission_id,)
-        lives = [(actor, self._lives.setdefault(actor, object())) for actor in live_actors]
-        run = self._run_grants.setdefault(commission_id, set()) if run_scoped else None
+        lookup = object()
+        ended = self._lineage_lookups[lookup] = set()
         try:
-            choice = await self._asker(commission_id, ask)
-        except asyncio.CancelledError:
-            raise
-        except Exception as exc:  # noqa: BLE001 - no answer is a refusal
-            logger.warning("asking for permission failed: %s", type(exc).__name__)
-            return PermissionDecision(False, DENIED_NO_ANSWER)
-        if choice in ("always", "session") and choice not in options:
-            # Approved, though more widely than this category offers: the
-            # approval covers what "once" covers for this category.
-            choice = "once"
-        if choice not in options or choice == "deny":
-            return PermissionDecision(False, DENIED_BY_USER)
-        if self._store.version != version:
-            return await self._decide_again(category, key)
-        if choice == "always":
+            lineage = (
+                await self._lineage(commission_id, received, verified=verify_lineage)
+                if (mode == "first_ask" or commission_scoped or verify_lineage)
+                else [commission_id]
+            )
+            if (verify_lineage and not lineage) or not ended.isdisjoint(lineage):
+                return PermissionDecision(False, DENIED_NO_ANSWER)
+            configured = await self._store.configured_mode(category, key)
+            mode = await self._store.mode(category, key)
+            version = self._store.version
+            if mode == "allow":
+                return PermissionDecision(True)
+            if mode == "deny":
+                return PermissionDecision(False, DENIED_BY_SETTINGS)
+            slot = _slot(category, key)
+            sharing = self._sharing_lineage(lineage, received)
+            sharing_root = sharing[-1]
+            if mode == "first_ask" or commission_scoped:
+                current_revision = self._store.revision(*slot)
+                for item in sharing:
+                    grants = self._session_grants.get(item)
+                    if not grants or slot not in grants:
+                        continue
+                    saved_revision = self._session_grant_revisions.get((item, slot))
+                    if saved_revision is not None and saved_revision != current_revision:
+                        grants.discard(slot)
+                        self._session_grant_revisions.pop((item, slot), None)
+                        continue
+                    # Allowed for this commission, or for the commission that started
+                    # this one. Commission-scoped categories honour this in always_ask too.
+                    return PermissionDecision(True)
+            if (
+                configured == "auto"
+                and allow_on_auto is not None
+                and lineage
+                and not self._has_external_input(lineage, received)
+                and allow_on_auto()
+            ):
+                return PermissionDecision(True, reused=True)
+            run_scoped = category in RUN_SCOPED_CATEGORIES
+            if run_scoped and slot in self._run_grants.get(commission_id, ()):
+                # Allowed "once" earlier in this run. Only the commission that
+                # asked is covered: a task agent it started has runs of its own.
+                return PermissionDecision(True)
+            if self._asker is None:
+                return PermissionDecision(False, DENIED_NO_ANSWER)
+            options = _options_for(category, mode)
+            ask = PermissionAsk(category=category, key=key, detail=dict(detail or {}), options=options)
+            # The session this question is asked in. A "session" answer goes
+            # into this very branch's owner. ``end_session`` drops it (and
+            # records the actor in ``ended`` while asking), so a late answer is
+            # kept for nobody without recreating entries in ``self._lives`` for
+            # ended or unrelated ancestors.
+            owner = sharing_root if commission_scoped else commission_id
+            live_actors = sharing if commission_scoped else (commission_id,)
+            lives = [(actor, self._lives.get(actor)) for actor in live_actors]
+            run = self._run_grants.setdefault(commission_id, set()) if run_scoped else None
             try:
-                saved = await self._store.set_mode(category, "allow", key, expected_version=version)
-            except OSError as exc:
-                # Approved, but not remembered: it holds as "once", and is asked again later.
-                _log_unsaved_always(category, exc)
+                choice = await self._asker(commission_id, ask)
+            except asyncio.CancelledError:
+                raise
+            except Exception as exc:  # noqa: BLE001 - no answer is a refusal
+                logger.warning("asking for permission failed: %s", type(exc).__name__)
+                return PermissionDecision(False, DENIED_NO_ANSWER)
+            if choice in ("always", "session") and choice not in options:
+                # Approved, though more widely than this category offers: the
+                # approval covers what "once" covers for this category.
                 choice = "once"
-            else:
-                if not saved:
-                    return await self._decide_again(category, key)
-        if choice == "session" or (choice == "once" and commission_scoped):
-            if all(self._lives.get(actor) is life for actor, life in lives):
-                self._session_grants.setdefault(owner, set()).add(slot)
-                self._session_grant_revisions[(owner, slot)] = self._store.revision(*slot)
-        elif choice == "once" and run is not None:
-            run.add(slot)
-        return PermissionDecision(True, asked=True)
+            if choice not in options or choice == "deny":
+                return PermissionDecision(False, DENIED_BY_USER)
+            if self._store.version != version:
+                return await self._decide_again(category, key)
+            if choice == "always":
+                try:
+                    saved = await self._store.set_mode(category, "allow", key, expected_version=version)
+                except OSError as exc:
+                    # Approved, but not remembered: it holds as "once", and is asked again later.
+                    _log_unsaved_always(category, exc)
+                    choice = "once"
+                else:
+                    if not saved:
+                        return await self._decide_again(category, key)
+            if choice == "session" or (choice == "once" and commission_scoped):
+                if ended.isdisjoint(live_actors) and all(self._lives.get(actor) is life for actor, life in lives):
+                    self._session_grants.setdefault(owner, set()).add(slot)
+                    self._session_grant_revisions[(owner, slot)] = self._store.revision(*slot)
+            elif choice == "once" and run is not None:
+                if commission_id not in ended:
+                    run.add(slot)
+            return PermissionDecision(True, asked=True)
+        finally:
+            self._lineage_lookups.pop(lookup, None)
 
     async def check_builtin(
         self, commission_id: str, category: str, *, detail: dict[str, Any],

@@ -7,6 +7,8 @@ import {
 import { PermissionStartDialog } from '@/components/plugin/permissionStartDialog'
 import { usePermissionStartDialog } from '@/stores/permissionStartDialog'
 import { usePluginStore } from '@/stores/plugin'
+import { usePluginDependencyInstall } from '@/stores/pluginDependencyInstall'
+import { getPythonDependencies } from '@/api/plugins'
 import { startRequest, type DialogRequest } from '@/utils/permissionDialogs'
 import { validPanel, validPending } from '@/utils/permissionTab'
 
@@ -66,6 +68,32 @@ export function usePluginStartGate() {
   const pluginStore = usePluginStore()
   const dialog = usePermissionStartDialog()
 
+  /**
+   * A plugin that ships uv.lock instead of vendor/ installs its Python
+   * dependencies first, after the user confirms the list. False when the
+   * dialog was closed before they were installed. A failed or slow status read
+   * never blocks: the start itself then reports what is wrong.
+   */
+  async function ensureDependencies(pluginId: string) {
+    let pending = false
+    try {
+      // Silent: this probe runs before every manual start; the start reports real problems.
+      // Bounded like the permission reads: a slow server never holds the
+      // start; the server's own start gate still refuses a pending plugin.
+      const status = await withTimeout(
+        getPythonDependencies(pluginId, { suppressErrorMessage: true }),
+        START_REVIEW_TIMEOUT_MS,
+      )
+      pending = status?.pending === true
+    } catch {
+      return true
+    }
+    if (!pending) return true
+    const plugin = pluginStore.getPluginById(pluginId)
+    // Resolved lazily: callers that never start a pending plugin need no store for it.
+    return usePluginDependencyInstall().request(pluginId, plugin?.name || pluginId)
+  }
+
   /** True when the plugin was started; false when the user chose not to, or a start was already on its way. */
   async function startWithReview(pluginId: string): Promise<boolean> {
     if (starting.has(pluginId)) return false
@@ -76,6 +104,7 @@ export function usePluginStartGate() {
         const pluginName = pluginStore.getPluginById(pluginId)?.name || pluginId
         if (!(await dialog.ask({ ...review, pluginName }))) return false
       }
+      if (!(await ensureDependencies(pluginId))) return false
       await pluginStore.start(pluginId)
       return true
     } finally {

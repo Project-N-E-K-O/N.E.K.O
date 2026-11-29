@@ -249,17 +249,77 @@ def _is_anthropic_cacheable_block(block: object) -> bool:
     return True
 
 
+def _has_anthropic_cache_scope(payload: dict) -> bool:
+    """Return whether any ``cache_control`` marker in ``payload`` carries a ``scope`` field."""
+    system = payload.get("system")
+    if isinstance(system, list) and any(
+        isinstance(blk, dict) and isinstance(blk.get("cache_control"), dict) and "scope" in blk["cache_control"]
+        for blk in system
+    ):
+        return True
+    tools = payload.get("tools")
+    if isinstance(tools, list) and any(
+        isinstance(tool, dict) and isinstance(tool.get("cache_control"), dict) and "scope" in tool["cache_control"]
+        for tool in tools
+    ):
+        return True
+    messages = payload.get("messages")
+    if isinstance(messages, list):
+        for msg in messages:
+            if not isinstance(msg, dict):
+                continue
+            content = msg.get("content")
+            if isinstance(content, list) and any(
+                isinstance(blk, dict) and isinstance(blk.get("cache_control"), dict) and "scope" in blk["cache_control"]
+                for blk in content
+            ):
+                return True
+    return False
+
+
+def _strip_scope_from_block(block: object) -> object:
+    if not isinstance(block, dict):
+        return block
+    cc = block.get("cache_control")
+    if not isinstance(cc, dict) or "scope" not in cc:
+        return block
+    new_cc = {k: v for k, v in cc.items() if k != "scope"}
+    return {**block, "cache_control": new_cc}
+
+
+def _strip_anthropic_cache_scope(payload: dict) -> dict:
+    """Return a copy of an Anthropic payload with ``cache_control.scope`` removed."""
+    out = dict(payload)
+    system = out.get("system")
+    if isinstance(system, list):
+        out["system"] = [_strip_scope_from_block(blk) for blk in system]
+    tools = out.get("tools")
+    if isinstance(tools, list):
+        out["tools"] = [_strip_scope_from_block(tool) for tool in tools]
+    messages = out.get("messages")
+    if isinstance(messages, list):
+        cleaned_msgs = []
+        for msg in messages:
+            if isinstance(msg, dict) and isinstance(msg.get("content"), list):
+                cleaned_msgs.append({**msg, "content": [_strip_scope_from_block(blk) for blk in msg["content"]]})
+            else:
+                cleaned_msgs.append(msg)
+        out["messages"] = cleaned_msgs
+    return out
+
+
 def _apply_anthropic_cache_control(
     payload: dict,
     *,
     skip_cache_write: bool = False,
     skip_tail_blocks: int = 0,
 ) -> dict:
-    """Return a NEW Anthropic Messages payload with up to 3 ephemeral cache breakpoints.
+    """Return a NEW Anthropic Messages payload with up to 4 ephemeral cache breakpoints.
 
     Places breakpoints at:
-      1. ``tools[-1]`` (stable tool definitions),
-      2. ``system`` (stable prompt prefix),
+      1. ``system`` (preserving any pre-marked global-static prefix block and
+         marking the final un-marked cacheable system block as ``ephemeral``),
+      2. ``tools[-1]`` (stable tool definitions),
       3. Rolling conversation tail — the last cacheable content block of the
          newest message, or before the disposable tail when ``skip_cache_write``
          is True so one-shot turns (compaction summaries, side questions) read
@@ -277,23 +337,24 @@ def _apply_anthropic_cache_control(
     max_sys_ttl = _max_ttl_in_blocks(out.get("system"))
     max_msg_ttl = _max_ttl_in_messages(out.get("messages"))
 
-    # 1) System prefix breakpoint (only when no message after it carries a longer TTL).
+    # 1) System breakpoint on the final un-marked cacheable system block (so a
+    # static block with scope="global" keeps its own breakpoint while the
+    # dynamic tail gets a session-scoped ephemeral breakpoint too).
     system = out.get("system")
     if max_msg_ttl <= _DEFAULT_EPHEMERAL_TTL_SECONDS:
         if isinstance(system, str) and system:
             out["system"] = [{"type": "text", "text": system, "cache_control": dict(_CACHE_CONTROL_EPHEMERAL)}]
             budget -= 1
         elif isinstance(system, list) and system:
-            if not any(isinstance(blk, dict) and "cache_control" in blk for blk in system):
-                sys_idx = next(
-                    (i for i in range(len(system) - 1, -1, -1) if _is_anthropic_cacheable_block(system[i])),
-                    None,
-                )
-                if sys_idx is not None:
-                    new_sys = list(system)
-                    new_sys[sys_idx] = {**new_sys[sys_idx], "cache_control": dict(_CACHE_CONTROL_EPHEMERAL)}
-                    out["system"] = new_sys
-                    budget -= 1
+            sys_idx = next(
+                (i for i in range(len(system) - 1, -1, -1) if _is_anthropic_cacheable_block(system[i])),
+                None,
+            )
+            if sys_idx is not None and not (isinstance(system[sys_idx], dict) and "cache_control" in system[sys_idx]):
+                new_sys = list(system)
+                new_sys[sys_idx] = {**new_sys[sys_idx], "cache_control": dict(_CACHE_CONTROL_EPHEMERAL)}
+                out["system"] = new_sys
+                budget -= 1
 
     # 2) Tools tail breakpoint (wire order: tools precede system and messages).
     tools = out.get("tools")
@@ -422,16 +483,10 @@ def _strip_anthropic_cache_control(payload: dict) -> dict:
     return out
 
 
-def _is_cache_control_rejection(exc: BaseException) -> bool:
-    """Return True when an upstream 400/422 error rejects protocol-level ``cache_control``.
-
-    Inspects structured error fields when available and avoids treating tool
-    schema validation errors (e.g. ``input_schema.properties.cache_control``)
-    as a cache-control capability rejection.
-    """
+def _error_rejection_text(exc: BaseException) -> str | None:
     status = getattr(exc, "status_code", None)
     if status is not None and status not in (400, 422):
-        return False
+        return None
     parts: list[str] = []
     body = getattr(exc, "body", None)
     if isinstance(body, dict):
@@ -445,7 +500,39 @@ def _is_cache_control_rejection(exc: BaseException) -> bool:
             parts.append(body["message"])
     if not parts:
         parts.append(str(exc))
-    text = "\n".join(parts)
+    return "\n".join(parts)
+
+
+def _is_cache_scope_rejection(exc: BaseException) -> bool:
+    """Return True when an upstream 400/422 error rejects ``cache_control.scope``."""
+    text = _error_rejection_text(exc)
+    if not text:
+        return False
+    stripped = _SCHEMA_CACHE_CONTROL_RE.sub("", text).lower()
+    if "scope" not in stripped:
+        return False
+    return (
+        "cache_control" in stripped
+        or "cache-control" in stripped
+        or "extra inputs" in stripped
+        or "unknown field" in stripped
+        or "unrecognized" in stripped
+        or "unexpected" in stripped
+        or "invalid" in stripped
+        or "system." in stripped
+    )
+
+
+def _is_cache_control_rejection(exc: BaseException) -> bool:
+    """Return True when an upstream 400/422 error rejects protocol-level ``cache_control``.
+
+    Inspects structured error fields when available and avoids treating tool
+    schema validation errors (e.g. ``input_schema.properties.cache_control``)
+    as a cache-control capability rejection.
+    """
+    text = _error_rejection_text(exc)
+    if not text:
+        return False
     low = text.lower()
     if "cache_control" not in low and "cache-control" not in low:
         return False

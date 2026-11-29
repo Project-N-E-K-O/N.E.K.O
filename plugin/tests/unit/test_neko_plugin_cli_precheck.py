@@ -57,6 +57,12 @@ def _make_plugin_dir(tmp_path: Path, plugin_id: str = "pre_demo") -> Path:
     return plugin_dir
 
 
+@pytest.fixture(autouse=True)
+def _market_ruff_command(monkeypatch: pytest.MonkeyPatch) -> None:
+    # A packaged N.E.K.O. sets this for its CLI children; the Market CI command is the default.
+    monkeypatch.delenv("NEKO_PLUGIN_UV", raising=False)
+
+
 def test_ruff_command_pins_version_and_target() -> None:
     command = ruff_command("some/dir")
     assert command[0] == "uvx"
@@ -239,3 +245,14 @@ def test_precheck_sync_keeps_hand_maintained_vendor_without_external_dependencie
 
     assert neko_plugin_cli.main(argv) == 0
     assert vendor_file.is_file() is from_precheck
+
+
+def test_ruff_command_runs_through_a_configured_uv(monkeypatch: pytest.MonkeyPatch) -> None:
+    # Packaged N.E.K.O. builds prepare uv without uvx and point the CLI at it.
+    from plugin.neko_plugin_cli.core.lint import UV_EXECUTABLE_ENV
+
+    monkeypatch.setenv(UV_EXECUTABLE_ENV, "/tools/uv")
+    command = ruff_command("some/dir")
+    assert command[:4] == ["/tools/uv", "tool", "run", f"ruff=={RUFF_LINT_SPEC.version}"]
+    monkeypatch.delenv(UV_EXECUTABLE_ENV)
+    assert ruff_command("some/dir")[:2] == ["uvx", f"ruff=={RUFF_LINT_SPEC.version}"]

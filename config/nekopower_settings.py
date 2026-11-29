@@ -1111,6 +1111,49 @@ SESSION_NOTICE_TEXT_MAX_TOKENS = 300
 """Cap on what the sender of a note is told of how the turn it began ended:
 the last words of that turn."""
 
+AGENT_PAST_JOBS = 3
+"""How many of the commissions a task agent finished last it is told of where it
+starts in a conversation that holds nothing of what it did before
+(``TaskAgentManager._past_said``): recalled into a new session, or in one whose
+record was removed, being old. 0 tells it nothing."""
+
+AGENT_PAST_TITLE_MAX_TOKENS = 24
+"""Cap on the title of each of them there."""
+
+AGENT_PAST_RESULT_MAX_TOKENS = 60
+"""Cap on how each of them ended, there."""
+
+AGENT_PAST_JOBS_MAX_TOKENS = 160
+"""How much of the cap below those commissions may take, the latest first: the
+latest is told whole whatever it comes to, and the ones before it while all of
+them are within this. The rest of the cap is its card's."""
+
+AGENT_PAST_MAX_TOKENS = 285
+"""Cap on all it is told there of itself: its name, its card and those
+commissions. Where that is more, the commissions are kept (within what is
+theirs, above) and its card is cut, at the end of what it has done so far. The
+note they come with is the host's and is not counted in it; with that and the
+two marker lines it comes to about 400 tokens at most (measured: about 250 for a name, a
+card of ordinary length and three commissions)."""
+
+RESUME_PAGE_ROWS = 30
+"""Commissions in a page of what a task agent has done (``NekoPowerHost.resume``)
+when the caller does not say how many."""
+
+RESUME_PAGE_MAX_ROWS = 100
+"""Most commissions in such a page."""
+
+RESUME_RESULT_MAX_TOKENS = 120
+"""Cap on what such a page says of how one commission ended: the beginning of
+its result as it is on record."""
+
+LIBRARY_PAGE_ROWS = 50
+"""Shelved task agents in a page of the library (``NekoPowerHost.library``) when
+the caller does not say how many."""
+
+LIBRARY_PAGE_MAX_ROWS = 200
+"""Most shelved task agents in such a page."""
+
 TIMELINE_PAGE_ROWS = 200
 """Entries of the timeline of sessions (``NekoPowerHost.timeline``) in a page
 when the caller does not say how many."""
@@ -1712,10 +1755,15 @@ beyond it stay reachable through the gateway's search tool."""
 
 # Explicit device tasks start with the matching tools; set 0 to keep discovery-only routing.
 FIRST_TURN_DEVICE_TOOLS = os.getenv("NEKOPOWER_FIRST_TURN_DEVICE_TOOLS", "1").strip().lower() in {"1", "true", "yes", "on"}
-# Each group name is also its permission category and exclusive device lease.
+# Each group name is also its permission category and group device lease.
 BUILTIN_GROUP_KEYBOARD_MOUSE = "keyboard_mouse"
 BUILTIN_GROUP_BROWSER = "browser"
-BUILTIN_GROUPS: tuple[str, ...] = (BUILTIN_GROUP_KEYBOARD_MOUSE, BUILTIN_GROUP_BROWSER)
+BUILTIN_GROUP_HEADLESS_BROWSER = "headless_browser"
+BUILTIN_GROUPS: tuple[str, ...] = (
+    BUILTIN_GROUP_KEYBOARD_MOUSE,
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+)
 
 GATEWAY_COMMISSION_TOOL_META_KEY = "nekopower/commissionTool"
 """MCP metadata marking tools declared for this commission only."""
@@ -1921,6 +1969,10 @@ BROWSER_CLOSE_AT_END_ALL_SECONDS = 4.0
 stops every task (``end_all``); killed after that. Asking it to close has
 several steps that each have a time of their own and add up to more than the
 page waits for an answer to that request (5 seconds)."""
+
+HEADLESS_BROWSER_IDLE_CLOSE_SECONDS = 180.0
+"""Close the background headless browser after this many idle seconds so it does
+not linger in memory between tasks; the next headless call cold-starts anew."""
 
 SPACE_KEEPER_CLOSE_WAIT_SECONDS = 1.0
 """How long shutting down waits for what the task agent space does in the

@@ -215,11 +215,8 @@ import { ElMessageBox } from 'element-plus'
 import { Plus, Refresh } from '@element-plus/icons-vue'
 import type { AuthoringProject } from '@/api/pluginProjects'
 import { projectErrorCode } from '@/api/pluginProjects'
-import type {
-  PythonPackageIssue,
-  PythonRequirement,
-  ToolProgress,
-} from '@/api/projectPythonPackages'
+import type { PythonPackageIssue, PythonRequirement } from '@/api/projectPythonPackages'
+import type { ToolProgress } from '@/api/pluginToolRuntime'
 import { stopPlugin } from '@/api/plugins'
 import { useProjectPythonPackages } from '@/composables/useProjectPythonPackages'
 import { formatHttpError } from '@/utils/request'

@@ -459,7 +459,7 @@ class _HostCapabilityEnabler:
             return True, ""
         from .capabilities import _browser_availability, _keyboard_mouse_availability
 
-        if capability == "browser":
+        if capability in ("browser", "headless_browser"):
             ready, reason = await asyncio.to_thread(_browser_availability)
             return (True, "") if ready else (False, reason or "no usable browser")
         if capability == "keyboard_mouse":
@@ -479,7 +479,7 @@ class _HostCapabilityEnabler:
         """
         if capability == "keyboard_mouse":
             return not _screen_capture_needs_the_user()
-        return capability in ("browser", "plugins")
+        return capability in ("browser", "headless_browser", "plugins")
 
     async def enable(
         self,
@@ -493,10 +493,20 @@ class _HostCapabilityEnabler:
             return False, "NekoPower is switched off"
         from .api_routes import set_agent_flags
 
-        if capability in ("browser", "keyboard_mouse"):
-            from .nekopower_builtins import _state
+        if capability in ("browser", "headless_browser", "keyboard_mouse"):
+            from .nekopower_builtins import (
+                BUILTIN_GROUP_BROWSER,
+                BUILTIN_GROUP_HEADLESS_BROWSER,
+                BUILTIN_GROUP_KEYBOARD_MOUSE,
+                _state,
+            )
 
-            flag = "browser_use_enabled" if capability == "browser" else "computer_use_enabled"
+            group_by_capability = {
+                "browser": (BUILTIN_GROUP_BROWSER, "browser_use_enabled"),
+                "headless_browser": (BUILTIN_GROUP_HEADLESS_BROWSER, "headless_browser_enabled"),
+                "keyboard_mouse": (BUILTIN_GROUP_KEYBOARD_MOUSE, "computer_use_enabled"),
+            }
+            group, flag = group_by_capability[capability]
             # ``_still_valid`` is looked at by the route at the moment it writes the switch, after the check
             # of this computer it awaits: the user's answer may have stopped standing by then.
             request: Dict[str, Any] = {flag: True, "lanlan_name": lanlan_name, "_persist_intent": False}
@@ -506,7 +516,7 @@ class _HostCapabilityEnabler:
                     # Called by the route as it writes the switch itself (``CapabilityEnabler``).
                     request["_on_written"] = on_written
             await set_agent_flags(request)
-            ready, reason = _state(capability)
+            ready, reason = _state(group)
             return (True, "") if ready else (False, reason or "not ready")
         if capability == "plugins":
             return await self._enable_plugins(lanlan_name, still_valid=still_valid, on_written=on_written)

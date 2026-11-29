@@ -96,6 +96,10 @@ class Enabler:
         if done or capability in self.written_not_up:
             if capability == "browser":
                 self.provider.switched_off.difference_update(BROWSER_TOOLS)
+            elif capability == "headless_browser":
+                self.provider.switched_off.difference_update(
+                    {name for name in self.provider.definitions if name.startswith("headless_")}
+                )
             elif capability == "keyboard_mouse":
                 self.provider.switched_off.discard("computer")
             else:
@@ -426,8 +430,31 @@ async def test_an_unknown_name_is_answered_with_the_ones_that_can_be_asked_for(w
 
     answer = await _call(world, grant, CALL_TOOL, _enable("files"))
 
-    assert answer["isError"] is True and "nothing named" in _text(answer) and "browser, desktop, plugins" in _text(answer)
+    assert answer["isError"] is True and "nothing named" in _text(answer) and "browser, headless, desktop, plugins" in _text(answer)
     assert asker.asked == [] and world.enabler.enable_calls == []
+
+
+async def test_asking_for_headless_browser_asks_and_enables_only_headless(world):
+    from nekopower.host.capabilities import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER
+    from nekopower.host.permissions import ENABLE_HEADLESS_BROWSER
+    from tests.unit.nekopower.test_host_gateway import NAVIGATE
+
+    world.provider.definitions["headless_navigate_page"] = (
+        BUILTIN_GROUP_HEADLESS_BROWSER,
+        {**NAVIGATE, "name": "headless_navigate_page"},
+        False,
+    )
+    world.provider.switched_off.add("headless_navigate_page")
+    world.permissions.set_asker(asker := Asker("once"))
+    grant = await _grant_for(world)
+
+    answer = await _call(world, grant, CALL_TOOL, _enable("headless"))
+
+    assert answer["isError"] is False
+    assert [ask.category for _cid, ask in asker.asked] == [ENABLE_HEADLESS_BROWSER]
+    assert [call[0] for call in world.enabler.enable_calls] == ["headless_browser"]
+    assert BUILTIN_GROUP_HEADLESS_BROWSER in grant.loaded_groups
+    assert BUILTIN_GROUP_BROWSER not in grant.loaded_groups
 
 
 async def test_what_is_on_already_is_handed_over_without_asking(world):

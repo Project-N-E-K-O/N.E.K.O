@@ -15,6 +15,7 @@ import os
 import subprocess
 import threading
 import time
+from collections.abc import Mapping
 from pathlib import Path
 from typing import BinaryIO
 
@@ -257,7 +258,7 @@ def cli_child_env() -> dict[str, str]:
 
 def start_cli(
     argv: list[str], *, cwd: Path, merge_stderr: bool,
-    env: dict[str, str] | None = None,
+    env: Mapping[str, str] | None = None,
     replace_env: bool = False,
     deadline: float | None = None,
     cancel_event: threading.Event | None = None,
@@ -327,7 +328,9 @@ def terminate_process_tree(process: subprocess.Popen[str]) -> None:
 
 
 async def run_cli(
-    argv: list[str], *, cwd: Path, timeout: float, merge_stderr: bool = False
+    argv: list[str], *, cwd: Path, timeout: float, merge_stderr: bool = False,
+    env: Mapping[str, str] | None = None,
+    replace_env: bool = False,
 ) -> subprocess.CompletedProcess[str]:
     """Run the CLI to completion.
 
@@ -338,8 +341,8 @@ async def run_cli(
     deadline = time.monotonic() + timeout
     cancel_event = threading.Event()
     creation = asyncio.create_task(asyncio.to_thread(
-        start_cli, argv, cwd=cwd, merge_stderr=merge_stderr, deadline=deadline,
-        cancel_event=cancel_event,
+        start_cli, argv, cwd=cwd, merge_stderr=merge_stderr, env=env,
+        replace_env=replace_env, deadline=deadline, cancel_event=cancel_event,
     ))
     try:
         process = await asyncio.shield(creation)

@@ -49,6 +49,7 @@ from nekopower.builtin.browser.session import BrowserError, BrowserSession, Page
 from nekopower.builtin.browser.snapshot import Snapshot, format_lines
 from nekopower.host.capabilities import (
     BROWSER_CLOSED_BY_USER,
+    BROWSER_CLOSED_DURING_CALL_BY_USER,
     BROWSER_NO_LONGER_OPEN,
     BuiltinImage,
     BuiltinOutcome,
@@ -102,6 +103,7 @@ MAX_TIMEOUT_SECONDS = 120.0
 # answer, the dialog with its text or that the page has closed.
 # What a call is told that would open a browser the user has closed.
 CLOSED_BY_USER = BROWSER_CLOSED_BY_USER
+CLOSED_DURING_CALL_BY_USER = BROWSER_CLOSED_DURING_CALL_BY_USER
 NO_LONGER_OPEN = BROWSER_NO_LONGER_OPEN
 _STOPPED_TAKING_INPUT = "the page stopped taking input (it opened a dialog, or closed)"
 _NOT_PRESSED = f"was NOT pressed: {_STOPPED_TAKING_INPUT} before the key could be sent."
@@ -128,8 +130,19 @@ class BrowserTools:
 
     supports_owner = True
 
-    def __init__(self, session: BrowserSession | None = None) -> None:
+    def __init__(
+        self,
+        session: BrowserSession | None = None,
+        *,
+        tool_prefix: str = TOOL_PREFIX,
+        idle_close_seconds: float | None = None,
+    ) -> None:
         self._session = session or BrowserSession()
+        self._prefix = tool_prefix
+        self._idle_close_seconds = idle_close_seconds if (idle_close_seconds is not None and idle_close_seconds > 0) else None
+        self._idle_loop: asyncio.AbstractEventLoop | None = None
+        self._idle_timer: asyncio.TimerHandle | None = None
+        self._idle_close_task: asyncio.Task[None] | None = None
         # Gate coordinating concurrent owner calls with exclusive ``aclose`` lifecycle operations.
         self._gate_cond = asyncio.Condition()
         self._active_calls = 0
@@ -157,6 +170,75 @@ class BrowserTools:
             "drag": self._drag,
         }
 
+    def _cancel_idle_timer(self, *, cancel_task: bool = True) -> None:
+        if self._idle_timer is not None:
+            self._idle_timer.cancel()
+            self._idle_timer = None
+        task = self._idle_close_task
+        if cancel_task and task is not None and not task.done() and task is not asyncio.current_task():
+            task.cancel()
+
+    def _arm_idle_timer(self) -> None:
+        if self._idle_close_seconds is None or self._closing or self._active_calls > 0:
+            return
+        if not self._session.holds_a_browser:
+            return
+        self._cancel_idle_timer(cancel_task=False)
+        try:
+            loop = asyncio.get_running_loop()
+        except RuntimeError:
+            return
+        self._idle_loop = loop
+        self._idle_timer = loop.call_later(self._idle_close_seconds, self._on_idle_timeout)
+
+    def _on_idle_timeout(self) -> None:
+        self._idle_timer = None
+        if self._active_calls > 0 or self._closing or not self._session.holds_a_browser:
+            return
+        if self._idle_close_task is not None and not self._idle_close_task.done():
+            return
+        task = asyncio.ensure_future(self._run_idle_close())
+        self._idle_close_task = task
+        task.add_done_callback(self._idle_close_done)
+
+    def _idle_close_done(self, task: asyncio.Task[None]) -> None:
+        if self._idle_close_task is task:
+            self._idle_close_task = None
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.warning("idle headless browser cleanup failed", exc_info=exc)
+
+    async def _run_idle_close(self) -> None:
+        from config.nekopower_settings import BROWSER_CLOSE_AT_END_ALL_SECONDS
+
+        # Hold the closing gate across BOTH graceful close and fallback kill so no arriving call
+        # can slip in via _enter_call(), cancel this cleanup, or race with a live kill thread.
+        async with self._enter_close(idle_check=True) as should_close:
+            if not should_close:
+                return
+            self._session.no_longer_wanted()
+            self._session.stop_starting()
+            closed_in_time = True
+            try:
+                # asyncio.timeout cancels the current task rather than spawning a child task,
+                # so task-identity guards never treat this cleanup as another caller.
+                async with asyncio.timeout(BROWSER_CLOSE_AT_END_ALL_SECONDS):
+                    await self._session.close()
+            except asyncio.TimeoutError:
+                closed_in_time = False
+                logger.warning("idle headless browser did not close in time; killing it")
+            if closed_in_time and self.holds_a_browser():
+                closed_in_time = False
+                logger.warning("idle headless browser remained unclosed; killing it")
+            if not closed_in_time:
+                kill_task = asyncio.ensure_future(asyncio.to_thread(self._session.kill))
+                try:
+                    await asyncio.shield(kill_task)
+                finally:
+                    if not kill_task.done():
+                        await kill_task
+
     def _owner_lock(self, owner: str | None) -> asyncio.Lock:
         lock = self._owner_locks.get(owner)
         if lock is None:
@@ -183,6 +265,7 @@ class BrowserTools:
     async def _enter_call(self) -> AsyncIterator[None]:
         async with self._gate_cond:
             await self._gate_cond.wait_for(lambda: not self._closing)
+            self._cancel_idle_timer()
             self._active_calls += 1
         try:
             yield
@@ -191,20 +274,29 @@ class BrowserTools:
                 self._active_calls -= 1
                 if self._active_calls == 0:
                     self._gate_cond.notify_all()
+                    self._arm_idle_timer()
 
     @contextlib.asynccontextmanager
-    async def _enter_close(self) -> AsyncIterator[None]:
+    async def _enter_close(self, *, idle_check: bool = False) -> AsyncIterator[bool]:
         async with self._gate_cond:
-            await self._gate_cond.wait_for(lambda: not self._closing)
-            self._closing = True
-            try:
-                await self._gate_cond.wait_for(lambda: self._active_calls == 0)
-            except BaseException:
-                self._closing = False
-                self._gate_cond.notify_all()
-                raise
+            if idle_check:
+                if self._closing or self._active_calls > 0 or not self._session.holds_a_browser:
+                    yield False
+                    return
+                self._cancel_idle_timer(cancel_task=False)
+                self._closing = True
+            else:
+                await self._gate_cond.wait_for(lambda: not self._closing)
+                self._cancel_idle_timer()
+                self._closing = True
+                try:
+                    await self._gate_cond.wait_for(lambda: self._active_calls == 0)
+                except BaseException:
+                    self._closing = False
+                    self._gate_cond.notify_all()
+                    raise
         try:
-            yield
+            yield True
         finally:
             async with self._gate_cond:
                 self._closing = False
@@ -236,7 +328,7 @@ class BrowserTools:
         Calls with the same ``owner`` run sequentially; calls with different
         ``owner`` values run concurrently on isolated tabs.
         """
-        handler = self._handlers.get(tool_name[len(TOOL_PREFIX) :] if tool_name.startswith(TOOL_PREFIX) else "")
+        handler = self._handlers.get(tool_name[len(self._prefix) :] if tool_name.startswith(self._prefix) else "")
         if handler is None:
             return BuiltinOutcome(False, f"unknown tool {tool_name}")
         async with self._hold_owner_lock(owner):
@@ -245,18 +337,21 @@ class BrowserTools:
                     async with self._start_lock:
                         why = refused() if refused is not None else None
                         if why:
-                            return BuiltinOutcome(False, why)
+                            return BuiltinOutcome(
+                                False, why, denied_reason="settings" if why == "permission denied" else None
+                            )
                         if self._session.closed_by_user and not self._session.use_reopen_agreement(reopen_agreement):
                             # The host asks the user before a call gets here; this one
                             # came without their agreement (the browser was closed after
                             # the host looked, or the agreement is another call's).
-                            return BuiltinOutcome(False, CLOSED_BY_USER)
+                            return BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen")
                         if require_open and not self._session.has_open_window:
-                            return BuiltinOutcome(False, NO_LONGER_OPEN)
+                            return BuiltinOutcome(False, NO_LONGER_OPEN, denied_reason="browser_closed")
                         try:
                             await self._session.start()
                             if not (
-                                tool_name in (TOOL_PREFIX + "new_page", TOOL_PREFIX + "list_pages") and owner is not None
+                                tool_name in (self._prefix + "new_page", self._prefix + "list_pages")
+                                and owner is not None
                             ):
                                 await self._session.ensure_owner_page(owner)
                         finally:
@@ -268,7 +363,7 @@ class BrowserTools:
                     return BuiltinOutcome(False, str(exc))
                 except CdpClosed:
                     if self._session.closed_by_user:
-                        return BuiltinOutcome(False, CLOSED_BY_USER)
+                        return BuiltinOutcome(False, CLOSED_DURING_CALL_BY_USER)
                     return BuiltinOutcome(False, "The browser was closed. Call the tool again to start it anew.")
                 except CdpTimeout as exc:
                     return BuiltinOutcome(False, f"The browser did not answer in time ({exc}). The page may be busy; try again.")
@@ -288,9 +383,11 @@ class BrowserTools:
         if owner is None:
             async with self._enter_close():
                 self._session.release_owner(None)
+            self._arm_idle_timer()
             return
         async with self._hold_owner_lock(owner):
             self._session.release_owner(owner, clear_unowned=self._owner_refs.get(None, 0) == 0)
+            self._arm_idle_timer()
 
     def window(self) -> dict[str, Any] | None:
         return self._session.window()
@@ -320,6 +417,15 @@ class BrowserTools:
 
     def kill(self) -> None:
         """Kill the browser outright, whatever call is under way. Blocking; see ``BrowserSession.kill``."""
+        loop = self._idle_loop
+        if loop is not None and not loop.is_closed():
+            try:
+                if asyncio.get_running_loop() is loop:
+                    self._cancel_idle_timer()
+                else:
+                    loop.call_soon_threadsafe(self._cancel_idle_timer)
+            except RuntimeError:
+                loop.call_soon_threadsafe(self._cancel_idle_timer)
         self._session.kill()
 
     def holds_a_browser(self) -> bool:
@@ -399,7 +505,7 @@ class BrowserTools:
         if end < total:
             parts.append(
                 f"[The snapshot is cut off here: {end} of {total} lines shown. To read on, call "
-                f"browser_take_snapshot with offset={end}.]"
+                f"{self._prefix}take_snapshot with offset={end}.]"
             )
         if unlisted:
             parts.append(unlisted)
@@ -437,7 +543,7 @@ class BrowserTools:
                 reason = str(exc) if isinstance(exc, BrowserError) else f"{type(exc).__name__}: {exc}"
                 parts.append(
                     "The page could not be read afterwards, so no snapshot is shown. What is said above was done: "
-                    f"do not repeat it. Call browser_take_snapshot to read the page. ({reason})"
+                    f"do not repeat it. Call {self._prefix}take_snapshot to read the page. ({reason})"
                 )
             else:
                 parts.append(await self._snapshot_section(taken, offset, await self._room_for_snapshot(parts)))

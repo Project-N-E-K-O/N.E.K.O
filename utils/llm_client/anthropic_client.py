@@ -31,8 +31,11 @@ if TYPE_CHECKING:
 from .cache_control import (
     _apply_anthropic_cache_control,
     _has_anthropic_cache_control,
+    _has_anthropic_cache_scope,
     _is_cache_control_rejection,
+    _is_cache_scope_rejection,
     _strip_anthropic_cache_control,
+    _strip_anthropic_cache_scope,
 )
 from .lifecycle import (
     _active_character, _dialog_slop_lang, _close_async_openai_client_from_sync_best_effort,
@@ -368,7 +371,10 @@ def _convert_openai_content_to_anthropic(content: Any) -> list[dict]:
         if part_type == "text":
             text = part.get("text", "")
             if text:
-                blocks.append({"type": "text", "text": text})
+                block: dict[str, Any] = {"type": "text", "text": text}
+                if isinstance(part.get("cache_control"), dict):
+                    block["cache_control"] = dict(part["cache_control"])
+                blocks.append(block)
         elif part_type == "image_url":
             image_url_data = part.get("image_url", {}) or {}
             url = image_url_data.get("url", "") if isinstance(image_url_data, dict) else str(image_url_data)
@@ -572,7 +578,7 @@ def _convert_orphan_tool_result_to_user_blocks(msg: dict) -> list[dict]:
         return [{"type": "text", "text": f"[tool result] {text}"}]
     return [{"type": "text", "text": "[tool result]"}]
 
-def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str, list[dict], int]:
+def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str | list[dict], list[dict], int]:
     """Convert OpenAI-format messages to Anthropic ``(system, messages, tail_block_count)``.
 
     ``tail_block_count`` is the number of content blocks at the end of
@@ -584,6 +590,8 @@ def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str, list
     """
     normalized = _normalize_messages(messages)
     system_parts: list[str] = []
+    system_blocks: list[dict] = []
+    system_has_blocks = False
     anthropic_messages: list[dict] = []
     pending_tool_use_ids: set[str] = set()
     pending_source_tool_use_ids: dict[str, list[str]] = {}
@@ -598,13 +606,18 @@ def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str, list
             if content is None:
                 continue
             if isinstance(content, str):
-                system_parts.append(content)
+                if content:
+                    system_parts.append(content)
+                    system_blocks.append({"type": "text", "text": content})
             else:
-                system_text = _anthropic_text_from_blocks(
-                    _convert_openai_content_to_anthropic(content)
-                )
-                if system_text:
-                    system_parts.append(system_text)
+                converted = [
+                    blk
+                    for blk in _convert_openai_content_to_anthropic(content)
+                    if isinstance(blk, dict) and blk.get("type") == "text" and blk.get("text")
+                ]
+                if converted:
+                    system_has_blocks = True
+                    system_blocks.extend(converted)
             continue
         if role == "tool":
             explicit_tool_use_id = msg.get("tool_call_id") or msg.get("id")
@@ -745,11 +758,11 @@ def _normalize_messages_to_anthropic_with_tail(messages: Any) -> tuple[str, list
         fixed.append({"role": "user", "content": [{"type": "text", "text": "..."}]})
         tail_block_count = 1
 
-    system = "\n".join(system_parts).strip()
+    system: str | list[dict] = system_blocks if system_has_blocks else "\n".join(system_parts).strip()
     return system, fixed, tail_block_count
 
 
-def _normalize_messages_to_anthropic(messages: Any) -> tuple[str, list[dict]]:
+def _normalize_messages_to_anthropic(messages: Any) -> tuple[str | list[dict], list[dict]]:
     """Convert OpenAI-format messages to Anthropic (system, messages).
 
     Anthropic requires:
@@ -848,6 +861,7 @@ class ChatAnthropic:
         )
         self.enable_cache_control = enable_cache_control
         self._cache_control_rejected = False
+        self._cache_scope_rejected = False
         self._cache_control_probed = False
         self.tools = list(tools) if tools else None
         self.tool_choice = tool_choice
@@ -1149,11 +1163,15 @@ class ChatAnthropic:
         payload = self._apply_overrides(payload, overrides)
         _apply_tool_turn_replay(payload)
         if self.enable_cache_control and not self._cache_control_rejected:
+            if getattr(self, "_cache_scope_rejected", False) and _has_anthropic_cache_scope(payload):
+                payload = _strip_anthropic_cache_scope(payload)
             payload = _apply_anthropic_cache_control(
                 payload,
                 skip_cache_write=skip_cache_write,
                 skip_tail_blocks=tail_block_count if skip_cache_write else 0,
             )
+        elif _has_anthropic_cache_control(payload):
+            payload = _strip_anthropic_cache_control(payload)
         return payload
 
     def _can_retry_without_cache_control(self, payload: dict[str, Any], exc: BaseException) -> bool:
@@ -1195,20 +1213,58 @@ class ChatAnthropic:
         self._cache_control_probed = True
         return True
 
+    def _cache_fallback_retry(self, payload: dict[str, Any], exc: BaseException) -> tuple[dict[str, Any], str] | None:
+        """Downgrade ``cache_control.scope`` first on scope-only 400s, else strip all markers."""
+        if _has_anthropic_cache_scope(payload) and _is_cache_scope_rejection(exc):
+            return _strip_anthropic_cache_scope(payload), "scope"
+        if self._can_retry_without_cache_control(payload, exc):
+            return _strip_anthropic_cache_control(payload), "all"
+        return None
+
+    def _record_cache_downgrade(self, mode: str) -> None:
+        if mode == "scope":
+            self._cache_scope_rejected = True
+        elif mode == "all":
+            self._cache_control_rejected = True
+
     def _ensure_not_closed(self) -> None:
         if getattr(self, "_closed", False):
             raise RuntimeError("Cannot send a request, as the client has been closed.")
 
+    async def _acreate_with_cache_fallback(self, payload: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        downgrade_mode: str | None = None
+        for _attempt in range(3):
+            try:
+                resp = await self._aclient.messages.create(**payload)
+                if downgrade_mode is not None:
+                    self._record_cache_downgrade(downgrade_mode)
+                return resp, payload
+            except Exception as exc:
+                fallback = self._cache_fallback_retry(payload, exc)
+                if fallback is None:
+                    raise
+                payload, downgrade_mode = fallback
+        raise RuntimeError("unreachable cache fallback retry state")
+
+    def _create_with_cache_fallback(self, payload: dict[str, Any]) -> tuple[Any, dict[str, Any]]:
+        downgrade_mode: str | None = None
+        for _attempt in range(3):
+            try:
+                resp = self._client.messages.create(**payload)
+                if downgrade_mode is not None:
+                    self._record_cache_downgrade(downgrade_mode)
+                return resp, payload
+            except Exception as exc:
+                fallback = self._cache_fallback_retry(payload, exc)
+                if fallback is None:
+                    raise
+                payload, downgrade_mode = fallback
+        raise RuntimeError("unreachable cache fallback retry state")
+
     async def ainvoke(self, messages: Any, **overrides: Any) -> LLMResponse:
         self._ensure_not_closed()
         payload = self._build_payload_for_call(messages, overrides)
-        try:
-            resp = await self._aclient.messages.create(**payload)
-        except Exception as exc:
-            if not self._can_retry_without_cache_control(payload, exc):
-                raise
-            resp = await self._aclient.messages.create(**_strip_anthropic_cache_control(payload))
-            self._cache_control_rejected = True
+        resp, payload = await self._acreate_with_cache_fallback(payload)
         text_parts = []
         for block in resp.content:
             if getattr(block, "type", None) == "text":
@@ -1229,13 +1285,7 @@ class ChatAnthropic:
 
     def invoke(self, messages: Any, **overrides: Any) -> LLMResponse:
         payload = self._build_payload_for_call(messages, overrides)
-        try:
-            resp = self._client.messages.create(**payload)
-        except Exception as exc:
-            if not self._can_retry_without_cache_control(payload, exc):
-                raise
-            resp = self._client.messages.create(**_strip_anthropic_cache_control(payload))
-            self._cache_control_rejected = True
+        resp, payload = self._create_with_cache_fallback(payload)
         text_parts = []
         for block in resp.content:
             if getattr(block, "type", None) == "text":
@@ -1265,8 +1315,9 @@ class ChatAnthropic:
         replay_json: dict[int, str] = {}
         replay_ok = True
         yielded_any = False
+        downgrade_mode: str | None = None
         try:
-            for attempt in range(2):
+            for _attempt in range(3):
                 stream = self._aclient.messages.stream(**payload)
                 try:
                     async with stream as response_stream:
@@ -1359,12 +1410,13 @@ class ChatAnthropic:
                             elif event_type == "message_stop":
                                 message = getattr(event, "message", None)
                                 _merge_anthropic_usage(usage_dict, getattr(message, "usage", None))
-                    if attempt == 1:
-                        self._cache_control_rejected = True
+                    if downgrade_mode is not None:
+                        self._record_cache_downgrade(downgrade_mode)
                     break
                 except Exception as exc:
-                    if attempt == 0 and not yielded_any and self._can_retry_without_cache_control(payload, exc):
-                        payload = _strip_anthropic_cache_control(payload)
+                    fallback = self._cache_fallback_retry(payload, exc) if not yielded_any else None
+                    if fallback is not None:
+                        payload, downgrade_mode = fallback
                         usage_dict.clear()
                         replay_blocks.clear()
                         replay_json.clear()
@@ -1386,14 +1438,7 @@ class ChatAnthropic:
         """Return the raw Anthropic Message object."""
         self._ensure_not_closed()
         payload = self._build_payload_for_call(messages, overrides)
-        try:
-            resp = await self._aclient.messages.create(**payload)
-        except Exception as exc:
-            if not self._can_retry_without_cache_control(payload, exc):
-                raise
-            payload = _strip_anthropic_cache_control(payload)
-            resp = await self._aclient.messages.create(**payload)
-            self._cache_control_rejected = True
+        resp, payload = await self._acreate_with_cache_fallback(payload)
         _record_anthropic_token_usage(self.model, _anthropic_usage_to_dict(getattr(resp, "usage", None)))
         _remember_tool_turn_from_response(resp, _replay_context_key(payload, payload.get("messages")))
         return resp
@@ -1401,14 +1446,7 @@ class ChatAnthropic:
     def invoke_raw(self, messages: Any, **overrides: Any):
         """Return the raw Anthropic Message object (sync)."""
         payload = self._build_payload_for_call(messages, overrides)
-        try:
-            resp = self._client.messages.create(**payload)
-        except Exception as exc:
-            if not self._can_retry_without_cache_control(payload, exc):
-                raise
-            payload = _strip_anthropic_cache_control(payload)
-            resp = self._client.messages.create(**payload)
-            self._cache_control_rejected = True
+        resp, payload = self._create_with_cache_fallback(payload)
         _record_anthropic_token_usage(self.model, _anthropic_usage_to_dict(getattr(resp, "usage", None)))
         _remember_tool_turn_from_response(resp, _replay_context_key(payload, payload.get("messages")))
         return resp
