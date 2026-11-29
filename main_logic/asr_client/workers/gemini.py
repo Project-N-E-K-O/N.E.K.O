@@ -174,6 +174,10 @@ def _language_hint(language: str | None) -> str:
 # their variants such as -customtools, which the shared floor table does not
 # list one by one.
 _GEMINI_3_PRO = re.compile(r"^gemini-3(?:\.\d+)?-pro(?:-|$)")
+# Variants of gemini-3.7-flash / 3.8-flash (e.g. -preview), which the shared
+# table lists only by their exact ids. Flash-Lite is a different model that
+# takes minimal, so it keeps that floor.
+_GEMINI_3_LOW_FLASH = re.compile(r"^(gemini-3\.[78]-flash)(?!-lite)(?:-|$)")
 
 
 def _thinking_config(model: str) -> dict[str, Any]:
@@ -183,8 +187,8 @@ def _thinking_config(model: str) -> dict[str, Any]:
     (``minimal`` for most, ``low`` for 3.x Pro and 3.7 / 3.8 Flash). Older
     models do not understand ``thinking_level`` at all, so they keep their
     default instead of getting a rejected request. The slot may list any
-    model id the vendor serves, so every 3.x Pro variant gets the Pro floor
-    here; the shared table in ``config/providers.py`` stays as it is.
+    model id the vendor serves, so every variant of those models gets their
+    floor here; the shared table in ``config/providers.py`` stays as it is.
     """
 
     upstream = (model or "").rsplit("/", 1)[-1].split(":", 1)[0].strip().lower()
@@ -193,6 +197,9 @@ def _thinking_config(model: str) -> dict[str, Any]:
     level = clamp_reasoning_effort(upstream, "minimal")
     if _GEMINI_3_PRO.match(upstream):
         level = clamp_reasoning_effort("gemini-3-pro-preview", level)
+    low_flash = _GEMINI_3_LOW_FLASH.match(upstream)
+    if low_flash:
+        level = clamp_reasoning_effort(low_flash.group(1), level)
     return {"thinking_config": {"thinking_level": level}}
 
 

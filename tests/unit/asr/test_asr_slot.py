@@ -956,12 +956,19 @@ async def test_qwen_request_reads_the_dashscope_list_shape() -> None:
     assert text == "你好"
 
 
+@pytest.mark.parametrize("content", ["", [], [{"text": "  "}]])
+async def test_qwen_request_reads_an_empty_transcript_in_either_shape(content) -> None:
+    # Silence: no text is a result, not a protocol error that stops the worker.
+    client = _FakeHttpClient(_FakeResponse({"choices": [{"message": {"content": content}}]}))
+    assert await slot_request.request_slot_transcript(client, _qwen_endpoint(), "k", b"RIFF") == ""
+
+
 @pytest.mark.parametrize(
     "content",
     [
         [{"text": {"unexpected": True}}],  # not text: must not become "{...}"
         [{}],  # no text: not an empty transcript
-        [],
+        [{"text": "x"}, {}],  # one part without text spoils the list
         ["plain"],
         {"text": "x"},
         None,
@@ -1249,6 +1256,23 @@ async def test_the_asr_model_list_follows_the_same_credential_rule(
         assert request.url.userinfo == b""
 
 
+@pytest.mark.parametrize(("saved_key", "sent"), [("lan-key", "lan-key"), (0, "0"), (None, None)])
+def test_the_asr_model_list_reads_the_saved_key_as_the_slot_does(saved_key, sent) -> None:
+    # A hand-edited 0 is a key the slot, its snapshot and its test all send;
+    # the model list must not report it as missing.
+    saved = {"asrModelUrl": "http://lan-box:8081/v1", "asrModelApiKey": saved_key}
+    target = model_catalog._resolve_custom_target(
+        model_catalog.ModelListRequest(
+            url="http://lan-box:8081/v1", api_key="__NEKO_SECRET_MASKED__", model_type="asr",
+        ),
+        saved,
+    )
+    if sent is None:
+        assert target["error_code"] == "key_required"
+    else:
+        assert target["api_key"] == sent
+
+
 def test_asr_test_endpoint_keeps_a_saved_key_on_its_own_url() -> None:
     saved = {"asrModelUrl": "http://lan-box:8081/v1", "asrModelApiKey": "lan-key"}
     request = asr_connectivity.AsrConnectivityTestRequest(
@@ -1480,9 +1504,20 @@ async def test_worker_never_sends_an_utterance_revoked_before_its_request() -> N
         ("models/gemini-3.1-pro-preview-customtools", "low"),
         ("gemini-3-flash-preview", "minimal"),
         ("gemini-3.8-flash", "low"),
+        # 3.7 / 3.8 Flash variants refuse minimal like the exact ids.
+        ("gemini-3.7-flash-preview", "low"),
+        ("gemini-3.8-flash-preview-11-2026", "low"),
+        ("models/gemini-3.8-flash-preview", "low"),
+        ("GEMINI-3.8-FLASH-PREVIEW", "low"),
+        # Flash-Lite and other Flash versions take minimal.
+        ("gemini-3.8-flash-lite", "minimal"),
+        ("gemini-3.8-flash-lite-preview", "minimal"),
+        ("gemini-3.1-flash-lite", "minimal"),
+        ("gemini-3.5-flash-preview", "minimal"),
+        ("gemini-3.80-flash", "minimal"),
     ],
 )
-def test_gemini_slot_thinking_level_respects_every_pro_variant(model, level) -> None:
+def test_gemini_slot_thinking_level_respects_every_model_floor(model, level) -> None:
     from main_logic.asr_client.workers import gemini
 
     assert gemini._thinking_config(model) == {"thinking_config": {"thinking_level": level}}

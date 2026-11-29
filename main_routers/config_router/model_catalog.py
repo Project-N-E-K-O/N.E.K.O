@@ -179,7 +179,12 @@ def _resolve_custom_target(req: ModelListRequest, core_cfg: dict) -> dict[str, A
             stored_key = str(saved.get(f"{model_type}ModelApiKey") or "").strip()
         # Saved keys belong only to their saved endpoints: reusing one after editing the URL would send credentials elsewhere.
         if is_asr:
-            # The slot's own rule, shared with saving and the connectivity test.
+            # The slot's own rules, shared with saving, the snapshot and the
+            # connectivity test: which saved key it is (a hand-edited 0 is
+            # one), and where that key may go.
+            from utils.config_manager.core_config import custom_asr_slot_key
+
+            stored_key = custom_asr_slot_key(saved)
             key_may_be_reused = saved_custom_asr_key_may_go_to(stored_url, url)
         else:
             key_may_be_reused = bool(stored_url) and same_endpoint(url, stored_url)

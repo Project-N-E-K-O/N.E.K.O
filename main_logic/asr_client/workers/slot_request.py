@@ -221,10 +221,11 @@ async def _post_qwen_chat(
         return content.strip()
     # The compatible-mode API documents a string. A list is accepted only in
     # its DashScope shape, every part a mapping with a string "text"; anything
-    # else is not a transcript and must not reach the caller as one.
+    # else is not a transcript and must not reach the caller as one. An empty
+    # list holds no text, the same empty transcript as "", which must not
+    # stop the worker.
     if (
         isinstance(content, list)
-        and content
         and all(
             isinstance(part, Mapping) and isinstance(part.get("text"), str)
             for part in content
