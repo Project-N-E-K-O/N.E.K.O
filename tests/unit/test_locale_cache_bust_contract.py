@@ -66,6 +66,7 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-11-27-knowledge-nekopower-hints-merge",
         "2026-11-26-knowledge-audio-message-merge",
         "2026-11-26-nekopower-half-on-hints",
         "2026-11-26-sync-status-ask-badge-merge",
@@ -697,7 +698,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "89db70baaf3253e6b6759d0e9288b3035a94e35efa3355b41fd5b02e23dd33ad"
+LOCALE_KEY_SIGNATURE = "b0df7b86ebcbdfeeda19ad2b1d6099103942b5361469b1481cf7af0e5bb404be"
 
 
 _BUMP_INSTRUCTIONS = (

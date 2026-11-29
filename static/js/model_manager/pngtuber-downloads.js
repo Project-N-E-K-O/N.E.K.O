@@ -1,12 +1,21 @@
 /* Optional models install separately; selection is always an explicit user action. */
 (function (root) {
     'use strict';
-    const states = {idle:'未下载', downloading:'下载中', verifying:'校验中', installing:'安装中', cancelling:'正在取消', cancelled:'已取消', failed:'下载失败，可重试', complete:'已安装'};
+    function tr(key, fallback, params = {}) {
+        const token = 'live2d.pngtuberDownload.' + key;
+        const translated = typeof root.t === 'function' ? root.t(token, params) : null;
+        return translated && translated !== token ? translated
+            : fallback.replace(/{{([^{}]+)}}/g, (_, name) => String(params[name] ?? ''));
+    }
+    const states = () => ({idle:tr('idle','未下载'), downloading:tr('downloading','下载中'),
+        verifying:tr('verifying','校验中'), installing:tr('installing','安装中'),
+        cancelling:tr('cancelling','正在取消'), cancelled:tr('cancelled','已取消'),
+        failed:tr('failed','下载失败，可重试'), complete:tr('installed','已安装')});
     const working = model => ['downloading','verifying','installing','cancelling'].includes(model.state);
     root.createPNGTuberDownloadPanel = function ({document, request, onInstalled, setTimer, clearTimer, onUpdate = () => {}}) {
         const panel = document.getElementById('pngtuber-optional-models');
         if (!panel) return null;
-        let timer = null, closed = false, busy = false, rerun = false, failures = 0;
+        let timer = null, closed = false, busy = false, rerun = false, failures = 0, statusFailure = null;
         const notified = new Set(), rows = new Map();
         const statusError = document.createElement('p');statusError.hidden=true;
         panel.replaceChildren();
@@ -18,13 +27,13 @@
                 view.operationError = '';view.operationErrorAction = null;
             }
             const size = (model.download_size / 1048576).toFixed(1);
-            let status = model.installed ? '已安装' : states[model.state] || model.state;
-            if (!model.published && !model.installed) status = '资源待发布';
+            let status = model.installed ? tr('installed','已安装') : states()[model.state] || model.state;
+            if (!model.published && !model.installed) status = tr('unpublished','资源待发布');
             if (working(model) && model.total) status += ` ${Math.min(100, Math.floor(model.received / model.total * 100))}%`;
-            view.label.textContent = `${model.name} · ${size} MiB · ${status}`;
-            view.button.textContent = view.listRefreshFailed ? '重试加载' : working(model) ? '取消下载' : model.installed ? '已安装' : model.state === 'failed' ? '重试下载' : '下载模型';
+            view.label.textContent = tr('modelLabel','{{name}} · {{size}} MiB · {{status}}',{name:model.name,size,status});
+            view.button.textContent = view.listRefreshFailed ? tr('retryLoad','重试加载') : working(model) ? tr('cancelDownload','取消下载') : model.installed ? tr('installed','已安装') : model.state === 'failed' ? tr('retryDownload','重试下载') : tr('download','下载模型');
             view.button.disabled = view.pending || (model.installed && !view.listRefreshFailed) || (!model.published && !model.installed) || ['installing','cancelling'].includes(model.state);
-            view.error.textContent = model.error || view.listRefreshError || view.operationError || '';
+            view.error.textContent = model.error || view.listRefreshError || (view.listRefreshFailed ? tr('listRefreshFailed','模型已安装，列表加载失败，请重试加载') : '') || view.operationError || '';
             view.error.hidden = !view.error.textContent;
         }
         function createRow(model) {
@@ -41,7 +50,7 @@
                 view.pending=true;view.operationError='';update(view,view.model);publish();
                 try {
                     const data = await request(`/api/model/pngtuber/optional/${encodeURIComponent(view.model.id)}/${action}`, {method:'POST'});
-                    if (data.success === false) throw Error(data.error || '操作失败');
+                    if (data.success === false) throw Error(data.error || tr('operationFailed','操作失败'));
                     if(data.model)update(view,data.model);
                     else if(action==='cancel')update(view,{...view.model,state:'cancelling'});
                 } catch (error) { view.operationError=error.message;view.operationErrorAction=action; }
@@ -62,7 +71,6 @@
                     if (loaded) notified.add(view.model.id);
                     else {
                         view.listRefreshFailed = true;
-                        view.listRefreshError ||= '模型已安装，列表加载失败，请重试加载';
                     }
                     update(view, view.model);publish();
                 }
@@ -76,7 +84,7 @@
             try {
                 const result = await request('/api/model/pngtuber/optional');
                 if (closed) return;
-                failures=0;statusError.textContent='';statusError.hidden=true;
+                failures=0;statusFailure=null;statusError.textContent='';statusError.hidden=true;
                 const present=new Set();let active=false;
                 for (const model of result.models || []) {
                     present.add(model.id);
@@ -94,7 +102,7 @@
                 if(active)schedule();
             } catch (error) {
                 if(closed)return;
-                statusError.hidden=false;statusError.textContent=`可选模型暂时无法加载，正在重试：${error.message}`;
+                statusFailure=error.message;renderStatusError();
                 if(!statusError.parentNode)panel.appendChild(statusError);
                 publish();
                 schedule(Math.min(8000,500*2**Math.min(failures++,4)));
@@ -102,6 +110,15 @@
                 busy=false;
                 if(rerun){rerun=false;schedule(0);}
             }
+        }
+        function renderStatusError() {
+            statusError.hidden=statusFailure === null;
+            statusError.textContent=statusFailure === null ? '' : tr('statusUnavailable','可选模型暂时无法加载，正在重试：{{error}}',{error:statusFailure});
+        }
+        function refreshLabels() {
+            if(closed)return;
+            for(const view of rows.values())update(view,view.model);
+            renderStatusError();publish();
         }
         function publish() {
             onUpdate([...rows.values()].map(view=>view.model), {
@@ -117,7 +134,7 @@
             if(!closed)timer=setTimer(()=>{timer=null;void refresh();},delay);
         }
         void refresh();
-        return {refresh,performAction:id=>rows.get(id)?.act(),destroy(){closed=true;rerun=false;if(timer!==null)clearTimer(timer);timer=null;}};
+        return {refresh,refreshLabels,performAction:id=>rows.get(id)?.act(),destroy(){closed=true;rerun=false;if(timer!==null)clearTimer(timer);timer=null;}};
     };
     root.createPNGTuberResourceSelector = function ({document, performAction, onDelete, notify}) {
         const select=document.getElementById('model-select'),type=document.getElementById('model-type-select');
@@ -136,28 +153,28 @@
         }
         function caption(model,mode) {
             if(mode==='installed')return '';
-            if(mode==='reload')return '已安装，重试加载';
-            if(mode==='downloading')return `下载中 ${model.total?Math.min(100,Math.floor(model.received/model.total*100)):0}%`;
-            if(mode==='verifying')return '校验中';
-            if(mode==='installing')return '安装中';
-            if(mode==='cancelling')return '取消中';
-            return `${size(model)} MB · 需下载`;
+            if(mode==='reload')return tr('reloadInstalled','已安装，重试加载');
+            if(mode==='downloading')return tr('downloadProgress','下载中 {{percent}}%',{percent:model.total?Math.min(100,Math.floor(model.received/model.total*100)):0});
+            if(mode==='verifying')return tr('verifying','校验中');
+            if(mode==='installing')return tr('installing','安装中');
+            if(mode==='cancelling')return tr('cancelling','取消中');
+            return tr('downloadRequired','{{size}} MB · 需下载',{size:size(model)});
         }
         function paintSelection() {
             const option=selected();const model=type?.value==='pngtuber'?models.find(row=>row.id===option?.dataset.optionalId):null;
             button.hidden=!model;picker.classList.toggle('has-optional-resource',Boolean(model));
             if(!model){
-                if(customHeader){text.classList.remove('pngtuber-resource-pending');text.classList.add('round-stroke-text');text.textContent=option?.textContent||'选择模型';text.setAttribute('data-text',text.textContent);customHeader=false;}
+                if(customHeader){text.classList.remove('pngtuber-resource-pending');text.classList.add('round-stroke-text');text.textContent=option?.textContent||tr('selectModel','选择模型');text.setAttribute('data-text',text.textContent);customHeader=false;}
                 message.textContent=type?.value==='pngtuber'?details.error||'':'';message.hidden=!message.textContent;return;
             }
             const mode=state(model,option),hint=caption(model,mode);
-            const label=hint?`${model.name}（${hint}）`:model.name;
+            const label=hint?tr('modelWithStatus','{{name}}（{{status}}）',{name:model.name,status:hint}):model.name;
             text.classList.add('round-stroke-text');text.classList.toggle('pngtuber-resource-pending',Boolean(hint));
             text.textContent=label;text.setAttribute('data-text',label);customHeader=true;
             const header=document.getElementById('live2d-model-select-btn');header.title=option.textContent;header.setAttribute('aria-label',option.textContent);
             const busy=['downloading','verifying','installing','cancelling'].includes(mode);
             button.dataset.mode=busy?'busy':mode;button.setAttribute('aria-busy',String(busy));
-            const title=mode==='reload'?'重试加载已安装模型':mode==='installed'?(model.installed_location==='builtin'?'内置模型已安装，不支持在此删除':'删除模型'):mode==='downloading'?'下载中，点击取消下载':mode==='cancelling'?'正在取消下载':busy?'正在校验安装模型':'下载模型';
+            const title=mode==='reload'?tr('retryLoad','重试加载'):mode==='installed'?(model.installed_location==='builtin'?tr('builtinProtected','内置模型已安装，不支持在此删除'):tr('deleteModel','删除模型')):mode==='downloading'?tr('downloadCancel','下载中，点击取消下载'):mode==='cancelling'?tr('cancelling','正在取消'):busy?tr('verifyingInstall','正在校验安装模型'):tr('download','下载模型');
             button.title=title;button.setAttribute('aria-label',title);
             button.disabled=(mode==='installed'&&model.installed_location==='builtin')||(busy&&mode!=='downloading')||details.pending.has(model.id)||(mode==='download'&&!model.published);
             const icon=button.querySelector('img');const src=mode==='installed'?'/static/icons/delete_model_button.png?v=1':busy?'/static/icons/pngtuber_loading.svg':'/static/icons/pngtuber_download_button.svg';
@@ -189,7 +206,7 @@
                 const ready=Boolean(model.installed&&real);
                 option.dataset.optionalId=model.id;option.dataset.optionalReady=String(ready);option.dataset.optionalUnavailable=String(!ready);
                 const mode=state(model,option),hint=caption(model,mode);
-                option.textContent=hint?`${model.name}（${hint}）`:model.name;
+                option.textContent=hint?tr('modelWithStatus','{{name}}（{{status}}）',{name:model.name,status:hint}):model.name;
                 for(const duplicate of options){
                     if(duplicate===option)continue;
                     if(duplicate.value===`optional:${model.id}`)duplicate.remove();
@@ -223,9 +240,15 @@
             onUpdate:(rows,extra)=>selector?.setModels(rows,extra),
             setTimer:root.setTimeout.bind(root),clearTimer:root.clearTimeout.bind(root)});
         const refresh=()=>{selector?.syncOptions();if(type?.value==='pngtuber')void controller?.refresh();};
-        type?.addEventListener('change',refresh);controller=mount();
+        let active=true;
+        const mountWhenReady=()=>{
+            if(active && !controller && root.pngtuberOptionalInstallReady)controller=mount();
+        };
+        type?.addEventListener('change',refresh);
+        root.addEventListener('pngtuber-optional-ready',mountWhenReady);mountWhenReady();
         root.addEventListener('pngtuber-optional-refresh',refresh);
-        root.addEventListener('pagehide',()=>controller?.destroy());
-        root.addEventListener('pageshow',event=>{if(event.persisted){controller=mount();refresh();}});
+        root.addEventListener('localechange',()=>{controller?.refreshLabels();selector?.syncOptions();});
+        root.addEventListener('pagehide',()=>{active=false;controller?.destroy();controller=null;});
+        root.addEventListener('pageshow',event=>{if(event.persisted){active=true;mountWhenReady();refresh();}});
     });
 })(typeof window !== 'undefined' ? window : globalThis);

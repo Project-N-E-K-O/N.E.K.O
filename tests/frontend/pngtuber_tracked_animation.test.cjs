@@ -3467,3 +3467,19 @@ test('cloud six: same-index slot requests retain speech ownership and original h
  const f=closureFixture(t),m=f.m;m.setSpeaking(true);await flushReviewed();const slot=m._trackedPlayback.reviewedSlot,start=m.layeredAnimationStart;
  m.requestReviewedState(4,{source:'slot:talking',reviewedSlot:slot});await flushReviewed();assert.equal(m._trackedPlayback.reviewedSlot,slot);assert.equal(m.layeredSlotHomeIndex,0);assert.equal(m.layeredAnimationStart,start);
 });
+
+test('latest review: idle emotion expiry clears identity without restarting the idle clock',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.reviewed_actions.groups.happy=[0];m.config.state_priority='emotion';const start=m.layeredAnimationStart;
+ m.setEmotion('happy',{durationMs:500});await flushReviewed();assert.equal(m.currentEmotion,'happy');assert.equal(m.activeLayeredEmotionIndex,0);
+ f.advance(600);m.reviewedPlaybackTick(600);await flushReviewed();assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);assert.equal(m.layeredAnimationStart,start);
+ assert.equal(m.reviewedLeisureEligible({proactiveEnabled:false,owner:true,busy:false}),true);
+});
+for(const playback of ['once','loop'])for(const end of [300,700])test('latest review: same-index '+playback+' speech suspends the old deadline and restores home at '+end,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback=playback;m.playLayeredAnimation(5,{returnToDefaultAfterMs:500});await flushReviewed();const start=m.layeredAnimationStart,deadline=m._reviewedReturnDeadline;
+ f.advance(100);m.setSpeaking(true);await flushReviewed();assert.equal(m.layeredAnimationStart,start);assert.equal(m._reviewedReturnDeadline,null);assert.equal(m.layeredStateReturnTimer,null);
+ f.advance(end);m.reviewedPlaybackTick(end);await flushReviewed();assert.equal(m.layeredStateIndex,4);assert.equal(m.isSpeaking,true);
+ m.setSpeaking(false);await flushReviewed();
+ if(end<deadline){assert.equal(m.layeredStateIndex,4);assert.equal(m._reviewedReturnDeadline,deadline);f.advance(deadline+1);m.reviewedPlaybackTick(deadline+1);await flushReviewed();}
+ else if(playback==='once'){assert.equal(m._reviewedQueued.index,0);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(3000);m.reviewedPlaybackTick(3000);await flushReviewed();}
+ assert.equal(m.layeredStateIndex,0);
+});

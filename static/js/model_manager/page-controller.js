@@ -3364,6 +3364,8 @@ document.addEventListener('DOMContentLoaded', async () => {
             option.dataset?.optionalId === event?.detail?.modelId && option.dataset?.optionalUnavailable === 'false');
         } finally { event?.detail?.complete?.(confirmed); }
     });
+    window.pngtuberOptionalInstallReady = true;
+    window.dispatchEvent(new CustomEvent('pngtuber-optional-ready'));
 
     async function loadPNGTuberModels(options = {}) {
         // 过期判定统一在加载器内做，覆盖所有调用方（切换链传 isStale；上传后/删除后

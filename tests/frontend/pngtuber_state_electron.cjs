@@ -46,7 +46,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 32 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 35 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -154,9 +154,21 @@ app.whenReady().then(async () => {
             results.push({clearedEmotionGesture:touch?'pinch':'pointer',complete,speechArbitration:true});m.dispose();
         }
 
+
+        m=await create('/fixture');m.layeredMetadata.reviewed_actions.groups.happy=[m.layeredStateIndex];const idleClock=m.layeredAnimationStart;
+        m.setEmotion('happy',{durationMs:100});check(m.currentEmotion==='happy','shared idle emotion was not entered');await wait(()=>m.currentEmotion===null);
+        check(m.activeLayeredEmotionIndex===null&&m.layeredAnimationStart===idleClock,'idle expiry retained emotion or rewound playback');results.push({sharedIdleEmotionExpires:true});m.dispose();
+        for(const playback of ['once','loop']){
+            m=await create('/fixture');m.config.state_priority='talking';m.layeredMetadata.tracked_animations[${talking}].playback=playback;m.playLayeredAnimation(${talking}+1,{returnToDefaultAfterMs:200});await wait(()=>m.layeredStateIndex===${talking});
+            const deadline=m._reviewedReturnDeadline,clock=m.layeredAnimationStart;m.setSpeaking(true);
+            check(m._reviewedReturnDeadline===null&&m.layeredStateReturnTimer===null,'speech retained the old return deadline');check(m.layeredAnimationStart===clock,'speech reset the existing clock');
+            await wait(()=>performance.now()>deadline+30);check(m.isSpeaking&&m.layeredStateIndex===${talking},'old deadline displaced active speech');
+            m.setSpeaking(false);await wait(()=>m.layeredMetadata.reviewed_actions.groups.idle.includes(m.layeredStateIndex));results.push({speechReplacesReturnPolicy:playback});m.dispose();
+        }
+
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 32);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 35);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();

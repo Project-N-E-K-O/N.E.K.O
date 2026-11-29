@@ -1611,6 +1611,8 @@
             const idleIndices = this.layeredMetadata.reviewed_actions.groups.idle || [];
             if (options.returnToIdle) {
                 if (idleIndices.includes(this.layeredStateIndex)) {
+                    this.currentEmotion = null;
+                    this.activeLayeredEmotionIndex = null;
                     this.cancelReviewedRequests();
                     this.applyReviewedPlaybackOptions(options, true);
                     return true;
@@ -5462,7 +5464,11 @@
             if (target === this.layeredStateIndex && !repeatClick) {
                 if (top?.kind === 'talking' && this.hasReviewedActions()
                     && this._trackedPlayback?.data === this.layeredMetadata.tracked_animations[target]) {
-                    this._trackedPlayback.reviewedSlot = top;
+                    if (this._trackedPlayback.reviewedSlot !== top) {
+                        this._trackedPlayback.reviewedSlot = top;
+                        // The home policy was captured before speech took ownership.
+                        this.applyReviewedPlaybackOptions({}, true);
+                    }
                 }
                 if (!top && this.hasReviewedActions() && !this.hasPendingReviewedAction()
                     && this._trackedPlayback?.reviewedSlot) {

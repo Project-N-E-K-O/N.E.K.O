@@ -1,5 +1,10 @@
 const fs=require('node:fs'),vm=require('node:vm'),path=require('node:path'),assert=require('node:assert/strict'),test=require('node:test');
 const source=fs.readFileSync(path.join(__dirname,'../../static/js/model_manager/pngtuber-downloads.js'),'utf8');
+function runInstallBlock(code, box) {
+ box.CustomEvent ||= class { constructor(type, options={}) { this.type=type;this.detail=options.detail; } };
+ box.window.dispatchEvent ||= () => {};
+ return vm.runInNewContext(code, box);
+}
 function fixture({initialFailure=false,beforeReply=null,onInstalled=null}={}){
  class Element{
   constructor(){this.style={};this.children=[];this.events={};this.textContent='';this.parentNode=null;}
@@ -41,7 +46,7 @@ for(const changed of [false,true]) test(`completion list refresh preserves curre
  const box={window:{addEventListener:(name,fn)=>listener=fn},currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,
  modelSelect:{value:'old',options:[{value:'old'},{value:'new'}]},updateLive2DModelDropdown(){},updateLive2DModelSelectButtonText(){}};
  box.loadPNGTuberModels=async({isStale,preserveSelection})=>{await pending;if(!isStale()&&!preserveSelection)box.modelSelect.value='default';return true;};
- vm.runInNewContext(controllerSource.slice(start,end),box);const result=listener();
+ runInstallBlock(controllerSource.slice(start,end),box);const result=listener();
  if(changed){box.userModelSelectionGeneration++;box.modelSelect.value='new';}
  resolve();await result;assert.equal(box.modelSelect.value,changed?'new':'old');
 });
@@ -75,7 +80,7 @@ test('status updates reuse the same button and deletion allows installation noti
 test('visible-panel and successful-deletion events refresh installed status',async()=>{
  const f=fixture();f.controller.destroy();const listeners={},select={value:'pngtuber',addEventListener:(name,fn)=>listeners['select:'+name]=fn};let installed=true,calls=0;
  f.document.getElementById=id=>id==='model-type-select'?select:f.panel;
- const root={document:f.document,addEventListener:(name,fn)=>listeners[name]=fn,setTimeout:()=>1,clearTimeout:()=>{},
+ const root={pngtuberOptionalInstallReady:true,document:f.document,addEventListener:(name,fn)=>listeners[name]=fn,setTimeout:()=>1,clearTimeout:()=>{},
  requestOptionalPNGTuber:async()=>{calls++;return {models:[{id:'x',name:'X',download_size:100,published:true,state:'idle',installed}]};},dispatchEvent:event=>event.detail?.complete?.(true),CustomEvent:class{constructor(type,options){this.type=type;this.detail=options?.detail;}}};
  vm.runInNewContext(source,root);listeners.DOMContentLoaded();await flush();let button=f.panel.children[0].children[1];assert.equal(button.disabled,true);
  installed=false;listeners['pngtuber-optional-refresh']();await flush();assert.equal(button.disabled,false);
@@ -136,7 +141,7 @@ for(const failure of [false,true])test(`late model list ${failure?'failure':'suc
 
 test('superseded install list refresh cannot restore selection',async()=>{
  let listener;const box={window:{addEventListener:(name,fn)=>listener=fn},currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,modelSelect:{value:'new-choice',selectedIndex:0,options:[{value:'stale',dataset:{optionalId:'yui'}}]},loadPNGTuberModels:async()=>false,waitForLatestPNGTuberModelList:async()=>false,updateLive2DModelDropdown:()=>assert.fail('stale completion updated dropdown'),updateLive2DModelSelectButtonText:()=>assert.fail('stale completion updated button')};
- vm.runInNewContext(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);await listener();assert.equal(box.modelSelect.value,'new-choice');
+ runInstallBlock(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);await listener();assert.equal(box.modelSelect.value,'new-choice');
 });
 
 function selectorFixture(localFolders=[]){
@@ -152,7 +157,7 @@ function selectorFixture(localFolders=[]){
  function add(folder){const o=new Element();o.value=folder;o.textContent=folder;o.setAttribute('data-folder',folder);o.setAttribute('data-model-type','pngtuber');o.setAttribute('data-pngtuber',JSON.stringify({idle_image:folder+'.png'}));select.appendChild(o);return o;}
  for(const f of localFolders)add(f);select.value=localFolders[0]||'';
  const root={};vm.runInNewContext(source,root);const controller=root.createPNGTuberResourceSelector({document:{getElementById:id=>nodes[id],createElement:()=>new Element()},performAction:()=>{},onDelete:()=>{},notify:()=>{}});
- return {controller:{...controller,setModels:rows=>controller.setModels(rows,{error:'',operationErrors:new Map(),pending:new Set()})},select,add,nodes};
+ return {root,controller:{...controller,setModels:rows=>controller.setModels(rows,{error:'',operationErrors:new Map(),pending:new Set()})},select,add,nodes};
 }
 for(const status of [{installed:false},{installed:true}])test(`usable same-folder local model stays independent (${JSON.stringify(status)})`,()=>{
  const f=selectorFixture(['yui-chibi']),local=f.select.options[0];
@@ -180,7 +185,7 @@ function concurrentSwitchFixture() {
  const requests=[],previews=[],events=[];let installed;
  const select={options:[{value:'live2d-old',dataset:{modelType:'live2d'}}],value:'live2d-old',get selectedIndex(){return this.options.findIndex(o=>o.value===this.value);},set innerHTML(value){this.options=[];this.value='';},appendChild(option){this.options.push(option);if(!this.value)this.value=option.value;}};
  const box={pngtuberModelListSequence:0,pngtuberModelListJob:null,currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,stale:false,modelSelect:select,live2dModelSelectBtn:{},window:{addEventListener:(name,fn)=>installed=fn},RequestHelper:{fetchJson:()=>new Promise((resolve,reject)=>requests.push({resolve,reject}))},document:{createElement:()=>({dataset:{},setAttribute(key,value){if(key==='data-model-type')this.dataset.modelType=value;this[key]=value;}})},updateLive2DModelDropdown:()=>events.push('dropdown'),updateLive2DModelSelectButtonText:()=>events.push('label'),showStatus:()=>events.push('error'),t:()=>'',console:{error(){}},selectAndPreviewFirstPNGTuberModelAfterModeSwitch:async preferred=>{previews.push({preferred,folder:select.options.find(o=>o.dataset.modelType==='pngtuber')?.value});}};
- vm.runInNewContext(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    function clearPNGTuberPreviewControls('),box);
+ runInstallBlock(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    function clearPNGTuberPreviewControls('),box);
  const start=pageSource.indexOf('                void loadPNGTuberModels({ isStale: chainStale }).catch(() => {});');assert.ok(start>0);const end=pageSource.indexOf('            } catch (error) {',start);
  vm.runInNewContext('async function switching(){const chainStale=()=>stale;const options={preferredPNGTuberConfig:{idle_image:"preferred.png"}};'+pageSource.slice(start,end)+'}',box);
  const reply=(index,folder='installed-yui')=>requests[index].resolve({success:true,models:[{folder,name:folder,pngtuber:{idle_image:folder+'.png'}}]});
@@ -228,7 +233,7 @@ for(const scenario of ['retry-success','changed-selection','superseded','new-lis
   setTimeout:fn=>{if(scenario==='changed-selection'){box.userModelSelectionGeneration++;select.value='other';}if(scenario==='new-list-during-backoff')box.pngtuberModelListSequence++;fn();},
   loadSelectedPNGTuberOption:async(option,options)=>previews.push({value:option.value,dirty:options.markDirty}),
   loadPNGTuberModels:async({onError})=>{calls++;if(calls===1){if(scenario!=='superseded')onError();return false;}select.options=[ready];select.value='default';return true;}};
- vm.runInNewContext(src,box);await handler({detail:{modelId:'yui'}});
+ runInstallBlock(src,box);await handler({detail:{modelId:'yui'}});
  if(scenario==='retry-success'){assert.equal(calls,2);assert.equal(select.value,'installed-yui');assert.deepEqual(previews,[{value:'installed-yui',dirty:true}]);}
  else {assert.equal(calls,scenario==='changed-selection'?2:1);assert.equal(previews.length,0);}
 });
@@ -290,7 +295,7 @@ for(const scenario of ['newly-ready','already-ready','other-resource'])test(`com
  const box={window:{addEventListener:(name,fn)=>listener=fn},currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,
   modelSelect:{value:previous.value,selectedIndex:0,options:[previous]},updateLive2DModelDropdown(){},updateLive2DModelSelectButtonText(){},
   loadPNGTuberModels:async()=>{box.modelSelect.options=[ready];return true;},loadSelectedPNGTuberOption:async()=>previews++};
- vm.runInNewContext(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);
+ runInstallBlock(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);
  await listener({detail:{modelId:scenario==='other-resource'?'other':'yui'}});assert.equal(previews,scenario==='newly-ready'?1:0);
 });
 
@@ -377,7 +382,7 @@ for(const mode of ['failed','ready','changed-type'])test(`remaining: install ack
  const box={window:{addEventListener:(_,fn)=>handler=fn},currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,pngtuberModelListSequence:0,
  modelSelect:{value:'old',options:[]},updateLive2DModelDropdown(){},updateLive2DModelSelectButtonText(){},setTimeout:fn=>fn(),
  loadPNGTuberModels:async({onError})=>{calls++;if(mode==='failed'){onError();return null;}box.modelSelect.options=[option];if(mode==='changed-type'){box.currentModelType='live2d';box.modelDisplaySwitchGeneration++;}return true;}};
- vm.runInNewContext(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);
+ runInstallBlock(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);
  await handler({detail:{modelId:'yui',complete:value=>result=value}});assert.equal(result,mode==='ready');assert.equal(calls,mode==='failed'?3:1);
 });
 
@@ -386,4 +391,55 @@ for(const throws of [false,true])test(`cloud six: list refresh error persists th
  let ready=false;const f=fixture({onInstalled:()=>{if(ready)return true;if(throws)throw Error('list transport failed');return false;}});await flush();f.setData({state:'complete',installed:true});await f.controller.refresh();
  const row=f.panel.children[0],expected=throws?'list transport failed':'模型已安装，列表加载失败，请重试加载';assert.equal(row.children[2].textContent,expected);await f.controller.refresh();assert.equal(row.children[2].textContent,expected);
  ready=true;await row.children[1].events.click();assert.equal(row.children[2].textContent,'');assert.equal(row.children[1].disabled,true);f.controller.destroy();
+});
+
+for(const order of ['panel-first','receiver-first','hidden-before-ready'])test('latest review: installed notification waits for its receiver ('+order+')',async()=>{
+ const f=fixture();f.controller.destroy();const listeners=new Map();let calls=0,acks=0;
+ const type={value:'pngtuber',addEventListener(){}};f.document.getElementById=id=>id==='pngtuber-optional-models'?f.panel:id==='model-type-select'?type:null;
+ const root={document:f.document,setTimeout:()=>1,clearTimeout(){},addEventListener(name,fn){const list=listeners.get(name)||[];list.push(fn);listeners.set(name,list);},
+ dispatchEvent(event){for(const fn of listeners.get(event.type)||[])void fn(event);},CustomEvent:class{constructor(type,options={}){this.type=type;this.detail=options.detail;}},
+ requestOptionalPNGTuber:async()=>{calls++;return {models:[{id:'x',name:'X',download_size:100,published:true,state:'complete',installed:true}]};}};
+ vm.runInNewContext(source,root);
+ const installReceiver=()=>{
+  const option={value:'x',dataset:{optionalId:'x',optionalUnavailable:'false'}};
+  const box={window:root,CustomEvent:root.CustomEvent,currentModelType:'pngtuber',userModelSelectionGeneration:0,modelDisplaySwitchGeneration:0,modelSelect:{value:'x',selectedIndex:0,options:[option]},
+   loadPNGTuberModels:async()=>true,updateLive2DModelDropdown(){},updateLive2DModelSelectButtonText(){}};
+  root.addEventListener('pngtuber-optional-installed',event=>{const complete=event.detail.complete;event.detail.complete=value=>{acks++;complete(value);};});
+  runInstallBlock(pageBlock("    window.addEventListener('pngtuber-optional-installed', async event => {",'    async function loadPNGTuberModels('),box);
+ };
+ if(order==='receiver-first')installReceiver();root.dispatchEvent({type:'DOMContentLoaded'});await flush();
+ if(order!=='receiver-first')assert.equal(calls,0,'panel queried installation before the receiver was ready');
+ if(order==='hidden-before-ready')root.dispatchEvent({type:'pagehide'});
+ if(order!=='receiver-first')installReceiver();await flush();
+ if(order==='hidden-before-ready'){assert.equal(calls,0);root.dispatchEvent({type:'pageshow',persisted:true});await flush();}
+ assert.equal(calls,1);assert.equal(acks,1);root.dispatchEvent({type:'pngtuber-optional-refresh'});await flush();assert.equal(calls,2);root.dispatchEvent({type:'pagehide'});
+});
+
+function localeTranslator(language) {
+ const data=JSON.parse(fs.readFileSync(path.join(__dirname,'../../static/locales',language+'.json'),'utf8'));
+ return (key,params={})=>{
+  const value=key.split('.').reduce((node,part)=>node?.[part],data);assert.equal(typeof value,'string','missing '+language+' '+key);
+  return value.replace(/{{([^{}]+)}}/g,(_,name)=>String(params[name]??''));
+ };
+}
+for(const language of ['zh-CN','zh-TW','en','ja','ko','ru','es','pt'])test('download i18n: real locale renders states, errors and selector in '+language,async()=>{
+ const translate=localeTranslator(language),key=name=>'live2d.pngtuberDownload.'+name;
+ const f=fixture();f.root.t=translate;await flush();const row=f.panel.children[0];assert.equal(row.children[1].textContent,translate(key('download')));
+ for(const state of ['downloading','verifying','installing','cancelling','cancelled','failed']){
+  f.setData({state,total:100,received:40});await f.controller.refresh();assert.ok(row.children[0].textContent.includes(translate(key(state))));
+ }
+ f.setFail(true);await f.controller.refresh();assert.ok(f.panel.children.at(-1).textContent.includes(translate(key('statusUnavailable'),{error:'offline'})));f.controller.destroy();
+ const selector=selectorFixture();selector.root.t=translate;
+ selector.controller.setModels([{id:'yui',name:'YUI',state:'idle',published:true,installed:false,download_size:2097152}]);selector.select.value='optional:yui';selector.controller.paintSelection();
+ assert.equal(selector.nodes['pngtuber-resource-action'].title,translate(key('download')));assert.ok(selector.nodes['live2d-model-select-text'].textContent.includes(translate(key('downloadRequired'),{size:'2.0'})));
+ selector.controller.setModels([{id:'yui',name:'YUI',state:'downloading',published:true,installed:false,download_size:2097152,total:100,received:40}]);
+ assert.ok(selector.nodes['live2d-model-select-text'].textContent.includes(translate(key('downloadProgress'),{percent:40})));assert.equal(selector.nodes['pngtuber-resource-action'].getAttribute('aria-label'),translate(key('downloadCancel')));
+ const local=selector.add('installed');selector.select.value=local.value;
+ selector.controller.setModels([{id:'yui',name:'YUI',state:'complete',published:true,installed:true,installed_folder:'installed',installed_location:'builtin',download_size:2097152}]);
+ assert.equal(selector.nodes['pngtuber-resource-action'].disabled,true);assert.equal(selector.nodes['pngtuber-resource-action'].title,translate(key('builtinProtected')));
+});
+test('download i18n: changing language repaints an installed-list error without a request or replacing focus targets',async()=>{
+ const f=fixture({onInstalled:()=>false});f.root.t=localeTranslator('en');await flush();f.setData({state:'complete',installed:true});await f.controller.refresh();
+ const row=f.panel.children[0],button=row.children[1],count=f.calls.length;assert.equal(row.children[2].textContent,localeTranslator('en')('live2d.pngtuberDownload.listRefreshFailed'));
+ f.root.t=localeTranslator('ja');f.controller.refreshLabels();assert.equal(f.panel.children[0],row);assert.equal(row.children[1],button);assert.equal(f.calls.length,count);assert.equal(button.textContent,localeTranslator('ja')('live2d.pngtuberDownload.retryLoad'));assert.equal(row.children[2].textContent,localeTranslator('ja')('live2d.pngtuberDownload.listRefreshFailed'));f.controller.destroy();
 });
