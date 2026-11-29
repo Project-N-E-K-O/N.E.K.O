@@ -89,6 +89,13 @@ MAIN_SERVER_WARMUP: tuple[str, ...] = (
     "utils.tokenize:DEFAULT_ENCODER",
 )
 
+# Encoder-only warmup for memory_server (which serves KnowledgeService and passive
+# turn_context in both merged and multi-process deployments). Keeping it separate from
+# MAIN_SERVER_WARMUP avoids importing main-server SDKs in a standalone memory process.
+MEMORY_SERVER_WARMUP: tuple[str, ...] = (
+    "utils.tokenize:DEFAULT_ENCODER",
+)
+
 # Entry -> name of the gate deciding whether the current configuration needs it.
 # Entries absent here are always warmed: openai, the directive patterns, the default
 # tiktoken encoder, and pyncm_async / bs4, which chat song requests (/api/music/search
@@ -402,6 +409,8 @@ def select_warmup_entries(
 
 
 _warmup_lock = threading.Lock()
+# Independent once-per-process latch for memory_server's encoder-only warmup.
+_memory_started = False
 # Config-gated warmup of MAIN_SERVER_WARMUP: started once by start_main_server_warmup,
 # re-run by request_config_rewarm. One worker at a time; a request arriving while
 # it runs makes it go round once more.
@@ -580,6 +589,39 @@ def _spawn_gated_worker(label: str, scope: frozenset[str] | None = None) -> None
         target=_run_gated_warmup, args=(label, scope),
         name=f"module-warmup-{label}", daemon=True,
     ).start()
+
+
+def _spawn_memory_worker() -> None:
+    threading.Thread(
+        target=_warm_entries, args=(MEMORY_SERVER_WARMUP, "memory"),
+        name="module-warmup-memory", daemon=True,
+    ).start()
+
+
+def start_memory_server_warmup() -> bool:
+    """Warm ``MEMORY_SERVER_WARMUP`` in a background thread; once per process.
+
+    Ensures ``memory_server`` populates its own ``utils.tokenize._ENCODERS``
+    cache in multi-process deployments without importing ``MAIN_SERVER_WARMUP``
+    SDKs. In merged mode, ``utils.tokenize._get_encoder`` serializes and caches
+    the load, so a second warmup call across servers is a fast cache hit.
+    """
+    if _under_pytest():
+        return False
+
+    global _memory_started
+    with _warmup_lock:
+        if _memory_started:
+            return False
+        _memory_started = True
+    try:
+        _spawn_memory_worker()
+    except Exception as exc:
+        with _warmup_lock:
+            _memory_started = False
+        logger.debug("[warmup] memory warmup not started: %s", exc)
+        return False
+    return True
 
 
 def start_main_server_warmup() -> bool:

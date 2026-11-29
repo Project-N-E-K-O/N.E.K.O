@@ -113,6 +113,7 @@ jobs:
         run: uv pip install kaldi-native-fbank==1.22.3
 
       - name: Warm tiktoken cache (o200k_base)
+        timeout-minutes: 5
         shell: pwsh
         run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
 
@@ -318,6 +319,7 @@ jobs:
         run: uv pip install pyclipper==1.4.0 kaldi-native-fbank==1.22.3
 
       - name: Warm tiktoken cache (o200k_base)
+        timeout-minutes: 5
         shell: pwsh
         run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
 

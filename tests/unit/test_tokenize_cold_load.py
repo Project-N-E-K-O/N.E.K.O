@@ -29,11 +29,13 @@ query budget. Even with a warm disk cache, cold in-process loading exceeds
 """
 from __future__ import annotations
 
+import ast
 import importlib.util
 import os
 import subprocess
 import sys
 import threading
+import time
 from pathlib import Path
 from unittest.mock import MagicMock
 
@@ -183,8 +185,6 @@ def test_get_encoder_serializes_concurrent_cold_loads(isolated_tokenize_cache, m
         assert load_started.wait(timeout=5.0)
         # Hold the first loader open briefly so sibling threads definitely enter
         # _get_encoder while the load is in flight (would overlap without lock).
-        import time
-
         time.sleep(0.05)
         allow_finish.set()
         for thread in threads:
@@ -256,6 +256,139 @@ def test_default_encoder_warmup_entry_registered_and_warms_cache(isolated_tokeni
 
     with pytest.raises(AttributeError):
         getattr(tokenize, "NON_EXISTENT_TOKENIZE_ATTR")
+
+
+def test_memory_server_warmup_populates_its_own_process_without_main_sdks(
+    tmp_path, isolated_tokenize_cache
+):
+    assert module_warmup.MEMORY_SERVER_WARMUP == ("utils.tokenize:DEFAULT_ENCODER",)
+    assert not tokenize._ENCODERS
+
+    env = child_process_env(tmp_path)
+    # Remove PYTEST_CURRENT_TEST in the child so start_memory_server_warmup runs
+    # its real daemon thread inside the simulated standalone memory_server process.
+    env.pop("PYTEST_CURRENT_TEST", None)
+    env["PYTHONIOENCODING"] = "utf-8"
+
+    probe = "\n".join([
+        "import sys, threading, types",
+        "from config import PERSONA_RENDER_ENCODING",
+        "from utils import module_warmup, tokenize",
+        "calls = []",
+        "sentinel = object()",
+        "fake = types.ModuleType('tiktoken')",
+        "fake.get_encoding = lambda name: (calls.append(name), sentinel)[1]",
+        "sys.modules['tiktoken'] = fake",
+        "assert module_warmup.start_memory_server_warmup() is True",
+        "assert module_warmup.start_memory_server_warmup() is False",
+        "for t in [t for t in threading.enumerate() if t.name == 'module-warmup-memory']:",
+        "    t.join(timeout=5.0)",
+        "assert tokenize._ENCODERS.get(PERSONA_RENDER_ENCODING) is sentinel",
+        "assert calls == [PERSONA_RENDER_ENCODING]",
+        "assert module_warmup._gated_started is False",
+        "leaked = [m for m in ('openai', 'anthropic', 'bs4', 'pyncm_async', 'google.genai') if m in sys.modules]",
+        "assert not leaked, f'main-only SDKs loaded in memory process: {leaked}'",
+        "print('MEMORY_WARMED_OK')",
+    ])
+    proc = subprocess.run(
+        [sys.executable, "-c", probe],
+        cwd=str(REPO_ROOT),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=60,
+    )
+    assert proc.returncode == 0, f"stdout={proc.stdout}\nstderr={proc.stderr}"
+    assert "MEMORY_WARMED_OK" in proc.stdout
+    # Separate process isolation: warming memory_server did not populate the parent.
+    assert not tokenize._ENCODERS
+
+
+def test_memory_server_warmup_is_idempotent_and_wired_into_runtime_init(monkeypatch):
+    # Under pytest, start_memory_server_warmup must remain a no-op.
+    assert module_warmup.start_memory_server_warmup() is False
+
+    monkeypatch.setattr(module_warmup, "_under_pytest", lambda: False)
+    monkeypatch.setattr(module_warmup, "_memory_started", False)
+    spawned: list[str] = []
+
+    def _boom():
+        raise RuntimeError("thread spawn failed")
+
+    monkeypatch.setattr(module_warmup, "_spawn_memory_worker", _boom)
+    assert module_warmup.start_memory_server_warmup() is False
+    assert module_warmup._memory_started is False
+
+    monkeypatch.setattr(module_warmup, "_spawn_memory_worker", lambda: spawned.append("memory"))
+    assert module_warmup.start_memory_server_warmup() is True
+    assert module_warmup.start_memory_server_warmup() is False
+    assert spawned == ["memory"]
+
+    # Verify app/memory_server/runtime.py calls start_memory_server_warmup() without awaiting it.
+    runtime_src = (REPO_ROOT / "app" / "memory_server" / "runtime.py").read_text(encoding="utf-8")
+    tree = ast.parse(runtime_src)
+    init_fn = next(
+        node
+        for node in ast.walk(tree)
+        if isinstance(node, ast.AsyncFunctionDef)
+        and node.name == "ensure_memory_server_runtime_initialized"
+    )
+    direct_calls = [
+        node
+        for node in ast.walk(init_fn)
+        if isinstance(node, ast.Call)
+        and (
+            (isinstance(node.func, ast.Name) and node.func.id == "start_memory_server_warmup")
+            or (isinstance(node.func, ast.Attribute) and node.func.attr == "start_memory_server_warmup")
+        )
+    ]
+    awaited_calls = [
+        node
+        for node in ast.walk(init_fn)
+        if isinstance(node, ast.Await) and isinstance(node.value, ast.Call) and node.value in direct_calls
+    ]
+    assert len(direct_calls) == 1
+    assert not awaited_calls
+
+
+def test_warm_tiktoken_cache_kills_stalled_download_and_falls_back(tmp_path, monkeypatch, capsys):
+    warm = _load_warm_script()
+    cache_dir = tmp_path / "stalled_cache"
+    cache_dir.mkdir()
+    (cache_dir / "stalled.tmp").write_bytes(b"partial")
+    gh_env = tmp_path / "gh_env.txt"
+
+    monkeypatch.setattr(
+        warm,
+        "_build_loader_command",
+        lambda _enc: [sys.executable, "-c", "import time; time.sleep(10)"],
+    )
+
+    started = time.monotonic()
+    ok, count, err = warm.warm_cache(
+        cache_dir,
+        attempts=2,
+        retry_delay=0.0,
+        attempt_timeout=0.3,
+    )
+    elapsed = time.monotonic() - started
+    assert ok is False
+    assert count == 0
+    assert "TimeoutExpired" in err
+    assert elapsed < 5.0, f"stalled child was not terminated promptly ({elapsed:.2f}s)"
+    assert not list(cache_dir.glob("*.tmp"))
+
+    rc = warm.main([
+        "--cache-dir", str(cache_dir),
+        "--attempts", "1",
+        "--retry-delay", "0",
+        "--attempt-timeout", "0.3",
+        "--github-env", str(gh_env),
+    ])
+    assert rc == 0
+    assert not gh_env.exists()
+    assert "[warm-tiktoken] WARNING:" in capsys.readouterr().err
 
 
 def test_warm_tiktoken_cache_retries_and_exports_github_env(tmp_path, monkeypatch, capsys):
@@ -338,6 +471,10 @@ def test_ci_python_test_workflows_warm_tiktoken_before_pytest():
         warm_step = steps[warm_indices[0]]
         assert "--cache-dir" in warm_step["run"]
         assert "--github-env" in warm_step["run"]
+        timeout_min = warm_step.get("timeout-minutes")
+        assert isinstance(timeout_min, int) and 1 <= timeout_min <= 10, (
+            f"{rel_path}:{job_name} warmup step must declare a bounded timeout-minutes"
+        )
         pytest_indices = [
             idx for idx, step in enumerate(steps) if pytest_marker in step.get("run", "")
         ]

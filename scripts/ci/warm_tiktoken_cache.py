@@ -20,23 +20,60 @@ xdist workers trigger that download inside a budgeted test (such as
 ``QueryEngine.query`` with its 1.5 s default budget) causes flaky timeouts
 (issue #4238) and concurrent cache-write races on Windows.
 
-Warming the cache once upfront and exporting ``TIKTOKEN_CACHE_DIR`` via
-``GITHUB_ENV`` guarantees every worker reads the blob from local disk.
+Each attempt runs in a child Python process with a hard timeout so a stalled
+download cannot hold the job until the workflow timeout; on timeout the child
+is terminated, partial ``*.tmp`` files are removed, and retries or best-effort
+fallback continue cleanly.
 """
 from __future__ import annotations
 
 import argparse
 import os
+import subprocess
 import sys
 import time
 from pathlib import Path
 from typing import Callable
 
 
-def _default_loader(encoding: str) -> object:
-    import tiktoken
+def _build_loader_command(encoding: str) -> list[str]:
+    """Return the child command that downloads and loads ``encoding``."""
+    return [
+        sys.executable,
+        "-c",
+        "import sys, tiktoken; tiktoken.get_encoding(sys.argv[1])",
+        encoding,
+    ]
 
-    return tiktoken.get_encoding(encoding)
+
+def _subprocess_loader(encoding: str, *, cache_dir: Path, timeout: float) -> None:
+    """Load ``encoding`` in a child process bounded by ``timeout`` seconds."""
+    env = os.environ.copy()
+    env["TIKTOKEN_CACHE_DIR"] = str(cache_dir)
+    env["PYTHONIOENCODING"] = "utf-8"
+    proc = subprocess.run(
+        _build_loader_command(encoding),
+        env=env,
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        errors="replace",
+        timeout=timeout,
+    )
+    if proc.returncode != 0:
+        detail = (proc.stderr or proc.stdout or f"exit {proc.returncode}").strip()
+        last_line = detail.splitlines()[-1] if detail else f"exit {proc.returncode}"
+        raise RuntimeError(last_line)
+
+
+def _cleanup_tmp_files(cache_dir: Path) -> None:
+    """Best-effort cleanup of partial ``*.tmp`` blobs left by a failed attempt."""
+    for path in cache_dir.iterdir():
+        if path.is_file() and path.name.endswith(".tmp"):
+            try:
+                path.unlink(missing_ok=True)
+            except OSError:
+                pass
 
 
 def warm_cache(
@@ -45,19 +82,25 @@ def warm_cache(
     encoding: str = "o200k_base",
     attempts: int = 3,
     retry_delay: float = 1.0,
+    attempt_timeout: float = 30.0,
     loader: Callable[[str], object] | None = None,
     sleep: Callable[[float], None] = time.sleep,
 ) -> tuple[bool, int, str]:
-    """Download ``encoding`` into ``cache_dir`` with bounded retries.
+    """Download ``encoding`` into ``cache_dir`` with bounded retries and timeout.
 
     Returns ``(ok, file_count, last_error)``. Restores any previous
     ``TIKTOKEN_CACHE_DIR`` value in ``os.environ`` before returning.
     """
     cache_dir = Path(cache_dir).resolve()
     cache_dir.mkdir(parents=True, exist_ok=True)
-    load = _default_loader if loader is None else loader
     total_attempts = max(1, int(attempts))
     delay = max(0.0, float(retry_delay))
+    bound = max(0.1, float(attempt_timeout))
+    load: Callable[[str], object] = (
+        (lambda enc: _subprocess_loader(enc, cache_dir=cache_dir, timeout=bound))
+        if loader is None
+        else loader
+    )
     previous = os.environ.get("TIKTOKEN_CACHE_DIR")
     os.environ["TIKTOKEN_CACHE_DIR"] = str(cache_dir)
     last_error = ""
@@ -75,6 +118,7 @@ def warm_cache(
                 last_error = "cache directory remained empty after get_encoding"
             except Exception as exc:  # noqa: BLE001 — CI best-effort warmup
                 last_error = f"{type(exc).__name__}: {exc}"
+            _cleanup_tmp_files(cache_dir)
             if attempt < total_attempts and delay > 0:
                 sleep(delay)
         return False, 0, last_error
@@ -101,6 +145,12 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--encoding", default="o200k_base", help="tiktoken encoding name.")
     parser.add_argument("--attempts", type=int, default=3, help="Maximum download attempts.")
     parser.add_argument("--retry-delay", type=float, default=1.0, help="Seconds between retries.")
+    parser.add_argument(
+        "--attempt-timeout",
+        type=float,
+        default=30.0,
+        help="Per-attempt hard timeout in seconds.",
+    )
     parser.add_argument("--github-env", default="", help="Path to GitHub Actions GITHUB_ENV file.")
     parser.add_argument(
         "--strict",
@@ -115,6 +165,7 @@ def main(argv: list[str] | None = None) -> int:
         encoding=args.encoding,
         attempts=args.attempts,
         retry_delay=args.retry_delay,
+        attempt_timeout=args.attempt_timeout,
     )
     if ok:
         if args.github_env:
