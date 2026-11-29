@@ -16,7 +16,7 @@
       </li>
       <!-- Whether another is to do what waits for a busy one: at no familiar yet, said by the busy one. -->
       <li v-for="item in besides" :key="item.id" :data-beside="item.id">
-        <span class="who">{{ t('power.colony.besideWho', { name: nameOf(item.beside) }) }}</span>
+        <span class="who">{{ item.leader ? item.project : t('power.colony.besideWho', { name: nameOf(item.beside) }) }}</span>
         <span class="what">{{ askSummary(item.ask, t, te) }}</span>
         <el-button type="primary" size="small" @click="asking = BESIDE_KEY + item.id">{{ t('power.colony.answer') }}</el-button>
       </li>
@@ -195,7 +195,10 @@ const lands = computed<Territory[]>(() => {
       const land = made.find(each => each.key === `project:${item.project}`)
       if (!land) continue
       land.members.push({
-        id: BESIDE_KEY + item.id, name: item.member || t('power.home.states.unborn'), avatar: 'general', leader: false,
+        id: BESIDE_KEY + item.id,
+        // The leader the project would get, or the one that would be opened beside a busy one.
+        name: item.leader ? t('power.home.presets.boss') : item.member || t('power.home.states.unborn'),
+        avatar: item.leader ? 'boss' : 'general', leader: item.leader,
         parent: land.members.some(each => each.id === item.beside) ? item.beside : null, look: 'unborn', said: '', hidden: false,
       })
     }
@@ -229,7 +232,7 @@ const asked = computed<{ name: string; title: string; ask: BoardAsk | null; comm
   if (card?.commission) return { name: nameOfCard(card), title: card.commission.title, ask: card.commission.ask ?? null, commission: card.commission.id }
   const item = besides.value.find(each => BESIDE_KEY + each.id === asking.value)
   // What came is among what the question says: not said above it once more.
-  return item ? { name: t('power.colony.besideTitle'), title: '', ask: item.ask, commission: item.id } : null
+  return item ? { name: item.leader ? item.project : t('power.colony.besideTitle'), title: '', ask: item.ask, commission: item.id } : null
 })
 // The moment shown is an entry, kept by where it is among those held: when the oldest are let go to
 // make room for new ones, it is that many places further to the front.

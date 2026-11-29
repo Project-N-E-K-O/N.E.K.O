@@ -1223,7 +1223,7 @@ PERMISSION_CATEGORY_TEXTS = {
            "open_beside": "担当の使い魔が作業中のため、{role}をもう一体呼んで並行して任せること：{detail}",
            "open_session_team": "「{by}」が使い魔 {count} 体のチームを組んでこの件に当たること（{detail}）",
            "staffing_merge": "「{by}」の提案：「{member}」を「{into}」に統合し、すべてを引き継がせること：{detail}",
-           "staffing_retire": "「{by}」の提案：「{member}」を引退させて使い魔ライブラリに入れること：{detail}",
+           "staffing_retire": "「{by}」の提案：「{member}」を引退させて使い魔の書庫に入れること：{detail}",
            "staffing_duty": "「{by}」の提案：「{member}」の役割を{role}に変えること：{detail}",
            "staffing_project": "「{by}」の提案：いまの作業をプロジェクト「{member}」にすること：{detail}",
            "plugin_entry": "{detail} の呼び出し", "other": "{detail} の利用",

@@ -101,6 +101,14 @@ function eventLine(event: ResumeEvent): string {
   if (event.kind === 'recalled' && detail.project && detail.project !== detail.from_project) {
     return t('power.space.resume.kinds.recalled_to', { project: String(detail.project) })
   }
+  if (event.kind === 'model_set') {
+    // Set to a slot of the model panel, or taken away again: it goes by its kind then.
+    return detail.to ? t('power.space.resume.kinds.model_set', { slot: String(detail.to) }) : t('power.space.resume.kinds.model_cleared')
+  }
+  if (event.kind === 'merged') {
+    // Another member of its project was merged into it: what that one did is among what is listed here.
+    return t('power.space.resume.kinds.merged', { name: String(detail.name ?? '') })
+  }
   const key = `power.space.resume.kinds.${event.kind}`
   return te(key) ? t(key) : event.kind
 }

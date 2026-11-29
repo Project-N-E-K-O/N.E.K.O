@@ -274,6 +274,8 @@ export interface BoardCard {
   model: string | null
   /** Why the model set for its preset could not be used and its default was; absent when it could. */
   model_fallback?: string | null
+  /** The slot of the model panel the user set for this one, whatever its kind; empty when it goes by its kind. */
+  model_set?: string
   usage?: { requests: number; tokens: number }
   context_tokens?: number
   last_active_at?: number | null
@@ -472,7 +474,7 @@ export interface ResumeJob {
   result: string
   session_id: string | null
 }
-/** Something on record of a familiar itself: `duty_changed`, `dismissed` or `recalled`. */
+/** Something on record of a familiar itself: `duty_changed`, `dismissed`, `recalled`, `model_set` or `merged`. */
 export interface ResumeEvent {
   at: number
   kind: string
@@ -503,6 +505,23 @@ export interface FamiliarResume {
 export const dismissFamiliar = (sessionId: string) =>
   send<{ session_id: string; agent_id: string; changed: boolean; dismissed_at: number | null }>(
     'post', `/console/familiars/${encodeURIComponent(sessionId)}/dismiss`, {},
+  )
+/** What came of setting which model one familiar is sent to. */
+export interface FamiliarModel {
+  session_id: string
+  model_set: string
+  was: string
+  changed: boolean
+  /** A run of it is under way, which goes on with the model it was opened with. */
+  at_work: boolean
+}
+/** Set the slot of the model panel one familiar is sent to, whatever its kind; null has it go by its kind again. */
+export const setFamiliarModel = (sessionId: string, slot: string | null) =>
+  send<FamiliarModel>('post', `/console/familiars/${encodeURIComponent(sessionId)}/model`, { slot })
+/** Merge a member of a project into another one of it, which takes over all it did and had. */
+export const mergeFamiliar = (sessionId: string, into: string) =>
+  send<{ session_id: string; merged: string; name: string; commissions: string[] }>(
+    'post', `/console/familiars/${encodeURIComponent(sessionId)}/merge`, { into },
   )
 /** Recall a shelved familiar: where it was, or into `project`. */
 export const recallFamiliar = (sessionId: string, project?: string) =>

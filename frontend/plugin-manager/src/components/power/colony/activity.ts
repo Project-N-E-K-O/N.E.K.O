@@ -295,6 +295,16 @@ export function describeEntry(
     const named = [`power.runtime.permissions.categories.${category}`, `power.ask.categories.${category}`].find(key => te(key))
     if (named) text = [t(named), ...rest].join(': ')
   }
+  if (entry.kind === 'staffing') {
+    // What the user said to a change of who works on a project: said as what was proposed, and their answer.
+    const detail = entry.detail ?? {}
+    const proposed = `power.activity.staffing.${String(detail.action ?? '')}`
+    const answer = `power.activity.staffing.${detail.allowed === true ? 'allowed' : 'declined'}`
+    if (te(proposed) && te(answer)) {
+      const what = t(proposed, { text, project: String(detail.project ?? entry.project ?? ''), into: String(detail.into ?? '') })
+      return t(answer, { what })
+    }
+  }
   let key = `power.activity.kinds.${entry.kind}`
   // How it ended is part of what is said: done, failed, stopped, stuck. Of a project that got its
   // leader, or of what a familiar changed that was not merged, why; of an inspection, what it found;
