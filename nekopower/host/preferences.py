@@ -85,10 +85,10 @@ def _preference(row: sqlite3.Row) -> Preference:
 
 def _clean(text: str) -> str:
     from config.nekopower_settings import PREFERENCE_TEXT_MAX_TOKENS
-    from utils.tokenize import truncate_to_tokens
+    from nekopower.host.space_keeper import _whole_sentences
 
     collapsed = " ".join(str(text).split())
-    return truncate_to_tokens(collapsed, PREFERENCE_TEXT_MAX_TOKENS)
+    return _whole_sentences(collapsed, PREFERENCE_TEXT_MAX_TOKENS)
 
 
 def _kind(kind: str) -> str:

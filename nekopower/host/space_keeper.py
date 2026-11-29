@@ -74,6 +74,8 @@ from nekopower.host.space import (
     Project,
     SpaceError,
     TaskAgentSpace,
+    _RULES_HANDLE,
+    _shown,
     redact,
 )
 
@@ -205,28 +207,60 @@ def _salvage(raw: str, text_key: str, more: tuple[str, ...] = ()) -> dict[str, A
     return data
 
 
-def _whole_items(text: str, key: str) -> list[dict[str, Any]] | None:
-    """Return the objects of the list ``key`` of an answer that may be cut off, as far as they are whole.
+def _whole_items_status(text: str, key: str) -> tuple[list[dict[str, Any]] | None, bool]:
+    """Return ``(items, complete)`` for the JSON array under ``key``.
 
-    None when the answer has no such list.
+    ``items`` holds every complete dict element decoded before any truncation,
+    or ``None`` when ``key`` is not present. ``complete`` is ``True`` only when
+    the array closed cleanly with ``]`` using valid JSON comma separation and
+    no element was truncated or non-object.
     """
     listed = re.search(rf'"{re.escape(key)}"\s*:\s*\[', text)
     if listed is None:
-        return None
+        return None, False
     decoder = json.JSONDecoder()
     items: list[dict[str, Any]] = []
     position = listed.end()
+    complete = False
+    expect_item = True
+    seen_comma = False
     while position < len(text):
-        while position < len(text) and text[position] in " \t\r\n,":
+        while position < len(text) and text[position] in " \t\r\n":
             position += 1
-        if position >= len(text) or text[position] != "{":
+        if position >= len(text):
+            break
+        ch = text[position]
+        if ch == "]":
+            if not seen_comma:
+                complete = True
+            break
+        if not expect_item:
+            if ch == ",":
+                seen_comma = True
+                expect_item = True
+                position += 1
+                continue
+            break
+        if ch != "{":
             break
         try:
             item, position = decoder.raw_decode(text, position)
         except ValueError:
             break
-        if isinstance(item, dict):
-            items.append(item)
+        if not isinstance(item, dict):
+            break
+        items.append(item)
+        expect_item = False
+        seen_comma = False
+    return items, complete
+
+
+def _whole_items(text: str, key: str) -> list[dict[str, Any]] | None:
+    """Return the objects of the list ``key`` of an answer that may be cut off, as far as they are whole.
+
+    None when the answer has no such list.
+    """
+    items, _complete = _whole_items_status(text, key)
     return items
 
 
@@ -235,9 +269,47 @@ def _whole_items(text: str, key: str) -> list[dict[str, Any]] | None:
 _CHANGES: dict[str, tuple[str, ...]] = {
     "merge": ("from", "into"),
     "outdated": ("entry", "by"),
+    "flag_rule_conflict": ("entry",),
+    "drop_section": ("entry",),
     "retitle": ("entry", "apart_from"),
     "date": ("entry",),
 }
+
+
+def _is_transient_review_error(exc: Exception) -> bool:
+    """Return whether an exception from a review LLM call is a transient rate-limit or transport glitch."""
+    if isinstance(exc, (TimeoutError, asyncio.TimeoutError, ConnectionError)):
+        return True
+    status = getattr(exc, "status_code", None)
+    if status is None:
+        resp = getattr(exc, "response", None)
+        status = getattr(resp, "status_code", None) if resp is not None else None
+    if isinstance(status, int) and status in (429, 502, 503, 504):
+        return True
+    msg = str(exc).lower()
+    return any(
+        token in msg
+        for token in ("429", "rate limit", "too many requests", "502", "503", "504", "service unavailable", "temporarily unavailable")
+    )
+
+
+def _changes_of_checked(raw: str) -> tuple[list[dict[str, Any]] | None, bool]:
+    """Return ``(changes, complete)`` for a consolidation model reply.
+
+    Valid complete JSON (including ``{"operations": []}``) returns
+    ``(list, True)``. Lists containing non-object items and truncated replies
+    salvage any whole dict operations with ``complete=False`` so callers never
+    mistake a malformed or truncated reply for a completed review.
+    """
+    data = _parse_object(raw)
+    if data is not None:
+        listed = data.get("operations")
+        if isinstance(listed, list):
+            dicts = [item for item in listed if isinstance(item, dict)]
+            return dicts, len(dicts) == len(listed)
+        return None, False
+    items, _array_closed = _whole_items_status(str(raw or ""), "operations")
+    return items, False
 
 
 def _changes_of(raw: str) -> list[dict[str, Any]] | None:
@@ -246,11 +318,8 @@ def _changes_of(raw: str) -> list[dict[str, Any]] | None:
     Of an answer that was cut off at the cap on what the model may
     write, the changes that are whole.
     """
-    data = _parse_object(raw)
-    if data is not None:
-        listed = data.get("operations")
-        return [item for item in listed if isinstance(item, dict)] if isinstance(listed, list) else None
-    return _whole_items(str(raw or ""), "operations")
+    changes, _complete = _changes_of_checked(raw)
+    return changes
 
 
 def _named(change: dict[str, Any], handles: dict[str, str]) -> dict[str, Any] | None:
@@ -263,9 +332,17 @@ def _named(change: dict[str, Any], handles: dict[str, str]) -> dict[str, Any] | 
     fields = _CHANGES.get(kind)
     if fields is None:
         return None
-    named: dict[str, Any] = {**change, "op": kind}
+    named: dict[str, Any] = {k: v for k, v in change.items() if k != "by_rules"}
+    named["op"] = kind
     for field_name in fields:
-        entry_id = handles.get(str(change.get(field_name) or "").strip())
+        raw_handle = str(change.get(field_name) or "").strip()
+        if raw_handle == _RULES_HANDLE:
+            if not (kind == "outdated" and field_name == "by") or _RULES_HANDLE not in handles:
+                return None
+            named[field_name] = _RULES_HANDLE
+            named["by_rules"] = True
+            continue
+        entry_id = handles.get(raw_handle)
         if entry_id is None:
             return None
         named[field_name] = entry_id
@@ -282,24 +359,15 @@ def _layer_key(project: str | None) -> str:
 _LIST_LINE_MAX_TOKENS = 100
 
 
-def _consolidate_messages(
+def _consolidate_messages_with_meta(
     look: Layer, changed: list[str], now: float
-) -> tuple[list[dict[str, str]], dict[str, str], set[str]]:
-    """Return what the model is sent to look over a layer, the entries it may name, and the ones it was shown whole. Blocking.
-
-    The model names entries by ``n1``, ``n2``, ... Every entry the host
-    made that has not expired is listed, one line each, and the ones the
-    user wrote, which it may not name. When they do not all fit, the new
-    and changed ones go first, then the pending ones, then the newest.
-    The full texts are of the new and changed ones, then of the pending
-    ones, as many as fit. Shown whole is one whose text was given, and
-    one that is listed and no news: a new or changed one whose text did
-    not fit is news to the next round as well.
-    """
+) -> tuple[list[dict[str, str]], dict[str, str], set[str], set[str], set[str], bool]:
+    """Return consolidation messages, handles, shown ids, whole-body ids, truncated-body ids, and rules_truncated. Blocking."""
     from config.nekopower_settings import (
         SPACE_CONSOLIDATE_INPUT_MAX_TOKENS,
         SPACE_CONSOLIDATE_LIST_MAX_TOKENS,
         SPACE_CONSOLIDATE_MAX_OPERATIONS,
+        SPACE_CONSOLIDATE_RULES_MAX_TOKENS,
         SPACE_CONSOLIDATE_TEXT_MAX_TOKENS,
         SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS,
     )
@@ -310,18 +378,26 @@ def _consolidate_messages(
     nothing = texts.TASK_AGENT_REVIEW_NOTHING
     fresh = set(changed)
     hosts = [entry for entry in look.entries if entry.id in look.made and entry.status != ENTRY_EXPIRED]
-    # The newest first, then the pending ones before the rest, then the new and changed ones before all.
-    hosts.sort(key=lambda entry: (entry.updated, entry.created), reverse=True)
+    # Rank by recency, boost actively-read evergreen notes above untouched old entries,
+    # then place pending and newly changed entries at the very front.
+    hosts.sort(key=lambda entry: (entry.reads > 0, entry.reads, entry.last_read_at, entry.updated, entry.created), reverse=True)
     hosts.sort(key=lambda entry: (entry.id not in fresh, entry.status != ENTRY_PENDING))
     handles: dict[str, str] = {}
+    if look.rules_mark:
+        handles[_RULES_HANDLE] = _RULES_HANDLE
     lines: dict[str, str] = {}
     used = 0
     for entry in hosts:
-        handle = f"n{len(handles) + 1}"
+        handle = f"n{sum(1 for k in handles if k != _RULES_HANDLE) + 1}"
         about = f" — {entry.description}" if entry.description else ""
+        ref_files = [*(entry.evidence or ()), *(entry.noted or ())][:2]
+        files_part = (
+            f"; files: {', '.join(_shown(path, 20) for path in ref_files)}" if ref_files else ""
+        )
+        reads_part = f"; reads {entry.reads}" if entry.reads > 0 else ""
         line = _cut(
             f"- {handle}: {entry.title}{about} ({entry.type}; {entry.confidence or 'not said how it is known'}; "
-            f"seen {entry.seen}; {entry.created} to {entry.updated})",
+            f"seen {entry.seen}{reads_part}; {entry.created} to {entry.updated}{files_part})",
             _LIST_LINE_MAX_TOKENS,
         )
         cost = count_tokens(line) + 1
@@ -342,34 +418,60 @@ def _consolidate_messages(
         used += cost
         users.append(line)
     shown = [entry for entry in hosts if entry.id in lines]
-    handle_of = {entry_id: handle for handle, entry_id in handles.items()}
+    handle_of = {entry_id: handle for handle, entry_id in handles.items() if handle != _RULES_HANDLE}
     full: list[str] = []
     # What the model is shown of each entry as much as there is to see:
     # its full text, or its line where it is no news.
     seen = {entry.id for entry in shown if entry.id not in fresh}
+    whole_bodies: set[str] = set()
+    truncated_bodies: set[str] = set()
     used = 0
     for entry in shown:
         if entry.id not in fresh and entry.status != ENTRY_PENDING:
             continue
-        block = (
-            f"[{handle_of[entry.id]}] {entry.title} (created {entry.created}, updated {entry.updated}):\n"
-            f"{truncate_to_tokens(entry.content, SPACE_CONSOLIDATE_TEXT_MAX_TOKENS)}"
-        )
+        header = f"[{handle_of[entry.id]}] {entry.title} (created {entry.created}, updated {entry.updated}):\n"
+        raw_content = entry.content
+        if look.rules_mark and entry.id in fresh:
+            # Rules reconciliation requires the full untruncated body whenever it
+            # fits within the texts budget so conflicts past 400 tokens cannot be
+            # silently missed and marked checked.
+            full_block = f"{header}{raw_content}"
+            full_cost = count_tokens(full_block) + 2
+            if full_cost <= SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS:
+                if used + full_cost > SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS:
+                    continue
+                used += full_cost
+                full.append(full_block)
+                seen.add(entry.id)
+                whole_bodies.add(entry.id)
+                continue
+        rendered_body = truncate_to_tokens(raw_content, SPACE_CONSOLIDATE_TEXT_MAX_TOKENS)
+        block = f"{header}{rendered_body}"
         cost = count_tokens(block) + 2
         if used + cost > SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS:
+            if used == 0:
+                truncated_bodies.add(entry.id)
             continue
         used += cost
         full.append(block)
         seen.add(entry.id)
+        if rendered_body == raw_content:
+            whole_bodies.add(entry.id)
+        else:
+            truncated_bodies.add(entry.id)
     system = texts.SPACE_CONSOLIDATE_SYSTEM_PROMPT.format(max_operations=SPACE_CONSOLIDATE_MAX_OPERATIONS)
     layer = (
         texts.SPACE_CONSOLIDATE_LAYER_GLOBAL
         if look.project is None
         else texts.SPACE_CONSOLIDATE_LAYER_PROJECT.format(project=look.project)
     )
+    raw_rules = look.rules.strip()
+    rules_block = truncate_to_tokens(raw_rules, SPACE_CONSOLIDATE_RULES_MAX_TOKENS) if raw_rules else nothing
+    rules_truncated = bool(raw_rules) and rules_block != raw_rules
     user = texts.SPACE_CONSOLIDATE_USER_TEMPLATE.format(
         today=_date(now),
         layer=layer,
+        rules=rules_block,
         active="\n".join(lines[entry.id] for entry in shown if entry.status != ENTRY_PENDING) or nothing,
         pending="\n".join(lines[entry.id] for entry in shown if entry.status == ENTRY_PENDING) or nothing,
         user="\n".join(users) or nothing,
@@ -377,10 +479,25 @@ def _consolidate_messages(
     )
     # The parts have caps of their own that add up to less; this is what holds whatever they are.
     room = SPACE_CONSOLIDATE_INPUT_MAX_TOKENS - count_tokens(system)
+    trimmed_user = truncate_to_tokens(user, max(room, 0))
+    if trimmed_user != user:
+        if raw_rules:
+            rules_truncated = True
+        whole_bodies.clear()
     messages = [
         {"role": "system", "content": system},
-        {"role": "user", "content": truncate_to_tokens(user, max(room, 0))},
+        {"role": "user", "content": trimmed_user},
     ]
+    return messages, handles, seen, whole_bodies, truncated_bodies, rules_truncated
+
+
+def _consolidate_messages(
+    look: Layer, changed: list[str], now: float
+) -> tuple[list[dict[str, str]], dict[str, str], set[str]]:
+    """Return what the model is sent to look over a layer, the entries it may name, and the ones it was shown whole. Blocking."""
+    messages, handles, seen, _whole_bodies, _truncated_bodies, _rules_truncated = _consolidate_messages_with_meta(
+        look, changed, now
+    )
     return messages, handles, seen
 
 
@@ -396,6 +513,17 @@ def tool_calls(events: list[LedgerEvent]) -> int:
     )
 
 
+def _is_high_signal_step(line: str) -> bool:
+    """Return whether a step line carries high-value signal (user correction, error, denial, or report)."""
+    stripped = line.lstrip()
+    if stripped.startswith("[") and "] " in stripped:
+        stripped = stripped.split("] ", 1)[1]
+    return (
+        stripped.startswith(("user:", "error:", "denied:", "report "))
+        or " -> error:" in stripped
+    )
+
+
 def account(
     events: list[LedgerEvent],
     max_tokens: int,
@@ -404,10 +532,10 @@ def account(
 ) -> str:
     """Return what a task agent did, one line per step, within ``max_tokens``.
 
-    Of a longer account the beginning (a third of the room) and the end are
-    kept: how it set out, and how it ended. ``children`` are the events of
-    the task agents it started, by commission: the steps of each follow the
-    line that says it was started, marked as its own.
+    When longer than ``max_tokens``, keeps the opening steps, the closing
+    steps, and prioritizes high-signal middle steps (user corrections,
+    errors, denials, reports) in chronological order so critical pitfalls in
+    the middle of long commissions are not silently truncated away.
     """
     from config.prompts.prompts_nekopower_space import TASK_AGENT_REVIEW_PROCESS_GAP
     from utils.tokenize import count_tokens
@@ -418,16 +546,46 @@ def account(
     sizes = [count_tokens(line) + 1 for line in lines]
     if sum(sizes) <= max_tokens:
         return "\n".join(lines)
-    head_room, used, head = max_tokens // 3, 0, 0
-    while head < len(lines) and used + sizes[head] <= head_room:
-        used += sizes[head]
+    # Allocate budget across head (~30%), middle high-signal (~20%), and tail (~45%),
+    # reserving space for up to two gap markers.
+    gap_reserve = 24
+    usable = max(0, max_tokens - gap_reserve)
+    head_room = int(usable * 0.30)
+    tail_room = int(usable * 0.48)
+    head, head_used = 0, 0
+    while head < len(lines) and head_used + sizes[head] <= head_room:
+        head_used += sizes[head]
         head += 1
-    tail_room, used, tail = max_tokens - head_room - 12, 0, len(lines)
-    while tail > head and used + sizes[tail - 1] <= tail_room:
-        used += sizes[tail - 1]
+    tail, tail_used = len(lines), 0
+    while tail > head and tail_used + sizes[tail - 1] <= tail_room:
+        tail_used += sizes[tail - 1]
         tail -= 1
-    gap = TASK_AGENT_REVIEW_PROCESS_GAP.format(count=tail - head)
-    return "\n".join([*lines[:head], gap, *lines[tail:]])
+    middle_budget = max(0, max_tokens - head_used - tail_used - gap_reserve)
+    picked_middle: list[int] = []
+    if tail > head and middle_budget > 0:
+        # Walk from newest to oldest in the middle span so recent user
+        # corrections and errors take precedence, then restore chronological order.
+        mid_used = 0
+        for idx in range(tail - 1, head - 1, -1):
+            if not _is_high_signal_step(lines[idx]):
+                continue
+            # Account for an extra gap marker per non-contiguous cluster.
+            extra = 12 if picked_middle and idx + 1 != picked_middle[-1] else 0
+            if mid_used + sizes[idx] + extra <= middle_budget:
+                mid_used += sizes[idx] + extra
+                picked_middle.append(idx)
+        picked_middle.reverse()
+    selected = [*range(head), *picked_middle, *range(tail, len(lines))]
+    out: list[str] = []
+    prev = -1
+    for idx in selected:
+        if idx > prev + 1:
+            out.append(TASK_AGENT_REVIEW_PROCESS_GAP.format(count=idx - prev - 1))
+        out.append(lines[idx])
+        prev = idx
+    if prev < len(lines) - 1:
+        out.append(TASK_AGENT_REVIEW_PROCESS_GAP.format(count=len(lines) - 1 - prev))
+    return "\n".join(out)
 
 
 def _steps(events: list[LedgerEvent], line_max_tokens: int, children: dict[str, list[LedgerEvent]]) -> list[str]:
@@ -517,7 +675,9 @@ class SpaceKeeper:
         forget_dsh_session: Callable[[Path], bool] | None = None,
         reap_work_dirs: Callable[[float, dict[str, Any]], Any] | None = None,
         reap_worktrees: Callable[[float, dict[str, Any]], Any] | None = None,
+        is_tainted: Callable[[Commission], bool] | None = None,
         clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
         review_delay: float | None = None,
     ) -> None:
         self._space = space
@@ -531,7 +691,9 @@ class SpaceKeeper:
         self._forget_dsh_session = forget_dsh_session
         self._reap_work_dirs = reap_work_dirs
         self._reap_worktrees = reap_worktrees
+        self._is_tainted = is_tainted
         self._clock = clock
+        self._mono = monotonic
         self._review_delay = review_delay
         # From when on commissions are looked after: the first round of
         # tidying ever takes this, not its own time, which is a moment after
@@ -560,6 +722,365 @@ class SpaceKeeper:
         # the model was shown its description: what the model writes of it
         # is not kept. One review is under way at a time.
         self._about_unread: set[str] = set()
+        # Transient 429/5xx/timeout cooldown and per-commission attempt count.
+        self._review_backoff_until: float = 0.0
+        self._review_transient_attempts: dict[str, int] = {}
+        self._deferred_review_ids: set[str] = set()
+
+    async def status(self, project: str | None = None) -> dict[str, Any]:
+        """Return read-only upkeep status for the console without starting any model work."""
+        from config.nekopower_settings import (
+            SPACE_CONSOLIDATE_ENABLED,
+            SPACE_UPKEEP_INTERVAL_SECONDS,
+            TASK_AGENT_REVIEW_ENABLED,
+        )
+
+        try:
+            state = await self._space.read_state()
+        except OSError:
+            state = {}
+        consolidated_raw = state.get("consolidated")
+        wanted_key = None if project is None else (_layer_key(project) or "_global")
+        layers: dict[str, dict[str, Any]] = {}
+        if isinstance(consolidated_raw, dict):
+            for key, rec in consolidated_raw.items():
+                if not isinstance(key, str) or not isinstance(rec, dict):
+                    continue
+                label = key or "_global"
+                if wanted_key is not None and label != wanted_key:
+                    continue
+                layers[label] = {
+                    "at": rec.get("at"),
+                    "tried": rec.get("tried"),
+                    "parse_failures": int(rec.get("parse_failures") or 0),
+                    "has_rules_mark": bool(rec.get("rules_mark")),
+                }
+        rem_backoff = self._review_backoff_until - self._mono()
+        backoff_display = (self._clock() + rem_backoff) if rem_backoff > 0 else None
+        return {
+            "tidying": self._tidying,
+            "review_enabled": bool(TASK_AGENT_REVIEW_ENABLED),
+            "consolidate_enabled": bool(SPACE_CONSOLIDATE_ENABLED),
+            "upkeep_interval_seconds": SPACE_UPKEEP_INTERVAL_SECONDS,
+            "upkeep_at": state.get("upkeep_at", self._last_upkeep),
+            "since": state.get("since"),
+            "review_backoff_until": backoff_display,
+            "layers": layers,
+        }
+
+    @staticmethod
+    def _preserve_prior_rules(
+        record: dict[str, Any],
+        after: Layer,
+        before: dict[str, str],
+        written: dict[str, str | None],
+        *,
+        exclude_mark: str | None = None,
+        remembered: dict[str, str] | None = None,
+    ) -> dict[str, Any]:
+        """Preserve version-bound prior rules progress without pairing modified bodies with an old mark."""
+        after_live = {
+            entry.id
+            for entry in after.entries
+            if entry.id in after.made and entry.status != ENTRY_EXPIRED
+        }
+
+        def _unchanged(eid: str) -> bool:
+            if eid not in after_live or eid in written:
+                return False
+            if after.said.get(eid) != before.get(eid):
+                return False
+            if remembered is not None and remembered.get(eid) != before.get(eid):
+                return False
+            return True
+
+        prev_mark = record.get("rules_mark")
+        prev_pending = record.get("rules_pending_mark")
+        if prev_pending and prev_pending != exclude_mark:
+            kept_checked = sorted(
+                eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str) and _unchanged(eid)
+            )
+            preserved: dict[str, Any] = {
+                "rules_pending_mark": prev_pending,
+                "rules_checked": kept_checked,
+            }
+            if prev_mark and prev_mark != prev_pending and prev_mark != exclude_mark:
+                preserved["rules_mark"] = prev_mark
+            return preserved
+        if prev_mark and prev_mark != exclude_mark:
+            if prev_pending:
+                # Line above already returned for prev_pending != exclude_mark, so
+                # rules_checked here belongs to the excluded pending mark, not prev_mark.
+                return {"rules_mark": prev_mark, "rules_checked": []}
+            if "rules_checked" in record:
+                base_ids = {eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str)}
+            else:
+                base_ids = set(before.keys())
+            kept_checked = sorted(eid for eid in base_ids if _unchanged(eid))
+            return {"rules_mark": prev_mark, "rules_checked": kept_checked}
+        return {}
+
+    @staticmethod
+    def _rules_progress(
+        record: dict[str, Any],
+        look: Layer,
+        after: Layer,
+        shown: set[str],
+        prior_checked: set[str],
+        *,
+        before: dict[str, str],
+        written: dict[str, str | None],
+        remembered: dict[str, str] | None = None,
+        rules_truncated: bool = False,
+        truncated_bodies: set[str] | tuple[str, ...] = (),
+    ) -> dict[str, Any]:
+        """Compute updated rules-reconciliation state without skipping truncated or concurrently edited entries."""
+        if not after.rules_mark:
+            return {}
+        after_live = {
+            entry.id
+            for entry in after.entries
+            if entry.id in after.made and entry.status != ENTRY_EXPIRED
+        }
+        if after.rules_mark != look.rules_mark:
+            # Rules changed again while the model ran; preserve only entries whose
+            # content stayed unchanged since they were previously checked against the
+            # recorded mark so newly written/modified entries are never paired with an
+            # old rules_mark.
+            return SpaceKeeper._preserve_prior_rules(
+                record, after, before, written, remembered=remembered
+            )
+        legacy_unchanged: set[str] = set()
+        if (
+            record.get("rules_mark") == after.rules_mark
+            and not record.get("rules_pending_mark")
+            and "rules_checked" not in record
+        ):
+            legacy_unchanged = {
+                eid
+                for eid in after_live
+                if eid not in written
+                and eid in before
+                and after.said.get(eid) == before.get(eid)
+                and (remembered is None or remembered.get(eid) == before.get(eid))
+            }
+            if after_live <= legacy_unchanged:
+                return {"rules_mark": after.rules_mark, "rules_checked": sorted(legacy_unchanged)}
+        if rules_truncated:
+            # Rules did not fit whole in the prompt: never mark the full rules file as
+            # checked, while preserving version-bound prior progress (including empty
+            # rules_checked) so reverting to an earlier rules mark re-checks modified entries.
+            fields: dict[str, Any] = {"rules_truncated_mark": look.rules_mark}
+            fields.update(
+                SpaceKeeper._preserve_prior_rules(
+                    record,
+                    after,
+                    before,
+                    written,
+                    exclude_mark=look.rules_mark,
+                    remembered=remembered,
+                )
+            )
+            return fields
+        prior_verified = {
+            eid
+            for eid in (prior_checked | legacy_unchanged)
+            if eid in after_live
+            and after.said.get(eid) == before.get(eid)
+            and (remembered is None or remembered.get(eid) == before.get(eid))
+        }
+        shown_verified: set[str] = set()
+        for eid in shown:
+            if eid not in after_live:
+                continue
+            if eid in written:
+                mark = written[eid]
+                if mark is not None and after.marks.get(eid) == mark:
+                    shown_verified.add(eid)
+            elif after.said.get(eid) == look.said.get(eid):
+                shown_verified.add(eid)
+        checked_now = prior_verified | shown_verified
+        if after_live <= checked_now:
+            return {"rules_mark": after.rules_mark, "rules_checked": sorted(checked_now)}
+        prior_truncated_raw = (
+            record.get("rules_truncated_entries")
+            if record.get("rules_pending_mark") == look.rules_mark
+            else ()
+        )
+        prior_truncated = {
+            eid
+            for eid in (prior_truncated_raw or ())
+            if isinstance(eid, str)
+            and eid in after_live
+            and after.said.get(eid) == before.get(eid)
+            and (remembered is None or remembered.get(eid) == before.get(eid))
+        }
+        now_truncated = {
+            eid
+            for eid in truncated_bodies
+            if eid in after_live and eid not in written and after.said.get(eid) == look.said.get(eid)
+        }
+        all_truncated = (prior_truncated | now_truncated) - checked_now
+        fields = {
+            "rules_pending_mark": look.rules_mark,
+            "rules_checked": sorted(checked_now),
+        }
+        if all_truncated:
+            fields["rules_truncated_entries"] = sorted(all_truncated)
+            if after_live <= (checked_now | all_truncated):
+                # Every remaining unchecked entry exceeded the single-prompt body
+                # budget: pause automatic retries without committing rules_mark.
+                fields["rules_truncated_mark"] = look.rules_mark
+        if record.get("rules_mark") and record.get("rules_mark") != look.rules_mark:
+            fields["rules_mark"] = record["rules_mark"]
+        return fields
+
+    async def tidy_now(self, project: str | None = None) -> dict[str, Any]:
+        """Run an immediate consolidation pass on demand for one project layer or all layers."""
+        from config.nekopower_settings import SPACE_CONSOLIDATE_ENABLED, SPACE_CONSOLIDATE_MIN_ENTRIES
+
+        if self._closed:
+            return {"ran": False, "reason": "closed", "layers": []}
+        if self._tidying:
+            return {"ran": False, "reason": "already_running", "layers": []}
+        if self._llm is None or not SPACE_CONSOLIDATE_ENABLED:
+            return {"ran": False, "reason": "disabled", "layers": []}
+
+        self._tidying = True
+        current_task = asyncio.current_task()
+        if current_task is not None:
+            self._tasks.add(current_task)
+        now = self._clock()
+        touched: list[str] = []
+        failed: list[str] = []
+        try:
+            state_loaded = True
+            try:
+                state = await self._space.read_state()
+            except OSError:
+                logger.warning("manual tidy could not read saved state; skipping consolidated state write", exc_info=True)
+                state = {}
+                state_loaded = False
+            kept_raw = state.get("consolidated")
+            kept: dict[str, Any] = {
+                k: dict(v)
+                for k, v in (kept_raw.items() if isinstance(kept_raw, dict) else ())
+                if isinstance(k, str) and isinstance(v, dict)
+            }
+            targets = [project] if project is not None else await self._space.tidy_layers()
+            for layer in targets:
+                if self._closed:
+                    break
+                try:
+                    await self._space.settle_tidied(layer)
+                except (SpaceError, OSError, ValueError) as exc:
+                    logger.warning("what earlier tidying left could not be finished (%s)", type(exc).__name__)
+                look = await self._layer_or_none(layer)
+                if look is None:
+                    failed.append(_layer_key(layer) or "_global")
+                    continue
+                live = sorted(
+                    entry.id for entry in look.entries if entry.id in look.made and entry.status != ENTRY_EXPIRED
+                )
+                if not live:
+                    continue
+                if len(live) < SPACE_CONSOLIDATE_MIN_ENTRIES and not look.rules_mark:
+                    continue
+                key = _layer_key(look.project)
+                record = kept.get(key, {})
+                said = record.get("said")
+                before = {k: v for k, v in said.items() if isinstance(v, str)} if isinstance(said, dict) else {}
+                has_pending = bool(record.get("rules_pending_mark"))
+                rules_mark_matches = bool(look.rules_mark) and record.get("rules_mark") == look.rules_mark
+                has_tracked_checked = (
+                    (bool(look.rules_mark) and record.get("rules_pending_mark") == look.rules_mark)
+                    if has_pending
+                    else (rules_mark_matches and "rules_checked" in record)
+                )
+                prior_checked = (
+                    {
+                        eid
+                        for eid in (record.get("rules_checked") or ())
+                        if isinstance(eid, str) and before.get(eid) == look.said.get(eid)
+                    }
+                    if has_tracked_checked
+                    else set()
+                )
+                rules_pending = bool(look.rules_mark) and (
+                    not rules_mark_matches
+                    or has_pending
+                    or ("rules_checked" in record and any(eid not in prior_checked for eid in live))
+                )
+                unchecked = [eid for eid in live if eid not in prior_checked] if rules_pending else []
+                ordered_targets = unchecked if unchecked else live
+                seen = await self._look_over(look, ordered_targets, now)
+                if self._closed:
+                    break
+                after = await self._layer_or_none(look.project) if seen is not None else None
+                if seen is None or after is None:
+                    kept[key] = {**record, "tried": now}
+                    failed.append(key or "_global")
+                else:
+                    shown, written, parsed_ok, whole_bodies, truncated_bodies, rules_truncated = seen
+                    if not parsed_ok:
+                        cur_rules_key = look.rules_mark or ""
+                        prev_failures = (
+                            int(record.get("parse_failures") or 0)
+                            if record.get("parse_failures_rules_mark", "") == cur_rules_key
+                            else 0
+                        )
+                        failures = prev_failures + 1
+                        kept[key] = {
+                            **record,
+                            "tried": now,
+                            "parse_failures": failures,
+                            "parse_failures_rules_mark": cur_rules_key,
+                        }
+                        failed.append(key or "_global")
+                    else:
+                        remembered = {**before, **{eid: look.said[eid] for eid in shown if eid in look.said}}
+                        remembered.update(
+                            {
+                                eid: after.said[eid]
+                                for eid, mark in written.items()
+                                if mark is not None and after.marks.get(eid) == mark
+                            }
+                        )
+                        for eid, mark in written.items():
+                            if mark is None:
+                                remembered.pop(eid, None)
+                        rules_fields = self._rules_progress(
+                            record,
+                            look,
+                            after,
+                            whole_bodies,
+                            prior_checked,
+                            before=before,
+                            written=written,
+                            remembered=remembered,
+                            rules_truncated=rules_truncated,
+                            truncated_bodies=truncated_bodies,
+                        )
+                        kept[key] = {
+                            "at": now,
+                            "parse_failures": 0,
+                            **rules_fields,
+                            "said": {eid: val for eid, val in remembered.items() if eid in after.said},
+                        }
+                        touched.append(key or "_global")
+                if state_loaded and not self._closed:
+                    try:
+                        await self._space.write_state(consolidated=kept)
+                    except OSError:
+                        logger.warning("manual tidy state could not be saved", exc_info=True)
+            result: dict[str, Any] = {"ran": True, "layers": touched}
+            if failed:
+                result["failed_layers"] = failed
+            return result
+        finally:
+            if current_task is not None:
+                self._tasks.discard(current_task)
+            self._tidying = False
 
     # -- listening --------------------------------------------------------
 
@@ -658,11 +1179,40 @@ class SpaceKeeper:
             if len(page) < _EVENT_PAGE:
                 return events
 
+    def _schedule_deferred_review(self, commission_id: str) -> None:
+        """Schedule one managed retry after the active transient review cooldown."""
+        if self._closed or commission_id in self._deferred_review_ids:
+            return
+        self._deferred_review_ids.add(commission_id)
+        self._spawn(self._retry_deferred_review(commission_id))
+
+    async def _retry_deferred_review(self, commission_id: str) -> None:
+        try:
+            while not self._closed:
+                remaining = self._review_backoff_until - self._mono()
+                if remaining <= 0:
+                    break
+                await asyncio.sleep(remaining)
+        except asyncio.CancelledError:
+            self._deferred_review_ids.discard(commission_id)
+            raise
+        self._deferred_review_ids.discard(commission_id)
+        if self._closed:
+            return
+        try:
+            await self.review(commission_id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - background retry never stops the keeper
+            logger.exception("deferred review retry for commission %s failed", commission_id)
+
     async def review(self, commission_id: str) -> str:
         """Review one commission, unless it was reviewed or is not to be.
 
         Returns what became of it: ``written``, ``skipped`` (too little was
-        done), ``failed`` (the model gave nothing usable), ``already``,
+        done), ``failed`` (the model gave nothing usable), ``deferred`` (hit a
+        transient rate-limit/transport error or active cooldown and queued a
+        retry once the cooldown elapses), ``already``,
         ``not_due`` (not ended, or not a commission that is reviewed),
         ``no_model`` or ``stale``. The first three are recorded as a
         ``review`` event of the commission, and a commission with such an
@@ -698,10 +1248,21 @@ class SpaceKeeper:
                 return await self._conclude(commission, skipped)
             if self._llm is None:
                 return "no_model"
+            from config.nekopower_settings import (
+                SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS,
+                SPACE_REVIEW_TRANSIENT_MAX_ATTEMPTS,
+            )
+
+            mono_now = self._mono()
+            if self._review_backoff_until > mono_now:
+                self._schedule_deferred_review(commission_id)
+                return "deferred"
             data: dict[str, Any] | None = None
             problem = ""
+            transient_deferred = False
             try:
                 raw = await self._llm.complete(TIER_REVIEW, await self._review_messages(commission, events, children))
+                self._review_transient_attempts.pop(commission_id, None)
                 data = _parse_object(raw)
                 if data is None:
                     # Cut off at the cap on what the model may write, or not
@@ -718,9 +1279,30 @@ class SpaceKeeper:
                         problem = "unreadable"
             except asyncio.CancelledError:
                 raise
-            except Exception as exc:  # noqa: BLE001 - recorded, and not tried again
-                logger.warning("reviewing commission %s failed (%s)", commission_id, type(exc).__name__)
-                problem = type(exc).__name__
+            except Exception as exc:  # noqa: BLE001 - recorded, or deferred once on transient error
+                if _is_transient_review_error(exc):
+                    attempts = self._review_transient_attempts.get(commission_id, 0) + 1
+                    self._review_transient_attempts[commission_id] = attempts
+                    self._review_backoff_until = self._mono() + SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS
+                    if attempts < SPACE_REVIEW_TRANSIENT_MAX_ATTEMPTS:
+                        logger.warning(
+                            "reviewing commission %s hit transient error (%s); deferring for retry",
+                            commission_id,
+                            type(exc).__name__,
+                        )
+                        transient_deferred = True
+                    else:
+                        self._review_transient_attempts.pop(commission_id, None)
+                        logger.warning("reviewing commission %s failed after transient retries (%s)", commission_id, type(exc).__name__)
+                        problem = type(exc).__name__
+                else:
+                    logger.warning("reviewing commission %s failed (%s)", commission_id, type(exc).__name__)
+                    problem = type(exc).__name__
+
+            if transient_deferred:
+                self._about_unread.discard(commission_id)
+                self._schedule_deferred_review(commission_id)
+                return "deferred"
 
             async def reviewed() -> dict[str, Any]:
                 if problem or data is None:
@@ -1065,6 +1647,13 @@ class SpaceKeeper:
         pending: list[tuple[str | None, str]] = []
         entries = data.get("entries")
         bases = await self._space.evidence_bases(commission.workdir, project)
+        external_tainted = bool(self._is_tainted is not None and self._is_tainted(commission))
+        if not external_tainted:
+            external_tainted = await self._ledger.commission_is_space_tainted(
+                commission.id,
+                include_descendants=True,
+                extra_commission_ids=tuple(children),
+            )
         for item in (entries if isinstance(entries, list) else [])[: self._entries_allowed(commission)]:
             if not isinstance(item, dict):
                 continue
@@ -1078,7 +1667,10 @@ class SpaceKeeper:
                 # words name, exists where the commission worked, and waits
                 # to be seen again otherwise. A global one waits whatever
                 # files it names, which are kept for reference only
-                # (``propose_entry``).
+                # (``propose_entry``). When the commission or its lineage
+                # ingested external untrusted content, apply the same
+                # pending-only / local-evidence taint constraint as direct
+                # ``note_lesson`` submissions.
                 entry, _created = await self._space.propose_entry(
                     None if everywhere else project,
                     title=str(item.get("title") or ""),
@@ -1090,6 +1682,7 @@ class SpaceKeeper:
                     bases=bases,
                     evidence=item.get("evidence") or (),
                     waits=waits,
+                    external_tainted=external_tainted,
                 )
             except (SpaceError, OSError) as exc:
                 logger.warning("an entry of a review could not be kept (%s)", type(exc).__name__)
@@ -1484,6 +2077,7 @@ class SpaceKeeper:
         from config.nekopower_settings import (
             SPACE_CONSOLIDATE_ENABLED,
             SPACE_CONSOLIDATE_LAYERS_PER_UPKEEP,
+            SPACE_CONSOLIDATE_MAX_PARSE_FAILURES,
             SPACE_CONSOLIDATE_MIN_ENTRIES,
         )
 
@@ -1498,7 +2092,8 @@ class SpaceKeeper:
             for key, value in (kept_before.items() if isinstance(kept_before, dict) else ())
             if key in keys and isinstance(value, dict)
         }
-        due: list[tuple[float, int, Layer, list[str], dict[str, str]]] = []
+        due: list[tuple[float, int, Layer, list[str], dict[str, str], set[str]]] = []
+        state_updated = False
         for layer in layers:
             try:
                 # With no model: what earlier tidying could not finish.
@@ -1509,30 +2104,119 @@ class SpaceKeeper:
             if look is None:
                 continue
             live = sorted(entry.id for entry in look.entries if entry.id in look.made and entry.status != ENTRY_EXPIRED)
-            if len(live) < SPACE_CONSOLIDATE_MIN_ENTRIES:
-                continue
-            record = kept.get(_layer_key(layer), {})
+            key = _layer_key(layer)
+            record = kept.get(key, {})
             said = record.get("said")
-            before = {key: value for key, value in said.items() if isinstance(value, str)} if isinstance(said, dict) else {}
-            changed = [entry_id for entry_id in live if before.get(entry_id) != look.said.get(entry_id)]
-            if not changed:
-                continue
+            before = {k: value for k, value in said.items() if isinstance(value, str)} if isinstance(said, dict) else {}
+            has_pending = bool(record.get("rules_pending_mark"))
+            rules_mark_matches = bool(look.rules_mark) and record.get("rules_mark") == look.rules_mark
+            has_tracked_checked = (
+                (bool(look.rules_mark) and record.get("rules_pending_mark") == look.rules_mark)
+                if has_pending
+                else (rules_mark_matches and "rules_checked" in record)
+            )
+            prior_checked = (
+                {
+                    eid
+                    for eid in (record.get("rules_checked") or ())
+                    if isinstance(eid, str) and before.get(eid) == look.said.get(eid)
+                }
+                if has_tracked_checked
+                else set()
+            )
+            restored_unchecked = (
+                [eid for eid in live if eid not in prior_checked]
+                if rules_mark_matches and ("rules_checked" in record or has_pending)
+                else []
+            )
+            rules_changed = (
+                bool(look.rules_mark)
+                and (not rules_mark_matches or bool(restored_unchecked))
+                and record.get("rules_failed_mark") != look.rules_mark
+                and record.get("rules_truncated_mark") != look.rules_mark
+            )
+            prior_truncated = (
+                {
+                    eid
+                    for eid in (record.get("rules_truncated_entries") or ())
+                    if isinstance(eid, str) and before.get(eid) == look.said.get(eid)
+                }
+                if rules_changed and record.get("rules_pending_mark") == look.rules_mark
+                else set()
+            )
+            if rules_changed and len(live) >= 1:
+                unchecked = [eid for eid in live if eid not in prior_checked and eid not in prior_truncated]
+                content_changed = [entry_id for entry_id in live if before.get(entry_id) != look.said.get(entry_id)]
+                changed = list(dict.fromkeys([*unchecked, *content_changed]))
+                if not changed:
+                    if set(live) <= prior_checked:
+                        kept[key] = {
+                            **{
+                                k: v
+                                for k, v in record.items()
+                                if k not in ("rules_pending_mark", "rules_checked", "rules_truncated_entries")
+                            },
+                            "rules_mark": look.rules_mark,
+                            "rules_checked": sorted(eid for eid in prior_checked if eid in live),
+                        }
+                    else:
+                        kept[key] = {
+                            **record,
+                            "rules_truncated_mark": look.rules_mark,
+                        }
+                    state_updated = True
+                    continue
+            else:
+                if not look.rules_mark and len(live) < SPACE_CONSOLIDATE_MIN_ENTRIES:
+                    continue
+                if not live:
+                    continue
+                changed = [entry_id for entry_id in live if before.get(entry_id) != look.said.get(entry_id)]
+                if not changed:
+                    continue
             # When it was last looked over, or last tried: a layer the model
             # cannot be asked about does not keep the others from their turn.
             times = [record.get(name) for name in ("at", "tried")]
             at = max((float(value) for value in times if isinstance(value, (int, float))), default=0.0)
-            due.append((at, len(due), look, changed, before))
-        for _at, _order, look, changed, before in sorted(due, key=lambda item: item[:2])[:SPACE_CONSOLIDATE_LAYERS_PER_UPKEEP]:
+            due.append((at, len(due), look, changed, before, prior_checked))
+        if state_updated and not due:
+            try:
+                await self._space.write_state(consolidated=kept)
+            except OSError:
+                logger.warning("what tidying looked over could not be kept; it is looked over again", exc_info=True)
+        for _at, _order, look, changed, before, prior_checked in sorted(due, key=lambda item: item[:2])[:SPACE_CONSOLIDATE_LAYERS_PER_UPKEEP]:
             if self._closed:
                 return
             key = _layer_key(look.project)
+            record = kept.get(key, {})
             seen = await self._look_over(look, changed, now)
             after = await self._layer_or_none(look.project) if seen is not None else None
             if seen is None or after is None:
                 # Asked again by a later round, after the others had their turn.
-                kept[key] = {**kept.get(key, {}), "tried": now}
+                kept[key] = {**record, "tried": now}
             else:
-                shown, written = seen
+                shown, written, parsed_ok, whole_bodies, truncated_bodies, rules_truncated = seen
+                if not parsed_ok:
+                    cur_rules_key = look.rules_mark or ""
+                    prev_failures = (
+                        int(record.get("parse_failures") or 0)
+                        if record.get("parse_failures_rules_mark", "") == cur_rules_key
+                        else 0
+                    )
+                    failures = prev_failures + 1
+                    if failures < SPACE_CONSOLIDATE_MAX_PARSE_FAILURES:
+                        # Retry once on the next round instead of silently dropping all fresh entries.
+                        kept[key] = {
+                            **record,
+                            "tried": now,
+                            "parse_failures": failures,
+                            "parse_failures_rules_mark": cur_rules_key,
+                        }
+                        try:
+                            await self._space.write_state(consolidated=kept)
+                        except OSError:
+                            logger.warning("what tidying looked over could not be kept; it is looked over again", exc_info=True)
+                        continue
                 remembered = {**before, **{entry_id: look.said[entry_id] for entry_id in shown if entry_id in look.said}}
                 # What a change wrote, while the file still says just that:
                 # one saved over since is news to the next round.
@@ -1550,8 +2234,87 @@ class SpaceKeeper:
                         # half way: news to the next round, which makes the
                         # change once more.
                         remembered.pop(entry_id, None)
+                if parsed_ok:
+                    rules_fields = self._rules_progress(
+                        record,
+                        look,
+                        after,
+                        whole_bodies,
+                        prior_checked,
+                        before=before,
+                        written=written,
+                        remembered=remembered,
+                        rules_truncated=rules_truncated,
+                        truncated_bodies=truncated_bodies,
+                    )
+                else:
+                    # Retries exhausted on unreadable/truncated output: stop automatic
+                    # retry spin for the shown entries, but NEVER commit ``rules_mark``
+                    # as checked — record ``rules_failed_mark`` separately and prune
+                    # ``rules_checked`` to IDs still matching their original checked content
+                    # so stale IDs are never paired with newly written ``said`` values.
+                    rules_fields: dict[str, Any] = {}
+                    rec_has_pending = bool(record.get("rules_pending_mark"))
+                    had_current_rules = bool(look.rules_mark) and (
+                        record.get("rules_pending_mark") == look.rules_mark
+                        or (not rec_has_pending and record.get("rules_mark") == look.rules_mark)
+                    )
+                    if had_current_rules:
+                        if record.get("rules_mark") and record.get("rules_mark") != look.rules_mark:
+                            rules_fields["rules_mark"] = record["rules_mark"]
+                        still_valid_checked = sorted(
+                            eid
+                            for eid in prior_checked
+                            if eid in after.said
+                            and after.said.get(eid) == before.get(eid)
+                            and remembered.get(eid) == before.get(eid)
+                        )
+                        if not rec_has_pending and record.get("rules_mark") == look.rules_mark and "rules_checked" not in record:
+                            after_live = {
+                                entry.id
+                                for entry in after.entries
+                                if entry.id in after.made and entry.status != ENTRY_EXPIRED
+                            }
+                            if all(
+                                after.said.get(eid) == before.get(eid)
+                                and remembered.get(eid) == before.get(eid)
+                                for eid in after_live
+                            ):
+                                rules_fields["rules_mark"] = look.rules_mark
+                            else:
+                                rules_fields["rules_pending_mark"] = look.rules_mark
+                                rules_fields["rules_checked"] = sorted(
+                                    eid
+                                    for eid in after_live
+                                    if after.said.get(eid) == before.get(eid)
+                                    and remembered.get(eid) == before.get(eid)
+                                )
+                        else:
+                            # Keep pending state even when still_valid_checked is empty so
+                            # modified/new entries stay unchecked for look.rules_mark instead
+                            # of degrading into a legacy record without rules_checked.
+                            rules_fields["rules_pending_mark"] = look.rules_mark
+                            rules_fields["rules_checked"] = still_valid_checked
+                    else:
+                        # Preserve prior rules_mark/rules_pending_mark together with explicit
+                        # pruned rules_checked (even when []) so newly written/modified said
+                        # bodies are never paired with an old rules_mark on revert.
+                        rules_fields.update(
+                            self._preserve_prior_rules(
+                                record,
+                                after,
+                                before,
+                                written,
+                                exclude_mark=look.rules_mark,
+                                remembered=remembered,
+                            )
+                        )
+                    if look.rules_mark and rules_fields.get("rules_mark") != look.rules_mark:
+                        rules_fields["rules_failed_mark"] = look.rules_mark
                 kept[key] = {
                     "at": now,
+                    "parse_failures": 0,
+                    **rules_fields,
                     # Of the entries that are there.
                     "said": {entry_id: value for entry_id, value in remembered.items() if entry_id in after.said},
                 }
@@ -1573,21 +2336,25 @@ class SpaceKeeper:
             logger.warning("a layer of the task agent space could not be read for tidying (%s)", type(exc).__name__)
             return None
 
-    async def _look_over(self, look: Layer, changed: list[str], now: float) -> tuple[set[str], dict[str, str | None]] | None:
+    async def _look_over(
+        self, look: Layer, changed: list[str], now: float
+    ) -> tuple[set[str], dict[str, str | None], bool, set[str], set[str], bool] | None:
         """Have the model look over one layer and make the changes it asks for that hold.
 
-        Returns the entries the model was shown, and of the ones a change
-        was made to the mark of what was written last (None for one that
-        went, or was written again where that mark is not known); None
-        when the model could not be asked. Each change is
-        checked by the space, against the entries as they were shown to
-        the model (``TaskAgentSpace.tidy_entries``); one that does not hold
-        is not made, and why is logged.
+        Returns ``(shown, written, parsed_ok, whole_bodies, truncated_bodies, rules_truncated)``
+        where ``parsed_ok`` is False when the model reply could not be parsed as
+        an operations JSON list, ``whole_bodies`` contains ids whose full
+        untruncated body was shown, ``truncated_bodies`` contains ids that
+        exceeded the single-prompt body budget, and ``rules_truncated`` is True
+        when ``look.rules`` did not fit whole in the consolidation prompt, or
+        None when the model could not be asked.
         """
         from config.nekopower_settings import SPACE_CONSOLIDATE_MAX_OPERATIONS
 
         async with self._lock():
-            messages, handles, shown = await asyncio.to_thread(_consolidate_messages, look, changed, now)
+            messages, handles, shown, whole_bodies, truncated_bodies, rules_truncated = await asyncio.to_thread(
+                _consolidate_messages_with_meta, look, changed, now
+            )
             try:
                 raw = await self._llm.complete(TIER_CONSOLIDATE, messages)
             except asyncio.CancelledError:
@@ -1596,31 +2363,58 @@ class SpaceKeeper:
                 logger.warning("looking over the entries of the task agent space failed (%s)", type(exc).__name__)
                 return None
         written: dict[str, str | None] = {}
-        changes = _changes_of(raw)
-        if changes is None:
+        changes, complete = _changes_of_checked(raw)
+        if changes is None or (not changes and not complete):
             logger.warning("what the model answered on looking over the entries could not be read (%d characters)", len(str(raw)))
-            return shown, written
+            return shown, written, False, whole_bodies, truncated_bodies, rules_truncated
         marks = dict(look.marks)
         made = 0
+        had_rejected = False
+        had_unapplied = False
+        had_overflow = len(changes) > SPACE_CONSOLIDATE_MAX_OPERATIONS
         for change in changes[:SPACE_CONSOLIDATE_MAX_OPERATIONS]:
             named = _named(change, handles)
             if named is None:
+                had_rejected = True
                 logger.info("tidying was asked for a change of no kind it makes, or of an entry it did not show")
                 continue
             try:
-                outcome, now_marks = await self._space.tidy_entries(look.project, named, marks)
+                outcome, now_marks = await self._space.tidy_entries(
+                    look.project, named, marks, rules_mark=look.rules_mark
+                )
             except (SpaceError, OSError) as exc:
+                had_unapplied = True
                 logger.warning("a change tidying was asked for could not be made (%s)", type(exc).__name__)
                 # It may have been made in part (a file could not be written
                 # half way): the entries it names are news to the next round.
                 for field_name in _CHANGES[named["op"]]:
-                    written[named[field_name]] = None
-                    marks.pop(named[field_name], None)
+                    if field_name == "by" and named.get("by_rules"):
+                        continue
+                    target_id = named[field_name]
+                    written[target_id] = None
+                    marks.pop(target_id, None)
+                    whole_bodies.discard(target_id)
                 continue
             if outcome != "made":
+                had_unapplied = True
                 logger.info("tidying did not make a change (%s): %s", named["op"], outcome)
+                # Nothing was written: keep named entries unchecked for rule
+                # reconciliation and bound retries via parse_failures.
+                for field_name in _CHANGES[named["op"]]:
+                    if field_name == "by" and named.get("by_rules"):
+                        continue
+                    whole_bodies.discard(named[field_name])
                 continue
             made += 1
+            if named["op"] == "merge":
+                if named["from"] not in whole_bodies or named["into"] not in whole_bodies:
+                    # Target body may contain text from an entry whose full body was
+                    # not shown whole this pass (including when _tidy_merge normalizes
+                    # direction); verify the surviving merged target on a later pass.
+                    whole_bodies.discard(named["from"])
+                    whole_bodies.discard(named["into"])
+                    for merged_id in now_marks:
+                        whole_bodies.discard(merged_id)
             written.update(now_marks)
             # The next change is checked against the entries as this one wrote them.
             for entry_id, mark in now_marks.items():
@@ -1628,13 +2422,24 @@ class SpaceKeeper:
                     marks.pop(entry_id, None)
                 else:
                     marks[entry_id] = mark
+        if had_rejected:
+            # Target of a rejected operation (e.g. a malformed handle like n01)
+            # cannot be determined, so do not mark bodies or rules as verified.
+            whole_bodies.clear()
         logger.info(
             "task agent space: looked over %d entries, %d of %d changes made",
             len(shown),
             made,
             len(changes),
         )
-        return shown, written
+        return (
+            shown,
+            written,
+            complete and not had_rejected and not had_overflow and not had_unapplied,
+            whole_bodies,
+            truncated_bodies,
+            rules_truncated,
+        )
 
     def _closed_long_ago(
         self, conn: sqlite3.Connection, after: float, after_id: str, until: float

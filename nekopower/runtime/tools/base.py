@@ -255,8 +255,14 @@ class FileStateTracker:
 
     def __init__(self) -> None:
         self._files: dict[str, FileState] = {}
+        # Ordered mapping from canonical path key to display Path (oldest -> newest).
+        self._recent_reads: dict[str, Path] = {}
         self._image_reads: deque[tuple[str, str]] = deque(maxlen=self._IMAGE_WINDOW)
         self._lock = threading.Lock()
+
+    @staticmethod
+    def _canonical(path: Path) -> Path:
+        return Path(os.path.realpath(path))
 
     @staticmethod
     def _key(path: Path) -> str:
@@ -288,7 +294,7 @@ class FileStateTracker:
                     os.close(fd)
             return None
 
-    def record_read(
+    def _record_snapshot(
         self,
         path: Path,
         *,
@@ -296,8 +302,10 @@ class FileStateTracker:
         stat_result: os.stat_result | None = None,
         sha256: str | None = None,
         is_partial: bool = False,
+        track_read: bool = True,
     ) -> None:
-        key = self._key(path)
+        canonical = self._canonical(path)
+        key = os.path.normcase(str(canonical))
         digest_hex = sha256 if sha256 is not None else (hashlib.sha256(raw).hexdigest() if raw is not None else None)
         if digest_hex is not None and stat_result is not None:
             state = FileState(stat_result.st_mtime_ns, stat_result.st_size, digest_hex, is_partial=is_partial)
@@ -319,19 +327,54 @@ class FileStateTracker:
             if existing is not None and not existing.is_partial and existing.sha256 == state.sha256:
                 state = FileState(state.mtime_ns, state.size, state.sha256, is_partial=False)
             self._files[key] = state
+            if track_read:
+                # Store the canonical target resolved at read time so retargeting a
+                # symlink before compaction cannot redirect reread to an unread file.
+                self._recent_reads.pop(key, None)
+                self._recent_reads[key] = canonical
+
+    def record_read(
+        self,
+        path: Path,
+        *,
+        raw: bytes | None = None,
+        stat_result: os.stat_result | None = None,
+        sha256: str | None = None,
+        is_partial: bool = False,
+    ) -> None:
+        self._record_snapshot(
+            path, raw=raw, stat_result=stat_result, sha256=sha256, is_partial=is_partial, track_read=True
+        )
+
+    def record_restored_path(self, path: Path) -> None:
+        """Record a file path read in an earlier run from transcript history without touching disk."""
+        canonical = self._canonical(path)
+        key = os.path.normcase(str(canonical))
+        with self._lock:
+            self._recent_reads.pop(key, None)
+            self._recent_reads[key] = canonical
+
+    def recent_reads(self, limit: int | None = None) -> list[Path]:
+        """Return recently read file paths, newest first."""
+        with self._lock:
+            ordered = list(reversed(self._recent_reads.values()))
+            if limit is not None:
+                ordered = ordered[:limit]
+            return ordered
 
     def record_write(
         self, path: Path, *, raw: bytes | None = None, stat_result: os.stat_result | None = None
     ) -> None:
-        self.record_read(path, raw=raw, stat_result=stat_result, is_partial=False)
+        """Update the snapshot after a write without adding unread generated files to read history."""
+        self._record_snapshot(path, raw=raw, stat_result=stat_result, is_partial=False, track_read=False)
 
     def record_edit(
         self, path: Path, *, raw: bytes | None = None, stat_result: os.stat_result | None = None
     ) -> None:
-        """Update the snapshot after a targeted edit while preserving prior read completeness."""
+        """Update the snapshot after a targeted edit while preserving prior read completeness and read history."""
         existing = self.get(path)
         preserve_partial = existing.is_partial if existing is not None else False
-        self.record_read(path, raw=raw, stat_result=stat_result, is_partial=preserve_partial)
+        self._record_snapshot(path, raw=raw, stat_result=stat_result, is_partial=preserve_partial, track_read=False)
 
     def get(self, path: Path) -> FileState | None:
         with self._lock:
@@ -339,8 +382,10 @@ class FileStateTracker:
 
     def forget(self, path: Path) -> None:
         """Drop any cached read/write snapshot for ``path``."""
+        key = self._key(path)
         with self._lock:
-            self._files.pop(self._key(path), None)
+            self._files.pop(key, None)
+            self._recent_reads.pop(key, None)
 
     def mark_deleted(self, path: Path) -> None:
         """Record that a previously read path was deleted so a retry may only create it exclusively."""
