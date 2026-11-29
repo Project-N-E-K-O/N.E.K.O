@@ -36,6 +36,7 @@ function setup({ restricted = [], book = {}, fetchResult = { success: true }, fe
         asrModelUrl: element(), asrModelId: element(), asrModelApiKey: element(),
         'asr-endpoint-fields': element(), 'asr-slot-hint': element(), 'asr-slot-status': element({ hidden: true }),
         asrSlotTestBtn: element(), asrSlotTestResult: element(),
+        enableCustomApi: element({ checked: true }),
     };
     const calls = { keyBookLinks: [], removedLinks: 0, fetches: [], pickerRefreshes: [] };
     const documentListeners = {};
@@ -165,6 +166,22 @@ test('a custom endpoint keeps its masked key only at the saved address', () => {
     assert.equal(env.context.validateAsrSlotSettings(), null);
     env.elements.asrModelUrl.value = 'lan-box:8081';
     assert.match(env.context.validateAsrSlotSettings(), /http/);
+});
+
+test('a half-filled custom URL only blocks a save that runs the slot', () => {
+    // The master switch hides the whole card; an error about a field the
+    // user cannot see must not block turning the switch off.
+    const env = setup();
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'custom', asrModelUrl: '', asrModelId: '', asrModelApiKey: '' });
+    env.elements.asrModelUrl.value = '192.168.1.5:8081';
+    assert.match(env.context.validateAsrSlotSettings(), /http/);
+    env.elements.enableCustomApi.checked = false;
+    assert.equal(env.context.validateAsrSlotSettings(), null);
+
+    // A saved key still cannot follow a new address with the switch off.
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'custom', asrModelUrl: 'http://lan-box:8081/v1', asrModelId: 'gigaam-v3', asrModelApiKey: MASK });
+    env.elements.asrModelUrl.value = 'http://other-box:8081/v1';
+    assert.match(env.context.validateAsrSlotSettings(), /Key/);
 });
 
 test('a masked key follows the same endpoint rule as the server', () => {

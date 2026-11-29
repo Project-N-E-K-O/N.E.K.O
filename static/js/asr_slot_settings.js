@@ -301,12 +301,23 @@ function asrSlotSettingsPayload() {
     };
 }
 
+/**
+ * Whether this save leaves the slot able to run. With the master switch off
+ * the slot does not run and its card is hidden, so the server does not check
+ * that it could run either (main_routers/config_router/core_config.py).
+ */
+function asrSlotRunsAfterSave() {
+    const toggle = document.getElementById('enableCustomApi');
+    return !toggle || !!toggle.checked;
+}
+
 /** A localized reason the server would reject the slot, or null. */
 function validateAsrSlotSettings() {
     const select = asrSlotElement('asrModelProvider');
     if (!select || select.value !== ASR_SLOT_CUSTOM_VENDOR) return null;
     const url = asrSlotElement('asrModelUrl').value;
-    if (!normalizeCustomAsrUrl(url)) {
+    // A retained key stays paired with its address whatever the switch says.
+    if (asrSlotRunsAfterSave() && !normalizeCustomAsrUrl(url)) {
         return asrSlotText(
             'api.asrSlot.invalidUrl',
             '语音识别的 API URL 需要是 http:// 或 https:// 开头的完整地址，例如 http://192.168.1.5:8081'
