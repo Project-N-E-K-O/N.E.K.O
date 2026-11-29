@@ -1150,15 +1150,17 @@ describe('authoring workbench backed by the server project list', () => {
     const container = await mount()
     await openPublish(container)
     const tools = page('toolchain')
-    await new Promise((resolve) => setTimeout(resolve, 10_300)) // four failed polls, the fifth pending
+    // Four failed polls, and the fifth one is the pending read: 1 load + 5 polls.
+    await vi.waitFor(() => expect(api.getPluginToolchain).toHaveBeenCalledTimes(6), { timeout: 14_000, interval: 20 })
     await click(en.publishRefresh)
+    expect(api.getPluginToolchain).toHaveBeenCalledTimes(7)
     await settle()
     failPoll(unavailable) // overtaken by Refresh: not a fifth failure
     await settle()
     await new Promise((resolve) => setTimeout(resolve, 2_300))
     await settle()
     expect(tools.textContent).toContain(en.toolEnvironmentReady)
-  }, 20_000)
+  }, 25_000)
 
   it('polls the toolchain when it loads while the environment is preparing', async () => {
     api.route.query = { project: 'p1' }
