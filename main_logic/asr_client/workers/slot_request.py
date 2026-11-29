@@ -413,6 +413,19 @@ async def slot_request_asr_worker(
         for task in tasks:
             pending.pop(task, None)
 
+    def drop_uncommitted() -> None:
+        # Every way the worker forgets buffered audio goes through here, so
+        # uncommitted audio always settles as never sent when it is dropped,
+        # not when the queue shuts down. A same-scope clear in particular
+        # keeps the queue's records for its scope (later audio still needs
+        # them), so only the worker knows which ones the clear dropped.
+        dropped: list[AudioDeliverySpan] = []
+        for spans in buffer_spans.values():
+            dropped.extend(spans)
+        buffers.clear()
+        buffer_spans.clear()
+        _retire_dropped_spans(request_queue, dropped)
+
     try:
         # A self-hosted server may run without a key; every vendor needs one.
         if endpoint.vendor != "custom" and not api_key.strip():
@@ -451,8 +464,7 @@ async def slot_request_asr_worker(
                     if request.kind == "shutdown":
                         current_generation = request.generation
                         current_buffer_epoch = request.buffer_epoch
-                        buffers.clear()
-                        buffer_spans.clear()
+                        drop_uncommitted()
                         committed.clear()
                         await cancel_pending()
                         should_stop = True
@@ -472,16 +484,14 @@ async def slot_request_asr_worker(
                             scope_advanced = True
 
                         if scope_advanced:
-                            buffers.clear()
-                            buffer_spans.clear()
+                            drop_uncommitted()
                             committed.clear()
                             await cancel_pending(keep_current_scope=True)
 
                         if stale:
                             pass
                         elif request.kind == "clear":
-                            buffers.clear()
-                            buffer_spans.clear()
+                            drop_uncommitted()
                             committed.clear()
                             await cancel_pending()
                         elif request.utterance_id is None:
@@ -602,13 +612,8 @@ async def slot_request_asr_worker(
                 else:
                     request_queue.task_done()
         await cancel_pending()
-        buffers.clear()
-        # An error exit drops utterances that were never committed; settle
-        # their spans here instead of leaving them to the queue's shutdown.
-        _retire_dropped_spans(
-            request_queue, [span for spans in buffer_spans.values() for span in spans],
-        )
-        buffer_spans.clear()
+        # An error exit drops utterances that were never committed.
+        drop_uncommitted()
         if client is not None:
             for owner in (client, getattr(client, "aio", None)):
                 close = getattr(owner, "aclose", None)

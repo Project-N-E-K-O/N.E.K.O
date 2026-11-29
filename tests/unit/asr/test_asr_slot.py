@@ -1519,6 +1519,69 @@ async def test_worker_settles_an_utterance_dropped_as_too_long() -> None:
         await asyncio.gather(task, return_exceptions=True)
 
 
+@pytest.mark.parametrize("drop", ["same_scope_clear", "newer_epoch_audio", "shutdown_request"])
+async def test_worker_settles_buffered_audio_however_it_is_dropped(drop) -> None:
+    # Utterance 1 is buffered, then dropped before any commit. It was never
+    # sent, so the worker settles it right away and the queue holds no record
+    # of it. A same-scope clear keeps the queue's records for its scope, so
+    # only the worker can do this; audio after the drop must still go out.
+    from main_logic.asr_client._infra import _AsrRequestQueue
+    from main_logic.asr_client.delivery import delivery_evidence
+    from main_logic.voice_turn.audio_delivery import AudioDeliverySpan, AudioDeliveryTag
+    from main_logic.voice_turn.interception_events import InterceptionDeliveryStage
+
+    dropped_stages: list = []
+    client = _FakeHttpClient(_FakeResponse({"text": "kept"}))
+    requests = _AsrRequestQueue()
+    responses: asyncio.Queue[_AsrWorkerEvent] = asyncio.Queue()
+    task = asyncio.create_task(
+        slot_request.slot_request_asr_worker(
+            requests, responses, "", AsrSessionConfig(),
+            endpoint=_custom_endpoint(), client_factory=lambda endpoint, key: client,
+        )
+    )
+
+    def audio(tag, *, epoch, utterance):
+        return _AsrWorkerRequest(
+            kind="audio", generation=0, buffer_epoch=epoch, utterance_id=utterance,
+            audio=b"\x01\x00" * tag.sample_count,
+            delivery_spans=(AudioDeliverySpan(tag, 0, tag.sample_count),),
+        )
+
+    later_epoch = 1 if drop == "newer_epoch_audio" else 0
+    try:
+        await _next_event(responses, "ready")
+        await requests.put(audio(AudioDeliveryTag(320, dropped_stages.append), epoch=0, utterance=1))
+        if drop == "same_scope_clear":
+            await requests.put(_AsrWorkerRequest(kind="clear", generation=0, buffer_epoch=0))
+        elif drop == "newer_epoch_audio":
+            await requests.put(audio(AudioDeliveryTag(320, lambda _stage: None), epoch=1, utterance=2))
+        else:
+            await requests.put(_AsrWorkerRequest(kind="shutdown", generation=0))
+        await asyncio.wait_for(requests.join(), 1)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert InterceptionDeliveryStage.NOT_SENT in dropped_stages
+        assert (0, 0, 1) not in delivery_evidence(requests).pending_intervals
+        assert client.calls == []
+
+        if drop != "shutdown_request":
+            if drop == "same_scope_clear":
+                await requests.put(audio(AudioDeliveryTag(320, lambda _stage: None), epoch=0, utterance=2))
+            await requests.put(_AsrWorkerRequest(
+                kind="commit", generation=0, buffer_epoch=later_epoch, utterance_id=2,
+            ))
+            final = await _next_event(responses, "final")
+            assert (final.utterance_id, final.text) == (2, "kept")
+            assert len(client.calls) == 1
+            await requests.put(_AsrWorkerRequest(kind="shutdown", generation=0))
+        events = await _run_worker_until_closed(requests, responses)
+        assert "error" not in [event.kind for event in events]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
 @pytest.mark.parametrize(("saved", "expected"), [(0, "0"), (" k ", "k"), (None, ""), ("", "")])
 def test_custom_key_keeps_a_hand_edited_zero(config_manager, saved, expected) -> None:
     # Like the other slots' *ModelApiKey fields: only a missing key is empty.
