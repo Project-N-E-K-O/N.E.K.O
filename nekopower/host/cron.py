@@ -41,6 +41,7 @@ import logging
 import math
 import sys
 import time
+import uuid
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
 from datetime import datetime, timedelta, tzinfo
@@ -64,6 +65,7 @@ def _default_monotonic() -> float:
             if ctypes.windll.kernel32.QueryUnbiasedInterruptTime(ctypes.byref(ticks)):
                 return ticks.value * 1e-7
         except (AttributeError, OSError):
+            # Fall back to time.monotonic when QueryUnbiasedInterruptTime is unavailable.
             pass
     return time.monotonic()
 
@@ -757,8 +759,18 @@ class CronScheduler:
                     raise ValueError("bad_number")
                 jitter = max(0.0, min(jitter_val, CRON_MAX_JITTER_SECONDS))
             updates["jitter_seconds"] = jitter
-        enabled = bool(changes.get("enabled", existing.enabled))
-        if "enabled" in changes:
+        # One-shot claims temporarily set enabled=False, next_run_at=None while
+        # awaiting handoff; a schedule-only edit must not treat that transient
+        # claim state as an explicit user disable.
+        transient_claim_disable = (
+            "enabled" not in changes
+            and not existing.enabled
+            and not existing.recurring
+            and existing.claim_token is not None
+        )
+        schedule_only_keys = any(k in changes for k in ("schedule", "recurring", "jitter_seconds"))
+        enabled = True if (transient_claim_disable and schedule_only_keys) else bool(changes.get("enabled", existing.enabled))
+        if "enabled" in changes or (transient_claim_disable and schedule_only_keys):
             updates["enabled"] = enabled
 
         schedule_changed = any(k in changes for k in ("schedule", "recurring", "enabled", "jitter_seconds"))
@@ -781,6 +793,13 @@ class CronScheduler:
                         updates["next_run_at"] = None
                     else:
                         updates["next_run_at"] = nxt
+            elif expires_only and transient_claim_disable:
+                # Extending or updating expiry on a claimed one-shot job without changing
+                # its schedule: disable only if already expired now, otherwise keep the
+                # active claim's restore path intact.
+                if expires is not None and now >= expires:
+                    updates["enabled"] = False
+                    updates["next_run_at"] = None
             else:
                 updates["next_run_at"] = None
 
@@ -808,10 +827,9 @@ class CronScheduler:
         status = "dispatched" if commission_id else "skipped"
         updated: CronJob | None = job
         if commission_id is not None:
-            # Never overwrite an active automatic ``dispatching`` claim on the same row.
+            # Record manual dispatch without disturbing any active automatic claim_token or schedule_revision.
             updated = await self._ledger.cron_update(
                 job.id,
-                skip_if_dispatching=True,
                 last_run_at=now,
                 last_commission_id=commission_id,
                 last_status=status,
@@ -876,6 +894,9 @@ class CronScheduler:
             if rem > 0.0:
                 return rem
             await self._process_due_job(job, job_now, max_catchup=CRON_CATCHUP_MAX_RUNS)
+            rem_after = max(0.0, self._resume_not_before - float(self._mono()))
+            if rem_after > 0.0:
+                return rem_after
 
         next_due = await self._ledger.cron_next_due()
         if next_due is None:
@@ -949,14 +970,14 @@ class CronScheduler:
             )
             return
 
-        claimed_revision = job.revision + 1
+        claimed_schedule_revision = job.schedule_revision + 1
+        claim_token = uuid.uuid4().hex
 
         async def _restore_interrupted() -> None:
             await self._ledger.cron_restore_claim(
                 job.id,
-                claimed_next_run_at=next_run,
-                claimed_last_run_at=wall_now,
-                claimed_revision=claimed_revision,
+                claim_token=claim_token,
+                claimed_schedule_revision=claimed_schedule_revision,
                 enabled=job.enabled,
                 next_run_at=job.next_run_at,
                 last_run_at=job.last_run_at,
@@ -965,12 +986,11 @@ class CronScheduler:
             )
 
         async def _mark_expired_claim() -> None:
-            # Finalize an expired claim without clobbering concurrent user edits.
+            # Finalize an expired claim without clobbering concurrent user schedule edits.
             await self._ledger.cron_restore_claim(
                 job.id,
-                claimed_next_run_at=next_run,
-                claimed_last_run_at=wall_now,
-                claimed_revision=claimed_revision,
+                claim_token=claim_token,
+                claimed_schedule_revision=claimed_schedule_revision,
                 enabled=False,
                 next_run_at=None,
                 last_run_at=job.last_run_at,
@@ -987,6 +1007,8 @@ class CronScheduler:
             elif cid is not None:
                 await self._ledger.cron_update(
                     job.id,
+                    clear_claim_token=claim_token,
+                    last_run_at=max(wall_now, float(self._clock())),
                     last_commission_id=cid,
                     last_status="dispatched",
                 )
@@ -1005,6 +1027,7 @@ class CronScheduler:
                 expected_next_run_at=job.next_run_at,
                 expected_updated_at=job.updated_at,
                 expected_revision=job.revision,
+                claim_token=claim_token,
                 enabled=still_enabled,
                 next_run_at=next_run,
                 last_run_at=wall_now,
@@ -1016,15 +1039,20 @@ class CronScheduler:
             if not still_wanted():
                 await _restore_interrupted()
                 return
+            _, _, rem_after_claim = self._observe_clocks()
+            if rem_after_claim > 0.0:
+                await _restore_interrupted()
+                return
             commission_id = await self._dispatch(claimed, missed_earlier, False, guard)
             status = "dispatched" if commission_id else "skipped"
         except asyncio.CancelledError:
             # Restore only if cancellation struck before handoff (including
             # mid-claim on the SQLite worker thread: cron_restore_claim runs
             # strictly after cron_claim on the same serialized DB thread and
-            # only rolls back a committed 'dispatching' row). If cancellation
-            # struck after handoff to a shielded launch, mark the guard so the
-            # launch finalizer restores iff the launch aborts without starting.
+            # only rolls back a committed claim matching claim_token). If
+            # cancellation struck after handoff to a shielded launch, mark the
+            # guard so the launch finalizer restores iff the launch aborts
+            # without starting.
             if not guard.handed_over:
                 if claim_attempted:
                     await asyncio.shield(_restore_interrupted())
@@ -1042,8 +1070,17 @@ class CronScheduler:
             if not still_wanted():
                 await _restore_interrupted()
                 return
+            await self._ledger.cron_update(
+                job.id,
+                clear_claim_token=claim_token,
+                only_if_dispatching_status=True,
+                last_status=status,
+            )
+            return
         await self._ledger.cron_update(
             job.id,
+            clear_claim_token=claim_token,
+            last_run_at=max(wall_now, float(self._clock())),
             last_commission_id=commission_id,
             last_status=status,
         )

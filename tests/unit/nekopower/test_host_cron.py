@@ -931,6 +931,8 @@ async def test_cron_cancelled_restore_does_not_undo_concurrent_disable(tmp_path)
 
     sched = CronScheduler(ledger, blocking_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
     sched.kick = lambda: None  # type: ignore[method-assign]
+    tick_task: asyncio.Task[Any] | None = None
+    tick_task2: asyncio.Task[Any] | None = None
     try:
         due_at = wall[0] + 60.0
         job = await sched.create_job(
@@ -944,7 +946,7 @@ async def test_cron_cancelled_restore_does_not_undo_concurrent_disable(tmp_path)
         wall[0] = due_at + 1.0
         mono[0] += 61.0
         tick_task = asyncio.create_task(sched.tick())
-        await in_dispatch.wait()
+        await asyncio.wait_for(in_dispatch.wait(), timeout=5.0)
         # User disables the one-shot job while launch is waiting (next_run_at is already None).
         disabled = await sched.update_job(job.id, enabled=False)
         assert disabled is not None and disabled.enabled is False and disabled.next_run_at is None
@@ -956,7 +958,37 @@ async def test_cron_cancelled_restore_does_not_undo_concurrent_disable(tmp_path)
         assert after is not None
         assert after.enabled is False
         assert after.next_run_at is None
+
+        # Renaming a one-shot job mid-launch (non-schedule metadata edit) must NOT block restore!
+        in_dispatch.clear()
+        due_at2 = wall[0] + 60.0
+        job2 = await sched.create_job(
+            name="Original name",
+            schedule=str(due_at2),
+            prompt="Run once",
+            lanlan_name="Lan",
+            recurring=False,
+        )
+        wall[0] = due_at2 + 1.0
+        mono[0] += 61.0
+        tick_task2 = asyncio.create_task(sched.tick())
+        await asyncio.wait_for(in_dispatch.wait(), timeout=5.0)
+        renamed = await sched.update_job(job2.id, name="Renamed mid-launch")
+        assert renamed is not None and renamed.name == "Renamed mid-launch"
+        tick_task2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick_task2
+        restored2 = await sched.get_job(job2.id)
+        assert restored2 is not None
+        assert restored2.name == "Renamed mid-launch"
+        assert restored2.enabled is True
+        assert restored2.next_run_at == due_at2
     finally:
+        for task in (tick_task, tick_task2):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
         await sched.close()
         await ledger.close()
 
@@ -978,6 +1010,7 @@ async def test_cron_run_now_paused_does_not_clobber_dispatching_and_reconcile_ma
 
     sched = CronScheduler(ledger, slow_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
     sched.kick = lambda: None  # type: ignore[method-assign]
+    tick_task: asyncio.Task[Any] | None = None
     try:
         due_at = wall[0] + 60.0
         job = await sched.create_job(
@@ -1007,6 +1040,10 @@ async def test_cron_run_now_paused_does_not_clobber_dispatching_and_reconcile_ma
         # Simulate crash leaving row in last_status='dispatching': fresh Ledger reconciles it to 'interrupted'.
         await ledger.cron_update(job.id, enabled=False, next_run_at=None, last_status="dispatching")
     finally:
+        if tick_task is not None and not tick_task.done():
+            tick_task.cancel()
+            with contextlib.suppress(asyncio.CancelledError):
+                await tick_task
         await sched.close()
         await ledger.close()
 
@@ -1045,6 +1082,143 @@ async def test_cron_mid_batch_sleep_triggers_recovery_buffer_before_next_job(tmp
         assert delay is not None and delay > 0.0
         b_after = await sched.get_job(job_b.id)
         assert b_after is not None and b_after.enabled is True
+    finally:
+        await sched.close()
+        await ledger.close()
+
+
+async def test_cron_manual_run_during_claim_survives_rollback_and_reschedule_stays_enabled(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    in_auto_dispatch = asyncio.Event()
+
+    async def dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str | None:
+        del job, missed, still_wanted
+        if manual:
+            return "c-manual-ok"
+        in_auto_dispatch.set()
+        await asyncio.sleep(60.0)
+        return "c-auto"
+
+    sched = CronScheduler(ledger, dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched.kick = lambda: None  # type: ignore[method-assign]
+    tick_task: asyncio.Task[Any] | None = None
+    tick_task2: asyncio.Task[Any] | None = None
+    try:
+        # 1. Manual run_now succeeds while auto claim is waiting; rolling back auto claim
+        # restores the schedule while preserving last_commission_id and last_status='dispatched'.
+        due_at = wall[0] + 60.0
+        job = await sched.create_job(
+            name="Manual during claim",
+            schedule=str(due_at),
+            prompt="Run",
+            lanlan_name="Lan",
+            recurring=False,
+        )
+        wall[0] = due_at + 1.0
+        mono[0] += 61.0
+        tick_task = asyncio.create_task(sched.tick())
+        await asyncio.wait_for(in_auto_dispatch.wait(), timeout=5.0)
+        manual_res = await sched.run_now(job.id)
+        assert manual_res is not None and manual_res["commission_id"] == "c-manual-ok"
+        tick_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick_task
+        after = await sched.get_job(job.id)
+        assert after is not None
+        assert after.enabled is True and after.next_run_at == due_at
+        assert after.last_commission_id == "c-manual-ok"
+        assert after.last_status == "dispatched"
+        assert after.claim_token is None
+
+        # 2. Rescheduling a claimed one-shot job without explicitly passing enabled=True
+        # keeps it enabled on the new schedule even when the old auto dispatch is cancelled.
+        in_auto_dispatch.clear()
+        due_at2 = wall[0] + 60.0
+        job2 = await sched.create_job(
+            name="Reschedule mid-claim",
+            schedule=str(due_at2),
+            prompt="Run",
+            lanlan_name="Lan",
+            recurring=False,
+        )
+        wall[0] = due_at2 + 1.0
+        mono[0] += 61.0
+        tick_task2 = asyncio.create_task(sched.tick())
+        await asyncio.wait_for(in_auto_dispatch.wait(), timeout=5.0)
+        new_due = wall[0] + 300.0
+        rescheduled = await sched.update_job(job2.id, schedule=str(new_due))
+        assert rescheduled is not None and rescheduled.enabled is True and rescheduled.next_run_at == new_due
+        tick_task2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick_task2
+        after2 = await sched.get_job(job2.id)
+        assert after2 is not None and after2.enabled is True and after2.next_run_at == new_due
+        assert after2.claim_token is None
+    finally:
+        for task in (tick_task, tick_task2):
+            if task is not None and not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        await sched.close()
+        await ledger.close()
+
+
+async def test_cron_post_claim_sleep_buffer_restores_and_expiry_in_tx_skips_insert(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    dispatched: list[str] = []
+
+    async def fake_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str | None:
+        del missed, manual, still_wanted
+        dispatched.append(job.id)
+        return "c1"
+
+    sched = CronScheduler(ledger, fake_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        due_at = wall[0] + 60.0
+        job = await sched.create_job(
+            name="Sleep during claim",
+            schedule=str(due_at),
+            prompt="Check",
+            lanlan_name="Lan",
+            recurring=False,
+        )
+        orig_claim = ledger.cron_claim
+
+        async def sleeping_claim(*args: Any, **kwargs: Any) -> CronJob | None:
+            res = await orig_claim(*args, **kwargs)
+            # Simulate OS suspend occurring right during cron_claim before dispatch!
+            wall[0] += 180.0
+            mono[0] += 1.0
+            return res
+
+        ledger.cron_claim = sleeping_claim  # type: ignore[method-assign]
+        wall[0] = due_at + 1.0
+        mono[0] += 61.0
+        delay = await sched.tick()
+        assert dispatched == []
+        assert delay is not None and delay > 0.0
+        restored = await sched.get_job(job.id)
+        assert restored is not None and restored.enabled is True and restored.next_run_at == due_at
+        assert restored.claim_token is None
+
+        # Expiry checked inside the ledger transaction prevents inserting any commission row.
+        expired_comm = await ledger.create_if_wanted(
+            wanted=lambda: False,
+            lanlan_name="Lan",
+            title="Expired in tx",
+            dispatch_text="Nope",
+            user_text="",
+            source="cron",
+            route="task_agent",
+        )
+        assert expired_comm is None
+        assert await ledger.select(limit=10) == []
     finally:
         await sched.close()
         await ledger.close()

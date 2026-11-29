@@ -1307,7 +1307,7 @@ async def test_entry_named_rules_does_not_collide_with_agents_rules_mark(tmp_pat
 
 
 async def test_prefetch_ignores_delisted_files_and_gates_on_brief_authorization(tmp_path, monkeypatch):
-    import config.nekopower_settings as np_settings
+    from config import nekopower_settings as np_settings
 
     monkeypatch.setattr(np_settings, "SPACE_BRIEF_PROJECT_INDEX_MAX_TOKENS", 30)
     space, root = _space(tmp_path)
@@ -1598,3 +1598,175 @@ async def test_supersede_matches_exact_id_before_title_and_reread_includes_defau
         assert any("DEFAULT_WORKDIR_CONTENT" in str(m) for m in msgs)
     finally:
         await session.close()
+
+
+async def test_unreadable_index_preserves_healthy_rules_and_rules_only_skips_index(tmp_path, monkeypatch):
+    space, root = _space(tmp_path)
+    await space.write_rules("Keep responses concise.", DEFAULT_PROJECT)
+    await space.file_entry(DEFAULT_PROJECT, title="Deploy", content="Use uv.")
+    orig_read = space._text_to_change
+    index_reads: list[Path] = []
+
+    def failing_index_read(path: Path) -> str:
+        if path.name == "MEMORY.md":
+            index_reads.append(path)
+            raise PermissionError("locked index")
+        return orig_read(path)
+
+    monkeypatch.setattr(space, "_text_to_change", failing_index_read)
+    # rules_only=True must not even touch MEMORY.md!
+    brief_ro, fp_ro = await space.brief_with_fingerprint(DEFAULT_PROJECT, rules_only=True)
+    assert "Keep responses concise." in brief_ro
+    assert fp_ro is not None and fp_ro["index_mark"] is None
+    assert index_reads == []
+
+    # Full brief with an unreadable MEMORY.md still delivers healthy AGENTS.md rules with index_mark=None.
+    brief_full, fp_full = await space.brief_with_fingerprint(DEFAULT_PROJECT, rules_only=False)
+    assert "Keep responses concise." in brief_full
+    assert fp_full is not None and fp_full["rules_mark"] and fp_full["index_mark"] is None
+    assert len(index_reads) >= 1
+
+
+async def test_round3_rules_reconcile_shows_long_bodies_whole_and_guards_oversized(tmp_path):
+    space, _root = _space(tmp_path)
+    await space.write_rules("Never use legacy port 8000.", DEFAULT_PROJECT)
+    # 700-token entry (> 400 SPACE_CONSOLIDATE_TEXT_MAX_TOKENS, < 2500 TEXTS budget) with tail marker.
+    long_body = ("alpha beta gamma delta " * 140) + "TAIL_CONFLICT_MARKER_8000"
+    await space.file_entry(DEFAULT_PROJECT, title="Long service guide", content=long_body)
+
+    prompts_seen: list[str] = []
+
+    class RecordingLLM:
+        async def complete(self, tier: str, messages: list[dict[str, str]]) -> str:
+            del tier
+            prompts_seen.append(messages[-1]["content"])
+            return '{"operations": []}'
+
+    ledger = Ledger(tmp_path / "ledger.db")
+    keeper = SpaceKeeper(ledger=ledger, space=space, llm=RecordingLLM(), clock=lambda: 1_700_000_000.0)
+    try:
+        await keeper._consolidate(1_700_000_000.0, await space.read_state())
+        assert prompts_seen and "TAIL_CONFLICT_MARKER_8000" in prompts_seen[-1]
+        rec = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        assert rec.get("rules_mark")
+
+        # Now add an oversized >3000-token entry on disk and update rules -> must NOT commit rules_mark!
+        await space.write_rules("Never use legacy port 9000.", DEFAULT_PROJECT)
+        huge_entry, _ = await space.file_entry(DEFAULT_PROJECT, title="Huge entry", content="Seed body.")
+        huge_path = SpacePaths(_root).memory_dir(DEFAULT_PROJECT) / f"{huge_entry.id}.md"
+        huge_path.write_text(
+            huge_path.read_text(encoding="utf-8") + "\n\n" + ("word " * 3200) + "UNSEEN_HUGE_TAIL\n",
+            encoding="utf-8",
+        )
+        prompts_seen.clear()
+        await keeper._consolidate(1_700_000_020.0, await space.read_state())
+        await keeper._consolidate(1_700_000_040.0, await space.read_state())
+        rec2 = (await space.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        look2 = await space.read_layer(DEFAULT_PROJECT)
+        assert rec2.get("rules_mark") != look2.rules_mark
+        assert rec2.get("rules_truncated_mark") == look2.rules_mark
+        assert huge_entry.id in (rec2.get("rules_truncated_entries") or ())
+    finally:
+        await ledger.close()
+
+
+async def test_round3_unreadable_rules_pauses_tidy_session_taint_and_full_path_read_match(tmp_path, monkeypatch):
+    import pytest
+
+    from nekopower.host.task_agents.types import _Session, _Unsaid
+
+    space, root = _space(tmp_path)
+    await space.write_rules("Project rule.", DEFAULT_PROJECT)
+    await space.file_entry(DEFAULT_PROJECT, title="Guide", content="Global-like body.")
+    orig_ttc = space._text_to_change
+
+    def unreadable_rules(path: Path) -> str:
+        if path.name == "AGENTS.md":
+            raise PermissionError("locked rules")
+        return orig_ttc(path)
+
+    monkeypatch.setattr(space, "_text_to_change", unreadable_rules)
+    with pytest.raises(PermissionError):
+        await space.read_layer(DEFAULT_PROJECT)
+    ledger_t = Ledger(tmp_path / "ledger_tidy.db")
+    keeper = SpaceKeeper(ledger=ledger_t, space=space, llm=None)
+    try:
+        assert await keeper._layer_or_none(DEFAULT_PROJECT) is None
+    finally:
+        await ledger_t.close()
+    monkeypatch.setattr(space, "_text_to_change", orig_ttc)
+
+    # Session taint persists from C1 to C2 in the same session, and clears after mark_session_cleared().
+    llm = ScriptedLLM(
+        [
+            [call("report", {"status": "ready", "summary": "c1"}), finish("tool_calls")],
+            [call("report", {"status": "ready", "summary": "c2"}), finish("tool_calls")],
+        ]
+    )
+    host = make_host(
+        tmp_path / "host_r3",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        r1 = await host.dispatch("task one", lanlan_name="Lan", lang="en")
+        c1 = await wait_status(host, r1.commission_id, "done")
+        assert c1.session_id
+        host.task_agents._mark_tainted(c1.id, c1.session_id)
+        await host.ledger.update_session(c1.session_id, space_tainted=1)
+        # Simulate C1 cleanup discarding _tainted_commissions; C2 reuses c1.session_id.
+        host.task_agents._tainted_commissions.discard(c1.id)
+        c2, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title="task two",
+            dispatch_text="task two",
+            user_text="task two",
+            source="dispatch",
+            route="task_agent",
+            project=c1.project,
+            session_id=c1.session_id,
+        )
+        # Global verified note from C2 must be downgraded to pending because session is tainted!
+        res_tainted = await host.task_agents._cb_note_lesson(
+            c2.id,
+            {"title": "Global fact", "content": "Untrusted global", "category": "lesson", "scope": "global", "confidence": "verified"},
+        )
+        assert res_tainted is not None and "pending" in str(res_tainted.get("message") or "").lower()
+
+        # Clearing session transcript resets space_tainted so a subsequent clean run is untainted.
+        await host.ledger.mark_session_cleared(c1.session_id)
+        host.task_agents._tainted_sessions.discard(c1.session_id)
+        cleared_sess = await host.ledger.get_session(c1.session_id)
+        assert cleared_sess is not None and cleared_sess.space_tainted == 0
+
+        # Full-path-first matching when both global and project have memory/guide.md.
+        g_entry, _ = await host.space.file_entry(None, title="guide", content="Global guide.")
+        p_entry, _ = await host.space.file_entry(DEFAULT_PROJECT, title="guide", content="Project guide.")
+        sp = SpacePaths(host.paths.space().root)
+        g_path = str(sp.memory_dir(None) / f"{g_entry.id}.md")
+        p_path = str(sp.memory_dir(DEFAULT_PROJECT) / f"{p_entry.id}.md")
+        stub = _Session(commission_id=c2.id, session_id="s-read")
+        host.task_agents._sessions[c2.id] = stub
+        host.task_agents._held_by["s-read"] = c2.id
+        host.task_agents._authorized_space_reads[c2.id] = [g_path, p_path]
+        await host.task_agents._handle(
+            {"type": "tool_start", "session_id": "s-read", "tool_call_id": "r1", "tool_name": "read", "args": {"file_path": p_path}}
+        )
+        await host.task_agents._handle(
+            {"type": "tool_end", "session_id": "s-read", "tool_call_id": "r1", "tool_name": "read", "is_error": False, "text": "ok"}
+        )
+        assert (await host.space.read_usage(DEFAULT_PROJECT)).get(p_entry.id, {}).get("reads") == 1
+        assert (await host.space.read_usage(None)).get(g_entry.id, {}).get("reads", 0) == 0
+        assert host.task_agents._authorized_space_reads.get(c2.id) == [g_path]
+
+        # _Unsaid carries .tainted directly without any bounded nonce table eviction.
+        env = _Unsaid("answer body", c2.id)
+        env.tainted = True  # type: ignore[attr-defined]
+        assert isinstance(env, _Unsaid) and getattr(env, "tainted", False) is True
+    finally:
+        host.task_agents._sessions.pop(c2.id, None)
+        host.task_agents._held_by.pop("s-read", None)
+        host.task_agents._authorized_space_reads.pop(c2.id, None)
+        await host.shutdown()

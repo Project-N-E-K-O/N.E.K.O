@@ -319,7 +319,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     preset_told TEXT NOT NULL DEFAULT '',
     model_was TEXT NOT NULL DEFAULT '',
     space_rules_mark TEXT,
-    space_index_mark TEXT
+    space_index_mark TEXT,
+    space_tainted INTEGER NOT NULL DEFAULT 0
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -438,7 +439,9 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     last_status TEXT NOT NULL DEFAULT '',
     missed_count INTEGER NOT NULL DEFAULT 0,
     catch_up INTEGER NOT NULL DEFAULT 1,
-    revision INTEGER NOT NULL DEFAULT 0
+    revision INTEGER NOT NULL DEFAULT 0,
+    schedule_revision INTEGER NOT NULL DEFAULT 0,
+    claim_token TEXT
 );
 CREATE INDEX IF NOT EXISTS cron_jobs_due ON cron_jobs (enabled, next_run_at);
 CREATE INDEX IF NOT EXISTS cron_jobs_by_owner ON cron_jobs (lanlan_name, enabled);
@@ -704,6 +707,10 @@ class Session:
     # refreshed its brief (None until first recorded).
     space_rules_mark: str | None = None
     space_index_mark: str | None = None
+    # Non-zero once this session's transcript has received untrusted external
+    # input (e.g. web search/fetch or cross-session notes); cleared when the
+    # session history is cleared.
+    space_tainted: int = 0
 
     @property
     def tokens(self) -> int:
@@ -742,6 +749,7 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("model_was", "TEXT NOT NULL DEFAULT ''"),
     ("space_rules_mark", "TEXT"),
     ("space_index_mark", "TEXT"),
+    ("space_tainted", "INTEGER NOT NULL DEFAULT 0"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")
@@ -1010,6 +1018,8 @@ class CronJob:
     missed_count: int = 0
     catch_up: bool = True
     revision: int = 0
+    schedule_revision: int = 0
+    claim_token: str | None = None
 
     def to_json(self) -> dict[str, Any]:
         """Return it as a console API object."""
@@ -1061,6 +1071,11 @@ _CRON_UPDATABLE: frozenset[str] = frozenset(
 )
 
 
+_CRON_SCHEDULE_FIELDS: frozenset[str] = frozenset(
+    {"schedule", "recurring", "enabled", "jitter_seconds", "next_run_at"}
+)
+
+
 def _cron_job(row: sqlite3.Row | None) -> CronJob | None:
     if row is None:
         return None
@@ -1071,6 +1086,7 @@ def _cron_job(row: sqlite3.Row | None) -> CronJob | None:
     values["jitter_seconds"] = float(values["jitter_seconds"] or 0.0)
     values["missed_count"] = int(values["missed_count"] or 0)
     values["revision"] = int(values["revision"] or 0)
+    values["schedule_revision"] = int(values["schedule_revision"] or 0)
     return CronJob(**values)
 
 
@@ -1436,7 +1452,9 @@ class Ledger:
         for table, added in (("commissions", _ADDED_COLUMNS), ("sessions", _ADDED_SESSION_COLUMNS),
                              ("host_calls", (("grant_id", "TEXT"), ("scope_ref", "TEXT"))),
                              ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),)),
-                             ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),))):
+                             ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),
+                                            ("schedule_revision", "INTEGER NOT NULL DEFAULT 0"),
+                                            ("claim_token", "TEXT")))):
             present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             for name, kind in added:
                 if name not in present:
@@ -1545,8 +1563,10 @@ class Ledger:
             conn.execute("UPDATE host_calls SET status='interrupted', ended_at=? WHERE status='running'",
                          (self._clock(),))
             conn.execute(
-                "UPDATE cron_jobs SET last_status = 'interrupted', updated_at = ?, revision = revision + 1 "
-                "WHERE last_status = 'dispatching'",
+                "UPDATE cron_jobs "
+                "SET last_status = CASE WHEN last_status = 'dispatching' THEN 'interrupted' ELSE last_status END, "
+                "claim_token = NULL, updated_at = ?, revision = revision + 1 "
+                "WHERE claim_token IS NOT NULL OR last_status = 'dispatching'",
                 (self._clock(),),
             )
             call_audit.reclaim(conn, self._clock())
@@ -1850,6 +1870,33 @@ class Ledger:
             self._notify(commission, None)
         return commission, created
 
+    async def create_if_wanted(
+        self,
+        *,
+        wanted: Callable[[], bool],
+        source_message_ref: str | None = None,
+        events: Iterable[tuple[str, dict[str, Any]]] = (),
+        **values: Any,
+    ) -> Commission | None:
+        """File a commission only if ``wanted()`` still holds inside the SQLite transaction."""
+        unknown = set(values) - set(_COMMISSION_COLUMNS)
+        if unknown:
+            raise ValueError(f"unknown commission fields: {sorted(unknown)}")
+        filed_with = [(str(kind), dict(payload)) for kind, payload in events]
+
+        def work(conn: sqlite3.Connection) -> Commission | None:
+            if not wanted():
+                return None
+            made = self._insert(conn, values, source_message_ref=source_message_ref)
+            for kind, payload in filed_with:
+                self._event(conn, made.id, kind, payload)
+            return made
+
+        commission = await self.run(work)
+        if commission is not None:
+            self._notify(commission, None)
+        return commission
+
     async def get(self, commission_id: str) -> Commission | None:
         return await self.run(
             lambda conn: _commission(
@@ -2146,7 +2193,15 @@ class Ledger:
         row["seat"] = ""
         row["preset_told"] = ""
         row["model_was"] = ""
+        row["space_tainted"] = 0
         row.update(values)
+        if not row.get("space_tainted") and row.get("forked_from"):
+            src = conn.execute(
+                "SELECT space_tainted, status FROM sessions WHERE id = ?", (row["forked_from"],)
+            ).fetchone()
+            if src is not None and src["space_tainted"] and src["status"] != "cleared":
+                row["space_tainted"] = 1
+        row["space_tainted"] = 1 if row.get("space_tainted") else 0
         if row["seat"] not in SEATS:
             raise ValueError(f"unknown seat of a session {row['seat']!r}")
         if row["status"] not in SESSION_STATUSES:
@@ -3283,7 +3338,7 @@ class Ledger:
         """
 
         def work(conn: sqlite3.Connection) -> None:
-            conn.execute("UPDATE sessions SET status = 'cleared' WHERE id = ?", (session_id,))
+            conn.execute("UPDATE sessions SET status = 'cleared', space_tainted = 0 WHERE id = ?", (session_id,))
             rows = conn.execute(
                 "SELECT id FROM commissions WHERE session_id = ? ORDER BY created_at, rowid", (session_id,)
             ).fetchall()
@@ -4947,12 +5002,15 @@ class Ledger:
                 missed_count=0,
                 catch_up=1,
                 revision=0,
+                schedule_revision=0,
+                claim_token=None,
             )
             row.update(values)
             row["recurring"] = 1 if row["recurring"] else 0
             row["enabled"] = 1 if row["enabled"] else 0
             row["catch_up"] = 1 if row["catch_up"] else 0
             row["revision"] = int(row.get("revision") or 0)
+            row["schedule_revision"] = int(row.get("schedule_revision") or 0)
             columns = ", ".join(_CRON_COLUMNS)
             marks = ", ".join("?" for _ in _CRON_COLUMNS)
             conn.execute(
@@ -5006,7 +5064,12 @@ class Ledger:
         return await self.run(work)
 
     async def cron_update(
-        self, job_id: str, *, skip_if_dispatching: bool = False, **changes: Any
+        self,
+        job_id: str,
+        *,
+        clear_claim_token: str | None = None,
+        only_if_dispatching_status: bool = False,
+        **changes: Any,
     ) -> CronJob | None:
         """Update allowed fields on a cron job; return the updated job or None if missing."""
         unknown = set(changes) - _CRON_UPDATABLE
@@ -5021,11 +5084,25 @@ class Ledger:
                 if flag in updates:
                     updates[flag] = 1 if updates[flag] else 0
             updates["updated_at"] = self._clock()
-            assignments = ", ".join([*(f"{col} = ?" for col in updates), "revision = revision + 1"])
-            where = "id = ? AND last_status != 'dispatching'" if skip_if_dispatching else "id = ?"
+            set_clauses: list[str] = []
+            set_params: list[Any] = []
+            for col, val in updates.items():
+                if only_if_dispatching_status and col == "last_status":
+                    set_clauses.append("last_status = CASE WHEN last_status = 'dispatching' THEN ? ELSE last_status END")
+                    set_params.append(val)
+                else:
+                    set_clauses.append(f"{col} = ?")
+                    set_params.append(val)
+            if clear_claim_token is not None:
+                set_clauses.append("claim_token = CASE WHEN claim_token = ? THEN NULL ELSE claim_token END")
+                set_params.append(clear_claim_token)
+            set_clauses.append("revision = revision + 1")
+            if set(changes) & _CRON_SCHEDULE_FIELDS:
+                set_clauses.append("schedule_revision = schedule_revision + 1")
+            assignments = ", ".join(set_clauses)
             conn.execute(
-                f"UPDATE cron_jobs SET {assignments} WHERE {where}",
-                [*updates.values(), job_id],
+                f"UPDATE cron_jobs SET {assignments} WHERE id = ?",
+                [*set_params, job_id],
             )
             return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
 
@@ -5038,6 +5115,7 @@ class Ledger:
         expected_next_run_at: float | None,
         expected_updated_at: float,
         expected_revision: int | None = None,
+        claim_token: str | None = None,
         **changes: Any,
     ) -> CronJob | None:
         """Atomically claim and update an enabled due cron job matching its observed schedule.
@@ -5056,8 +5134,11 @@ class Ledger:
             for flag in ("recurring", "enabled", "catch_up"):
                 if flag in updates:
                     updates[flag] = 1 if updates[flag] else 0
+            updates["claim_token"] = claim_token
             updates["updated_at"] = self._clock()
-            assignments = ", ".join([*(f"{col} = ?" for col in updates), "revision = revision + 1"])
+            assignments = ", ".join(
+                [*(f"{col} = ?" for col in updates), "revision = revision + 1", "schedule_revision = schedule_revision + 1"]
+            )
             if expected_next_run_at is None:
                 where = "id = ? AND enabled = 1 AND next_run_at IS NULL AND updated_at = ?"
                 params: list[Any] = [*updates.values(), job_id, float(expected_updated_at)]
@@ -5078,42 +5159,56 @@ class Ledger:
         self,
         job_id: str,
         *,
-        claimed_next_run_at: float | None,
-        claimed_last_run_at: float,
-        claimed_revision: int,
+        claim_token: str,
+        claimed_schedule_revision: int,
         enabled: bool,
         next_run_at: float | None,
         last_run_at: float | None,
         last_status: str,
         missed_count: int,
     ) -> bool:
-        """Atomically undo an unstarted ``dispatching`` claim without clobbering concurrent edits."""
+        """Atomically undo an unstarted claim unless schedule/enabled changed concurrently.
+
+        Preserves any successful manual dispatch record (``last_run_at``,
+        ``last_commission_id``, ``last_status``) written while the claim was
+        active, and always releases ``claim_token`` when this claim still owns
+        the row.
+        """
 
         def work(conn: sqlite3.Connection) -> bool:
             now = self._clock()
-            if claimed_next_run_at is None:
-                where = (
-                    "id = ? AND last_status = 'dispatching' AND last_run_at = ? "
-                    "AND next_run_at IS NULL AND revision = ?"
-                )
-                where_params: list[Any] = [job_id, float(claimed_last_run_at), int(claimed_revision)]
-            else:
-                where = (
-                    "id = ? AND last_status = 'dispatching' AND last_run_at = ? "
-                    "AND next_run_at = ? AND revision = ?"
-                )
-                where_params = [
-                    job_id,
-                    float(claimed_last_run_at),
-                    float(claimed_next_run_at),
-                    int(claimed_revision),
-                ]
             cursor = conn.execute(
-                f"UPDATE cron_jobs SET enabled = ?, next_run_at = ?, last_run_at = ?, last_status = ?, "
-                f"missed_count = ?, updated_at = ?, revision = revision + 1 WHERE {where}",
-                [1 if enabled else 0, next_run_at, last_run_at, last_status, int(missed_count), now, *where_params],
+                "UPDATE cron_jobs SET enabled = ?, next_run_at = ?, missed_count = ?, claim_token = NULL, "
+                "last_run_at = CASE WHEN last_status = 'dispatching' THEN ? ELSE last_run_at END, "
+                "last_status = CASE WHEN last_status = 'dispatching' THEN ? ELSE last_status END, "
+                "updated_at = ?, revision = revision + 1, schedule_revision = schedule_revision + 1 "
+                "WHERE id = ? AND claim_token = ? AND schedule_revision = ?",
+                [
+                    1 if enabled else 0,
+                    next_run_at,
+                    int(missed_count),
+                    last_run_at,
+                    last_status,
+                    now,
+                    job_id,
+                    claim_token,
+                    int(claimed_schedule_revision),
+                ],
             )
-            return cursor.rowcount == 1
+            if cursor.rowcount == 1:
+                return True
+            # Schedule changed concurrently (e.g. user disabled or rescheduled);
+            # keep user schedule intact but release our claim token and clear
+            # any lingering 'dispatching' marker.
+            conn.execute(
+                "UPDATE cron_jobs SET claim_token = NULL, "
+                "last_run_at = CASE WHEN last_status = 'dispatching' THEN ? ELSE last_run_at END, "
+                "last_status = CASE WHEN last_status = 'dispatching' THEN ? ELSE last_status END, "
+                "updated_at = ?, revision = revision + 1 "
+                "WHERE id = ? AND claim_token = ?",
+                [last_run_at, last_status, now, job_id, claim_token],
+            )
+            return False
 
         return await self.run(work)
 

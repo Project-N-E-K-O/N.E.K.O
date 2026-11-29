@@ -474,12 +474,15 @@ class OpeningMixin:
         """Persist the latest space rules/index marks on a session row (best-effort)."""
         if fingerprint is None:
             return
+        updates: dict[str, str] = {}
+        if fingerprint.get("rules_mark") is not None:
+            updates["space_rules_mark"] = str(fingerprint["rules_mark"])
+        if fingerprint.get("index_mark") is not None:
+            updates["space_index_mark"] = str(fingerprint["index_mark"])
+        if not updates:
+            return
         try:
-            await self._ledger.update_session(
-                session_id,
-                space_rules_mark=str(fingerprint.get("rules_mark") or ""),
-                space_index_mark=str(fingerprint.get("index_mark") or ""),
-            )
+            await self._ledger.update_session(session_id, **updates)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - fingerprint tracking never blocks a commission
@@ -500,7 +503,7 @@ class OpeningMixin:
         if self._space is None:
             return "", None
         try:
-            curr = await self._space.brief_fingerprint(commission.project)
+            curr = await self._space.brief_fingerprint(commission.project, rules_only=rules_only)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - start without update notice on read failure
@@ -513,7 +516,8 @@ class OpeningMixin:
 
         notices: list[str] = []
         rules_mark = str(curr.get("rules_mark") or "")
-        index_mark = str(curr.get("index_mark") or "")
+        raw_index_mark = curr.get("index_mark")
+        index_mark = str(raw_index_mark) if raw_index_mark is not None else None
         space_paths = self._paths.space()
 
         def changed_paths(old_mark: str, new_mark: str, global_path: Path, project_path: Path) -> str:
@@ -546,7 +550,7 @@ class OpeningMixin:
                 space_paths.rules(commission.project),
             )
             notices.append(space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=path_list))
-        if not rules_only and index_mark != (kept.space_index_mark or ""):
+        if not rules_only and index_mark is not None and index_mark != (kept.space_index_mark or ""):
             path_list = changed_paths(
                 kept.space_index_mark or "",
                 index_mark,

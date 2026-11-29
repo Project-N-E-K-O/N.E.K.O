@@ -487,12 +487,13 @@ class TaskAgentManager(
         self._starting: set[asyncio.Task[Any]] = set()
         self._control_settlements: set[asyncio.Task[None]] = set()
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}
-        # Commissions that ingested external untrusted input in this process (for space taint checks).
+        # Commissions and sessions that ingested external untrusted input (for space taint checks).
         self._tainted_commissions: set[str] = set()
+        self._tainted_sessions: set[str] = set()
         # In-flight external tool calls per commission (taint is applied on non-error tool_end).
         self._pending_external_calls: dict[str, dict[str, tuple[str, str]]] = {}
-        # Nonces of tainted ask-answers awaiting receive_answer authorization before tainting recipient.
-        self._tainted_answer_nonces: set[str] = set()
+        # Active working directory per commission for resolving relative read paths.
+        self._session_workdirs: dict[str, str] = {}
         # Space overflow entry keys already prefetched per session to avoid cross-commission repeats.
         self._prefetched_by_session: dict[str, set[str]] = {}
         # Space brief fingerprints and prefetched keys awaiting runtime acceptance of their prompt.
@@ -909,7 +910,26 @@ class TaskAgentManager(
             if not pending_ext:
                 self._pending_external_calls.pop(commission_id, None)
             if matched_ext is not None and not event.get("is_error"):
-                self._tainted_commissions.add(commission_id)
+                self._mark_tainted(commission_id, spoken_of)
+
+    def _mark_tainted(self, commission_id: str, session_id: str | None = None) -> None:
+        """Record external-source taint on a commission and persist it onto its session."""
+        self._tainted_commissions.add(commission_id)
+        sid = session_id or self._session_of.get(commission_id)
+        if not sid:
+            live = self._sessions.get(commission_id)
+            if live is not None:
+                sid = live.session_id
+        if sid:
+            self._tainted_sessions.add(sid)
+            if not self._closed:
+                self._spawn(self._persist_session_taint(sid, True))
+
+    async def _persist_session_taint(self, session_id: str, tainted: bool) -> None:
+        try:
+            await self._ledger.update_session(session_id, space_tainted=1 if tainted else 0)
+        except Exception:  # noqa: BLE001 - best-effort persistence; in-memory set stays authoritative
+            logger.warning("persisting session taint for %s failed", session_id, exc_info=True)
 
     def _on_runtime_event(self, event: dict[str, Any]) -> None:
         """Enqueue a runtime event after applying synchronous external-source taint tracking."""
@@ -1674,6 +1694,12 @@ class TaskAgentManager(
                 if not config or not config.get("model"):
                     raise RuntimeError("no model is configured for task agents")
             session.cleared_before = kept.status == "cleared"
+            if session.cleared_before:
+                self._tainted_sessions.discard(session.session_id)
+                if kept.space_tainted:
+                    await self._ledger.update_session(session.session_id, space_tainted=0)
+            elif kept.space_tainted:
+                self._tainted_sessions.add(session.session_id)
             # What the session may do and is told of its role. One whose
             # preset cannot be used fails here, with the reason.
             template = await self._template_of(kept)
@@ -1744,6 +1770,7 @@ class TaskAgentManager(
             tree = await self._tree_to_work_in(commission, kept, home, bool(template.changes_files))
             if tree is not None:
                 workdir = tree.workdir
+            self._session_workdirs[commission_id] = workdir
             # Whether this commission was opened in its session before: the
             # message that says what it is was sent, and taken. And whether
             # it is the one its session is at: a commission that was stuck
@@ -2551,24 +2578,17 @@ class TaskAgentManager(
             def render(texts: list[str], *, steer: bool = False) -> str:
                 if not live():
                     return withheld(texts, unavailable)  # The unsubmitted receipt stays cancelled.
-                matched_taint = [
-                    nonce
-                    for nonce in list(self._tainted_answer_nonces)
-                    if any(isinstance(part, _Unsaid) and nonce in part for part in texts)
-                ]
+                has_tainted = any(isinstance(part, _Unsaid) and getattr(part, "tainted", False) for part in texts)
                 if (
                     decision.allow and self._permissions.grant_active(grant)
                     and all(part.recipient == owner for part in texts if isinstance(part, _Unsaid))
                 ):
                     record.status = "running"  # The runtime's taken or refusal event settles the row.
                     session.answer_receipts[session.sent + 1] = (record, texts[0] if steer else None)
-                    if matched_taint:
-                        self._tainted_answer_nonces.difference_update(matched_taint)
-                        self._tainted_commissions.add(owner)
+                    if has_tainted:
+                        self._mark_tainted(owner, session.session_id)
                     return "\n\n".join(texts)
                 record.status = "denied"
-                if matched_taint:
-                    self._tainted_answer_nonces.difference_update(matched_taint)
                 if not decision.allow and decision.reason != DENIED_BY_SETTINGS:
                     return withheld(texts, unavailable)
                 return withheld(texts)
@@ -2736,8 +2756,8 @@ class TaskAgentManager(
         self._pending_compaction_fp.pop(commission_id, None)
         self._pending_external_calls.pop(commission_id, None)
         self._pending_space_reads.pop(commission_id, None)
-        if session is not None and session.session_id:
-            self._authorized_space_reads.pop(session.session_id, None)
+        self._authorized_space_reads.pop(commission_id, None)
+        self._session_workdirs.pop(commission_id, None)
         if self._gateway is not None:
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)
@@ -2839,8 +2859,8 @@ class TaskAgentManager(
             self._pending_external_calls.pop(commission.id, None)
             self._pending_compaction_fp.pop(commission.id, None)
             self._pending_space_reads.pop(commission.id, None)
-            if commission.session_id:
-                self._authorized_space_reads.pop(commission.session_id, None)
+            self._authorized_space_reads.pop(commission.id, None)
+            self._session_workdirs.pop(commission.id, None)
         if (
             commission.status in ENDED_STATUSES
             and previous not in ENDED_STATUSES
@@ -3135,24 +3155,37 @@ class TaskAgentManager(
                     _, raw_read_path = pending_reads.popitem()
                 if pending_reads is not None and not pending_reads:
                     self._pending_space_reads.pop(session.commission_id, None)
-                auth_paths = self._authorized_space_reads.get(session.session_id)
+                auth_paths = self._authorized_space_reads.get(session.commission_id)
                 resolved_read_path: str | None = None
+                resolved_raw_path: str | None = raw_read_path
+                if raw_read_path and not os.path.isabs(raw_read_path):
+                    workdir = self._session_workdirs.get(session.commission_id)
+                    if workdir:
+                        resolved_raw_path = os.path.join(workdir, raw_read_path)
                 if auth_paths:
-                    if raw_read_path:
-                        raw_norm = os.path.normcase(raw_read_path)
-                        raw_base = os.path.normcase(os.path.basename(raw_read_path))
+                    if resolved_raw_path:
+                        raw_norm = os.path.normcase(os.path.normpath(resolved_raw_path))
                         for idx, cand in enumerate(auth_paths):
-                            if os.path.normcase(cand) == raw_norm or os.path.normcase(os.path.basename(cand)) == raw_base:
+                            if os.path.normcase(os.path.normpath(cand)) == raw_norm:
                                 resolved_read_path = auth_paths.pop(idx)
                                 break
-                    if resolved_read_path is None and raw_read_path is None:
+                        if resolved_read_path is None:
+                            raw_base = os.path.normcase(os.path.basename(resolved_raw_path))
+                            base_matches = [
+                                idx
+                                for idx, cand in enumerate(auth_paths)
+                                if os.path.normcase(os.path.basename(cand)) == raw_base
+                            ]
+                            if len(base_matches) == 1:
+                                resolved_read_path = auth_paths.pop(base_matches[0])
+                    else:
                         resolved_read_path = auth_paths.pop(0)
                     if not auth_paths:
-                        self._authorized_space_reads.pop(session.session_id, None)
+                        self._authorized_space_reads.pop(session.commission_id, None)
                 if not event.get("is_error"):
-                    candidate_path = resolved_read_path or raw_read_path
+                    candidate_path = resolved_read_path or resolved_raw_path
                     if candidate_path and await self._space.contains(candidate_path):
-                        await self._space.record_read(candidate_path, session.session_id)
+                        await self._space.record_read(candidate_path, session.commission_id)
             if session.control_calls:
                 self._finish_control_event(session, event)
         if session.untaken_answer is not None and _shows_work_taken(event, session.sent):
@@ -4191,8 +4224,10 @@ class TaskAgentManager(
                 visibility=[] if quiet else None,
             )
         # Capture external taint before transition notifies _on_commission_change
-        # (which clears the child's own taint entry on done/cancelled).
-        child_tainted = commission_id in self._tainted_commissions
+        # (which clears the child's own commission-level taint entry on done/cancelled).
+        child_tainted = commission_id in self._tainted_commissions or bool(
+            commission.session_id and commission.session_id in self._tainted_sessions
+        )
         # (Nothing is awaited between ``unless`` and here.)
         with self._nothing_more_said(commission_id) if hold else contextlib.nullcontext():
             moved = await self._reporter.transition(commission_id, target, reason=reason, report=report, **values)
@@ -4304,8 +4339,9 @@ class TaskAgentManager(
             # The answer of a copy of another session: named by that session,
             # and handed on as no word of the user's, whichever way it goes
             # (sent at once, kept for when the asker is started, or taking
-            # it up again).
-            message: str = _Unsaid(
+            # it up again). Carry taint directly on the envelope so queued or
+            # resumed answers never lose it under backlog.
+            answer_env = _Unsaid(
                 words.frame(
                     words.ASK_ANSWER_FRAME.format(name=await self._asked_name(commission), status=status, nonce=nonce),
                     await _format_child_body(words.ASK_ANSWER_NOTHING),
@@ -4313,6 +4349,9 @@ class TaskAgentManager(
                 ),
                 parent_id,
             )
+            if child_tainted:
+                answer_env.tainted = True  # type: ignore[attr-defined]
+            message: str = answer_env
         else:
             message = words.frame(
                 words.CHILD_RESULT_FRAME.format(name=commission.name or commission.id, status=status, nonce=nonce),
@@ -4345,55 +4384,32 @@ class TaskAgentManager(
             await self._landing_end_written(parent_id)
             await self._tell_parent(commission, status, text, child_tainted=child_tainted)
             return
-        if commission.source == "ask" and child_tainted:
-            # Ask answers require receive_answer authorization at render time; taint
-            # the recipient only if and when _answer_delivery authorizes the envelope.
-            # Prune only nonces no longer held in any live/queued envelope so a queued
-            # or retrying answer never loses its taint marker.
-            if len(self._tainted_answer_nonces) >= 512:
-                live_texts: list[str] = []
-                for sess in self._sessions.values():
-                    live_texts.extend(part for part in sess.carried if isinstance(part, _Unsaid))
-                    for _rec, env in sess.answer_receipts.values():
-                        if isinstance(env, _Unsaid):
-                            live_texts.append(env)
-                for queued in self._notes.values():
-                    live_texts.extend(part for part in queued if isinstance(part, _Unsaid))
-                for carried_list in self._carried.values():
-                    live_texts.extend(part for part in carried_list if isinstance(part, _Unsaid))
-                self._tainted_answer_nonces = {
-                    n for n in self._tainted_answer_nonces if any(n in text for text in live_texts)
-                }
-            self._tainted_answer_nonces.add(nonce)
         propagate_direct = child_tainted and commission.source != "ask"
+        parent_sid = stands.session_id if stands is not None else self._session_of.get(parent_id)
         parent = self._sessions.get(parent_id)
         if parent is None:
             if await self._wake_closed_parent(parent_id, message):
                 if propagate_direct:
-                    self._tainted_commissions.add(parent_id)
-            elif commission.source == "ask" and child_tainted:
-                self._tainted_answer_nonces.discard(nonce)
+                    self._mark_tainted(parent_id, parent_sid)
             return
         if not parent.ready:
             # Its session is being started (taken up again by an earlier
             # result, say): this one follows its first work.
             self._notes.setdefault(parent_id, []).append(message)
             if propagate_direct:
-                self._tainted_commissions.add(parent_id)
+                self._mark_tainted(parent_id, parent.session_id or parent_sid)
             return
         runtime = self._runtime_of(parent)
         if runtime is None:
-            if commission.source == "ask" and child_tainted:
-                self._tainted_answer_nonces.discard(nonce)
             return
         # Before the parent's next model request, so a parent that waits for
         # its task agents sees the result as soon as it looks; an idle parent is
         # started by it.
         if await self._send_text(runtime, parent, "steer", message):
             if propagate_direct:
-                self._tainted_commissions.add(parent_id)
+                self._mark_tainted(parent_id, parent.session_id or parent_sid)
         elif await self._wake_closed_parent(parent_id, message) and propagate_direct:
-            self._tainted_commissions.add(parent_id)
+            self._mark_tainted(parent_id, parent.session_id or parent_sid)
 
     async def _wake_closed_parent(self, parent_id: str, message: str) -> bool:
         """Take up again a working parent whose idle session was closed, a child's result its next work.

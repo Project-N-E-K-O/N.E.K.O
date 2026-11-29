@@ -343,8 +343,8 @@ _LIST_LINE_MAX_TOKENS = 100
 
 def _consolidate_messages_with_meta(
     look: Layer, changed: list[str], now: float
-) -> tuple[list[dict[str, str]], dict[str, str], set[str], bool]:
-    """Return consolidation messages, handles, whole-shown ids, and whether ``look.rules`` was truncated. Blocking."""
+) -> tuple[list[dict[str, str]], dict[str, str], set[str], set[str], set[str], bool]:
+    """Return consolidation messages, handles, shown ids, whole-body ids, truncated-body ids, and rules_truncated. Blocking."""
     from config.nekopower_settings import (
         SPACE_CONSOLIDATE_INPUT_MAX_TOKENS,
         SPACE_CONSOLIDATE_LIST_MAX_TOKENS,
@@ -405,20 +405,42 @@ def _consolidate_messages_with_meta(
     # What the model is shown of each entry as much as there is to see:
     # its full text, or its line where it is no news.
     seen = {entry.id for entry in shown if entry.id not in fresh}
+    whole_bodies: set[str] = set()
+    truncated_bodies: set[str] = set()
     used = 0
     for entry in shown:
         if entry.id not in fresh and entry.status != ENTRY_PENDING:
             continue
-        block = (
-            f"[{handle_of[entry.id]}] {entry.title} (created {entry.created}, updated {entry.updated}):\n"
-            f"{truncate_to_tokens(entry.content, SPACE_CONSOLIDATE_TEXT_MAX_TOKENS)}"
-        )
+        header = f"[{handle_of[entry.id]}] {entry.title} (created {entry.created}, updated {entry.updated}):\n"
+        raw_content = entry.content
+        if look.rules_mark and entry.id in fresh:
+            # Rules reconciliation requires the full untruncated body whenever it
+            # fits within the texts budget so conflicts past 400 tokens cannot be
+            # silently missed and marked checked.
+            full_block = f"{header}{raw_content}"
+            full_cost = count_tokens(full_block) + 2
+            if full_cost <= SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS:
+                if used + full_cost > SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS:
+                    continue
+                used += full_cost
+                full.append(full_block)
+                seen.add(entry.id)
+                whole_bodies.add(entry.id)
+                continue
+        rendered_body = truncate_to_tokens(raw_content, SPACE_CONSOLIDATE_TEXT_MAX_TOKENS)
+        block = f"{header}{rendered_body}"
         cost = count_tokens(block) + 2
         if used + cost > SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS:
+            if used == 0:
+                truncated_bodies.add(entry.id)
             continue
         used += cost
         full.append(block)
         seen.add(entry.id)
+        if rendered_body == raw_content:
+            whole_bodies.add(entry.id)
+        else:
+            truncated_bodies.add(entry.id)
     system = texts.SPACE_CONSOLIDATE_SYSTEM_PROMPT.format(max_operations=SPACE_CONSOLIDATE_MAX_OPERATIONS)
     layer = (
         texts.SPACE_CONSOLIDATE_LAYER_GLOBAL
@@ -440,20 +462,24 @@ def _consolidate_messages_with_meta(
     # The parts have caps of their own that add up to less; this is what holds whatever they are.
     room = SPACE_CONSOLIDATE_INPUT_MAX_TOKENS - count_tokens(system)
     trimmed_user = truncate_to_tokens(user, max(room, 0))
-    if raw_rules and trimmed_user != user:
-        rules_truncated = True
+    if trimmed_user != user:
+        if raw_rules:
+            rules_truncated = True
+        whole_bodies.clear()
     messages = [
         {"role": "system", "content": system},
         {"role": "user", "content": trimmed_user},
     ]
-    return messages, handles, seen, rules_truncated
+    return messages, handles, seen, whole_bodies, truncated_bodies, rules_truncated
 
 
 def _consolidate_messages(
     look: Layer, changed: list[str], now: float
 ) -> tuple[list[dict[str, str]], dict[str, str], set[str]]:
     """Return what the model is sent to look over a layer, the entries it may name, and the ones it was shown whole. Blocking."""
-    messages, handles, seen, _rules_truncated = _consolidate_messages_with_meta(look, changed, now)
+    messages, handles, seen, _whole_bodies, _truncated_bodies, _rules_truncated = _consolidate_messages_with_meta(
+        look, changed, now
+    )
     return messages, handles, seen
 
 
@@ -728,6 +754,7 @@ class SpaceKeeper:
         before: dict[str, str],
         written: dict[str, str | None],
         rules_truncated: bool = False,
+        truncated_bodies: set[str] | tuple[str, ...] = (),
     ) -> dict[str, Any]:
         """Compute updated rules-reconciliation state without skipping truncated or concurrently edited entries."""
         if not after.rules_mark:
@@ -766,10 +793,32 @@ class SpaceKeeper:
         checked_now = prior_verified | shown_verified
         if after_live <= checked_now:
             return {"rules_mark": after.rules_mark}
+        prior_truncated_raw = (
+            record.get("rules_truncated_entries")
+            if record.get("rules_pending_mark") == look.rules_mark
+            else ()
+        )
+        prior_truncated = {
+            eid
+            for eid in (prior_truncated_raw or ())
+            if isinstance(eid, str) and eid in after_live and after.said.get(eid) == before.get(eid)
+        }
+        now_truncated = {
+            eid
+            for eid in truncated_bodies
+            if eid in after_live and eid not in written and after.said.get(eid) == look.said.get(eid)
+        }
+        all_truncated = (prior_truncated | now_truncated) - checked_now
         fields = {
             "rules_pending_mark": look.rules_mark,
             "rules_checked": sorted(checked_now),
         }
+        if all_truncated:
+            fields["rules_truncated_entries"] = sorted(all_truncated)
+            if after_live <= (checked_now | all_truncated):
+                # Every remaining unchecked entry exceeded the single-prompt body
+                # budget: pause automatic retries without committing rules_mark.
+                fields["rules_truncated_mark"] = look.rules_mark
         if record.get("rules_mark"):
             fields["rules_mark"] = record["rules_mark"]
         return fields
@@ -843,7 +892,7 @@ class SpaceKeeper:
                     kept[key] = {**record, "tried": now}
                     failed.append(key or "_global")
                 else:
-                    shown, written, parsed_ok, rules_truncated = seen
+                    shown, written, parsed_ok, whole_bodies, truncated_bodies, rules_truncated = seen
                     if not parsed_ok:
                         failures = int(record.get("parse_failures") or 0) + 1
                         kept[key] = {**record, "tried": now, "parse_failures": failures}
@@ -864,11 +913,12 @@ class SpaceKeeper:
                             record,
                             look,
                             after,
-                            shown,
+                            whole_bodies,
                             prior_checked,
                             before=before,
                             written=written,
                             rules_truncated=rules_truncated,
+                            truncated_bodies=truncated_bodies,
                         )
                         kept[key] = {
                             "at": now,
@@ -1879,18 +1929,38 @@ class SpaceKeeper:
                     for eid in (record.get("rules_checked") or ())
                     if isinstance(eid, str) and before.get(eid) == look.said.get(eid)
                 }
+                if (rules_changed or record.get("rules_truncated_mark") == look.rules_mark)
+                and record.get("rules_pending_mark") == look.rules_mark
+                else set()
+            )
+            prior_truncated = (
+                {
+                    eid
+                    for eid in (record.get("rules_truncated_entries") or ())
+                    if isinstance(eid, str) and before.get(eid) == look.said.get(eid)
+                }
                 if rules_changed and record.get("rules_pending_mark") == look.rules_mark
                 else set()
             )
             if rules_changed and len(live) >= 1:
-                unchecked = [eid for eid in live if eid not in prior_checked]
+                unchecked = [eid for eid in live if eid not in prior_checked and eid not in prior_truncated]
                 content_changed = [entry_id for entry_id in live if before.get(entry_id) != look.said.get(entry_id)]
                 changed = list(dict.fromkeys([*unchecked, *content_changed]))
                 if not changed:
-                    kept[key] = {
-                        **{k: v for k, v in record.items() if k not in ("rules_pending_mark", "rules_checked")},
-                        "rules_mark": look.rules_mark,
-                    }
+                    if set(live) <= prior_checked:
+                        kept[key] = {
+                            **{
+                                k: v
+                                for k, v in record.items()
+                                if k not in ("rules_pending_mark", "rules_checked", "rules_truncated_entries")
+                            },
+                            "rules_mark": look.rules_mark,
+                        }
+                    else:
+                        kept[key] = {
+                            **record,
+                            "rules_truncated_mark": look.rules_mark,
+                        }
                     state_updated = True
                     continue
             else:
@@ -1922,7 +1992,7 @@ class SpaceKeeper:
                 # Asked again by a later round, after the others had their turn.
                 kept[key] = {**record, "tried": now}
             else:
-                shown, written, parsed_ok, rules_truncated = seen
+                shown, written, parsed_ok, whole_bodies, truncated_bodies, rules_truncated = seen
                 if not parsed_ok:
                     failures = int(record.get("parse_failures") or 0) + 1
                     if failures < SPACE_CONSOLIDATE_MAX_PARSE_FAILURES:
@@ -1955,11 +2025,12 @@ class SpaceKeeper:
                         record,
                         look,
                         after,
-                        shown,
+                        whole_bodies,
                         prior_checked,
                         before=before,
                         written=written,
                         rules_truncated=rules_truncated,
+                        truncated_bodies=truncated_bodies,
                     )
                 else:
                     # Retries exhausted on unreadable/truncated output: stop automatic
@@ -2010,19 +2081,21 @@ class SpaceKeeper:
 
     async def _look_over(
         self, look: Layer, changed: list[str], now: float
-    ) -> tuple[set[str], dict[str, str | None], bool, bool] | None:
+    ) -> tuple[set[str], dict[str, str | None], bool, set[str], set[str], bool] | None:
         """Have the model look over one layer and make the changes it asks for that hold.
 
-        Returns ``(shown, written, parsed_ok, rules_truncated)`` where
-        ``parsed_ok`` is False when the model reply could not be parsed as an
-        operations JSON list and ``rules_truncated`` is True when ``look.rules``
-        did not fit whole in the consolidation prompt, or None when the model
-        could not be asked.
+        Returns ``(shown, written, parsed_ok, whole_bodies, truncated_bodies, rules_truncated)``
+        where ``parsed_ok`` is False when the model reply could not be parsed as
+        an operations JSON list, ``whole_bodies`` contains ids whose full
+        untruncated body was shown, ``truncated_bodies`` contains ids that
+        exceeded the single-prompt body budget, and ``rules_truncated`` is True
+        when ``look.rules`` did not fit whole in the consolidation prompt, or
+        None when the model could not be asked.
         """
         from config.nekopower_settings import SPACE_CONSOLIDATE_MAX_OPERATIONS
 
         async with self._lock():
-            messages, handles, shown, rules_truncated = await asyncio.to_thread(
+            messages, handles, shown, whole_bodies, truncated_bodies, rules_truncated = await asyncio.to_thread(
                 _consolidate_messages_with_meta, look, changed, now
             )
             try:
@@ -2036,7 +2109,7 @@ class SpaceKeeper:
         changes, complete = _changes_of_checked(raw)
         if changes is None or (not changes and not complete):
             logger.warning("what the model answered on looking over the entries could not be read (%d characters)", len(str(raw)))
-            return shown, written, False, rules_truncated
+            return shown, written, False, whole_bodies, truncated_bodies, rules_truncated
         marks = dict(look.marks)
         made = 0
         for change in changes[:SPACE_CONSOLIDATE_MAX_OPERATIONS]:
@@ -2076,7 +2149,7 @@ class SpaceKeeper:
             made,
             len(changes),
         )
-        return shown, written, complete, rules_truncated
+        return shown, written, complete, whole_bodies, truncated_bodies, rules_truncated
 
     def _closed_long_ago(
         self, conn: sqlite3.Connection, after: float, after_id: str, until: float

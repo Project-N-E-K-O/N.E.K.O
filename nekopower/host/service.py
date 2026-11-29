@@ -71,7 +71,15 @@ from nekopower.host.task_agents import (
 )
 from nekopower.host.gateway import CapabilityGateway
 from nekopower.host.leases import ActivityListener, BuiltinLeases
-from nekopower.host.ledger import ENDED_STATUSES, PRESET_OF_KIND, Commission, CronJob, Ledger, Listener
+from nekopower.host.ledger import (
+    ENDED_STATUSES,
+    PRESET_OF_KIND,
+    Commission,
+    CronJob,
+    Ledger,
+    Listener,
+    new_commission_id,
+)
 from nekopower.host.model_capabilities import ModelCapabilityStore
 from nekopower.host.orchestrator import WORKING_PRESET
 from nekopower.host.outbox import OutboxSender, SendReport
@@ -2024,33 +2032,42 @@ class NekoPowerHost:
         if not wanted():
             return None
         lanlan_name = job.lanlan_name or "default"
-        commission, _created = await self.ledger.create(
-            lanlan_name=lanlan_name,
-            title=job.name,
-            dispatch_text=dispatch_text,
-            user_text="",
-            source="cron",
-            route="task_agent",
-            project=target_project,
-            session_id=target_session_id,
-            delivery=job.delivery,
-        )
-        if not wanted():
-            await self.ledger.transition(commission.id, "cancelled", reason="everything was stopped")
-            return None
+        cid = new_commission_id()
+
+        async def _cancel_unstarted() -> None:
+            with contextlib.suppress(Exception):
+                current = await self.ledger.get(cid)
+                if current is not None and current.status not in ENDED_STATUSES:
+                    await self.ledger.transition(cid, "cancelled", reason="everything was stopped")
+
         mark_handed_over = getattr(still_wanted, "mark_handed_over", None)
         report_launch_result = getattr(still_wanted, "report_launch_result", None)
 
         async def on_launch_result(started: bool) -> None:
             if not started:
-                with contextlib.suppress(Exception):
-                    current = await self.ledger.get(commission.id)
-                    if current is not None and current.status not in ENDED_STATUSES:
-                        await self.ledger.transition(commission.id, "cancelled", reason="everything was stopped")
+                await _cancel_unstarted()
             if report_launch_result is not None:
-                await report_launch_result(started, commission.id if started else None)
+                await report_launch_result(started, cid if started else None)
 
         try:
+            commission = await self.ledger.create_if_wanted(
+                wanted=wanted,
+                id=cid,
+                lanlan_name=lanlan_name,
+                title=job.name,
+                dispatch_text=dispatch_text,
+                user_text="",
+                source="cron",
+                route="task_agent",
+                project=target_project,
+                session_id=target_session_id,
+                delivery=job.delivery,
+            )
+            if commission is None:
+                return None
+            if not wanted():
+                await _cancel_unstarted()
+                return None
             submitted = await self.task_agents.submit(
                 commission,
                 still_wanted=wanted,
@@ -2059,15 +2076,10 @@ class NekoPowerHost:
             )
         except asyncio.CancelledError:
             if not getattr(still_wanted, "handed_over", False):
-                with contextlib.suppress(Exception):
-                    current = await self.ledger.get(commission.id)
-                    if current is not None and current.status not in ENDED_STATUSES:
-                        await self.ledger.transition(commission.id, "cancelled", reason="everything was stopped")
+                await asyncio.shield(_cancel_unstarted())
             raise
         if not submitted:
-            current = await self.ledger.get(commission.id)
-            if current is not None and current.status not in ENDED_STATUSES:
-                await self.ledger.transition(commission.id, "cancelled", reason="everything was stopped")
+            await _cancel_unstarted()
             return None
         return commission.id
 

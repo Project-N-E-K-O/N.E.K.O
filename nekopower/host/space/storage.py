@@ -656,6 +656,8 @@ class StorageMixin:
         p_rules: str,
         g_index: str,
         p_index: str,
+        *,
+        index_readable: bool = True,
     ) -> dict[str, Any]:
         """Compute unambiguous per-scope content marks from already-read rules and index texts."""
         global_rules_path = paths.rules(None)
@@ -664,25 +666,33 @@ class StorageMixin:
         project_index_path = paths.index(name)
         g_rules_s = g_rules.strip()
         p_rules_s = p_rules.strip()
-        g_index_s = g_index.strip()
-        p_index_s = p_index.strip()
         g_rules_mark = _text_mark(g_rules_s) if g_rules_s else ""
         p_rules_mark = _text_mark(p_rules_s) if p_rules_s else ""
-        g_index_mark = _text_mark(g_index_s) if g_index_s else ""
-        p_index_mark = _text_mark(p_index_s) if p_index_s else ""
         rules_mark = f"{g_rules_mark}|{p_rules_mark}" if (g_rules_mark or p_rules_mark) else ""
-        index_mark = f"{g_index_mark}|{p_index_mark}" if (g_index_mark or p_index_mark) else ""
         rules_paths = [
             str(p)
             for p, content in ((global_rules_path, g_rules_s), (project_rules_path, p_rules_s))
             if content
         ]
-        index_paths = [
-            str(p)
-            for p, content in ((global_index_path, g_index_s), (project_index_path, p_index_s))
-            if content
-        ]
-        combined = _text_mark(json.dumps([rules_mark, index_mark], ensure_ascii=False)) if (rules_mark or index_mark) else ""
+        if index_readable:
+            g_index_s = g_index.strip()
+            p_index_s = p_index.strip()
+            g_index_mark = _text_mark(g_index_s) if g_index_s else ""
+            p_index_mark = _text_mark(p_index_s) if p_index_s else ""
+            index_mark: str | None = f"{g_index_mark}|{p_index_mark}" if (g_index_mark or p_index_mark) else ""
+            index_paths = [
+                str(p)
+                for p, content in ((global_index_path, g_index_s), (project_index_path, p_index_s))
+                if content
+            ]
+        else:
+            index_mark = None
+            index_paths = []
+        combined = (
+            _text_mark(json.dumps([rules_mark, index_mark or ""], ensure_ascii=False))
+            if (rules_mark or index_mark)
+            else ""
+        )
         return {
             "fingerprint": combined,
             "rules_mark": rules_mark,
@@ -691,24 +701,39 @@ class StorageMixin:
             "index_paths": index_paths,
         }
 
-    async def brief_fingerprint(self, project: str | None) -> dict[str, Any]:
+    async def brief_fingerprint(self, project: str | None, *, rules_only: bool = False) -> dict[str, Any]:
         """Return lightweight content marks for the rules and indexes shown in ``brief()``.
 
-        Missing files yield empty scope marks; transient read failures raise
-        ``OSError`` so callers preserve already-delivered marks instead of
-        mistaking an unreadable file for deleted rules.
+        Missing files yield empty scope marks; transient rules read failures
+        raise ``OSError`` so callers preserve already-delivered marks instead
+        of mistaking an unreadable file for deleted rules. Index reads are
+        skipped when ``rules_only`` is True, and transient index read failures
+        leave ``index_mark`` as ``None`` so readable rules are unaffected.
         """
         name = project or DEFAULT_PROJECT
 
         def work() -> dict[str, Any]:
             paths = self._paths()
+            g_rules = self._text_to_change(paths.rules(None))
+            p_rules = self._text_to_change(paths.rules(name))
+            if rules_only:
+                g_index, p_index, index_readable = "", "", False
+            else:
+                index_readable = True
+                try:
+                    g_index = self._text_to_change(paths.index(None))
+                    p_index = self._text_to_change(paths.index(name))
+                except OSError:
+                    logger.warning("a space index file could not be read while computing fingerprint", exc_info=True)
+                    g_index, p_index, index_readable = "", "", False
             return self._fingerprint_from_texts(
                 paths,
                 name,
-                self._text_to_change(paths.rules(None)),
-                self._text_to_change(paths.rules(name)),
-                self._text_to_change(paths.index(None)),
-                self._text_to_change(paths.index(name)),
+                g_rules,
+                p_rules,
+                g_index,
+                p_index,
+                index_readable=index_readable,
             )
 
         return await self._read(work)

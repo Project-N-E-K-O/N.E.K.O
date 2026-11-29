@@ -1342,9 +1342,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 raw_cand = self._read_text(directory / f"{matched.id}.md")
                 if raw_cand is not None and _listed(_parse_document(raw_cand), "texts"):
                     superseded_ids.add(matched.id)
-            if same is not None and same.id in superseded_ids and not has_text:
-                # A verified same-title correction must create a clean replacement
-                # entry instead of appending onto the entry being superseded.
+            if same is not None and same.id in superseded_ids:
+                # A verified correction superseding an entry (even if the old entry
+                # already contained this text alongside stale guidance) must file a
+                # clean replacement entry instead of appending onto the entry being
+                # superseded.
                 same = None
         # A pending entry is the same note by its text or by its title, and
         # has the other of the two of its own: a text filed under another
@@ -1752,10 +1754,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     if not self._reserve_supersede(counted, SPACE_SUPERSEDES_PER_COMMISSION):
                         break
                     expired_id: str | None = None
+                    did_expire: list[bool] = []
                     try:
-                        expired_id = await self._expire_for_correction(project, lookup, reason=supersede_reason)
+                        expired_id = await self._expire_for_correction(
+                            project, lookup, reason=supersede_reason, committed=did_expire
+                        )
                     finally:
-                        self._settle_supersede(counted, expired_id is not None)
+                        self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
                     if expired_id is not None:
                         expired_ids.append(expired_id)
                 if not expired_ids:
@@ -1986,14 +1991,15 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 if not self._reserve_supersede(counted, SPACE_SUPERSEDES_PER_COMMISSION):
                     break
                 expired_id = None
+                did_expire = []
                 try:
                     expired_id = await self._expire_for_correction(
-                        project, lookup, reason=supersede_reason, exclude_id=entry_id
+                        project, lookup, reason=supersede_reason, exclude_id=entry_id, committed=did_expire
                     )
                 except OSError:
                     logger.warning("superseded entry %s could not be expired after correction", lookup, exc_info=True)
                 finally:
-                    self._settle_supersede(counted, expired_id is not None)
+                    self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
                 if expired_id is not None:
                     expired_ids.append(expired_id)
         if self._ledger is not None:
@@ -2466,7 +2472,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         return None
 
     async def _expire_for_correction(
-        self, project: str | None, target: str, *, reason: str, exclude_id: str | None = None
+        self,
+        project: str | None,
+        target: str,
+        *,
+        reason: str,
+        exclude_id: str | None = None,
+        committed: list[bool] | None = None,
     ) -> str | None:
         """Expire one active host-made entry named by id or title for an explicit correction or forget.
 
@@ -2512,6 +2524,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             self._edit_text(path, expire)
             if not expired_ok:
                 return None
+            if committed is not None:
+                committed.append(True)
             try:
                 self._index_remove(paths.index(project), f"{paths.MEMORY_DIR}/{matched.id}.md")
             except OSError:
@@ -3388,10 +3402,26 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             return self._text_to_change(path)
 
         g_rules = text_of(paths.rules(None))
-        g_index = text_of(paths.index(None))
         p_rules = text_of(paths.rules(name))
-        p_index = text_of(paths.index(name))
-        fingerprint = self._fingerprint_from_texts(paths, name, g_rules, p_rules, g_index, p_index)
+        if rules_only:
+            g_index, p_index, index_readable = "", "", False
+        else:
+            index_readable = True
+            try:
+                g_index = text_of(paths.index(None))
+            except OSError:
+                logger.warning("global space index could not be read; preserving rules in brief", exc_info=True)
+                g_index = ""
+                index_readable = False
+            try:
+                p_index = text_of(paths.index(name))
+            except OSError:
+                logger.warning("project space index could not be read; preserving rules in brief", exc_info=True)
+                p_index = ""
+                index_readable = False
+        fingerprint = self._fingerprint_from_texts(
+            paths, name, g_rules, p_rules, g_index, p_index, index_readable=index_readable
+        )
 
         global_usage = self._usage_for_layer(None)
         project_usage = self._usage_for_layer(name)
@@ -3550,12 +3580,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         callers treat the brief as temporarily unavailable instead of empty.
         """
         if "brief" in self.__dict__ or type(self).brief is not TaskAgentSpace.brief:
+            # A patched or overridden ``brief`` cannot share one atomic snapshot with
+            # ``brief_fingerprint()``, so omit the fingerprint rather than risking drift.
             rendered = await self.brief(project, rules_only=rules_only)
-            try:
-                fingerprint = await self.brief_fingerprint(project)
-            except (OSError, ValueError):
-                fingerprint = None
-            return rendered, fingerprint
+            return rendered, None
         return await self._brief_with_fingerprint_impl(project, rules_only=rules_only, strict_io=True)
 
     async def brief(self, project: str | None, *, rules_only: bool = False) -> str:

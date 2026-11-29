@@ -344,8 +344,6 @@ class CallbacksMixin:
             return transfer.closed and eligible()
 
         answer = await self._execution_audit.begin(commission, session_id, kind, tool, permit, deliver, live)
-        if tool == "web_fetch" and answer.get("allow"):
-            self._tainted_commissions.add(commission)
         if tool == "job_list" and answer.get("allow"):
             answer["origins"] = origins
         return answer
@@ -660,9 +658,11 @@ class CallbacksMixin:
         return None if written else {"message": CARD_DUTY_IS_THE_USERS}
 
     def _is_externally_tainted(self, commission: Commission) -> bool:
-        """Whether this commission or its parent ingested external untrusted content."""
-        return commission.id in self._tainted_commissions or bool(
-            commission.parent_id and commission.parent_id in self._tainted_commissions
+        """Whether this commission, its session, or its parent ingested external untrusted content."""
+        return (
+            commission.id in self._tainted_commissions
+            or bool(commission.session_id and commission.session_id in self._tainted_sessions)
+            or bool(commission.parent_id and commission.parent_id in self._tainted_commissions)
         )
 
     async def _cb_refresh_space_brief(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -739,6 +739,21 @@ class CallbacksMixin:
                 )
             }
         tainted = self._is_externally_tainted(commission)
+        if not tainted and commission.session_id:
+            sess_row = await self._ledger.get_session(commission.session_id)
+            if sess_row is not None and sess_row.space_tainted and sess_row.status != "cleared":
+                self._tainted_sessions.add(commission.session_id)
+                tainted = True
+        if not tainted and commission.parent_id:
+            parent_comm = await self._ledger.get(commission.parent_id)
+            if parent_comm is not None and parent_comm.session_id:
+                if parent_comm.session_id in self._tainted_sessions:
+                    tainted = True
+                else:
+                    parent_sess = await self._ledger.get_session(parent_comm.session_id)
+                    if parent_sess is not None and parent_sess.space_tainted and parent_sess.status != "cleared":
+                        self._tainted_sessions.add(parent_comm.session_id)
+                        tainted = True
         if self._lessons is self._space and self._space is not None:
             message = await self._space.submit(commission, payload, external_tainted=tainted)
         else:
@@ -806,7 +821,7 @@ class CallbacksMixin:
 
         try:
             results = list(await asyncio.gather(*(one(query) for query in queries)))
-            self._tainted_commissions.add(commission.id)
+            self._mark_tainted(commission.id, commission.session_id)
             return {"results": results}
         finally:
             self._permissions.release_grant(decision.grant_id)

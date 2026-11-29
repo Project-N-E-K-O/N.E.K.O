@@ -92,11 +92,11 @@ class TidyMixin:
         """Return authoritative user rules visible to ``project`` (global + project AGENTS.md). Blocking."""
         paths = self._paths()
         parts: list[str] = []
-        global_rules = (self._read_text(paths.rules(None)) or "").strip()
+        global_rules = self._text_to_change(paths.rules(None)).strip()
         if global_rules:
             parts.append(f"Global rules (AGENTS.md):\n{global_rules}")
         if project is not None:
-            project_rules = (self._read_text(paths.rules(project)) or "").strip()
+            project_rules = self._text_to_change(paths.rules(project)).strip()
             if project_rules:
                 parts.append(f"Project {project} rules (AGENTS.md):\n{project_rules}")
         return "\n\n".join(parts)
