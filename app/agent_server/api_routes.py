@@ -255,7 +255,7 @@ async def _apply_browser_flag(
     leave_window: bool,
     approval_stands: Any,
     note_written: Any,
-) -> None:
+) -> int:
     """Apply a browser-track sub-switch toggle cleanly across both everyday and headless tracks."""
     if isinstance(requested, bool):
         if requested:
@@ -310,6 +310,7 @@ async def _apply_browser_flag(
                 track=track,
             )
         )
+    return lifecycle_seq
 
 
 @app.post("/agent/flags")
@@ -452,6 +453,7 @@ async def set_agent_flags(payload: Dict[str, Any]):
                     if conditional_cf:
                         # Takes its place in the order now, as the write is made.
                         Modules.computer_use_switch_seq += 1
+                        computer_use_switch_seq = Modules.computer_use_switch_seq
                         _note_written()
                     Modules.agent_flags["computer_use_enabled"] = True
                 else:
@@ -462,7 +464,7 @@ async def set_agent_flags(payload: Dict[str, Any]):
             _put_switch_off("computer_use_enabled")
 
     # 2.5. Handle Everyday Browser Use and Silent Headless Browser Flags
-    await _apply_browser_flag(
+    browser_use_lifecycle_seq = await _apply_browser_flag(
         requested=bf,
         flag_key="browser_use_enabled",
         capability_key="browser_use",
@@ -476,7 +478,7 @@ async def set_agent_flags(payload: Dict[str, Any]):
         approval_stands=_approval_stands,
         note_written=_note_written,
     )
-    await _apply_browser_flag(
+    headless_browser_lifecycle_seq = await _apply_browser_flag(
         requested=hf,
         flag_key="headless_browser_enabled",
         capability_key="headless_browser",
@@ -639,13 +641,16 @@ async def set_agent_flags(payload: Dict[str, Any]):
     if persist_intent:
         try:
             from app.agent_runtime_intent import set_intent
-            for key, requested in (
-                ("computer_use_enabled", cf),
-                ("browser_use_enabled", bf),
-                ("headless_browser_enabled", hf),
-                ("user_plugin_enabled", uf),
+
+            for key, requested, seq_attr, expected_seq in (
+                ("computer_use_enabled", cf, "computer_use_switch_seq", computer_use_switch_seq),
+                ("browser_use_enabled", bf, "browser_use_lifecycle_seq", browser_use_lifecycle_seq),
+                ("headless_browser_enabled", hf, "headless_browser_lifecycle_seq", headless_browser_lifecycle_seq),
+                ("user_plugin_enabled", uf, "user_plugin_lifecycle_seq", user_plugin_lifecycle_seq),
             ):
                 if not isinstance(requested, bool):
+                    continue
+                if getattr(Modules, seq_attr) != expected_seq:
                     continue
                 if requested is False:
                     set_intent(key, False)

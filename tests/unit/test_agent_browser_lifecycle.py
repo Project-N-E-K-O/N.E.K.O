@@ -1784,14 +1784,16 @@ async def test_headless_browser_flag_and_end_all_closes_headless_without_touchin
 async def test_overtaken_browser_disable_does_not_clobber_newer_concurrent_enable(
     modules, search, browser, monkeypatch
 ):
+    from app import agent_runtime_intent
+
     scheduled: list[asyncio.Task[Any]] = []
     first_check_entered = asyncio.Event()
     release_first_check = asyncio.Event()
-    orig_avail = capabilities._browser_availability
+    saved_intent: dict[str, bool] = {}
 
-    def blocking_avail():
-        first_check_entered.set()
-        return orig_avail()
+    monkeypatch.setattr(agent_runtime_intent, "_load_from_disk", lambda: dict(saved_intent))
+    monkeypatch.setattr(agent_runtime_intent, "_save_to_disk", lambda data: saved_intent.update(data))
+    agent_runtime_intent.reset_cache_for_testing()
 
     # Wait asynchronously during the everyday check via a small patch on asyncio.to_thread for first call only.
     real_to_thread = asyncio.to_thread
@@ -1818,23 +1820,24 @@ async def test_overtaken_browser_disable_does_not_clobber_newer_concurrent_enabl
             {
                 "browser_use_enabled": True,
                 "headless_browser_enabled": False,
-                "_persist_intent": False,
             }
         )
     )
     await first_check_entered.wait()
 
-    # Newer request re-enables headless while req1 is still awaiting everyday browser availability.
-    req2 = await api_routes.set_agent_flags(
-        {"headless_browser_enabled": True, "_persist_intent": False}
-    )
+    # Newer request re-enables headless (and persists True) while req1 awaits everyday browser availability.
+    req2 = await api_routes.set_agent_flags({"headless_browser_enabled": True})
     assert req2["agent_flags"]["headless_browser_enabled"] is True
+    assert agent_runtime_intent.load_intent()["headless_browser_enabled"] is True
 
     release_first_check.set()
     await req1
     assert modules.agent_flags["headless_browser_enabled"] is True
+    assert agent_runtime_intent.load_intent()["headless_browser_enabled"] is True
+    assert agent_runtime_intent.load_intent()["browser_use_enabled"] is True
     assert scheduled == []
     assert browser.closes == 0
+    agent_runtime_intent.reset_cache_for_testing()
 
 
 async def _coro_append(target: list[int]) -> None:
