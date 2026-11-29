@@ -747,13 +747,25 @@ async def _restored_with_event(root: Path):
 
 
 @pytest.mark.asyncio
-async def test_snapshot_delete_waits_until_the_recovery_can_release_its_backups(tmp_path):
+@pytest.mark.parametrize("advance_sentinel", [False, True])
+async def test_snapshot_delete_waits_until_the_recovery_can_release_its_backups(tmp_path, advance_sentinel):
     from memory.analytics.snapshots import SnapshotInUseError
+    from memory.event_log import EVT_REFLECTION_EVIDENCE_UPDATED
 
     log, char_dir, meta, pre, target, payload = await _restored_with_event(tmp_path)
     (char_dir / "facts.json").write_bytes(pre["facts.json"])
     (char_dir / "browser_snapshots" / "completed_restores.json").unlink()
     (char_dir / "events_applied.json").unlink()
+    if advance_sentinel:
+        later = log.record_and_save(
+            NAME, EVT_REFLECTION_EVIDENCE_UPDATED, {"reflection_id": "unrelated"},
+            sync_load_view=lambda _name: {},
+            sync_mutate_view=lambda _view: None,
+            sync_save_view=lambda _name, _view: None,
+        )
+        assert log.read_sentinel(NAME) == later
+        assert log.read_since(NAME, later) == []
+
     ids = (meta["snapshot_id"], payload["pre_restore_snapshot_id"])
     for snapshot_id in ids:
         with pytest.raises(SnapshotInUseError):
@@ -763,6 +775,56 @@ async def test_snapshot_delete_waits_until_the_recovery_can_release_its_backups(
     for snapshot_id in ids:
         assert await _delete_snapshot(tmp_path, snapshot_id, event_log=log) is True
     assert (char_dir / "facts.json").read_bytes() == target["facts.json"]
+
+
+@pytest.mark.asyncio
+async def test_compaction_and_snapshot_quotas_keep_older_unfinished_restore_backups(tmp_path):
+    from memory import event_log as event_log_module
+    from memory.analytics.snapshots import (
+        SnapshotInUseError,
+        list_snapshots,
+        make_restore_cancelled_check,
+        make_restore_completed_check,
+    )
+    from memory.event_log import EVT_MEMORY_SNAPSHOT_RESTORED, EVT_REFLECTION_EVIDENCE_UPDATED
+
+    log, char_dir, meta, pre, _target, payload = await _restored_with_event(tmp_path)
+    (char_dir / "facts.json").write_bytes(pre["facts.json"])
+    pending = _journal(tmp_path)[-1]["event_id"]
+
+    completed_ids = [f"later-{i}" for i in range(4)]
+    later_restores = [
+        log.append(NAME, EVT_MEMORY_SNAPSHOT_RESTORED, {
+            "snapshot_id": "later-source",
+            "pre_restore_snapshot_id": pre_id,
+        })
+        for pre_id in completed_ids
+    ]
+    _write_json(char_dir / "browser_snapshots" / "completed_restores.json", completed_ids)
+    anchor = log.append(NAME, EVT_REFLECTION_EVIDENCE_UPDATED, {"reflection_id": "anchor"})
+    log.advance_sentinel(NAME, anchor)
+
+    with (
+        patch.object(event_log_module, "_COMPACT_TRIGGER_BYTES", 0),
+        patch.object(event_log_module, "_RETAIN_APPLIED_DAYS", 0),
+        patch.object(event_log_module, "_RETAIN_APPLIED_MAX_BYTES", 0),
+    ):
+        result = log.compact_applied_history(
+            NAME,
+            restore_cancelled=make_restore_cancelled_check(char_dir),
+            restore_completed=make_restore_completed_check(char_dir),
+        )
+    assert result.outcome == "compacted"
+    assert [e["event_id"] for e in _journal(tmp_path)] == [pending, *later_restores[-3:], anchor]
+
+    manual = await _snapshot(tmp_path, reason="manual", max_keep=1)
+    automatic = await _snapshot(tmp_path, reason="pre_restore", auto_max_keep=1)
+    assert {item["snapshot_id"] for item in list_snapshots(NAME, memory_dir=tmp_path)} == {
+        meta["snapshot_id"], payload["pre_restore_snapshot_id"], manual["snapshot_id"], automatic["snapshot_id"],
+    }
+    for snapshot_id in (meta["snapshot_id"], payload["pre_restore_snapshot_id"]):
+        with pytest.raises(SnapshotInUseError):
+            await _delete_snapshot(tmp_path, snapshot_id, event_log=log)
 
 
 @pytest.mark.asyncio

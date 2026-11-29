@@ -257,23 +257,32 @@ def _prune_old_snapshots_sync(
     protect: Iterable[str] = (),
 ) -> None:
     """Roll out the oldest manual and automatic snapshots, each bucket on its own."""
-    protected = set(protect)
     buckets: dict[bool, list[tuple[str, Path]]] = {False: [], True: []}
     for child, meta in _read_metas(root):
         created_at = str(meta.get("created_at") or "")
         buckets[_is_auto_reason(meta.get("reason"))].append((created_at or child.name, child))
+    stale: list[Path] = []
     for is_auto, entries in buckets.items():
         limit = auto_max_keep if is_auto else max_keep
-        if limit <= 0:
+        if limit > 0:
+            entries.sort(key=lambda pair: pair[0], reverse=True)
+            stale.extend(path for _, path in entries[limit:])
+    if not stale:
+        return
+
+    char_dir = root.parent
+    try:
+        protected = set(protect) | _pending_restore_snapshot_ids(char_dir, _journal_restore_payloads(char_dir))
+    except (OSError, UnicodeDecodeError):
+        return  # An unreadable journal cannot rule out a pending restore.
+
+    for stale_dir in stale:
+        if stale_dir.name in protected:
             continue
-        entries.sort(key=lambda pair: pair[0], reverse=True)
-        for _, stale_dir in entries[limit:]:
-            if stale_dir.name in protected:
-                continue
-            try:
-                shutil.rmtree(stale_dir, ignore_errors=True)
-            except Exception as exc:
-                logger.debug("[MemorySnapshots] failed to prune %s: %s", stale_dir, exc)
+        try:
+            shutil.rmtree(stale_dir, ignore_errors=True)
+        except Exception as exc:
+            logger.debug("[MemorySnapshots] failed to prune %s: %s", stale_dir, exc)
 
 
 def list_snapshots(
@@ -435,18 +444,16 @@ def _delete_snapshot_sync(
             raise ValueError("Invalid snapshot metadata")
         if deleting.exists():
             raise ValueError("Conflicting snapshot deletion")
-        if event_log is not None:
-            tail = event_log.read_since(character_name, event_log.read_sentinel(character_name))
-            for event in tail:
-                if event.get("type") != EVT_MEMORY_SNAPSHOT_RESTORED:
-                    continue
-                payload = event.get("payload")
-                if not isinstance(payload, dict):
-                    continue
-                if snapshot_id not in (payload.get("snapshot_id"), payload.get("pre_restore_snapshot_id")):
-                    continue
-                if not (_is_completed(char_dir, payload) or _is_voided(char_dir, payload)):
-                    raise SnapshotInUseError("snapshot_in_use")
+        # Later successful writes may advance the sentinel past a failed swap.
+        try:
+            if event_log is None:
+                payloads = _journal_restore_payloads(char_dir)
+            else:
+                payloads = _restore_payloads(event_log.read_since(character_name, None))
+            if snapshot_id in _pending_restore_snapshot_ids(char_dir, payloads):
+                raise SnapshotInUseError("snapshot_in_use")
+        except UnicodeDecodeError as exc:
+            raise OSError("Snapshot restore journal is unreadable") from exc
         # Move it out of the visible list first. A failed cleanup can then be retried
         # without leaving a partially deleted snapshot available for restore.
         snap_dir.rename(deleting)
@@ -724,25 +731,43 @@ def _restore_outcomes(char_dir: Path, filename: str) -> set[str]:
     return {item for item in data if isinstance(item, str)} if isinstance(data, list) else set()
 
 
-def _restore_ids_in_journal(char_dir: Path) -> set[str] | None:
-    """Pre-restore ids of every restore record still in the event journal; None if unreadable."""
+def _restore_payloads(records: Iterable[dict | None]) -> Iterator[dict]:
+    for record in records:
+        if record and record.get("type") == EVT_MEMORY_SNAPSHOT_RESTORED:
+            payload = record.get("payload")
+            if isinstance(payload, dict):
+                yield payload
+
+
+def _journal_restore_payloads(char_dir: Path) -> Iterator[dict]:
     from memory.event_log import _EVENTS_FILENAME, _iter_journal_lines
 
-    path = char_dir / _EVENTS_FILENAME
-    if not path.is_file():
-        return set()
-    ids: set[str] = set()
     try:
-        for _lineno, _raw, rec in _iter_journal_lines(str(path)):
-            if rec is None or rec.get("type") != EVT_MEMORY_SNAPSHOT_RESTORED:
-                continue
-            payload = rec.get("payload")
-            pre_id = payload.get("pre_restore_snapshot_id") if isinstance(payload, dict) else None
-            if isinstance(pre_id, str):
-                ids.add(pre_id)
+        yield from _restore_payloads(record for _, _, record in _iter_journal_lines(str(char_dir / _EVENTS_FILENAME)))
+    except FileNotFoundError:
+        return
+
+
+def _pending_restore_snapshot_ids(char_dir: Path, payloads: Iterable[dict]) -> set[str]:
+    resolved = _restore_outcomes(char_dir, _COMPLETED_RESTORES_FILENAME) | _voided_restores(char_dir)
+    protected: set[str] = set()
+    for payload in payloads:
+        source_id = payload.get("snapshot_id")
+        pre_id = payload.get("pre_restore_snapshot_id")
+        if isinstance(source_id, str) and isinstance(pre_id, str) and source_id and pre_id and pre_id not in resolved:
+            protected.update((source_id, pre_id))
+    return protected
+
+
+def _restore_ids_in_journal(char_dir: Path) -> set[str] | None:
+    """Pre-restore ids of every restore record still in the event journal; None if unreadable."""
+    try:
+        return {
+            pre_id for payload in _journal_restore_payloads(char_dir)
+            if isinstance(pre_id := payload.get("pre_restore_snapshot_id"), str)
+        }
     except (OSError, UnicodeDecodeError):
         return None
-    return ids
 
 
 def _mark_restore_outcome(char_dir: Path, pre_restore_id: str, filename: str) -> None:
