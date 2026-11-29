@@ -947,6 +947,86 @@ class ContextManager:
             return self._anchor_tokens + added
         return self.fixed_tokens + await estimate_many(messages, self.policy.image_tokens)
 
+    async def context_breakdown(
+        self,
+        messages: Sequence[AgentMessage],
+        *,
+        system_tokens: int = 0,
+        tools_tokens: int = 0,
+        space_brief_tokens: int = 0,
+    ) -> dict[str, int]:
+        """Return a 6-part transparent breakdown of current context usage."""
+        measured_total = await self.measure(messages)
+        fixed = max(0, int(self.fixed_tokens))
+        sys_tok = max(0, int(system_tokens))
+        space_tok = max(0, min(int(space_brief_tokens), sys_tok))
+        sys_base_tok = max(0, sys_tok - space_tok)
+        tools_tok = max(0, int(tools_tokens))
+        if sys_tok == 0 and tools_tok == 0 and fixed > 0:
+            sys_base_tok = fixed
+        messages_tok = max(0, measured_total - (sys_base_tok + space_tok + tools_tok))
+        window = max(0, int(self.policy.window))
+        threshold = max(0, int(self.policy.threshold))
+        compact_buffer = max(0, window - threshold)
+        free = max(0, threshold - measured_total)
+        return {
+            "system_tokens": sys_base_tok,
+            "tools_tokens": tools_tok,
+            "space_brief_tokens": space_tok,
+            "messages_tokens": messages_tok,
+            "compact_buffer_tokens": compact_buffer,
+            "free_tokens": free,
+            "total_used": measured_total,
+            "threshold": threshold,
+            "window": window,
+        }
+
+    async def precompute(
+        self,
+        rows: Sequence[Row],
+        tokens_before: int,
+        *,
+        pinned: Collection[str] = (),
+    ) -> tuple[str, tuple[str, ...], str, str, Usage | None, bool] | None:
+        """Summarize the older prefix of ``rows`` without mutating ``transcript``.
+
+        Returns ``(stored_summary, replaced_entry_ids, anchor_entry_id,
+        tail_entry_id, usage, complete)`` or ``None`` if no summary could be
+        made or nothing qualifies to be compacted.
+        """
+        if not rows:
+            return None
+        row_list = list(rows)
+        policy = self.policy
+        sizes = [estimate_tokens(row.message, policy.image_tokens) for row in row_list]
+        estimated = sum(sizes)
+        measured = tokens_before - self.fixed_tokens
+        if estimated > 0 and measured > estimated:
+            factor = measured / estimated
+            sizes = [int(size * factor) + 1 for size in sizes]
+        cut = choose_cut(row_list, sizes, policy.retain_tokens)
+        region = row_list[:cut]
+        kept_ids = select_user_rows(region, sizes[:cut], policy.user_keep, pinned)
+        replaced = [row for row in region if row.entry_id not in kept_ids]
+        if not any(row.kind in ("assistant", "tool", "notice") for row in replaced):
+            return None
+        summary, usage, complete, head_truncated = await self._summarize_region(replaced, or_drop=False)
+        if summary is None:
+            return None
+        stored = frame_summary(
+            summary,
+            head_truncated=head_truncated,
+            has_retained_tail=cut < len(row_list),
+        )
+        return (
+            stored,
+            tuple(row.entry_id for row in replaced),
+            replaced[-1].entry_id,
+            row_list[-1].entry_id,
+            usage,
+            complete,
+        )
+
     # -- layer 1 --------------------------------------------------------------
 
     async def cap_tool_result(

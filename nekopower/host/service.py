@@ -530,6 +530,35 @@ class NekoPowerHost:
         self._first_use()
         return await self.brain.tell(commission_id, text)
 
+    async def redirect(
+        self,
+        commission_id: str,
+        text: str,
+        *,
+        spare_background_jobs: bool = True,
+    ) -> bool:
+        """Soft-interrupt a working task agent and redirect it in the same hot session."""
+        self._first_use()
+        return await self.task_agents.redirect(
+            commission_id, text, spare_background_jobs=spare_background_jobs
+        )
+
+    async def ask_ephemeral(
+        self,
+        commission_id: str,
+        question: str,
+        *,
+        timeout: float = 30.0,
+    ) -> dict[str, Any]:
+        """Run a zero-tool, non-persisted one-shot side-question on a live task agent."""
+        self._first_use()
+        return await self.task_agents.ask_ephemeral(commission_id, question, timeout=timeout)
+
+    async def session_context(self, session_id: str) -> dict[str, Any] | None:
+        """Return a 6-part token diagnostic breakdown for ``session_id``."""
+        self._first_use()
+        return await self.task_agents.context_breakdown(session_id)
+
     async def answer(
         self,
         commission_id: str,

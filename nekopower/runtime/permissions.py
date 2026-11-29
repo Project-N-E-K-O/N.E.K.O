@@ -73,7 +73,7 @@ HOST_TOOL_CALL_CATEGORY = "host_tool"
 
 _READ_TOOLS = {"read": "file_path", "read_image": "file_path", "glob": "path", "grep": "path"}
 _WRITE_TOOLS = {"write": "file_path", "edit": "file_path"}
-_COMMAND_TOOLS = frozenset({"pwsh", "bash"})
+_COMMAND_TOOLS = frozenset({"pwsh", "bash", "monitor"})
 # The tools that write a file, for a host that rules on a path by itself.
 WRITE_TOOL_NAMES: frozenset[str] = frozenset(_WRITE_TOOLS)
 _CANCEL_POLL_SECONDS = 0.05
@@ -697,6 +697,9 @@ def make_permission_hook(
     is_cancelled: Callable[[], bool],
     readable: tuple[Path, ...] = (),
     withheld: frozenset[str] = frozenset(),
+    managed: frozenset[str] = frozenset(),
+    plan_state: Any = None,
+    gateway_tools: frozenset[str] = frozenset(),
 ) -> BeforeToolCall:
     """Build the loop's before-tool hook. It returns ``(blocked, reason)``.
 
@@ -704,7 +707,9 @@ def make_permission_hook(
     anybody: the session was opened without that tool, and what answers
     the call stands in for it and carries nothing out (it says the tool
     is not available). Asked about, it would be refused, or put to the
-    user, for something that is not going to be done.
+    user, for something that is not going to be done. Tools in ``managed``
+    have their own execution-time permission check, except that the
+    code-level interactive Plan mode write lock still runs here first.
     """
 
     async def consult(payload: dict[str, Any], callback: str = "decide_permission") -> dict[str, Any] | None:
@@ -724,6 +729,45 @@ def make_permission_hook(
     async def before_tool_call(call: ToolCall) -> tuple[bool, str | None]:
         if call.name in withheld:
             return False, None
+        # Code-level read-only lock while interactive Plan mode is active (MULTI-08).
+        # Runs BEFORE ``managed`` bypass so managed write/shell tools are still locked.
+        if plan_state is not None and getattr(plan_state, "active", False):
+            if call.name in _WRITE_TOOLS:
+                key = _WRITE_TOOLS[call.name]
+                raw = call.arguments.get(key)
+                if raw is None and key == "file_path":
+                    raw = call.arguments.get("path")
+                target = resolve_path(workdir, raw) if isinstance(raw, str) and raw.strip() else None
+                if target is not None and plan_state.is_plan_file(target):
+                    # Writing the session's own plan.md is explicitly allowed without outside_write prompt.
+                    return False, None
+                return (
+                    True,
+                    f"plan mode is active: only read-only exploration and editing {plan_state.plan_path} "
+                    "are allowed until exit_plan_mode is approved",
+                )
+            if call.name in _COMMAND_TOOLS or call.name in ("capability_call", "hand_over", "start_team"):
+                return (
+                    True,
+                    f"plan mode is active: {call.name} is locked until exit_plan_mode is approved "
+                    f"(write your plan to {plan_state.plan_path})",
+                )
+            if call.name in gateway_tools and call.name != "capability_search":
+                return (
+                    True,
+                    f"plan mode is active: {call.name} is locked until exit_plan_mode is approved",
+                )
+        if call.name in managed:
+            return False, None
+        # Allow reading/writing the session's own plan.md even when plan mode just ended
+        # so the model can re-read its approved plan without outside_read friction.
+        if plan_state is not None and call.name in _READ_TOOLS:
+            key = _READ_TOOLS[call.name]
+            raw = call.arguments.get(key)
+            if raw is None and key == "file_path":
+                raw = call.arguments.get("path")
+            if isinstance(raw, str) and raw.strip() and plan_state.is_plan_file(resolve_path(workdir, raw)):
+                return False, None
         if call.name in TASK_CONTROL_TOOLS and "task_control_begin" in host.capabilities:
             try:
                 reply = await consult({"tool": call.name, "call_id": call.id}, "task_control_begin")

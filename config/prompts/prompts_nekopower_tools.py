@@ -106,7 +106,8 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             'skipping are built in; put a recommended option first with "(Recommended)" at the end '
             'of its label). An answer with empty selected and no custom text means the user '
             'skipped that question: continue without it, do not ask it again, and do not treat a '
-            'skip as permission.'
+            'skip as permission. Do NOT use this tool to ask whether an implementation plan looks '
+            'good — use `exit_plan_mode` for plan approval.'
         ),
         'parameters': {
             'type': 'object',
@@ -150,6 +151,13 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                                         'description': {
                                             'type': 'string',
                                             'description': 'One sentence explaining the tradeoff or impact.',
+                                        },
+                                        'preview': {
+                                            'type': 'string',
+                                            'description': (
+                                                'Optional concise Markdown/code snippet preview for visual '
+                                                'comparison in the UI (capped at 400 tokens).'
+                                            ),
                                         },
                                     },
                                     'required': ['label'],
@@ -428,7 +436,9 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
         'description': (
             'Ask a subagent to stop its current work. This call returns without waiting for '
             "it to stop. You can continue a local subagent's conversation later with "
-            'send_message. External executions stop permanently and cannot receive '
+            'send_message. Set `graceful: true` to give the subagent 1-2 wind-up turns to '
+            'summarize findings before stopping instead of hard-aborting immediately. '
+            'External executions stop permanently and cannot receive '
             'follow-ups. Subagents it started will keep running.'
         ),
         'parameters': {
@@ -439,6 +449,13 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                     'description': (
                         'The name of an agent created under you: your direct child or a '
                         'deeper descendant.'
+                    ),
+                },
+                'graceful': {
+                    'type': 'boolean',
+                    'description': (
+                        'Optional. When true, ask the subagent to wrap up its findings in 1-2 '
+                        'turns before stopping instead of aborting immediately. Defaults to false.'
                     ),
                 },
             },
@@ -741,6 +758,14 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                         'create: lower-case letters, digits, and hyphens, starting with a '
                         'letter, at most 32 characters; lead is reserved for the root agent. '
                         'Omitted names default to agent-1, agent-2, and so on.'
+                    ),
+                },
+                'fork': {
+                    'type': 'boolean',
+                    'description': (
+                        'Optional. When true, start a read-only forked subagent that inherits '
+                        'this conversation prefix (reusing prompt cache when warm) instead of '
+                        'starting blank. Cannot edit files or spawn further subagents.'
                     ),
                 },
                 'preset': {
@@ -1276,6 +1301,87 @@ NEKOPOWER_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
             },
             'required': ['title', 'content', 'category', 'confidence'],
+        },
+    },
+    'monitor': {
+        'name': 'monitor',
+        'description': (
+            'Start a streaming line-oriented background monitor command whose stdout/stderr lines '
+            'are batched (200ms) and pushed to you automatically as monitor notices — use this '
+            'instead of polling with `sleep` or repeated `job_output` calls when watching logs, '
+            'dev servers, build stages, or external state changes. Silence is NOT success: make '
+            'sure your filter emits both success milestones and failure/error lines, and inspect '
+            'the exit notice when the process stops. High-volume output is rate-limited and '
+            'automatically stopped after 30s of sustained congestion, so filter tightly (e.g. '
+            '`grep --line-buffered` or `Select-String`). Stop a running monitor with `job_kill`.'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'description': {
+                    'type': 'string',
+                    'description': 'Short active-voice description of what this monitor watches (shown in UI).',
+                },
+                'command': {
+                    'type': 'string',
+                    'description': 'Shell command whose matching stdout/stderr lines trigger monitor events.',
+                },
+                'timeout_ms': {
+                    'type': 'integer',
+                    'description': (
+                        'Optional timeout in milliseconds (1000..3600000; default 300000). '
+                        'Ignored when persistent is true unless explicitly set.'
+                    ),
+                },
+                'persistent': {
+                    'type': 'boolean',
+                    'description': 'When true, keep watching until the process exits or you call job_kill.',
+                },
+                'workdir': {
+                    'type': 'string',
+                    'description': 'Working directory for the monitor command; defaults to session workdir.',
+                },
+            },
+            'required': ['description', 'command'],
+        },
+    },
+    'enter_plan_mode': {
+        'name': 'enter_plan_mode',
+        'description': (
+            'Enter interactive Plan mode for complex, multi-file, or high-impact work where '
+            'design alignment matters before editing. While plan mode is active, all mutating '
+            'tools (writes/edits outside the session plan file, shell commands, monitors, and '
+            'mutating capabilities) are locked at the permission layer. Explore read-only, write '
+            'your concrete plan into the reported plan file, and call `exit_plan_mode` for user '
+            'approval. Only available during a direct human turn.'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'reason': {
+                    'type': 'string',
+                    'description': 'Optional one-line summary of why planning is warranted.',
+                },
+            },
+        },
+    },
+    'exit_plan_mode': {
+        'name': 'exit_plan_mode',
+        'description': (
+            'Submit the session plan file you wrote during plan mode to the user for approval. '
+            'Never ask whether a plan looks good via plain text or `ask_user_question` — always '
+            'call this tool. If approved, the write lock lifts (and exploration history may be '
+            'cleared if the user chose that option); if revisions are requested, plan mode stays '
+            'active so you can refine the plan file and resubmit.'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'summary': {
+                    'type': 'string',
+                    'description': 'Optional concise summary of the plan shown on the approval card.',
+                },
+            },
         },
     },
     'report': {

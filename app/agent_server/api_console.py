@@ -1060,6 +1060,47 @@ def build_console_router(
             raise _refuse(409, "not_taken")
         return {"success": True}
 
+    @router.post("/commissions/{commission_id}/redirect")
+    async def redirect_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Soft-interrupt a working task agent and redirect it in the same hot session (LOOP-16)."""
+        body = payload or {}
+        text = text_of(body, "text", required=True)
+        if not text.strip():
+            raise _refuse(400, "bad_text", field="text")
+        spare = body.get("spare_background_jobs")
+        if spare is not None and not isinstance(spare, bool):
+            raise _refuse(400, "bad_option", field="spare_background_jobs")
+        host = await get_host()
+        if not await host.redirect(
+            commission_id, text, spare_background_jobs=True if spare is None else spare
+        ):
+            raise _refuse(409, "not_taken")
+        return {"success": True}
+
+    @router.post("/commissions/{commission_id}/ask_ephemeral")
+    async def ask_ephemeral_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run a zero-tool, non-persisted one-shot side-question on an active session (LOOP-19/20)."""
+        body = payload or {}
+        question = text_of(body, "question", required=True)
+        if not question.strip():
+            raise _refuse(400, "bad_text", field="question")
+        raw_timeout = body.get("timeout")
+        timeout = 30.0
+        if raw_timeout is not None:
+            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)) or not math.isfinite(raw_timeout):
+                raise _refuse(400, "bad_number", field="timeout")
+            timeout = max(1.0, min(60.0, float(raw_timeout)))
+        host = await get_host()
+        try:
+            answer = await host.ask_ephemeral(commission_id, question, timeout=timeout)
+        except LookupError:
+            raise _refuse(409, "not_active") from None
+        except ValueError:
+            raise _refuse(400, "bad_text", field="question") from None
+        except RuntimeError as exc:
+            raise _refuse(409, "unsupported", message=str(exc)) from None
+        return {"success": True, **answer}
+
     @router.post("/commissions/{commission_id}/answer")
     async def answer_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Give the user's answer to a task agent that waits for one: ``choice`` for a question with options, else ``text``.
@@ -1566,6 +1607,15 @@ def build_console_router(
         if usage is None:
             raise _refuse(404, "no_familiar")
         return {"success": True, **usage}
+
+    @router.get("/sessions/{session_id}/context")
+    async def get_session_context(session_id: str) -> dict[str, Any]:
+        """Return a 6-part context token diagnostic breakdown for ``session_id`` (LOOP-26)."""
+        host = await get_host()
+        breakdown = await host.session_context(session_id)
+        if breakdown is None:
+            raise _refuse(404, "no_session")
+        return {"success": True, "context": breakdown}
 
     # -- the commissions ----------------------------------------------------
 

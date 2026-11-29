@@ -39,6 +39,7 @@ identity paragraphs.)
 from __future__ import annotations
 
 import re
+import secrets
 from collections.abc import Collection
 
 from config.prompts import prompts_nekopower as texts
@@ -47,6 +48,25 @@ _PLATFORM_NAMES = {"win32": "Windows", "darwin": "macOS", "linux": "Linux"}
 _BOUNDARY_ESCAPE_RE = re.compile(r"(\\*)(" + re.escape(texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY) + r")")
 _BOUNDARY_SPLIT_RE = re.compile(r"(?<!\\)" + re.escape(texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY))
 _BOUNDARY_UNESCAPE_RE = re.compile(r"\\+(?=" + re.escape(texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY) + r")")
+
+
+def wrap_system_reminder(body: str, tag: str = "system-reminder") -> str:
+    """Wrap runtime guidance in an XML-like tag while escaping any closing tag inside ``body``."""
+    safe = texts.escape_closing_tag(body, tag)
+    return f"<{tag}>\n{safe}\n</{tag}>"
+
+
+def frame_untrusted_notification(kind: str, preamble: str, body: str) -> str:
+    """Frame untrusted process output with a random nonce fence and 4-space indentation.
+
+    Keeping this helper in ``nekopower.runtime`` preserves strict runtime/host
+    layering while preventing background stdout/stderr from spoofing user input
+    or breaking out of system notification blocks.
+    """
+    nonce = secrets.token_hex(8)
+    tag = f"{kind}-{nonce}"
+    indented = "\n".join(f"    {line}" if line else "" for line in body.splitlines())
+    return f"{preamble}\n<<<BEGIN {tag}>>>\n{indented}\n<<<END {tag}>>>"
 
 
 def _tool_paragraph(name: str, text: str, offered: Collection[str]) -> str:

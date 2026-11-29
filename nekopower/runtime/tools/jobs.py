@@ -448,16 +448,31 @@ def build_job_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> lis
         handoff = JOB_HANDOFF.get()
         if handoff is not None:
             jobs = [job for job in jobs if job.origin in handoff.visible_origins]
-        if not jobs:
-            return "(no background jobs)"
-        return "\n".join(
+        rows = [
             f"{job.id} [{job.kind}] {job.status} — {bounded_label(job.label)}" for job in jobs
-        )
+        ]
+        if ctx.monitors is not None:
+            for mon in ctx.monitors.all_monitors():
+                rows.append(
+                    f"{mon.id} [monitor:{mon.kind}] {mon.status} — {bounded_label(mon.description)}"
+                )
+        if not rows:
+            return "(no background jobs)"
+        return "\n".join(rows)
 
     async def job_kill(args: dict[str, Any], call: ToolCallInfo) -> str:
         del call
-        job = registry.get(job_id_of(args))
+        target_id = job_id_of(args)
         reason = args.get("reason")
+        if ctx.monitors is not None:
+            mon = ctx.monitors.get(target_id)
+            if mon is not None:
+                if mon.active:
+                    ctx.monitors.kill(mon, str(reason) if reason else None, suppress_notice=True)
+                    return f"requested cancellation of monitor {mon.id}"
+                detail = f", {mon.detail}" if mon.detail else ""
+                return f"monitor {mon.id} had already finished [status: {mon.status}{detail}]"
+        job = registry.get(target_id)
         if job.active:
             # The model's own kill is its delivery of the outcome.
             job.notice_suppressed = True

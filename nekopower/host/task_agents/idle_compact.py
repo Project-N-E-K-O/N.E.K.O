@@ -81,8 +81,9 @@ class IdleCompactMixin:
     async def _idle_after(self, session_id: str) -> float:
         """Return how long a session is idle before it is summed up, in seconds.
 
-        What the user set for the model the session is sent to, else the
-        setting (``ModelCapabilityStore.idle_compact_after``).
+        Prefers explicit user settings, then self-learned or provider-prior
+        prompt-cache TTL scheduling (``ModelCapabilityStore.cache_ttl_info``),
+        falling back to ``TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS``.
         """
         from config.nekopower_settings import TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS
 
@@ -90,14 +91,53 @@ class IdleCompactMixin:
             try:
                 config = await self._idle_model(session_id)
                 if config is not None:
+                    ttl_info = await self._model_capabilities.cache_ttl_info(
+                        config.get("base_url"), config.get("model")
+                    )
+                    if ttl_info.get("source") in ("user", "learned", "anthropic_prior"):
+                        return float(ttl_info["idle_after"])
                     return float(
-                        await self._model_capabilities.idle_compact_after(config.get("base_url"), config.get("model"))
+                        await self._model_capabilities.idle_compact_after(
+                            config.get("base_url"), config.get("model")
+                        )
                     )
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - not knowing is the same as nothing set
                 logger.warning("looking up how long a session is idle before it is summed up failed", exc_info=True)
         return float(TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS)
+
+    async def _idle_cache_gate(
+        self, config: dict[str, Any] | None
+    ) -> tuple[bool, bool, float | None]:
+        """Return ``(allowed, use_sidecar, estimated_ttl)`` for idle compaction.
+
+        When ``TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE`` is enabled and the user
+        did not explicitly configure ``idle_compact_after`` for the model,
+        endpoints without observed prompt caching (``cache_read > 0`` or
+        ``cache_write > 0``) skip idle pre-compaction entirely. Endpoints with
+        observed prompt caching write a non-destructive ``precompact.json``
+        sidecar so early returns still hit warm cache.
+        """
+        from config.nekopower_settings import (
+            TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS,
+            TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE,
+        )
+
+        if self._model_capabilities is None or not config or not config.get("model"):
+            return (not TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE), False, None
+        info = await self._model_capabilities.cache_ttl_info(config.get("base_url"), config.get("model"))
+        supported = info.get("cache_supported")
+        source = info.get("source")
+        est_ttl = float(info.get("estimated_ttl") or TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS)
+        if supported is True:
+            return True, True, est_ttl
+        if source == "user":
+            # User explicitly configured a timer for this model: honor it directly.
+            return True, False, None
+        if TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE:
+            return False, False, None
+        return True, False, None
 
     async def _idle_compact_wanted(self, session_id: str) -> bool:
         """Return whether the user has idle sessions of the model a session is sent to summed up (``idle_compact_on``).
@@ -436,6 +476,13 @@ class IdleCompactMixin:
             ):
                 # Asked of the model it would go to, the one compared above.
                 return False
+            cache_allowed, use_sidecar, est_ttl = await self._idle_cache_gate(config)
+            if not cache_allowed:
+                logger.debug(
+                    "skipping idle compaction for session %s: prompt caching not observed for model",
+                    session_id,
+                )
+                return False
             now = self._ledger._clock()
             kept = await self._ledger.get_session(session_id)
             # A session that has ended is not summed up, whatever else is so.
@@ -533,7 +580,11 @@ class IdleCompactMixin:
                             # of a model, though the request was paid for.
                             return
                         asked = True
-                        await runtime.compact(session_id)
+                        if use_sidecar:
+                            expires_at = kept.last_active_at + (est_ttl or float(after))
+                            await runtime.compact(session_id, sidecar=True, expires_at=expires_at)
+                        else:
+                            await runtime.compact(session_id)
                     elif kind == "usage":
                         await self._note_usage(session_id, None, event)
                     elif kind == "compacted":

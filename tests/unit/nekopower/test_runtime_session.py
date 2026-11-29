@@ -143,7 +143,8 @@ async def test_steer_reaches_the_model_before_its_next_request(tmp_path: Path) -
         second = llm.requests[1]
         # Order: ... assistant tool call, its result, then the steered text.
         assert _roles(second)[-3:] == ["assistant", "tool", "user"]
-        assert second[-1]["content"] == "Also check the tests."
+        assert second[-1]["content"].startswith("Also check the tests.")
+        assert "<system-reminder>" in second[-1]["content"]
         assert len(llm.requests) == 2
         # Each text it was given is told of once, by its number, when it is in the
         # conversation and on the disk: the steered one after what the request under way put out.

@@ -326,7 +326,7 @@ async def test_a_scout_cannot_write_run_commands_or_call_capabilities(hosts, tmp
     session = await host.ledger.get_session(sub.session_id)
     assert (session.kind, session.preset, session.parent_id) == ("child", "scout", receipt.commission_id)
     assert sorted(team.child_spec.disabled_tools) == sorted(
-        {*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "capability_call", "note_lesson"}
+        {*CHILD_WITHHELD, "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson"}
     )
     # Its token for the gateway finds capabilities and calls none; its lead's calls.
     assert (sub.id, True) in issued and (receipt.commission_id, False) in issued

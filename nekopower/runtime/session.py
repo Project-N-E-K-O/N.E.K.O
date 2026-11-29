@@ -71,7 +71,7 @@ from nekopower.runtime.context import (
     kind_of,
     output_allowance,
 )
-from nekopower.runtime.guards import GoalRound, RepeatToolGuard, next_goal_round
+from nekopower.runtime.guards import GoalNoProgressGuard, GoalRound, RepeatToolGuard, next_goal_round
 from nekopower.runtime.host import HostBridge
 from nekopower.runtime.loop.events import (
     AgentEvent,
@@ -119,14 +119,24 @@ from nekopower.runtime.loop.turns import AgentTurnContext, AgentTurnDecision
 from nekopower.runtime.model import (
     WIRE_TEXT_PART_MAX_TOKENS,
     ContextOverflowError,
+    ErrorKind,
     LLMClientProvider,
     ModelRequestError,
     RequestRefusedError,
+    classify_model_error,
     parse_combined_overflow,
     window_from_overflow,
 )
 from nekopower.runtime.permissions import make_permission_hook
-from nekopower.runtime.prompt import build_system_prompt
+from nekopower.runtime.precompact import (
+    PrecompactSidecar,
+    apply_precompact_to_rows,
+    clear_precompact,
+    read_precompact,
+    sidecar_is_warm_early_return,
+    write_precompact,
+)
+from nekopower.runtime.prompt import build_system_prompt, wrap_system_reminder
 from nekopower.runtime.snapshot import (
     REASON_COMPACTED,
     REASON_MOVED,
@@ -148,7 +158,7 @@ from nekopower.runtime.tools.base import (
     define_tool,
     resolve_path,
 )
-from nekopower.runtime.tools.goal import GOAL_NAMESPACE, GoalState
+from nekopower.runtime.tools.goal import GOAL_NAMESPACE, GoalState, evaluate_goal_stop
 from nekopower.runtime.tools.jobs import (
     NOTICE_INLINE_BYTES,
     Job,
@@ -158,6 +168,8 @@ from nekopower.runtime.tools.jobs import (
     completion_notice,
     preview_completion_notice,
 )
+from nekopower.runtime.tools.monitor import MonitorRegistry
+from nekopower.runtime.tools.plan import PLAN_FILENAME, PLAN_NAMESPACE, PlanState, read_plan_for_reinject
 from nekopower.runtime.tools.todo import TodoState
 
 logger = logging.getLogger(__name__)
@@ -533,6 +545,7 @@ class TaskAgentSession(SessionInbox):
         self._not_human: list[AgentMessage] = []
         self._closing = False
         self._abort_requested = False
+        self._abort_keep_queue = False
         # True while what runs is the summing up asked for by ``compact``.
         self._compacting = False
         self._run_task: asyncio.Task[None] | None = None
@@ -543,6 +556,7 @@ class TaskAgentSession(SessionInbox):
         self._last_assistant: AssistantMessage | None = None
         self._context_due = True
         self._context_injected_at = 0.0
+        self._last_runtime_snapshot: tuple[Any, ...] | None = None
         self._output_nudges = 0
         self._empty_nudges = 0
         self._invalid_tool_nudges = 0
@@ -559,6 +573,22 @@ class TaskAgentSession(SessionInbox):
         self._consecutive_image_count = 0
         self._reply_language_hint: str | None = None
         self._repeat = RepeatToolGuard()
+        self._goal_no_progress = GoalNoProgressGuard()
+        self._goal_idle_wrapup_rounds = 0
+        self._closed_goal_info: tuple[str, str] | None = None
+        self._goal_sentinel_due = False
+        self._last_error_kind: ErrorKind | None = None
+        self._ephemeral_tasks: dict[str, tuple[asyncio.Task[None], SimpleCancellationToken]] = {}
+        self._precompute_task: asyncio.Task[None] | None = None
+        self._precompact_sidecar: PrecompactSidecar | None = None
+        self._precompact_checked = False
+        self._pending_redirect: tuple[str, bool] | None = None
+        self._pending_budget_resumed = False
+        self._consecutive_poll_turns = 0
+        self._round_tool_calls = 0
+        self._round_tool_errors = 0
+        self._round_error_sigs: list[str] = []
+        self._tool_context: ToolContext | None = None
         self._system = ""
         # Every tool a call can be carried out by: those there are now, and a
         # stand-in for each the session was opened with that is not.
@@ -619,6 +649,8 @@ class TaskAgentSession(SessionInbox):
         self.transcript: Transcript
         self.context: ContextManager
         self.jobs: JobRegistry
+        self.monitors: MonitorRegistry
+        self.plan: PlanState
         self.todos: TodoState
         self.goals: GoalState
 
@@ -669,7 +701,9 @@ class TaskAgentSession(SessionInbox):
             max_rounds=spec.limits.goal_max_rounds,
             on_change=self._save_goal,
         )
+        self.plan = PlanState(session_dir / PLAN_FILENAME, on_change=self._save_plan)
         self.jobs = JobRegistry(self._job_finished)
+        self.monitors = MonitorRegistry(self.deliver_notice)
         spill = SpillStore(session_dir / OUTPUTS_DIRECTORY)
         tool_context = ToolContext(
             session_id=self.session_id,
@@ -685,7 +719,13 @@ class TaskAgentSession(SessionInbox):
             goals=self.goals,
             emit_report=self._emit_report,
             top_level=spec.top_level,
+            session_dir=session_dir,
+            plan=self.plan,
+            monitors=self.monitors,
+            clear_for_plan=self._clear_for_plan,
+            goal_evidence=self._goal_evidence_excerpt,
         )
+        self._tool_context = tool_context
         self._file_state = tool_context.file_state
         # A session made from another by copying what was said in it
         # (``fork.py``) reads the tool output that one kept where it is:
@@ -747,13 +787,15 @@ class TaskAgentSession(SessionInbox):
         builtins = build_tools(tool_context, disabled=spec.disabled_tools)
         executors = [
             managed_tool(tool, scoped_host, self.session_id, workdir, tuple(readable), self.jobs,  # type: ignore[arg-type]
-                         spill=spill, cap=lambda *args: self.context.cap_tool_result(*args)) for tool in builtins
+                         spill=spill, cap=lambda *args: self.context.cap_tool_result(*args),
+                         plan_state=self.plan) for tool in builtins
         ]
         self._managed_tools = {wrapped.name for original, wrapped in zip(builtins, executors) if wrapped is not original}
         executors = [
             _bind_read_call_id(tool) if tool.name == "read" and tool.name in self._managed_tools else tool
             for tool in executors
         ]
+        gateway_tool_names: frozenset[str] = frozenset()
         if spec.gateway is not None:
             # Capabilities the host serves (plugin entries, MCP tools) join the
             # built-in tools. The host decides permissions for them itself.
@@ -768,6 +810,7 @@ class TaskAgentSession(SessionInbox):
                 )
             except GatewayError as exc:
                 raise SessionError(f"the capability gateway cannot be reached: {exc}") from exc
+            gateway_tool_names = frozenset(tool.name for tool in gateway_tools)
             self._commission_tools = [tool for tool in gateway_tools if tool.name in self._gateway.commission_tools]
             self._wanted_device_groups = tuple(sorted(set(self._gateway.device_groups.values())))
             self._unanswered_device_groups = self._wanted_device_groups
@@ -843,7 +886,10 @@ class TaskAgentSession(SessionInbox):
             # Those the session was opened without, and any other
             # the model is told of that is not there now. (Never
             # one that is there after all.)
-            withheld=((frozenset(spec.disabled_tools) | {tool.name for tool in self._tools}) - there) | self._managed_tools,
+            withheld=(frozenset(spec.disabled_tools) | {tool.name for tool in self._tools}) - there,
+            managed=self._managed_tools,
+            plan_state=self.plan,
+            gateway_tools=gateway_tool_names,
         )
 
         async def _before_tool_call(call: ToolCall) -> tuple[bool, str | None]:
@@ -1041,16 +1087,21 @@ class TaskAgentSession(SessionInbox):
                 self.todos.restore(custom.data.get("items"))
             elif custom.namespace == GOAL_NAMESPACE:
                 self.goals.restore(custom.data)
+            elif custom.namespace == PLAN_NAMESPACE:
+                self.plan.restore(custom.data)
             elif custom.namespace == COMMISSION_NAMESPACE:
                 # The last one counts: the commission the session was on.
                 entry_id = custom.data.get("entry_id")
                 self._opening_entry_id = entry_id if isinstance(entry_id, str) and entry_id else None
             elif custom.namespace == fork.FORK_NAMESPACE:
                 # Everything before this was said in another session, and
-                # copied: its to-do list and its goal were that one's. (The
+                # copied: its to-do list, plan, and goal were that one's. (The
                 # entries after it are this session's own.)
                 self.todos.restore(None)
                 self.goals.restore(None)
+                self.plan.clear()
+        if self.goals.current is not None and self.goals.current.phase in ("complete", "blocked"):
+            self._closed_goal_info = (self.goals.current.phase, self.goals.current.objective)
         self._compactions = len(state.compaction_entries)
         self._recorder.last_id = state.active_leaf_id
         replies = [message for message in self.harness.message_list if isinstance(message, AssistantMessage)]
@@ -1111,7 +1162,16 @@ class TaskAgentSession(SessionInbox):
         self._recorder.link(CustomEntry(namespace=TODO_NAMESPACE, data={"items": self.todos.items}))
 
     def _save_goal(self) -> None:
+        goal = self.goals.current
+        if goal is not None and goal.phase in ("complete", "blocked"):
+            self._closed_goal_info = (goal.phase, goal.objective)
+        elif goal is not None and goal.phase == "active":
+            self._closed_goal_info = None
+            self._goal_sentinel_due = False
         self._recorder.link(CustomEntry(namespace=GOAL_NAMESPACE, data=self.goals.to_json()))
+
+    def _save_plan(self) -> None:
+        self._recorder.link(CustomEntry(namespace=PLAN_NAMESPACE, data=self.plan.to_json()))
 
     def _record(self, message: AgentMessage, *, saved: Callable[[], None] | None = None) -> None:
         """Append one message to the transcript and register it; ``saved`` is called once it is in the file."""
@@ -1230,6 +1290,14 @@ class TaskAgentSession(SessionInbox):
                 self._empty_nudges = 0
                 self._invalid_tool_nudges = 0
                 self._recovery_nudges = 0
+                self._goal_no_progress.reset()
+                self._goal_idle_wrapup_rounds = 0
+                # Paused goal resumes only on real direct human input (MULTI-13).
+                if self.goals.current is not None and self.goals.current.phase == "paused":
+                    try:
+                        self.goals.resume(self.goals.current)
+                    except ToolError:
+                        pass
                 gateway = self._gateway
                 if opening:
                     lang_match = _REPLY_LANGUAGE_RE.search(message.text)
@@ -1306,12 +1374,14 @@ class TaskAgentSession(SessionInbox):
                         output=usage.output,
                         cache_read=usage.cache_read,
                         cache_write=usage.cache_write,
+                        cache_write_1h=usage.cache_write_1h,
                         reasoning=usage.reasoning,
                         total_tokens=usage.total_tokens,
                         context_tokens=prompt_tokens + usage.output,
                         context_window=self._window,
                     )
                 )
+                self._maybe_schedule_active_precompute(prompt_tokens)
 
     # ------------------------------------------------------------------
     # Model provider (the harness calls this for every model request)
@@ -1361,6 +1431,7 @@ class TaskAgentSession(SessionInbox):
                 yield AssistantErrorEvent(reason="aborted", error=stopped)
                 return
             await self._refresh_device_tools()
+            await self._consume_or_discard_idle_precompact()
             await self._spill_oversized_user_messages()
             await self._cap_parallel_tool_batch()
             self._inject_runtime_context()
@@ -1498,6 +1569,7 @@ class TaskAgentSession(SessionInbox):
                         # Not long enough to be about length, or refused again
                         # after it was made shorter: reported as it came.
                         logger.warning("model request failed: %s", exc)
+                        self._last_error_kind = getattr(self._model, "last_error_kind", None) or classify_model_error(exc)
                         failure = AssistantMessage(model=model, stop_reason="error", error_message=str(exc))
                         yield AssistantErrorEvent(reason="error", error=failure)
                         return
@@ -1536,6 +1608,7 @@ class TaskAgentSession(SessionInbox):
                     request_max_output = None
                     self._learn_window(str(exc), sent)
                     if retried:
+                        self._last_error_kind = "context_overflow"
                         failure = AssistantMessage(
                             model=model,
                             stop_reason="error",
@@ -1575,6 +1648,15 @@ class TaskAgentSession(SessionInbox):
         A host that cannot answer does not hold the work up.
         """
         if "budget" not in self._host.capabilities:
+            if self._pending_budget_resumed:
+                self._pending_budget_resumed = False
+                resumed_msg = CustomMessage(
+                    custom_type="notice:usage_resumed",
+                    content=texts.USAGE_BUDGET_RESUMED_NOTICE,
+                    display=False,
+                )
+                self.harness.message_list.append(resumed_msg)
+                self._record(resumed_msg)
             return False
         asking = asyncio.ensure_future(self._host.call(self.session_id, "budget", {}))
         try:
@@ -1603,11 +1685,22 @@ class TaskAgentSession(SessionInbox):
             # follows says so itself.
             return False
         notice = verdict.get("notice")
+        stop = bool(verdict.get("stop"))
         if isinstance(notice, str) and notice.strip():
+            self._pending_budget_resumed = False
             message = CustomMessage(custom_type="notice:usage", content=notice, display=False)
             self.harness.message_list.append(message)
             self._record(message)
-        return bool(verdict.get("stop"))
+        elif not stop and self._pending_budget_resumed:
+            self._pending_budget_resumed = False
+            resumed_msg = CustomMessage(
+                custom_type="notice:usage_resumed",
+                content=texts.USAGE_BUDGET_RESUMED_NOTICE,
+                display=False,
+            )
+            self.harness.message_list.append(resumed_msg)
+            self._record(resumed_msg)
+        return stop
 
     async def _spill_oversized_user_messages(self) -> None:
         """Spill any oversized human text message to disk with a head/tail preview and anti-guess notice."""
@@ -1709,6 +1802,129 @@ class TaskAgentSession(SessionInbox):
         scored.sort(key=lambda item: item[0], reverse=True)
         return "\n".join(line for _, line in scored[:limit]) or "- (no items)"
 
+    def _cancel_precompute(self) -> None:
+        task, self._precompute_task = self._precompute_task, None
+        if task is not None and not task.done():
+            task.cancel()
+
+    def _maybe_schedule_active_precompute(self, prompt_tokens: int) -> None:
+        """Start an asynchronous precomputed summary sidecar at 80% of the compaction threshold."""
+        from config.nekopower_settings import TASK_AGENT_PRECOMPUTE_COMPACT_RATIO
+
+        if (
+            self._closing
+            or self._compacting
+            or self.spec.idle_compaction
+            or self._compaction_breaker_tripped
+            or self._precompute_task is not None
+        ):
+            return
+        threshold = self.context.policy.threshold
+        trigger = int(threshold * TASK_AGENT_PRECOMPUTE_COMPACT_RATIO)
+        if trigger <= 0 or not (trigger <= prompt_tokens < threshold):
+            return
+        rows = self.transcript.rows()
+        if not rows:
+            return
+        if (
+            self._precompact_sidecar is not None
+            and self._precompact_sidecar.source == "active"
+            and self._precompact_sidecar.tail_entry_id == rows[-1].entry_id
+        ):
+            return
+        task = asyncio.ensure_future(self._run_precompute_sidecar())
+        self._precompute_task = task
+        task.add_done_callback(lambda done: self._on_precompute_done(done))
+
+    def _on_precompute_done(self, task: "asyncio.Task[None]") -> None:
+        if self._precompute_task is task:
+            self._precompute_task = None
+        if not task.cancelled():
+            exc = task.exception()
+            if exc is not None:
+                logger.debug("session %s: background precompute sidecar failed: %s", self.session_id, exc)
+
+    async def _run_precompute_sidecar(self) -> None:
+        rows = self.transcript.rows()
+        if not rows:
+            return
+        tokens_before = await self._size()
+        pinned = self._pinned()
+        computed = await self.context.precompute(rows, tokens_before, pinned=pinned)
+        if computed is None or self._closing or self._abort_requested:
+            return
+        stored_summary, replaced_ids, anchor_id, tail_id, _usage, complete = computed
+        sidecar = PrecompactSidecar(
+            source="active",
+            model=self.spec.model.model,
+            created_at=time.time(),
+            expires_at=None,
+            anchor_entry_id=anchor_id,
+            tail_entry_id=tail_id,
+            replaced_entry_ids=replaced_ids,
+            stored_summary=stored_summary,
+            tokens_before=tokens_before,
+            complete=complete,
+        )
+        await asyncio.to_thread(write_precompact, self._session_dir, sidecar)
+        self._precompact_sidecar = sidecar
+
+    async def _clear_sidecar(self) -> None:
+        self._precompact_sidecar = None
+        await asyncio.to_thread(clear_precompact, self._session_dir)
+
+    async def _try_apply_sidecar(self, sidecar: PrecompactSidecar) -> bool:
+        """Apply a valid precomputed sidecar onto the live transcript without calling the LLM."""
+        if sidecar.model and sidecar.model != self.spec.model.model:
+            await self._clear_sidecar()
+            return False
+        rows = self.transcript.rows()
+        tokens_before = await self._size()
+        compaction = apply_precompact_to_rows(
+            sidecar,
+            rows,
+            current_model=self.spec.model.model,
+            new_entry_id=new_entry_id,
+            tokens_before=tokens_before,
+        )
+        if compaction is None:
+            await self._clear_sidecar()
+            return False
+        self.transcript.rewrite(compaction.rows)
+        self.context.invalidate()
+        self._persist_compaction(compaction)
+        await self._clear_sidecar()
+        return True
+
+    async def _consume_or_discard_idle_precompact(self) -> None:
+        """Consume a cold idle sidecar (<0.2s) or discard it on warm early return."""
+        if self.spec.idle_compaction:
+            return
+        if not self._precompact_checked:
+            self._precompact_checked = True
+            if self._precompact_sidecar is None:
+                self._precompact_sidecar = await asyncio.to_thread(read_precompact, self._session_dir)
+        sidecar = self._precompact_sidecar
+        if sidecar is None or sidecar.source != "idle":
+            return
+        if sidecar.model and sidecar.model != self.spec.model.model:
+            await self._clear_sidecar()
+            return
+        if sidecar_is_warm_early_return(sidecar, now=time.time()):
+            # User returned while prompt cache is still warm: discard sidecar to keep hot prefix.
+            logger.info(
+                "session %s: discarding warm idle precompact sidecar on early return",
+                self.session_id,
+            )
+            await self._clear_sidecar()
+            return
+        # Cache has expired (cold return): apply precomputed summary in <0.2s.
+        if await self._try_apply_sidecar(sidecar):
+            logger.info(
+                "session %s: consumed idle precompact sidecar on cold return",
+                self.session_id,
+            )
+
     async def _fit(
         self,
         *,
@@ -1729,6 +1945,21 @@ class TaskAgentSession(SessionInbox):
         )
         if allow_overflow_once:
             self._breaker_overflow_compaction_used = True
+        # Consume a ready active-run precomputed sidecar before invoking a blocking summary call.
+        if (
+            not self._compacting
+            and (self._compacting or not self._compaction_breaker_tripped or allow_overflow_once)
+            and self._precompact_sidecar is not None
+            and self._precompact_sidecar.source == "active"
+        ):
+            need_compact = force or (await self._size() + reserve_tokens >= self.context.policy.threshold)
+            if need_compact:
+                self._cancel_precompute()
+                if await self._try_apply_sidecar(self._precompact_sidecar):
+                    if not force and (await self._size() + reserve_tokens < self.context.policy.threshold):
+                        if self._compactions > before:
+                            self._note_fit_compacted(had_prior_compaction=before > 0)
+                        return
         try:
             await self.context.fit(
                 self.transcript,
@@ -1743,6 +1974,7 @@ class TaskAgentSession(SessionInbox):
             )
         finally:
             if self._compactions > before:
+                self._cancel_precompute()
                 self._note_fit_compacted(had_prior_compaction=before > 0)
 
     def _note_fit_compacted(self, *, had_prior_compaction: bool) -> None:
@@ -1899,9 +2131,37 @@ class TaskAgentSession(SessionInbox):
                 filter_supported=refreshed.get("reread_filter_supported") is True,
                 managed_host=managed_host,
             )
+            # COMPACT-08: re-inject previously loaded lazy built-in groups & discovered
+            # MCP/plugin capability signatures returned by the host gateway.
+            recovered_caps = refreshed.get("recovered_capabilities")
+            if isinstance(recovered_caps, str) and recovered_caps.strip():
+                cap_msg = CustomMessage(
+                    custom_type="notice:compaction_capabilities",
+                    content=recovered_caps,
+                    display=False,
+                )
+                self.harness.message_list.append(cap_msg)
+                self._record(cap_msg)
+                self.context.invalidate()
+            # MULTI-08: re-inject active or approved plan.md across compaction boundaries.
+            plan_notice = await read_plan_for_reinject(self.plan)
+            if plan_notice:
+                plan_msg = CustomMessage(
+                    custom_type="notice:plan",
+                    content=plan_notice,
+                    display=False,
+                )
+                self.harness.message_list.append(plan_msg)
+                self._record(plan_msg)
+                self.context.invalidate()
         # Re-arm runtime context so todos, running jobs, active goal, and reply
         # language are re-injected on the next turn after compaction.
         self._context_due = True
+        self._last_runtime_snapshot = None
+        if self._closed_goal_info is not None and (
+            self.goals.current is None or self.goals.current.phase in ("complete", "blocked")
+        ):
+            self._goal_sentinel_due = True
         self._last_image_hash = None
         self._consecutive_image_count = 0
         self._turns_since_todo_nudge = 0
@@ -2275,6 +2535,7 @@ class TaskAgentSession(SessionInbox):
                     output=usage.output,
                     cache_read=usage.cache_read,
                     cache_write=usage.cache_write,
+                    cache_write_1h=usage.cache_write_1h,
                     reasoning=usage.reasoning,
                     total_tokens=usage.total_tokens,
                     context_window=self._window,
@@ -2283,31 +2544,146 @@ class TaskAgentSession(SessionInbox):
             )
 
     def _inject_runtime_context(self) -> None:
-        """Append the time, active goal, reply language, running jobs and open todos as a message when due."""
+        """Append full runtime context on start/compaction or compact diffs mid-run."""
         loop_time = asyncio.get_running_loop().time()
-        if not self._context_due and (
-            loop_time - self._context_injected_at < RUNTIME_CONTEXT_INTERVAL_SECONDS
-        ):
-            return
-        now = self._clock()
+        time_due = (loop_time - self._context_injected_at) >= RUNTIME_CONTEXT_INTERVAL_SECONDS
+        running_jobs = [
+            f"{job.id} ({job.kind}: {bounded_label(job.label)})"
+            for job in self.jobs.running()
+            if not job.origin
+        ]
+        running_jobs.extend(
+            f"{mon.id} (monitor: {bounded_label(mon.description)})"
+            for mon in self.monitors.active_monitors()
+        )
+        open_todos = [(item["status"], item["content"]) for item in self.todos.open_items()]
         goal = self.goals.current
         active_goal = (
             f"{goal.objective} (round {goal.rounds_started}/{goal.max_goal_rounds})"
             if goal is not None and goal.phase == "active"
             else None
         )
-        text = texts.runtime_context_notice(
-            f"{now.strftime('%Y-%m-%d %H:%M %z')} ({now.strftime('%A')})",
-            [f"{job.id} ({job.kind}: {bounded_label(job.label)})" for job in self.jobs.running() if not job.origin],
-            [(item["status"], item["content"]) for item in self.todos.open_items()],
-            active_goal=active_goal,
-            reply_language=self._reply_language_hint,
+        plan_status = self.plan.status_summary()
+        sentinel = (
+            texts.goal_ended_sentinel(self._closed_goal_info[0], self._closed_goal_info[1])
+            if (self._closed_goal_info is not None and active_goal is None and self._goal_sentinel_due)
+            else None
         )
+        jobs_key = tuple(running_jobs)
+        snapshot = (jobs_key, plan_status, active_goal, self._reply_language_hint)
+
+        if self._context_due or self._last_runtime_snapshot is None:
+            now = self._clock()
+            text = texts.runtime_context_notice(
+                f"{now.strftime('%Y-%m-%d %H:%M %z')} ({now.strftime('%A')})",
+                running_jobs,
+                open_todos,
+                active_goal=active_goal,
+                reply_language=self._reply_language_hint,
+                model_name=self.spec.model.model,
+                plan_status=plan_status,
+                goal_ended_sentinel=sentinel,
+            )
+            self._goal_sentinel_due = False
+        else:
+            prev_jobs, prev_plan, prev_goal, prev_lang = self._last_runtime_snapshot
+            jobs_changed = jobs_key != prev_jobs
+            plan_changed = plan_status != prev_plan
+            goal_changed = active_goal != prev_goal
+            lang_changed = self._reply_language_hint != prev_lang
+            if not (time_due or jobs_changed or plan_changed or goal_changed or lang_changed or sentinel):
+                return
+            now = self._clock()
+            text = texts.runtime_context_notice(
+                f"{now.strftime('%Y-%m-%d %H:%M %z')} ({now.strftime('%A')})" if time_due else None,
+                running_jobs if jobs_changed else None,
+                open_todos if time_due else None,
+                active_goal=active_goal if (goal_changed or time_due) else None,
+                reply_language=self._reply_language_hint if lang_changed else None,
+                plan_status=plan_status if plan_changed else None,
+                goal_ended_sentinel=sentinel,
+            )
+            self._goal_sentinel_due = False
+
+        if not text:
+            self._context_due = False
+            self._last_runtime_snapshot = snapshot
+            return
         message = CustomMessage(custom_type="notice:runtime_context", content=text, display=False)
         self.harness.message_list.append(message)
         self._record(message)
         self._context_due = False
         self._context_injected_at = loop_time
+        self._last_runtime_snapshot = snapshot
+
+    def context_breakdown(self) -> dict[str, Any]:
+        """Return a 6-part token diagnostic breakdown for the console /context endpoint."""
+        from utils.tokenize import count_tokens
+
+        system_tokens = count_tokens(self._system)
+        tools_text = json.dumps(
+            [[tool.name, tool.description, dict(tool.parameters)] for tool in self._wire_tools],
+            ensure_ascii=False,
+        )
+        tools_tokens = count_tokens(tools_text)
+        space_tokens = count_tokens(self.spec.instructions) if self.spec.instructions else 0
+        # ``self._system`` already includes ``spec.instructions``; separate them cleanly.
+        base_system_tokens = max(0, system_tokens - space_tokens)
+        return self.context.context_breakdown(
+            self.transcript.messages,
+            system_tokens=base_system_tokens,
+            tools_tokens=tools_tokens,
+            space_brief_tokens=space_tokens,
+        )
+
+    async def _clear_for_plan(self, approved_plan_text: str) -> None:
+        """Replace exploration history with the approved plan context (MULTI-08)."""
+        rows = self.transcript.rows()
+        if not rows:
+            return
+        transcript_path = str(self._session_dir / TRANSCRIPT_FILE)
+        prefix = texts.PLAN_APPROVED_CLEAR_PREFIX.replace("<<TRANSCRIPT_PATH>>", transcript_path)
+        stored_summary = f"{prefix}{approved_plan_text}"
+        summary_id = new_entry_id()
+        summary_message = UserMessage(content=stored_summary)
+        summary_row = Row(summary_id, "summary", summary_message)
+        replaced_ids = [row.entry_id for row in rows]
+        tokens_before = await self._size()
+        self.transcript.rewrite([summary_row])
+        self.context.invalidate()
+        self._persist_compaction(
+            Compaction(
+                rows=[summary_row],
+                summary_row=summary_row,
+                stored_summary=stored_summary,
+                replaced_entry_ids=replaced_ids,
+                tokens_before=tokens_before,
+                usage=None,
+                complete=True,
+            )
+        )
+        await self._recorder.flush()
+
+    def _goal_evidence_excerpt(self) -> str:
+        """Build a compact tail excerpt of recent assistant/tool messages for Goal Stop evaluation."""
+        from config.nekopower_settings import GOAL_EVALUATOR_INPUT_MAX_TOKENS
+        from utils.tokenize import truncate_head_tail_tokens
+
+        parts: list[str] = []
+        for message in self.harness.message_list[-24:]:
+            if isinstance(message, AssistantMessage):
+                calls = ", ".join(f"{tc.name}({json.dumps(tc.arguments, ensure_ascii=False)[:180]})" for tc in message.tool_calls)
+                text = message.text.strip()
+                if text or calls:
+                    parts.append(f"[assistant] {text}" + (f"\n  calls: {calls}" if calls else ""))
+            elif isinstance(message, ToolResultMessage):
+                prefix = "ERROR " if message.is_error else ""
+                parts.append(f"[tool:{message.tool_name}] {prefix}{message.text[:1200]}")
+            elif isinstance(message, UserMessage):
+                parts.append(f"[user] {message.text[:600]}")
+        joined = "\n\n".join(parts)
+        half = max(200, GOAL_EVALUATOR_INPUT_MAX_TOKENS // 2)
+        return truncate_head_tail_tokens(joined, half, GOAL_EVALUATOR_INPUT_MAX_TOKENS - half)
 
     # ------------------------------------------------------------------
     # Loop hooks
@@ -2319,6 +2695,11 @@ class TaskAgentSession(SessionInbox):
         # Managed results, including tool errors, were capped under their source receipt.
         if call.name not in self._managed_tools:
             result = await self.context.cap_tool_result(call.name, call.id, result)
+        self._round_tool_calls += 1
+        if is_error:
+            self._round_tool_errors += 1
+            sig = f"{call.name}:{result.text[:160]}"
+            self._round_error_sigs.append(sig)
         if call.name == "todo_write" and not is_error:
             self._turns_since_todo_write = 0
             self._turns_since_todo_nudge = 0
@@ -2383,6 +2764,7 @@ class TaskAgentSession(SessionInbox):
                 # Exhausted recovery nudges: fail explicitly instead of silently
                 # reporting a truncated turn as completed, and persist an error
                 # notice because MessageEndEvent already recorded the raw turn.
+                self._last_error_kind = "max_output_tokens"
                 message.stop_reason = "error"
                 message.error_message = (
                     "the response hit the output token limit repeatedly and could not be completed"
@@ -2452,6 +2834,7 @@ class TaskAgentSession(SessionInbox):
                             )
                         )
                     else:
+                        self._last_error_kind = "empty_completion"
                         message.stop_reason = "error"
                         message.error_message = (
                             "the model produced empty responses repeatedly without a visible answer"
@@ -2485,7 +2868,69 @@ class TaskAgentSession(SessionInbox):
                     display=False,
                 )
             )
+
+        # LOOP-22: mixed terminal batch (a terminal tool like report succeeded
+        # alongside a sibling that failed or did not terminate the turn).
+        if (
+            not cancelled
+            and turn.tool_results
+            and any(item.ended_turn for item in turn.tool_results)
+            and not all(item.ended_turn for item in turn.tool_results)
+        ):
+            self.harness.steer_message(
+                CustomMessage(
+                    custom_type="notice:mixed_terminal_batch",
+                    content=wrap_system_reminder(texts.MIXED_TERMINAL_BATCH_REMINDER),
+                    display=False,
+                )
+            )
+
+        # LOOP-22: active background jobs/monitors + repeated polling turns.
+        has_bg = bool(self.jobs.running() or self.monitors.active_monitors())
+        if not cancelled and has_bg and message.tool_calls:
+            if self._is_polling_only_turn(message.tool_calls):
+                self._consecutive_poll_turns += 1
+                if self._consecutive_poll_turns >= 2:
+                    self._consecutive_poll_turns = 0
+                    self.harness.steer_message(
+                        CustomMessage(
+                            custom_type="notice:background_active",
+                            content=wrap_system_reminder(texts.BACKGROUND_ACTIVE_WAIT_REMINDER),
+                            display=False,
+                        )
+                    )
+            else:
+                self._consecutive_poll_turns = 0
+        elif not has_bg:
+            self._consecutive_poll_turns = 0
+
+        # MULTI-08: rotated brief/full Plan mode reminder every N turns while locked.
+        if not cancelled:
+            plan_reminder = self.plan.note_turn()
+            if plan_reminder:
+                self.harness.steer_message(
+                    CustomMessage(
+                        custom_type="notice:plan_reminder",
+                        content=wrap_system_reminder(plan_reminder),
+                        display=False,
+                    )
+                )
         return None
+
+    @staticmethod
+    def _is_polling_only_turn(calls: tuple[ToolCall, ...]) -> bool:
+        """Return True when every tool call in the turn is a background wait/poll or sleep command."""
+        if not calls:
+            return False
+        for tc in calls:
+            if tc.name in ("job_output", "wait_agent", "job_list"):
+                continue
+            if tc.name in ("bash", "pwsh"):
+                cmd = str(tc.arguments.get("command") or "")
+                if re.search(r"\b(?:sleep|Start-Sleep|timeout)\b", cmd, re.IGNORECASE):
+                    continue
+            return False
+        return True
 
     # ------------------------------------------------------------------
     # SessionInbox (what tools may ask the session)
@@ -2597,7 +3042,8 @@ class TaskAgentSession(SessionInbox):
                 self.jobs.pending_notices.pop(job.id, None)
                 saved = None
                 if job.origin in allowed:
-                    notice.handle.content, inline, cursors = preview_completion_notice(self.jobs, job)
+                    raw_notice, inline, cursors = preview_completion_notice(self.jobs, job)
+                    notice.handle.content = self._frame_job_notice(raw_notice)
                     if inline is not None:
                         saved = functools.partial(self.jobs.commit, job, cursors)
                         job.output_write = self._recorder.flush
@@ -2606,6 +3052,11 @@ class TaskAgentSession(SessionInbox):
                 self._record(notice.handle, saved=saved)
                 added_tokens += estimate_tokens(notice.handle)
         return added_tokens
+
+    @staticmethod
+    def _frame_job_notice(text: str) -> str:
+        """Append untrusted-source framing to a background job notice while keeping its leading header."""
+        return f"{text}\n\n{wrap_system_reminder(texts.JOB_NOTIFICATION_PREAMBLE)}"
 
     async def _job_finished(self, job: Job) -> None:
         if job.command_finished is not None:
@@ -2625,7 +3076,8 @@ class TaskAgentSession(SessionInbox):
             if job.origin:
                 text, held = f"Background job {job.id} finished.", None
             else:
-                text, held = completion_notice(self.jobs, job)
+                raw_text, held = completion_notice(self.jobs, job)
+                text = self._frame_job_notice(raw_text)
             handle = self.deliver_notice("pending_job" if job.origin else "job", text)
             self.jobs.pending_notices[job.id] = PendingNotice(handle, held)
 
@@ -2639,8 +3091,14 @@ class TaskAgentSession(SessionInbox):
 
     @property
     def busy(self) -> bool:
-        """True while a run is in progress or a background job is still running."""
-        return self.running or bool(self.jobs.running()) or bool(self.jobs.waking())
+        """True while a run is in progress or a background job or monitor is still running."""
+        return (
+            self.running
+            or bool(self.jobs.running())
+            or bool(self.jobs.waking())
+            or bool(self.monitors.active_monitors())
+            or bool(self.monitors.waking())
+        )
 
     def prompt(self, text: str, *, opening: bool = False, human: bool = True) -> None:
         """Hand the session work. ``opening`` marks the text that opens a commission.
@@ -2690,6 +3148,13 @@ class TaskAgentSession(SessionInbox):
         self._breaker_overflow_compaction_used = False
         self._timer_wake_run = False
         self._reset_recovery_nudges()
+        self._goal_no_progress.reset()
+        self._goal_idle_wrapup_rounds = 0
+        self._closed_goal_info = None
+        self._goal_sentinel_due = False
+        self._consecutive_poll_turns = 0
+        self._last_runtime_snapshot = None
+        self.plan.clear()
         self._reply_language_hint = None
         if not self._goal_of_this_start:
             self.goals.drop()
@@ -2717,7 +3182,14 @@ class TaskAgentSession(SessionInbox):
         if self._compacting:
             # Not a run that would take it: it would be counted as taken and never read.
             raise SessionError("the conversation is being summed up; nothing can be added to it now")
-        message = self._give(text, human)
+        # LOOP-15: mid-turn human steer carries CC P64 framing so the model
+        # recognizes it as live mid-turn user redirection rather than a fresh turn.
+        delivered = (
+            f"{text}\n\n{wrap_system_reminder(texts.MID_TURN_STEER_REMINDER)}"
+            if (human and self.running)
+            else text
+        )
+        message = self._give(delivered, human)
         if self.running:
             self.harness.steer_message(message)
         else:
@@ -2734,19 +3206,30 @@ class TaskAgentSession(SessionInbox):
         else:
             self._begin_run(message)
 
-    def abort(self) -> bool:
-        """Stop the current run and the session's background jobs.
+    def abort(
+        self,
+        *,
+        keep_queue: bool = False,
+        spare_background_jobs: bool = False,
+    ) -> bool:
+        """Stop the current run and optionally the session's background jobs/monitors.
 
-        Returns False when there was nothing to stop. Background jobs go too:
-        a job finishing later would otherwise wake a session that was told to
-        stop.
+        Returns False when there was nothing to stop. By default background jobs
+        and monitors stop too (so finishing later does not wake an aborted
+        session) and queued inputs are cleared; callers performing a soft
+        redirect can pass ``keep_queue=True`` and/or ``spare_background_jobs=True``.
         """
-        stopped_jobs = self.jobs.stop_all("run aborted")
+        self._cancel_precompute()
+        stopped_jobs = 0
+        if not spare_background_jobs:
+            stopped_jobs = self.jobs.stop_all("run aborted") + self.monitors.stop_all("run aborted")
         task = self._run_task
         if task is None:
             return stopped_jobs > 0
         self._abort_requested = True
-        self.harness.clear_queues()
+        self._abort_keep_queue = keep_queue
+        if not keep_queue:
+            self.harness.clear_queues()
         self.harness.cancel()
         if self._compacting:
             # Not a run of the loop: there is no token for it to look at.
@@ -2757,6 +3240,120 @@ class TaskAgentSession(SessionInbox):
                 ABORT_GRACE_SECONDS, self._force_stop, task
             )
         return True
+
+    def redirect(
+        self,
+        text: str,
+        *,
+        human: bool = True,
+        spare_background_jobs: bool = True,
+    ) -> None:
+        """Soft-interrupt the active turn and immediately launch ``text`` in the same hot session."""
+        if self._closing:
+            raise SessionError("the session is closed")
+        if self._compacting:
+            raise SessionError("the conversation is being summed up; nothing can be redirected now")
+        if not self.running:
+            self.steer(text, human=human)
+            return
+        self._pending_redirect = (text, human)
+        self.abort(keep_queue=False, spare_background_jobs=spare_background_jobs)
+
+    def ask_ephemeral(self, ask_id: str, question: str) -> None:
+        """Launch a zero-tool, non-persisted, cache-reusing one-shot side-question (LOOP-19/20)."""
+        if self._closing:
+            raise SessionError("the session is closed")
+        if not ask_id or not question.strip():
+            raise SessionError("ask_id and question must be non-empty strings")
+        if ask_id in self._ephemeral_tasks:
+            return
+        token = SimpleCancellationToken()
+        task = asyncio.ensure_future(self._run_ephemeral(ask_id, question, token))
+        self._ephemeral_tasks[ask_id] = (task, token)
+
+        def _cleanup(_done: "asyncio.Task[None]") -> None:
+            self._ephemeral_tasks.pop(ask_id, None)
+
+        task.add_done_callback(_cleanup)
+
+    def cancel_ephemeral(self, ask_id: str) -> bool:
+        """Cancel one in-flight ephemeral side-question without disturbing the main run."""
+        entry = self._ephemeral_tasks.get(ask_id)
+        if entry is None:
+            return False
+        task, token = entry
+        token.cancel()
+        if not task.done():
+            task.cancel()
+        return True
+
+    async def _run_ephemeral(
+        self, ask_id: str, question: str, token: SimpleCancellationToken
+    ) -> None:
+        text = ""
+        needs_disk = False
+        cancelled = False
+        error: str | None = None
+        try:
+            # Snapshot current in-memory transcript without mutating or persisting anything.
+            snapshot: list[AgentMessage] = list(self.harness.message_list)
+            # Synthesize CC P122 (Xu) in-memory placeholders for any unanswered in-flight
+            # tool calls at the tail so the side-question sees what is currently running.
+            last_assistant_idx = next(
+                (idx for idx in range(len(snapshot) - 1, -1, -1) if isinstance(snapshot[idx], AssistantMessage)),
+                None,
+            )
+            if last_assistant_idx is not None:
+                tail_assistant = snapshot[last_assistant_idx]
+                assert isinstance(tail_assistant, AssistantMessage)
+                if tail_assistant.tool_calls:
+                    answered = {
+                        msg.tool_call_id
+                        for msg in snapshot[last_assistant_idx + 1 :]
+                        if isinstance(msg, ToolResultMessage)
+                    }
+                    for tc in tail_assistant.tool_calls:
+                        if tc.id not in answered:
+                            snapshot.append(
+                                ToolResultMessage(
+                                    tool_call_id=tc.id,
+                                    tool_name=tc.name,
+                                    content=texts.EPHEMERAL_IN_FLIGHT_TOOL_PLACEHOLDER,
+                                )
+                            )
+            ephemeral_prompt = f"{question}\n\n{wrap_system_reminder(texts.EPHEMERAL_SIDE_QUESTION_REMINDER)}"
+            snapshot.append(UserMessage(content=ephemeral_prompt))
+            repaired = _provider_context(snapshot)
+            reply = await self._model.complete(
+                system=self._system,
+                messages=repaired,
+                tools=self._wire_tools,
+                tool_choice="none" if self._wire_tools else None,
+                max_tokens=min(self._max_output, 1_024),
+                signal=token,
+                skip_cache_write=True,
+            )
+            text = reply.text.strip()
+            if text.startswith("[NEEDS_DISK]"):
+                needs_disk = True
+                text = text[len("[NEEDS_DISK]") :].strip()
+        except asyncio.CancelledError:
+            cancelled = True
+        except Exception as exc:  # noqa: BLE001 - reported via EphemeralAnswerEvent
+            if token.is_cancelled():
+                cancelled = True
+            else:
+                error = str(exc)
+        self._emit(
+            protocol.EphemeralAnswerEvent(
+                session_id=self.session_id,
+                ask_id=ask_id,
+                answer=text,
+                needs_disk=needs_disk,
+                cancelled=cancelled,
+                error=error,
+            )
+        )
 
     def _force_stop(self, task: asyncio.Task[None]) -> None:
         self._abort_timer = None
@@ -2769,10 +3366,15 @@ class TaskAgentSession(SessionInbox):
         if self._closing:
             return
         self._closing = True
-        # Background commands are told to stop before anything is waited for.
+        self._pending_redirect = None
+        self._cancel_precompute()
+        for ask_id in list(self._ephemeral_tasks):
+            self.cancel_ephemeral(ask_id)
+        # Background commands and monitors are told to stop before anything is waited for.
         # Should the caller give up half way (a runtime that has to exit within
         # a time limit), they are at least no longer running.
         self.jobs.close()
+        self.monitors.close()
         task = self._run_task
         if task is not None:
             self._abort_requested = True
@@ -2796,9 +3398,14 @@ class TaskAgentSession(SessionInbox):
         if self._abort_timer is not None:
             self._abort_timer.cancel()
             self._abort_timer = None
-        # Once more, for a command the run started while it was unwinding.
+        # Once more, for a command or monitor the run started while it was unwinding.
         self.jobs.close()
+        self.monitors.close()
         await self.jobs.wait_closed()
+        await self.monitors.wait_closed()
+        ephemeral_tasks = [t for t, _tok in self._ephemeral_tasks.values()]
+        if ephemeral_tasks:
+            await asyncio.gather(*ephemeral_tasks, return_exceptions=True)
         await asyncio.to_thread(self.context.spill.close)
         await self._recorder.close()
         await self._model.aclose()
@@ -2810,23 +3417,28 @@ class TaskAgentSession(SessionInbox):
         """Wait until everything said so far is written to the transcript."""
         await self._recorder.flush()
 
-    def compact(self) -> None:
+    def compact(self, *, sidecar: bool = False, expires_at: float | None = None) -> None:
         """Sum the conversation up now, whatever its length; its end is told like that of a run.
 
-        For a session nothing is at work in, a background command
-        included: what was said is replaced by a summary and the newest
-        part of it, as before a request that would not fit. A ``compacted`` event follows when a summary was
-        made, and an ``ended`` event either way.
+        For a session nothing is at work in, a background command or monitor
+        included: when ``sidecar`` is False (the default), what was said is
+        replaced by a summary and the newest part of it, as before a request
+        that would not fit. When ``sidecar`` is True (warm idle precompact),
+        the summary is written to ``precompact.json`` without mutating
+        ``transcript.jsonl`` so an early return discards it and keeps hitting
+        the provider's hot prompt cache. A ``compacted`` event follows when a
+        summary was made, and an ``ended`` event either way.
         """
         if self._closing:
             raise SessionError("the session is closed")
         if self.running:
             raise SessionError("a run is in progress")
-        if self.jobs.running() or self.jobs.waking():
+        if self.jobs.running() or self.jobs.waking() or self.monitors.active_monitors() or self.monitors.waking():
             # What a background command says when it ends would come while
             # the conversation is summed up: it would reach no run, and
             # wait for whatever is said to the session next.
             raise SessionError("a background command is still running")
+        self._cancel_precompute()
         self._abort_requested = False
         self._compacting = True
         self._rapid_compactions = 0
@@ -2835,7 +3447,7 @@ class TaskAgentSession(SessionInbox):
         self._turns_since_breaker_tripped = 0
         self._breaker_overflow_compaction_used = False
         self._timer_wake_run = False
-        task = asyncio.ensure_future(self._compact())
+        task = asyncio.ensure_future(self._compact(sidecar=sidecar, expires_at=expires_at))
         self._run_task = task
         task.add_done_callback(self._compact_never_ran)
 
@@ -2854,7 +3466,7 @@ class TaskAgentSession(SessionInbox):
         if not self._closing:
             self._emit(protocol.EndedEvent(session_id=self.session_id, reason="aborted", inputs=self._inputs))
 
-    async def _compact(self) -> None:
+    async def _compact(self, *, sidecar: bool = False, expires_at: float | None = None) -> None:
         reason: protocol.EndReason = "completed"
         error: str | None = None
         # The conversation as it stands before anything is done to it: what
@@ -2862,22 +3474,54 @@ class TaskAgentSession(SessionInbox):
         as_it_was: list[Any] | None = None
         before, due_before = self._compactions, self._compaction_due
         try:
-            # As much is kept word for word as a summary before a request
-            # keeps: this is not the conversation that was refused as too
-            # long. Nor does anything have to go: without a whole summary
-            # the conversation stays as it is. What the host said about
-            # usage in a run that is over is not part of what is summed up.
-            self._drop_usage_notices()
-            as_it_was = self.transcript.rows()
-            await self._fit(force=True, tight=False, or_drop=False)
-            made = await self._summary_on_record(before, due_before, as_it_was)
-            if self._compaction_due:
-                # Also when no summary was made now and one from before the
-                # session was last closed still waits for what follows it:
-                # that is done, and the host is not told of a summing up,
-                # there having been none this time.
-                await self._after_compaction(tell=made)
-            await self._recorder.flush()
+            if sidecar:
+                # Warm idle precompact sidecar (LOOP-28 / COMPACT-09):
+                # summarize while prompt cache is warm without touching transcript.jsonl.
+                rows = self.transcript.rows()
+                if rows:
+                    tokens_before = await self._size()
+                    computed = await self.context.precompute(rows, tokens_before, pinned=self._pinned())
+                    if computed is not None:
+                        stored_summary, replaced_ids, anchor_id, tail_id, _usage, complete = computed
+                        stored = PrecompactSidecar(
+                            source="idle",
+                            model=self.spec.model.model,
+                            created_at=time.time(),
+                            expires_at=expires_at,
+                            anchor_entry_id=anchor_id,
+                            tail_entry_id=tail_id,
+                            replaced_entry_ids=replaced_ids,
+                            stored_summary=stored_summary,
+                            tokens_before=tokens_before,
+                            complete=complete,
+                        )
+                        await asyncio.to_thread(write_precompact, self._session_dir, stored)
+                        self._precompact_sidecar = stored
+                        self._emit(
+                            protocol.CompactedEvent(
+                                session_id=self.session_id,
+                                count=self._compactions,
+                                tokens_before=tokens_before,
+                            )
+                        )
+            else:
+                # As much is kept word for word as a summary before a request
+                # keeps: this is not the conversation that was refused as too
+                # long. Nor does anything have to go: without a whole summary
+                # the conversation stays as it is. What the host said about
+                # usage in a run that is over is not part of what is summed up.
+                self._drop_usage_notices(include_sent=True)
+                await self._clear_sidecar()
+                as_it_was = self.transcript.rows()
+                await self._fit(force=True, tight=False, or_drop=False)
+                made = await self._summary_on_record(before, due_before, as_it_was)
+                if self._compaction_due:
+                    # Also when no summary was made now and one from before the
+                    # session was last closed still waits for what follows it:
+                    # that is done, and the host is not told of a summing up,
+                    # there having been none this time.
+                    await self._after_compaction(tell=made)
+                await self._recorder.flush()
         except asyncio.CancelledError:
             if not (self._abort_requested or self._closing):
                 self._compacting = False
@@ -2885,16 +3529,6 @@ class TaskAgentSession(SessionInbox):
                 raise
             reason = "aborted"
             if as_it_was is not None:
-                # Stopped, and a summary may be on its way to the record
-                # this moment. Whether the record takes it is settled
-                # before this is over: the next run goes on from the
-                # conversation as it is then. (No longer than the record
-                # tries to write an entry.) In a task of its own, and
-                # waited for however often this one is stopped again
-                # meanwhile (a second abort, a close that ran out of
-                # time): over before then, the next run would go on
-                # from a summary the record may still refuse, with
-                # nothing left that would undo it.
                 settling = asyncio.ensure_future(self._summary_on_record(before, due_before, as_it_was))
                 while not settling.done():
                     try:
@@ -2949,35 +3583,62 @@ class TaskAgentSession(SessionInbox):
     # Runs
     # ------------------------------------------------------------------
 
-    def _drop_usage_notices(self) -> None:
-        """Take what the host said about usage in earlier runs out of the conversation.
+    def _drop_usage_notices(self, *, include_sent: bool = False) -> None:
+        """Drop unsent trailing usage notices without mutating already-sent prompt cache prefixes.
 
-        That no more may be used, and that what there is has to be handed
-        over, was said for the run it was said in. The host is asked
-        again before the first request of every run, and says it again
-        if it still holds. Left in, it would have the next commission of
-        the session, or this one after the user allowed more, hand over
-        at once. Only in memory, like other cuts: the saved transcript
-        keeps it, and a session opened from it does this again.
+        When ``include_sent`` is True (before full compaction, which rewrites the
+        prefix anyway), all ``notice:usage`` rows are dropped so wrap-up notices
+        never enter compacted summaries. When ``include_sent`` is False (starting
+        a new run on an existing prefix), already-sent ``notice:usage`` rows
+        preceding the last assistant message are preserved to keep provider prompt
+        caches intact, and ``_pending_budget_resumed`` is armed so the new run
+        appends a short resumed notice if additional budget is granted (LOOP-04).
         """
         rows = self.transcript.rows()
-        kept = [
-            row
-            for row in rows
-            if not (isinstance(row.message, CustomMessage) and row.message.custom_type == "notice:usage")
-        ]
+        if include_sent:
+            kept = [
+                row
+                for row in rows
+                if not (isinstance(row.message, CustomMessage) and row.message.custom_type == "notice:usage")
+            ]
+            if len(kept) != len(rows):
+                self.transcript.rewrite(kept)
+                self.context.invalidate()
+            self._pending_budget_resumed = False
+            return
+
+        last_assistant_idx = next(
+            (idx for idx in range(len(rows) - 1, -1, -1) if isinstance(rows[idx].message, AssistantMessage)),
+            -1,
+        )
+        kept = []
+        last_sent_usage_idx = -1
+        last_resumed_idx = -1
+        for idx, row in enumerate(rows):
+            if isinstance(row.message, CustomMessage) and row.message.custom_type == "notice:usage":
+                if idx > last_assistant_idx:
+                    # Unsent trailing notice: safe to strip without touching cached prefix.
+                    continue
+                last_sent_usage_idx = len(kept)
+            elif isinstance(row.message, CustomMessage) and row.message.custom_type == "notice:usage_resumed":
+                last_resumed_idx = len(kept)
+            kept.append(row)
         if len(kept) != len(rows):
             self.transcript.rewrite(kept)
             self.context.invalidate()
+        self._pending_budget_resumed = last_sent_usage_idx > last_resumed_idx
 
     def _begin_run(self, message: AgentMessage, goal_round: GoalRound | None = None) -> None:
-        self._drop_usage_notices()
+        self._drop_usage_notices(include_sent=False)
         self._abort_requested = False
+        self._abort_keep_queue = False
+        self._last_error_kind = None
         self._run_task = asyncio.ensure_future(self._run(message, goal_round))
 
     async def _run(self, message: AgentMessage, goal_round: GoalRound | None) -> None:
         reason: protocol.EndReason = "completed"
         error: str | None = None
+        error_kind: ErrorKind | None = None
         self._last_assistant = None
         # Model requests made since something from outside set this off: the
         # text or notice the run began with, or a notice that came in as it
@@ -3000,6 +3661,9 @@ class TaskAgentSession(SessionInbox):
                 self._human_in_run = False
                 self._timer_wake_run = False
                 self._goal_round = goal_round
+                self._round_tool_calls = 0
+                self._round_tool_errors = 0
+                self._round_error_sigs = []
                 # Stated before the text that starts this stretch of work, so that
                 # text stays the last thing the model reads.
                 self._context_due = True
@@ -3014,6 +3678,11 @@ class TaskAgentSession(SessionInbox):
                 if last is not None and last.stop_reason == "error":
                     reason = "error"
                     error = last.error_message
+                    error_kind = (
+                        self._last_error_kind
+                        or getattr(self._model, "last_error_kind", None)
+                        or (classify_model_error(error) if error else "unknown")
+                    )
                     break
                 await self._recorder.flush()
                 if self._abort_requested:
@@ -3032,6 +3701,45 @@ class TaskAgentSession(SessionInbox):
                     requests = 0
                     stream = self.harness.continue_()
                     continue
+                goal_eval_note: str | None = None
+                active_goal = self.goals.current
+                if (
+                    goal_round is not None
+                    and active_goal is not None
+                    and active_goal.phase == "active"
+                    and active_goal.activation == "armed"
+                ):
+                    all_errored = self._round_tool_calls > 0 and self._round_tool_errors == self._round_tool_calls
+                    err_sig = ";".join(sorted(set(self._round_error_sigs))) if all_errored else ""
+                    no_progress = self._goal_no_progress.observe_round(
+                        tool_calls_count=self._round_tool_calls,
+                        all_tools_errored=all_errored,
+                        error_signature=err_sig,
+                    )
+                    # Let max_goal_rounds take precedence when the round limit is already exhausted.
+                    if no_progress and active_goal.rounds_started < active_goal.max_goal_rounds:
+                        self.goals.block(
+                            active_goal,
+                            "no-progress",
+                            "no progress across consecutive continuation rounds",
+                        )
+                    elif self._round_tool_calls == 0:
+                        self._goal_idle_wrapup_rounds += 1
+                        if (
+                            self._goal_idle_wrapup_rounds >= 2
+                            and active_goal.rounds_started < active_goal.max_goal_rounds
+                            and "goal_evaluate" in self._host.capabilities
+                            and self._tool_context is not None
+                        ):
+                            self._goal_idle_wrapup_rounds = 0
+                            goal_eval_note = await evaluate_goal_stop(
+                                self._tool_context,
+                                active_goal,
+                                proposed_action="wrap_up",
+                                proposed_reason=last.text.strip()[:300] if last is not None else "",
+                            )
+                    else:
+                        self._goal_idle_wrapup_rounds = 0
                 following = next_goal_round(self.goals)
                 if following is None:
                     # MULTI-02: if a subagent finishes with an empty final message
@@ -3061,6 +3769,8 @@ class TaskAgentSession(SessionInbox):
                         continue
                     break
                 prompt, goal_round = following
+                if goal_eval_note:
+                    prompt = f"{prompt}\n\n{goal_eval_note}"
                 stream = self.harness.prompt_message(
                     CustomMessage(custom_type="notice:goal_round", content=prompt, display=False),
                     turns_taken=requests,
@@ -3074,6 +3784,7 @@ class TaskAgentSession(SessionInbox):
             logger.exception("session %s: the run failed", self.session_id)
             reason = "error"
             error = f"{type(exc).__name__}: {exc}"
+            error_kind = classify_model_error(exc)
 
         if self._abort_timer is not None:
             self._abort_timer.cancel()
@@ -3081,7 +3792,7 @@ class TaskAgentSession(SessionInbox):
         if reason != "completed":
             self.goals.disarm()
             await self._recorder.flush()
-        if reason == "aborted":
+        if reason == "aborted" and not self._abort_keep_queue:
             self.harness.clear_queues()
             # What was given and never got into the conversation went with
             # the queues: it is not kept to be looked for.
@@ -3099,8 +3810,14 @@ class TaskAgentSession(SessionInbox):
                 stop_reason=last.stop_reason if last is not None else None,
                 text=last.text if last is not None else "",
                 error=error,
+                error_kind=error_kind,
                 inputs=self._inputs,
-                jobs=len(self.jobs.running()),
-                waking_jobs=len(self.jobs.waking()),
+                jobs=len(self.jobs.running()) + len(self.monitors.active_monitors()),
+                waking_jobs=len(self.jobs.waking()) + len(self.monitors.waking()),
             )
         )
+        # LOOP-16: soft redirect launches the new human directive immediately in the same hot session.
+        pending_redirect, self._pending_redirect = self._pending_redirect, None
+        if pending_redirect is not None and not self._closing:
+            r_text, r_human = pending_redirect
+            self.prompt(r_text, human=r_human)

@@ -1339,7 +1339,14 @@ class ForksBesideMixin:
 
     # -- copying a session ------------------------------------------------
 
-    async def fork_session(self, source_session_id: str, *, name: str | None = None, upto: str | None = None) -> Session:
+    async def fork_session(
+        self,
+        source_session_id: str,
+        *,
+        name: str | None = None,
+        upto: str | None = None,
+        pending_tool_call_id: str | None = None,
+    ) -> Session:
         """Make a session from another by copying what was said in it, and return it. Raises ``ForkRefused``.
 
         The new session (kind ``fork``) holds the other's conversation up
@@ -1374,7 +1381,12 @@ class ForksBesideMixin:
         self._copying_from[source_session_id] = self._copying_from.get(source_session_id, 0) + 1
         registering: asyncio.Task[Session] | None = None
         try:
-            registering = await self._fork(source_session_id, name=name, upto=upto)
+            registering = await self._fork(
+                source_session_id,
+                name=name,
+                upto=upto,
+                pending_tool_call_id=pending_tool_call_id,
+            )
         finally:
             if registering is None:
                 # Not written, or no longer waited for.
@@ -1394,7 +1406,14 @@ class ForksBesideMixin:
         else:
             del self._copying_from[source_session_id]
 
-    async def _fork(self, source_session_id: str, *, name: str | None, upto: str | None) -> "asyncio.Task[Session]":
+    async def _fork(
+        self,
+        source_session_id: str,
+        *,
+        name: str | None,
+        upto: str | None,
+        pending_tool_call_id: str | None = None,
+    ) -> "asyncio.Task[Session]":
         """Have the runtime write the copy ``fork_session`` returns; returns the task that puts it on record.
 
         The session it is made from is held by the caller until this
@@ -1433,6 +1452,7 @@ class ForksBesideMixin:
                 source_session_id=source.id,
                 source_dir=str(source_dir),
                 upto=upto,
+                pending_tool_call_id=pending_tool_call_id,
             )
             event = await asyncio.wait_for(answer, TASK_AGENT_FORK_SECONDS)
         except asyncio.TimeoutError:

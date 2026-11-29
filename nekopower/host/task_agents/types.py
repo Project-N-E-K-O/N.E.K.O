@@ -473,6 +473,13 @@ class _Session:
     # briefly stagger sibling members of the same preset so they hit a warm
     # prompt cache instead of cold-writing N identical prefixes in parallel.
     first_output: asyncio.Event = field(default_factory=asyncio.Event)
+    # Set when an idle waiting_user runtime is unloaded to free its slot; the
+    # ledger stays in waiting_user and cold-resumes when the user answers.
+    unloaded_for_wait: bool = False
+    # Pending soft-redirect count: suppresses cancelling/closing on the aborted turn event.
+    redirecting: int = 0
+    # Number of waking background jobs/monitors last reported by the runtime.
+    waking_jobs: int = 0
 
 
 # How many ends of runs a session keeps at the most (``_Session.ends``):

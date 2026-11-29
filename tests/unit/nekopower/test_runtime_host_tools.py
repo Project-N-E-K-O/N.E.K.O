@@ -240,7 +240,9 @@ async def test_wait_agent_returns_as_soon_as_input_is_queued(tmp_path: Path) -> 
         first, second = events.of("tool_end")
         assert first["text"] == '{"timedOut":false}'
         assert second["is_error"] is True and "timeout_ms must be from 10000 through 3600000" in second["text"]
-        assert llm.requests[1][-1] == {"role": "user", "content": "The reviewer is done: no findings."}
+        assert llm.requests[1][-1]["role"] == "user"
+        assert llm.requests[1][-1]["content"].startswith("The reviewer is done: no findings.")
+        assert "<system-reminder>" in llm.requests[1][-1]["content"]
     finally:
         await session.close()
 

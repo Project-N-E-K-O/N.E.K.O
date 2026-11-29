@@ -1189,6 +1189,7 @@ def _idle_on(monkeypatch: Any, *, after: float = 0.05, min_tokens: int = 5_000) 
     monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_ENABLED", True)
     monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_AFTER_SECONDS", after)
     monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_MIN_TOKENS", min_tokens)
+    monkeypatch.setattr(settings, "TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE", False)
 
 
 async def _idle_work_over(host: Any) -> None:
@@ -3376,10 +3377,10 @@ async def test_told_to_hand_over_a_task_agent_that_asks_the_user_something_is_to
     stuck = await wait_status(host, first.id, "blocked")
     await _let_go(host)
     said = _user_messages(llm.requests[2])
-    # What it was told went with the run it was told in; it is told again, with what it has left
-    # by now, and so hands over instead of going on working.
+    # The earlier sent notice stays in mid-history for prompt-cache stability (LOOP-04);
+    # the fresh notice with updated remaining requests is appended at the tail.
     again = brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left - 1)
-    assert said[-1] == again and told not in said and "answer: in the folder Sorted" in said
+    assert said[-1] == again and told in said and "answer: in the folder Sorted" in said
     assert stuck.result_summary == "half of the photos are sorted, in Sorted"
     # The user was asked once, and the requests it had left were counted on.
     assert len(await _events(host, first.id, "usage_refused")) == 1
@@ -3650,9 +3651,10 @@ async def test_told_to_hand_over_a_task_agent_whose_session_was_closed_while_it_
     # What the user answered is what the session that was opened anew is handed.
     assert any("in the folder Sorted" in message for message in said)
     # Not asked about usage a second time: what was refused for the round stands, the task agent
-    # goes on with what it had left, and is told again to hand over.
+    # goes on with what it had left, and is told again to hand over (earlier sent notice stays in
+    # mid-history for prompt-cache stability, LOOP-04).
     assert said[-1] == brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left - 1)
-    assert brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left) not in said
+    assert brain_texts.TASK_AGENT_USAGE_WIND_UP.format(requests=left) in said
     assert stuck.result_summary == "half of the photos are sorted, in Sorted"
     assert len(await _events(host, first.id, "usage_refused")) == 1
     # (Asked again, it would have waited for that answer and not come to an end.)

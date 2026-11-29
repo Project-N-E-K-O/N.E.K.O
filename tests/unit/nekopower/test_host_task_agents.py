@@ -641,7 +641,9 @@ async def test_question_for_the_user_waits_and_the_answer_goes_back(hosts, tmp_p
     assert answered.commission_id == receipt.commission_id
     await wait_status(host, receipt.commission_id, "done")
     tool_result = llm.requests[1][-1]["content"]
-    assert json.loads(tool_result) == {
+    raw_json, sep, reminder = tool_result.partition("\n\n<system-reminder>")
+    assert sep and "read the answers carefully" in reminder.lower()
+    assert json.loads(raw_json) == {
         "answers": [{"id": "how", "selected": ["month"], "custom": "answer: by month please"}]
     }
     statuses = [event.payload["to"] for event in await _events(host, receipt.commission_id, "status")]
@@ -2229,7 +2231,12 @@ async def test_addition_is_passed_on_to_the_running_task_agent(hosts, tmp_path):
     assert len(await host.ledger.select()) == 1
     release.set()
     await wait_status(host, receipt.commission_id, "done")
-    assert {"role": "user", "content": "also sort the photos by month"} in llm.requests[1]
+    assert any(
+        m.get("role") == "user"
+        and str(m.get("content", "")).startswith("also sort the photos by month")
+        and "<system-reminder>" in str(m.get("content", ""))
+        for m in llm.requests[1]
+    )
 
 
 async def test_a_blocked_commission_is_taken_up_again_where_it_stopped(hosts, tmp_path):

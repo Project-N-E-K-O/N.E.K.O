@@ -91,23 +91,63 @@ class CallbacksMixin:
             if not moved.applied or moved.commission is None:
                 raise RuntimeError(f"the commission cannot wait for the user ({moved.refusal})")
             session.question, session.at_answer, session.question_id = future, at_answer, question["id"]
+            if direct is None and question.get("kind") == "questions":
+                self._schedule_wait_unload(commission_id, session, question["id"])
             try:
                 await self._reporter.question(moved.commission, question)
                 answer = await future
                 await self._note_tool_answer(commission_id, question, answer)
                 return answer
             finally:
+                self._cancel_wait_unload(commission_id)
                 session.question, session.at_answer = None, None
                 if session.question_id == question["id"]:
                     # (Not what a report asked meanwhile, should there be one.)
                     session.question_id = ""
-                # Back to working only from waiting: a commission stopped, or
-                # failed (by shutting down, say) meanwhile, stays as it is.
-                await asyncio.shield(
-                    self._ledger.transition(
-                        commission_id, "working", reason="the user answered", only_from=("waiting_user",)
+                # Back to working only from waiting: a commission stopped,
+                # unloaded for idle wait, or failed stays as it is.
+                if not session.unloaded_for_wait:
+                    await asyncio.shield(
+                        self._ledger.transition(
+                            commission_id, "working", reason="the user answered", only_from=("waiting_user",)
+                        )
                     )
-                )
+
+    def _schedule_wait_unload(self, commission_id: str, session: _Session, question_id: str) -> None:
+        """Schedule unloading an idle waiting_user runtime session after AFK timeout (MULTI-09)."""
+        from config import nekopower_settings as settings
+
+        self._cancel_wait_unload(commission_id)
+        delay = float(getattr(settings, "ASK_USER_UNLOAD_AFTER_SECONDS", 0.0) or 0.0)
+        if delay <= 0:
+            return
+
+        def _fire() -> None:
+            self._wait_unload_timers.pop(commission_id, None)
+            self._spawn(self._unload_idle_waiter(commission_id, session, question_id))
+
+        self._wait_unload_timers[commission_id] = asyncio.get_running_loop().call_later(delay, _fire)
+
+    def _cancel_wait_unload(self, commission_id: str) -> None:
+        timer = self._wait_unload_timers.pop(commission_id, None)
+        if timer is not None:
+            timer.cancel()
+
+    async def _unload_idle_waiter(self, commission_id: str, session: _Session, question_id: str) -> None:
+        """Unload a long-waiting ask_user runtime session when no background jobs/monitors are waking."""
+        if (
+            self._closed
+            or self._sessions.get(commission_id) is not session
+            or session.closing
+            or session.question_id != question_id
+            or session.question is None
+            or session.question.done()
+            or session.waking_jobs > 0
+        ):
+            return
+        session.unloaded_for_wait = True
+        session.question.cancel()
+        await self._close_session(session)
 
     async def _note_tool_answer(self, commission_id: str, question: dict[str, Any], answer: dict[str, Any]) -> None:
         """Put on record that the user answered what a tool asked (``tool_answered``), for the timeline.
@@ -607,6 +647,8 @@ class CallbacksMixin:
         answer = await self._ask(session_id, {"kind": "questions", "questions": questions})
         text = str(answer.get("text") or "")
         answers = build_answers(questions, text, answer.get("selected"))
+        if answer.get("replied_in_chat"):
+            answers["replied_in_chat"] = True
         live = self._sessions.get(session_id)
         said = answer_words(answer) if answer.get("selected") else text
         if live is not None and live.carries_on_for is not None and said.strip():
@@ -619,6 +661,157 @@ class CallbacksMixin:
             except Exception:  # noqa: BLE001 - the answer is the tool's all the same
                 logger.warning("noting what the user answered a copy failed", exc_info=True)
         return answers
+
+    async def _cb_plan_approval(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Surface an interactive plan for user approval via the existing waiting_user channel (MULTI-08)."""
+        commission_id = self._at_work_in(session_id)
+        plan_path = str(payload.get("plan_path") or "")
+        plan_text = str(payload.get("plan_text") or "")
+        summary = str(payload.get("summary") or "").strip()
+        preview_head = plan_text[:1800] + ("\n..." if len(plan_text) > 1800 else "")
+        prompt_text = (
+            f"{summary}\n\n{preview_head}" if summary else preview_head or f"Review plan at {plan_path}"
+        )
+        questions = [
+            {
+                "id": "plan_decision",
+                "header": "Plan Approval",
+                "question": prompt_text,
+                "options": [
+                    {
+                        "label": "Approve and keep context (Recommended)",
+                        "description": "Lift the write lock and implement this plan keeping current exploration context.",
+                    },
+                    {
+                        "label": "Approve and clear exploration context",
+                        "description": "Lift the write lock, clear noisy exploration history, and start implementation cleanly from the approved plan.",
+                    },
+                    {
+                        "label": "Request revisions",
+                        "description": "Keep plan mode active so the task agent revises the plan before editing.",
+                    },
+                ],
+            }
+        ]
+        answer = await self._ask(
+            commission_id,
+            {
+                "kind": "questions",
+                "questions": questions,
+                "plan_path": plan_path,
+                "plan_text": plan_text,
+            },
+        )
+        text = str(answer.get("text") or "").strip()
+        choice = str(answer.get("choice") or "").strip().lower()
+        selected_map = answer.get("selected") if isinstance(answer.get("selected"), dict) else {}
+        selected_labels = [
+            str(label).strip().lower()
+            for labels in selected_map.values()
+            if isinstance(labels, list)
+            for label in labels
+        ]
+        combined = " ".join([choice, *selected_labels, text.lower()])
+        if choice == "approve_clear" or any("clear" in lbl for lbl in selected_labels):
+            decision = "approve_clear"
+        elif choice == "approve" or any("approve" in lbl for lbl in selected_labels):
+            decision = "approve"
+        elif choice in ("revise", "reject", "deny") or any("revision" in lbl for lbl in selected_labels):
+            decision = "revise"
+        elif "clear" in combined and "approve" in combined:
+            decision = "approve_clear"
+        elif "approve" in combined and "not" not in combined:
+            decision = "approve"
+        else:
+            decision = "revise"
+        return {"decision": decision, "feedback": text}
+
+    async def _cb_goal_evaluate(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run an independent zero-tool LLM stop evaluator on the ``memory`` tier (MULTI-12).
+
+        Fail-open on missing configuration, timeouts, or parse errors so
+        transient evaluator outages never trap an autonomous session.
+        """
+        from config.nekopower_settings import (
+            GOAL_EVALUATOR_INPUT_MAX_TOKENS,
+            GOAL_EVALUATOR_MODEL_SLOT,
+            GOAL_EVALUATOR_OUTPUT_MAX_TOKENS,
+            GOAL_EVALUATOR_TIMEOUT_SECONDS,
+        )
+        from config.prompts.prompts_nekopower import GOAL_EVALUATOR_SYSTEM_PROMPT
+        from utils.config_manager import get_config_manager
+        from utils.llm_client import HumanMessage, SystemMessage, create_chat_llm_async
+        from utils.tokenize import truncate_head_tail_tokens
+
+        del session_id
+        objective = str(payload.get("objective") or "").strip()
+        proposed_action = str(payload.get("proposed_action") or "complete").strip()
+        proposed_reason = str(payload.get("proposed_reason") or "").strip()
+        rounds_started = int(payload.get("rounds_started") or 0)
+        max_rounds = int(payload.get("max_goal_rounds") or 0)
+        raw_evidence = str(payload.get("evidence") or "")
+
+        try:
+            cm = get_config_manager()
+            api_cfg = cm.get_model_api_config(GOAL_EVALUATOR_MODEL_SLOT)
+        except Exception:  # noqa: BLE001 - fail-open when config manager unavailable
+            return {"ok": True, "reason": "evaluator config unavailable"}
+        if not isinstance(api_cfg, dict) or not api_cfg.get("model") or not api_cfg.get("api_key"):
+            return {"ok": True, "reason": "evaluator model not configured"}
+
+        raw_user = (
+            f"Objective: {objective}\n"
+            f"Proposed terminal action: {proposed_action}\n"
+            f"Proposed reason/summary: {proposed_reason or '(none)'}\n"
+            f"Goal rounds: {rounds_started}/{max_rounds}\n\n"
+            f"Recent execution evidence:\n{raw_evidence}"
+        )
+        half = max(200, GOAL_EVALUATOR_INPUT_MAX_TOKENS // 2)
+        bounded_user = truncate_head_tail_tokens(
+            raw_user, half, GOAL_EVALUATOR_INPUT_MAX_TOKENS - half
+        )
+        llm = None
+        try:
+            llm = await create_chat_llm_async(
+                api_cfg["model"],
+                api_cfg.get("base_url") or "",
+                api_cfg["api_key"],
+                max_completion_tokens=GOAL_EVALUATOR_OUTPUT_MAX_TOKENS,
+                timeout=GOAL_EVALUATOR_TIMEOUT_SECONDS,
+                provider_type=api_cfg.get("provider_type"),
+                streaming=False,
+            )
+            response = await llm.ainvoke(
+                [
+                    SystemMessage(content=GOAL_EVALUATOR_SYSTEM_PROMPT),
+                    HumanMessage(content=bounded_user),
+                ]
+            )
+            text = str(getattr(response, "content", "") or "").strip()
+            if text.startswith("```"):
+                lines = [ln for ln in text.splitlines() if not ln.strip().startswith("```")]
+                text = "\n".join(lines).strip()
+            start, end = text.find("{"), text.rfind("}")
+            if start != -1 and end > start:
+                parsed = json.loads(text[start : end + 1])
+                if isinstance(parsed, dict) and isinstance(parsed.get("ok"), bool):
+                    return {
+                        "ok": parsed["ok"],
+                        "impossible": bool(parsed.get("impossible", False)),
+                        "reason": str(parsed.get("reason") or "").strip(),
+                    }
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail-open on timeout/API/parse failures
+            logger.warning("independent goal stop evaluator failed; failing open", exc_info=True)
+        finally:
+            close = getattr(llm, "aclose", None)
+            if close is not None:
+                try:
+                    await close()
+                except Exception:  # noqa: BLE001 - best-effort cleanup
+                    pass
+        return {"ok": True, "reason": "evaluator fail-open"}
 
     async def _cb_report(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
         # The report arrives as an event as well; that is where it is acted on.
@@ -782,6 +975,10 @@ class CallbacksMixin:
         }
         if self._space is not None:
             result["space_root"] = str(self._paths.space().root)
+        if self._gateway is not None:
+            recovered_caps = await self._gateway.compaction_recovery_context(commission.id)
+            if recovered_caps:
+                result["recovered_capabilities"] = recovered_caps
         if brief is None:
             result["workspace_brief_unavailable"] = True
             return result

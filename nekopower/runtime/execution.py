@@ -52,12 +52,24 @@ def resource_ref(request, arguments) -> str:
 
 
 def managed_tool(tool: AgentTool, host: HostBridge, session: str, workdir: Path,
-                 readable: tuple[Path, ...] = (), jobs=None, *, spill=None, cap=None) -> AgentTool:
+                 readable: tuple[Path, ...] = (), jobs=None, *, spill=None, cap=None, plan_state=None) -> AgentTool:
     if tool.name not in EXECUTION_TOOLS or "execution_action" not in host.capabilities:
         return tool
 
     async def execute(call_id, arguments, signal=None, on_update=None):
         request = classify(tool.name, arguments, workdir, readable=readable)
+        # Session's own plan.md lives under session_dir; allow direct read always
+        # and direct write/edit while interactive plan mode is active.
+        if (
+            plan_state is not None
+            and request.path
+            and plan_state.is_plan_file(Path(request.path))
+            and (
+                tool.name == "read"
+                or (tool.name in {"write", "edit"} and getattr(plan_state, "active", False))
+            )
+        ):
+            return await tool.execute_fn(call_id, arguments, signal, on_update)
         call = ToolCallInfo(call_id, tool.name, signal, None)
         origins = []
         if jobs is not None and tool.name in JOB_TOOLS:
