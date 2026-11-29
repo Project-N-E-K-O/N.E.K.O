@@ -1329,3 +1329,86 @@ for (const route of ['/chat', '/chat_full']) {
         assert.ok(status.textContent, 'end with actionable popup feedback');
     });
 }
+
+for (const route of ['/chat', '/chat_full']) {
+    test(route + ' releases stale popup feedback when a newer same-role receipt wins during capture', async () => {
+        windows.length = 0; queue.length = 0;
+        const oldFrame = hold();
+        const status = {textContent:''}, refresh = {disabled:false,addEventListener(){}};
+        let captures = 0;
+        const follower = fixture(route,'live2d',{
+            dom: {'chat-avatar-preview-status':status,chatAvatarPreviewRefreshButton:refresh},
+        });
+        Object.assign(follower.window,{
+            __NEKO_MULTI_WINDOW__:true,
+            avatarPortrait:{capture:async () => {
+                captures++;
+                await oldFrame.promise;
+                return {dataUrl:wrong,modelType:'live2d'};
+            }},
+        });
+        await switchFollower(follower,'B','A',11);
+        const popup = follower.window.appChatAvatar.showPopup(null,{forceRefresh:true});
+        await settleSwitch();
+        assert.equal(captures,1,'capture is already running, not waiting for a named read');
+        assert.equal(refresh.disabled,true);
+        assert.match(status.textContent,/正在刷新/);
+        await queueSwitch(follower,'B','B',12);
+        await settleSwitch();
+        oldFrame.release();
+        await popup;
+        await settleSwitch();
+        assert.equal(follower.window.lanlan_config.switch_revision,12);
+        assert.deepEqual(follower.commits,['B']);
+        assert.deepEqual(follower.effects,{clears:1,reconnects:1});
+        assert.equal(follower.dataUrl(),'','never show the stale image');
+        assert.equal(refresh.disabled,false);
+        assert.match(status.textContent,/生成当前模型头像/);
+    });
+
+    for (const outcome of ['failure', 'success']) {
+        test(route + ' retains the committed B lookup while a prequeued C wins or rolls back (' + outcome + ')', async () => {
+            windows.length = 0; queue.length = 0;
+            const bRoster = hold(), cRoster = hold();
+            const follower = fixture(route,'live2d',{
+                beforeFirstCharacterRead:() => bRoster.promise,
+                onCharacterRead:async n => {
+                    if (n === 2) {
+                        await cRoster.promise;
+                        if (outcome === 'failure') throw Error('controlled C failure');
+                    }
+                },
+            });
+            follower.window.cubism4Model = undefined;
+            follower.store.set('neko_avatar:B',JSON.stringify({
+                dataUrl:portraitA,modelType:'live2d',cacheKey:'live2d:/Shared.model3.json',
+            }));
+            follower.store.set('neko_avatar:C',JSON.stringify({
+                dataUrl:wrong,modelType:'live2d',cacheKey:'live2d:/Shared.model3.json',
+            }));
+            await queueSwitch(follower,'B','A',11);
+            await settleSwitch();
+            await queueSwitch(follower,'C','B',12);
+            await settleSwitch();
+            assert.equal(follower.window.lanlan_config.switch_revision,12);
+            bRoster.release();
+            await settleSwitch();
+            assert.deepEqual(follower.commits,['B']);
+            assert.equal(follower.window.appState.isSwitchingCatgirl,true);
+            assert.deepEqual(follower.pageConfigReads,[],'do not look up B under a newer optimistic stamp');
+            assert.deepEqual(committedRevisions(follower),[],'do not publish B using the newer page stamp');
+            cRoster.release();
+            await settleSwitch();
+            assert.equal(follower.window.appState._latestCatgirlSwitchRevision,12);
+            const failed = outcome === 'failure';
+            const name = failed ? 'B' : 'C';
+            assert.equal(follower.window.lanlan_config.lanlan_name,name);
+            assert.equal(follower.window.lanlan_config.switch_revision,failed ? 11 : 12);
+            assert.deepEqual(follower.commits,failed ? ['B'] : ['B','C']);
+            assert.equal(follower.dataUrl(),failed ? portraitA : wrong);
+            assert.deepEqual(follower.pageConfigReads,[name]);
+            assert.deepEqual(committedRevisions(follower),[failed ? 11 : 12]);
+            assert.deepEqual(follower.writes,[]);
+        });
+    }
+}

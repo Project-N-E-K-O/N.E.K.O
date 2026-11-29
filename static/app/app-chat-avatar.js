@@ -1478,7 +1478,9 @@
                 const bootstrapIdentity = captureIdentity;
                 const bootstrapAttempt = S._switchAttemptCounter;
                 const signal = window.AbortSignal?.timeout?.(5000);
-                if (S.isSwitchingCatgirl && (!model || model.attempt !== S._currentSwitchAttemptId)) {
+                const matchesModel = model && model.name === bootstrapIdentity.name &&
+                    model.pageRevision === window.lanlan_config.switch_revision && model.type === getCurrentModelType();
+                if (S.isSwitchingCatgirl && (!matchesModel || model.attempt !== S._currentSwitchAttemptId)) {
                     // A same-role receipt queued behind the actual commit may own the newer page stamp.
                     // Wait for its authoritative scope instead of promoting it from the popup.
                     const queued = S._pendingCatgirlSwitch;
@@ -1489,8 +1491,7 @@
                     }
                     await waitForFollowerScope(bootstrapIdentity, signal);
                 } else {
-                    if (model && (model.name !== bootstrapIdentity.name ||
-                        model.pageRevision !== window.lanlan_config.switch_revision || model.type !== getCurrentModelType())) {
+                    if (model && !matchesModel) {
                         settleStaleFollowerCapture();
                         return;
                     }
@@ -1511,7 +1512,11 @@
                 }
             }
             const result = await captureAvatarPreview({ includeSourceDataUrl: manualCrop });
-            if (token !== activeCaptureToken || !isCaptureRoleCurrent(captureIdentity)) return;
+            if (token !== activeCaptureToken) return;
+            if (!isCaptureRoleCurrent(captureIdentity)) {
+                settleStaleFollowerCapture();
+                return;
+            }
             if (captureRevision !== cardDropModelRevision) {
                 pendingAutoCapture = true;
                 return;
@@ -1980,12 +1985,20 @@
                 followerCommittedModel.revision !== revision))) {
             // Chat has no renderer to update its bootstrap key. Resolve the same named
             // page configuration used at startup, without delaying the character commit.
-            const pageRevision = config.switch_revision;
-            if (revision && revision !== pageRevision) return;
             const previous = followerCommittedModel;
             const type = getCurrentModelType();
-            const samePendingModel = previous?.name === name && previous.type === type && !previous.key;
             const attempt = S._switchAttemptCounter || 0;
+            const pageRevision = config.switch_revision;
+            if (revision && revision !== pageRevision) {
+                // The next queued receipt may advance the page before this role commits.
+                // Keep the committed identity for rollback, but don't read or publish its scope yet.
+                if (refreshFollowerTypeOnly && S._committedChatScopeAttempt === attempt &&
+                    S._committedChatScopeRevision === revision) {
+                    followerCommittedModel = {name, revision, pageRevision: revision, attempt, type, key: ''};
+                }
+                return;
+            }
+            const samePendingModel = previous?.name === name && previous.type === type && !previous.key;
             const sameReceipt = samePendingModel && previous.revision === revision && previous.pageRevision === pageRevision;
             if (sameReceipt && previous.attempt === attempt && previous.lookup) {
                 if (onFollowerModelTypeChanged) previous.onTypeChange = onFollowerModelTypeChanged;
