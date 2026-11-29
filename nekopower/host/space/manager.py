@@ -1894,6 +1894,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         *,
         external_tainted: bool = False,
         before_write: Callable[[], None] | None = None,
+        check_tainted: Callable[[], bool] | None = None,
     ) -> str | None:
         """Keep what a task agent filed with ``note_lesson``; the ``LessonSink`` of the manager.
 
@@ -1923,6 +1924,24 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         project = None if everywhere else (commission.project or DEFAULT_PROJECT)
         counted = commission.parent_id or commission.id
 
+        live_tainted = [bool(external_tainted)]
+
+        class _BecameTainted(Exception):
+            pass
+
+        def _refresh_tainted() -> bool:
+            if not live_tainted[0] and check_tainted is not None and check_tainted():
+                live_tainted[0] = True
+            return live_tainted[0]
+
+        def _guard_for_write(*, refuse_if_tainted: bool = False) -> None:
+            if before_write is not None:
+                before_write()
+            if _refresh_tainted() and refuse_if_tainted:
+                raise _BecameTainted()
+
+        has_write_guard = before_write is not None or check_tainted is not None
+
         raw_supersedes = lesson.get("supersedes")
         if isinstance(raw_supersedes, list):
             supersedes_targets = [str(item).strip() for item in raw_supersedes if str(item).strip()]
@@ -1941,7 +1960,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 await self._note_unkept(commission, lesson, "bad_forget")
                 return "not kept: omit content when forget=true; use supersedes without forget to replace a note"
             requested_conf = _confidence(lesson.get("confidence")) or INFERRED
-            if external_tainted:
+            if _refresh_tainted():
                 await self._note_unkept(commission, lesson, "tainted_supersede")
                 return "not kept: cannot supersede or forget existing notes after reading external untrusted content"
             if requested_conf != VERIFIED:
@@ -2002,6 +2021,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     did_expire: list[bool] = []
                     did_unindex: list[bool] = []
                     failed_io = False
+                    forget_became_tainted = False
                     try:
                         expired_id = await self._expire_for_correction(
                             project,
@@ -2011,16 +2031,30 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                             expected_mark=expected_mark,
                             committed=did_expire,
                             index_removed=did_unindex,
-                            before_write=before_write,
+                            before_write=(
+                                (lambda: _guard_for_write(refuse_if_tainted=True)) if has_write_guard else None
+                            ),
                         )
                     except _BeforeWriteError as exc:
-                        raise exc.inner from exc
+                        if isinstance(exc.inner, _BecameTainted):
+                            forget_became_tainted = True
+                        else:
+                            raise exc.inner from exc
                     except OSError:
                         failed_io = True
                         failed_forgets.append(raw_target)
                         logger.warning("forgotten entry %s could not be expired", target_id, exc_info=True)
                     finally:
                         self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
+                    if forget_became_tainted:
+                        if not expired_ids:
+                            await self._note_unkept(commission, lesson, "tainted_supersede")
+                            return (
+                                "not kept: cannot supersede or forget existing notes "
+                                "after reading external untrusted content"
+                            )
+                        failed_forgets.extend(item[0] for item in resolved_forget[idx_f:])
+                        break
                     if expired_id is not None:
                         expired_ids.append(expired_id)
                         if did_unindex and not did_unindex[0]:
@@ -2175,6 +2209,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         resolved_supersedes: list[tuple[str, str | None, str | None]] = []
 
         def work(allowed: bool) -> _Taken:
+            tainted_downgrade[:] = []
+            resolved_supersedes[:] = []
             evidence, others, apart, untold = self._at_its_turn(*looked[0], allowed)
             # The files it goes into the judgment with: found, or not told of.
             named_files = list(evidence)
@@ -2185,7 +2221,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             effective_conf = requested_conf
             files_vouch = True
             force_pending = False
-            if external_tainted:
+            is_tainted = live_tainted[0]
+            if is_tainted:
                 if project is None:
                     # Global index must never be written directly or activated
                     # by commissions that ingested external untrusted content.
@@ -2216,8 +2253,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 ),
                 files_vouch=files_vouch,
                 force_pending=force_pending,
-                external_tainted=external_tainted,
-                supersedes_lookups=tuple(pending_supersede_lookups),
+                external_tainted=is_tainted,
+                supersedes_lookups=() if is_tainted else tuple(pending_supersede_lookups),
             )
             def as_judged(gone: tuple[str, ...], spoke: tuple[str, ...]) -> None:
                 # The files that count are the ones that spoke for the note
@@ -2261,8 +2298,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         self._bases, getattr(commission, "workdir", None), getattr(commission, "project", None)
                     )
                     looked.append(await self._evidence_before(lesson.get("evidence"), bases))
-                    if before_write is not None:
-                        taken = await self._write_judged(work, before_write=before_write)
+                    if has_write_guard:
+                        taken = await self._write_judged(
+                            work,
+                            before_write=lambda: _guard_for_write(
+                                refuse_if_tainted=bool(pending_supersede_lookups)
+                            ),
+                        )
                     else:
                         taken = await self._write_judged(work)
                 finally:
@@ -2278,6 +2320,12 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     # waits, or once it takes effect, it uses no second place.
                     settle(bool(charged) and charged[0])
             except _BeforeWriteError as exc:
+                if isinstance(exc.inner, _BecameTainted):
+                    await self._note_unkept(commission, lesson, "tainted_supersede")
+                    return (
+                        "not kept: cannot supersede or forget existing notes "
+                        "after reading external untrusted content"
+                    )
                 raise exc.inner from exc
             except _NoPlace:
                 # It would have used a place after all (what waited is gone by
@@ -2325,7 +2373,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 entry_id, seen = taken.entry.id, taken.entry.seen
                 newly_seen, revived = taken.counted, taken.revived
             if resolved_supersedes and listed:
-                for raw_lookup, target_id, expected_mark in resolved_supersedes:
+                for idx_s, (raw_lookup, target_id, expected_mark) in enumerate(resolved_supersedes):
                     if not target_id:
                         missing_supersedes.append(raw_lookup)
                         continue
@@ -2336,6 +2384,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     did_expire = []
                     did_unindex: list[bool] = []
                     failed_io = False
+                    supersede_became_tainted = False
                     try:
                         expired_id = await self._expire_for_correction(
                             project,
@@ -2346,13 +2395,24 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                             expected_mark=expected_mark,
                             committed=did_expire,
                             index_removed=did_unindex,
+                            before_write=(
+                                (lambda: _guard_for_write(refuse_if_tainted=True)) if has_write_guard else None
+                            ),
                         )
+                    except _BeforeWriteError as exc:
+                        if isinstance(exc.inner, _BecameTainted):
+                            supersede_became_tainted = True
+                        else:
+                            raise exc.inner from exc
                     except OSError:
                         failed_io = True
                         failed_supersedes.append(raw_lookup)
                         logger.warning("superseded entry %s could not be expired after correction", target_id, exc_info=True)
                     finally:
                         self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
+                    if supersede_became_tainted:
+                        failed_supersedes.extend(item[0] for item in resolved_supersedes[idx_s:] if item[1])
+                        break
                     if expired_id is not None:
                         expired_ids.append(expired_id)
                         if did_unindex and not did_unindex[0]:
@@ -3582,7 +3642,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 continue
             if changed:
                 outcome["expired" if expire else "restored"] += 1
-        stale_to_clean = await self._read(self._effective_stale_index_lines, self._paths())
+        stale_to_clean = await self._read(lambda: self._effective_stale_index_lines(self._paths()))
         for (proj_key, eid_key), stale_line in list(stale_to_clean.items()):
             try:
                 await self._write(self._cleanup_stale_index_line, proj_key, eid_key, stale_line)
@@ -4033,6 +4093,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             try:
                 entry_text = self._text_to_change(paths.memory_dir(project) / f"{safe_segment(eid_key)}.md")
             except OSError:
+                # Fail closed for brief visibility: keep tracked unconfirmed lines
+                # hidden until the entry can be confirmed active (disk cleanup still defers).
+                blocked.add(stale_line)
                 continue
             if entry_text and _status_of(_parse_document(entry_text)) == ENTRY_ACTIVE:
                 continue
@@ -4070,6 +4133,12 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             g_index, p_index, index_readable = "", "", False
         else:
             index_readable = True
+            # Snapshot tracked stale lines before reading index files so concurrent
+            # maintenance cleanup clearing a stale record after index read cannot
+            # re-expose the deleted line; if stale tracking mutates during index read,
+            # merge the post-read set so newly recorded rollback failures are also hidden.
+            gen_before = self._stale_index_gen
+            stale_lines = self._effective_stale_index_lines(paths)
             try:
                 g_index = text_of(paths.index(None))
             except OSError:
@@ -4082,7 +4151,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 logger.warning("project space index could not be read; preserving rules in brief", exc_info=True)
                 p_index = ""
                 index_readable = False
-            stale_lines = self._effective_stale_index_lines(paths)
+            if self._stale_index_gen != gen_before:
+                stale_lines = {**stale_lines, **self._effective_stale_index_lines(paths)}
             if stale_lines:
                 g_index = self._filter_stale_index_lines(None, g_index, stale_lines)
                 p_index = self._filter_stale_index_lines(name, p_index, stale_lines)

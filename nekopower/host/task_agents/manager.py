@@ -3002,12 +3002,10 @@ class TaskAgentManager(
         session = self._sessions.pop(commission_id, None)
         self._starting_workdirs.pop(commission_id, None)
         if session is not None:
-            if (
-                session.handing_back is not None
-                and session.carries_on_for
-                and (session.session_id in self._tainted_sessions or commission_id in self._tainted_commissions)
-            ):
-                self._mark_tainted(commission_id, session_id=str(session.carries_on_for))
+            if session.handing_back is not None and session.session_id in self._tainted_sessions:
+                # Preserve commission-level taint so ``_wake_working()`` propagates it to
+                # the source session only if hand-back actually queues findings (not if cancelled).
+                self._tainted_commissions.add(commission_id)
             session.first_output.set()
             self._close_answer_receipts(session)
         self._candidates.pop(commission_id, None)
@@ -4822,10 +4820,17 @@ class TaskAgentManager(
         Returns whether the message is on its way to it: handed over, or
         going along with the work it is about to be given.
         """
+        def _propagate_found_taint() -> None:
+            if isinstance(message, _Found) and parent_id in self._tainted_commissions:
+                target_sid = self._session_of.get(parent_id)
+                if target_sid:
+                    self._mark_tainted(parent_id, session_id=target_sid)
+
         if parent_id in self._said_while_handed and not handed:
             if isinstance(message, _Handed):
                 return False
             self._said_while_handed[parent_id].append(message)
+            _propagate_found_taint()
             return True
         while not self._closed:
             current = self._sessions.get(parent_id)
@@ -4833,6 +4838,7 @@ class TaskAgentManager(
             if parent_id in self._queue or parent_id in self._requeueing or starting:
                 # Already on its way back: this result goes along with it.
                 self._notes.setdefault(parent_id, []).append(message)
+                _propagate_found_taint()
                 return True
             parent = await self._ledger.get(parent_id)
             if parent is None or parent.route != "task_agent" or parent.status != "working":
@@ -4855,6 +4861,7 @@ class TaskAgentManager(
                     return False
                 # It came back, and was given its work, while the ledger was read.
                 if await self._send_text(self._runtime_of(session), session, "steer", message):
+                    _propagate_found_taint()
                     return True
                 # Its run or runtime changed during admission. Look up the owner again.
                 continue
@@ -4864,6 +4871,7 @@ class TaskAgentManager(
         if (session is not None and not closing_answer) or parent_id in self._queue or parent_id in self._requeueing:
             # It is on its way back: this goes along with its work.
             self._notes.setdefault(parent_id, []).append(message)
+            _propagate_found_taint()
             return True
         self._requeueing.add(parent_id)
         try:
@@ -4878,6 +4886,7 @@ class TaskAgentManager(
             await self._ledger.transition(parent_id, "failed", reason=_SHUT_DOWN_REASON)
             return False
         self._resume[parent_id] = message
+        _propagate_found_taint()
         if parent_id not in self._queue:
             self._queue.append(parent_id)
         if len(self._sessions) < self.limit:

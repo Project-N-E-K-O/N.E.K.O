@@ -4239,7 +4239,8 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
         )
         assert p_entry.id not in await space_restarted.brief(DEFAULT_PROJECT)
 
-        # Transient OSError reading entry file defers cleanup and preserves index link & record (4730774247).
+        # Transient OSError reading entry file defers cleanup (preserves on-disk link & record)
+        # while hiding the tracked unconfirmed line from rendered briefs (4730774247 / 4730877221 / 4730905428).
         orig_ttc = space_restarted._text_to_change
 
         def fail_read_entry(path: Path) -> str:
@@ -4249,6 +4250,8 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
 
         space_restarted._text_to_change = fail_read_entry  # type: ignore[method-assign]
         try:
+            brief_locked = await space_restarted.brief(DEFAULT_PROJECT)
+            assert p_entry.id not in brief_locked
             await space_restarted.check_evidence()
         finally:
             space_restarted._text_to_change = orig_ttc  # type: ignore[method-assign]
@@ -4261,7 +4264,7 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
         assert (DEFAULT_PROJECT, p_entry.id) not in space_restarted._effective_stale_index_lines(sp_st)
 
         # If a clean commission activates a tracked pending note via _confirm, the stale record is cleared
-        # and a subsequent transient OSError in check_evidence never deletes its active link (4730774247).
+        # and a subsequent transient OSError in check_evidence never deletes its active link (4730774247 / 4730905446).
         await space_restarted._write(
             space_restarted._save_stale_index_line_locked, DEFAULT_PROJECT, p_entry.id, "- [Restart Pending](memory/restart-pending.md)"
         )
@@ -4274,6 +4277,11 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
         p_active = await space_restarted.read_entry(p_entry.id, DEFAULT_PROJECT)
         assert p_active is not None and p_active.status == ENTRY_ACTIVE
         assert (DEFAULT_PROJECT, p_entry.id) not in space_restarted._effective_stale_index_lines(sp_st)
+        space_restarted._text_to_change = fail_read_entry  # type: ignore[method-assign]
+        try:
+            await space_restarted.check_evidence()
+        finally:
+            space_restarted._text_to_change = orig_ttc  # type: ignore[method-assign]
         assert p_entry.id in sp_st.index(DEFAULT_PROJECT).read_text(encoding="utf-8")
     finally:
         await ledger_st.close()
@@ -4337,10 +4345,118 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
                     await submit_task
             host_r13.space._evidence_before = orig_ev_before  # type: ignore[method-assign]
         assert all(e.title != "Late Revoked Note" for e in await host_r13.space.list_entries(DEFAULT_PROJECT))
+
+        # 4b. Revoking action before replacement-expiry retires supersedes target stops expiry (4730877220 / 4730905423).
+        old_sup, _ = await host_r13.space.file_entry(DEFAULT_PROJECT, title="Old To Supersede", content="Old fact.")
+        sup_revoked = [False]
+        orig_exp_sup = host_r13.space._expire_for_correction
+
+        async def revoke_before_expire(*args: Any, **kwargs: Any) -> Any:
+            sup_revoked[0] = True
+            return await orig_exp_sup(*args, **kwargs)
+
+        class _SupersedeRevokingAction:
+            class _Rec:
+                scope_ref: str | None = None
+
+            record = _Rec()
+
+            def require(self) -> None:
+                if sup_revoked[0]:
+                    raise RuntimeError("revoked before supersede expire")
+
+        host_r13.space._expire_for_correction = revoke_before_expire  # type: ignore[method-assign]
+        try:
+            with pytest.raises(RuntimeError, match="revoked before supersede expire"):
+                await host_r13.task_agents._cb_note_lesson(
+                    s_bw.id,
+                    {
+                        "title": "Replacement Note",
+                        "content": "New fact.",
+                        "category": "lesson",
+                        "confidence": "verified",
+                        "supersedes": [old_sup.id],
+                    },
+                    action=_SupersedeRevokingAction(),
+                )
+        finally:
+            host_r13.space._expire_for_correction = orig_exp_sup  # type: ignore[method-assign]
+        old_sup_after = await host_r13.space.read_entry(old_sup.id, DEFAULT_PROJECT)
+        assert old_sup_after is not None and old_sup_after.status == ENTRY_ACTIVE
+
+        # 4c. Parent taint arriving while child note awaits submit() downgrades verified global note to pending (4730905434).
+        c_par, _ = await host_r13.ledger.create(
+            lanlan_name="Lan", title="par", dispatch_text="par", source="dispatch", route="task_agent"
+        )
+        c_par, s_par = await host_r13.ledger.give_session(c_par.id, kind="single", name="par", duty="par")
+        c_ch, _ = await host_r13.ledger.create(
+            lanlan_name="Lan",
+            title="ch",
+            dispatch_text="ch",
+            source="dispatch",
+            route="task_agent",
+            parent_id=c_par.id,
+        )
+        c_ch, s_ch = await host_r13.ledger.give_session(c_ch.id, kind="single", name="ch", duty="ch")
+        host_r13.task_agents._held_by[s_ch.id] = c_ch.id
+        ev_ch_entered = asyncio.Event()
+        ev_ch_resume = asyncio.Event()
+
+        async def paused_child_ev(*args: Any, **kwargs: Any) -> Any:
+            ev_ch_entered.set()
+            await ev_ch_resume.wait()
+            return await orig_ev_before(*args, **kwargs)
+
+        host_r13.space._evidence_before = paused_child_ev  # type: ignore[method-assign]
+        child_task: asyncio.Task[Any] | None = None
+        try:
+            child_task = asyncio.create_task(
+                host_r13.task_agents._cb_note_lesson(
+                    s_ch.id,
+                    {
+                        "title": "Mid Taint Global",
+                        "content": "Should be held pending.",
+                        "category": "lesson",
+                        "scope": "global",
+                        "confidence": "verified",
+                    },
+                )
+            )
+            await asyncio.wait_for(ev_ch_entered.wait(), timeout=5.0)
+            host_r13.task_agents._mark_tainted(c_par.id, session_id=s_par.id)
+            ev_ch_resume.set()
+            await child_task
+        finally:
+            ev_ch_resume.set()
+            if child_task is not None and not child_task.done():
+                child_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await child_task
+            host_r13.space._evidence_before = orig_ev_before  # type: ignore[method-assign]
+        mid_global = next(e for e in await host_r13.space.list_entries(None) if e.title == "Mid Taint Global")
+        assert mid_global.status == ENTRY_PENDING
+
+        # 4d. Cancelled copy hand-back calling _discard() must NOT prematurely taint source session (4730905438).
+        from nekopower.host.task_agents.types import _Session as _TASession
+
+        c_cn, _ = await host_r13.ledger.create(
+            lanlan_name="Lan", title="cn", dispatch_text="cn", source="dispatch", route="task_agent"
+        )
+        c_cn, s_cn_main = await host_r13.ledger.give_session(c_cn.id, kind="single", name="cn", duty="cn")
+        s_cn_copy = await host_r13.ledger.create_session(
+            lanlan_name="Lan", kind="fork", name="cn-copy", forked_from=s_cn_main.id, forked_at=10.0
+        )
+        copy_sess = _TASession(commission_id=c_cn.id, session_id=s_cn_copy.id)
+        copy_sess.carries_on_for = s_cn_main.id
+        copy_sess.handing_back = "tainted findings"
+        host_r13.task_agents._sessions[c_cn.id] = copy_sess
+        host_r13.task_agents._tainted_sessions.add(s_cn_copy.id)
+        host_r13.task_agents._discard(c_cn.id)
+        assert s_cn_main.id not in host_r13.task_agents._tainted_sessions
     finally:
         await host_r13.shutdown()
 
-    # 5. FileStateTracker pins canonical target so symlink retargeting cannot redirect reread to unread file (4730790780).
+    # 5. FileStateTracker pins canonical target so symlink retargeting cannot redirect reread to unread file (4730790780 / 4730905449).
     file_a = tmp_path / "sym_a.md"
     file_b = tmp_path / "sym_b.md"
     file_a.write_text("alpha", encoding="utf-8")
@@ -4354,9 +4470,14 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
         ft_ns.record_restored_path(file_a)
         assert ft_ns.recent_reads() == [Path(os.path.realpath(file_a))]
     else:
+        # 5a. Symlink-only read followed by retargeting still resolves to original file_a.
+        ft_only_sym = FileStateTracker()
+        ft_only_sym.record_restored_path(link_path)
+        # 5b. Direct path + symlink dedup also pins original file_a.
         ft_sym = FileStateTracker()
         ft_sym.record_restored_path(file_a)
         ft_sym.record_restored_path(link_path)
         link_path.unlink()
         link_path.symlink_to(file_b)
+        assert ft_only_sym.recent_reads() == [Path(os.path.realpath(file_a))]
         assert ft_sym.recent_reads() == [Path(os.path.realpath(file_a))]

@@ -671,11 +671,14 @@ class CallbacksMixin:
 
     def _is_externally_tainted(self, commission: Commission) -> bool:
         """Whether this commission, its session, or its parent ingested external untrusted content."""
+        parent_id = commission.parent_id
+        parent_sid = self._session_of.get(parent_id) if parent_id else None
         return (
             commission.id in self._tainted_commissions
             or bool(self._pending_input_taint.get(commission.id))
             or bool(commission.session_id and commission.session_id in self._tainted_sessions)
-            or bool(commission.parent_id and commission.parent_id in self._tainted_commissions)
+            or bool(parent_id and parent_id in self._tainted_commissions)
+            or bool(parent_sid and parent_sid in self._tainted_sessions)
         )
 
     def is_commission_tainted(self, commission: Commission) -> bool:
@@ -845,6 +848,7 @@ class CallbacksMixin:
                 payload,
                 external_tainted=tainted,
                 before_write=action.require if action is not None else None,
+                check_tainted=lambda: self._is_externally_tainted(commission),
             )
         else:
             message = await self._lessons.submit(commission, payload)
