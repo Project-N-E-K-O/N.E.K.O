@@ -1300,3 +1300,15 @@ async def test_everyday_kill_unwaited_never_kills_later_headless_driver(rig: Rig
 
     await until(lambda: rig.provider._killing == set(), "everyday kill finishing")
     assert later_headless.kills == 0
+
+
+async def test_overridden_track_aware_kill_browser_with_no_drivers_passes_tuple_group(rig: Rig, monkeypatch: Any) -> None:
+    seen_tracks: list[str] = []
+    rig.provider._browser = None
+    rig.provider._headless_browser = None
+    monkeypatch.setattr(rig.provider, "kill_browser", lambda *, track="all": seen_tracks.append(track))
+
+    rig.provider.kill_browser_unwaited()
+    await until(lambda: rig.provider._killing == set(), "overridden kill finishing")
+
+    assert seen_tracks == [BUILTIN_GROUP_BROWSER]

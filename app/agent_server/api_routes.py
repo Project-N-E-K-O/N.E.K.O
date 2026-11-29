@@ -292,12 +292,16 @@ async def _apply_browser_flag(
                     _put_switch_off(flag_key)
                     Modules.notification = json.dumps({"code": "AGENT_BU_UNAVAILABLE", "details": {"reason_code": reason}})
         else:
-            _put_switch_off(flag_key)
+            if getattr(Modules, seq_attr) == lifecycle_seq:
+                _put_switch_off(flag_key)
+            else:
+                logger.info("[Agent] %s disable overtaken by a later setting; left as it is", capability_key)
 
     # Explicit disable and automatic gate demotion: an everyday browser the tools
     # started that shows a window is left to the user (kept from this application's
     # own ports); one without a window or a headless browser is closed all the same.
-    if requested is False or (old_enabled and not Modules.agent_flags.get(flag_key, False)):
+    superseded = requested is False and getattr(Modules, seq_attr) != lifecycle_seq
+    if not superseded and (requested is False or (old_enabled and not Modules.agent_flags.get(flag_key, False))):
         _create_tracked_task(
             _close_browser(
                 capability_reason=close_reason,

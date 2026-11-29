@@ -2049,3 +2049,76 @@ async def test_idle_close_timeout_does_not_cancel_itself_and_falls_back_to_kill(
     finally:
         await asyncio.wait_for(asyncio.to_thread(_kill_session), 5.0)
 
+
+async def test_released_rearms_idle_timer_after_closing_scope_exits(
+    world: BrowserWorld,
+) -> None:
+    session = world.session(headless_only=True, tool_prefix="headless_")
+    headless_tools = BrowserTools(session, tool_prefix="headless_", idle_close_seconds=60.0)
+    try:
+        res = await asyncio.wait_for(
+            headless_tools.call("headless_navigate_page", {"url": ORDER}), 10.0
+        )
+        assert res.success, res.text
+        # Simulate external cancellation/clearing of timer before global release(owner=None).
+        headless_tools._cancel_idle_timer(cancel_task=False)
+        assert headless_tools._idle_timer is None
+
+        await headless_tools.released(owner=None)
+        assert headless_tools._idle_timer is not None
+    finally:
+        await headless_tools.aclose()
+
+
+async def test_new_call_waits_for_idle_fallback_kill_and_does_not_cancel_cleanup(
+    world: BrowserWorld, monkeypatch: Any
+) -> None:
+    import threading
+    import config.nekopower_settings as settings
+
+    monkeypatch.setattr(settings, "BROWSER_CLOSE_AT_END_ALL_SECONDS", 0.02)
+    session = world.session(headless_only=True, tool_prefix="headless_")
+    headless_tools = BrowserTools(session, tool_prefix="headless_", idle_close_seconds=0.02)
+    kill_started = threading.Event()
+    release_kill = threading.Event()
+    kills: list[bool] = []
+
+    async def _slow_session_close() -> None:
+        await asyncio.sleep(5.0)
+
+    def _blocking_kill() -> None:
+        kill_started.set()
+        release_kill.wait(10.0)
+        kills.append(True)
+        world.browser.disconnect()
+
+    try:
+        first = await asyncio.wait_for(
+            headless_tools.call("headless_navigate_page", {"url": ORDER}), 10.0
+        )
+        assert first.success, first.text
+        monkeypatch.setattr(session, "close", _slow_session_close)
+        monkeypatch.setattr(session, "kill", _blocking_kill)
+
+        await asyncio.wait_for(asyncio.to_thread(kill_started.wait, 5.0), 6.0)
+        idle_task = headless_tools._idle_close_task
+        assert idle_task is not None
+
+        # A new call arriving mid-kill must wait for _closing to clear and never cancel cleanup.
+        next_call = asyncio.ensure_future(
+            headless_tools.call("headless_navigate_page", {"url": TERMS})
+        )
+        await asyncio.sleep(0.05)
+        assert not next_call.done()
+        assert not idle_task.done() and not idle_task.cancelled()
+
+        monkeypatch.undo()
+        release_kill.set()
+        await asyncio.wait_for(asyncio.shield(idle_task), 5.0)
+        outcome = await asyncio.wait_for(next_call, 10.0)
+        assert outcome.success, outcome.text
+        assert kills == [True]
+    finally:
+        release_kill.set()
+        await headless_tools.aclose()
+

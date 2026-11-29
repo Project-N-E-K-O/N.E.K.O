@@ -212,24 +212,32 @@ class BrowserTools:
     async def _run_idle_close(self) -> None:
         from config.nekopower_settings import BROWSER_CLOSE_AT_END_ALL_SECONDS
 
-        async with self._gate_cond:
-            if self._active_calls > 0 or self._closing or not self._session.holds_a_browser:
+        # Hold the closing gate across BOTH graceful close and fallback kill so no arriving call
+        # can slip in via _enter_call(), cancel this cleanup, or race with a live kill thread.
+        async with self._enter_close(idle_check=True) as should_close:
+            if not should_close:
                 return
-        closed_in_time = True
-        try:
-            # asyncio.timeout cancels the current task rather than spawning a child task,
-            # so _enter_close()'s _cancel_idle_timer() sees task is current_task() and does
-            # not cancel this _run_idle_close cleanup before timeout/kill fallback runs.
-            async with asyncio.timeout(BROWSER_CLOSE_AT_END_ALL_SECONDS):
-                await self.aclose()
-        except asyncio.TimeoutError:
-            closed_in_time = False
-            logger.warning("idle headless browser did not close in time; killing it")
-        if closed_in_time and self.holds_a_browser():
-            closed_in_time = False
-            logger.warning("idle headless browser remained unclosed; killing it")
-        if not closed_in_time:
-            await asyncio.to_thread(self._session.kill)
+            self._session.no_longer_wanted()
+            self._session.stop_starting()
+            closed_in_time = True
+            try:
+                # asyncio.timeout cancels the current task rather than spawning a child task,
+                # so task-identity guards never treat this cleanup as another caller.
+                async with asyncio.timeout(BROWSER_CLOSE_AT_END_ALL_SECONDS):
+                    await self._session.close()
+            except asyncio.TimeoutError:
+                closed_in_time = False
+                logger.warning("idle headless browser did not close in time; killing it")
+            if closed_in_time and self.holds_a_browser():
+                closed_in_time = False
+                logger.warning("idle headless browser remained unclosed; killing it")
+            if not closed_in_time:
+                kill_task = asyncio.ensure_future(asyncio.to_thread(self._session.kill))
+                try:
+                    await asyncio.shield(kill_task)
+                finally:
+                    if not kill_task.done():
+                        await kill_task
 
     def _owner_lock(self, owner: str | None) -> asyncio.Lock:
         lock = self._owner_locks.get(owner)
@@ -269,19 +277,26 @@ class BrowserTools:
                     self._arm_idle_timer()
 
     @contextlib.asynccontextmanager
-    async def _enter_close(self) -> AsyncIterator[None]:
+    async def _enter_close(self, *, idle_check: bool = False) -> AsyncIterator[bool]:
         async with self._gate_cond:
-            await self._gate_cond.wait_for(lambda: not self._closing)
-            self._cancel_idle_timer()
-            self._closing = True
-            try:
-                await self._gate_cond.wait_for(lambda: self._active_calls == 0)
-            except BaseException:
-                self._closing = False
-                self._gate_cond.notify_all()
-                raise
+            if idle_check:
+                if self._closing or self._active_calls > 0 or not self._session.holds_a_browser:
+                    yield False
+                    return
+                self._cancel_idle_timer(cancel_task=False)
+                self._closing = True
+            else:
+                await self._gate_cond.wait_for(lambda: not self._closing)
+                self._cancel_idle_timer()
+                self._closing = True
+                try:
+                    await self._gate_cond.wait_for(lambda: self._active_calls == 0)
+                except BaseException:
+                    self._closing = False
+                    self._gate_cond.notify_all()
+                    raise
         try:
-            yield
+            yield True
         finally:
             async with self._gate_cond:
                 self._closing = False
@@ -368,7 +383,7 @@ class BrowserTools:
         if owner is None:
             async with self._enter_close():
                 self._session.release_owner(None)
-                self._arm_idle_timer()
+            self._arm_idle_timer()
             return
         async with self._hold_owner_lock(owner):
             self._session.release_owner(owner, clear_unowned=self._owner_refs.get(None, 0) == 0)

@@ -1774,6 +1774,68 @@ async def test_headless_browser_flag_and_end_all_closes_headless_without_touchin
     await api_routes.admin_control({"action": "end_all"})
     assert len(headless_closed) == 2 and browser.closes == 0
 
+    # Changing everyday mode with real _close_browser closes everyday track while keeping active headless open.
+    scheduled.clear()
+    await api_runtime.set_browser_settings({"mode": "attach"})
+    await asyncio.gather(*scheduled)
+    assert browser.closes == 1 and len(headless_closed) == 2
+
+
+async def test_overtaken_browser_disable_does_not_clobber_newer_concurrent_enable(
+    modules, search, browser, monkeypatch
+):
+    scheduled: list[asyncio.Task[Any]] = []
+    first_check_entered = asyncio.Event()
+    release_first_check = asyncio.Event()
+    orig_avail = capabilities._browser_availability
+
+    def blocking_avail():
+        first_check_entered.set()
+        return orig_avail()
+
+    # Wait asynchronously during the everyday check via a small patch on asyncio.to_thread for first call only.
+    real_to_thread = asyncio.to_thread
+    first_call = True
+
+    async def gated_to_thread(fn, *args, **kwargs):
+        nonlocal first_call
+        if fn is capabilities._browser_availability and first_call:
+            first_call = False
+            first_check_entered.set()
+            await release_first_check.wait()
+        return await real_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(api_routes.asyncio, "to_thread", gated_to_thread)
+    monkeypatch.setattr(
+        api_routes,
+        "_create_tracked_task",
+        lambda coro: scheduled.append(asyncio.ensure_future(coro)),
+    )
+    modules.agent_flags["headless_browser_enabled"] = True
+
+    req1 = asyncio.ensure_future(
+        api_routes.set_agent_flags(
+            {
+                "browser_use_enabled": True,
+                "headless_browser_enabled": False,
+                "_persist_intent": False,
+            }
+        )
+    )
+    await first_check_entered.wait()
+
+    # Newer request re-enables headless while req1 is still awaiting everyday browser availability.
+    req2 = await api_routes.set_agent_flags(
+        {"headless_browser_enabled": True, "_persist_intent": False}
+    )
+    assert req2["agent_flags"]["headless_browser_enabled"] is True
+
+    release_first_check.set()
+    await req1
+    assert modules.agent_flags["headless_browser_enabled"] is True
+    assert scheduled == []
+    assert browser.closes == 0
+
 
 async def _coro_append(target: list[int]) -> None:
     target.append(1)

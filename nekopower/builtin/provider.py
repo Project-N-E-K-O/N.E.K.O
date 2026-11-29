@@ -485,7 +485,7 @@ class BuiltinToolProvider:
         if kill_overridden:
             groups: tuple[str, ...] = tuple(
                 g for g in self._tracks(track) if self._peek_browser(g) is not None
-            ) or (BUILTIN_GROUP_BROWSER if track == "all" else self._tracks(track)[:1])
+            ) or self._tracks(track)[:1]
             try:
                 sig = inspect.signature(self.kill_browser)
                 accepts_track = "track" in sig.parameters or any(

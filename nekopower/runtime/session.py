@@ -565,6 +565,7 @@ class TaskAgentSession(SessionInbox):
         # this input's groups until an ordinary model request gets a reply.
         self._unanswered_device_groups: tuple[str, ...] = ()
         self._browser_click_context = False
+        self._browser_track: str | None = None
         self._device_fold_due = False
         self._device_fold_at = 0
         # What the model is told of, as the snapshot has it.
@@ -713,10 +714,16 @@ class TaskAgentSession(SessionInbox):
             self._unanswered_device_groups = self._wanted_device_groups
             focus = spec.gateway.opening_browser_context
             browser_groups = {BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER}
+            registered_browser_groups = set(self._wanted_device_groups) & browser_groups
             self._browser_click_context = (
                 focus
                 if focus is not None
                 else bool(self._wanted_device_groups) and set(self._wanted_device_groups) <= browser_groups
+            )
+            self._browser_track = (
+                next(iter(registered_browser_groups))
+                if len(registered_browser_groups) == 1
+                else None
             )
             executors = sorted([*executors, *gateway_tools], key=lambda tool: tool.name)
         self._workdir, self._session_dir = workdir, session_dir
@@ -1121,6 +1128,7 @@ class TaskAgentSession(SessionInbox):
                 self._empty_nudges = 0
                 self._invalid_tool_nudges = 0
                 self._recovery_nudges = 0
+                gateway = self._gateway
                 if opening:
                     lang_match = _REPLY_LANGUAGE_RE.search(message.text)
                     if lang_match is not None:
@@ -1128,15 +1136,38 @@ class TaskAgentSession(SessionInbox):
                         if detected_lang and detected_lang != self._reply_language_hint:
                             self._reply_language_hint = detected_lang
                             self._context_due = True
-                gateway = self._gateway
-                if taken is not None and not opening and self._commission_tools and gateway.device_groups:
-                    from nekopower.device_intent import classify_device_intent
+                    if gateway is not None and gateway.device_groups:
+                        from nekopower.device_intent import classify_device_intent_with_track
 
+                        _, _, opening_track = classify_device_intent_with_track(
+                            message.text, browser_context=None, inherit_target=False
+                        )
+                        if opening_track in gateway.device_groups.values():
+                            self._browser_track = opening_track
+                if taken is not None and not opening and self._commission_tools and gateway.device_groups:
+                    from nekopower.device_intent import classify_device_intent_with_track
+
+                    registered_browser_groups = set(gateway.device_groups.values()) & {
+                        BUILTIN_GROUP_BROWSER,
+                        BUILTIN_GROUP_HEADLESS_BROWSER,
+                    }
+                    fallback_track = (
+                        next(iter(registered_browser_groups))
+                        if len(registered_browser_groups) == 1
+                        else None
+                    )
+                    effective_track = self._browser_track or fallback_track
                     # All steering messages drained together share the next
                     # reply. An earlier, answered batch contributes nothing.
-                    selected, self._browser_click_context = classify_device_intent(
-                        message.text, browser_context=self._browser_click_context
+                    selected, self._browser_click_context, self._browser_track = (
+                        classify_device_intent_with_track(
+                            message.text,
+                            browser_context=self._browser_click_context,
+                            browser_track=effective_track,
+                        )
                     )
+                    if self._browser_track is None and self._browser_click_context:
+                        self._browser_track = fallback_track
                     requested = set(selected).intersection(gateway.device_groups.values())
                     self._unanswered_device_groups = tuple(sorted(requested.union(self._unanswered_device_groups)))
                     self._wanted_device_groups = self._unanswered_device_groups
