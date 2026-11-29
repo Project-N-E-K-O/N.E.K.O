@@ -37,11 +37,12 @@ from typing import Any
 
 import httpx
 
+from main_logic.voice_turn.audio_delivery import AudioDeliverySpan
+
 from .._infra import AsrSessionConfig, _AsrWorkerEvent, _AsrWorkerRequest
 from ..delivery import (
     begin_transport_write,
     complete_transport_write,
-    interval_delivery_spans,
     retire_interval_deliveries,
 )
 from ..slot import AsrSlotEndpoint
@@ -66,6 +67,10 @@ _VENDOR_TIMEOUT_SECONDS = 35.0
 _CUSTOM_TIMEOUT_SECONDS = 55.0
 
 _UtteranceKey = tuple[int, int, int]
+
+
+class _DeliveryRetired(Exception):
+    """The utterance's audio was revoked before its request was sent."""
 
 _PROVIDER_LABELS: dict[str, str] = {
     "openai": "OpenAI",
@@ -200,13 +205,18 @@ async def _post_qwen_chat(
         ) from exc
     if isinstance(content, str):
         return content.strip()
-    if isinstance(content, list):
-        parts = [
-            str(part.get("text") or "")
+    # The compatible-mode API documents a string. A list is accepted only in
+    # its DashScope shape, every part a mapping with a string "text"; anything
+    # else is not a transcript and must not reach the caller as one.
+    if (
+        isinstance(content, list)
+        and content
+        and all(
+            isinstance(part, Mapping) and isinstance(part.get("text"), str)
             for part in content
-            if isinstance(part, Mapping)
-        ]
-        return "".join(parts).strip()
+        )
+    ):
+        return "".join(part["text"] for part in content).strip()
     raise AsrRequestFailure(
         f"{prefix}_PROTOCOL_ERROR",
         "Qwen returned an invalid transcript response",
@@ -275,12 +285,23 @@ async def _transcribe(
     pcm16: bytes,
     *,
     request_queue: asyncio.Queue[_AsrWorkerRequest],
+    delivery_spans: tuple[AudioDeliverySpan, ...],
 ) -> _AsrWorkerEvent:
+    # ``delivery_spans`` are the spans the utterance's own audio requests
+    # carried. They are not re-read from the queue here: a scope-advancing
+    # clear queued behind the commit retires the queue's records at enqueue
+    # time, and a re-read would then find nothing to check and send the
+    # revoked audio anyway. With the spans in hand, begin_transport_write
+    # refuses them once they are retired.
     generation, buffer_epoch, utterance_id = key
-    delivery_spans = interval_delivery_spans(request_queue, key)
     try:
         wav_audio = encode_pcm16_wav(pcm16)
-        evidence = begin_transport_write(request_queue, delivery_spans=delivery_spans)
+        try:
+            evidence = begin_transport_write(request_queue, delivery_spans=delivery_spans)
+        except RuntimeError as exc:
+            if str(exc).startswith("ASR_DELIVERY_RETIRED"):
+                raise _DeliveryRetired() from exc
+            raise
         text = await request_slot_transcript(
             client,
             endpoint,
@@ -295,7 +316,7 @@ async def _transcribe(
                 delivery_spans=delivery_spans, takes_ownership=True,
             ),
         )
-    except (asyncio.CancelledError, AsrRequestFailure):
+    except (asyncio.CancelledError, AsrRequestFailure, _DeliveryRetired):
         raise
     except Exception as exc:
         raise AsrRequestFailure(
@@ -334,6 +355,8 @@ async def slot_request_asr_worker(
     request_task: asyncio.Task[_AsrWorkerRequest] | None = None
     pending: dict[asyncio.Task[_AsrWorkerEvent], _UtteranceKey] = {}
     buffers: dict[_UtteranceKey, bytearray] = {}
+    # The delivery spans each buffered utterance's audio requests carried.
+    buffer_spans: dict[_UtteranceKey, list[AudioDeliverySpan]] = {}
     committed: set[_UtteranceKey] = set()
     client: Any = None
     failure_sent = False
@@ -415,6 +438,7 @@ async def slot_request_asr_worker(
                         current_generation = request.generation
                         current_buffer_epoch = request.buffer_epoch
                         buffers.clear()
+                        buffer_spans.clear()
                         committed.clear()
                         await cancel_pending()
                         should_stop = True
@@ -435,6 +459,7 @@ async def slot_request_asr_worker(
 
                         if scope_advanced:
                             buffers.clear()
+                            buffer_spans.clear()
                             committed.clear()
                             await cancel_pending(keep_current_scope=True)
 
@@ -442,6 +467,7 @@ async def slot_request_asr_worker(
                             pass
                         elif request.kind == "clear":
                             buffers.clear()
+                            buffer_spans.clear()
                             committed.clear()
                             await cancel_pending()
                         elif request.utterance_id is None:
@@ -458,8 +484,12 @@ async def slot_request_asr_worker(
                             )
                             if key in committed or key in pending.values():
                                 # Late audio for a committed utterance must not
-                                # re-accumulate a second buffer for its key.
-                                pass
+                                # re-accumulate a second buffer for its key. It
+                                # is never sent, so its spans settle as such.
+                                if request.delivery_spans:
+                                    retire_interval_deliveries(
+                                        request_queue, only_spans=request.delivery_spans,
+                                    )
                             elif len(request.audio) % PCM16_SAMPLE_WIDTH_BYTES:
                                 await emit_error(
                                     f"{prefix}_PROTOCOL_ERROR",
@@ -469,8 +499,10 @@ async def slot_request_asr_worker(
                             else:
                                 buffer = buffers.setdefault(key, bytearray())
                                 buffer.extend(request.audio)
+                                buffer_spans.setdefault(key, []).extend(request.delivery_spans)
                                 if len(buffer) > MAX_SEGMENT_PCM_BYTES:
                                     buffers.pop(key, None)
+                                    buffer_spans.pop(key, None)
                                     await emit_error(
                                         f"{prefix}_AUDIO_TOO_LONG",
                                         f"{label} utterance exceeds the 28 second limit",
@@ -488,6 +520,7 @@ async def slot_request_asr_worker(
                                 pass
                             else:
                                 pcm16 = buffers.pop(key, None)
+                                spans = tuple(buffer_spans.pop(key, ()))
                                 if pcm16:
                                     committed.add(key)
                                     task = asyncio.create_task(
@@ -495,6 +528,7 @@ async def slot_request_asr_worker(
                                             client, endpoint, api_key,
                                             config.language, key, bytes(pcm16),
                                             request_queue=request_queue,
+                                            delivery_spans=spans,
                                         ),
                                         name="slot-asr-transcribe",
                                     )
@@ -520,7 +554,9 @@ async def slot_request_asr_worker(
                 key = pending.pop(task)
                 try:
                     event = task.result()
-                except asyncio.CancelledError:
+                except (asyncio.CancelledError, _DeliveryRetired):
+                    # A revoked utterance produces no final; the clear that
+                    # revoked it is already queued behind this request.
                     continue
                 except AsrRequestFailure as exc:
                     if key[:2] != (current_generation, current_buffer_epoch):
@@ -550,6 +586,7 @@ async def slot_request_asr_worker(
                     request_queue.task_done()
         await cancel_pending()
         buffers.clear()
+        buffer_spans.clear()
         if client is not None:
             for owner in (client, getattr(client, "aio", None)):
                 close = getattr(owner, "aclose", None)

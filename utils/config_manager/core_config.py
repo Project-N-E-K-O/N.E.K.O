@@ -127,6 +127,31 @@ def asr_slot_key_book_provider(core_cfg: dict) -> str:
     return vendor
 
 
+# The Core vendor a config without ``coreApi`` runs on.
+_DEFAULT_CORE_API_TYPE = 'qwen'
+
+
+def asr_slot_vendor_key(core_cfg: dict, vendor: str, key_book_field: str) -> str:
+    """The saved key the speech-recognition slot sends to named vendor ``vendor``.
+
+    The vendor's raw Key Book entry (``key_book_field``); without one,
+    ``coreApiKey`` only when the Core itself is that vendor, a missing
+    ``coreApi`` counting as the default Core. Never another vendor's key.
+    The snapshot (``ASR_MODEL_API_KEY``) and the connectivity test both use
+    it, so a test that passes means the running slot finds the same key.
+    """
+    key = str(core_cfg.get(key_book_field) or '').strip() if key_book_field else ''
+    if key or not vendor:
+        return key
+    core_provider = str(core_cfg.get('coreApi') or _DEFAULT_CORE_API_TYPE).strip()
+    if vendor != core_provider:
+        return ''
+    from config import DEFAULT_CORE_API_KEY
+
+    core_key = str(core_cfg.get('coreApiKey') or DEFAULT_CORE_API_KEY or '').strip()
+    return '' if core_key == 'free-access' else core_key
+
+
 def _warn_invalid_workspace_host_once(field: str) -> None:
     """Warn once per field about an invalid stored workspace host (the config is re-read on every lookup)."""
     if field in _warned_invalid_workspace_fields:
@@ -1135,7 +1160,7 @@ class CoreConfigMixin:
             'MCP_ROUTER_API_KEY': DEFAULT_MCP_ROUTER_API_KEY,
             'CORE_URL': DEFAULT_CORE_URL,
             'CORE_MODEL': DEFAULT_CORE_MODEL,
-            'CORE_API_TYPE': 'qwen',
+            'CORE_API_TYPE': _DEFAULT_CORE_API_TYPE,
             'OPENROUTER_URL': DEFAULT_OPENROUTER_URL,
             'CONVERSATION_MODEL': DEFAULT_CONVERSATION_MODEL,
             'MEMORY_MODEL': DEFAULT_MEMORY_MODEL,
@@ -1534,14 +1559,11 @@ class CoreConfigMixin:
             _asr_key = core_cfg.get('asrModelApiKey', '')
         else:
             _asr_book_provider = asr_slot_key_book_provider(core_cfg)
-            _asr_raw_field = assist_api_key_raw_fields.get(_asr_book_provider, '') if _asr_book_provider else ''
-            _asr_key = core_cfg.get(_asr_raw_field, '') if _asr_raw_field else ''
-            if (
-                not str(_asr_key or '').strip()
-                and _asr_book_provider
-                and _asr_book_provider == _core_api_provider
-            ):
-                _asr_key = _core_key_fallback
+            _asr_key = asr_slot_vendor_key(
+                core_cfg,
+                _asr_book_provider,
+                assist_api_key_raw_fields.get(_asr_book_provider, '') if _asr_book_provider else '',
+            )
         config['ASR_MODEL_API_KEY'] = str(_asr_key or '').strip()
 
         # Disable TTS.

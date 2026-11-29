@@ -197,7 +197,9 @@ def normalize_custom_asr_url(raw_url: object) -> str:
     """
 
     url = str(raw_url or "").strip()
-    if not url or any(char.isspace() for char in url):
+    # Whitespace and ASCII control characters (NUL, DEL...) pass urlsplit()
+    # but make the HTTP client refuse the URL at request time.
+    if not url or any(char.isspace() or ord(char) < 0x20 or ord(char) == 0x7F for char in url):
         return ""
     try:
         parts = urllib.parse.urlsplit(url)

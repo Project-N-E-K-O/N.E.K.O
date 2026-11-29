@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import Callable, Mapping
 from typing import Any, TypeAlias
 
@@ -169,19 +170,30 @@ def _language_hint(language: str | None) -> str:
     return f"\nThe speech is most likely in the language with BCP-47 code {normalized}."
 
 
+# Any Gemini 3.x Pro id: gemini-3-pro-preview, gemini-3.1-pro-preview and
+# their variants such as -customtools, which the shared floor table does not
+# list one by one.
+_GEMINI_3_PRO = re.compile(r"^gemini-3(?:\.\d+)?-pro(?:-|$)")
+
+
 def _thinking_config(model: str) -> dict[str, Any]:
     """The lowest thinking setting the selected model accepts.
 
     Gemini 3.x takes ``thinking_level`` and cannot go below its vendor floor
     (``minimal`` for most, ``low`` for 3.x Pro and 3.7 / 3.8 Flash). Older
     models do not understand ``thinking_level`` at all, so they keep their
-    default instead of getting a rejected request.
+    default instead of getting a rejected request. The slot may list any
+    model id the vendor serves, so every 3.x Pro variant gets the Pro floor
+    here; the shared table in ``config/providers.py`` stays as it is.
     """
 
     upstream = (model or "").rsplit("/", 1)[-1].split(":", 1)[0].strip().lower()
     if not upstream.startswith("gemini-3"):
         return {}
-    return {"thinking_config": {"thinking_level": clamp_reasoning_effort(upstream, "minimal")}}
+    level = clamp_reasoning_effort(upstream, "minimal")
+    if _GEMINI_3_PRO.match(upstream):
+        level = clamp_reasoning_effort("gemini-3-pro-preview", level)
+    return {"thinking_config": {"thinking_level": level}}
 
 
 async def request_gemini_transcript(

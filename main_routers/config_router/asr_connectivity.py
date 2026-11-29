@@ -27,7 +27,6 @@ from typing import Any, Optional
 from pydantic import BaseModel
 
 from ._shared import logger, router
-from .connectivity import _get_save_provider_api_key
 from .core_config import is_core_config_secret_placeholder
 
 
@@ -102,12 +101,21 @@ def _resolve_test_endpoint(
         else:
             api_key = submitted_key.strip()
     else:
+        from utils.config_manager.core_config import asr_slot_vendor_key
+
         url = spec.default_url
         # Only the mask means "the saved key". An empty key is a field the
         # user cleared: testing the saved key then would report on a key the
-        # form no longer holds.
+        # form no longer holds. The saved key is found by the rule the
+        # running slot uses, so the test and the slot agree on it.
         if masked:
-            api_key = _get_save_provider_api_key(core_cfg, api_config, vendor)
+            registry_entry = (api_config.get("api_key_registry") or {}).get(vendor)
+            key_book_field = (
+                str(registry_entry.get("config_field") or "")
+                if isinstance(registry_entry, dict)
+                else ""
+            )
+            api_key = asr_slot_vendor_key(core_cfg, vendor, key_book_field)
         else:
             api_key = submitted_key.strip()
         if not api_key:
@@ -134,18 +142,20 @@ async def test_asr_connectivity(req: AsrConnectivityTestRequest) -> dict:
     )
     from utils.api_config_loader import get_config as _get_api_config
     from utils.config_manager import get_config_manager
+    from utils.config_manager.json_update import load_json_config_snapshot
 
     api_config = await asyncio.to_thread(_get_api_config)
     if not isinstance(api_config, dict):
         api_config = {}
+    # A missing file is an empty config; one that cannot be read or parsed
+    # is reported as such, not as a missing key the user would go looking for.
     try:
         core_cfg = await asyncio.to_thread(
-            get_config_manager().load_json_config, "core_config.json", {}
+            load_json_config_snapshot, get_config_manager(), "core_config.json"
         )
-    except Exception:
-        core_cfg = {}
-    if not isinstance(core_cfg, dict):
-        core_cfg = {}
+    except Exception as exc:
+        logger.warning("[ASRConnectivity] core_config.json unreadable: %s", type(exc).__name__)
+        return _failure("config_unreadable", "配置文件读取失败，请检查 core_config.json")
 
     endpoint = _resolve_test_endpoint(req, core_cfg, api_config)
     if isinstance(endpoint, dict):

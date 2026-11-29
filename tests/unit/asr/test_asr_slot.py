@@ -138,6 +138,9 @@ def core_config(monkeypatch):
         ("http:///v1", ""),
         ("http://lan-box:0", ""),
         ("http://lan-box:99999", ""),
+        # ASCII control characters pass urlsplit() but fail at request time.
+        ("http://lan-box:8081/v1\x00", ""),
+        ("http://lan-box:8081/v\x7f1", ""),
         ("http://lan-box:abc", ""),
         ("http://[::1", ""),
         ("http://lan box:8081", ""),
@@ -304,17 +307,20 @@ def config_manager(clean_user_data_dir):
         read_cache.invalidate()
 
 
-@pytest.mark.parametrize(
-    ("saved", "expected"),
-    [
-        # Assist provider is qwen but its Key Book entry is empty: the chat
-        # layer borrows the OpenAI coreApiKey, the ASR slot must not.
-        ({"coreApi": "openai", "assistApi": "qwen", "coreApiKey": "sk-openai"}, ""),
-        ({"coreApi": "openai", "coreApiKey": "sk-openai", "assistApiKeyQwen": "sk-qwen"}, "sk-qwen"),
-        # The Core itself is the selected vendor: its key is that vendor's key.
-        ({"coreApi": "qwen", "coreApiKey": "sk-core-qwen"}, "sk-core-qwen"),
-    ],
-)
+_VENDOR_KEY_CASES = [
+    # Assist provider is qwen but its Key Book entry is empty: the chat
+    # layer borrows the OpenAI coreApiKey, the ASR slot must not.
+    ({"coreApi": "openai", "assistApi": "qwen", "coreApiKey": "sk-openai"}, ""),
+    ({"coreApi": "openai", "coreApiKey": "sk-openai", "assistApiKeyQwen": "sk-qwen"}, "sk-qwen"),
+    # The Core itself is the selected vendor: its key is that vendor's key.
+    ({"coreApi": "qwen", "coreApiKey": "sk-core-qwen"}, "sk-core-qwen"),
+    # An older config without coreApi runs on the default Core (qwen).
+    ({"coreApiKey": "sk-core-default"}, "sk-core-default"),
+    ({"coreApiKey": "free-access"}, ""),
+]
+
+
+@pytest.mark.parametrize(("saved", "expected"), _VENDOR_KEY_CASES)
 def test_snapshot_vendor_slot_key_is_scoped_to_the_vendor(config_manager, saved, expected) -> None:
     _write_core_config(
         config_manager,
@@ -325,6 +331,26 @@ def test_snapshot_vendor_slot_key_is_scoped_to_the_vendor(config_manager, saved,
     endpoint = resolve_asr_slot(snapshot)
     assert endpoint is not None
     assert endpoint.api_key == expected
+
+
+@pytest.mark.parametrize(("saved", "expected"), _VENDOR_KEY_CASES)
+def test_connectivity_test_finds_the_key_the_running_slot_sends(saved, expected) -> None:
+    # The test's "saved key" (the mask) and the running slot read one rule:
+    # a test that passes means the slot finds the same key, and a test that
+    # asks for a key means the slot would have none.
+    from utils.api_config_loader import get_config as get_api_config
+
+    request = asr_connectivity.AsrConnectivityTestRequest(
+        provider_key="qwen", api_key="__NEKO_SECRET_MASKED__"
+    )
+    outcome = asr_connectivity._resolve_test_endpoint(
+        request, {"asrModelProvider": "qwen", **saved}, get_api_config()
+    )
+    if expected:
+        assert isinstance(outcome, AsrSlotEndpoint)
+        assert outcome.api_key == expected
+    else:
+        assert outcome["error_code"] == "key_required"
 
 
 def test_every_slot_route_is_a_non_streaming_registry_key() -> None:
@@ -661,11 +687,13 @@ def test_offline_route_is_decided_on_one_read(core_config, monkeypatch) -> None:
         reads.append(1)
         return dict(core_config)
 
+    core_config.update({"ASSIST_API_KEY_OPENAI": "sk-openai"})
     monkeypatch.setattr(asr_client, "_read_core_config", counting_read)
-    try:
-        offline.resolve_offline_transcriber("qwen")
-    except offline.AsrOfflineError:
-        pass
+    # No try/except: failing before the route is chosen must fail the test,
+    # not pass it with its single read.
+    transcriber = offline.resolve_offline_transcriber("openai")
+    assert transcriber._selection._slot_endpoint is None
+    assert transcriber._api_key == "sk-openai"
     assert len(reads) == 1
 
 
@@ -918,6 +946,32 @@ async def test_qwen_request_classifies_http_failures(status, code, kind) -> None
     assert (caught.value.code, caught.value.kind) == (code, kind)
 
 
+async def test_qwen_request_reads_the_dashscope_list_shape() -> None:
+    content = [{"text": " 你"}, {"text": "好 "}]
+    client = _FakeHttpClient(_FakeResponse({"choices": [{"message": {"content": content}}]}))
+    text = await slot_request.request_slot_transcript(client, _qwen_endpoint(), "k", b"RIFF")
+    assert text == "你好"
+
+
+@pytest.mark.parametrize(
+    "content",
+    [
+        [{"text": {"unexpected": True}}],  # not text: must not become "{...}"
+        [{}],  # no text: not an empty transcript
+        [],
+        ["plain"],
+        {"text": "x"},
+        None,
+        7,
+    ],
+)
+async def test_qwen_request_rejects_a_transcript_of_the_wrong_type(content) -> None:
+    client = _FakeHttpClient(_FakeResponse({"choices": [{"message": {"content": content}}]}))
+    with pytest.raises(AsrRequestFailure) as caught:
+        await slot_request.request_slot_transcript(client, _qwen_endpoint(), "k", b"RIFF")
+    assert caught.value.kind == "invalid_response"
+
+
 async def test_qwen_request_rejects_a_missing_message() -> None:
     client = _FakeHttpClient(_FakeResponse({"choices": []}))
     with pytest.raises(AsrRequestFailure) as caught:
@@ -1154,13 +1208,12 @@ def test_asr_test_endpoint_keeps_a_saved_key_on_its_own_url() -> None:
     ],
 )
 def test_asr_test_endpoint_uses_a_vendors_saved_key_only_for_the_mask(
-    monkeypatch, submitted, expected
+    submitted, expected
 ) -> None:
-    monkeypatch.setattr(
-        asr_connectivity, "_get_save_provider_api_key", lambda _cfg, _api, vendor: f"saved-{vendor}"
-    )
+    saved = {"assistApiKeyQwen": "saved-qwen"}
+    api_config = {"api_key_registry": {"qwen": {"config_field": "assistApiKeyQwen"}}}
     request = asr_connectivity.AsrConnectivityTestRequest(provider_key="qwen", api_key=submitted)
-    outcome = asr_connectivity._resolve_test_endpoint(request, {}, {})
+    outcome = asr_connectivity._resolve_test_endpoint(request, saved, api_config)
     if expected is None:
         assert outcome["error_code"] == "key_required"
     else:
@@ -1283,3 +1336,101 @@ def test_api_providers_endpoint_serves_the_slot_vendors():
     result = asyncio.run(router.get_api_providers_config())
     assert result["success"] is True
     assert result["asr_slot_vendors"] == asr_slot_ui_metadata()
+
+
+# --------------------------------------------------------------------------
+# Review follow-ups (#4216 CodeRabbit)
+
+
+async def test_worker_never_sends_an_utterance_revoked_before_its_request() -> None:
+    # A scope-advancing clear queued behind the commit retires the utterance's
+    # delivery records at enqueue time. The request must then not go out, and
+    # the revoked utterance must not stop the worker with an error.
+    from main_logic.asr_client._infra import _AsrRequestQueue
+    from main_logic.voice_turn.audio_delivery import AudioDeliverySpan, AudioDeliveryTag
+
+    stages: list = []
+    client = _FakeHttpClient(_FakeResponse({"text": "kept"}))
+    requests = _AsrRequestQueue()
+    responses: asyncio.Queue[_AsrWorkerEvent] = asyncio.Queue()
+    task = asyncio.create_task(
+        slot_request.slot_request_asr_worker(
+            requests,
+            responses,
+            "",
+            AsrSessionConfig(),
+            endpoint=_custom_endpoint(),
+            client_factory=lambda endpoint, key: client,
+        )
+    )
+
+    def audio(tag, *, epoch, utterance):
+        return _AsrWorkerRequest(
+            kind="audio", generation=0, buffer_epoch=epoch, utterance_id=utterance,
+            audio=b"\x01\x00" * tag.sample_count,
+            delivery_spans=(AudioDeliverySpan(tag, 0, tag.sample_count),),
+        )
+
+    try:
+        await _next_event(responses, "ready")
+        revoked = AudioDeliveryTag(320, stages.append)
+        # All three are queued before the worker takes the first one.
+        requests.put_nowait(audio(revoked, epoch=0, utterance=1))
+        requests.put_nowait(_AsrWorkerRequest(kind="commit", generation=0, buffer_epoch=0, utterance_id=1))
+        requests.put_nowait(_AsrWorkerRequest(kind="clear", generation=0, buffer_epoch=1))
+        await asyncio.wait_for(requests.join(), 1)
+        for _ in range(5):
+            await asyncio.sleep(0)
+        assert client.calls == []
+
+        # A protected utterance after the clear still goes out once.
+        kept = AudioDeliveryTag(320, lambda _stage: None)
+        await requests.put(audio(kept, epoch=1, utterance=2))
+        await requests.put(_AsrWorkerRequest(kind="commit", generation=0, buffer_epoch=1, utterance_id=2))
+        final = await _next_event(responses, "final")
+        assert (final.utterance_id, final.text) == (2, "kept")
+        assert len(client.calls) == 1
+
+        await requests.put(_AsrWorkerRequest(kind="shutdown", generation=0))
+        later = []
+        while not later or later[-1].kind != "closed":
+            later.append(await asyncio.wait_for(responses.get(), 1))
+        assert "error" not in [event.kind for event in later]
+    finally:
+        task.cancel()
+        await asyncio.gather(task, return_exceptions=True)
+
+
+@pytest.mark.parametrize(
+    ("model", "level"),
+    [
+        ("gemini-3-pro-preview", "low"),
+        ("gemini-3.1-pro-preview", "low"),
+        ("gemini-3.1-pro-preview-customtools", "low"),
+        ("models/gemini-3.1-pro-preview-customtools", "low"),
+        ("gemini-3-flash-preview", "minimal"),
+        ("gemini-3.8-flash", "low"),
+    ],
+)
+def test_gemini_slot_thinking_level_respects_every_pro_variant(model, level) -> None:
+    from main_logic.asr_client.workers import gemini
+
+    assert gemini._thinking_config(model) == {"thinking_config": {"thinking_level": level}}
+
+
+def test_connectivity_test_reports_an_unreadable_config_as_such(config_manager, monkeypatch) -> None:
+    # A damaged core_config.json is a read failure, not "no key yet".
+    path = config_manager.config_dir / "core_config.json"
+    path.write_text('{"assistApiKeyQwen": "sk-q', encoding="utf-8")
+    config_manager._core_config_cache = None
+    client = _FakeHttpClient(_FakeResponse({"choices": [{"message": {"content": ""}}]}))
+    monkeypatch.setattr(slot_request, "create_slot_client", lambda endpoint, key: client)
+    result = asyncio.run(
+        asr_connectivity.test_asr_connectivity(
+            asr_connectivity.AsrConnectivityTestRequest(
+                provider_key="qwen", api_key="__NEKO_SECRET_MASKED__"
+            )
+        )
+    )
+    assert result["error_code"] == "config_unreadable"
+    assert client.calls == []
