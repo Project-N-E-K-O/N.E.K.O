@@ -632,6 +632,8 @@ test('Pet publishes the canonical PNGTuber fields as the Card Drop model identit
         idleImage: '/idle.png',
         talkingImage: '/talk.png',
     }));
+    assert.equal(JSON.parse(publish({...sample, talking_image: ''}).slice('pngtuber:'.length)).talkingImage,
+        sample.idle_image, 'Card Drop falls back to the idle image when there is no talking image');
     assert.equal(publish({...sample, layered_metadata: {a: {b: 3, y: 2}, z: 1}}), key);
     for (const change of [
         {layered_metadata: {a: {b: 4, y: 2}, z: 1}},

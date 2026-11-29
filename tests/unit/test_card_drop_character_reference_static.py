@@ -51,11 +51,8 @@ def test_card_drop_snapshot_is_bound_to_current_model_identity():
     source = _read(APP_CHAT_AVATAR_PATH)
 
     assert "if (modelType === 'pngtuber') return 'pngtuber';" in source
-    for field in ("layered_metadata", "idle_image", "talking_image"):
-        assert re.search(rf"normalizeModelIdentityPart\(config(?:\?\.|\.){field}\)", source)
-    assert "function normalizeModelIdentityPart(value)" in source
-    assert "Object.keys(nestedValue).sort()" in source
-    assert re.search(r"return 'pngtuber:' \+ [^\n]*JSON.stringify\(identity\)", source)
+    # PNGTuber identity (including canonical metadata and image fallbacks) is
+    # asserted against the actual Card Drop POST in chat_avatar_follower_storage.test.cjs.
     assert "window.vrmManager?.currentModel?.url" in source
     assert "window.vrmModel" in source
     assert "function appendCardDropModelIdentity(body, options = {})" in source
