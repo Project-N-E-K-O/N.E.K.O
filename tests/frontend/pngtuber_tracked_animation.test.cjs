@@ -3286,3 +3286,25 @@ for(const queuedAction of [true,false])test(`committed speech returns to idle wi
  f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredStateIndex,queuedAction?3:0);
  if(queuedAction){f.advance(6000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(6000);await flushReviewed();assert.equal(m.layeredStateIndex,0);}
 });
+
+test('ending speech before clearing emotion retires the already queued home restoration',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());delete m.syncLayeredSpeechSlot;
+ m.config.state_priority='talking';m.layeredMetadata.state_catalog[4].name='talking';
+ m.requestReviewedState(2,{force:true,emotion:'happy'});await flushReviewed();m.isSpeaking=true;m.syncLayeredSpeechSlot();await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ m.isSpeaking=false;m.syncLayeredSpeechSlot();assert.equal(m._reviewedQueued.index,2);assert.equal(m._reviewedQueued.options.source,'slot-home');
+ m.clearEmotion();assert.equal(m._reviewedQueued.index,0);
+ f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+});
+for(const independent of [false,true])test(`clearing emotion classifies queued and retry home requests without cancelling independent same-track work (${independent})`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.requestReviewedState(2,{force:true,emotion:'happy'});await flushReviewed();
+ const options={source:independent?'api':'slot-home'},queued={index:2,options},retry={index:2,options,at:250};m._reviewedQueued=queued;m._reviewedRetry=retry;
+ m.clearEmotion({render:false});assert.equal(m._reviewedQueued,independent?queued:null);assert.equal(m._reviewedRetry,independent?retry:null);
+});
+test('clearing emotion invalidates its home restoration already decoding',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());
+ m.requestReviewedState(2,{force:true,emotion:'happy'});await flushReviewed();m.requestReviewedState(4,{force:true,source:'slot:talking'});await flushReviewed();
+ let complete;m.prepareReviewedEntry=()=>new Promise(r=>complete=r);m.requestReviewedState(2,{force:true,source:'slot-home'});
+ assert.ok(m._reviewedPreparingEmotion);const playback=m._trackedPlayback;m.clearEmotion({render:false});assert.equal(m._reviewedPreparing,false);
+ complete([{image:{}}]);await flushReviewed();assert.equal(m._trackedPlayback,playback);assert.equal(m.layeredStateIndex,4);
+});

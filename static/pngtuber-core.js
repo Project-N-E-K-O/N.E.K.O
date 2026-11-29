@@ -1651,7 +1651,8 @@
             this._reviewedRecovery = null;
             this._reviewedPreparing = true;
             this._reviewedPreparingSlot = options.reviewedSlot || null;
-            this._reviewedPreparingEmotion = options.emotion || null;
+            this._reviewedPreparingEmotion = options.emotion
+                || (options.source === 'slot-home' && index === this.activeLayeredEmotionIndex);
             this._reviewedPreparingDrag = options.source === 'reviewed-drag' ? { gesture: options.dragGesture, index } : null;
             const inputAt = options.leisureInputAt ?? (this.reviewedActivity()?.inputAt || 0);
             this.prepareReviewedEntry(index).then(entries => {
@@ -5533,8 +5534,11 @@
                     this._reviewedPreparing = false;
                     this._reviewedPreparingEmotion = null;
                 }
-                if (this._reviewedQueued?.options.emotion) this._reviewedQueued = null;
-                if (this._reviewedRetry?.options?.emotion) this._reviewedRetry = null;
+                const belongsToEmotion = request => request?.options?.emotion
+                    || (Number.isFinite(this.activeLayeredEmotionIndex) && request?.index === this.activeLayeredEmotionIndex
+                        && request?.options?.source === 'slot-home');
+                if (belongsToEmotion(this._reviewedQueued)) this._reviewedQueued = null;
+                if (belongsToEmotion(this._reviewedRetry)) this._reviewedRetry = null;
                 if (Number.isFinite(this.activeLayeredEmotionIndex) && this.layeredSlotHomeIndex === this.activeLayeredEmotionIndex) {
                     this.layeredSlotHomeIndex = this.reviewedChooseIdle();
                 }
