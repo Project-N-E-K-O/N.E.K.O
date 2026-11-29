@@ -272,11 +272,6 @@ class OpeningMixin:
         def one_line(text: Any) -> str:
             return " ".join(str(text or "").split())
 
-        # Which of them this opening tells of: on record as told once it was taken (``_merged_ids``).
-        self._merged_ids[commission.id] = [
-            int(item["event_id"]) for item in merged[: settings.AGENT_MERGED_TOLD] if item.get("event_id") is not None
-        ]
-
         def put_together() -> list[str]:
             said: list[str] = []
             for item in merged[: settings.AGENT_MERGED_TOLD]:
@@ -300,13 +295,20 @@ class OpeningMixin:
                 said.append(words.frame(words.AGENT_MERGED_NOTICE.format(nonce=nonce), body, nonce))
             return said
 
+        # (Nothing is kept of an earlier look for this commission: only what this one says counts.)
+        self._merged_ids.pop(commission.id, None)
         try:
-            return await asyncio.to_thread(put_together)
+            said = await asyncio.to_thread(put_together)
         except asyncio.CancelledError:
             raise
-        except Exception:  # noqa: BLE001 - it starts without it
+        except Exception:  # noqa: BLE001 - it starts without it, and is told with the next commission
             logger.warning("what the task agent of session %s is told of a merge could not be put together", session.id, exc_info=True)
             return []
+        # Which of them this opening tells of, now that it does: on record as told once it was taken.
+        self._merged_ids[commission.id] = [
+            int(item["event_id"]) for item in merged[: settings.AGENT_MERGED_TOLD] if item.get("event_id") is not None
+        ]
+        return said
 
     async def _past_said(self, commission: Commission, session: Session) -> str:
         """Return what a task agent is told of itself where it starts in a conversation that holds nothing of what it did; "" for none.

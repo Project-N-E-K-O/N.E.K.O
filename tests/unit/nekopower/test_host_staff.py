@@ -1261,6 +1261,12 @@ async def test_what_a_task_agent_is_told_of_one_merged_into_it_stays_small(ledge
     )
     monkeypatch.setattr("secrets.token_hex", lambda _n=8: "0" * 16)
     opens = Opens(ledger)
+    # What cannot be put together is not kept as told of: it is left for the next commission.
+    with monkeypatch.context() as broken:
+        broken.setattr(words, "AGENT_MERGED_NAME", "{nothing_by_this_name}")
+        opens._merged_ids[commission.id] = [1]
+        assert await opens._took_over_said(commission, await ledger.get_session(stays.id)) == []
+        assert commission.id not in opens._merged_ids
     (said,) = await opens._took_over_said(commission, await ledger.get_session(stays.id))
     # Which of them it told of is kept, to be put on record once the message was taken.
     assert opens._merged_ids[commission.id] == [item["event_id"] for item in await ledger.merged_since(stays.id)]
