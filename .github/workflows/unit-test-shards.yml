@@ -56,6 +56,11 @@ jobs:
           uv pip install pyclipper==1.4.0
           uv pip install kaldi-native-fbank==1.22.3
 
+      - name: Warm tiktoken cache (o200k_base)
+        timeout-minutes: 5
+        shell: pwsh
+        run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
+
       - name: Prepare isolated pytest temp directory
         shell: pwsh
         run: New-Item -ItemType Directory -Force ".codex-tmp\${{ matrix.marker }}" | Out-Null

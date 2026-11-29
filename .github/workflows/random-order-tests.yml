@@ -103,6 +103,11 @@ jobs:
         # 每晚都静默跳过。
         run: uv pip install kaldi-native-fbank==1.22.3
 
+      - name: Warm tiktoken cache (o200k_base)
+        timeout-minutes: 5
+        shell: pwsh
+        run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
+
       - name: Pick seed
         id: seed
         shell: pwsh
