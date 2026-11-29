@@ -111,7 +111,9 @@ class DelegationMixin:
         """
         if self._held_by.get(session_id) is not None or session_id in self._merging:
             raise ValueError("at_work")
-        if any(live.handing_over is not None and live.handing_over[0] == session_id for live in self._sessions.values()):
+        if session_id in self._handing_to.values() or any(
+            live.handing_over is not None and live.handing_over[0] == session_id for live in self._sessions.values()
+        ):
             # A commission is on its way to it (handed over, and not there yet): the one that
             # hands it over would write it into this session all the same.
             raise ValueError("at_work")
@@ -844,6 +846,23 @@ class DelegationMixin:
             self._discard(commission_id)
 
     async def _handed_over(self, session: _Session) -> None:
+        """Hand a commission on to the task agent it was handed over to (``_hand_on``), with that one kept from being merged meanwhile.
+
+        The session that hands it over is let go of before the
+        commission is the other's on record, and no longer says where
+        it goes: that is kept here (``_handing_to``) from before it is
+        let go of, with nothing awaited between, until the record is
+        written. ``merge`` merges nobody a commission is on its way to.
+        """
+        to = session.handing_over[0] if session.handing_over is not None else None
+        if to:
+            self._handing_to[session.commission_id] = to
+        try:
+            await self._hand_on(session)
+        finally:
+            self._handing_to.pop(session.commission_id, None)
+
+    async def _hand_on(self, session: _Session) -> None:
         """Go on, in the task agent it was handed to, with a commission its project's leader handed over, the leader's session being closed.
 
         The leader lets go of its place and its session, and is free for

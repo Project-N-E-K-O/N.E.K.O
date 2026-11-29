@@ -1283,6 +1283,11 @@ async def test_a_member_the_user_is_asked_about_another_beside_is_not_merged_unt
     with pytest.raises(ValueError, match="at_work"):
         await host.merge(gone, stays)
     agents._sessions.pop("c-handed")
+    # Nor while it is handed on, the session that handed it over being let go of already.
+    agents._handing_to["c-handed"] = gone
+    with pytest.raises(ValueError, match="at_work"):
+        await host.merge(gone, stays)
+    agents._handing_to.pop("c-handed")
     # Asked of the one that stays, nothing stands in the way: what waits for that one goes on waiting for it.
     agents._asking_beside["c-asked"] = _Beside(stays, asyncio.get_running_loop().create_future())
     assert (await host.merge(gone, stays))["session_id"] == stays
@@ -1333,6 +1338,31 @@ async def test_a_merge_whose_request_is_given_up_is_gone_through_to_the_end(host
     done = await wait_status(host, waiting.id, "done")
     await let_go(host)
     assert done.session_id == stays
+
+
+async def test_a_merge_under_way_is_gone_through_before_the_host_closes_its_ledger(hosts, tmp_path):
+    host, stays, gone = await _two_members(hosts, tmp_path, {})
+    agents = host.task_agents
+    written = asyncio.Event()
+    go_on = asyncio.Event()
+    merge_agents = host.ledger.merge_agents
+
+    async def slow(*args: Any, **kwargs: Any) -> Any:
+        merged = await merge_agents(*args, **kwargs)
+        written.set()
+        await go_on.wait()
+        return merged
+
+    host.ledger.merge_agents = slow  # type: ignore[method-assign]
+    asked = asyncio.ensure_future(host.merge(gone, stays))
+    await written.wait()
+    closing = asyncio.ensure_future(agents.shutdown())
+    # It is waited for, however long it takes, and not cancelled.
+    await asyncio.sleep(0.3)
+    assert not closing.done() and not asked.done() and len(agents._merges) == 1
+    go_on.set()
+    await closing
+    assert (await asked)["session_id"] == stays and agents._merges == set() and agents._merging == set()
 
 
 async def test_a_member_whose_commission_is_being_opened_is_at_work_and_is_not_merged(hosts, tmp_path):
@@ -1535,6 +1565,16 @@ async def test_a_member_that_plans_hands_its_commission_to_a_new_one_that_carrie
     )
     worker = ScriptedLLM([_report("cart fixed"), _report("footer fixed")])
     host, member, picks = await _planned(hosts, tmp_path, planner, worker)
+    # Where each commission is on its way to while it is handed on, its own session being let go of.
+    agents = host.task_agents
+    on_the_way: list[dict[str, str]] = []
+    hand_on = agents._hand_on
+
+    async def spied(session: Any) -> None:
+        on_the_way.append(dict(agents._handing_to))
+        await hand_on(session)
+
+    agents._hand_on = spied  # type: ignore[method-assign]
 
     receipt = await _send(host, "plan and fix the cart of the Shop site")
     waiting = await wait_status(host, receipt.commission_id, "waiting_user")
@@ -1554,6 +1594,9 @@ async def test_a_member_that_plans_hands_its_commission_to_a_new_one_that_carrie
     # Another member, and no hand of the one that started it: it has what its own preset has.
     assert (made.kind, made.preset, made.parent_id, made.id != member) == ("line", "worker", None, True)
     assert done.handed_by == member and done.result_summary == "cart fixed"
+    # While it was handed on, it was known to be on its way to that member (which is not merged
+    # meanwhile, ``merge``); nothing is kept of that afterwards.
+    assert on_the_way == [{receipt.commission_id: made.id}] and agents._handing_to == {}
     opened = picks.specs[-1]
     assert opened.session_id == made.id and not {"write", "edit", "pwsh", "bash"} & set(opened.disabled_tools) - {"bash"}
     assert "Plan: change cart.js" in _said_in(worker.requests[0])

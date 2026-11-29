@@ -522,6 +522,9 @@ class TaskAgentManager(
         # Merges that are being carried out (``merge``): gone through to the end before the
         # ledger is closed, and never cancelled (the record and what waits here are one).
         self._merges: set[asyncio.Future[Any]] = set()
+        # By commission: the session it is being handed over to, from the moment its leader's
+        # session is let go of until it is the other's on record (``_handed_over``).
+        self._handing_to: dict[str, str] = {}
         self._control_settlements: set[asyncio.Task[None]] = set()
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}
         # Commissions and sessions that ingested external untrusted input (for space taint checks).
@@ -5796,7 +5799,9 @@ class TaskAgentManager(
         if self._merges:
             # A merge that is under way is gone through to the end, and not cancelled: its
             # record may be written already, and what waits here goes with it.
-            await asyncio.wait(list(self._merges), timeout=_task_agents_facade._SHUTDOWN_START_WAIT_SECONDS)
+            # (However long that takes: a short transaction and what follows it here, and a
+            # ledger closed under it would leave what waits here apart from the record.)
+            await asyncio.wait(list(self._merges))
         if self._fork_records:
             # Copies that are being put on record: waited for as long as
             # a start is, and left to go on after that. A ledger that is
