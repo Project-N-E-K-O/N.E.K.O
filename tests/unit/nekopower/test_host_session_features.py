@@ -1127,9 +1127,9 @@ def _words(count: int, prefix: str) -> str:
 
 async def _small_window() -> dict[str, Any]:
     # A window small enough that a few long answers are something to sum up, and large enough
-    # that they are not summed up before the test asks for it: the session of a project is told
-    # of its role and of the presets, some 500 tokens the window has to hold besides.
-    return {"model": "fake-model", "api_key": "free-access", "context_window": 17_000, "max_output_tokens": 2_000}
+    # that they are not summed up before the test asks for it: holds the aligned system prompt,
+    # tool definitions, role/preset brief, and a few long turns with headroom for compaction.
+    return {"model": "fake-model", "api_key": "free-access", "context_window": 24_000, "max_output_tokens": 2_000}
 
 
 def _long_work(summary: str, context: int = 9_000) -> list[list[Any]]:
@@ -1990,7 +1990,7 @@ async def test_a_session_that_waited_is_not_summed_up_when_the_task_model_is_ano
     async def model() -> dict[str, Any] | None:
         if current["model"] is None:
             return None
-        return {"model": current["model"], "api_key": "free-access", "context_window": 16_000, "max_output_tokens": 2_000}
+        return {"model": current["model"], "api_key": "free-access", "context_window": 24_000, "max_output_tokens": 2_000}
 
     host = _host(hosts, tmp_path, _scripts_by_session({"add a CSV export": export}), task_agent_model=model)
     await host.space.touch_project("Budget app")
