@@ -156,6 +156,27 @@ test('对照组：全程停留在 pngtuber 时正常显示 PNG 容器', async ()
     assert.equal(sandbox.currentModelInfo.pngtuber.idle_image, '/user_pngtuber/demo/idle.png');
 });
 
+test('loaded model name excludes progress captured before an asynchronous preview finishes', async () => {
+    const sandbox = makeSandbox({ typeDuringLoad: 'pngtuber' });
+    const option = {
+        value: 'installed-yui',
+        textContent: 'YUI (v1)（下载中 100%）',
+        dataset: { modelType: 'pngtuber', optionalUnavailable: 'false', optionalName: 'YUI (v1)' },
+        getAttribute: name => ({ 'data-pngtuber': '{"idle_image":"idle.png"}', 'data-folder': 'installed-yui' })[name] || null,
+    };
+    let finishLoad;
+    sandbox.window.loadPNGTuberAvatar = () => new Promise(resolve => { finishLoad = resolve; });
+    sandbox.rememberSelectedPNGTuberModel = () => {};
+    vm.runInContext(extractSlice('async function loadSelectedPNGTuberOption(', 'function findPNGTuberOptionByConfig('), sandbox);
+    const loading = sandbox.loadSelectedPNGTuberOption(option);
+    assert.equal(typeof finishLoad, 'function');
+    option.textContent = 'YUI (v1)';
+    finishLoad();
+    assert.equal(await loading, true);
+    assert.deepEqual(sandbox.statusMessages, ['已加载PNGTuber模型: YUI (v1)']);
+    assert.equal(sandbox.currentModelInfo.name, 'YUI (v1)');
+});
+
 test('加载中途切到 live2d：迟到的续体不得重新显示 PNG 容器/隐藏 live2d 容器', async () => {
     const sandbox = makeSandbox({ typeDuringLoad: 'live2d' });
     const result = await runPreview(sandbox);

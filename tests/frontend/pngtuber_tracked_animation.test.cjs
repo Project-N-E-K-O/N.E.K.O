@@ -3175,17 +3175,22 @@ for(const priority of ['talking','emotion'])test(`speech slot preempts an incomp
  f.advance(300);m.setLayeredTransientSlot('talking');await flushReviewed();assert.equal(m.layeredStateIndex,priority==='talking'?4:2);
 });
 
-for(const timing of ['remaining','expired','unlimited','paused'])test(`speech slot restores original loop emotion return policy (${timing})`,async t=>{
+for(const timing of ['remaining','expired','unlimited','paused','paused-remaining','hidden'])test(`speech slot restores original loop emotion return policy (${timing})`,async t=>{
  const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());m.config.state_priority='talking';
  m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.tracked_animations[2].playback='loop';
  m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
  m.setEmotion('happy',timing==='unlimited'?{durationMs:0}:{});await flushReviewed();const deadline=m._reviewedReturnDeadline;
  f.advance(1000);m.setLayeredTransientSlot('talking');await flushReviewed();assert.equal(m.layeredStateIndex,4);
- if(timing==='paused'){m.container={classList:{contains(){return false}},style:{display:'block'}};f.advance(2000);m.pauseRendering();f.advance(7000);m.resumeRendering();}
+ if(['paused','paused-remaining','hidden'].includes(timing)){
+  m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};
+  m.startLayeredBlinkLoop=m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+  f.advance(2000);timing==='hidden'?m.hide():m.pauseRendering();
+  f.advance(timing==='paused-remaining'?3000:7000);timing==='hidden'?m.show():m.resumeRendering();
+ }
  else f.advance(timing==='expired'?6000:3000);
  m.clearLayeredTransientSlot('talking');await flushReviewed();
- if(timing==='expired'){assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);}
- else {assert.equal(m.layeredStateIndex,2);assert.equal(m._reviewedReturnDeadline,timing==='paused'?deadline+5000:deadline);if(timing==='unlimited')assert.equal(m._reviewedHoldLast,true);}
+ if(timing==='expired'||timing==='paused'){assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);}
+ else {assert.equal(m.layeredStateIndex,2);assert.equal(m.currentEmotion,'happy');assert.equal(m._reviewedReturnDeadline,timing==='hidden'?deadline+5000:deadline);if(timing==='unlimited')assert.equal(m._reviewedHoldLast,true);}
 });
 
 for(const lifecycle of ['pause','hide'])test(`initial idle rejection arriving during ${lifecycle} still recovers to another healthy idle`,async t=>{

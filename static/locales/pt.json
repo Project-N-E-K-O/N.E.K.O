@@ -2025,6 +2025,7 @@
         "pngtuberImportFolder": "Importar pasta",
         "pngtuberImportSuccess": "O modelo PNGTuber foi importado com sucesso.",
         "pngtuberDownload": {
+            "builtinVariant": "{{name}} (versão integrada)",
             "saveBlocked": "Baixe e selecione um modelo e aguarde o carregamento terminar antes de salvar as configurações.",
             "idle": "Não baixado",
             "downloading": "Baixando",

@@ -1,1 +1,16 @@
-<svg xmlns="http://www.w3.org/2000/svg" width="53.333333" height="40" viewBox="-6.666667 0 53.333333 40"><defs><linearGradient id="b" x2="0" y2="1"><stop stop-color="#69d8e9"/><stop offset="1" stop-color="#178eb6"/></linearGradient></defs><circle cx="20" cy="20" r="18.2" fill="url(#b)" stroke="#b8dbe2" stroke-width="3"/><path d="M20 10v14m-5-5 5 5 5-5M12 26v4h16v-4" fill="none" stroke="#e0f8fb" stroke-width="2.2" stroke-linecap="round" stroke-linejoin="round"/></svg>
+<svg xmlns="http://www.w3.org/2000/svg" width="108" height="81" viewBox="0 0 108 81">
+  <defs>
+    <linearGradient id="button-fill" gradientUnits="userSpaceOnUse" x1="24" y1="0" x2="84" y2="0">
+      <stop stop-color="#4cd4ff"/>
+      <stop offset=".267" stop-color="#43d4ff"/>
+      <stop offset=".4" stop-color="#3cd0ff"/>
+      <stop offset=".5" stop-color="#35c9ff"/>
+      <stop offset="1" stop-color="#19a8ff"/>
+    </linearGradient>
+  </defs>
+  <ellipse cx="54" cy="40.5" rx="42" ry="40.5" fill="#cbf3ff"/>
+  <ellipse cx="54" cy="40.5" rx="36" ry="35.5" fill="#b7efff"/>
+  <ellipse cx="54" cy="40.5" rx="35" ry="34.5" fill="#e4f9ff"/>
+  <ellipse cx="54" cy="40.5" rx="33" ry="32.5" fill="url(#button-fill)"/>
+  <path d="M54 30v16m-6-6 6 6 6-6M45 49v5h18v-5" fill="none" stroke="#cbf3ff" stroke-width="3" stroke-linecap="round" stroke-linejoin="round"/>
+</svg>

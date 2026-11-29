@@ -1649,7 +1649,7 @@ document.addEventListener('DOMContentLoaded', async () => {
         rememberSelectedPNGTuberModel(selectedOption, pngtuberConfig);
         return await previewPNGTuberConfig(pngtuberConfig, {
             name: modelName,
-            label: selectedOption.textContent || modelName,
+            label: selectedOption.dataset.optionalName || selectedOption.textContent || modelName,
             folder: selectedOption.getAttribute('data-folder') || modelName,
             path: selectedOption.getAttribute('data-url') || '',
             url: selectedOption.getAttribute('data-url') || '',
@@ -3395,7 +3395,12 @@ document.addEventListener('DOMContentLoaded', async () => {
                     models.forEach(model => {
                         const option = document.createElement('option');
                         option.value = model.folder || model.name || model.url;
-                        option.textContent = model.name || model.folder || option.value;
+                        const name = model.name || model.folder || option.value;
+                        const hasUserVariant = model.location === 'builtin' && models.some(other =>
+                            other.location === 'user' && (other.name || other.folder || other.url) === name);
+                        if (hasUserVariant) option.dataset.builtinVariantName = name;
+                        option.textContent = hasUserVariant
+                            ? t('live2d.pngtuberDownload.builtinVariant', '{{name}}（内置版）', { name }) : name;
                         option.setAttribute('data-model-type', 'pngtuber');
                         option.setAttribute('data-folder', model.folder || '');
                         option.setAttribute('data-url', model.url || '');
@@ -9037,21 +9042,15 @@ document.addEventListener('DOMContentLoaded', async () => {
     var selectedDeleteModels = new Set();
     let deleteModelModalGeneration = 0;
 
-    function showDeleteModelModal(preselectFolder) {
+    function showDeleteModelModal() {
         if (deleteModelModal) {
             const generation = ++deleteModelModalGeneration;
             deleteModelModal.classList.add('show');
             selectedDeleteModels.clear();
             updateConfirmDeleteButton();
-            return loadUserModels(generation).then(() => {
-                if (generation !== deleteModelModalGeneration) return;
-                if(typeof preselectFolder !== 'string' || !deleteModelModal.classList.contains('show'))return;
-                const checkbox=Array.from(userModelList.querySelectorAll('input[type="checkbox"]')).find(input=>input.getAttribute('data-type')==='pngtuber' && input.getAttribute('data-delete-key')===preselectFolder);
-                if(checkbox && !checkbox.disabled){checkbox.checked=true;checkbox.dispatchEvent(new Event('change',{bubbles:true}));}
-            });
+            return loadUserModels(generation);
         }
     }
-    window.openOptionalPNGTuberDelete = folder => showDeleteModelModal(folder);
 
     function hideDeleteModelModal() {
         deleteModelModalGeneration++;

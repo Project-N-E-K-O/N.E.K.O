@@ -2025,6 +2025,7 @@
         "pngtuberImportFolder": "폴더 가져오기",
         "pngtuberImportSuccess": "PNGTuber 모델을 가져왔습니다.",
         "pngtuberDownload": {
+            "builtinVariant": "{{name}} (내장 버전)",
             "saveBlocked": "모델을 다운로드하고 선택한 다음, 로딩이 완료되면 설정을 저장하세요.",
             "idle": "다운로드 안 됨",
             "downloading": "다운로드 중",

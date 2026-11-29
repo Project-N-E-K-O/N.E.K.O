@@ -445,7 +445,6 @@
             if (this._reviewedBodyFrozenAt == null || this._renderingPaused || this._reviewedHidden) return;
             const frozenMs = Math.max(0, performance.now() - this._reviewedBodyFrozenAt);
             if (this.layeredAnimationStart) this.layeredAnimationStart += frozenMs;
-            if (this._reviewedSlotHomePolicy?.metadata === this.layeredMetadata && this._reviewedSlotHomePolicy.deadline != null) this._reviewedSlotHomePolicy.deadline += frozenMs;
             this._reviewedBodyFrozenAt = null;
         }
 
@@ -6276,6 +6275,7 @@
             if (preserveReviewed) {
                 const hiddenMs = performance.now() - this._reviewedHiddenAt;
                 if (this._reviewedReturnDeadline != null) this._reviewedReturnDeadline += hiddenMs;
+                if (this._reviewedSlotHomePolicy?.metadata === this.layeredMetadata && this._reviewedSlotHomePolicy.deadline != null) this._reviewedSlotHomePolicy.deadline += hiddenMs;
             }
             this._reviewedHiddenAt = null;
             this._reviewedHidden = false;

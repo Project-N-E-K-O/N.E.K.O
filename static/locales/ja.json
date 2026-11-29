@@ -2025,6 +2025,7 @@
         "pngtuberImportFolder": "フォルダーをインポート",
         "pngtuberImportSuccess": "PNGTuber モデルをインポートしました。",
         "pngtuberDownload": {
+            "builtinVariant": "{{name}}（組み込み版）",
             "saveBlocked": "モデルをダウンロードして選択し、読み込みが完了してから設定を保存してください。",
             "idle": "未ダウンロード",
             "downloading": "ダウンロード中",

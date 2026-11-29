@@ -92,6 +92,7 @@
                     if(!view){view=createRow(model);rows.set(model.id,view);}
                     update(view,model);active ||= working(model);
                     if(!model.installed){notified.delete(model.id);view.listRefreshFailed=false;}
+                    publish();
                     if(model.installed && !working(model) && !notified.has(model.id) && !view.listRefreshFailed) {
                         await notifyInstalled(view);
                         if(closed)return;
@@ -137,21 +138,23 @@
             let changed = false;
             for (const id of ids) {
                 const view = rows.get(id);
-                if (!view?.model.installed || view.pending || !view.listRefreshFailed) continue;
+                if (!view?.model.installed || view.pending) continue;
+                notified.add(id);
+                if (!view.listRefreshFailed) continue;
                 view.listRefreshFailed = false;view.listRefreshError = '';
-                notified.add(id);update(view,view.model);changed = true;
+                update(view,view.model);changed = true;
             }
             if (changed) publish();
         }
         void refresh();
         return {refresh,refreshLabels,acknowledgeLoaded,performAction:id=>rows.get(id)?.act(),destroy(){closed=true;rerun=false;if(timer!==null)clearTimer(timer);timer=null;}};
     };
-    root.createPNGTuberResourceSelector = function ({document, performAction, onDelete, notify, onReady = () => {}}) {
+    root.createPNGTuberResourceSelector = function ({document, performAction, notify, onReady = () => {}}) {
         const select=document.getElementById('model-select'),type=document.getElementById('model-type-select');
         const button=document.getElementById('pngtuber-resource-action'),message=document.getElementById('pngtuber-resource-status');
         const picker=document.getElementById('pngtuber-model-picker'),text=document.getElementById('live2d-model-select-text');
         if(!select?.options || !button || !message || !picker || !text)return null;
-        let models=[],details={error:'',operationErrors:new Map(),pending:new Set()},customHeader=false;
+        let models=[],details={error:'',operationErrors:new Map(),pending:new Set()},customHeader=false,modelListConfirmed=false;
         const size=model=>(model.download_size/1048576).toFixed(1);
         const selected=()=>select.options[select.selectedIndex];
         function state(model,option) {
@@ -178,30 +181,34 @@
                 message.textContent=type?.value==='pngtuber'?details.error||'':'';message.hidden=!message.textContent;return;
             }
             const mode=state(model,option),hint=caption(model,mode);
-            const label=hint?tr('modelWithStatus','{{name}}（{{status}}）',{name:model.name,status:hint}):model.name;
+            button.hidden=mode==='installed';picker.classList.toggle('has-optional-resource',!button.hidden);
+            const name=option.dataset.optionalName||model.name;
+            const label=hint?tr('modelWithStatus','{{name}}（{{status}}）',{name,status:hint}):name;
             text.classList.add('round-stroke-text');text.classList.toggle('pngtuber-resource-pending',Boolean(hint));
             text.textContent=label;text.setAttribute('data-text',label);customHeader=true;
             const header=document.getElementById('live2d-model-select-btn');header.title=option.textContent;header.setAttribute('aria-label',option.textContent);
             const busy=['downloading','verifying','installing','cancelling'].includes(mode);
             button.dataset.mode=busy?'busy':mode;button.setAttribute('aria-busy',String(busy));
-            const title=mode==='reload'?tr('retryLoad','重试加载'):mode==='installed'?(model.installed_location==='builtin'?tr('builtinProtected','内置模型已安装，不支持在此删除'):tr('deleteModel','删除模型')):mode==='downloading'?tr('downloadCancel','下载中，点击取消下载'):mode==='cancelling'?tr('cancelling','正在取消'):busy?tr('verifyingInstall','正在校验安装模型'):tr('download','下载模型');
+            const title=mode==='reload'?tr('retryLoad','重试加载'):mode==='installed'?tr('installed','已安装'):mode==='downloading'?tr('downloadCancel','下载中，点击取消下载'):mode==='cancelling'?tr('cancelling','正在取消'):busy?tr('verifyingInstall','正在校验安装模型'):tr('download','下载模型');
             button.removeAttribute('data-i18n-aria');
             button.title=title;button.setAttribute('aria-label',title);
-            button.disabled=(mode==='installed'&&model.installed_location==='builtin')||(busy&&mode!=='downloading')||details.pending.has(model.id)||(mode==='download'&&!model.published);
-            const icon=button.querySelector('img');const src=mode==='installed'?'/static/icons/delete_model_button.png?v=1':busy?'/static/icons/pngtuber_loading.svg':'/static/icons/pngtuber_download_button.svg';
+            button.disabled=mode==='installed'||(busy&&mode!=='downloading')||details.pending.has(model.id)||(mode==='download'&&!model.published);
+            const icon=button.querySelector('img');const src=busy?'/static/icons/pngtuber_loading.svg?v=2':'/static/icons/pngtuber_download_button.svg?v=2';
             if(icon.getAttribute('src')!==src)icon.setAttribute('src',src);
             message.textContent=model.error||details.operationErrors.get(model.id)||details.error||'';message.hidden=!message.textContent;
         }
         function syncOptions({notifyChange=true,acknowledgeLoaded=false}={}) {
             if(type?.value!=='pngtuber'){paintSelection();return;}
+            if(acknowledgeLoaded)modelListConfirmed=true;
             const old=selected(),oldId=old?.dataset.optionalId,oldValue=select.value;
             const ids = new Set(models.map(model=>model.id));
             for (const option of Array.from(select.options)) {
+                if(option.dataset.builtinVariantName)option.textContent=tr('builtinVariant','{{name}}（内置版）',{name:option.dataset.builtinVariantName});
                 const id = option.dataset.optionalId;
                 if (!id || ids.has(id)) continue;
                 if (option.value === `optional:${id}`) option.remove();
                 else {
-                    delete option.dataset.optionalId;delete option.dataset.optionalReady;delete option.dataset.optionalUnavailable;
+                    delete option.dataset.optionalId;delete option.dataset.optionalReady;delete option.dataset.optionalUnavailable;delete option.dataset.optionalName;
                 }
             }
             if (old && !Array.from(select.options).includes(old)) {
@@ -215,24 +222,26 @@
                 let option=real||options.find(option=>option.value===`optional:${model.id}`);
                 if(!option){option=document.createElement('option');option.value=`optional:${model.id}`;option.setAttribute('data-model-type','pngtuber');option.setAttribute('data-pngtuber','{}');select.appendChild(option);}
                 const ready=Boolean(model.installed&&real);
+                const name=option.dataset.builtinVariantName?tr('builtinVariant','{{name}}（内置版）',{name:option.dataset.builtinVariantName}):model.name;
+                option.dataset.optionalName=name;
                 option.dataset.optionalId=model.id;option.dataset.optionalReady=String(ready);option.dataset.optionalUnavailable=String(!ready);
                 const mode=state(model,option),hint=caption(model,mode);
-                option.textContent=hint?tr('modelWithStatus','{{name}}（{{status}}）',{name:model.name,status:hint}):model.name;
+                option.textContent=hint?tr('modelWithStatus','{{name}}（{{status}}）',{name,status:hint}):name;
                 for(const duplicate of options){
                     if(duplicate===option)continue;
                     if(duplicate.value===`optional:${model.id}`)duplicate.remove();
                 }
                 if(oldId===model.id || oldValue===`optional:${model.id}`)select.value=option.value;
             }
-            if(acknowledgeLoaded)onReady(Array.from(select.options).filter(option=>option.dataset.optionalReady==='true').map(option=>option.dataset.optionalId));
+            if(modelListConfirmed)onReady(Array.from(select.options).filter(option=>option.dataset.optionalReady==='true'
+                && (acknowledgeLoaded || !details.refreshFailed?.has(option.dataset.optionalId))).map(option=>option.dataset.optionalId));
             if(notifyChange)notify();
             paintSelection();
         }
         button.addEventListener('click',async()=>{
             const option=selected(),model=models.find(row=>row.id===option?.dataset.optionalId);
-            if(!model||button.disabled)return;
-            if(state(model,option)==='installed')await onDelete(model.installed_folder);
-            else await performAction(model.id);
+            if(!model||button.disabled||state(model,option)==='installed')return;
+            await performAction(model.id);
         });
         select.addEventListener('change',paintSelection);
         return {setModels(rows,extra){models=rows;details=extra;syncOptions();},syncOptions,paintSelection};
@@ -243,7 +252,7 @@
         panel.hidden=true;
         let controller=null;
         const selector=root.createPNGTuberResourceSelector({document:root.document,
-            performAction:id=>controller?.performAction(id),onDelete:folder=>root.openOptionalPNGTuberDelete?.(folder),
+            performAction:id=>controller?.performAction(id),
             onReady:ids=>controller?.acknowledgeLoaded(ids),
             notify:()=>root.refreshOptionalPNGTuberDropdown?.()});
         root.pngtuberOptionalSelector=selector;

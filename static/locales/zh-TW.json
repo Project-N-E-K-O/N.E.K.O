@@ -2025,6 +2025,7 @@
         "pngtuberImportFolder": "導入資料夾",
         "pngtuberImportSuccess": "PNGTuber 模型匯入成功。",
         "pngtuberDownload": {
+            "builtinVariant": "{{name}}（內建版）",
             "saveBlocked": "請先下載並選取模型，等待載入完成後再儲存設定。",
             "idle": "未下載",
             "downloading": "下載中",
