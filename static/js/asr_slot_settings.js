@@ -251,7 +251,8 @@ function refreshAsrModelPicker() {
 function loadAsrSlotSettings(data) {
     const select = asrSlotElement('asrModelProvider');
     if (!select || !data) return;
-    const provider = String(data.asrModelProvider || '').trim() || ASR_SLOT_FOLLOW_CORE;
+    // The server reads the provider case-insensitively (and saves it lower-case).
+    const provider = String(data.asrModelProvider || '').trim().toLowerCase() || ASR_SLOT_FOLLOW_CORE;
     if (!Array.from(select.options).some(option => option.value === provider)) {
         appendAsrSlotOption(select, provider, !!isProviderRestricted(provider));
     }

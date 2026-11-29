@@ -184,6 +184,26 @@ test('a half-filled custom URL only blocks a save that runs the slot', () => {
     assert.match(env.context.validateAsrSlotSettings(), /Key/);
 });
 
+test('a half-filled draft with its key saves again until its URL changes', () => {
+    // Saved with the switch off: the address is not usable yet, but leaving
+    // it as it was moves the key nowhere.
+    const env = setup();
+    env.elements.enableCustomApi.checked = false;
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'custom', asrModelUrl: '192.168.1.5:8081', asrModelId: '', asrModelApiKey: MASK });
+    assert.equal(env.context.validateAsrSlotSettings(), null);
+    env.elements.asrModelUrl.value = '192.168.1.5:9090';
+    assert.match(env.context.validateAsrSlotSettings(), /Key/);
+});
+
+test('a saved provider is matched the way the server reads it', () => {
+    const env = setup();
+    env.context.loadAsrSlotSettings({ asrModelProvider: ' CUSTOM ', asrModelUrl: 'lan-box:8081', asrModelId: '', asrModelApiKey: '' });
+    assert.equal(env.elements.asrModelProvider.value, 'custom');
+    assert.equal(env.elements.asrModelProvider.options.filter(o => o.value.toLowerCase() === 'custom').length, 1);
+    // Known as custom, so its URL is checked before saving.
+    assert.match(env.context.validateAsrSlotSettings(), /http/);
+});
+
 test('a masked key follows the same endpoint rule as the server', () => {
     // utils/http/url.py endpoint_identity: one trailing dot on a DNS name is
     // the same host, a default port is no port; anything else is another one.
