@@ -265,6 +265,8 @@ class DelegationMixin:
                 {
                     "action": action, "project": project, "member": member, "by": "session",
                     "outcome": "allowed" if decision.allow else "declined",
+                    # Whom it is about and, of a merge, into whom: by name, for a page to say.
+                    "name": str(detail.get("member") or ""), "into": str(detail.get("into") or ""),
                 },
             )
         if ahead and commission.id in self._sessions:

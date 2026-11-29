@@ -623,6 +623,12 @@ async def test_no_rule_gives_a_project_a_leader_before_the_user_said_so(hosts, t
     ]
     derived = [e.payload for e in await host.ledger.events(receipt.commission_id) if e.type == "leader_derived"]
     assert derived == [{"project": "Shop site", "reason": "git", "session_id": leader.id, "asked": True}]
+    (entry,) = [item for item in (await host.timeline(project="Shop site"))["entries"] if item["kind"] == "staffing"]
+    assert (entry["commission_id"], entry["text"], entry["peer"]["type"]) == (receipt.commission_id, "", "user")
+    assert entry["detail"] == {
+        "action": "leader", "project": "Shop site", "allowed": True, "by": "host", "reason": "git",
+        "member_session_id": None, "into": "",
+    }
     # With a leader there, nothing is asked: what comes is the leader's.
     again = await host.dispatch("fix the footer of the Shop site", lanlan_name="Lan", lang="en")
     await host.brain.settle()
@@ -1263,8 +1269,20 @@ async def test_a_member_proposes_a_merge_and_the_user_is_asked_each_time(hosts, 
     told = _tool_results(llm.requests[-1])
     assert f"Merged: {name} is no task agent of its own any more." in told and "Fixes the pages" in told
     assert await _staffing(host, commission.id) == [
-        {"action": "merge", "project": "Shop site", "member": gone, "by": "session", "outcome": "allowed"}
+        {
+            "action": "merge", "project": "Shop site", "member": gone, "by": "session", "outcome": "allowed",
+            "name": name, "into": "Shop site",
+        }
     ]
+    # Both are entries of the commission it was proposed with: what the user said, and what came of it.
+    entries = {item["kind"]: item for item in (await host.timeline(project="Shop site"))["entries"]}
+    assert (entries["staffing"]["text"], entries["staffing"]["peer"]["type"]) == (name, "user")
+    assert entries["staffing"]["detail"] == {
+        "action": "merge", "project": "Shop site", "allowed": True, "by": "session", "reason": "",
+        "member_session_id": gone, "into": "Shop site",
+    }
+    assert (entries["merged"]["text"], entries["merged"]["peer"]["session_id"]) == (name, stays)
+    assert entries["merged"]["detail"] == {"from": gone, "by": "session"}
     # It asked for it and was told with the answer: not told again with its next commission.
     assert await host.ledger.merged_since(stays) == []
     assert (await host.resume(stays))["events"][0]["detail"]["by"] == "session"
