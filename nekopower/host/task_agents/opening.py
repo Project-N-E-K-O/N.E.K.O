@@ -238,6 +238,79 @@ class OpeningMixin:
             ]
         )
 
+    async def _took_over_said(self, commission: Commission, session: Session) -> list[str]:
+        """Return what a task agent is told of the members that were merged into it since it last started; none for none.
+
+        One note for each (``AGENT_MERGED_TOLD`` at most, the earliest
+        first): what that one was addressed as, in which session its
+        conversation is kept, what its card said, and how many
+        commissions passed on with it, between two marker lines under a
+        note of the host's (``AGENT_MERGED_NOTICE``). Told once, with
+        the first commission that starts in its session after the merge
+        (``Ledger.merged_since``), and not of one it asked for itself:
+        it was told with the answer to that. What cannot be read or put
+        together is left out: the commission starts without it.
+        """
+        import secrets
+
+        from config import nekopower_settings as settings
+        from config.prompts import prompts_nekopower_sessions as words
+        from utils.tokenize import truncate_to_tokens
+
+        # Nothing is kept of an earlier look for this commission, whatever comes of this one:
+        # only what the opening it is put together for says counts as told.
+        self._merged_ids.pop(commission.id, None)
+        if commission.parent_id is not None or commission.source == "ask" or not session.agent_id:
+            return []
+        try:
+            merged = await self._ledger.merged_since(session.id)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("reading what was merged into the task agent of session %s failed", session.id, exc_info=True)
+            return []
+        if not merged:
+            return []
+
+        def one_line(text: Any) -> str:
+            return " ".join(str(text or "").split())
+
+        def put_together() -> list[str]:
+            said: list[str] = []
+            for item in merged[: settings.AGENT_MERGED_TOLD]:
+                lines = [
+                    words.AGENT_MERGED_NAME.format(
+                        name=truncate_to_tokens(one_line(item.get("name")), settings.AGENT_PAST_TITLE_MAX_TOKENS),
+                        session=one_line(item.get("from_session")),
+                    )
+                ]
+                if int(item.get("commissions") or 0):
+                    lines.append(words.AGENT_MERGED_PASSED.format(count=int(item["commissions"])))
+                for field, wording in (
+                    ("title", words.AGENT_MERGED_TITLE),
+                    ("duty", words.AGENT_MERGED_DUTY),
+                    ("summary", words.AGENT_MERGED_SUMMARY),
+                ):
+                    if one_line(item.get(field)):
+                        lines.append(wording.format(**{field: one_line(item.get(field))}))
+                body = truncate_to_tokens("\n".join(lines), settings.AGENT_MERGED_MAX_TOKENS)
+                nonce = secrets.token_hex(8)
+                said.append(words.frame(words.AGENT_MERGED_NOTICE.format(nonce=nonce), body, nonce))
+            return said
+
+        try:
+            said = await asyncio.to_thread(put_together)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it, and is told with the next commission
+            logger.warning("what the task agent of session %s is told of a merge could not be put together", session.id, exc_info=True)
+            return []
+        # Which of them this opening tells of, now that it does: on record as told once it was taken.
+        self._merged_ids[commission.id] = [
+            int(item["event_id"]) for item in merged[: settings.AGENT_MERGED_TOLD] if item.get("event_id") is not None
+        ]
+        return said
+
     async def _past_said(self, commission: Commission, session: Session) -> str:
         """Return what a task agent is told of itself where it starts in a conversation that holds nothing of what it did; "" for none.
 

@@ -1285,7 +1285,8 @@ class ForksBesideMixin:
                                 "queued",
                                 reason="what was asked was taken back" if asking.withdrawn else "the user answered",
                                 only_from=("waiting_user",),
-                                session_id=asking.main,
+                                # (None for one that waits for no session yet: ``_ask_for_leader``.)
+                                session_id=asking.main or None,
                             ),
                             what="to put a commission the user was asked about back among the queued",
                         )
@@ -1331,7 +1332,7 @@ class ForksBesideMixin:
         which would go first. Nothing is awaited here.
         """
         for commission_id, asking in self._asking_beside.items():
-            if asking.held or self._held_by.get(asking.main) is not None:
+            if asking.stays or asking.held or self._held_by.get(asking.main) is not None:
                 continue
             asking.held = True
             self._handing_back_to[asking.main] = self._handing_back_to.get(asking.main, 0) + 1

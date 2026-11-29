@@ -23,7 +23,9 @@
 
     <el-dialog v-model="recalling" :title="t('power.space.library.recallTitle', { name: chosen?.name ?? '' })" width="480px">
       <p class="muted">{{ t('power.space.library.recallHint') }}</p>
-      <el-form label-position="top" @submit.prevent>
+      <!-- A leader goes back to lead its own project, and nowhere else. -->
+      <p v-if="chosen?.kind === 'project'" class="muted" data-testid="recall-leader">{{ t('power.space.library.recallLeader') }}</p>
+      <el-form v-else label-position="top" @submit.prevent>
         <el-form-item :label="t('power.space.library.recallWhere')">
           <el-select v-model="where" data-testid="recall-where" :loading="!projectsRead">
             <el-option :label="t('power.space.library.recallHere')" value="" />

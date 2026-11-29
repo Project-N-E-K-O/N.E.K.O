@@ -429,6 +429,24 @@
   }
  },
  {
+  "name": "more_tools",
+  "description": "Tools needed only now and then. Call with `group` alone to read how its tools are used, then with `tool` and `arguments`.\n- staff: who works on your project: hand your commission to another member or a new one, merge or retire members, change a preset, ask for a lead, make a project of a session's work.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "group": {
+     "type": "string"
+    },
+    "tool": {
+     "type": "string"
+    },
+    "arguments": {
+     "type": "object"
+    }
+   }
+  }
+ },
+ {
   "name": "note_lesson",
   "description": "Submit one lesson worth keeping for future commissions: a correction or approval from the user, a reusable finding, a reflection on what went wrong, a pointer to a resource, or project progress. Record only what would change how a later commission is carried out; do not record what the files themselves already state. Say how you know it and which files show it: a lesson that is inferred, or observed with no file that exists, takes effect only once another commission finds the same. The host stores the lesson; this call writes no file itself.",
   "parameters": {
@@ -692,13 +710,13 @@
  },
  {
   "name": "start_team",
-  "description": "Split the commission you are at into parts and start one task agent for each, all at once. You keep the commission: wait for them with wait_agent, read what each hands back, and report to the user once. Each one that changes files works in a directory of its own, and the host merges its changes into the project when it is done; the user is asked once before such a team starts. Only for work that is wide and splits cleanly: parts that share no files and need nothing from each other. For one piece of work use hand_over.",
+  "description": "Split the commission you are at into parts and start one task agent for each, all at once. You keep the commission: wait for them with wait_agent, read what each hands back, and report to the user once. Each one that changes files works in a directory of its own, and the host merges its changes into the project when it is done; the user is asked once before a team starts. Only for work that is wide and splits cleanly: parts that share no files and need nothing from each other. For one piece of work use hand_over.",
   "parameters": {
    "type": "object",
    "properties": {
     "parts": {
      "type": "array",
-     "description": "The parts, every one of them: whoever is asked to allow the team is shown those that change files.",
+     "description": "The parts, every one of them: whoever is asked to allow the team is shown them.",
      "items": {
       "type": "object",
       "properties": {

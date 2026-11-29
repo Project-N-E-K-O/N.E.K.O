@@ -1099,11 +1099,15 @@ async def test_what_was_ruled_ahead_of_a_hand_over_is_only_for_what_the_user_was
     def ahead(arguments: dict[str, Any]) -> Any:
         return agents._cb_permission(commission_id, {"tool": "hand_over", "category": "host_tool", "arguments": arguments})
 
-    # One that reads only is not asked about, ahead of the call or in it; nor is a call that is
-    # wrong (no such member), which the call itself answers.
-    assert (await ahead({"preset": "scout", "description": "looks", "brief": "Look."}))["allow"] is True
+    # A call that is wrong (no such member) is not asked about ahead of it: the call itself answers.
     assert (await ahead({"to": "nobody", "brief": "Fix."}))["allow"] is True
     assert asked == [] and agents._open_rulings == {}
+    # One that only reads is asked about as any other new member, ahead of the call as well
+    # (the call is let through, and answered by what the user said).
+    assert (await ahead({"preset": "scout", "description": "looks", "brief": "Look."}))["allow"] is True
+    assert [title.split(" <- ")[0] for title in asked] == ["looks"]
+    asked.clear()
+    agents._open_rulings.clear()
 
     # Asked about one, and the call is for another: that one is asked about by itself.
     await ahead({"description": "fixes the pages", "brief": "Fix the header."})

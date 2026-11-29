@@ -5,6 +5,13 @@
     <template v-if="project !== null && loaded && !error">
       <CrewTools :project="project" :has-leader="hasLeader" :lanlan-name="lanlanName" @changed="crewChanged" />
       <ProjectTrees :project="project" :refresh="board?.revision" />
+      <!-- Whether the project gets a leader, asked before the thing that brought it up starts anywhere: at no familiar yet. -->
+      <div v-if="leaderAsks.length" class="besides" data-testid="leader-asks">
+        <BesideAsk
+          v-for="item in leaderAsks" :key="item.id"
+          :item="item" :busy="besideBusyOf(item)" :error="besideFailedOf(item)" @answer="answerBeside(item, $event)"
+        />
+      </div>
     </template>
     <el-empty v-if="loaded && !members.length && !selectedId" :description="t('power.space.familiars.empty')" />
 
@@ -59,7 +66,11 @@
         </div>
         <div class="tools">
           <el-button size="small" data-testid="card-edit" @click="edit">{{ t('power.space.familiars.editCard') }}</el-button>
-          <!-- One that works in a project or on its own: not a leader, a copy or one another started. -->
+          <!-- A member of a project with another one beside it: the other takes over all it did and had. -->
+          <el-button v-if="mergeTargets.length" size="small" :disabled="busy !== ''" data-testid="familiar-merge" @click="askMerge">
+            {{ t('power.space.familiars.merge') }}
+          </el-button>
+          <!-- A leader, or one that works in a project or on its own: not a copy or one another started. -->
           <el-button v-if="dismissable" size="small" :disabled="busy !== ''" data-testid="familiar-dismiss" @click="dismissing = true">
             {{ t('power.space.familiars.dismiss') }}
           </el-button>
@@ -74,6 +85,8 @@
           <dt>{{ t('power.space.familiars.model') }}</dt>
           <dd>
             {{ selected.model }}
+            <!-- Set for this one by the user, whatever its kind. -->
+            <span v-if="selected.model_set" class="set-by-user" data-testid="familiar-model-set">{{ t('power.space.familiars.modelSet') }}</span>
             <el-tooltip v-if="selected.model_fallback" :content="fallbackReason" placement="top">
               <span class="fell-back" tabindex="0" data-testid="familiar-fallback">{{ t('power.roles.fellBack') }}</span>
             </el-tooltip>
@@ -165,12 +178,21 @@
         </el-form-item>
         <!-- What kind of familiar it is: for one that works in a project or on its own, not a leader, a copy or one another started. -->
         <el-form-item v-if="kindChanges" :label="t('power.home.preset')">
-          <el-select v-model="draft.preset" data-testid="card-preset" :loading="!kindsRead" :disabled="!kindsRead">
+          <el-select v-model="draft.preset" data-testid="card-preset" popper-class="card-preset-options" :loading="!kindsRead" :disabled="!kindsRead">
             <el-option v-for="item in kinds" :key="item.name" :label="kindName(item.name, item.label)" :value="item.name" />
           </el-select>
           <p class="muted kind-hint">{{ t('power.space.familiars.presetHint') }}</p>
           <p v-if="kindWidens" class="kind-hint" data-testid="card-preset-widens">{{ t('power.space.familiars.presetWidens') }}</p>
           <p v-if="kindInDsh" class="kind-hint" data-testid="card-preset-in-dsh">{{ t('power.space.familiars.presetInDsh') }}</p>
+        </el-form-item>
+        <!-- Which model this one is sent to, whatever its kind: a slot of the model panel, or as its kind has it. -->
+        <el-form-item v-if="modelSettable" :label="t('power.space.familiars.model')">
+          <el-select v-model="draft.model" data-testid="card-model" popper-class="card-model-options" :loading="!slotsRead" :disabled="!slotsRead">
+            <el-option :label="t('power.space.familiars.modelByKind')" value="" />
+            <el-option v-for="slot in slots" :key="slot.slot_id" :label="slotName(slot)" :value="slot.slot_id" />
+          </el-select>
+          <p class="muted kind-hint">{{ t('power.space.familiars.modelHint') }}</p>
+          <p v-if="modelInDsh" class="kind-hint" data-testid="card-model-in-dsh">{{ t('power.space.familiars.modelInDsh') }}</p>
         </el-form-item>
       </el-form>
       <!-- Said here as well: the page behind the editor is covered by it. -->
@@ -183,12 +205,32 @@
 
     <el-dialog v-model="dismissing" :title="t('power.space.familiars.dismissTitle', { name: selected?.name ?? '' })" width="440px">
       <p class="muted">{{ t('power.space.familiars.dismissText') }}</p>
+      <!-- Of a leader: who has the project's work from then on. -->
+      <p v-if="selected?.kind === 'project'" class="muted" data-testid="dismiss-leader">{{ t('power.space.familiars.dismissLeaderText') }}</p>
       <!-- Said here as well: the page behind the dialog is covered by it. -->
       <el-alert v-if="dismissError" :title="dismissError" type="error" :closable="false" show-icon data-testid="dismiss-error" />
       <template #footer>
         <el-button @click="dismissing = false">{{ t('common.cancel') }}</el-button>
         <el-button type="danger" :loading="busy === 'dismiss'" data-testid="familiar-dismiss-confirm" @click="dismiss">
           {{ t('power.space.familiars.dismiss') }}
+        </el-button>
+      </template>
+    </el-dialog>
+
+    <el-dialog v-model="merging" :title="t('power.space.familiars.mergeTitle', { name: selected?.name ?? '' })" width="480px">
+      <p class="muted">{{ t('power.space.familiars.mergeText') }}</p>
+      <el-form label-position="top" @submit.prevent>
+        <el-form-item :label="t('power.space.familiars.mergeInto')">
+          <el-select v-model="mergeInto" data-testid="merge-into" popper-class="merge-into-options">
+            <el-option v-for="card in mergeTargets" :key="card.id" :label="card.name" :value="card.id" />
+          </el-select>
+        </el-form-item>
+      </el-form>
+      <el-alert v-if="mergeError" :title="mergeError" type="error" :closable="false" show-icon data-testid="merge-error" />
+      <template #footer>
+        <el-button @click="merging = false">{{ t('common.cancel') }}</el-button>
+        <el-button type="danger" :loading="busy === 'merge'" :disabled="!mergeInto" data-testid="familiar-merge-confirm" @click="merge">
+          {{ t('power.space.familiars.merge') }}
         </el-button>
       </template>
     </el-dialog>
@@ -208,9 +250,10 @@
 import { computed, onBeforeUnmount, reactive, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import {
-  changeDuty, consoleErrorCode, dismissFamiliar, getProjectBoard, getTemplates, stopCommission, tellCommission, writeCard,
+  changeDuty, consoleErrorCode, dismissFamiliar, getProjectBoard, getRoleModels, getTemplates, mergeFamiliar, setFamiliarModel,
+  stopCommission, tellCommission, writeCard,
 } from '@/api/console'
-import type { Board, BoardCard, FamiliarTemplate } from '@/api/console'
+import type { Board, BoardCard, FamiliarTemplate, RoleModelSlot } from '@/api/console'
 import AskBox from '../AskBox.vue'
 import { answeringAs, describeAnswerError, rememberAsks, saysSomething } from '../ask'
 import type { GivenAnswer } from '../ask'
@@ -275,9 +318,23 @@ const dismissError = ref('')
 const libraryTurn = ref(0)
 // Counted up whenever the editor is opened: what a save that was under way meanwhile finds out it is no longer the editor's by.
 let editorTurn = 0
-const draft = reactive({ title: '', duty: '', summary: '', preset: '' })
+const draft = reactive({ title: '', duty: '', summary: '', preset: '', model: '' })
 // The card as it was when the editor was opened, and whose it is.
-const opened = reactive({ id: '', title: '', duty: '', summary: '', preset: '', kind: '', runtime: '' })
+const opened = reactive({ id: '', title: '', duty: '', summary: '', preset: '', kind: '', runtime: '', model: '' })
+// The one chosen is merged into another member of its project.
+const merging = ref(false)
+const mergeInto = ref('')
+// Why it was not merged, for the dialog alone.
+const mergeError = ref('')
+// What is to be said of the familiar that is chosen next: what came of a merge, said of the one that took the other over.
+let carried = { id: '', said: '' }
+// The slots of the model panel one familiar can be sent to, read when the editor is opened.
+const slots = ref<RoleModelSlot[]>([])
+const slotsRead = ref(false)
+// A leader, a member, one that works on its own: not a copy or one another started, which go by whoever they are of.
+const modelSettable = computed(() => ['project', 'line', 'single'].includes(opened.kind))
+// Begun in the other runtime, it is sent to the model that runtime is set to, whatever is chosen here.
+const modelInDsh = computed(() => !!draft.model && !!opened.runtime && opened.runtime !== 'builtin')
 // The kinds a familiar can be made, read when the editor is opened: the project's own templates among them.
 const templates = ref<FamiliarTemplate[]>([])
 const kindsRead = ref(false)
@@ -348,16 +405,22 @@ const views = computed(() => VIEWS.filter(name => name !== 'resume' || Boolean(s
 watch(views, allowed => {
   if (!allowed.includes(view.value)) view.value = 'doing'
 })
-// Only one that works in a project or on its own is dismissed, and not one that was already.
+// A leader, and one that works in a project or on its own, is dismissed; not one that was already.
 const dismissable = computed(() =>
-  (selected.value?.kind === 'line' || selected.value?.kind === 'single') && selected.value?.shelved !== 'dismissed')
-// Whether another familiar is to do what waits for the one chosen, busy with something else (as
-// the home page asks it). Looked for only while one of a project is chosen that is at something:
-// of none other is it shown here.
-const { asks: allBesides, load: loadBesides } = useBesideAsks(
-  computed(() => (props.project !== null && selected.value?.commission ? board.value : null)),
-)
-const besides = computed(() => allBesides.value.filter(item => item.beside === selected.value?.id))
+  ['project', 'line', 'single'].includes(selected.value?.kind ?? '') && selected.value?.shelved !== 'dismissed')
+// The members of its project the one chosen can be merged into: those that take work, itself apart.
+// Only a member is merged, and only into a member: a leader is neither.
+const mergeTargets = computed(() => {
+  const card = selected.value
+  if (!card || props.project === null || card.kind !== 'line' || card.shelved) return []
+  return members.value.filter(item => item.kind === 'line' && item.id !== card.id && !item.shelved)
+})
+// What NekoPower asks of a commission of this project before it starts anywhere (as the home
+// page asks it): whether another familiar is to do what waits for the one chosen, busy with
+// something else, and whether the project gets a leader.
+const { asks: allBesides, load: loadBesides } = useBesideAsks(computed(() => (props.project !== null ? board.value : null)))
+const besides = computed(() => allBesides.value.filter(item => !item.leader && item.beside === selected.value?.id))
+const leaderAsks = computed(() => allBesides.value.filter(item => item.leader && item.project === props.project))
 const { busyOf: besideBusyOf, failedOf: besideFailedOf, answer: answerBeside } = useBesideAnswers(
   () => Promise.all([load(), loadBesides()]),
 )
@@ -469,6 +532,66 @@ async function dismiss() {
   libraryTurn.value += 1
 }
 
+function askMerge() {
+  mergeError.value = ''
+  // The first of them, where the one that was chosen last is not among them any more.
+  if (!mergeTargets.value.some(card => card.id === mergeInto.value)) mergeInto.value = mergeTargets.value[0]?.id ?? ''
+  merging.value = true
+}
+
+/** Merge the chosen member into another of its project: that one takes over all it did and had, and is shown then. */
+async function merge() {
+  const card = selected.value
+  const into = mergeTargets.value.find(item => item.id === mergeInto.value)
+  if (!card || !into || busy.value) return
+  mergeError.value = ''
+  // In the words for merging where the pages have some for why it was not.
+  const words: typeof describeConsoleError = (failure, translate, exists) => {
+    const code = consoleErrorCode(failure)
+    return code && exists(`power.errors.merge_${code}`) ? translate(`power.errors.merge_${code}`) : describeConsoleError(failure, translate, exists)
+  }
+  const done = t('power.space.familiars.merged', { name: card.name, into: into.name })
+  const took = await act('merge', () => mergeFamiliar(card.id, into.id), done, words)
+  if (!took) {
+    // In the dialog of the one that was to be merged, while it is open (as of a dismissal).
+    if (props.selectedId === card.id && merging.value) mergeError.value = error.value
+    return
+  }
+  merging.value = false
+  // The one that was merged is no familiar of its own any more: the one that took it over is shown.
+  if (props.selectedId === card.id) {
+    // (Choosing another clears what is said: this is said of the one that is shown then.)
+    carried = { id: into.id, said: done }
+    emit('select', into.id)
+  }
+}
+
+/** Return the name a slot of the model panel is shown by, with the model it holds. */
+function slotName(slot: RoleModelSlot): string {
+  if (!slot.name) return t('power.roles.goneSlot')
+  return slot.model ? `${slot.name} (${slot.model})` : `${slot.name} · ${t('power.roles.slotEmpty')}`
+}
+
+async function readSlots() {
+  // Of this opening of the editor, as the kinds are.
+  const turn = editorTurn
+  const mine = () => editorTurn === turn && editing.value
+  slotsRead.value = false
+  let read: RoleModelSlot[] = []
+  try {
+    read = (await getRoleModels()).slots
+  } catch {
+    // Not read: what is set stays the one choice beside none, and its card can be written all the same.
+  }
+  if (!mine()) return
+  // The one that is set stays among them, also when the model panel has it no more: so that the setting can be read.
+  if (opened.model && !read.some(slot => slot.slot_id === opened.model)) {
+    read = [{ slot_id: opened.model, name: '', source: '', host_api: null, model: null, configured: false, free: false, error_code: null }, ...read]
+  }
+  slots.value = read
+  slotsRead.value = true
+}
+
 /** Return the name a kind of familiar is shown by: the page's own for a built-in one, else the template's. */
 function kindName(preset: string, label = ''): string {
   const key = `power.home.presets.${preset}`
@@ -499,13 +622,14 @@ function edit() {
   if (!card) return
   Object.assign(opened, {
     id: card.id, title: card.title, duty: card.duty, summary: card.summary ?? '', preset: card.preset, kind: card.kind,
-    runtime: card.runtime ?? '',
+    runtime: card.runtime ?? '', model: card.model_set ?? '',
   })
-  Object.assign(draft, { title: opened.title, duty: opened.duty, summary: opened.summary, preset: opened.preset })
+  Object.assign(draft, { title: opened.title, duty: opened.duty, summary: opened.summary, preset: opened.preset, model: opened.model })
   editorTurn += 1
   cardError.value = ''
   editing.value = true
   if (kindChanges.value) void readKinds()
+  if (modelSettable.value) void readSlots()
 }
 
 async function saveCard() {
@@ -520,6 +644,8 @@ async function saveCard() {
   // All of what is saved, as it stands now: while a write is under way the editor may be closed and
   // opened for another familiar, whose choices are not this one's to be sent.
   const kind = kindChanges.value && draft.preset && draft.preset !== opened.preset ? draft.preset : ''
+  // The slot it is set to, empty to take that away; null where it is as it was (or was not read).
+  const model = modelSettable.value && slotsRead.value && draft.model !== opened.model ? draft.model : null
   const turn = editorTurn
   // Whether the editor is still the one this save began in: only then is anything said or closed there.
   const mine = () => editorTurn === turn && editing.value
@@ -545,6 +671,31 @@ async function saveCard() {
       return
     }
     note.value = t(atWork ? 'power.space.familiars.presetChangedAtWork' : 'power.space.familiars.presetChanged')
+    // Its kind is the one chosen by now: not sent again should what follows not be taken.
+    if (mine()) opened.preset = kind
+  }
+  if (model !== null) {
+    // After its card and its kind: one that is not taken leaves those that were, written.
+    let atWork = false
+    const set = async () => {
+      atWork = (await setFamiliarModel(id, model || null)).at_work
+    }
+    // In the words for a model where the pages have some for why it was not set: why a slot will not do among them.
+    const words: typeof describeConsoleError = (failure, translate, exists) => {
+      const code = consoleErrorCode(failure)
+      const key = [`power.errors.model_${code}`, `power.roles.fallbacks.${code}`].find(each => code && exists(each))
+      return key ? translate(key) : describeConsoleError(failure, translate, exists)
+    }
+    const said = note.value
+    if (!(await act('card', set, '', words))) {
+      if (mine()) {
+        cardError.value = error.value
+        Object.assign(opened, lines)
+      }
+      return
+    }
+    const how = model ? (atWork ? 'modelChangedAtWork' : 'modelChanged') : 'modelCleared'
+    note.value = [said, t(`power.space.familiars.${how}`)].filter(Boolean).join(' ')
   }
   if (mine()) editing.value = false
 }
@@ -580,7 +731,10 @@ watch(() => props.selectedId, () => {
   editing.value = false
   dismissing.value = false
   dismissError.value = ''
-  note.value = ''
+  merging.value = false
+  mergeError.value = ''
+  note.value = carried.id === props.selectedId ? carried.said : ''
+  carried = { id: '', said: '' }
   treeSaid.value = { tree: '', said: '' }
   sentence.value = ''
   view.value = startingView()
@@ -613,6 +767,7 @@ onBeforeUnmount(() => {
 .views { display: flex; gap: 4px; margin: 14px 0 4px; border-bottom: 1px solid var(--el-border-color-lighter); }
 .view { font: inherit; font-size: 13px; color: var(--el-text-color-secondary); background: none; border: 0; border-bottom: 2px solid transparent; padding: 6px 12px; cursor: pointer; }
 .view.on { color: var(--el-color-primary); border-bottom-color: var(--el-color-primary); font-weight: 600; }
+.set-by-user { margin-left: 6px; padding: 0 6px; font-size: 12px; border-radius: 8px; color: var(--el-color-primary); background: var(--el-color-primary-light-9); }
 .fell-back { margin-left: 6px; padding: 0 6px; font-size: 12px; border-radius: 8px; color: var(--el-color-warning); background: var(--el-color-warning-light-9); cursor: help; }
 .say { display: flex; align-items: center; gap: 8px; margin-top: 12px; }
 .besides { display: flex; flex-direction: column; gap: 8px; margin-top: 12px; }

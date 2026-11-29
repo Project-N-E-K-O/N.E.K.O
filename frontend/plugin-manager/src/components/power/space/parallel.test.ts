@@ -755,12 +755,12 @@ describe('what is asked of opening another beside the one chosen, busy with some
     expect(document.querySelector('[data-detail="s1"] .besides')).toBeNull()
   })
 
-  it('is not shown with another familiar, and not looked for while the one chosen is at nothing', async () => {
+  it('is not shown with another familiar', async () => {
     api.getProjectBoard.mockResolvedValue(board([busy(), busy({ id: 's3', name: 'App/scout' }), card({ id: 's2', name: 'App/idle' })]))
     const { state } = await mount(FamiliarsPane, { project: 'App', selectedId: 's2' })
     expect(document.querySelector('[data-detail="s2"]')).toBeTruthy()
-    expect(api.listCommissions).not.toHaveBeenCalled()
-    // Another that is at something is chosen: looked for, and not shown with it.
+    expect(byTest('beside-ask')).toBeNull()
+    // Another that is at something is chosen: not shown with it either.
     state.props = { project: 'App', selectedId: 's3' }
     await flush()
     expect(document.querySelector('[data-detail="s3"]')).toBeTruthy()
@@ -773,5 +773,26 @@ describe('what is asked of opening another beside the one chosen, busy with some
     await mount(FamiliarsPane, { project: null, selectedId: 'l1' })
     expect(document.querySelector('[data-detail="l1"]')).toBeTruthy()
     expect(api.listCommissions).not.toHaveBeenCalled()
+  })
+
+  it('shows what NekoPower asks of a leader for the project above its familiars, whoever is chosen, and answers it', async () => {
+    const leader: BoardAsk = { id: 'q7', kind: 'permission', category: 'staffing', options: ['once', 'deny'], detail: {
+      tool: 'staff', action: 'leader', title: 'App', project: 'App', reason: 'third_member', by: 'host',
+    } }
+    // Nobody of the project is at anything: asked all the same, before the thing that brought it up starts.
+    api.getProjectBoard.mockResolvedValue(board([card({ id: 's1', name: 'App/one' }), card({ id: 's2', name: 'App/two' })]))
+    api.listCommissions.mockResolvedValue(asked([row(leader)]))
+    api.answerCommission.mockResolvedValue({ success: true })
+    await mount(FamiliarsPane, { project: 'App', selectedId: '' })
+    const box = document.querySelector('[data-testid="leader-asks"] [data-testid="beside-ask"]')
+    expect(box?.querySelector('.name')?.textContent).toBe(words.home.presets.boss)
+    expect(box?.querySelector('strong')?.textContent).toBe(words.ask.beside.heading)
+    expect(box?.querySelector('[data-testid="familiar-asked"]')?.textContent).toBe(words.ask.staffing.leader_host.replace('{project}', 'App'))
+    expect([...(box?.querySelectorAll('[data-fact]') ?? [])].map(item => item.textContent))
+      .toEqual([`${words.ask.facts.why}${words.ask.staffing.reasons.third_member}`])
+    // This once or not: nothing allows it for good.
+    expect([...(box?.querySelectorAll('[data-choice]') ?? [])].map(item => item.getAttribute('data-choice'))).toEqual(['once', 'deny'])
+    await click(choice('once'))
+    expect(api.answerCommission).toHaveBeenCalledWith('c9', expect.objectContaining({ choice: 'once', question_id: 'q7' }))
   })
 })

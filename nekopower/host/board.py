@@ -24,7 +24,7 @@
     card = {"id", "agent_id", "shelved", "name", "kind", "lanlan_name", "runtime", "workdir",
             "preset", "preset_was", "avatar", "label", "description",
             "title", "title_by", "duty", "duty_by", "summary", "summary_by",
-            "doing", "state", "leader", "parent", "team", "model", "model_fallback",
+            "doing", "state", "leader", "parent", "team", "model", "model_fallback", "model_set",
             "usage", "context_tokens", "last_active_at", "tree",
             "commission": {"id", "title", "status", "started_at", "ask"} | None}
 
@@ -315,6 +315,9 @@ def card_of(
         # preset's default was (one of ``role_models.FALLBACK_REASONS``);
         # None when it could.
         "model_fallback": session.model_fallback or None,
+        # The slot of the model panel the user set this one task agent to be sent to
+        # (``Ledger.set_model``); None for one that goes by its preset.
+        "model_set": session.model_set or None,
         "usage": {**{name: getattr(session, name) for name in _USAGE}, "tokens": session.tokens},
         "context_tokens": session.context_tokens,
         "last_active_at": session.last_active_at,

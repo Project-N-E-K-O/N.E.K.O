@@ -138,7 +138,7 @@ def test_offered_tools_depend_on_platform_images_and_host() -> None:
         "list_sessions", "read_session", "message_session", "schedule_wake", "ask_session",
         "enter_plan_mode", "exit_plan_mode",
         # (For the leader of a project alone: the host withholds them from every other session.)
-        "hand_over", "start_team",
+        "hand_over", "start_team", "more_tools",
     }
     assert "bash" not in full_names
     # Only read-only tools may run side by side.
