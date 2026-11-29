@@ -440,8 +440,6 @@ async def test_cancel_during_os_spawn_reaps_process_and_closes_output(record, mo
 
 @pytest.mark.asyncio
 async def test_tool_setup_lock_obeys_task_budget_and_releases_project(record, monkeypatch, tmp_path):
-    import portalocker
-
     root = tmp_path / "shared-tools"
     root.mkdir()
     monkeypatch.setattr(tool_runtime, "_is_packaged", lambda: True)
@@ -450,8 +448,14 @@ async def test_tool_setup_lock_obeys_task_budget_and_releases_project(record, mo
     monkeypatch.setattr(packages, "env_seconds", lambda *args: 0.3)
     before = packages.read_packages(record.project_id)
     before = packages.save_requirements(record.project_id, ["httpx"], before["revision"])
-    # Another process holds the shared preparation lock for the whole budget.
-    with portalocker.Lock(root / ".prepare.lock", timeout=0):
+    # Another preparation in this process holds the layer's flight for the
+    # whole budget (an isolated lock), and nothing may be downloaded.
+    flight = threading.Lock()
+    monkeypatch.setattr(tool_runtime, "_flight", flight)
+    monkeypatch.setattr(
+        tool_runtime, "_prepare_in_flight", lambda *args, **kwargs: pytest.fail("must not prepare")
+    )
+    with flight:
         task = await packages.start_task(record.project_id, "sync", before["revision"])
         try:
             result = await asyncio.wait_for(finish(task), timeout=5)

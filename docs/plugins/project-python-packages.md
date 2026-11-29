@@ -88,12 +88,17 @@ Installer tools come from the shared plugin tool layer
 plugin tools use as well. Source servers use their Python interpreter and
 existing uv, with the existing pip fallback when uv is unavailable. A packaged
 server prepares the tools on the first sync that has packages to install: it
-downloads a pinned uv release from PyPI (SHA-256 checked against PyPI HTTPS
-metadata; a compatible uv already installed is only a fallback when that
-download fails, so on a slow network the fallback waits for that download to
-fail), then installs the CPython release matching the application's
-exact version and architecture with `--no-bin --no-registry`, so no system
-interpreter is registered. Preparation can be canceled with the task and
+downloads the pinned uv archive for this platform from its GitHub release
+(SHA-256 checked against a digest pinned in the source; a compatible uv
+already installed is only a fallback when that download fails, so on a slow
+network the fallback waits for that download to fail), then installs the
+CPython release matching the application's exact version and architecture
+with `--no-bin --no-registry`, so no system interpreter is registered. Both
+downloads go through the plugin market's download routes (GitHub directly or
+one of its mirrors, per the market's download-source preference); a mirror
+only changes where the bytes come from, and the CPython build is checked by
+uv against the digest built into it. When no route delivers a usable CPython
+build, uv downloads it from its own default host. Preparation can be canceled with the task and
 counts against the task's time budget. The task reports the layer's phases
 (downloading uv, checking uv, installing Python, checking Python; any other
 phase shows as "Preparing") and, when it fails, the layer's error code. Opening the tab performs no downloads or
