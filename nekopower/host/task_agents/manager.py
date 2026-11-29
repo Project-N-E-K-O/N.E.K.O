@@ -989,6 +989,8 @@ class TaskAgentManager(
             self._tainted_sessions.add(sid)
             if not self._closed:
                 self._spawn(self._persist_session_taint(sid, True))
+            else:
+                self._unpersisted_tainted_sessions.add(sid)
 
     async def _persist_session_taint(self, session_id: str, tainted: bool) -> None:
         try:
@@ -5618,6 +5620,10 @@ class TaskAgentManager(
         # of the notes it took no word), and what the last requests used,
         # which would be on no account.
         await self._caught_up(within=max(_task_agents_facade._SHUTDOWN_START_WAIT_SECONDS, TURNS_OWED_CLOSE_WAIT_SECONDS))
+        # Flush any session taint recorded while shutting down (or whose earlier
+        # write failed) before the ledger closes so restarts never lose taint.
+        for sid in list(self._unpersisted_tainted_sessions):
+            await self._persist_session_taint(sid, True)
         # Copies nobody waited for any more, of which no runtime said what
         # became of them before it stopped: they are on no record, and
         # nothing would ever come by them to remove them. No runtime

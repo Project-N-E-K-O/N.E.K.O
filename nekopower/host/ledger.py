@@ -1609,7 +1609,7 @@ class Ledger:
         self._open_lock = asyncio.Lock()
         self._closed = False
         # Latest committed cron claim state per job_id: (claim_token, schedule_revision, expires_at, enabled).
-        self._cron_claims: dict[str, tuple[str | None, int, float | None, bool, int]] = {}
+        self._cron_claims: dict[str, tuple[str | None, int, float | None, bool, int, int]] = {}
         # Tells this process's rows from those a previous process left behind.
         self.instance = uuid.uuid4().hex
         self.path: Path | None = None
@@ -5977,13 +5977,17 @@ class Ledger:
             num_batches = len(batches)
             k = len(cid_cleans)
             active_gens: set[int] = {max(0, num_batches - k)}
-            ev_rowids = [
-                int(r["rowid"])
-                for r in conn.execute(
-                    "SELECT rowid FROM events WHERE commission_id = ? AND type != 'session_cleaned'",
-                    (cid,),
-                ).fetchall()
-            ]
+            ev_rows = conn.execute(
+                "SELECT rowid, type, payload FROM events WHERE commission_id = ? AND type NOT IN ('session_cleaned', 'queued')",
+                (cid,),
+            ).fetchall()
+            ev_rowids: list[int] = []
+            for erow in ev_rows:
+                if erow["type"] == "status":
+                    sp = _load(erow["payload"])
+                    if isinstance(sp, dict) and sp.get("status") in ("queued", "cancelled"):
+                        continue
+                ev_rowids.append(int(erow["rowid"]))
             for er in ev_rowids:
                 placed = False
                 for g_idx, (b_min, _b_max, _b_taint) in enumerate(batches):
@@ -6090,17 +6094,19 @@ class Ledger:
                         if _check_commission_row(conn, cid, child, seen_sids):
                             return True
                         queue.append(cid)
+                if include_descendants and truncated_desc:
+                    # Fail closed whenever a descendant fetch was truncated by the
+                    # 256-node budget, even if pre-checked extra_commission_ids
+                    # kept visited_desc below 256.
+                    return True
                 if include_descendants and visited_desc >= 256:
-                    if truncated_desc:
-                        # Fail closed when descendant tree exceeds the 256-node scan budget.
-                        return True
                     for pending_parent in queue:
-                        extra = conn.execute(
-                            "SELECT id FROM commissions WHERE parent_id = ? LIMIT 1",
+                        for extra in conn.execute(
+                            "SELECT id FROM commissions WHERE parent_id = ?",
                             (pending_parent,),
-                        ).fetchone()
-                        if extra is not None and str(extra["id"]) not in desc_seen:
-                            return True
+                        ):
+                            if str(extra["id"]) not in desc_seen:
+                                return True
             return False
 
         return await self.run(work)
@@ -6241,28 +6247,41 @@ class Ledger:
 
     # -- cron jobs --------------------------------------------------------
 
-    def _note_cron_claim(self, job: CronJob | None, *, bump_user_edit: bool = False) -> None:
+    def _note_cron_claim(
+        self,
+        job: CronJob | None,
+        *,
+        bump_user_edit: bool = False,
+        bump_manual_disable: bool = False,
+    ) -> None:
         if job is not None:
             prev = self._cron_claims.get(job.id)
             edit_rev = (prev[4] if prev is not None else 0) + (1 if bump_user_edit else 0)
+            disable_rev = (prev[5] if prev is not None else 0) + (1 if bump_manual_disable else 0)
             self._cron_claims[job.id] = (
                 job.claim_token,
                 job.schedule_revision,
                 job.expires_at,
                 bool(job.enabled),
                 edit_rev,
+                disable_rev,
             )
 
     def _seed_cron_claim(self, job: CronJob | None) -> None:
         if job is not None:
             self._cron_claims.setdefault(
-                job.id, (job.claim_token, job.schedule_revision, job.expires_at, bool(job.enabled), 0)
+                job.id, (job.claim_token, job.schedule_revision, job.expires_at, bool(job.enabled), 0, 0)
             )
 
     def cron_user_edit_rev(self, job_id: str) -> int | None:
         """Return the current user schedule/enabled edit revision cached for ``job_id``, or None."""
         state = self._cron_claims.get(job_id)
         return None if state is None else state[4]
+
+    def cron_manual_disable_rev(self, job_id: str) -> int | None:
+        """Return the explicit-disable generation cached for ``job_id``, or None."""
+        state = self._cron_claims.get(job_id)
+        return None if state is None else state[5]
 
     def cron_claim_live(
         self, job_id: str, claim_token: str | None, schedule_revision: int, now: float
@@ -6271,7 +6290,7 @@ class Ledger:
         state = self._cron_claims.get(job_id)
         if state is None:
             return False
-        cur_token, cur_rev, cur_expires, _cur_enabled, _cur_edit_rev = state
+        cur_token, cur_rev, cur_expires, _cur_enabled, _cur_edit_rev, _cur_disable_rev = state
         if cur_rev != schedule_revision:
             return False
         if claim_token is not None and cur_token != claim_token:
@@ -6292,25 +6311,25 @@ class Ledger:
         state = self._cron_claims.get(job_id)
         if state is None:
             return False
-        _cur_token, _cur_rev, cur_expires, _cur_enabled, cur_edit_rev = state
+        _cur_token, _cur_rev, cur_expires, _cur_enabled, cur_edit_rev, _cur_disable_rev = state
         if cur_edit_rev != expected_user_edit_rev:
             return False
         if cur_expires is not None and now >= cur_expires:
             return False
         return True
 
-    def cron_manual_queued_live(self, job_id: str, expected_user_edit_rev: int | None) -> bool:
+    def cron_manual_queued_live(self, job_id: str, expected_disable_rev: int | None) -> bool:
         """Check whether a queued manual ``run_now`` commission is still wanted.
 
         Allows running a job that was already disabled before ``run_now`` was
-        invoked, while cancelling it if the job is deleted or explicitly
-        disabled after being queued.
+        invoked, while permanently cancelling it if the job is deleted or
+        explicitly disabled after being queued (even if re-enabled later).
         """
         state = self._cron_claims.get(job_id)
         if state is None:
             return False
-        _cur_token, _cur_rev, _cur_expires, cur_enabled, cur_edit_rev = state
-        if expected_user_edit_rev is not None and cur_edit_rev != expected_user_edit_rev and not cur_enabled:
+        _cur_token, _cur_rev, _cur_expires, _cur_enabled, _cur_edit_rev, cur_disable_rev = state
+        if expected_disable_rev is not None and cur_disable_rev != expected_disable_rev:
             return False
         return True
 
@@ -6428,6 +6447,7 @@ class Ledger:
             raise ValueError(f"cron job fields that cannot be updated: {sorted(unknown)}")
 
         schedule_edit = bool(set(changes) & _CRON_SCHEDULE_FIELDS) and not preserve_claim
+        explicit_disable = ("enabled" in changes) and (not bool(changes["enabled"])) and (not preserve_claim)
 
         def work(conn: sqlite3.Connection) -> CronJob | None:
             if not conn.execute("SELECT 1 FROM cron_jobs WHERE id = ?", (job_id,)).fetchone():
@@ -6437,12 +6457,17 @@ class Ledger:
                 if flag in updates:
                     updates[flag] = 1 if updates[flag] else 0
             updates["updated_at"] = self._clock()
+            dispatch_cond = "last_status = 'dispatching'"
+            dispatch_cond_params: list[Any] = []
+            if clear_claim_token is not None:
+                dispatch_cond = "last_status = 'dispatching' AND claim_token = ?"
+                dispatch_cond_params = [clear_claim_token]
             set_clauses: list[str] = []
             set_params: list[Any] = []
             for col, val in updates.items():
-                if only_if_dispatching_status and col == "last_status":
-                    set_clauses.append("last_status = CASE WHEN last_status = 'dispatching' THEN ? ELSE last_status END")
-                    set_params.append(val)
+                if only_if_dispatching_status and col in ("last_status", "last_commission_id", "last_run_at"):
+                    set_clauses.append(f"{col} = CASE WHEN {dispatch_cond} THEN ? ELSE {col} END")
+                    set_params.extend([*dispatch_cond_params, val])
                 else:
                     set_clauses.append(f"{col} = ?")
                     set_params.append(val)
@@ -6473,7 +6498,9 @@ class Ledger:
 
         return await self.run(
             work,
-            written=lambda updated: self._note_cron_claim(updated, bump_user_edit=schedule_edit),
+            written=lambda updated: self._note_cron_claim(
+                updated, bump_user_edit=schedule_edit, bump_manual_disable=explicit_disable
+            ),
         )
 
     async def cron_claim(

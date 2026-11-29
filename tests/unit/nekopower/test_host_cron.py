@@ -1855,6 +1855,9 @@ async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarte
         rem_done = await host.ledger.get(rem_cid)
         assert rem_done is not None and rem_done.status == "done"
         assert any("ONE_SHOT_PING" in p for p in started_prompts)
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while host.task_agents.running and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.02)
         await host.task_agents.settle()
 
         # 2. user_edit_rev isolation: automatic subsequent claim disabling future runs does NOT cancel an
@@ -2201,10 +2204,31 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
         wall_c[0] = due_c + 1.0
         mono_c[0] += 21.0
         tick_task = asyncio.create_task(sched_c.tick())
-        await cancel_entered.wait()
-        tick_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await tick_task
+        wait_entered = asyncio.create_task(cancel_entered.wait())
+        try:
+            done, pending = await asyncio.wait(
+                {tick_task, wait_entered}, timeout=5.0, return_when=asyncio.FIRST_COMPLETED
+            )
+            for p in pending:
+                if p is wait_entered:
+                    p.cancel()
+                    with contextlib.suppress(asyncio.CancelledError):
+                        await p
+            if tick_task in done:
+                raise AssertionError(f"tick_task finished before handoff: {tick_task.result()!r}")
+            assert wait_entered in done, "timed out waiting for CancelAfterHandoff handoff"
+            tick_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await tick_task
+        finally:
+            if not wait_entered.done():
+                wait_entered.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await wait_entered
+            if not tick_task.done():
+                tick_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await tick_task
         orig_get_c = ledger_c.cron_get
         boom_c = [True]
 
@@ -2226,25 +2250,170 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
         await sched_c.close()
         await ledger_c.close()
 
-    # 4. Manual queued job respects post-queue explicit disable (4730450061), while already-disabled run_now works.
+    # 4. Manual queued job respects post-queue explicit disable even if re-enabled later (4730556194),
+    #    while already-disabled run_now works (both ledger predicate and host-level queue test).
     ledger_m = Ledger(tmp_path / "r8_manual.db")
     try:
         jm_dis = await ledger_m.cron_create(
             name="AlreadyDisabled", schedule="* * * * *", prompt="hi", lanlan_name="Lan", enabled=False, next_run_at=None
         )
-        rev_dis = ledger_m.cron_user_edit_rev(jm_dis.id)
+        rev_dis = ledger_m.cron_manual_disable_rev(jm_dis.id)
         assert rev_dis is not None
         assert ledger_m.cron_manual_queued_live(jm_dis.id, rev_dis) is True
         jm_en = await ledger_m.cron_create(
             name="LaterDisabled", schedule="* * * * *", prompt="hi", lanlan_name="Lan", enabled=True, next_run_at=9e9
         )
-        rev_en = ledger_m.cron_user_edit_rev(jm_en.id)
+        rev_en = ledger_m.cron_manual_disable_rev(jm_en.id)
         assert rev_en is not None
         assert ledger_m.cron_manual_queued_live(jm_en.id, rev_en) is True
         await ledger_m.cron_update(jm_en.id, enabled=False)
         assert ledger_m.cron_manual_queued_live(jm_en.id, rev_en) is False
+        # Re-enabling must NOT revive the previously invalidated queued manual request.
+        await ledger_m.cron_update(jm_en.id, enabled=True)
+        assert ledger_m.cron_manual_queued_live(jm_en.id, rev_en) is False
     finally:
         await ledger_m.close()
+
+    # 4b. Host-level queued manual run_now(): disable+re-enable while busy cancels old run without prompt;
+    #     run_now() on an already-disabled job still launches once slot frees.
+    gate_m = asyncio.Event()
+    prompts_m: list[str] = []
+
+    class ManualGateLLM:
+        async def astream(self, messages: list[Any], **_overrides: Any):
+            txt = " ".join(str(m.get("content", "")) for m in messages if isinstance(m, dict))
+            prompts_m.append(txt)
+            if "BLOCKER_M" in txt:
+                await gate_m.wait()
+            for ev in [call("report", {"status": "ready", "summary": "ok"}), finish("tool_calls")]:
+                yield ev
+
+    host_mq = make_host(
+        tmp_path / "r9_manual_host",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: ManualGateLLM()),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    host_mq.task_agents._max_concurrent = 1
+    host_mq.cron.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        blk_m, _ = await host_mq.ledger.create(
+            lanlan_name="Lan", title="blk", dispatch_text="BLOCKER_M", source="dispatch", route="task_agent"
+        )
+        assert await host_mq.task_agents.submit(blk_m) is True
+        deadline_m = asyncio.get_running_loop().time() + 5.0
+        while not any("BLOCKER_M" in p for p in prompts_m) and asyncio.get_running_loop().time() < deadline_m:
+            await asyncio.sleep(0.02)
+
+        j_tog = await host_mq.create_cron_job(
+            name="ToggleManual", schedule="0 * * * *", prompt="SHOULD_NOT_RUN_MANUAL", lanlan_name="Lan"
+        )
+        res_tog = await host_mq.run_cron_job_now(j_tog.id)
+        assert res_tog is not None and res_tog["commission_id"] is not None
+        cid_tog = res_tog["commission_id"]
+        assert cid_tog in host_mq.task_agents.queued
+        # Disable then re-enable while still queued -> old manual run stays permanently cancelled!
+        await host_mq.update_cron_job(j_tog.id, enabled=False)
+        await host_mq.update_cron_job(j_tog.id, enabled=True)
+
+        j_pre_dis = await host_mq.create_cron_job(
+            name="PreDisabledManual", schedule="0 * * * *", prompt="PRE_DISABLED_SHOULD_RUN", lanlan_name="Lan"
+        )
+        await host_mq.update_cron_job(j_pre_dis.id, enabled=False)
+        res_pre = await host_mq.run_cron_job_now(j_pre_dis.id)
+        assert res_pre is not None and res_pre["commission_id"] is not None
+        cid_pre = res_pre["commission_id"]
+
+        gate_m.set()
+        deadline_m = asyncio.get_running_loop().time() + 8.0
+        while asyncio.get_running_loop().time() < deadline_m:
+            r_tog = await host_mq.ledger.get(cid_tog)
+            r_pre = await host_mq.ledger.get(cid_pre)
+            if r_tog is not None and r_tog.status == "cancelled" and r_pre is not None and r_pre.status == "done":
+                break
+            await asyncio.sleep(0.02)
+        await host_mq.task_agents.settle()
+        r_tog = await host_mq.ledger.get(cid_tog)
+        r_pre = await host_mq.ledger.get(cid_pre)
+        assert r_tog is not None and r_tog.status == "cancelled"
+        assert not any("SHOULD_NOT_RUN_MANUAL" in p for p in prompts_m)
+        assert r_pre is not None and r_pre.status == "done"
+        assert any("PRE_DISABLED_SHOULD_RUN" in p for p in prompts_m)
+    finally:
+        gate_m.set()
+        await host_mq.shutdown()
+
+    # 4c. Auto failure must NOT clobber concurrent manual run_now() last_commission_id (4730556180),
+    #     and retryable_unstarted takes precedence over unrelated dispatch exception (4730556183).
+    wall_r9 = [1_760_350_000.0]
+    mono_r9 = [10.0]
+    ledger_r9 = Ledger(tmp_path / "r9_cron_edge.db", clock=lambda: wall_r9[0])
+    try:
+        j_clob = await ledger_r9.cron_create(
+            name="NoClobberManual",
+            schedule=str(wall_r9[0] + 10.0),
+            recurring=False,
+            prompt="auto",
+            lanlan_name="Lan",
+            enabled=True,
+            next_run_at=wall_r9[0] + 10.0,
+        )
+        claimed_a = await ledger_r9.cron_claim(
+            j_clob.id,
+            expected_next_run_at=j_clob.next_run_at,
+            expected_updated_at=j_clob.updated_at,
+            expected_revision=j_clob.revision,
+            claim_token="tok-auto-A",
+            enabled=False,
+            next_run_at=None,
+            last_run_at=wall_r9[0] + 10.0,
+            last_status="dispatching",
+        )
+        assert claimed_a is not None
+        # Manual run B finishes and records its own dispatched status & commission ID.
+        await ledger_r9.cron_update(
+            j_clob.id, last_run_at=wall_r9[0] + 12.0, last_commission_id="cid-manual-B", last_status="dispatched"
+        )
+        # Auto run A now fails and finalizes with only_if_dispatching_status=True.
+        after_a_fail = await ledger_r9.cron_update(
+            j_clob.id,
+            clear_claim_token="tok-auto-A",
+            only_if_dispatching_status=True,
+            last_status="failed",
+            last_commission_id="cid-auto-A",
+        )
+        assert after_a_fail is not None
+        assert after_a_fail.claim_token is None
+        assert after_a_fail.last_status == "dispatched"
+        assert after_a_fail.last_commission_id == "cid-manual-B"
+        assert after_a_fail.last_run_at == wall_r9[0] + 12.0
+
+        async def retryable_then_boom(job: CronJob, missed: int, manual: bool, wanted: Any) -> str | None:
+            del job, missed, manual
+            if isinstance(wanted, _DispatchGuard):
+                wanted.mark_handed_over()
+                await wanted.report_launch_result(False, None, retryable=True)
+            raise RuntimeError("unrelated _start_next DB error")
+
+        sched_r9 = CronScheduler(
+            ledger_r9, retryable_then_boom, clock=lambda: wall_r9[0], monotonic=lambda: mono_r9[0]
+        )
+        sched_r9.kick = lambda: None  # type: ignore[method-assign]
+        try:
+            due_r9 = wall_r9[0] + 30.0
+            j_ret = await sched_r9.create_job(
+                name="RetryableOverDispatchErr", schedule=str(due_r9), prompt="remind", lanlan_name="Lan", recurring=False
+            )
+            wall_r9[0] = due_r9 + 1.0
+            mono_r9[0] += 31.0
+            await sched_r9.tick()
+            j_ret_after = await ledger_r9.cron_get(j_ret.id)
+            assert j_ret_after is not None and j_ret_after.enabled is True and j_ret_after.next_run_at == due_r9
+        finally:
+            await sched_r9.close()
+    finally:
+        await ledger_r9.close()
 
     # 5. _requeue_deferred returns False when closed (4730450084) & transient runtime.close failure preserves
     #    deferred queue predicates (4730450086).

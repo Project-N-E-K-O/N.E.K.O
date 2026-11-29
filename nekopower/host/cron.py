@@ -1218,8 +1218,8 @@ class CronScheduler:
                     await _finalize_failed("dispatched")
                     return
             if commission_id is None:
-                should_restore = (not dispatch_failed) and (
-                    (not guard.handed_over and guard.launch_result is None) or guard.retryable_unstarted
+                should_restore = guard.retryable_unstarted or (
+                    (not dispatch_failed) and (not guard.handed_over and guard.launch_result is None)
                 )
                 if should_restore:
                     await _finalize_unstarted()

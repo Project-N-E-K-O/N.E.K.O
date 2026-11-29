@@ -3087,6 +3087,40 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         assert await ledger.commission_is_space_tainted(c_unresumed.id) is False
         # extra_commission_ids detects taint in a single query.
         assert await ledger.commission_is_space_tainted(c_unresumed.id, extra_commission_ids=(c_resumed.id,)) is True
+
+        # 1c. Queued/cancelled bookkeeping in Gen-1 (without opening transcript) must NOT taint Gen-0 commission.
+        c_qcan, _ = await ledger.create(
+            lanlan_name="Lan", title="qcan", dispatch_text="qcan", source="dispatch", route="task_agent"
+        )
+        c_qcan, s_qc = await ledger.give_session(c_qcan.id, kind="single", name="qc", duty="qc")
+        await ledger.mark_session_cleared(s_qc.id)
+        await ledger.update_session(s_qc.id, space_tainted=1)
+        await ledger.append_event(c_qcan.id, "queued", {"ahead": 0})
+        await ledger.append_event(c_qcan.id, "status", {"status": "cancelled"})
+        assert await ledger.commission_is_space_tainted(c_qcan.id) is False
+
+        # 1d. >256 descendants with pre-checked extra_commission_ids still fails closed (4730562309).
+        c_root257, _ = await ledger.create(
+            lanlan_name="Lan", title="root257", dispatch_text="root257", source="dispatch", route="task_agent"
+        )
+        extra_two: list[str] = []
+        for idx in range(257):
+            ch, _ = await ledger.create(
+                lanlan_name="Lan",
+                title=f"ch-{idx}",
+                dispatch_text="x",
+                source="dispatch",
+                route="task_agent",
+                parent_id=c_root257.id,
+            )
+            if idx < 2:
+                extra_two.append(ch.id)
+        assert (
+            await ledger.commission_is_space_tainted(
+                c_root257.id, include_descendants=True, extra_commission_ids=tuple(extra_two)
+            )
+            is True
+        )
     finally:
         await ledger.close()
 
@@ -3115,6 +3149,49 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         rec = (st.get("consolidated") or {}).get("_daily") or {}
         assert rec.get("rules_mark") is None
         assert rec.get("parse_failures") == 1
+
+        # 2b. Overflow beyond SPACE_CONSOLIDATE_MAX_OPERATIONS (4730556195) and rejected tidy_entries
+        #     outcome != "made" (Outside-diff 2288) must NOT commit rules_mark.
+        sp_ov = SpacePaths(tmp_path / "r9_overflow_space")
+        space_ov = TaskAgentSpace(lambda: sp_ov)
+        await space_ov.write_rules("Always verify outputs.", DEFAULT_PROJECT)
+        e_ov1, _ = await space_ov.file_entry(DEFAULT_PROJECT, title="Ov One", content="Body one yesterday.")
+        e_ov2, _ = await space_ov.file_entry(DEFAULT_PROJECT, title="Ov Two", content="Body two yesterday.")
+
+        class OverflowLLM:
+            async def complete(self, _tier: str, _messages: list[dict[str, Any]]) -> str:
+                # Emit > SPACE_CONSOLIDATE_MAX_OPERATIONS valid ops (all no-op or valid).
+                ops = [{"op": "date", "entry": "n1", "old": "yesterday", "new": "2027-01-01"} for _ in range(15)]
+                return json.dumps({"operations": ops})
+
+        keeper_ov = SpaceKeeper(ledger=ledger_k, space=space_ov, llm=OverflowLLM())
+        await keeper_ov.tidy_now(DEFAULT_PROJECT)
+        rec_ov = ((await space_ov.read_state()).get("consolidated") or {}).get("_daily") or {}
+        assert rec_ov.get("rules_mark") is None
+        assert rec_ov.get("parse_failures") == 1
+
+        sp_rj = SpacePaths(tmp_path / "r9_rejected_outcome_space")
+        space_rj = TaskAgentSpace(lambda: sp_rj)
+        await space_rj.write_rules("Always verify outputs.", DEFAULT_PROJECT)
+        e_rj, _ = await space_rj.file_entry(DEFAULT_PROJECT, title="Reject Check", content="Alpha check body.")
+        orig_tidy_entries = space_rj.tidy_entries
+
+        async def refuse_tidy(*args: Any, **kwargs: Any) -> tuple[str, dict[str, str | None]]:
+            return f"{e_rj.id} changed since it was looked over", {}
+
+        class FlagLLM:
+            async def complete(self, _tier: str, _messages: list[dict[str, Any]]) -> str:
+                return '{"operations":[{"op":"flag_conflict","entry":"n1","reason":"conflicts"}]}'
+
+        space_rj.tidy_entries = refuse_tidy  # type: ignore[method-assign]
+        try:
+            keeper_rj = SpaceKeeper(ledger=ledger_k, space=space_rj, llm=FlagLLM())
+            await keeper_rj.tidy_now(DEFAULT_PROJECT)
+        finally:
+            space_rj.tidy_entries = orig_tidy_entries  # type: ignore[method-assign]
+        rec_rj = ((await space_rj.read_state()).get("consolidated") or {}).get("_daily") or {}
+        assert rec_rj.get("rules_mark") is None
+        assert e_rj.id not in (rec_rj.get("rules_checked") or [])
     finally:
         await ledger_k.close()
 
@@ -3248,5 +3325,17 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         assert {"call-first", "call-second"} <= call_ids_seen
         assert reads_after_second == [1]
         assert (await host_m.space.read_usage(DEFAULT_PROJECT)).get(ent_m.id, {}).get("reads", 0) == 1
+
+        # 5. _mark_tainted during shutdown flushes space_tainted to the ledger before close (4730556199).
+        c_sh, _ = await host_m.ledger.create(
+            lanlan_name="Lan", title="shtaint", dispatch_text="go", source="dispatch", route="task_agent"
+        )
+        c_sh, s_sh = await host_m.ledger.give_session(c_sh.id, kind="single", name="shtaint", duty="shtaint")
+        host_m.task_agents._closed = True
+        host_m.task_agents._mark_tainted(c_sh.id, s_sh.id)
+        assert s_sh.id in host_m.task_agents._unpersisted_tainted_sessions
+        await host_m.task_agents.shutdown()
+        s_sh_after = await host_m.ledger.get_session(s_sh.id)
+        assert s_sh_after is not None and s_sh_after.space_tainted == 1
     finally:
         await host_m.shutdown()

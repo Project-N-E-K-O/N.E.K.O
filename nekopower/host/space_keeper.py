@@ -2270,6 +2270,7 @@ class SpaceKeeper:
         marks = dict(look.marks)
         made = 0
         had_rejected = False
+        had_overflow = len(changes) > SPACE_CONSOLIDATE_MAX_OPERATIONS
         for change in changes[:SPACE_CONSOLIDATE_MAX_OPERATIONS]:
             named = _named(change, handles)
             if named is None:
@@ -2293,6 +2294,12 @@ class SpaceKeeper:
                 continue
             if outcome != "made":
                 logger.info("tidying did not make a change (%s): %s", named["op"], outcome)
+                # Nothing was written: keep named entries unchecked for rule
+                # reconciliation so a rejected change retries on the next pass.
+                for field_name in _CHANGES[named["op"]]:
+                    if field_name == "by" and named.get("by_rules"):
+                        continue
+                    whole_bodies.discard(named[field_name])
                 continue
             made += 1
             if named["op"] == "merge" and named["from"] not in whole_bodies:
@@ -2316,7 +2323,7 @@ class SpaceKeeper:
             made,
             len(changes),
         )
-        return shown, written, complete and not had_rejected, whole_bodies, truncated_bodies, rules_truncated
+        return shown, written, complete and not had_rejected and not had_overflow, whole_bodies, truncated_bodies, rules_truncated
 
     def _closed_long_ago(
         self, conn: sqlite3.Connection, after: float, after_id: str, until: float

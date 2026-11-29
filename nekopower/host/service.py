@@ -2392,6 +2392,7 @@ class NekoPowerHost:
         """File and submit a commission for a due (or manually triggered) cron job."""
         cron_gen = self.cron.generation
         queued_edit_rev = self.ledger.cron_user_edit_rev(job.id)
+        queued_disable_rev = self.ledger.cron_manual_disable_rev(job.id)
 
         def wanted() -> bool:
             if self._shut_down:
@@ -2419,10 +2420,12 @@ class NekoPowerHost:
             # already-claimed one-shot reminders stay queued until resumed.
             if self._shut_down or self.cron.is_stopped_since(cron_gen):
                 return False
+            if manual:
+                if queued_disable_rev is None:
+                    return False
+                return self.ledger.cron_manual_queued_live(job.id, queued_disable_rev)
             if queued_edit_rev is None:
                 return False
-            if manual:
-                return self.ledger.cron_manual_queued_live(job.id, queued_edit_rev)
             return self.ledger.cron_queued_live(job.id, queued_edit_rev, float(self.cron._clock()))
 
         def queued_ready() -> bool:

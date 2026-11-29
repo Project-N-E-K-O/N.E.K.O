@@ -29,7 +29,7 @@ import re
 import threading
 import time
 
-from collections.abc import Awaitable, Callable, Collection, Iterable
+from collections.abc import Awaitable, Callable, Collection, Iterable, Iterator
 from dataclasses import replace
 from pathlib import Path
 from typing import Any
@@ -396,15 +396,14 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             retired=document.get(ENTRY_RETIRED_KEY).strip().lower() in ("yes", "true", "1"),
         )
 
-    def _entries_with_raw(
+    def _iter_entries_with_raw(
         self, directory: Path, project: str | None, *, with_content: bool = False
-    ) -> list[tuple[Entry, _Document, str]]:
-        """Read each entry file once and return ``(Entry, _Document, raw_text)`` triples."""
+    ) -> Iterator[tuple[Entry, _Document, str]]:
+        """Yield ``(Entry, _Document, raw_text)`` triples reading each entry file once."""
         try:
             files = sorted(item for item in directory.iterdir() if item.suffix == ".md" and item.is_file())
         except OSError:
-            return []
-        records: list[tuple[Entry, _Document, str]] = []
+            return
         for path in files:
             raw = self._read_text(path)
             if raw is None:
@@ -415,11 +414,16 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             except OSError:
                 modified = self._clock()
             entry = self._entry_of(document, path.stem, project, modified, with_content=with_content)
-            records.append((entry, document, raw))
-        return records
+            yield entry, document, raw
+
+    def _entries_with_raw(
+        self, directory: Path, project: str | None, *, with_content: bool = False
+    ) -> list[tuple[Entry, _Document, str]]:
+        """Read each entry file once and return ``(Entry, _Document, raw_text)`` triples."""
+        return list(self._iter_entries_with_raw(directory, project, with_content=with_content))
 
     def _entries(self, directory: Path, project: str | None, *, with_content: bool = False) -> list[Entry]:
-        return [entry for entry, _doc, _raw in self._entries_with_raw(directory, project, with_content=with_content)]
+        return [entry for entry, _doc, _raw in self._iter_entries_with_raw(directory, project, with_content=with_content)]
 
     def _same_topic(
         self,
