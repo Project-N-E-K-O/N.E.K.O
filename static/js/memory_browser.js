@@ -3130,6 +3130,7 @@
         const backdrop = document.getElementById('memory-aux-panel-backdrop');
         if (backdrop) backdrop.hidden = true;
         document.body.classList.remove('memory-aux-panel-open');
+        window.nekoMemoryImprint?.refreshToast?.();
 
         if (restoreFocus && opener?.isConnected && !opener.disabled && opener.getClientRects().length) {
             restoreMemoryAuxiliaryPanelFocus(opener, showFocusRing);
@@ -3161,6 +3162,7 @@
         activeMemoryAuxiliaryPanel = name;
         memoryAuxiliaryPanelOpener = opener || trigger;
         document.body.classList.add('memory-aux-panel-open');
+        window.nekoMemoryImprint?.refreshToast?.();
         if (name === 'insights') {
             syncRepetitionInsightsControls();
             notifyHabitualPhrasePanel(true);

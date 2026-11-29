@@ -1076,7 +1076,7 @@ class EventLog:
                     # The newest restores that were not cancelled: a replay
                     # starts at the newest one in effect (Reconciler tail
                     # cut), so they must outlive the lines they hide. A
-                    # cancelled one never replaced anything.
+                    # cancelled or superseded restore cannot cut replay.
                     if restore_cancelled is None or not restore_cancelled(rec):
                         restores.append((lineno, raw, str(rec.get('event_id'))))
                         if restore_completed is not None and restore_completed(rec):

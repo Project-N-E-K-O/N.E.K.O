@@ -7366,6 +7366,12 @@ def test_memory_browser_refreshes_search_after_mutation_and_clears_stale_results
     results.get_by_role("button", name="重试").click()
     expect(results).to_contain_text("没有找到与该关键词相关的长期记忆")
     assert queries == ["燕麦拿铁"] * 3
+    if not initial_request_pending:
+        toast = browse.locator("#memory-profile-browse-toast-slot [role=status]")
+        expect(toast).to_be_visible()
+        message = toast.inner_text()
+        mock_page.keyboard.press("Escape")
+        expect(mock_page.locator("#memory-profile-toast-slot [role=status]")).to_have_text(message)
 
 
 @pytest.mark.frontend
@@ -7977,6 +7983,10 @@ def test_memory_browser_phase3_vault_snapshots_and_keepsake_export(
     # Open Memory Vault, create a snapshot, and restore an existing one via inline confirmation.
     _open_auxiliary_panel(mock_page, "profile-vault")
     vault = mock_page.locator("#memory-vault-section")
+    heading = mock_page.locator("#memory-profile-vault-title")
+    expect(heading).to_contain_text("(1)")
+    mock_page.evaluate("window.updatePageTexts()")
+    expect(heading).to_contain_text("(1)")
     expect(mock_page.locator("#memory-snapshot-label-input")).to_be_visible()
     mock_page.locator("#memory-snapshot-label-input").fill("我的安全点")
     with mock_page.expect_response("**/api/memory/snapshots/create/**"):

@@ -619,7 +619,10 @@ async def test_snapshot_delete_only_removes_the_confirmed_backup(tmp_path, reaso
 
 
 @pytest.mark.asyncio
-async def test_snapshot_delete_retries_cleanup_without_listing_a_partial_backup(tmp_path):
+@pytest.mark.parametrize("restored_directory", [False, True])
+async def test_snapshot_delete_retries_cleanup_without_listing_a_partial_backup(tmp_path, restored_directory):
+    import shutil
+
     from memory.analytics.snapshots import alist_snapshots
 
     char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
@@ -630,9 +633,13 @@ async def test_snapshot_delete_retries_cleanup_without_listing_a_partial_backup(
 
     assert await alist_snapshots(NAME, memory_dir=tmp_path) == []
     pending_dir = char_dir / "browser_snapshots" / (".deleting-" + snapshot_id)
+    if restored_directory:
+        shutil.copytree(pending_dir, pending_dir.with_name(snapshot_id))
     (pending_dir / "meta.json").unlink()
     pending = await alist_snapshots(NAME, memory_dir=tmp_path, include_pending_deletions=True)
-    assert [(item["snapshot_id"], item["pending_delete"]) for item in pending] == [(snapshot_id, True)]
+    assert [(item["snapshot_id"], item.get("pending_delete", False)) for item in pending] == [
+        (snapshot_id, not restored_directory),
+    ]
     assert await _delete_snapshot(tmp_path, snapshot_id) is True
     assert list((char_dir / "browser_snapshots").iterdir()) == []
 
@@ -779,9 +786,12 @@ async def test_snapshot_delete_waits_until_the_recovery_can_release_its_backups(
 
 @pytest.mark.asyncio
 @pytest.mark.parametrize("cleanup", ["delete", "prune"])
-async def test_snapshot_cleanup_retries_unwritten_outcome_for_verified_restore(tmp_path, cleanup):
+@pytest.mark.parametrize("changed_later", [False, True])
+async def test_snapshot_cleanup_recovers_unwritten_restore_outcome(tmp_path, cleanup, changed_later):
+    from memory import event_log as event_log_module
     from memory.analytics import snapshots
     from memory.analytics.snapshots import SnapshotInUseError, list_snapshots
+    from memory.event_log import EVT_REFLECTION_EVIDENCE_UPDATED
 
     log = _event_log(tmp_path)
     char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
@@ -798,6 +808,15 @@ async def test_snapshot_cleanup_retries_unwritten_outcome_for_verified_restore(t
     completed = char_dir / "browser_snapshots" / "completed_restores.json"
     assert not completed.exists()
     assert log.read_sentinel(NAME) == restore_event["event_id"]
+    expected_live_text = "edited after restore" if changed_later else "drinks oolong"
+    if changed_later:
+        _write_json(char_dir / "facts.json", [{"id": "f3", "text": expected_live_text}])
+        later = log.record_and_save(
+            NAME, EVT_REFLECTION_EVIDENCE_UPDATED, {"reflection_id": "later"},
+            sync_load_view=lambda _name: {},
+            sync_mutate_view=lambda _view: None,
+            sync_save_view=lambda _name, _view: None,
+        )
 
     if cleanup == "delete":
         assert await _delete_snapshot(tmp_path, source, event_log=log) is True
@@ -807,8 +826,28 @@ async def test_snapshot_cleanup_retries_unwritten_outcome_for_verified_restore(t
         expected = {source, new_backup["snapshot_id"]}
 
     assert {item["snapshot_id"] for item in list_snapshots(NAME, memory_dir=tmp_path)} == expected
-    assert _read_json(completed) == [rollback]
-    assert _read_json(char_dir / "facts.json")[0]["text"] == "drinks oolong"
+    assert _read_json(char_dir / "facts.json")[0]["text"] == expected_live_text
+    if not changed_later:
+        assert _read_json(completed) == [rollback]
+        return
+
+    assert not completed.exists()
+    assert _read_json(char_dir / "browser_snapshots" / "voided_restores.json") == [rollback]
+    assert not snapshots.make_snapshot_restore_in_effect(memory_dir_fn=lambda: tmp_path)(
+        NAME, restore_event["payload"],
+    )
+    with (
+        patch.object(event_log_module, "_COMPACT_TRIGGER_BYTES", 0),
+        patch.object(event_log_module, "_RETAIN_APPLIED_DAYS", 0),
+        patch.object(event_log_module, "_RETAIN_APPLIED_MAX_BYTES", 0),
+    ):
+        compaction = log.compact_applied_history(
+            NAME,
+            restore_cancelled=snapshots.make_restore_cancelled_check(char_dir),
+            restore_completed=snapshots.make_restore_completed_check(char_dir),
+        )
+    assert compaction.outcome == "compacted"
+    assert [event["event_id"] for event in _journal(tmp_path)] == [later]
 
 
 @pytest.mark.asyncio

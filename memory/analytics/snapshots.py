@@ -326,6 +326,8 @@ def list_snapshots(
             "files": list(meta.get("files") or []),
             "stats": meta.get("stats") if isinstance(meta.get("stats"), dict) else {},
         })
+    live_ids = {item["snapshot_id"] for item in out if not item.get("pending_delete")}
+    out = [item for item in out if not item.get("pending_delete") or item["snapshot_id"] not in live_ids]
     out.sort(key=lambda item: item.get("created_at") or "", reverse=True)
     return out
 
@@ -444,8 +446,6 @@ def _delete_snapshot_sync(
         meta = _read_json_safe(snap_dir / "meta.json", None)
         if not isinstance(meta, dict) or (meta.get("snapshot_id") or snap_dir.name) != snapshot_id:
             raise ValueError("Invalid snapshot metadata")
-        if deleting.exists():
-            raise ValueError("Conflicting snapshot deletion")
         # Later successful writes may advance the sentinel past a failed swap.
         try:
             if event_log is None:
@@ -456,8 +456,11 @@ def _delete_snapshot_sync(
                 raise SnapshotInUseError("snapshot_in_use")
         except UnicodeDecodeError as exc:
             raise OSError("Snapshot restore journal is unreadable") from exc
-        # Move it out of the visible list first. A failed cleanup can then be retried
-        # without leaving a partially deleted snapshot available for restore.
+        # A sync client can restore the live directory while cleanup is pending.
+        # Clear the old staging directory before moving the live backup back into it.
+        if deleting.exists():
+            shutil.rmtree(deleting)
+        # A failed cleanup can then be retried without exposing a partial backup.
         snap_dir.rename(deleting)
     elif not deleting.exists():
         return False
@@ -722,8 +725,8 @@ def _restore_snapshot_files_sync(
 
 
 # Durable outcome lists in the snapshots folder, keyed by each restore's
-# pre-restore snapshot id: restores that failed and were rolled back
-# (voided), and restores whose swap completed (completed).
+# pre-restore snapshot id: restores that replay must skip (voided), and
+# restores whose swap completed and may cut off earlier replay (completed).
 _VOIDED_RESTORES_FILENAME = "voided_restores.json"
 _COMPLETED_RESTORES_FILENAME = "completed_restores.json"
 
@@ -764,7 +767,7 @@ def _pending_restore_snapshot_ids(
         refs = {source_id, pre_id}
         if pre_id in resolved or refs.isdisjoint(candidates):
             continue
-        if _retry_completed_restore_outcome(char_dir, payload):
+        if _resolve_restore_outcome_from_live_files(char_dir, payload):
             resolved.add(pre_id)
         else:
             protected.update(refs)
@@ -827,7 +830,7 @@ def _record_restore_outcome(char_dir: Path, payload: dict, filename: str) -> boo
 
 
 def _voided_restores(char_dir: Path) -> set[str]:
-    """Pre-restore snapshot ids of restores that failed and were rolled back."""
+    """Pre-restore snapshot ids of cancelled or superseded restores."""
     return _restore_outcomes(char_dir, _VOIDED_RESTORES_FILENAME)
 
 
@@ -854,7 +857,7 @@ def make_restore_completed_check(character_dir) -> Callable[[dict], bool]:
 
 
 def make_restore_cancelled_check(character_dir) -> Callable[[dict], bool]:
-    """``(record) -> bool`` for compaction: a restore record that was cancelled."""
+    """``(record) -> bool`` for compaction: a cancelled or superseded restore."""
     voided = _voided_restores(Path(character_dir))
 
     def _cancelled(record: dict) -> bool:
@@ -973,8 +976,8 @@ def _compare_with_restore(char_dir: Path, target: dict, pre: dict):
     return state, live, current, relpaths
 
 
-def _retry_completed_restore_outcome(char_dir: Path, payload: dict) -> bool:
-    """Persist a missing completion outcome when all live files match the target."""
+def _resolve_restore_outcome_from_live_files(char_dir: Path, payload: dict) -> bool:
+    """Release references once a completed or superseded restore is recorded."""
     parts = _restore_payload_parts(payload)
     if parts is None:
         return False
@@ -983,7 +986,13 @@ def _retry_completed_restore_outcome(char_dir: Path, payload: dict) -> bool:
         state, *_ = _compare_with_restore(char_dir, target, pre)
     except OSError:
         return False
-    return state == _RESTORE_DONE and _record_restore_outcome(char_dir, payload, _COMPLETED_RESTORES_FILENAME)
+    if state == _RESTORE_DONE:
+        return _record_restore_outcome(char_dir, payload, _COMPLETED_RESTORES_FILENAME)
+    if state == _RESTORE_CHANGED:
+        # Replay leaves later edits alone. Voiding also prevents a later edit
+        # from making this superseded restore look interrupted again.
+        return _record_restore_outcome(char_dir, payload, _VOIDED_RESTORES_FILENAME)
+    return False
 
 
 def _load_matching_snapshot(char_dir: Path, snapshot_id: str, target: dict):
@@ -1003,12 +1012,10 @@ def _load_matching_snapshot(char_dir: Path, snapshot_id: str, target: dict):
 def make_snapshot_restore_in_effect(*, memory_dir_fn: Callable[[], Any] | None = None):
     """Build the Reconciler tail-cut check for ``memory.snapshot_restored``.
 
-    True when the restore is in effect or replay will finish it: every file
-    at the target, some file changed after it, or an interrupted swap whose
-    snapshot can still produce the target. Only then are the unapplied
-    events in front of it obsolete. A restore that never got going and
-    cannot be finished (its snapshot gone) leaves the files as they were,
-    so those events must still be replayed. Read-only.
+    True when the swap was recorded as completed, all files match the
+    target, or replay can finish an interrupted swap. Earlier unapplied
+    events are obsolete in those cases. A file with a third version only
+    establishes that replay should leave the live files alone. Read-only.
     """
 
     def _in_effect(name: str, payload: dict) -> bool:
@@ -1084,7 +1091,7 @@ def make_snapshot_restore_handler(
             return False
         if _is_voided(char_dir, payload):
             logger.info(
-                "[MemorySnapshots] %s: restore of %s failed and was rolled back; replay leaves it",
+                "[MemorySnapshots] %s: restore of %s was cancelled or superseded; replay leaves it",
                 name, snapshot_id,
             )
             return False
@@ -1094,6 +1101,8 @@ def make_snapshot_restore_handler(
             _enter_thread_locks(lock_stack, name, fact_store, dm)
             state, live, current, relpaths = _compare_with_restore(char_dir, target, pre)
             if state == _RESTORE_CHANGED:
+                if not _is_completed(char_dir, payload):
+                    _record_restore_outcome(char_dir, payload, _VOIDED_RESTORES_FILENAME)
                 logger.info(
                     "[MemorySnapshots] %s: memory changed after restore %s; replay leaves it",
                     name, snapshot_id,

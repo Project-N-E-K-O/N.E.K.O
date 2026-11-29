@@ -2802,6 +2802,7 @@
             setActiveTab: setActiveTab,
             getActiveTab: function () { return activeTab; },
             refresh: function () { return fetchOverview(activeCharacter); },
+            refreshToast: renderActiveToastIntoHost,
         };
     }
 
