@@ -57,7 +57,8 @@ function setup({ restricted = [], book = {}, fetchResult = { success: true }, fe
         syncProviderSelectDropdowns: () => {},
         ensureKeyBookLink: (input, vendor) => calls.keyBookLinks.push(vendor),
         removeKeyBookLink: () => { calls.removedLinks += 1; },
-        getEffectiveAssistKey: vendor => book[vendor] || '',
+        // A vendor missing from `book` has no Key Book field on the page.
+        syncKeyFromBook: vendor => (Object.hasOwn(book, vendor) ? book[vendor] : null),
         buildCustomModelListRequest: (url, apiKey, modelType) => ({ body: { url, api_key: apiKey, model_type: modelType } }),
         buildProviderModelListRequest: (provider, apiKey) => ({ body: { provider_key: provider, api_key: apiKey } }),
         scheduleModelIdHintsRefresh: types => calls.pickerRefreshes.push(types),
@@ -211,6 +212,52 @@ test('test button sends the vendor Key Book key or the custom endpoint', async (
     env.elements.asrModelId.value = 'gigaam-v3';
     await env.context.testAsrSlotConnectivity();
     assert.deepEqual(env.calls.fetches.at(-1).body, { provider_key: 'custom', url: 'http://lan:8081', api_key: '', model: 'gigaam-v3' });
+});
+
+test('a vendor without a Key Book field tests and lists models with its saved key', async () => {
+    // Mainland users get no Key Book field for restricted vendors, yet a slot
+    // saved earlier can still name one.
+    const book = { qwen: '' };
+    const env = setup({ restricted: ['openai'], book, fetchResult: { success: true } });
+    env.context.loadAsrSlotSettings({ asrModelProvider: 'openai', asrModelId: 'gpt-transcribe' });
+    await env.context.testAsrSlotConnectivity();
+    assert.equal(env.calls.fetches.at(-1).body.api_key, MASK);
+    assert.equal(env.context.resolveAsrModelPickerRequest().body.api_key, MASK);
+
+    // A field that is there but cleared is an empty key, not the saved one.
+    choose(env, 'qwen');
+    await env.context.testAsrSlotConnectivity();
+    assert.equal(env.calls.fetches.at(-1).body.api_key, '');
+    assert.equal(env.context.resolveAsrModelPickerRequest().body.api_key, '');
+
+    // A typed or masked field is sent as it is.
+    for (const value of ['typed-key', MASK]) {
+        book.qwen = value;
+        await env.context.testAsrSlotConnectivity();
+        assert.equal(env.calls.fetches.at(-1).body.api_key, value);
+        assert.equal(env.context.resolveAsrModelPickerRequest().body.api_key, value);
+    }
+});
+
+test('the address hint goes away once the address is fixed', () => {
+    const env = setup();
+    choose(env, 'custom');
+    const result = env.elements.asrSlotTestResult;
+    env.elements.asrModelUrl.value = 'no-scheme:8081';
+    env.context.testAsrSlotConnectivity();
+    assert.equal(result.dataset.state, 'failed');
+    assert.match(result.textContent, /http/);
+
+    // The request trims the address, so a trailing space keeps the hint.
+    env.elements.asrModelUrl.value = 'no-scheme:8081 ';
+    typeInto(env, 'asrModelUrl');
+    assert.equal(result.dataset.state, 'failed');
+
+    env.elements.asrModelUrl.value = 'http://lan:8081';
+    typeInto(env, 'asrModelUrl');
+    assert.equal(result.dataset.state, '');
+    assert.equal(result.textContent, '');
+    assert.equal(env.calls.fetches.length, 0);
 });
 
 test('a test result that arrives after the slot changed is dropped', async () => {

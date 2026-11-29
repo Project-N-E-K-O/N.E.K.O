@@ -8,8 +8,8 @@
 // from /api/config/api_providers (asr_slot_vendors), never from this file.
 //
 // Loaded after api_key_settings.js and uses its helpers (getRealKey,
-// setSecretInputValue, Key Book links, the model picker). api_key_settings.js
-// calls the entry points below through typeof guards.
+// syncKeyFromBook, setSecretInputValue, Key Book links, the model picker).
+// api_key_settings.js calls the entry points below through typeof guards.
 
 const ASR_SLOT_FOLLOW_CORE = 'follow_core';
 const ASR_SLOT_CUSTOM_VENDOR = 'custom';
@@ -111,9 +111,22 @@ function sameAsrEndpoint(left, right) {
     return Boolean(a) && a === asrEndpointIdentity(right);
 }
 
+function asrMaskedKey() {
+    return typeof MASKED_SECRET_SENTINEL === 'string' ? MASKED_SECRET_SENTINEL : '__NEKO_SECRET_MASKED__';
+}
+
 function isMaskedAsrKey(value) {
-    const sentinel = typeof MASKED_SECRET_SENTINEL === 'string' ? MASKED_SECRET_SENTINEL : '__NEKO_SECRET_MASKED__';
-    return value === sentinel;
+    return value === asrMaskedKey();
+}
+
+// A named vendor's key is its Key Book entry, including one typed there but
+// not saved yet. Some vendors have no Key Book field at all (restricted ones
+// are not rendered for mainland users) though a saved slot can still name
+// them: that can only mean the saved key, so send the mask. A field the user
+// cleared stays empty.
+function asrSlotVendorKey(vendor) {
+    const bookKey = syncKeyFromBook(vendor);
+    return bookKey === null ? asrMaskedKey() : bookKey;
 }
 
 function populateAsrSlotVendors(vendors) {
@@ -328,9 +341,7 @@ function resolveAsrModelPickerRequest() {
         );
     }
     if (!_asrSlotVendors[vendor]) return { reason: 'unsupported' };
-    const request = buildProviderModelListRequest(
-        vendor, getEffectiveAssistKey(vendor, null, { useTokenPlan: false })
-    );
+    const request = buildProviderModelListRequest(vendor, asrSlotVendorKey(vendor));
     if (request.body) request.body.model_type = 'asr';
     return request;
 }
@@ -409,11 +420,10 @@ function asrSlotTestRequestBody() {
     return {
         provider_key: vendor,
         url: custom ? asrSlotElement('asrModelUrl').value.trim() : '',
-        // A vendor's key is its Key Book entry, including one typed there but
-        // not saved yet; a masked value means the saved key.
+        // A masked value means the saved key.
         api_key: custom
             ? getRealKey(asrSlotElement('asrModelApiKey'))
-            : getEffectiveAssistKey(vendor, null, { useTokenPlan: false }),
+            : asrSlotVendorKey(vendor),
         model: asrSlotElement('asrModelId').value.trim(),
     };
 }
@@ -436,6 +446,9 @@ async function testAsrSlotConnectivity() {
     const button = asrSlotElement('asrSlotTestBtn');
     if (!select || select.value === ASR_SLOT_FOLLOW_CORE) return;
     if (select.value === ASR_SLOT_CUSTOM_VENDOR && !normalizeCustomAsrUrl(asrSlotElement('asrModelUrl').value)) {
+        // Nothing is sent, but the hint still answers this request: fixing the
+        // address makes it stale like any other result.
+        _asrSlotTestSignature = asrSlotTestRequestSignature();
         setAsrSlotTestResult(asrSlotText(
             'api.asrSlot.invalidUrl',
             '语音识别的 API URL 需要是 http:// 或 https:// 开头的完整地址，例如 http://192.168.1.5:8081'
