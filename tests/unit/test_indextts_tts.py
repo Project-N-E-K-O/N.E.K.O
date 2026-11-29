@@ -318,3 +318,30 @@ def test_cute_and_onee_personas():
     _, onee, _, _ = indextts_module._apply_scene("小家伙，乖乖听话。", None, None)
     assert cute["pitch_st"] > 0 and cute.get("end_rise_st", 0) > 0
     assert onee["pitch_st"] < 0 and onee["speed"] < 1 and onee.get("end_drop_st", 0) > 0
+
+
+def test_build_request_has_phrase_plan_and_safe_sampling():
+    from main_logic.tts_client.workers import indextts_expressive as xp
+    body = indextts_module.build_request("呜……你是不是不要我了，我好想哭……", 0, None)
+    plan = body["plan"]["phrases"]
+    assert [p["n"] for p in plan] == [1, 8, 4]
+    assert body["temperature"] < 0.8 and body["top_k"] <= 20
+    assert plan[0]["syl"][0]["tremor"] > 0.5                  # 「呜」带颤
+    assert any(p.get("inhale_before") for p in plan[1:])     # 哭腔短语之间抽气
+    assert plan[-1]["tremor"] >= plan[0]["tremor"]           # 越说越哽咽
+    shout = indextts_module.build_request("啊，小心，快躲开！", 0, None)["plan"]["phrases"]
+    assert all(p["gain_db"] > 2 and p.get("bright", 0) > 1 for p in shout)
+    assert xp.split_phrases("嗯？好啊。")[0] == {"text": "嗯", "punct": "？", "n": 1}
+
+
+def test_heart_state_bias_and_fallback_style():
+    from main_logic.tts_client.workers import indextts_expressive as xp
+    low = {"emotions": [{"name": "失落", "strength": 0.9}], "energy": 0.3}
+    b = xp.heart_bias(low)
+    assert b["pitch"] < 0 and b["speed"] < 0 and b["gain"] < 0
+    assert xp.heart_bias(None)["pitch"] == 0
+    body = indextts_module.build_request("我知道了，你先去忙吧。", 0, low)
+    assert body.get("emo_vector") and body["prosody"]["speed"] < 1
+    # 文本自己有场景时，不借心境的语气
+    shout = indextts_module.build_request("小心！快跑！", 0, low)
+    assert shout["plan"]["phrases"][0]["gain_db"] > 0

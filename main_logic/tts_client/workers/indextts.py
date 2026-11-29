@@ -36,6 +36,7 @@ OpenAI worker that matter for a zero-shot cloning model:
 
 from __future__ import annotations
 
+import asyncio
 import os
 import re
 
@@ -50,6 +51,7 @@ from .._infra import (
     log_configured_tts_failure,
 )
 from .._telemetry import _record_tts_telemetry
+from . import indextts_expressive as _xp
 from utils.config_manager import _as_bool
 from utils.logger_config import get_module_logger
 from utils.openai_tts import openai_tts_base_url
@@ -133,12 +135,30 @@ _EMOTION_HINTS = (
 _EMO_SUM_CAP = 0.8
 
 
+# 「谈论」某种情绪不等于「正在」这种情绪：「哭就哭一会儿」「你不是说要哭」「别难过」
+# 是她在安慰 / 调侃对方。实测主程序真实回复里，这类句子被当成哭腔，整段加了抽泣和颤抖，
+# 字准 1.00 → 0.80。命中词前后带这些说法时不算数。
+_ABOUT_OTHER = re.compile(
+    r"(别|不要|不用|不许|何必|就|你|他|她|还说|说要|说你|不还|才不会|怕你|以为)[^，。！？…\n]{0,3}$")
+
+
+def _hits(text: str, word: str) -> int:
+    n, start = 0, 0
+    while True:
+        i = text.find(word, start)
+        if i < 0:
+            return n
+        if not _ABOUT_OTHER.search(text[max(0, i - 6):i]):
+            n += 1
+        start = i + len(word)
+
+
 def _infer_emotion_style(text: str) -> tuple[str, int]:
     """按关键词猜语气风格，返回 (风格, 命中数)；猜不到返回 ("neutral", 0)。"""
     t = text or ""
     best, best_score = "neutral", 0
     for style, words in _EMOTION_HINTS:
-        score = sum(t.count(w) for w in words)
+        score = sum(_hits(t, w) for w in words)
         if score > best_score:
             best, best_score = style, score
     return best, best_score
@@ -245,8 +265,10 @@ _SCENE_RULES = (
     ("sighing", re.compile(r"^\s*(唉|哎|嗐|害)[，。…\s]|叹气|唉……|哎……")),
     ("sleepy", re.compile(r"好困|困了|好累|哈欠|呵欠|眼皮|迷迷糊糊|想睡|睡不醒")),
     # 御姐：从容、慵懒、带点压迫感或宠溺的成熟语气（排在可爱前面：「乖孩子」不是撒娇）
-    ("onee", re.compile(r"小家伙|乖孩子|听话|姐姐|不许|我允许|^\s*呵[，。]|呵呵|真拿你没办法|想要的话|求我|"
-                        r"就这点本事|别闹|小笨蛋|嗯哼|还不错嘛|算你|我说了算|过来[，。吧]")),
+    # 「姐姐」只算她自称的用法（姐姐抱你 / 姐姐在）；「别闹」太常见（生气时也说），不收。
+    # 实测主程序回复「……你骗我。……别闹了」「……姐姐？」被当成御姐，音调整体压低，听着不对
+    ("onee", re.compile(r"小家伙|乖孩子|听话|姐姐(来|在|抱|陪|帮|疼|给|教|带)|不许|我允许|^\s*呵[，。]|呵呵|"
+                        r"真拿你没办法|想要的话|求我|就这点本事|小笨蛋|嗯哼|还不错嘛|算你|我说了算|过来[，。吧]")),
     # 可爱：撒娇 / 卖萌 / 得意求夸
     ("cute_meow", re.compile(r"喵|nya|咕噜|嗷呜")),
     ("cute_proud", re.compile(r"厉害吧|快夸我|夸夸我|本(喵|小姐|宝宝)|我超棒|看我的")),
@@ -422,6 +444,54 @@ def _prosody_for(text: str, seq: int = 0) -> dict | None:
     return pros
 
 
+# 采样更保守：温度 0.8 → 0.6、top_p 0.8 → 0.7、top_k 30 → 15。实测（16 句 × 2 次，听写比对）
+# 字准 0.87 → 0.90、声调 0.84 → 0.86、被认成日语 1 → 0 次、音色相似度 0.846 → 0.855。
+# 这把声音的训练语料里约 35% 是日语，采样越随机越容易「飘」到日语发音上去。
+_SAMPLING = {"temperature": 0.6, "top_p": 0.7, "top_k": 15}
+
+
+def build_request(text: str, seq: int = 0, heart: dict | None = None) -> dict:
+    """一句话 → 发给插件的请求体（不含 model / voice / response_format）。
+
+    情绪向量和语气编排（逐短语、逐音节）在这里一起算好；测试脚本和主程序走同一条路。
+    """
+    style, hits = _infer_emotion_style(text)
+    vec = _emotion_vector(text)
+    strength = _emotion_strength(text, style, hits) if style != "neutral" else 0.0
+    borrowed = False
+    if style == "neutral" and _detect_scene(text) is None:
+        # 文本看不出情绪：借她此刻的心境（她的心插件），强度打折
+        hs, hk = _xp.heart_style(heart)
+        if hs != "neutral":
+            style, strength, borrowed = hs, hk, True
+            base, _full = _EMOTION_STYLES.get(hs, ({}, {}))
+            vec = [round(base.get(d, 0.0) * 0.6, 4) for d in _EMO_DIMS] if base else None
+    spoken, _pros, vec, scene = _apply_scene(text.strip(), None, vec)
+    tone = scene if scene and scene != "singing" else style
+    if scene == "singing":
+        tone = "singing"
+    spoken = _shape_text_for_style(spoken, style)
+    # 借来的心境语气只走「免费」的维度（情绪向量、整句语速、音量）：
+    # 主程序实测，心境低落时给每句平常话都加气声和颤抖，音色相似度 0.90 → 0.77、字准 1.00 → 0.80
+    plan_tone = "neutral" if borrowed else tone
+    plan, summary = _xp.build_plan(spoken, plan_tone, strength if scene is None else max(strength, 0.6),
+                                   seq, heart)
+    # 句首念错：试过开头垫「……」（两轮结果 0.66→0.75 / 0.66→0.66，不稳定）和拼音锁读音
+    # （0.48→0.27，更差），都不用。实测句首错主要来自采样随机性，靠 _SAMPLING 压低。
+    body: dict = {"input": spoken, **_SAMPLING}
+    if vec is not None:
+        body["emo_vector"] = vec
+        body["emotion"] = _infer_emotion(text)
+    pros = {}
+    if abs(summary["speed"] - 1) >= 0.02:
+        pros["speed"] = summary["speed"]
+    if pros:
+        body["prosody"] = pros
+    if plan.get("phrases"):
+        body["plan"] = plan
+    return body
+
+
 def _env_chars(name: str, default: int) -> int:
     raw = os.environ.get(name, "").strip()
     try:
@@ -488,26 +558,15 @@ def indextts_tts_worker(
             if speech_id != last_speech[0]:
                 last_speech[0] = speech_id
                 seq_counter[0] = 0
-            style, _ = _infer_emotion_style(text)
-            vec = _emotion_vector(text)
-            pros = _prosody_for(text, seq_counter[0])
+            # 情绪向量 + 场景 + 她的心境 → 逐短语、逐音节的语气方案（见 indextts_expressive）
+            heart = await asyncio.to_thread(_xp.heart_state)
+            payload = build_request(text, seq_counter[0], heart)
             seq_counter[0] += 1
-            # 场景（唱歌 / 危险 / 大笑 / 叹气 / 犯困 ……）：改写语气词、覆盖语调、补情绪
-            spoken, pros, vec, scene = _apply_scene(text.strip(), pros, vec)
-            payload = {
+            payload.update({
                 "model": effective_model,
-                "input": _shape_text_for_style(spoken, style),
                 "voice": effective_voice,
                 "response_format": "pcm",
-            }
-            # 情绪 → 语气：直接传 8 维情绪向量（插件优先用 emo_vector，其次 emotion 标签；
-            # 旧版插件不认 emo_vector 时仍能按 emotion 标签粗略注入）。中性不注入、走原声。
-            if vec is not None:
-                payload["emo_vector"] = vec
-                payload["emotion"] = _infer_emotion(text)
-            # 逐句语调（音高 / 起伏 / 语速 / 哭腔颤抖 / 尾音），旧版插件不认会直接忽略
-            if pros:
-                payload["prosody"] = pros
+            })
             async with client.stream("POST", speech_url, json=payload, headers=headers) as response:
                 if response.status_code != 200:
                     await response.aread()
