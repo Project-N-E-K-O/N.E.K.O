@@ -2839,13 +2839,14 @@ test('MMD animation completion cannot change the reused manager for a new mesh',
     h.load('static/mmd/mmd-manager.js');
     const manager = new h.window.MMDManager();
     manager.currentModel = { mesh: {} };
-    manager.animationModule = { async loadAnimation() { await release.promise; return null; } };
+    const lateClip = {};
+    manager.animationModule = { async loadAnimation() { await release.promise; return lateClip; } };
     const retired = manager.loadAnimation('/B.vmd');
     manager.currentModel = { mesh: {} };
     manager.animationModule = { async loadAnimation() { return {}; } };
     await manager.loadAnimation('/A.vmd');
     release.resolve();
-    assert.equal(await retired, null);
+    assert.equal(await retired, lateClip);
     assert.equal(manager.currentAnimationUrl, '/A.vmd');
 });
 
