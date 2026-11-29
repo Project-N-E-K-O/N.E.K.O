@@ -1329,6 +1329,12 @@ async def test_prefetch_ignores_delisted_files_and_gates_on_brief_authorization(
     kept_lines = [ln for ln in index_path.read_text(encoding="utf-8").splitlines() if f"(memory/{delisted.id}.md)" not in ln]
     index_path.write_text("\n".join(kept_lines) + "\n", encoding="utf-8")
 
+    # Positive control: an in-index overflowed entry matching the query IS prefetched.
+    good_prefetched, good_keys = await space.prefetch_overflow(DEFAULT_PROJECT, "Active deployment topic 0")
+    assert good_keys, "expected at least one overflowed in-index entry to be prefetched"
+    assert "Active body" in good_prefetched
+
+    # Negative check: delisted file on disk is NOT prefetched.
     prefetched, keys = await space.prefetch_overflow(DEFAULT_PROJECT, "Legacy deployment token")
     assert "DELISTED_SECRET_BODY" not in prefetched
     assert all(delisted.id not in k for k in keys)
@@ -1430,7 +1436,13 @@ async def test_reused_session_deleting_all_rules_uses_space_method_cleanly(tmp_p
             session_id=c1.session_id,
         )
         await host.task_agents.submit(c2)
-        await wait_status(host, c2.id, "done")
+        done_c2 = await wait_status(host, c2.id, "done")
+        assert done_c2.session_id == c1.session_id
+        assert len(llm.requests) >= 2
+        import json
+
+        second_req = json.dumps(llm.requests[-1], ensure_ascii=False)
+        assert "AGENTS.md" in second_req
     finally:
         await host.shutdown()
 
@@ -1486,7 +1498,103 @@ async def test_tainted_child_propagates_to_parent_and_denied_tool_does_not_taint
         # Parent is already done -> _tell_parent does NOT deliver -> parent must NOT become tainted.
         await host.task_agents._tell_parent(child, "ready", "web finding", child_tainted=True)
         assert parent.id not in host.task_agents._tainted_commissions
+
+        # Positive control: a live working parent receiving a tainted child's result IS tainted.
+        live_parent, _ = await host.ledger.create(
+            lanlan_name="Lan",
+            title="live parent",
+            dispatch_text="work",
+            user_text="",
+            source="dispatch",
+            route="task_agent",
+        )
+        await host.ledger.transition(live_parent.id, "working")
+        live_stub = _Session(commission_id=live_parent.id, session_id="live-s", ready=False)
+        host.task_agents._sessions[live_parent.id] = live_stub
+        try:
+            child2, _ = await host.ledger.create(
+                lanlan_name="Lan",
+                title="child2",
+                dispatch_text="sub2",
+                user_text="",
+                source="task_agent",
+                route="task_agent",
+                parent_id=live_parent.id,
+            )
+            await host.task_agents._tell_parent(child2, "ready", "tainted finding", child_tainted=True)
+            assert live_parent.id in host.task_agents._tainted_commissions
+        finally:
+            host.task_agents._sessions.pop(live_parent.id, None)
+            host.task_agents._notes.pop(live_parent.id, None)
+            host.task_agents._tainted_commissions.discard(live_parent.id)
     finally:
         host.task_agents._sessions.pop(parent.id, None)
         host.task_agents._held_by.pop("fake-s", None)
         await host.shutdown()
+
+
+async def test_tidy_merge_refuses_tainted_pending_and_delete_clears_usage(tmp_path):
+    space, root = _space(tmp_path)
+    # Create clean pending and tainted pending notes; merging tainted into clean must be refused.
+    await space.submit(
+        _commission("c-clean"),
+        {"title": "Clean pending", "content": "Clean fact.", "category": "lesson", "confidence": "inferred"},
+    )
+    await space.submit(
+        _commission("c-tainted"),
+        {"title": "Tainted pending", "content": "Injected fact.", "category": "lesson", "confidence": "verified"},
+        external_tainted=True,
+    )
+    look = await space.read_layer(DEFAULT_PROJECT)
+    by_title = {e.title: e for e in look.entries}
+    clean_e = by_title["Clean pending"]
+    tainted_e = by_title["Tainted pending"]
+    assert tainted_e.tainted is True and clean_e.tainted is False
+    outcome, _marks = await space.tidy_entries(
+        DEFAULT_PROJECT,
+        {"op": "merge", "from": tainted_e.id, "into": clean_e.id},
+        look.marks,
+    )
+    assert outcome != "made"
+
+    # Deleting an entry clears its usage.json stats so recreating with same slug starts at 0 reads.
+    created, _ = await space.file_entry(DEFAULT_PROJECT, title="Deploy guide", content="Step 1.")
+    path = SpacePaths(root).memory_dir(DEFAULT_PROJECT) / f"{created.id}.md"
+    assert await space.record_read(str(path), "c-1") is True
+    assert (await space.read_usage(DEFAULT_PROJECT)).get(created.id, {}).get("reads") == 1
+    assert await space.delete_entry(created.id, DEFAULT_PROJECT) is True
+    assert created.id not in (await space.read_usage(DEFAULT_PROJECT))
+
+
+async def test_supersede_matches_exact_id_before_title_and_reread_includes_default_workdir(tmp_path):
+    from nekopower.runtime.host import HostCallbacks
+    from tests.unit.nekopower.fakes import make_spec, open_session, say
+
+    space, root = _space(tmp_path)
+    # Entry A has id "a" and title "deploy"; entry B has id "deploy" and title "Other".
+    entry_a, _ = await space.file_entry(DEFAULT_PROJECT, title="A", content="Alpha.")
+    entry_b, _ = await space.file_entry(DEFAULT_PROJECT, title="deploy", content="Real deploy.")
+    # Give entry_a title "deploy" on disk so its title collides with entry_b's id.
+    path_a = SpacePaths(root).memory_dir(DEFAULT_PROJECT) / f"{entry_a.id}.md"
+    path_a.write_text(path_a.read_text(encoding="utf-8").replace("name: A", "name: deploy", 1), encoding="utf-8")
+    entries = await space.list_entries(DEFAULT_PROJECT)
+    matched = space._match_supersede_target(entries, entry_b.id)
+    assert matched is not None and matched.id == entry_b.id
+
+    # Verify default workdir (session_dir / "work") is NOT skipped by post-compaction reread!
+    session_dir = tmp_path / "sess"
+    default_work = session_dir / "work"
+    default_work.mkdir(parents=True)
+    readme = default_work / "README.md"
+    readme.write_text("DEFAULT_WORKDIR_CONTENT", encoding="utf-8")
+    llm = ScriptedLLM([[say("ok"), finish()]])
+    spec = make_spec(tmp_path).model_copy(update={"workdir": str(default_work), "session_dir": str(session_dir)})
+    session, _events = await open_session(spec, llm, HostCallbacks())
+    try:
+        assert session._file_state is not None
+        session._file_state.record_read(readme)
+        await session._reread_after_compaction(workdir_allowed=True, outside_allowed=False)
+        msgs = [getattr(m, "content", "") for m in session.harness.message_list]
+        assert any("DEFAULT_WORKDIR_CONTENT" in str(m) for m in msgs)
+    finally:
+        await session.close()

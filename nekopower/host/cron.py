@@ -806,12 +806,16 @@ class CronScheduler:
         now = float(self._clock())
         commission_id = await self._dispatch(job, 0, True, still_wanted) if still_wanted() else None
         status = "dispatched" if commission_id else "skipped"
-        updated = await self._ledger.cron_update(
-            job.id,
-            last_run_at=now,
-            last_commission_id=commission_id,
-            last_status=status,
-        )
+        updated: CronJob | None = job
+        if commission_id is not None:
+            # Never overwrite an active automatic ``dispatching`` claim on the same row.
+            updated = await self._ledger.cron_update(
+                job.id,
+                skip_if_dispatching=True,
+                last_run_at=now,
+                last_commission_id=commission_id,
+                last_status=status,
+            )
         return {
             "job": (updated or job).to_json(),
             "commission_id": commission_id,
@@ -868,7 +872,9 @@ class CronScheduler:
         for job in due_jobs:
             if self._closed or self._holds > 0 or not self._enabled():
                 return self._poll_interval()
-            job_now = float(self._clock())
+            job_now, _job_mono, rem = self._observe_clocks()
+            if rem > 0.0:
+                return rem
             await self._process_due_job(job, job_now, max_catchup=CRON_CATCHUP_MAX_RUNS)
 
         next_due = await self._ledger.cron_next_due()
@@ -892,6 +898,7 @@ class CronScheduler:
                 job.id,
                 expected_next_run_at=job.next_run_at,
                 expected_updated_at=job.updated_at,
+                expected_revision=job.revision,
                 enabled=False,
                 next_run_at=None,
                 last_status="expired",
@@ -934,6 +941,7 @@ class CronScheduler:
                 job.id,
                 expected_next_run_at=job.next_run_at,
                 expected_updated_at=job.updated_at,
+                expected_revision=job.revision,
                 enabled=still_enabled,
                 next_run_at=next_run,
                 last_status="missed_skipped",
@@ -941,11 +949,14 @@ class CronScheduler:
             )
             return
 
+        claimed_revision = job.revision + 1
+
         async def _restore_interrupted() -> None:
             await self._ledger.cron_restore_claim(
                 job.id,
                 claimed_next_run_at=next_run,
                 claimed_last_run_at=wall_now,
+                claimed_revision=claimed_revision,
                 enabled=job.enabled,
                 next_run_at=job.next_run_at,
                 last_run_at=job.last_run_at,
@@ -953,9 +964,26 @@ class CronScheduler:
                 missed_count=job.missed_count,
             )
 
+        async def _mark_expired_claim() -> None:
+            # Finalize an expired claim without clobbering concurrent user edits.
+            await self._ledger.cron_restore_claim(
+                job.id,
+                claimed_next_run_at=next_run,
+                claimed_last_run_at=wall_now,
+                claimed_revision=claimed_revision,
+                enabled=False,
+                next_run_at=None,
+                last_run_at=job.last_run_at,
+                last_status="expired",
+                missed_count=job.missed_count,
+            )
+
         async def _on_launch_done(started: bool, cid: str | None) -> None:
             if not started:
-                await _restore_interrupted()
+                if job.expires_at is not None and float(self._clock()) >= job.expires_at:
+                    await _mark_expired_claim()
+                else:
+                    await _restore_interrupted()
             elif cid is not None:
                 await self._ledger.cron_update(
                     job.id,
@@ -976,6 +1004,7 @@ class CronScheduler:
                 job.id,
                 expected_next_run_at=job.next_run_at,
                 expected_updated_at=job.updated_at,
+                expected_revision=job.revision,
                 enabled=still_enabled,
                 next_run_at=next_run,
                 last_run_at=wall_now,
@@ -1006,9 +1035,13 @@ class CronScheduler:
             logger.warning("dispatching cron job %s failed (%s)", job.id, type(exc).__name__, exc_info=True)
             commission_id = None
             status = f"failed:{type(exc).__name__}"
-        if commission_id is None and not still_wanted():
-            await _restore_interrupted()
-            return
+        if commission_id is None:
+            if job.expires_at is not None and float(self._clock()) >= job.expires_at:
+                await _mark_expired_claim()
+                return
+            if not still_wanted():
+                await _restore_interrupted()
+                return
         await self._ledger.cron_update(
             job.id,
             last_commission_id=commission_id,

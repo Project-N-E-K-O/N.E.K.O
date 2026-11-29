@@ -626,6 +626,28 @@ class StorageMixin:
             logger.debug("recording space entry read failed", exc_info=True)
             return False
 
+    def _forget_usage(self, project: str | None, entry_id: str) -> None:
+        """Remove persisted read-activity stats for a deleted entry id. Blocking, best-effort."""
+        from utils.file_utils import atomic_write_json
+
+        usage_path = self._paths().usage_file()
+        try:
+            data = self._usage_in(usage_path, strict_io=True)
+        except OSError:
+            logger.debug("clearing usage stats for deleted entry %s failed", entry_id, exc_info=True)
+            return
+        scope_key = self._usage_key(project)
+        bucket = data.get(scope_key)
+        if not isinstance(bucket, dict) or entry_id not in bucket:
+            return
+        bucket.pop(entry_id, None)
+        if not bucket:
+            data.pop(scope_key, None)
+        try:
+            atomic_write_json(usage_path, {"version": 1, "entries": data})
+        except OSError:
+            logger.debug("persisting cleared usage stats for deleted entry %s failed", entry_id, exc_info=True)
+
     @staticmethod
     def _fingerprint_from_texts(
         paths: SpacePaths,
@@ -635,7 +657,7 @@ class StorageMixin:
         g_index: str,
         p_index: str,
     ) -> dict[str, Any]:
-        """Compute unambiguous content marks from already-read rules and index texts."""
+        """Compute unambiguous per-scope content marks from already-read rules and index texts."""
         global_rules_path = paths.rules(None)
         project_rules_path = paths.rules(name)
         global_index_path = paths.index(None)
@@ -644,8 +666,12 @@ class StorageMixin:
         p_rules_s = p_rules.strip()
         g_index_s = g_index.strip()
         p_index_s = p_index.strip()
-        rules_mark = _text_mark(json.dumps([g_rules_s, p_rules_s], ensure_ascii=False)) if (g_rules_s or p_rules_s) else ""
-        index_mark = _text_mark(json.dumps([g_index_s, p_index_s], ensure_ascii=False)) if (g_index_s or p_index_s) else ""
+        g_rules_mark = _text_mark(g_rules_s) if g_rules_s else ""
+        p_rules_mark = _text_mark(p_rules_s) if p_rules_s else ""
+        g_index_mark = _text_mark(g_index_s) if g_index_s else ""
+        p_index_mark = _text_mark(p_index_s) if p_index_s else ""
+        rules_mark = f"{g_rules_mark}|{p_rules_mark}" if (g_rules_mark or p_rules_mark) else ""
+        index_mark = f"{g_index_mark}|{p_index_mark}" if (g_index_mark or p_index_mark) else ""
         rules_paths = [
             str(p)
             for p, content in ((global_rules_path, g_rules_s), (project_rules_path, p_rules_s))
@@ -668,8 +694,9 @@ class StorageMixin:
     async def brief_fingerprint(self, project: str | None) -> dict[str, Any]:
         """Return lightweight content marks for the rules and indexes shown in ``brief()``.
 
-        Used by reused sessions to detect concurrent rules or index edits without
-        rebuilding ``system.json`` and breaking prompt cache prefixes.
+        Missing files yield empty scope marks; transient read failures raise
+        ``OSError`` so callers preserve already-delivered marks instead of
+        mistaking an unreadable file for deleted rules.
         """
         name = project or DEFAULT_PROJECT
 
@@ -678,19 +705,10 @@ class StorageMixin:
             return self._fingerprint_from_texts(
                 paths,
                 name,
-                self._read_text(paths.rules(None)) or "",
-                self._read_text(paths.rules(name)) or "",
-                self._read_text(paths.index(None)) or "",
-                self._read_text(paths.index(name)) or "",
+                self._text_to_change(paths.rules(None)),
+                self._text_to_change(paths.rules(name)),
+                self._text_to_change(paths.index(None)),
+                self._text_to_change(paths.index(name)),
             )
 
-        try:
-            return await self._read(work)
-        except (OSError, ValueError):
-            return {
-                "fingerprint": "",
-                "rules_mark": "",
-                "index_mark": "",
-                "rules_paths": [],
-                "index_paths": [],
-            }
+        return await self._read(work)

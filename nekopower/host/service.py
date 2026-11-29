@@ -2001,6 +2001,8 @@ class NekoPowerHost:
                 return False
             if not manual and not self._cron_enabled():
                 return False
+            if not manual and job.expires_at is not None and float(self.cron._clock()) >= job.expires_at:
+                return False
             return True
 
         if not wanted():

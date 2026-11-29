@@ -437,7 +437,8 @@ CREATE TABLE IF NOT EXISTS cron_jobs (
     last_commission_id TEXT,
     last_status TEXT NOT NULL DEFAULT '',
     missed_count INTEGER NOT NULL DEFAULT 0,
-    catch_up INTEGER NOT NULL DEFAULT 1
+    catch_up INTEGER NOT NULL DEFAULT 1,
+    revision INTEGER NOT NULL DEFAULT 0
 );
 CREATE INDEX IF NOT EXISTS cron_jobs_due ON cron_jobs (enabled, next_run_at);
 CREATE INDEX IF NOT EXISTS cron_jobs_by_owner ON cron_jobs (lanlan_name, enabled);
@@ -1008,6 +1009,7 @@ class CronJob:
     last_status: str = ""
     missed_count: int = 0
     catch_up: bool = True
+    revision: int = 0
 
     def to_json(self) -> dict[str, Any]:
         """Return it as a console API object."""
@@ -1068,6 +1070,7 @@ def _cron_job(row: sqlite3.Row | None) -> CronJob | None:
     values["catch_up"] = bool(values["catch_up"])
     values["jitter_seconds"] = float(values["jitter_seconds"] or 0.0)
     values["missed_count"] = int(values["missed_count"] or 0)
+    values["revision"] = int(values["revision"] or 0)
     return CronJob(**values)
 
 
@@ -1432,7 +1435,8 @@ class Ledger:
         """Give a ledger made by an earlier build the columns added since (``_ADDED_COLUMNS``, ``_ADDED_SESSION_COLUMNS``)."""
         for table, added in (("commissions", _ADDED_COLUMNS), ("sessions", _ADDED_SESSION_COLUMNS),
                              ("host_calls", (("grant_id", "TEXT"), ("scope_ref", "TEXT"))),
-                             ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),))):
+                             ("worktrees", (("repo_root", "TEXT NOT NULL DEFAULT ''"),)),
+                             ("cron_jobs", (("revision", "INTEGER NOT NULL DEFAULT 0"),))):
             present = {row["name"] for row in conn.execute(f"PRAGMA table_info({table})")}
             for name, kind in added:
                 if name not in present:
@@ -1540,6 +1544,11 @@ class Ledger:
         try:
             conn.execute("UPDATE host_calls SET status='interrupted', ended_at=? WHERE status='running'",
                          (self._clock(),))
+            conn.execute(
+                "UPDATE cron_jobs SET last_status = 'interrupted', updated_at = ?, revision = revision + 1 "
+                "WHERE last_status = 'dispatching'",
+                (self._clock(),),
+            )
             call_audit.reclaim(conn, self._clock())
             marks = ", ".join("?" for _ in LIVE_SESSION_STATUSES)
             conn.execute(
@@ -4937,11 +4946,13 @@ class Ledger:
                 last_status="",
                 missed_count=0,
                 catch_up=1,
+                revision=0,
             )
             row.update(values)
             row["recurring"] = 1 if row["recurring"] else 0
             row["enabled"] = 1 if row["enabled"] else 0
             row["catch_up"] = 1 if row["catch_up"] else 0
+            row["revision"] = int(row.get("revision") or 0)
             columns = ", ".join(_CRON_COLUMNS)
             marks = ", ".join("?" for _ in _CRON_COLUMNS)
             conn.execute(
@@ -4994,7 +5005,9 @@ class Ledger:
 
         return await self.run(work)
 
-    async def cron_update(self, job_id: str, **changes: Any) -> CronJob | None:
+    async def cron_update(
+        self, job_id: str, *, skip_if_dispatching: bool = False, **changes: Any
+    ) -> CronJob | None:
         """Update allowed fields on a cron job; return the updated job or None if missing."""
         unknown = set(changes) - _CRON_UPDATABLE
         if unknown:
@@ -5008,9 +5021,10 @@ class Ledger:
                 if flag in updates:
                     updates[flag] = 1 if updates[flag] else 0
             updates["updated_at"] = self._clock()
-            assignments = ", ".join(f"{col} = ?" for col in updates)
+            assignments = ", ".join([*(f"{col} = ?" for col in updates), "revision = revision + 1"])
+            where = "id = ? AND last_status != 'dispatching'" if skip_if_dispatching else "id = ?"
             conn.execute(
-                f"UPDATE cron_jobs SET {assignments} WHERE id = ?",
+                f"UPDATE cron_jobs SET {assignments} WHERE {where}",
                 [*updates.values(), job_id],
             )
             return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
@@ -5023,14 +5037,15 @@ class Ledger:
         *,
         expected_next_run_at: float | None,
         expected_updated_at: float,
+        expected_revision: int | None = None,
         **changes: Any,
     ) -> CronJob | None:
         """Atomically claim and update an enabled due cron job matching its observed schedule.
 
         Returns the updated ``CronJob`` when the row still exists, is enabled,
-        and still carries ``expected_next_run_at`` and ``expected_updated_at``;
-        returns ``None`` if the job was deleted, disabled, or modified since the
-        due query ran.
+        and still carries ``expected_next_run_at``, ``expected_updated_at``,
+        and (when provided) ``expected_revision``; returns ``None`` if the job
+        was deleted, disabled, or modified since the due query ran.
         """
         unknown = set(changes) - _CRON_UPDATABLE
         if unknown:
@@ -5042,13 +5057,16 @@ class Ledger:
                 if flag in updates:
                     updates[flag] = 1 if updates[flag] else 0
             updates["updated_at"] = self._clock()
-            assignments = ", ".join(f"{col} = ?" for col in updates)
+            assignments = ", ".join([*(f"{col} = ?" for col in updates), "revision = revision + 1"])
             if expected_next_run_at is None:
                 where = "id = ? AND enabled = 1 AND next_run_at IS NULL AND updated_at = ?"
                 params: list[Any] = [*updates.values(), job_id, float(expected_updated_at)]
             else:
                 where = "id = ? AND enabled = 1 AND next_run_at = ? AND updated_at = ?"
                 params = [*updates.values(), job_id, float(expected_next_run_at), float(expected_updated_at)]
+            if expected_revision is not None:
+                where += " AND revision = ?"
+                params.append(int(expected_revision))
             cursor = conn.execute(f"UPDATE cron_jobs SET {assignments} WHERE {where}", params)
             if cursor.rowcount != 1:
                 return None
@@ -5062,6 +5080,7 @@ class Ledger:
         *,
         claimed_next_run_at: float | None,
         claimed_last_run_at: float,
+        claimed_revision: int,
         enabled: bool,
         next_run_at: float | None,
         last_run_at: float | None,
@@ -5073,14 +5092,25 @@ class Ledger:
         def work(conn: sqlite3.Connection) -> bool:
             now = self._clock()
             if claimed_next_run_at is None:
-                where = "id = ? AND last_status = 'dispatching' AND last_run_at = ? AND next_run_at IS NULL"
-                where_params: list[Any] = [job_id, float(claimed_last_run_at)]
+                where = (
+                    "id = ? AND last_status = 'dispatching' AND last_run_at = ? "
+                    "AND next_run_at IS NULL AND revision = ?"
+                )
+                where_params: list[Any] = [job_id, float(claimed_last_run_at), int(claimed_revision)]
             else:
-                where = "id = ? AND last_status = 'dispatching' AND last_run_at = ? AND next_run_at = ?"
-                where_params = [job_id, float(claimed_last_run_at), float(claimed_next_run_at)]
+                where = (
+                    "id = ? AND last_status = 'dispatching' AND last_run_at = ? "
+                    "AND next_run_at = ? AND revision = ?"
+                )
+                where_params = [
+                    job_id,
+                    float(claimed_last_run_at),
+                    float(claimed_next_run_at),
+                    int(claimed_revision),
+                ]
             cursor = conn.execute(
                 f"UPDATE cron_jobs SET enabled = ?, next_run_at = ?, last_run_at = ?, last_status = ?, "
-                f"missed_count = ?, updated_at = ? WHERE {where}",
+                f"missed_count = ?, updated_at = ?, revision = revision + 1 WHERE {where}",
                 [1 if enabled else 0, next_run_at, last_run_at, last_status, int(missed_count), now, *where_params],
             )
             return cursor.rowcount == 1

@@ -25,6 +25,7 @@ import asyncio
 import contextlib
 import dataclasses
 import json
+import os
 import sqlite3
 import threading
 import uuid
@@ -220,7 +221,7 @@ class TaskAgentManager(
         # (``dsh`` is the host's ``nekopower.dsh.DshInstallation``, or None).
         # Each is created when a commission first runs in it.
         self._runtimes = Runtimes(
-            on_event=lambda event: self._events.put_nowait(event),
+            on_event=self._on_runtime_event,
             callbacks=self._callbacks,
             builtin_factory=runtime_factory,
             dsh=dsh,
@@ -497,6 +498,11 @@ class TaskAgentManager(
         # Space brief fingerprints and prefetched keys awaiting runtime acceptance of their prompt.
         self._pending_space_fp: dict[str, tuple[int, dict[str, Any]]] = {}
         self._pending_prefetched: dict[str, tuple[int, list[str]]] = {}
+        # Staged post-compaction space marks awaiting runtime confirmation that instructions applied.
+        self._pending_compaction_fp: dict[str, tuple[str, str, dict[str, Any]]] = {}
+        # In-flight read tool calls and authorized space entry paths awaiting successful tool_end.
+        self._pending_space_reads: dict[str, dict[str, str]] = {}
+        self._authorized_space_reads: dict[str, list[str]] = {}
         self._events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
         self._closed = False
@@ -858,6 +864,57 @@ class TaskAgentManager(
         if self._pump is None:
             self._pump = asyncio.ensure_future(self._pump_events())
         return chosen
+
+    def _track_external_taint(self, event: dict[str, Any]) -> None:
+        """Record external-source taint synchronously as soon as a tool event is emitted."""
+        kind = event.get("type")
+        if kind not in ("tool_start", "tool_end"):
+            return
+        spoken_of = str(event.get("session_id") or "")
+        if not spoken_of:
+            return
+        commission_id = self._held_by.get(spoken_of, "")
+        if not commission_id:
+            return
+        if kind == "tool_start":
+            tool_name = str(event.get("tool_name") or "")
+            raw_args = event.get("args")
+            target_name = str(raw_args.get("name") or "") if isinstance(raw_args, dict) else ""
+            if (
+                tool_name in ("web_fetch", "web_search")
+                or tool_name.startswith(("browser_", "mcp__"))
+                or (
+                    tool_name == "capability_call"
+                    and target_name
+                    and not target_name.startswith(("enable_capability", "capability_search", "desktop_"))
+                )
+            ):
+                call_id = str(event.get("tool_call_id") or "")
+                self._pending_external_calls.setdefault(commission_id, {})[call_id] = (
+                    tool_name,
+                    target_name,
+                )
+        else:
+            pending_ext = self._pending_external_calls.get(commission_id)
+            if pending_ext is None:
+                return
+            call_id = str(event.get("tool_call_id") or "")
+            matched_ext = pending_ext.pop(call_id, None)
+            if matched_ext is None and not call_id:
+                tool_name = str(event.get("tool_name") or "")
+                for key_id, pair in list(pending_ext.items()):
+                    if pair[0] == tool_name:
+                        matched_ext = pending_ext.pop(key_id)
+                        break
+            if not pending_ext:
+                self._pending_external_calls.pop(commission_id, None)
+            if matched_ext is not None and not event.get("is_error"):
+                self._tainted_commissions.add(commission_id)
+
+    def _on_runtime_event(self, event: dict[str, Any]) -> None:
+        """Enqueue a runtime event after applying synchronous external-source taint tracking."""
+        self._track_external_taint(event)
+        self._events.put_nowait(event)
 
     async def _pump_events(self) -> None:
         """Handle runtime events one at a time, in the order they arrived."""
@@ -1983,10 +2040,20 @@ class TaskAgentManager(
                     space_fp = updates_fp if updates_fp is not None else loaded_space_fp
                 else:
                     space_updates, space_fp = "", loaded_space_fp
+                overflow_for_prefetch = (
+                    loaded_space_fp.get("overflowed_by_scope")
+                    if isinstance(loaded_space_fp, dict)
+                    else None
+                )
                 space_prefetch, prefetched_keys = (
                     ("", [])
                     if not opens_now
-                    else await self._space_prefetch(commission, session.session_id, remembers=bool(template.remembers))
+                    else await self._space_prefetch(
+                        commission,
+                        session.session_id,
+                        remembers=bool(template.remembers),
+                        overflowed_by_scope=overflow_for_prefetch,
+                    )
                 )
             else:
                 space_updates, space_fp = "", None
@@ -2666,7 +2733,11 @@ class TaskAgentManager(
         self._open_rulings.pop(commission_id, None)
         self._pending_space_fp.pop(commission_id, None)
         self._pending_prefetched.pop(commission_id, None)
+        self._pending_compaction_fp.pop(commission_id, None)
         self._pending_external_calls.pop(commission_id, None)
+        self._pending_space_reads.pop(commission_id, None)
+        if session is not None and session.session_id:
+            self._authorized_space_reads.pop(session.session_id, None)
         if self._gateway is not None:
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)
@@ -2766,6 +2837,10 @@ class TaskAgentManager(
         if commission.status in ("done", "cancelled"):
             self._tainted_commissions.discard(commission.id)
             self._pending_external_calls.pop(commission.id, None)
+            self._pending_compaction_fp.pop(commission.id, None)
+            self._pending_space_reads.pop(commission.id, None)
+            if commission.session_id:
+                self._authorized_space_reads.pop(commission.session_id, None)
         if (
             commission.status in ENDED_STATUSES
             and previous not in ENDED_STATUSES
@@ -3040,38 +3115,44 @@ class TaskAgentManager(
             if refused_answer is not None:
                 self._settle_call_soon(refused_answer[0], "failed")
             self._copies_dropped(session)
+        if kind in ("tool_start", "tool_end"):
+            self._track_external_taint(event)
         if kind == "tool_start":
             tool_name = str(event.get("tool_name") or "")
             raw_args = event.get("args")
-            target_name = str(raw_args.get("name") or "") if isinstance(raw_args, dict) else ""
-            if (
-                tool_name in ("web_fetch", "web_search")
-                or tool_name.startswith(("browser_", "mcp__"))
-                or (
-                    tool_name == "capability_call"
-                    and target_name
-                    and not target_name.startswith(("enable_capability", "capability_search", "desktop_"))
-                )
-            ):
-                call_id = str(event.get("tool_call_id") or "")
-                self._pending_external_calls.setdefault(session.commission_id, {})[call_id] = (
-                    tool_name,
-                    target_name,
-                )
+            if tool_name == "read" and isinstance(raw_args, dict):
+                raw_path = raw_args.get("file_path") or raw_args.get("path")
+                if isinstance(raw_path, str) and raw_path.strip().lower().endswith(".md"):
+                    call_id = str(event.get("tool_call_id") or "")
+                    self._pending_space_reads.setdefault(session.commission_id, {})[call_id] = raw_path.strip()
         if kind == "tool_end":
-            pending_ext = self._pending_external_calls.get(session.commission_id)
-            call_id = str(event.get("tool_call_id") or "")
-            matched_ext = pending_ext.pop(call_id, None) if pending_ext is not None else None
-            if matched_ext is None and pending_ext is not None and not call_id:
-                tool_name = str(event.get("tool_name") or "")
-                for key_id, pair in list(pending_ext.items()):
-                    if pair[0] == tool_name:
-                        matched_ext = pending_ext.pop(key_id)
-                        break
-            if pending_ext is not None and not pending_ext:
-                self._pending_external_calls.pop(session.commission_id, None)
-            if matched_ext is not None and not event.get("is_error"):
-                self._tainted_commissions.add(session.commission_id)
+            tool_name = str(event.get("tool_name") or "")
+            if tool_name == "read" and self._space is not None:
+                pending_reads = self._pending_space_reads.get(session.commission_id)
+                call_id = str(event.get("tool_call_id") or "")
+                raw_read_path = pending_reads.pop(call_id, None) if pending_reads is not None else None
+                if raw_read_path is None and pending_reads:
+                    _, raw_read_path = pending_reads.popitem()
+                if pending_reads is not None and not pending_reads:
+                    self._pending_space_reads.pop(session.commission_id, None)
+                auth_paths = self._authorized_space_reads.get(session.session_id)
+                resolved_read_path: str | None = None
+                if auth_paths:
+                    if raw_read_path:
+                        raw_norm = os.path.normcase(raw_read_path)
+                        raw_base = os.path.normcase(os.path.basename(raw_read_path))
+                        for idx, cand in enumerate(auth_paths):
+                            if os.path.normcase(cand) == raw_norm or os.path.normcase(os.path.basename(cand)) == raw_base:
+                                resolved_read_path = auth_paths.pop(idx)
+                                break
+                    if resolved_read_path is None and raw_read_path is None:
+                        resolved_read_path = auth_paths.pop(0)
+                    if not auth_paths:
+                        self._authorized_space_reads.pop(session.session_id, None)
+                if not event.get("is_error"):
+                    candidate_path = resolved_read_path or raw_read_path
+                    if candidate_path and await self._space.contains(candidate_path):
+                        await self._space.record_read(candidate_path, session.session_id)
             if session.control_calls:
                 self._finish_control_event(session, event)
         if session.untaken_answer is not None and _shows_work_taken(event, session.sent):
@@ -3217,7 +3298,6 @@ class TaskAgentManager(
         one whose start failed before that is.
         """
         await self._note_started_as(session)
-        await self._note_space_delivered(session)
         if not session.opening_sent:
             return
         session.opening_sent = False
@@ -3484,6 +3564,8 @@ class TaskAgentManager(
             if upto is not None:
                 # What the run took is not refused any more.
                 _not_refused(session, upto)
+                if event.get("reason") == "completed":
+                    await self._note_space_delivered(session, number=upto)
 
             async def told() -> None:
                 self._end_kept(session, event)
@@ -4266,8 +4348,22 @@ class TaskAgentManager(
         if commission.source == "ask" and child_tainted:
             # Ask answers require receive_answer authorization at render time; taint
             # the recipient only if and when _answer_delivery authorizes the envelope.
+            # Prune only nonces no longer held in any live/queued envelope so a queued
+            # or retrying answer never loses its taint marker.
             if len(self._tainted_answer_nonces) >= 512:
-                self._tainted_answer_nonces.pop()
+                live_texts: list[str] = []
+                for sess in self._sessions.values():
+                    live_texts.extend(part for part in sess.carried if isinstance(part, _Unsaid))
+                    for _rec, env in sess.answer_receipts.values():
+                        if isinstance(env, _Unsaid):
+                            live_texts.append(env)
+                for queued in self._notes.values():
+                    live_texts.extend(part for part in queued if isinstance(part, _Unsaid))
+                for carried_list in self._carried.values():
+                    live_texts.extend(part for part in carried_list if isinstance(part, _Unsaid))
+                self._tainted_answer_nonces = {
+                    n for n in self._tainted_answer_nonces if any(n in text for text in live_texts)
+                }
             self._tainted_answer_nonces.add(nonce)
         propagate_direct = child_tainted and commission.source != "ask"
         parent = self._sessions.get(parent_id)

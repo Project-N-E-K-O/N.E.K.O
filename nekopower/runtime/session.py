@@ -1735,6 +1735,7 @@ class TaskAgentSession(SessionInbox):
         """
         await self._refresh_device_tools(compacted=True)
         refreshed: dict[str, Any] = {}
+        ack_token: str | None = None
         if not self.spec.idle_compaction and "refresh_space_brief" in self._host.capabilities:
             try:
                 refreshed = await self._host.call(self.session_id, "refresh_space_brief", {})
@@ -1750,12 +1751,22 @@ class TaskAgentSession(SessionInbox):
                         "workspace_brief_unavailable": bool(refreshed.get("workspace_brief_unavailable", False)),
                     }
                 )
+                raw_ack = refreshed.get("ack_token")
+                if isinstance(raw_ack, str) and raw_ack:
+                    ack_token = raw_ack
             elif refreshed.get("workspace_brief_unavailable") is True:
                 self.spec = self.spec.model_copy(update={"workspace_brief_unavailable": True})
             raw_space_root = refreshed.get("space_root")
             if isinstance(raw_space_root, str) and raw_space_root:
                 self._space_root = Path(raw_space_root)
         await self._renew_snapshot(REASON_COMPACTED)
+        if ack_token is not None:
+            try:
+                await self._host.call(self.session_id, "refresh_space_brief", {"ack_token": ack_token})
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - best-effort acknowledgement after instructions applied
+                logger.debug("acknowledging refreshed space brief failed", exc_info=True)
         self.context.fixed_tokens = await self._fixed_tokens()
         self.context.invalidate()
         if tell and not self.spec.idle_compaction and not self._compaction_breaker_tripped:
@@ -1861,7 +1872,7 @@ class TaskAgentSession(SessionInbox):
                 key = os.path.normcase(str(resolved))
                 if key in retained_keys:
                     continue
-                if is_inside(resolved, session_dir) or is_inside(resolved, spill_dir):
+                if is_inside(resolved, spill_dir):
                     continue
                 in_space = space_root is not None and is_inside(resolved, space_root)
                 in_workdir = is_inside(resolved, workdir)
@@ -1871,6 +1882,8 @@ class TaskAgentSession(SessionInbox):
                 elif in_workdir:
                     if workdir_allowed:
                         other_paths.append(resolved)
+                elif is_inside(resolved, session_dir):
+                    continue
                 elif outside_allowed:
                     other_paths.append(resolved)
             ordered = [*space_paths, *other_paths][:COMPACTION_REREAD_MAX_FILES]
@@ -1919,7 +1932,7 @@ class TaskAgentSession(SessionInbox):
                     if body_cap <= 0:
                         continue
                     snippet = truncate_to_tokens(decoded, body_cap)
-                    truncated = (not whole_file) or (len(snippet) < len(decoded))
+                    truncated = (not whole_file) or (snippet != decoded)
                     if truncated:
                         snippet = f"{snippet.rstrip()}\n... (truncated)"
                 block = f"{header_prefix}{snippet}"

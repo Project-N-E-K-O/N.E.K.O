@@ -498,7 +498,8 @@ class CallbacksMixin:
             and path.lower().endswith(".md")
         ):
             if in_space or await self._space.contains(path):
-                await self._space.record_read(path, session_id)
+                # Stage until ``tool_end`` confirms the read actually succeeded.
+                self._authorized_space_reads.setdefault(session_id, []).append(path)
         return decision.to_json()
 
     async def _rule_on_gateway_call(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -665,12 +666,18 @@ class CallbacksMixin:
         )
 
     async def _cb_refresh_space_brief(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
-        """Return freshly assembled session instructions after in-turn compaction."""
-        del payload
+        """Return freshly assembled session instructions after in-turn compaction, or commit staged marks on ack."""
         commission_id = self._at_work_in(session_id)
         commission = await self._ledger.get(commission_id)
         if commission is None:
             return {}
+        ack_token = payload.get("ack_token") if isinstance(payload, dict) else None
+        if isinstance(ack_token, str) and ack_token:
+            staged = self._pending_compaction_fp.get(commission.id)
+            if staged is not None and staged[0] == ack_token:
+                self._pending_compaction_fp.pop(commission.id, None)
+                await self._record_space_marks(staged[1], staged[2])
+            return {"committed": True}
         kept = await self._ledger.get_session(commission.session_id or session_id)
         if kept is None:
             return {}
@@ -696,7 +703,9 @@ class CallbacksMixin:
             result["workspace_brief_unavailable"] = True
             return result
         if fp is not None:
-            await self._record_space_marks(kept.id, fp)
+            token = uuid.uuid4().hex
+            self._pending_compaction_fp[commission.id] = (token, kept.id, fp)
+            result["ack_token"] = token
         result["instructions"] = f"{base}\n\n{brief}" if brief else base
         result["workspace_brief_unavailable"] = False
         return result

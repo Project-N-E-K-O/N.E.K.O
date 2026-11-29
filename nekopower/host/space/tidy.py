@@ -305,6 +305,8 @@ class TidyMixin:
         target_read = self._tidy_read(project, target_id, marks)
         if ENTRY_EXPIRED in (source_read[2].status, target_read[2].status):
             raise _NotMade("an entry that expired is not merged")
+        if source_read[2].tainted or target_read[2].tainted:
+            raise _NotMade("a tainted pending entry is not merged")
         if source_read[2].status == ENTRY_ACTIVE and target_read[2].status == ENTRY_PENDING:
             # A guess goes into what is in effect, whichever way round they were named.
             source_read, target_read = target_read, source_read

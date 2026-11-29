@@ -514,20 +514,57 @@ class OpeningMixin:
         notices: list[str] = []
         rules_mark = str(curr.get("rules_mark") or "")
         index_mark = str(curr.get("index_mark") or "")
+        space_paths = self._paths.space()
+
+        def changed_paths(old_mark: str, new_mark: str, global_path: Path, project_path: Path) -> str:
+            def split_scopes(mark: str) -> tuple[str, str] | None:
+                if not mark:
+                    return ("", "")
+                if "|" not in mark:
+                    return None
+                g_part, p_part = mark.split("|", 1)
+                return (g_part, p_part)
+
+            old_scopes = split_scopes(old_mark)
+            new_scopes = split_scopes(new_mark)
+            if old_scopes is not None and new_scopes is not None:
+                paths_out: list[str] = []
+                if old_scopes[0] != new_scopes[0]:
+                    paths_out.append(str(global_path))
+                if old_scopes[1] != new_scopes[1]:
+                    paths_out.append(str(project_path))
+                if paths_out:
+                    return ", ".join(paths_out)
+            # Legacy single-hash mark or ambiguous change: list both checked paths.
+            return ", ".join(dict.fromkeys([str(global_path), str(project_path)]))
+
         if rules_mark != kept.space_rules_mark:
-            rules_paths = [str(p) for p in (curr.get("rules_paths") or ()) if p]
-            path_list = ", ".join(rules_paths) or str(self._paths.space().rules(commission.project))
+            path_list = changed_paths(
+                kept.space_rules_mark,
+                rules_mark,
+                space_paths.rules(None),
+                space_paths.rules(commission.project),
+            )
             notices.append(space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=path_list))
         if not rules_only and index_mark != (kept.space_index_mark or ""):
-            index_paths = [str(p) for p in (curr.get("index_paths") or ()) if p]
-            path_list = ", ".join(index_paths) or str(self._paths.space().index(commission.project))
+            path_list = changed_paths(
+                kept.space_index_mark or "",
+                index_mark,
+                space_paths.index(None),
+                space_paths.index(commission.project),
+            )
             notices.append(space_texts.SPACE_UPDATES_NOTICE.format(paths=path_list))
         if not notices:
             return "", curr
         return truncate_to_tokens("\n\n".join(notices), SPACE_UPDATES_NOTICE_MAX_TOKENS), curr
 
     async def _space_prefetch(
-        self, commission: Commission, session_id: str, *, remembers: bool
+        self,
+        commission: Commission,
+        session_id: str,
+        *,
+        remembers: bool,
+        overflowed_by_scope: dict[str | None, Any] | None = None,
     ) -> tuple[str, list[str]]:
         """Prefetch up to 3 relevant overflow space entries not shown in truncated brief indexes."""
         if (
@@ -542,7 +579,12 @@ class OpeningMixin:
             return "", []
         exclude = self._prefetched_by_session.get(session_id, set())
         try:
-            return await self._space.prefetch_overflow(commission.project, query, exclude_ids=exclude)
+            return await self._space.prefetch_overflow(
+                commission.project,
+                query,
+                exclude_ids=exclude,
+                overflowed_by_scope=overflowed_by_scope,
+            )
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - prefetch failure never blocks a commission

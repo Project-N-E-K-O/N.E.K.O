@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
@@ -854,17 +855,26 @@ async def test_cron_cancellation_after_handoff_restores_when_shielded_launch_abo
         wall[0] += 65.0
         mono[0] += 65.0
         tick_task = asyncio.create_task(host.cron.tick())
-        await in_start.wait()
-        # Hold/invalidate and cancel tick_task AFTER handoff to shielded _launch, then let _launch abort.
-        host.cron.hold()
-        tick_task.cancel()
-        with pytest.raises(asyncio.CancelledError):
-            await tick_task
-        release_start.set()
-        await asyncio.gather(*list(host.task_agents._starting), return_exceptions=True)
+        try:
+            await asyncio.wait_for(in_start.wait(), timeout=5.0)
+            # Hold/invalidate and cancel tick_task AFTER handoff to shielded _launch, then let _launch abort.
+            host.cron.hold()
+            tick_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await tick_task
+            release_start.set()
+            await asyncio.gather(*list(host.task_agents._starting), return_exceptions=True)
 
-        restored = await host.cron.get_job(one_shot.id)
-        assert restored is not None and restored.enabled is True and restored.next_run_at == due_at
+            restored = await host.cron.get_job(one_shot.id)
+            assert restored is not None and restored.enabled is True and restored.next_run_at == due_at
+        finally:
+            release_start.set()
+            if not tick_task.done():
+                tick_task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await tick_task
+            elif not tick_task.cancelled():
+                tick_task.result()
     finally:
         release_start.set()
         await host.shutdown()
@@ -905,3 +915,136 @@ async def test_cron_console_rejects_huge_int_overflow_and_archive_confirm(tmp_pa
             assert r_arch.status_code == 400
     finally:
         await host.shutdown()
+
+
+async def test_cron_cancelled_restore_does_not_undo_concurrent_disable(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    in_dispatch = asyncio.Event()
+
+    async def blocking_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str | None:
+        del job, missed, manual, still_wanted
+        in_dispatch.set()
+        await asyncio.sleep(60.0)
+        return "c1"
+
+    sched = CronScheduler(ledger, blocking_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        due_at = wall[0] + 60.0
+        job = await sched.create_job(
+            name="One-shot disabled mid-launch",
+            schedule=str(due_at),
+            prompt="Run once",
+            lanlan_name="Lan",
+            recurring=False,
+        )
+        # Advance clock once to make the job due, then keep clock frozen so updated_at matches!
+        wall[0] = due_at + 1.0
+        mono[0] += 61.0
+        tick_task = asyncio.create_task(sched.tick())
+        await in_dispatch.wait()
+        # User disables the one-shot job while launch is waiting (next_run_at is already None).
+        disabled = await sched.update_job(job.id, enabled=False)
+        assert disabled is not None and disabled.enabled is False and disabled.next_run_at is None
+        # Now cancel the tick -> restore must see the newer revision and leave enabled=False intact!
+        tick_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick_task
+        after = await sched.get_job(job.id)
+        assert after is not None
+        assert after.enabled is False
+        assert after.next_run_at is None
+    finally:
+        await sched.close()
+        await ledger.close()
+
+
+async def test_cron_run_now_paused_does_not_clobber_dispatching_and_reconcile_marks_interrupted(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    db_path = tmp_path / "ledger.db"
+    ledger = Ledger(db_path, clock=lambda: wall[0])
+    in_dispatch = asyncio.Event()
+
+    async def slow_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str | None:
+        del job, missed, manual
+        if callable(still_wanted) and not still_wanted():
+            return None
+        in_dispatch.set()
+        await asyncio.sleep(60.0)
+        return "c1"
+
+    sched = CronScheduler(ledger, slow_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        due_at = wall[0] + 60.0
+        job = await sched.create_job(
+            name="One-shot run_now race",
+            schedule=str(due_at),
+            prompt="Run once",
+            lanlan_name="Lan",
+            recurring=False,
+        )
+        wall[0] = due_at + 1.0
+        mono[0] += 61.0
+        tick_task = asyncio.create_task(sched.tick())
+        await asyncio.wait_for(in_dispatch.wait(), timeout=5.0)
+        # Hold scheduler, call run_now while paused -> must NOT overwrite last_status='dispatching'.
+        sched.hold()
+        manual_res = await sched.run_now(job.id)
+        assert manual_res is not None and manual_res["status"] == "skipped"
+        mid = await sched.get_job(job.id)
+        assert mid is not None and mid.last_status == "dispatching"
+        # Cancel tick -> restore must still succeed and restore enabled=True, next_run_at=due_at!
+        tick_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick_task
+        restored = await sched.get_job(job.id)
+        assert restored is not None and restored.enabled is True and restored.next_run_at == due_at
+
+        # Simulate crash leaving row in last_status='dispatching': fresh Ledger reconciles it to 'interrupted'.
+        await ledger.cron_update(job.id, enabled=False, next_run_at=None, last_status="dispatching")
+    finally:
+        await sched.close()
+        await ledger.close()
+
+    reopened = Ledger(db_path, clock=lambda: wall[0])
+    try:
+        reconciled = await reopened.cron_get(job.id)
+        assert reconciled is not None and reconciled.last_status == "interrupted"
+    finally:
+        await reopened.close()
+
+
+async def test_cron_mid_batch_sleep_triggers_recovery_buffer_before_next_job(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    dispatched: list[str] = []
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+
+    async def sleep_during_a(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str:
+        del missed, manual, still_wanted
+        dispatched.append(job.id)
+        # Simulate OS suspend (wall jumps +180s while unbiased monotonic advances +1s).
+        wall[0] += 180.0
+        mono[0] += 1.0
+        return f"c-{len(dispatched)}"
+
+    sched = CronScheduler(ledger, sleep_during_a, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        due_at = wall[0] + 60.0
+        job_a = await sched.create_job(name="A", schedule=str(due_at), prompt="A", lanlan_name="Lan", recurring=False)
+        job_b = await sched.create_job(name="B", schedule=str(due_at + 1.0), prompt="B", lanlan_name="Lan", recurring=False)
+        wall[0] = due_at + 5.0
+        mono[0] += 65.0
+        delay = await sched.tick()
+        assert dispatched == [job_a.id]
+        assert delay is not None and delay > 0.0
+        b_after = await sched.get_job(job_b.id)
+        assert b_after is not None and b_after.enabled is True
+    finally:
+        await sched.close()
+        await ledger.close()
