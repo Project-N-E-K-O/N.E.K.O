@@ -781,8 +781,10 @@ class Agent:
 _AGENT_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Agent))
 
 
-# (``reads``: a member a leader made as one that only reads, which the user was
-# not asked about; asked about when it first starts with tools that change files.)
+# (``reads``: a member a leader made as one that only reads, in a build that asked the
+# user about a new member only where it could change files. None is made so by now: every
+# new member is asked about as it is made. One left so gets its seat when it first starts
+# with tools that change files, ``TaskAgentManager._seat_reader_that_writes``.)
 SEATS: tuple[str, ...] = ("", "tree", "own", "reads")
 _SESSION_COLUMNS: tuple[str, ...] = tuple(item.name for item in fields(Session))
 # Whether a session (``s``) is the one its task agent (``a``, its row of ``agents``) works in
@@ -2397,6 +2399,36 @@ class Ledger:
                 ):
                     return True
             return False
+
+        return await self.run(work)
+
+    async def staffing_asked(
+        self, lanlan_name: str, project: str | None, *, since: float, commission_id: str = "", action: str = ""
+    ) -> int:
+        """Return how many changes to who works on a project its task agents put to the user since ``since``.
+
+        Those a task agent proposed (``by`` ``session``), allowed or
+        declined (``staffing`` events). Of ``commission_id`` alone when
+        one is given, and of one ``action`` when one is.
+        """
+
+        def work(conn: sqlite3.Connection) -> int:
+            where, params = "e.type = 'staffing' AND e.ts >= ? AND c.lanlan_name = ?", [since, lanlan_name]
+            if commission_id:
+                where += " AND e.commission_id = ?"
+                params.append(commission_id)
+            rows = conn.execute(
+                f"SELECT e.payload FROM events e JOIN commissions c ON c.id = e.commission_id WHERE {where}", params
+            ).fetchall()
+            found = 0
+            for row in rows:
+                said = _load(row["payload"])
+                if said.get("by") != "session" or said.get("project") != project:
+                    continue
+                if action and said.get("action") != action:
+                    continue
+                found += 1
+            return found
 
         return await self.run(work)
 

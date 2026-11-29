@@ -87,7 +87,7 @@ _STOPPABLE_CHILD_STATUSES = ACTIVE_STATUSES | {"cancelled"}
 # nothing), and hands its result back when its part is done instead of
 # waiting to be woken. The same holds for a copy of a session that answers a
 # question (``_cb_session_ask``), which is started under the one that asked.
-_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session")
+_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "more_tools")
 # How many copies of copies are followed back to the session they began with,
 # to open a copy by that one's preset.
 _COPY_CHAIN_MAX = 8

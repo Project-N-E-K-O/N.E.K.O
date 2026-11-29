@@ -362,6 +362,24 @@
   }
  },
  {
+  "name": "more_tools",
+  "description": "Tools needed only now and then. Call with `group` alone to read how its tools are used, then with `tool` and `arguments`.\n- staff: who works on your project: hand your commission to another member or a new one, merge or retire members, change a preset, ask for a lead, make a project of a session's work.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "group": {
+     "type": "string"
+    },
+    "tool": {
+     "type": "string"
+    },
+    "arguments": {
+     "type": "object"
+    }
+   }
+  }
+ },
+ {
   "name": "note_lesson",
   "description": "Submit one lesson worth keeping for future commissions: a correction or approval from the user, a reusable finding, a reflection on what went wrong, a pointer to a resource, or project progress. Record only what would change how a later commission is carried out; do not record what the files themselves already state. Say how you know it and which files show it: a lesson that is inferred, or observed with no file that exists, takes effect only once another commission finds the same. The host stores the lesson; this call writes no file itself.",
   "parameters": {

@@ -51,7 +51,7 @@ class BillingUsageMixin:
     """Model selection, quota metering, usage accounting, and budget methods."""
 
     async def change_duty(
-        self, session_id: str, preset: str, *, by: str, commission_id: str | None = None
+        self, session_id: str, preset: str, *, by: str, commission_id: str | None = None, asked: bool = False
     ) -> dict[str, Any]:
         """Change the preset of a session: what its task agent may do and is told of its role, from its next start.
 
@@ -72,7 +72,8 @@ class BillingUsageMixin:
         (``Template.changes_files``), the user is asked first as for a
         new member that can (``OPEN_SESSION``), under ``commission_id``,
         unless it is the user who changes it: that is their word
-        already. A member is then given its place in the project as a
+        already; nor where the user was asked about this very change
+        (``asked``: a task agent proposed it, ``_staff_duty``). A member is then given its place in the project as a
         new one that changes files would be (``seat_of_new_member``):
         beside one that works in the project's directory it works in a
         git worktree of its own. One that no longer changes files is
@@ -126,7 +127,7 @@ class BillingUsageMixin:
         reads = not after.changes_files
         if reads and await self._ledger.trees(session_id=kept.id, states=sorted(TREE_STATES_PENDING)):
             raise ValueError("tree_not_landed")
-        if widens and by != "user":
+        if widens and by != "user" and not asked:
             if not commission_id:
                 raise ValueError("no_commission")
             decision = await self._permissions.check(

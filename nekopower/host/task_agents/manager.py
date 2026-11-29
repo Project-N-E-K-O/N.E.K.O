@@ -491,6 +491,10 @@ class TaskAgentManager(
         # The sessions of members that are being merged into others this moment (``merge``):
         # nothing that waits for one of them starts there until it is the other's.
         self._merging: set[str] = set()
+        # What the user said of a change to who works on a project that a task agent in dsh is
+        # about to propose, asked ahead of the call (``_may_staff``): what was asked, what was
+        # decided, and until when the call that follows is answered by it.
+        self._staff_rulings: dict[str, tuple[dict[str, Any], PermissionDecision, float]] = {}
         self._starting: set[asyncio.Task[Any]] = set()
         self._control_settlements: set[asyncio.Task[None]] = set()
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}
@@ -660,6 +664,7 @@ class TaskAgentManager(
             wake_schedule=self._session_action("schedule_wake", self._cb_wake_schedule),
             session_ask=self._session_action("ask_session", self._cb_session_ask),
             hand_over=self._cb_hand_over,
+            staff=self._cb_staff,
             start_team=self._cb_start_team,
             budget=self._cb_budget,
         )
@@ -1873,8 +1878,8 @@ class TaskAgentManager(
 
                     raise RuntimeError(LEADER_AGENT_CHANGES_FILES)
             if session.changes_files and kept.kind == "line" and kept.parent_id and commission.parent_id is None:
-                # A member a leader made as one that only reads can change files by now.
-                await self._ask_about_member(commission, kept)
+                # A member put on record as one that only reads can change files by now.
+                await self._seat_reader_that_writes(commission, kept)
             # Noted by the tools it is opened with: its preset was read anew for them, and may
             # say otherwise than when its session was looked at before (a template changed in
             # between). Others of its project wait for it from here on, or wait for it no more.
@@ -2616,6 +2621,7 @@ class TaskAgentManager(
         self._handed_said.pop(commission_id, None)
         self._drop_search_ruling(commission_id)
         self._open_rulings.pop(commission_id, None)
+        self._staff_rulings.pop(commission_id, None)
         if self._gateway is not None:
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)

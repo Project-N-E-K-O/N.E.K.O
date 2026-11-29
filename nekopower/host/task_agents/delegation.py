@@ -27,6 +27,7 @@ from collections.abc import Callable
 from typing import Any
 
 from nekopower.host.ledger import Commission, Session
+from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, PermissionDecision
 from .types import (
     logger,
@@ -127,6 +128,350 @@ class DelegationMixin:
         if self._queue and len(self._sessions) < self.limit and not self._closed:
             self._spawn(self._start_next())
         return {"session_id": now.id, "merged": was.id, "name": was.name, "commissions": list(passed)}
+
+    # -- who works on a project, as a task agent proposes it ----------------
+
+    async def _cb_staff(self, session_id: str, payload: dict[str, Any], *, ahead: bool = False) -> dict[str, Any]:
+        """Carry out a tool of the group ``staff`` (``more_tools``): a change to who works on a project that a task agent proposes.
+
+        ``payload`` is ``{"tool", "arguments"}``. ``hand`` hands the
+        commission the caller is at over to a member of its project
+        (``_cb_hand_over``, which a leader reaches by its own tool).
+        The others change who works there: ``merge``, ``retire``,
+        ``duty``, ``leader`` and, for a session of no project,
+        ``project``. Each of those is put to the user first, every
+        time (``STAFFING``: nothing allows it for good), and is carried
+        out as things stand once they answered: whom it is about may
+        have been dismissed, merged or given work meanwhile, which the
+        ledger looks at as it writes.
+
+        Not for a task agent another one started, nor for a copy: the
+        host withholds the tool from both. ``ahead`` of the call
+        (``_rule_on_host_tool``) the user is asked what the call would
+        ask, and nothing is changed.
+        """
+        from config.prompts import prompts_nekopower_brain as texts
+
+        tool = str(payload.get("tool") or "")
+        arguments = payload.get("arguments")
+        arguments = dict(arguments) if isinstance(arguments, dict) else {}
+        if tool == "hand":
+            return await self._cb_hand_over(session_id, arguments, ahead=ahead)
+        commission_id = self._at_work_in(session_id)
+        live = self._sessions.get(commission_id)
+        commission = await self._ledger.get(commission_id)
+        caller = await self._ledger.get_session(session_id)
+        if (
+            live is None
+            or commission is None
+            or caller is None
+            or commission.parent_id is not None
+            or commission.source == "ask"
+            or commission.session_id != caller.id
+            or caller.kind not in ("project", "line", "single")
+        ):
+            raise RuntimeError(texts.STAFF_NOT_FOR_THIS)
+        carry_out = {
+            "merge": self._staff_merge,
+            "retire": self._staff_retire,
+            "duty": self._staff_duty,
+            "leader": self._staff_leader,
+            "project": self._staff_project,
+        }.get(tool)
+        if carry_out is None:
+            raise RuntimeError(f"no tool {tool!r} in the group staff")
+        return await carry_out(commission, caller, arguments, ahead)
+
+    def _in_project(self, caller: Session) -> str:
+        """Return the project a session leads or is a member of; raises for one of none."""
+        from config.prompts import prompts_nekopower_brain as texts
+        from nekopower.host.paths import DEFAULT_PROJECT
+
+        if caller.kind not in ("project", "line") or not caller.project or caller.project == DEFAULT_PROJECT:
+            raise RuntimeError(texts.STAFF_NOT_IN_A_PROJECT)
+        return str(caller.project)
+
+    async def _staff_member(self, caller: Session, named: Any, *, tool: str, own: bool = False) -> Session:
+        """Return the member of the caller's project a task agent names, by its id or its name; raises for none.
+
+        Not the caller itself unless ``own``; never the project's
+        leader, which is no member. Of those of a name, the one that
+        still takes work.
+        """
+        from config.prompts import prompts_nekopower_brain as texts
+
+        project = self._in_project(caller)
+        wanted = " ".join(str(named or "").split())
+        members = await self._ledger.members(caller.lanlan_name, project)
+        found = [member for member in members if member.id == wanted] or [
+            member for member in members if member.name == wanted
+        ]
+        if not found:
+            lead = await self._ledger.lead_session(caller.lanlan_name, project)
+            if lead is not None and wanted in (lead.id, lead.name):
+                raise RuntimeError(texts.STAFF_NOT_THE_LEAD)
+            names = ", ".join(member.name for member in members if member.id != caller.id) or "none"
+            raise RuntimeError(texts.STAFF_NO_MEMBER.format(name=wanted, names=names))
+        target = found[0]
+        for member in found:
+            if await self._ledger.session_alive(member):
+                target = member
+                break
+        if target.id == caller.id and not own:
+            raise RuntimeError(texts.STAFF_NOT_YOURSELF.format(tool=tool))
+        return target
+
+    async def _may_staff(
+        self, commission: Commission, detail: dict[str, Any], *, ahead: bool = False
+    ) -> PermissionDecision:
+        """Put a change to who works on a project to the user, for a task agent that proposes it; returns what they said.
+
+        Asked each time (``STAFFING``); what they said is on record
+        with the commission (``staffing``), allowed or declined. Not
+        asked, and refused, where they declined the same of the same
+        member lately (``STAFFING_DECLINED_COOLDOWN_SECONDS``), where
+        the same was proposed for this commission already, or where as
+        many were proposed for the project today as may be
+        (``STAFFING_PER_PROJECT_DAILY``). ``ahead`` of the call
+        (``_rule_on_host_tool``), what is decided is kept for that
+        call, which is answered by it where it asks about the same.
+        """
+        from config import nekopower_settings as settings
+        from config.prompts import prompts_nekopower_brain as texts
+        from nekopower.host.permissions import DENIED_BY_USER, STAFFING
+
+        ruled = self._staff_rulings.pop(commission.id, None)
+        if not ahead and ruled is not None and ruled[0] == detail and asyncio.get_running_loop().time() < ruled[2]:
+            return ruled[1]
+        action, project = str(detail.get("action") or ""), detail.get("project")
+        member = str(detail.get("member_id") or "")
+        now = self._ledger._clock()
+        if await self._ledger.staffing_declined(
+            commission.lanlan_name, project, action, since=now - settings.STAFFING_DECLINED_COOLDOWN_SECONDS, member=member
+        ):
+            raise RuntimeError(texts.STAFF_DECLINED_LATELY)
+        if await self._ledger.staffing_asked(
+            commission.lanlan_name, project, since=0.0, commission_id=commission.id, action=action
+        ):
+            raise RuntimeError(texts.STAFF_ONCE.format(tool=action))
+        asked = await self._ledger.staffing_asked(commission.lanlan_name, project, since=now - 86400.0)
+        if asked >= settings.STAFFING_PER_PROJECT_DAILY:
+            raise RuntimeError(texts.STAFF_TOO_MANY.format(most=settings.STAFFING_PER_PROJECT_DAILY))
+        decision = await self._permissions.ask_each_time(commission.id, STAFFING, detail=detail)
+        if decision.allow or decision.reason == DENIED_BY_USER:
+            await self._ledger.append_event(
+                commission.id,
+                "staffing",
+                {
+                    "action": action, "project": project, "member": member, "by": "session",
+                    "outcome": "allowed" if decision.allow else "declined",
+                },
+            )
+        if ahead and commission.id in self._sessions:
+            from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
+
+            until = asyncio.get_running_loop().time() + GATEWAY_CLEARED_CALL_SECONDS
+            self._staff_rulings[commission.id] = (detail, decision, until)
+        return decision
+
+    async def _staff_allowed(self, commission: Commission, detail: dict[str, Any], ahead: bool) -> bool:
+        """Ask the user about a change a task agent proposes; raises when it is not allowed, False when asked ahead of the call.
+
+        True when it is to be carried out now. The user may have taken
+        a while: the commission is looked at once more, and what is
+        changed is looked at by whoever changes it.
+        """
+        from config.prompts import prompts_nekopower_brain as texts
+
+        live = self._sessions.get(commission.id)
+        decision = await self._may_staff(commission, detail, ahead=ahead)
+        if ahead:
+            return False
+        if not decision.allow:
+            raise RuntimeError(texts.STAFF_DECLINED.format(reason=decision.reason or "declined"))
+        stands = await self._ledger.get(commission.id)
+        now = self._sessions.get(commission.id)
+        if now is None or now is not live or now.closing or stands is None or stands.status != "working":
+            raise RuntimeError(texts.STAFF_NOT_AT_WORK)
+        return True
+
+    @staticmethod
+    def _staff_refusal(code: Any, name: str) -> RuntimeError:
+        from config.prompts import prompts_nekopower_brain as texts
+
+        said = texts.STAFF_REFUSALS.get(str(code))
+        return RuntimeError(texts.STAFF_NOT_DONE.format(reason=said.format(name=name) if said else str(code)))
+
+    @staticmethod
+    def _staff_reason(arguments: dict[str, Any], key: str = "reason") -> str:
+        from config.nekopower_settings import HAND_OVER_BRIEF_MAX_TOKENS
+        from utils.tokenize import truncate_to_tokens
+
+        return truncate_to_tokens(" ".join(str(arguments.get(key) or "").split()), HAND_OVER_BRIEF_MAX_TOKENS // 8)
+
+    async def _staff_merge(
+        self, commission: Commission, caller: Session, arguments: dict[str, Any], ahead: bool
+    ) -> dict[str, Any]:
+        """Merge one member of the caller's project into another, once the user allowed it (``merge``)."""
+        from config.prompts import prompts_nekopower_brain as texts
+
+        gone = await self._staff_member(caller, arguments.get("member"), tool="merge")
+        if arguments.get("into"):
+            stays = await self._staff_member(caller, arguments.get("into"), tool="merge", own=True)
+        elif caller.kind == "line":
+            stays = caller
+        else:
+            raise RuntimeError(texts.STAFF_NEEDS_INTO)
+        if stays.id == gone.id:
+            raise self._staff_refusal("not_mergeable", gone.name)
+        detail = {
+            "tool": "staff", "action": "merge", "title": self._staff_reason(arguments), "by": caller.name,
+            "member": gone.name, "into": stays.name, "project": caller.project, "member_id": gone.id, "into_id": stays.id,
+        }
+        if not await self._staff_allowed(commission, detail, ahead):
+            return {}
+        try:
+            async with self.families.placing:
+                merged = await self.merge(gone.id, stays.id, by="session", told=stays.id == caller.id)
+        except (ValueError, LookupError) as exc:
+            raise self._staff_refusal(exc, gone.name) from None
+        said = texts.STAFF_MERGED.format(name=gone.name, into=stays.name, count=len(merged["commissions"]))
+        card = "; ".join(part for part in (gone.title, gone.duty, gone.summary) if part)
+        if stays.id == caller.id and card:
+            said += " " + texts.STAFF_MERGED_CARD.format(card=card, session=gone.id)
+        return {"message": said}
+
+    async def _staff_retire(
+        self, commission: Commission, caller: Session, arguments: dict[str, Any], ahead: bool
+    ) -> dict[str, Any]:
+        """Have a member of the caller's project take no more work, once the user allowed it (``retire``)."""
+        from config.prompts import prompts_nekopower_brain as texts
+
+        member = await self._staff_member(caller, arguments.get("member"), tool="retire")
+        if member.id in await self._ledger.under_way_in([member.id]) or self._held_by.get(member.id) is not None:
+            # It has work: said now, and the user is not asked about what cannot be done.
+            raise self._staff_refusal("at_work", member.name)
+        detail = {
+            "tool": "staff", "action": "retire", "title": self._staff_reason(arguments), "by": caller.name,
+            "member": member.name, "project": caller.project, "member_id": member.id,
+        }
+        if not await self._staff_allowed(commission, detail, ahead):
+            return {}
+        try:
+            async with self.families.placing:
+                session, agent, _changed = await self._ledger.dismiss_agent(member.id, by="session")
+        except ValueError as exc:
+            raise self._staff_refusal(exc, member.name) from None
+        if session is None or agent is None:
+            raise self._staff_refusal("not_dismissable", member.name)
+        # (It changes files in the project no longer: what waited for it to be done may start.)
+        self._unnote_writer(member.id)
+        return {"message": texts.STAFF_RETIRED.format(name=member.name)}
+
+    async def _staff_duty(
+        self, commission: Commission, caller: Session, arguments: dict[str, Any], ahead: bool
+    ) -> dict[str, Any]:
+        """Give a member of the caller's project, or the caller, another preset, once the user allowed it (``duty``)."""
+        from config.prompts import prompts_nekopower_brain as texts
+        from nekopower.host.ledger import PRESET_OF_KIND
+        from nekopower.host.templates import SHADOW, model_name
+
+        if arguments.get("member"):
+            target = await self._staff_member(caller, arguments.get("member"), tool="duty", own=True)
+        elif caller.kind in ("line", "single"):
+            target = caller
+        else:
+            raise RuntimeError(texts.STAFF_NOT_THE_LEAD)
+        wanted = " ".join(str(arguments.get("preset") or "").split())
+        listed = await asyncio.to_thread(self.templates.listing, target.project)
+        usable = [
+            item.name for item in listed if item.valid and item.name not in (PRESET_OF_KIND["project"], SHADOW)
+        ]
+        preset = next((name for name in usable if wanted in (name, model_name(name))), None)
+        if preset is None:
+            raise RuntimeError(texts.STAFF_BAD_PRESET.format(name=wanted, names=", ".join(usable)))
+        if preset == target.preset:
+            return {} if ahead else {"message": texts.STAFF_DUTY_SAME.format(name=target.name, preset=preset)}
+        detail = {
+            "tool": "staff", "action": "duty", "title": self._staff_reason(arguments), "by": caller.name,
+            "member": target.name, "preset": preset, "project": target.project, "member_id": target.id,
+        }
+        if not await self._staff_allowed(commission, detail, ahead):
+            return {}
+        try:
+            await self.change_duty(target.id, preset, by="session", commission_id=commission.id, asked=True)
+        except (ValueError, LookupError) as exc:
+            raise self._staff_refusal(exc, target.name) from None
+        return {"message": texts.STAFF_DUTY_CHANGED.format(name=target.name, preset=preset)}
+
+    async def _staff_leader(
+        self, commission: Commission, caller: Session, arguments: dict[str, Any], ahead: bool
+    ) -> dict[str, Any]:
+        """Give the caller's project a leader, once the user allowed it (``leader``)."""
+        from config.prompts import prompts_nekopower_brain as texts
+        from nekopower.host.families import LEADER_ASKED
+
+        project = self._in_project(caller)
+        there = await self._ledger.lead_session(caller.lanlan_name, project)
+        if there is not None:
+            raise RuntimeError(texts.STAFF_LEADER_THERE.format(name=there.name))
+        if not await self.families.may_ask_for_leader(caller.lanlan_name, project):
+            # Declined lately for this project, by a rule's question or a member's: or its leader was dismissed.
+            raise RuntimeError(texts.STAFF_DECLINED_LATELY)
+        detail = {
+            "tool": "staff", "action": "leader", "title": project, "project": project, "reason": LEADER_ASKED,
+            "by": caller.name, "why": self._staff_reason(arguments),
+        }
+        if not await self._staff_allowed(commission, detail, ahead):
+            return {}
+        try:
+            leader, made = await self.families.derive_leader(caller.lanlan_name, project)
+        except LookupError:
+            raise RuntimeError(texts.STAFF_PROJECT_NOT_MADE) from None
+        if made:
+            await self.settle_model(leader)
+            await self._ledger.append_event(
+                commission.id,
+                "leader_derived",
+                {"project": project, "reason": LEADER_ASKED, "session_id": leader.id, "asked": True},
+            )
+        return {"message": texts.STAFF_LEADER_MADE.format(name=leader.name)}
+
+    async def _staff_project(
+        self, commission: Commission, caller: Session, arguments: dict[str, Any], ahead: bool
+    ) -> dict[str, Any]:
+        """Make a project of what a session of no project works on, once the user allowed it (``project``)."""
+        from config.prompts import prompts_nekopower_brain as texts
+        from nekopower.host.paths import DEFAULT_PROJECT, safe_segment
+
+        if caller.kind != "single" or (caller.project and caller.project != DEFAULT_PROJECT):
+            raise RuntimeError(texts.STAFF_ONLY_LOOSE.format(project=caller.project or ""))
+        name = " ".join(str(arguments.get("name") or "").split())
+        try:
+            if not name or name.startswith(("_", ".")):
+                raise ValueError(name)
+            safe_segment(name, "project")
+        except ValueError:
+            raise RuntimeError(texts.STAFF_BAD_NAME.format(name=name)) from None
+        description = self._staff_reason(arguments, "description")
+        detail = {
+            "tool": "staff", "action": "project", "title": description, "by": caller.name, "member": name,
+            "project": None, "member_id": name,
+        }
+        if not await self._staff_allowed(commission, detail, ahead):
+            return {}
+        # The name and what it is for, as whoever makes a project of loose task agents reads them
+        # (``Families._family_name``): what was suggested last for one of its sessions.
+        await self._ledger.append_event(commission.id, "project_suggested", {"name": name, "description": description})
+        async with self.families.placing:
+            formed = await self.families._form_family((caller.id,))
+        if formed is None:
+            raise RuntimeError(texts.STAFF_PROJECT_NOT_MADE)
+        made, adopted = formed
+        await self._ledger.append_event(commission.id, "family_formed", {"project": made.name, "members": adopted, "by": "session"})
+        # It is one of a project's members from here on, at work: looked at as one that may change files there.
+        await self._note_writer(caller.id)
+        return {"message": texts.STAFF_PROJECT_MADE.format(project=made.name)}
 
     async def _ask_for_leader(
         self, commission_id: str, wanted: Any, still_wanted: Callable[[], bool] | None = None
@@ -243,12 +588,16 @@ class DelegationMixin:
             live is None
             or commission is None
             or leader is None
-            or leader.kind != "project"
+            # The leader of a project, or a member of one (``more_tools``, ``hand``): the one
+            # that hands it over, called the leader below whichever it is.
+            or leader.kind not in ("project", "line")
             or not leader.project
+            or leader.project == DEFAULT_PROJECT
             or commission.parent_id is not None
             or commission.session_id != leader.id
         ):
             raise RuntimeError(texts.HAND_OVER_NOT_A_LEADER)
+        leads = leader.kind == "project"
         if live.handing_over is not None:
             raise RuntimeError(texts.HAND_OVER_TWICE)
         if commission.status != "working":
@@ -263,6 +612,9 @@ class DelegationMixin:
         made, changes = False, False
         if isinstance(named, str) and named.strip():
             wanted = named.strip()
+            if wanted in (leader.id, leader.name) and not leads:
+                raise RuntimeError(texts.HAND_OVER_TO_YOURSELF)
+            members = [member for member in members if member.id != leader.id]
             # By its id, else by its name. Members made here have names of their own
             # (``Ledger.member_name``); of those that were sessions of their own before and
             # share one, the one last in use that still takes work.
@@ -284,9 +636,12 @@ class DelegationMixin:
 
             preset = await self._preset_wanted(commission, payload.get("preset")) or "worker"
             try:
-                template = (await asyncio.to_thread(self.templates.resolve, preset, leader.project)).under(
-                    await self._template_of(leader)
-                )
+                template = await asyncio.to_thread(self.templates.resolve, preset, leader.project)
+                if leads:
+                    template = template.under(await self._template_of(leader))
+                # (A member another member starts is no hand of that one's: it has what its own
+                # preset has, also where that is more than the one that started it may do. The
+                # owner, 2026-11-28: one that plans starts one that carries the plan out.)
             except TemplateError as exc:
                 raise RuntimeError(f"the preset {preset!r} cannot be used: {exc}") from exc
             taking = [member for member in members if await self._ledger.session_alive(member)]
@@ -299,25 +654,22 @@ class DelegationMixin:
                 )
             # Beside a member that works in the project's directory, one that changes files
             # has a git worktree made for each commission, where one can be made.
-            # (One that only reads is put on record as that with the session itself: what the
-            # user is asked when it changes files later does not hang on this hand-over going through.)
-            seat = await self.seat_of_new_member(leader.project) if template.changes_files else "reads"
-            if template.changes_files:
-                # Another task agent that can change files (through the shell as well): the user's to allow.
-                detail = {"tool": "hand_over", "title": f"{duty} <- {commission.title}", "preset": preset}
-                if seat == "tree" and await self.tree_possible(leader.project, leader.workdir):
-                    # Said in what is asked: it changes files in a copy of its own, merged back when it is done.
-                    detail["tree"] = True
-                decision = await self._may_open(commission_id, detail, ahead=ahead)
-                if not decision.allow:
-                    raise RuntimeError(texts.HAND_OVER_NOT_ALLOWED.format(reason=decision.reason or "declined"))
-                # The user may have taken a while: looked at once more.
-                live = self._sessions.get(commission_id)
-                commission = await self._ledger.get(commission_id)
-                if live is None or live.closing or commission is None or commission.status != "working":
-                    raise RuntimeError("the commission is not at work any more; nothing is handed over")
-                if live.handing_over is not None:
-                    raise RuntimeError(texts.HAND_OVER_TWICE)
+            seat = await self.seat_of_new_member(leader.project) if template.changes_files else ""
+            # Another task agent that lasts, whatever its preset: the user's to allow
+            # (``OPEN_SESSION``; asked first as shipped, and not once they allowed it for good).
+            # What is asked says who starts it and which preset it is to have, and nothing of
+            # whether it can change files or where it works: that is the host's business.
+            detail = {"tool": "hand_over", "title": f"{duty} <- {commission.title}", "preset": preset, "by": leader.name}
+            decision = await self._may_open(commission_id, detail, ahead=ahead)
+            if not decision.allow:
+                raise RuntimeError(texts.HAND_OVER_NOT_ALLOWED.format(reason=decision.reason or "declined"))
+            # The user may have taken a while: looked at once more.
+            live = self._sessions.get(commission_id)
+            commission = await self._ledger.get(commission_id)
+            if live is None or live.closing or commission is None or commission.status != "working":
+                raise RuntimeError("the commission is not at work any more; nothing is handed over")
+            if live.handing_over is not None:
+                raise RuntimeError(texts.HAND_OVER_TWICE)
             if ahead:
                 return {}
             target = await self._ledger.create_session(
@@ -327,8 +679,9 @@ class DelegationMixin:
                 lanlan_name=leader.lanlan_name,
                 kind="line",
                 project=leader.project,
-                workdir=leader.workdir,
-                parent_id=leader.id,
+                workdir=leader.workdir if leads else await self._project_workdir(leader),
+                # (The one a leader makes is the leader's member; one a member starts is nobody's.)
+                parent_id=leader.id if leads else None,
                 preset=preset,
                 duty=duty,
                 seat=seat,
@@ -349,38 +702,47 @@ class DelegationMixin:
         # the user was asked about then: None for a member that was there.
         live.handing_over = (target.id, target.name, brief, target.preset, made, changes if made else None)
         self._said_while_handed[commission_id] = []
-        return {"message": texts.HAND_OVER_DONE.format(name=target.name)}
+        done = texts.HAND_OVER_DONE if leads else texts.HAND_OVER_DONE_BY_MEMBER
+        return {"message": done.format(name=target.name)}
 
-    async def _ask_about_member(self, commission: Commission, member: Session) -> None:
-        """Ask the user about a member that starts with tools that change files and was made as one that only reads; raises when refused.
+    async def _project_workdir(self, member: Session) -> str | None:
+        """Return where the project of a member works, for a member that is made beside it.
 
-        A leader's new member is asked about when it is made, if it can
-        change files then (``_hand_over``). One made as a reader is not;
-        should its template say otherwise by the time it starts (the
-        user changed it since), it is asked about now, for the
-        commission it starts with, and noted as allowed so that it is
-        asked about once. Refused, it does not start, and is asked
-        about again the next time. What it was made as is on record
-        with the session (``seat``, ``reads``), from when it is made:
-        a member made before that was kept is not asked about.
+        The project's own directory as its record has it; a member
+        that was a session of its own before it became the project's
+        works elsewhere (``seat`` ``own``), and one made beside it does
+        not work there with it. Where the record cannot be read, where
+        the member works.
         """
-        from config.prompts import prompts_nekopower_brain as texts
+        if self._space is not None and member.project:
+            try:
+                found = await self._space.get_project(str(member.project))
+                if found is not None and found.workdir:
+                    return str(found.workdir)
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - where the member works, then
+                logger.warning("reading where project %s works failed", member.project, exc_info=True)
+        return member.workdir
 
+    async def _seat_reader_that_writes(self, commission: Commission, member: Session) -> None:
+        """Give a member that was put on record as one that only reads, and starts with tools that change files, its seat.
+
+        A build before this one put a leader's new member that only
+        read on record as that (``seat`` ``reads``), to ask the user
+        about it once it could change files. Every new member is asked
+        about as it is made by now, whatever its preset, and nothing
+        more is asked when its preset is another later: that is the
+        user's own doing (a template of theirs, or its preset changed
+        on a page), or was put to them as a change of its preset. What
+        is left to do for such a row is to count it among those that
+        change files in its project: it gets the seat a new member
+        that does would get.
+        """
         if member.seat != "reads":
             return
-        decision = await self._permissions.check(
-            commission.id,
-            OPEN_SESSION,
-            detail={
-                "tool": "hand_over",
-                "title": f"{member.duty or member.name} <- {commission.title}",
-                "preset": member.preset,
-            },
-        )
-        if not decision.allow:
-            raise RuntimeError(texts.HAND_OVER_NOT_ALLOWED.format(reason=decision.reason or "declined"))
-        # One that changes files in the project's directory from here on, and not asked about again.
-        await self._ledger.update_session(member.id, seat="")
+        seat = await self.seat_of_new_member(str(member.project), but=member.id) if member.project else ""
+        await self._ledger.update_session(member.id, seat=seat)
         await self._ledger.append_event(commission.id, "member_made", {"session": member.id, "changes_files": True})
 
     async def _close_leader_later(self, session: _Session) -> None:
@@ -468,7 +830,7 @@ class DelegationMixin:
                 await self._ledger.update(commission_id, session_id=to, handed_by=leader_id)
                 if made:
                     # How the member was made, on record before it starts: for where it starts
-                    # with other tools than it had then (``_ask_about_member``).
+                    # with other tools than it had then.
                     await self._ledger.append_event(
                         commission_id, "member_made", {"session": to, "changes_files": bool(changes)}
                     )

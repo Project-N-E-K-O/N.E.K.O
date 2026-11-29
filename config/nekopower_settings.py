@@ -328,6 +328,11 @@ AGENT_MERGED_TOLD = 3
 """Of how many task agents that were merged into one since it last started it
 is told, the earliest first; of the rest it finds what is on its record."""
 
+STAFFING_PER_PROJECT_DAILY = 6
+"""How many changes to who works on one project its task agents may propose to
+the user in a day (merging, retiring, another preset, a leader), allowed or
+declined: past it the next is refused without the user being asked."""
+
 STAFFING_DECLINED_COOLDOWN_SECONDS = 24 * 3600.0
 """For how long the user is not asked again about a change to who works on a
 project that they declined: a leader for it (a rule of the host or a member
@@ -853,7 +858,7 @@ the most, and the time is mostly a runtime process coming up."""
 
 TASK_AGENT_FORK_WITHHELD_TOOLS = (
     "write", "edit", "bash", "pwsh", "subagent", "capability_call", "note_lesson",
-    "message_session", "schedule_wake", "ask_session",
+    "message_session", "schedule_wake", "ask_session", "more_tools",
 )
 """The tools a session that is a copy of another is opened without. It has
 the working directory of the session it was copied from, which may be at

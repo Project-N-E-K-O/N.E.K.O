@@ -35,7 +35,7 @@ from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_ho
 
 # What every session but the leader of a project is opened without: the tool that hands a commission over.
 NOT_A_LEADER = ["hand_over", "start_team"]
-CHILD_WITHHELD = ["ask_session", "hand_over", "message_session", "schedule_wake", "start_team", "subagent"]
+CHILD_WITHHELD = ["ask_session", "hand_over", "message_session", "more_tools", "schedule_wake", "start_team", "subagent"]
 # The tool that runs commands, as the runtime offers it here.
 SHELL = "pwsh" if sys.platform == "win32" else "bash"
 

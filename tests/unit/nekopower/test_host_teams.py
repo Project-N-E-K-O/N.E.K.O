@@ -145,10 +145,11 @@ async def test_a_leader_starts_a_team_once_the_user_allowed_it_and_reports_once(
     ]
     assert (question["detail"]["count"], question["detail"]["tree"], question["detail"]["tool"]) == (2, True, "start_team")
     asked = describe_permission(question, "en")
-    assert asked.startswith("form a team for this task: 2 familiars change files at the same time")
+    assert asked.startswith("let Shop site form a team of 2 familiars for this task (")
     assert "worker: repairs the links; worker: tidies the styles" in asked
     in_chinese = describe_permission(question, "zh")
-    assert "组一支队伍：2 只使魔同时改文件" in in_chinese and "合回项目目录" in in_chinese and "猫爪" not in in_chinese
+    assert in_chinese.startswith("「Shop site」想组一支 2 只使魔的队伍来办这件事（") and "猫爪" not in in_chinese
+    assert "改文件" not in in_chinese and "副本" not in in_chinese
     assert await host.ledger.select(parent_id=receipt.commission_id) == []
 
     assert await host.answer(receipt.commission_id, "yes", choice="once")
@@ -862,7 +863,7 @@ async def test_a_member_the_user_adds_beside_one_that_works_in_the_directory_get
             assert type(refused.value) is LookupError and refused.value.args == ("Nowhere",)
 
 
-async def test_a_new_member_beside_another_is_asked_about_as_one_that_works_in_a_copy(hosts, tmp_path):
+async def test_a_new_member_beside_another_is_asked_about_like_the_first_and_works_in_a_copy(hosts, tmp_path):
     leader_llm = ScriptedLLM([*_hand_over(), *_hand_over(description="second writer")])
     members = {
         "the header": ScriptedLLM([_report("header fixed")]),
@@ -872,17 +873,22 @@ async def test_a_new_member_beside_another_is_asked_about_as_one_that_works_in_a
 
     one = await _dispatch(host, FIRST)
     first = (await wait_status(host, one.commission_id, "waiting_user")).question()
-    # The first member works in the project's directory: asked about as ever.
+    # The first member works in the project's directory. What is asked says who starts which kind
+    # of familiar for what, and nothing of where it works.
     assert "tree" not in first["detail"]
-    assert describe_permission(first, "zh").startswith("另开一只能改文件的使魔来办这件事：")
+    assert describe_permission(first, "zh").startswith("「Shop site」想召唤一只猫小弟来办这件事：")
     assert await host.answer(one.commission_id, "yes", choice="once")
     await wait_status(host, one.commission_id, "done")
 
     two = await _dispatch(host, SECOND)
     second = (await wait_status(host, two.commission_id, "waiting_user")).question()
-    assert second["detail"]["tree"] is True and second["detail"]["tool"] == "hand_over"
-    assert "在一份独立的副本里改，做完合回项目目录" in describe_permission(second, "zh")
-    assert "works in a copy of its own, merged back into the project folder" in describe_permission(second, "en")
+    # The second works in a copy of its own (below): that is the host's business, and the user is
+    # asked the same as for the first.
+    assert "tree" not in second["detail"] and second["detail"]["tool"] == "hand_over"
+    assert describe_permission(second, "zh").startswith("「Shop site」想召唤一只猫小弟来办这件事：")
+    for lang in ("zh", "en", "ja"):
+        said = describe_permission(second, lang)
+        assert "副本" not in said and "copy" not in said and "コピー" not in said, lang
     assert await host.answer(two.commission_id, "yes", choice="once")
     await wait_status(host, two.commission_id, "done")
     assert (workdir / "links.txt").exists() and len(trees.made) == 1

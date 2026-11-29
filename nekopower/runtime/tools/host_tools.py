@@ -382,4 +382,55 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
 
         tools.append(define_tool(schemas["start_team"], start_team))
 
+    groups = on_demand_groups(capabilities)
+    if groups and "more_tools" in schemas:
+
+        async def more_tools(args: dict[str, Any], call: ToolCallInfo) -> str:
+            wanted = str(args.get("tool") or "").strip()
+            if not wanted:
+                group = str(args.get("group") or "").strip()
+                if group not in groups:
+                    raise ToolError(f"no group {group!r}; the groups are: {', '.join(groups)}")
+                return group_text(group, groups[group])
+            owner = next((name for name, group in groups.items() if wanted in group["tools"]), None)
+            if owner is None:
+                raise ToolError(
+                    f"no tool {wanted!r}; call with `group` alone to read a group's tools ({', '.join(groups)})"
+                )
+            given = args.get("arguments")
+            if given is None:
+                given = {}
+            if not isinstance(given, dict):
+                raise ToolError("arguments must be an object")
+            schema = groups[owner]["tools"][wanted]
+            missing = [
+                name
+                for name in schema["parameters"].get("required", [])
+                if not str(given.get(name) if given.get(name) is not None else "").strip()
+            ]
+            if missing:
+                raise ToolError(f"{wanted} needs {', '.join(missing)}.\n{tool_text(wanted, schema)}")
+            return said(await ask_host(owner, {"tool": wanted, "arguments": dict(given)}, call), "message")
+
+        tools.append(define_tool(schemas["more_tools"], more_tools))
+
     return tools
+
+
+def on_demand_groups(capabilities: frozenset[str]) -> dict[str, dict[str, Any]]:
+    """Return the groups of ``more_tools`` a host with ``capabilities`` carries out, by name."""
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+
+    return {name: group for name, group in ON_DEMAND_GROUPS.items() if name in capabilities}
+
+
+def tool_text(name: str, schema: dict[str, Any]) -> str:
+    """Return one tool of a group as a model reads it: what it does, and what it takes."""
+    return f"{name}: {schema['description']}\n  arguments: {_compact(schema['parameters'])}"
+
+
+def group_text(name: str, group: dict[str, Any]) -> str:
+    """Return a group of ``more_tools`` as a model reads it when it asks for it: what is said of it, then its tools."""
+    lines = [f"Group {name}. {group['guidance']}", "Call one with `tool` and `arguments`:"]
+    lines.extend(tool_text(tool, schema) for tool, schema in group["tools"].items())
+    return "\n".join(lines)

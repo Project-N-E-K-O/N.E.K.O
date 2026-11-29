@@ -3889,6 +3889,8 @@ class TreeWork:
                         "tool": "start_team",
                         "title": "; ".join(members),
                         "members": members,
+                        # Who asks, as what is asked names it.
+                        "by": leader.name,
                         # The same, apart: for a page that names a preset in its own words.
                         "parts": [
                             {

@@ -1808,8 +1808,7 @@ class NekoPowerHost:
             moving = project is not None and project != here
             member_of = project if moving else here
             workdir, seat = kept.workdir, kept.seat
-            # The leader that made it, where it stays that leader's member: a member made as
-            # one that only reads is asked about by that (``_ask_about_member``).
+            # The leader that made it, where it stays that leader's member.
             made_by = None if moving else kept.parent_id
             if member_of is not None:
                 known = {item.name: item for item in await self.space.list_projects(include_archived=False)}

@@ -163,6 +163,15 @@ Each of these five is offered when its callback is there.
     did not allow task agents that write, nowhere for them to write side by
     side, too many at work) raises with the reason.
 
+``staff``  (tool ``more_tools``, the group ``staff``)
+    Payload: ``{"tool": str, "arguments": dict}``: one of the tools of the
+    group (``ON_DEMAND_GROUPS`` of ``prompts_nekopower_tools.py``) and what
+    it was called with, as the model wrote it. Result: ``{"message":
+    str}``, what the model is told came of it. What is not done (not for
+    this session, no such member, the user declined) raises with the
+    reason. A group of ``more_tools`` is offered when the callback of its
+    name is there, and the tool itself when any group is.
+
 ``budget``  (no tool)
     Asked before every model request of a run, between two steps: whether
     what the session works on may use more. Payload: ``{}``. Result:
@@ -210,6 +219,7 @@ HOST_CALLS: tuple[str, ...] = (
     *SESSION_CALLS,
     "hand_over",
     "start_team",
+    "staff",
     "budget",
     "task_control_begin",
 )
@@ -250,6 +260,7 @@ class HostCallbacks:
     session_ask: HostCallback | None = None
     hand_over: HostCallback | None = None
     start_team: HostCallback | None = None
+    staff: HostCallback | None = None
     budget: HostCallback | None = None
     execution_action: HostCallback | None = None
     native_execution_action: HostCallback | None = None

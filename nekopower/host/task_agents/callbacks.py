@@ -532,6 +532,21 @@ class CallbacksMixin:
                 except RuntimeError:
                     # Not a call that goes through, as the call itself is answered.
                     pass
+        if payload.get("tool") == "more_tools" and session_id in self._sessions:
+            # A change to who works on a project that it proposes (the group ``staff``): the
+            # user is asked now, and the call is answered by what they said.
+            commission = await self._ledger.get(session_id)
+            arguments = payload.get("arguments")
+            wanted = arguments if isinstance(arguments, dict) else {}
+            if commission is not None and commission.session_id and wanted.get("tool"):
+                try:
+                    await self._cb_staff(
+                        commission.session_id,
+                        {"tool": wanted.get("tool"), "arguments": wanted.get("arguments")},
+                        ahead=True,
+                    )
+                except RuntimeError:
+                    pass
         if payload.get("tool") == "web_search":
             commission = await self._ledger.get(session_id)
             if commission is not None and session_id in self._sessions:

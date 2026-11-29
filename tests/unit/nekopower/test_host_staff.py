@@ -33,7 +33,7 @@ from fastapi import FastAPI
 from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from config import nekopower_settings as settings
 from nekopower.host.ledger import Ledger
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from config.prompts import prompts_nekopower_sessions as words
 from tests.unit.nekopower.host_fakes import let_go, scripts_by_commission, wait_status
 from tests.unit.nekopower.test_host_role_models import (
@@ -1079,3 +1079,384 @@ async def test_the_route_merges_two_members_and_says_why_not(hosts, tmp_path):
         status, body = await post(f"{gone}/merge", {"into": stays})
         assert status == 200 and (body["session_id"], body["merged"], body["commissions"]) == (stays, gone, [])
         assert await post(f"{gone}/merge", {"into": stays}) == (400, "not_mergeable")
+
+
+# -- what a task agent proposes itself: the group ``staff`` of ``more_tools`` -----
+
+
+def _more(tool: str, **arguments: Any) -> list[Any]:
+    return [call("more_tools", {"tool": tool, "arguments": arguments}), finish("tool_calls")]
+
+
+END = [say("that is all"), finish("stop")]
+
+
+def _tool_results(request: list[dict[str, Any]]) -> str:
+    return "\n".join(str(message["content"]) for message in request if message.get("role") == "tool")
+
+
+class _Picks:
+    """Scripts by what a session may do: one for those without the tools that write, one for the others; the specs are kept."""
+
+    def __init__(self, reader: Any, writer: Any) -> None:
+        self.reader, self.writer, self.specs = reader, writer, []
+
+    def __call__(self, spec: Any) -> Any:
+        self.specs.append(spec)
+        return self.reader if "write" in spec.disabled_tools else self.writer
+
+
+async def _planned(hosts: list[Any], tmp_path: Path, planner: Any, worker: Any = None) -> tuple[Any, str, _Picks]:
+    """A host with the project "Shop site" whose one member is a planner: it reads, and changes nothing."""
+    picks = _Picks(planner, worker if worker is not None else ScriptedLLM([_report("cart fixed")]))
+    host = _host(hosts, tmp_path, picks, None)
+    workdir = tmp_path / "shop"
+    workdir.mkdir()
+    member = (await host.open_session("Lan", "Shop site", preset="planner", workdir=str(workdir)))["session_id"]
+    return host, member, picks
+
+
+async def _send(host: Any, text: str) -> Any:
+    receipt = await host.dispatch(text, lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    return receipt
+
+
+async def test_a_session_reads_what_the_tools_of_a_group_take_when_it_asks_and_not_before(hosts, tmp_path):
+    from config.prompts.prompts_nekopower_tools import NEKOPOWER_TOOL_SCHEMAS, ON_DEMAND_GROUPS
+    from utils.tokenize import count_tokens
+
+    turns = [
+        [call("more_tools", {"group": "staff"}), finish("tool_calls")],
+        [call("more_tools", {"group": "nothing"}), finish("tool_calls")],
+        [call("more_tools", {"tool": "vanish", "arguments": {}}), finish("tool_calls")],
+        [call("more_tools", {"tool": "retire", "arguments": {"member": "Shop site/worker"}}), finish("tool_calls")],
+        _report("looked"),
+    ]
+    llm = ScriptedLLM(turns)
+    host, _member, picks = await _planned(hosts, tmp_path, llm)
+    receipt = await _send(host, "look at how the Shop site is staffed")
+    await wait_status(host, receipt.commission_id, "done")
+
+    # Every request carries one definition, which names the group in a line. Measured: 126.
+    import json
+
+    definition = NEKOPOWER_TOOL_SCHEMAS["more_tools"]
+    assert count_tokens(json.dumps(definition, ensure_ascii=False)) <= 128
+    assert "more_tools" not in picks.specs[0].disabled_tools and "- staff:" in definition["description"]
+    assert set(ON_DEMAND_GROUPS) == {"staff"}
+    assert set(ON_DEMAND_GROUPS["staff"]["tools"]) == {"hand", "merge", "retire", "duty", "leader", "project"}
+    # Asked for, the group is read whole: what is said of it, and each tool with what it takes. Measured: 1062.
+    read = _tool_results(llm.requests[1])
+    assert read.startswith("Group staff. ") and "retire: Have a member of your project" in read
+    assert '"required":["member","reason"]' in read
+    assert count_tokens(read) <= 1070
+    # What is no group and no tool is said so, and so is what a tool is called without.
+    said = _tool_results(llm.requests[-1])
+    assert "no group 'nothing'; the groups are: staff" in said
+    assert "no tool 'vanish'" in said
+    assert "retire needs reason." in said and "retire: Have a member" in said
+
+
+async def test_a_member_that_plans_hands_its_commission_to_a_new_one_that_carries_it_out(hosts, tmp_path):
+    from nekopower.host.reports import describe_permission
+
+    planner = ScriptedLLM(
+        [
+            _more("hand", description="Carries the plan out", brief="Plan: change cart.js, then run the tests."),
+            END,
+            _more("hand", to="Shop site/worker", description="d", brief="Same again for the footer."),
+            END,
+        ]
+    )
+    worker = ScriptedLLM([_report("cart fixed"), _report("footer fixed")])
+    host, member, picks = await _planned(hosts, tmp_path, planner, worker)
+
+    receipt = await _send(host, "plan and fix the cart of the Shop site")
+    waiting = await wait_status(host, receipt.commission_id, "waiting_user")
+    question = waiting.question()
+    # Asked as for any new task agent that lasts: who starts it, which kind it is to be, for what.
+    assert (question["category"], question["options"]) == ("open_session", ["always", "session", "once", "deny"])
+    assert question["detail"] == {
+        "tool": "hand_over", "title": "Carries the plan out <- plan and fix the cart of the Shop site",
+        "preset": "worker", "by": "Shop site",
+    }
+    assert describe_permission(question, "zh").startswith("「Shop site」想召唤一只猫小弟来办这件事")
+    assert await host.answer(receipt.commission_id, "yes", choice="once")
+    done = await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+
+    made = await host.ledger.get_session(done.session_id)
+    # Another member, and no hand of the one that started it: it has what its own preset has.
+    assert (made.kind, made.preset, made.parent_id, made.id != member) == ("line", "worker", None, True)
+    assert done.handed_by == member and done.result_summary == "cart fixed"
+    opened = picks.specs[-1]
+    assert opened.session_id == made.id and not {"write", "edit", "pwsh", "bash"} & set(opened.disabled_tools) - {"bash"}
+    assert "Plan: change cart.js" in _said_in(worker.requests[0])
+    # The one that handed it over is free, and is no leader for having done so.
+    assert (await host.ledger.get_session(member)).kind == "line" and host.task_agents._held_by == {}
+
+    # To a member that is there, nobody is asked.
+    second = await _send(host, "plan and fix the footer of the Shop site")
+    again = await wait_status(host, second.commission_id, "done")
+    assert (again.session_id, again.result_summary) == (made.id, "footer fixed")
+    assert [event for event in await host.ledger.events(second.commission_id) if event.type == "status"
+            and event.payload.get("to") == "waiting_user"] == []
+
+
+def _said_in(request: list[dict[str, Any]]) -> str:
+    return "\n".join(str(message["content"]) for message in request if message.get("role") == "user")
+
+
+async def test_a_member_does_not_hand_a_commission_to_itself_and_a_session_of_no_project_hands_none_over(hosts, tmp_path):
+    planner = ScriptedLLM([_more("hand", to="Shop site", description="d", brief="b"), _report("kept")])
+    host, _member, _picks = await _planned(hosts, tmp_path, planner)
+    receipt = await _send(host, "plan the cart of the Shop site")
+    await wait_status(host, receipt.commission_id, "done")
+    assert "the commission is yours already" in _tool_results(planner.requests[-1])
+
+    loose = ScriptedLLM([_more("hand", description="d", brief="b"), _report("kept")])
+    other = _host(hosts, tmp_path / "other", lambda spec: loose, None)
+    receipt = await other.dispatch("what is the weather tomorrow", lanlan_name="Lan", lang="en")
+    await other.brain.settle()
+    await wait_status(other, receipt.commission_id, "done")
+    assert "only the lead or a member of a project hands a commission over" in _tool_results(loose.requests[-1])
+
+
+async def _staffed(hosts: list[Any], tmp_path: Path, turns: list[Any]) -> tuple[Any, str, str, ScriptedLLM]:
+    """A host with the project "Shop site" and two members; the first is at a commission, with ``turns`` to take."""
+    llm = ScriptedLLM(turns)
+    host, stays, gone = await _two_members(hosts, tmp_path, {"the cart": llm})
+    return host, stays, gone, llm
+
+
+async def _proposed(host: Any, session_id: str) -> tuple[Any, dict[str, Any]]:
+    commission = await _file(host, session_id, "fix the cart")
+    waiting = await wait_status(host, commission.id, "waiting_user")
+    return commission, waiting.question()
+
+
+async def test_a_member_proposes_a_merge_and_the_user_is_asked_each_time(hosts, tmp_path):
+    from nekopower.host.reports import describe_permission
+
+    host, stays, gone, llm = await _staffed(
+        hosts, tmp_path, [_more("merge", member="Shop site/general", reason="its pages are part of the cart now"), _report("merged")]
+    )
+    name = (await host.ledger.get_session(gone)).name
+    assert name == "Shop site/general"
+    commission, question = await _proposed(host, stays)
+
+    # Nothing allows it for good: this once, or not.
+    assert (question["category"], question["options"]) == ("staffing", ["once", "deny"])
+    assert question["detail"] == {
+        "tool": "staff", "action": "merge", "title": "its pages are part of the cart now", "by": "Shop site",
+        "member": name, "into": "Shop site", "project": "Shop site", "member_id": gone, "into_id": stays,
+    }
+    assert describe_permission(question, "zh").startswith("「Shop site」提议把「Shop site/general」并进「Shop site」")
+    assert describe_permission(question, "en").startswith("merge Shop site/general into Shop site")
+    assert (await host.ledger.agent_of(gone)).id == gone
+    assert await host.answer(commission.id, "yes", choice="once")
+    await wait_status(host, commission.id, "done")
+    await let_go(host)
+
+    assert (await host.ledger.agent_of(gone)).id == stays
+    told = _tool_results(llm.requests[-1])
+    assert f"Merged: {name} is no task agent of its own any more." in told and "Fixes the pages" in told
+    assert await _staffing(host, commission.id) == [
+        {"action": "merge", "project": "Shop site", "member": gone, "by": "session", "outcome": "allowed"}
+    ]
+    # It asked for it and was told with the answer: not told again with its next commission.
+    assert await host.ledger.merged_since(stays) == []
+    assert (await host.resume(stays))["events"][0]["detail"]["by"] == "session"
+
+
+async def test_declined_nothing_is_changed_and_the_same_is_not_put_to_the_user_again_that_day(hosts, tmp_path):
+    turns = [
+        _more("retire", member="Shop site/general", reason="it has nothing to do"),
+        _more("retire", member="Shop site/general", reason="really nothing"),
+        _report("went on"),
+    ]
+    host, stays, gone, llm = await _staffed(hosts, tmp_path, turns)
+    commission, question = await _proposed(host, stays)
+    assert (question["category"], question["detail"]["action"], question["detail"]["member_id"]) == ("staffing", "retire", gone)
+    assert await host.answer(commission.id, "no", choice="deny")
+    await wait_status(host, commission.id, "done")
+    await let_go(host)
+
+    assert (await host.ledger.agent_of(gone)).dismissed_at is None
+    said = _tool_results(llm.requests[-1])
+    assert "the user did not allow it" in said and "the user declined this lately" in said
+    # Asked once: the second was refused with nobody asked.
+    asked = [event for event in await host.ledger.events(commission.id) if event.type == "status" and event.payload.get("to") == "waiting_user"]
+    assert len(asked) == 1
+    assert [item["outcome"] for item in await _staffing(host, commission.id)] == ["declined"]
+
+
+async def test_a_member_retires_another_once_the_user_allowed_it_and_not_one_that_has_work(hosts, tmp_path):
+    turns = [_more("retire", member="Shop site/general", reason="its area is gone"), _report("done")]
+    host, stays, gone, llm = await _staffed(hosts, tmp_path, turns)
+    commission, question = await _proposed(host, stays)
+    assert question["detail"]["action"] == "retire"
+    assert await host.answer(commission.id, "yes", choice="once")
+    await wait_status(host, commission.id, "done")
+    await let_go(host)
+    agent = await host.ledger.agent_of(gone)
+    assert agent.dismissed_at is not None
+    assert "takes no more work from here on" in _tool_results(llm.requests[-1])
+    assert [item["session_id"] for item in (await host.library(project="Shop site"))["familiars"]] == [gone]
+    assert (await host.resume(gone))["events"][0]["detail"]["by"] == "session"
+
+
+async def test_what_cannot_be_done_is_said_without_the_user_being_asked(hosts, tmp_path):
+    turns = [
+        _more("retire", member="Shop site", reason="r"),
+        _more("retire", member="nobody", reason="r"),
+        _more("merge", member="Shop site/general", into="Shop site/general", reason="r"),
+        _more("duty", member="Shop site/general", preset="lead", reason="r"),
+        _more("project", name="Another", description="d"),
+        _more("retire", member="Shop site/general", reason="r"),
+        _report("nothing changed"),
+    ]
+    host, stays, gone, llm = await _staffed(hosts, tmp_path, turns)
+    # The other member has something under way: it is not one to retire, and nobody is asked whether.
+    busy = await _job(host.ledger, await host.ledger.get_session(gone), "wait for the pages", status="queued")
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "done")
+    said = _tool_results(llm.requests[-1])
+    assert "retire is not for yourself" in said
+    assert "no member of this project is called 'nobody'; its members are: Shop site/general" in said
+    assert "cannot be merged so" in said
+    assert "the preset 'lead' cannot be given" in said
+    assert "only a session that belongs to no project makes one of its work" in said
+    assert "has a commission it began and has not finished" in said
+    assert [event for event in await host.ledger.events(commission.id) if event.type == "status"
+            and event.payload.get("to") == "waiting_user"] == []
+    assert await _staffing(host, commission.id) == []
+    assert (await host.ledger.get(busy.id)).session_id == gone
+
+
+async def test_a_member_proposes_another_preset_for_itself_and_is_one_from_its_next_start(hosts, tmp_path):
+    planner = ScriptedLLM([_more("duty", preset="general", reason="the plan is made; it is to be carried out"), _report("planned")])
+    worker = ScriptedLLM([_report("cart fixed")])
+    host, member, picks = await _planned(hosts, tmp_path, planner, worker)
+    receipt = await _send(host, "plan the cart of the Shop site")
+    question = (await wait_status(host, receipt.commission_id, "waiting_user")).question()
+    # A change of its preset, put as that: asked once, and not again as another task agent that changes files.
+    assert (question["category"], question["options"]) == ("staffing", ["once", "deny"])
+    assert (question["detail"]["action"], question["detail"]["preset"], question["detail"]["member_id"]) == ("duty", "general", member)
+    assert await host.answer(receipt.commission_id, "yes", choice="once")
+    await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    assert (await host.ledger.get_session(member)).preset == "general"
+    assert "is a general from its next start" in _tool_results(planner.requests[-1])
+    asked = [event for event in await host.ledger.events(receipt.commission_id) if event.type == "status" and event.payload.get("to") == "waiting_user"]
+    assert len(asked) == 1
+    # From its next start it has the tools that write.
+    second = await _send(host, "fix the cart of the Shop site")
+    await wait_status(host, second.commission_id, "done")
+    assert picks.specs[-1].session_id == member and "write" not in picks.specs[-1].disabled_tools
+
+
+async def test_a_member_asks_for_a_leader_and_a_no_holds_for_the_rule_as_well(hosts, tmp_path):
+    host, stays, _gone, llm = await _staffed(
+        hosts, tmp_path, [_more("leader", reason="three of us and the work overlaps"), _report("asked")]
+    )
+    commission, question = await _proposed(host, stays)
+    assert (question["category"], question["detail"]["action"], question["detail"]["reason"]) == ("staffing", "leader", "asked")
+    assert await host.answer(commission.id, "no", choice="deny")
+    await wait_status(host, commission.id, "done")
+    await let_go(host)
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+    # Declined for the project: no rule asks about one either, for a while.
+    assert not await host.task_agents.families.may_ask_for_leader("Lan", "Shop site")
+
+    # Allowed (another host, another project of the name): the project gets its leader.
+    (tmp_path / "second").mkdir()
+    other, stays2, _gone2, llm2 = await _staffed(
+        hosts, tmp_path / "second", [_more("leader", reason="the work overlaps"), _report("led")]
+    )
+    commission2, _question2 = await _proposed(other, stays2)
+    assert await other.answer(commission2.id, "yes", choice="once")
+    await wait_status(other, commission2.id, "done")
+    leader = await other.ledger.lead_session("Lan", "Shop site")
+    assert leader is not None and leader.kind == "project"
+    derived = [e.payload for e in await other.ledger.events(commission2.id) if e.type == "leader_derived"]
+    assert derived == [{"project": "Shop site", "reason": "asked", "session_id": leader.id, "asked": True}]
+    # The one that asked goes on as a member, with the commission it is at.
+    assert (await other.ledger.get_session(stays2)).kind == "line" and (await other.ledger.get(commission2.id)).session_id == stays2
+    assert "The project has a lead now" in _tool_results(llm2.requests[-1])
+
+
+async def test_a_session_of_no_project_makes_a_project_of_its_work_once_the_user_allowed_it(hosts, tmp_path):
+    llm = ScriptedLLM([_more("project", name="Weekly report", description="The sales report, every week"), _report("report written")])
+    host = _host(hosts, tmp_path, lambda spec: llm, None)
+    receipt = await host.dispatch("write the weekly sales report", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    question = (await wait_status(host, receipt.commission_id, "waiting_user")).question()
+    assert (question["category"], question["options"]) == ("staffing", ["once", "deny"])
+    assert (question["detail"]["action"], question["detail"]["member"], question["detail"]["title"]) == (
+        "project", "Weekly report", "The sales report, every week",
+    )
+    assert await host.answer(receipt.commission_id, "yes", choice="once")
+    done = await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+
+    session = await host.ledger.get_session(done.session_id)
+    assert (session.kind, session.project, done.project) == ("line", "Weekly report", "Weekly report")
+    assert [item.name for item in await host.space.list_projects()] == ["Weekly report"]
+    assert "The project Weekly report is made" in _tool_results(llm.requests[-1])
+    formed = [e.payload for e in await host.ledger.events(receipt.commission_id) if e.type == "family_formed"]
+    assert formed == [{"project": "Weekly report", "members": [session.id], "by": "session"}]
+
+
+async def test_as_many_are_proposed_for_a_project_in_a_day_as_may_be_and_no_more(hosts, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "STAFFING_PER_PROJECT_DAILY", 1)
+    turns = [
+        _more("retire", member="Shop site/general", reason="r"),
+        _more("leader", reason="r"),
+        _report("went on"),
+    ]
+    host, stays, _gone, llm = await _staffed(hosts, tmp_path, turns)
+    commission, _question = await _proposed(host, stays)
+    assert await host.answer(commission.id, "no", choice="deny")
+    await wait_status(host, commission.id, "done")
+    assert "as many changes to who works on this project were proposed today as may be (1)" in _tool_results(llm.requests[-1])
+    assert len(await _staffing(host, commission.id)) == 1
+
+
+async def test_asked_ahead_of_the_call_the_call_is_answered_by_what_the_user_said(hosts, tmp_path):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, stays, gone, _llm = await _staffed(hosts, tmp_path, [[wait, *_report("done")]])
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "working")
+    arguments = {"tool": "retire", "arguments": {"member": "Shop site/general", "reason": "its area is gone"}}
+
+    # A runtime that gives a call little time asks first (``_rule_on_host_tool``): the user is asked now.
+    ruling = asyncio.ensure_future(host.task_agents._rule_on_host_tool(commission.id, {"tool": "more_tools", "arguments": arguments}))
+    await wait_status(host, commission.id, "waiting_user")
+    assert await host.answer(commission.id, "yes", choice="once")
+    assert (await ruling)["allow"] is True
+    # Nothing is changed by asking; the call that follows is, and asks nobody again.
+    assert (await host.ledger.agent_of(gone)).dismissed_at is None
+    answered = await host.task_agents._cb_staff(stays, arguments)
+    assert "takes no more work from here on" in answered["message"]
+    assert (await host.ledger.agent_of(gone)).dismissed_at is not None
+    asked = [event for event in await host.ledger.events(commission.id) if event.type == "status" and event.payload.get("to") == "waiting_user"]
+    assert len(asked) == 1 and len(await _staffing(host, commission.id)) == 1
+    release.set()
+    await wait_status(host, commission.id, "done")
+
+
+async def test_a_task_agent_another_one_started_and_a_copy_propose_nothing(hosts, tmp_path):
+    from config.nekopower_settings import TASK_AGENT_FORK_WITHHELD_TOOLS
+    from nekopower.host.task_agents.types import _CHILD_DISABLED_TOOLS
+
+    assert "more_tools" in _CHILD_DISABLED_TOOLS and "more_tools" in TASK_AGENT_FORK_WITHHELD_TOOLS
+    host, stays, _gone, _llm = await _staffed(hosts, tmp_path, [_report("done")])
+    # Called for a session that is at nothing, or by one that is no task agent's own: refused.
+    with pytest.raises(RuntimeError):
+        await host.task_agents._cb_staff(stays, {"tool": "retire", "arguments": {"member": "Shop site/general", "reason": "r"}})
