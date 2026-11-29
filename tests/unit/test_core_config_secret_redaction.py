@@ -1195,6 +1195,59 @@ def test_a_saved_asr_key_cannot_follow_a_new_url_with_the_switch_off(
     assert saved["enableCustomApi"] is True
 
 
+_ASR_FREE_CORE = {"coreApi": "free", "assistApi": "free", "coreApiKey": "free-access"}
+
+
+def _save(core_config_router, fields):
+    return asyncio.run(core_config_router.update_core_config(_FakeRequest(fields)))
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize(("url", "saved"), [("192.168.1.5:8081", False), ("http://lan-box:8081", True)])
+def test_turning_the_switch_on_checks_a_slot_saved_while_it_was_off(
+    config_manager, core_config_router, url, saved
+):
+    # A half-filled slot may be stored with the switch off; a later save that
+    # only turns the switch on must not start it unchecked.
+    _write_core_config(config_manager, {**_ASR_FREE_CORE, "enableCustomApi": False})
+    assert _save(core_config_router, {
+        "enableCustomApi": False, "asrModelProvider": "custom", "asrModelUrl": url, "asrModelApiKey": "",
+    })["success"] is True
+    result = _save(core_config_router, {"enableCustomApi": True})
+    assert result["success"] is saved, result
+    assert config_manager.load_json_config("core_config.json", {})["enableCustomApi"] is saved
+
+
+@pytest.mark.unit
+def test_an_unrelated_save_with_the_switch_already_on_is_not_blocked_by_the_slot(
+    config_manager, core_config_router
+):
+    # Only turning the switch on re-checks a stored slot: a client that never
+    # sends the slot fields must still save its own settings.
+    _write_core_config(config_manager, {
+        **_ASR_FREE_CORE, "enableCustomApi": True, "asrModelProvider": "custom", "asrModelUrl": "lan-box:8081",
+    })
+    assert _save(core_config_router, {"enableCustomApi": True, "disableTts": True})["success"] is True
+
+
+@pytest.mark.unit
+def test_a_half_filled_draft_with_its_key_saves_again_until_the_url_changes(
+    config_manager, core_config_router
+):
+    # The key stays with the address it was saved for: an unchanged address,
+    # even one the slot could not use yet, moves it nowhere.
+    _write_core_config(config_manager, {**_ASR_FREE_CORE, "enableCustomApi": False})
+    draft = {"enableCustomApi": False, "asrModelProvider": "custom", "asrModelUrl": "lan-box:8081"}
+    assert _save(core_config_router, {**draft, "asrModelApiKey": "draft-key"})["success"] is True
+    masked = {**draft, "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL}
+    assert _save(core_config_router, masked)["success"] is True
+    assert config_manager.load_json_config("core_config.json", {})["asrModelApiKey"] == "draft-key"
+
+    moved = _save(core_config_router, {**masked, "asrModelUrl": "lan-box:9090"})
+    assert moved["success"] is False
+    assert config_manager.load_json_config("core_config.json", {})["asrModelUrl"] == "lan-box:8081"
+
+
 @pytest.mark.unit
 @pytest.mark.parametrize("fields", [
     {"asrModelProvider": "follow_core"},

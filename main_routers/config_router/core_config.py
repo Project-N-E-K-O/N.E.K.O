@@ -870,7 +870,22 @@ async def update_core_config(request: Request):
         _asr_fields = (
             "asrModelProvider", "asrModelTransport", "asrModelUrl", "asrModelId", "asrModelApiKey"
         )
-        if any(field in data for field in _asr_fields):
+        from utils.config_manager import _as_bool
+
+        # With the master switch off the slot does not run, and the page
+        # hides its card: a half-filled selection must not block turning the
+        # switch off. Whenever the slot will run after this save it is checked,
+        # and the key check below applies either way.
+        asr_slot_can_run = _as_bool(
+            data["enableCustomApi"] if "enableCustomApi" in data
+            else core_cfg.get("enableCustomApi", False)
+        )
+        # Turning the switch on starts a slot saved while it was off, so it is
+        # checked even when this save sends none of the slot's fields.
+        asr_switch_turned_on = asr_slot_can_run and not _as_bool(
+            existing_core_cfg.get("enableCustomApi", False)
+        )
+        if any(field in data for field in _asr_fields) or asr_switch_turned_on:
             from main_logic.asr_client.slot import (
                 ASR_SLOT_CUSTOM,
                 saved_custom_asr_key_may_go_to,
@@ -881,16 +896,6 @@ async def update_core_config(request: Request):
             asr_candidate = {**core_cfg, **{
                 field: data[field] for field in _asr_fields[:-1] if field in data
             }}
-            from utils.config_manager import _as_bool
-
-            # With the master switch off the slot does not run, and the page
-            # hides its card: a half-filled selection must not block turning
-            # the switch off. Saving with the switch on checks it again, and
-            # the key check below applies either way.
-            asr_slot_can_run = _as_bool(
-                data["enableCustomApi"] if "enableCustomApi" in data
-                else core_cfg.get("enableCustomApi", False)
-            )
             asr_error = validate_asr_slot_fields(
                 asr_candidate.get("asrModelProvider"),
                 asr_candidate.get("asrModelTransport"),
@@ -914,6 +919,9 @@ async def update_core_config(request: Request):
             if (
                 asr_key_retained
                 and new_asr_vendor == ASR_SLOT_CUSTOM
+                # An unchanged address keeps the key where it was, even a
+                # half-filled one saved with the master switch off.
+                and asr_candidate.get("asrModelUrl") != core_cfg.get("asrModelUrl")
                 and not saved_custom_asr_key_may_go_to(
                     core_cfg.get("asrModelUrl"), asr_candidate.get("asrModelUrl"),
                 )
