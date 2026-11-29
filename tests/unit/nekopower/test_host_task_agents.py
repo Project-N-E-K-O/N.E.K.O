@@ -770,11 +770,14 @@ async def test_an_answer_held_by_a_closing_session_survives_its_runtime_going_aw
     session.run_ended = False
     assert await host.answer(receipt.commission_id, "the photos are in D:/Camera") is True
     assert session.held_answer == "the photos are in D:/Camera"
-    # Drop the old session from the in-process runtime without emitting its
-    # "closed" event, matching a runtime process exiting before answering the
-    # close: the session is already gone from the runtime when the host sees
-    # PROCESS_EXITED_ERROR, so no stray "closed" can race with the resumed
-    # session spawned to deliver the held answer.
+    # The host asked for the close (a stop, say; an idle runtime closes with
+    # an ordinary closed event instead) and the runtime process went away
+    # before answering. Mark the host session as closing first (matching
+    # _close_session), then drop the old session from the in-process runtime
+    # without emitting its "closed" event so it is already gone when the host
+    # sees PROCESS_EXITED_ERROR and cannot race with the resumed session
+    # spawned to deliver held_answer.
+    session.closing = True
     runtime = host.task_agents._runtime
     runtime.core._sessions[receipt.commission_id]._emit_sink = lambda _event: None
     await runtime.close(receipt.commission_id)
@@ -783,10 +786,6 @@ async def test_an_answer_held_by_a_closing_session_survives_its_runtime_going_aw
     assert receipt.commission_id in host.task_agents._sessions
     assert session.held_answer == "the photos are in D:/Camera"
 
-    # The host asked for the close (a stop, say; an idle runtime closes with
-    # an ordinary closed event instead) and the process went away before
-    # answering.
-    session.closing = True
     await host.task_agents._handle(
         {"type": "ended", "session_id": receipt.commission_id, "reason": "error", "error": PROCESS_EXITED_ERROR}
     )
