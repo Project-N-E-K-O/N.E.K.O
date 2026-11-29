@@ -518,6 +518,9 @@ class TaskAgentManager(
         self._staff_asking: dict[tuple[str, str], int] = {}
         # The same of one commission, by what is proposed: the same kind is put once for it.
         self._staff_proposing: set[tuple[str, str]] = set()
+        # Held while those two and what is on record are looked at, and while one that was
+        # answered is put on record and taken out of them: counted as one or the other, always.
+        self._staff_counting = asyncio.Lock()
         # By commission: whose project the user is being asked about a leader for (character, project).
         self._leader_asks: dict[str, tuple[str, str]] = {}
         self._starting: set[asyncio.Task[Any]] = set()

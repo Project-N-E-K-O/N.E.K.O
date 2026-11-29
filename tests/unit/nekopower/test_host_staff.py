@@ -1367,7 +1367,7 @@ async def test_a_merge_whose_request_is_given_up_is_gone_through_to_the_end(host
     assert done.session_id == stays
 
 
-async def test_a_merge_under_way_is_gone_through_before_the_host_closes_its_ledger(hosts, tmp_path):
+async def test_a_merge_under_way_is_gone_through_before_the_host_closes_its_ledger(hosts, tmp_path, monkeypatch):
     host, stays, gone = await _two_members(hosts, tmp_path, {})
     agents = host.task_agents
     written = asyncio.Event()
@@ -1381,11 +1381,15 @@ async def test_a_merge_under_way_is_gone_through_before_the_host_closes_its_ledg
         return merged
 
     host.ledger.merge_agents = slow  # type: ignore[method-assign]
+    # (As long as a start is waited for is a moment here: a merge is waited for longer than that.)
+    from nekopower.host import task_agents as task_agents_facade
+
+    monkeypatch.setattr(task_agents_facade, "_SHUTDOWN_START_WAIT_SECONDS", 0.05)
     asked = asyncio.ensure_future(host.merge(gone, stays))
     await written.wait()
     closing = asyncio.ensure_future(agents.shutdown())
     # It is waited for, however long it takes, and not cancelled.
-    await asyncio.sleep(0.3)
+    await asyncio.sleep(0.5)
     assert not closing.done() and not asked.done() and len(agents._merges) == 1
     go_on.set()
     await closing
@@ -1879,6 +1883,32 @@ async def test_a_leader_made_and_dismissed_while_a_member_asked_for_one_is_not_m
     assert [e.payload for e in await host.ledger.events(commission.id) if e.type == "leader_derived"] == []
 
 
+async def test_a_leader_made_and_dismissed_as_the_one_a_member_asked_for_is_made_is_not_made_anew(hosts, tmp_path, monkeypatch):
+    host, stays, _gone, llm = await _staffed(hosts, tmp_path, [_more("leader", reason="too much comes in"), _report("went on")])
+    commission, _question = await _proposed(host, stays)
+    families = host.task_agents.families
+    projects, raced = families._projects, []
+
+    async def meanwhile():
+        known = await projects()
+        if not raced:
+            # They said yes, and make a leader and dismiss it before the one asked for is made
+            # (the project is looked up first, with nothing held).
+            raced.append(True)
+            made = await host.ledger.project_session("Lan", "Shop site")
+            await host.dismiss(made[0].id)
+        return known
+
+    assert await host.answer(commission.id, "yes", choice="once")
+    monkeypatch.setattr(families, "_projects", meanwhile)
+    await wait_status(host, commission.id, "done")
+    await let_go(host)
+    assert raced == [True]
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+    assert "is not asked again so soon" in _tool_results(llm.requests[-1])
+    assert [e.payload for e in await host.ledger.events(commission.id) if e.type == "leader_derived"] == []
+
+
 async def test_a_session_of_no_project_makes_a_project_of_its_work_once_the_user_allowed_it(hosts, tmp_path):
     llm = ScriptedLLM([_more("project", name="Weekly report", description="The sales report, every week"), _report("report written")])
     host = _host(hosts, tmp_path, lambda spec: llm, None)
@@ -1968,6 +1998,41 @@ async def test_a_member_a_commission_is_on_its_way_to_is_not_retired_by_the_user
     await wait_status(host, commission.id, "done")
 
 
+@pytest.mark.parametrize("how", ["dismissed", "merged"])
+async def test_a_member_dismissed_or_merged_as_a_commission_is_handed_to_it_is_not_handed_it(hosts, tmp_path, monkeypatch, how):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, stays, gone, _llm = await _staffed(hosts, tmp_path, [[wait, *_report("done")]])
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "working")
+    agents = host.task_agents
+    alive, looked = host.ledger.session_alive, []
+
+    async def stale(session, *args, **kwargs):
+        answer = await alive(session, *args, **kwargs)
+        if session is not None and session.id == gone and not looked:
+            # Found to take work, and gone a moment later: before anything says a commission
+            # is on its way to it.
+            looked.append(answer)
+            if how == "dismissed":
+                await host.dismiss(gone)
+            else:
+                await host.merge(gone, stays)
+        return answer
+
+    monkeypatch.setattr(host.ledger, "session_alive", stale)
+    with pytest.raises(RuntimeError, match="takes no more work"):
+        await agents._cb_hand_over(stays, {"to": "Shop site/general", "description": "d", "brief": "the footer"})
+    assert looked == [True]
+    # Nothing is marked as handed over, and nothing says a commission is on its way to it.
+    assert agents._sessions[commission.id].handing_over is None and not agents.on_its_way_to(gone)
+    release.set()
+    assert (await wait_status(host, commission.id, "done")).session_id == stays
+
+
 async def test_what_the_user_is_being_asked_about_counts_towards_how_many_are_proposed_in_a_day(hosts, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "STAFFING_PER_PROJECT_DAILY", 1)
     host, stays, _gone, llm = await _staffed(
@@ -1981,6 +2046,96 @@ async def test_what_the_user_is_being_asked_about_counts_towards_how_many_are_pr
     assert "as many changes to who works on this project were proposed today as may be (1)" in _tool_results(llm.requests[-1])
     assert await _staffing(host, commission.id) == []
     assert host.task_agents._staff_asking == {("Lan", "Shop site"): 1}
+
+
+async def test_one_answered_and_not_on_record_yet_counts_towards_how_many_are_proposed_in_a_day(hosts, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "STAFFING_PER_PROJECT_DAILY", 1)
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, stays, _gone, _llm = await _staffed(hosts, tmp_path, [[wait, *_report("done")]])
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "working")
+    agents = host.task_agents
+    arguments = {"tool": "retire", "arguments": {"member": "Shop site/general", "reason": "its area is gone"}}
+    proposed = asyncio.ensure_future(agents._cb_staff(stays, arguments))
+    await wait_status(host, commission.id, "waiting_user")
+
+    # What the user says is put on record a moment after they said it.
+    writing, written = asyncio.Event(), asyncio.Event()
+    append_event = host.ledger.append_event
+
+    async def slow(commission_id, kind, *args, **kwargs):
+        if kind == "staffing":
+            writing.set()
+            await written.wait()
+        return await append_event(commission_id, kind, *args, **kwargs)
+
+    monkeypatch.setattr(host.ledger, "append_event", slow)
+    assert await host.answer(commission.id, "no", choice="deny")
+    await asyncio.wait_for(writing.wait(), 10)
+    # Answered, and not on record yet: counted as asked about still, and another commission of
+    # the project that proposes this moment waits for the record and is counted against it.
+    assert agents._staff_asking == {("Lan", "Shop site"): 1}
+    other, _ = await host.ledger.create(
+        lanlan_name="Lan", title="fix the footer", dispatch_text="fix the footer", source="dispatch",
+        route="task_agent", project="Shop site", lang="en",
+    )
+    second = asyncio.ensure_future(agents._may_staff(other, {"action": "leader", "project": "Shop site"}))
+    await asyncio.sleep(0.05)
+    assert not second.done()
+    written.set()
+    with pytest.raises(RuntimeError, match=r"as may be \(1\)"):
+        await asyncio.wait_for(second, 10)
+    with pytest.raises(RuntimeError):
+        await proposed
+    assert await _staffing(host, other.id) == [] and len(await _staffing(host, commission.id)) == 1
+    assert agents._staff_asking == {} and agents._staff_proposing == set()
+    release.set()
+    await wait_status(host, commission.id, "done")
+
+
+async def test_the_same_kind_proposed_again_while_the_first_is_put_on_record_is_put_to_the_user_once(hosts, tmp_path, monkeypatch):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, stays, gone, _llm = await _staffed(hosts, tmp_path, [[wait, *_report("done")]])
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "working")
+    agents = host.task_agents
+    arguments = {"tool": "retire", "arguments": {"member": "Shop site/general", "reason": "its area is gone"}}
+    first = asyncio.ensure_future(agents._cb_staff(stays, arguments))
+    await wait_status(host, commission.id, "waiting_user")
+
+    writing, written = asyncio.Event(), asyncio.Event()
+    append_event = host.ledger.append_event
+
+    async def slow(commission_id, kind, *args, **kwargs):
+        if kind == "staffing":
+            writing.set()
+            await written.wait()
+        return await append_event(commission_id, kind, *args, **kwargs)
+
+    monkeypatch.setattr(host.ledger, "append_event", slow)
+    assert await host.answer(commission.id, "yes", choice="once")
+    await asyncio.wait_for(writing.wait(), 10)
+    # Answered, and not on record yet: the same proposed this moment is not put to them again.
+    assert agents._staff_proposing == {(commission.id, "retire")}
+    again = asyncio.ensure_future(agents._cb_staff(stays, arguments))
+    await asyncio.sleep(0.05)
+    assert not again.done()
+    written.set()
+    with pytest.raises(RuntimeError, match="proposed for this commission already"):
+        await asyncio.wait_for(again, 10)
+    assert "takes no more work from here on" in (await first)["message"]
+    assert len(await _staffing(host, commission.id)) == 1 and agents._staff_proposing == set()
+    assert (await host.ledger.agent_of(gone)).dismissed_at is not None
+    release.set()
+    await wait_status(host, commission.id, "done")
 
 
 async def test_asked_ahead_of_the_call_the_call_is_answered_by_what_the_user_said(hosts, tmp_path):

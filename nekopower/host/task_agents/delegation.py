@@ -303,47 +303,65 @@ class DelegationMixin:
         action, project = str(detail.get("action") or ""), detail.get("project")
         member = str(detail.get("member_id") or "")
         now = self._ledger._clock()
-        if await self._ledger.staffing_declined(
-            commission.lanlan_name, project, action, since=now - settings.STAFFING_DECLINED_COOLDOWN_SECONDS, member=member
-        ):
-            raise RuntimeError(texts.STAFF_DECLINED_LATELY)
-        if not late and await self._ledger.staffing_asked(
-            commission.lanlan_name, project, since=0.0, commission_id=commission.id, action=action
-        ):
-            raise RuntimeError(texts.STAFF_ONCE.format(tool=action))
-        asked = await self._ledger.staffing_asked(commission.lanlan_name, project, since=now - 86400.0)
-        # Those the user is being asked about this moment count as well: they are on record
-        # only once answered, and two members that propose at once are not both let through.
         place = (commission.lanlan_name, str(project or ""))
         proposing = (commission.id, action)
-        if proposing in self._staff_proposing:
-            # The same is being put to the user for this commission this moment (two calls at
-            # once): not on record yet, and proposed once all the same.
-            raise RuntimeError(texts.STAFF_ONCE.format(tool=action))
-        if asked + self._staff_asking.get(place, 0) >= settings.STAFFING_PER_PROJECT_DAILY:
-            raise RuntimeError(texts.STAFF_TOO_MANY.format(most=settings.STAFFING_PER_PROJECT_DAILY))
-        self._staff_asking[place] = self._staff_asking.get(place, 0) + 1
-        self._staff_proposing.add(proposing)
-        try:
-            decision = await self._permissions.ask_each_time(commission.id, STAFFING, detail=detail)
-        finally:
+        # What is on record and what the user is being asked about this moment are looked at as
+        # one, and so are put on record and let go of (below): between the two, one that is
+        # answered and not on record yet would be counted as neither by another that proposes.
+        async with self._staff_counting:
+            if await self._ledger.staffing_declined(
+                commission.lanlan_name, project, action,
+                since=now - settings.STAFFING_DECLINED_COOLDOWN_SECONDS, member=member,
+            ):
+                raise RuntimeError(texts.STAFF_DECLINED_LATELY)
+            if not late and await self._ledger.staffing_asked(
+                commission.lanlan_name, project, since=0.0, commission_id=commission.id, action=action
+            ):
+                raise RuntimeError(texts.STAFF_ONCE.format(tool=action))
+            asked = await self._ledger.staffing_asked(commission.lanlan_name, project, since=now - 86400.0)
+            if proposing in self._staff_proposing:
+                # The same is being put to the user for this commission this moment (two calls
+                # at once): not on record yet, and proposed once all the same.
+                raise RuntimeError(texts.STAFF_ONCE.format(tool=action))
+            # Those the user is being asked about this moment count as well: they are on record
+            # only once answered, and two members that propose at once are not both let through.
+            if asked + self._staff_asking.get(place, 0) >= settings.STAFFING_PER_PROJECT_DAILY:
+                raise RuntimeError(texts.STAFF_TOO_MANY.format(most=settings.STAFFING_PER_PROJECT_DAILY))
+            self._staff_asking[place] = self._staff_asking.get(place, 0) + 1
+            self._staff_proposing.add(proposing)
+        counted = True
+
+        def let_go() -> None:
+            nonlocal counted
+            if not counted:
+                return
+            counted = False
             self._staff_proposing.discard(proposing)
             left = self._staff_asking.get(place, 0) - 1
             if left > 0:
                 self._staff_asking[place] = left
             else:
                 self._staff_asking.pop(place, None)
-        if decision.allow or decision.reason == DENIED_BY_USER:
-            await self._ledger.append_event(
-                commission.id,
-                "staffing",
-                {
-                    "action": action, "project": project, "member": member, "by": "session",
-                    "outcome": "allowed" if decision.allow else "declined",
-                    # Whom it is about and, of a merge, into whom: by name, for a page to say.
-                    "name": str(detail.get("member") or ""), "into": str(detail.get("into") or ""),
-                },
-            )
+
+        try:
+            decision = await self._permissions.ask_each_time(commission.id, STAFFING, detail=detail)
+            if decision.allow or decision.reason == DENIED_BY_USER:
+                async with self._staff_counting:
+                    await self._ledger.append_event(
+                        commission.id,
+                        "staffing",
+                        {
+                            "action": action, "project": project, "member": member, "by": "session",
+                            "outcome": "allowed" if decision.allow else "declined",
+                            # Whom it is about and, of a merge, into whom: by name, for a page to say.
+                            "name": str(detail.get("member") or ""), "into": str(detail.get("into") or ""),
+                        },
+                    )
+                    # On record by now, and counted as that from here on.
+                    let_go()
+        finally:
+            # (Not answered by the user, or not put on record: nothing of it counts any more.)
+            let_go()
         if ahead and commission.id in self._sessions:
             from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
 
@@ -504,14 +522,16 @@ class DelegationMixin:
         }
         if not await self._staff_allowed(commission, detail, ahead):
             return {}
-        if await self._ledger.leader_dismissed(caller.lanlan_name, project):
-            # The user made a leader and dismissed it while they were asked: no other is made
-            # beside that one, whatever they said to this since (as ``Families.place`` has it).
-            raise RuntimeError(texts.STAFF_DECLINED_LATELY)
         try:
-            leader, made = await self.families.derive_leader(caller.lanlan_name, project)
+            # The user may have made a leader and dismissed it while they were asked, or do so
+            # this moment: no other is made beside that one, whatever they said to this since
+            # (as ``Families.place`` has it). Looked at as it is made, under what one is
+            # dismissed under.
+            leader, made = await self.families.derive_leader(caller.lanlan_name, project, beside_dismissed=False)
         except LookupError:
             raise RuntimeError(texts.STAFF_PROJECT_NOT_MADE) from None
+        except ValueError:
+            raise RuntimeError(texts.STAFF_DECLINED_LATELY) from None
         if made:
             await self.settle_model(leader)
             await self._ledger.append_event(
@@ -793,20 +813,36 @@ class DelegationMixin:
         if ahead:
             # To a member that is there: nothing is asked.
             return {}
-        if self._sessions.get(commission_id) is not live or live.closing or live.handing_over is not None:
-            # It went while the member was looked for or made (stopped, say): nothing is marked,
-            # and nothing awaited between this look and the mark. (A member made for it stays, idle.)
-            raise RuntimeError("the commission is not at work any more; nothing is handed over")
-        if target.id in self._merging:
-            # It is being merged into another member this moment: it takes nothing more.
-            raise RuntimeError(f"{target.name} takes no more work; hand the commission to another member")
-        # (That it was handed over is put on record once the other task agent has it: ``_handed_over``.)
-        # With whether a member made for it was made as one that changes files, which
-        # the user was asked about then: None for a member that was there.
-        live.handing_over = (target.id, target.name, brief, target.preset, made, changes if made else None)
-        self._said_while_handed[commission_id] = []
-        done = texts.HAND_OVER_DONE if leads else texts.HAND_OVER_DONE_BY_MEMBER
-        return {"message": done.format(name=target.name)}
+
+        def marked() -> dict[str, Any]:
+            if self._sessions.get(commission_id) is not live or live.closing or live.handing_over is not None:
+                # It went while the member was looked for or made (stopped, say): nothing is marked,
+                # and nothing awaited between this look and the mark. (A member made for it stays, idle.)
+                raise RuntimeError("the commission is not at work any more; nothing is handed over")
+            if target.id in self._merging:
+                # It is being merged into another member this moment: it takes nothing more.
+                raise RuntimeError(f"{target.name} takes no more work; hand the commission to another member")
+            # (That it was handed over is put on record once the other task agent has it: ``_handed_over``.)
+            # With whether a member made for it was made as one that changes files, which
+            # the user was asked about then: None for a member that was there.
+            live.handing_over = (target.id, target.name, brief, target.preset, made, changes if made else None)
+            self._said_while_handed[commission_id] = []
+            done = texts.HAND_OVER_DONE if leads else texts.HAND_OVER_DONE_BY_MEMBER
+            return {"message": done.format(name=target.name)}
+
+        if made:
+            # Made for this commission a moment ago, and kept from then on (``on_its_way_to``).
+            return marked()
+        # A member that was there: looked at once more as it is marked, under what a member is
+        # merged, dismissed and retired under (``Families.placing``). It was found to take work
+        # a moment ago, and may have been dismissed or merged since with nothing here to say it
+        # was on its way to it: either it is marked first and that is refused (``at_work``), or
+        # that is on record first and nothing is handed over to it.
+        async with self.families.placing:
+            again = await self._ledger.get_session(target.id)
+            if again is None or not await self._ledger.session_alive(again):
+                raise RuntimeError(texts.HAND_OVER_MEMBER_OVER.format(name=target.name))
+            return marked()
 
     async def _project_workdir(self, member: Session) -> str | None:
         """Return where the project of a member works, for a member that is made beside it.

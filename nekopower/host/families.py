@@ -819,7 +819,9 @@ class Families:
 
     # -- leaders ----------------------------------------------------------
 
-    async def derive_leader(self, lanlan_name: str, project: str) -> tuple[Session, bool]:
+    async def derive_leader(
+        self, lanlan_name: str, project: str, *, beside_dismissed: bool = True
+    ) -> tuple[Session, bool]:
         """Give a project a leader for one character, as the user asks; returns it, and whether it was made now.
 
         The project's commissions come to it from then on. What it is told
@@ -830,17 +832,32 @@ class Families:
         if project not in known:
             raise LookupError(project)
         record = known[project]
-        return await self.make_leader(lanlan_name, project, workdir=record.workdir, duty=record.description or project)
+        return await self.make_leader(
+            lanlan_name, project, beside_dismissed=beside_dismissed,
+            workdir=record.workdir, duty=record.description or project,
+        )
 
-    async def make_leader(self, lanlan_name: str, project: str, **card: Any) -> tuple[Session, bool]:
+    async def make_leader(
+        self, lanlan_name: str, project: str, *, beside_dismissed: bool = True, **card: Any
+    ) -> tuple[Session, bool]:
         """Return a project's leader for one character, making it with ``card`` when it has none; and whether it was made.
 
         The one way a leader is made outside the placing of a commission,
         and not while one is being placed: no leader appears between the
         look that finds a project without one and the commission being
-        given to a member.
+        given to a member. Without ``beside_dismissed`` none is made
+        where the project has none and the user dismissed the one it
+        had (``ValueError`` ``leader_dismissed``): looked at under
+        what a leader is dismissed under, so not dismissed between
+        the look and the making. The user makes one beside it.
         """
         async with self.placing:
+            if (
+                not beside_dismissed
+                and await self._ledger.lead_session(lanlan_name, project) is None
+                and await self._ledger.leader_dismissed(lanlan_name, project)
+            ):
+                raise ValueError("leader_dismissed")
             return await self._ledger.project_session(lanlan_name, project, **card)
 
     async def leader_notes(self, leader: Session, skip: str) -> tuple[str, list[tuple[str, int]]]:
