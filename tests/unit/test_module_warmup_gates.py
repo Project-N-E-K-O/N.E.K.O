@@ -242,7 +242,6 @@ def test_selection_keeps_ungated_entries_and_drops_closed_gates():
         "pyncm_async",
         "bs4",
         "config.prompts.prompts_directives:DIRECTIVE_PATTERNS",
-        "utils.tokenize:DEFAULT_ENCODER",
     )
 
     opened = {name: True for name in _GATES}
@@ -367,6 +366,8 @@ def test_china_region_is_none_until_the_probe_is_conclusive(monkeypatch):
 def warmup_state(monkeypatch):
     """Isolate the module's worker flags and record spawns instead of starting threads."""
     monkeypatch.setattr(module_warmup, "_under_pytest", lambda: False)
+    monkeypatch.setattr(module_warmup, "_tokenizer_warmup_started", False)
+    monkeypatch.setattr(module_warmup, "_spawn_tokenizer_worker", lambda label="tokenizer": None)
     monkeypatch.setattr(module_warmup, "_gated_started", False)
     monkeypatch.setattr(module_warmup, "_gated_running", False)
     monkeypatch.setattr(module_warmup, "_gated_pending", False)

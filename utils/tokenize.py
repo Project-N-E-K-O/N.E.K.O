@@ -60,10 +60,15 @@ _FALLBACK_WARNED = False
 _HEURISTIC_VERSION = "v2"
 
 
-def _get_encoder(encoding: str):
+def _get_encoder(encoding: str, *, cache_failure: bool = True):
     """Return the cached `tiktoken.Encoding` for `encoding`, or `None`
     if tiktoken / the data file is unavailable. Emits a one-shot warning
     on the first failure so packaging issues surface in logs.
+
+    When ``cache_failure`` is False (background startup warmup), exceptions
+    are re-raised without caching ``None`` or tripping ``_FALLBACK_WARNED``
+    so a transient boot-time network error cannot lock the process into
+    heuristic fallback permanently.
     """
     global _FALLBACK_WARNED
     cached = _ENCODERS.get(encoding, _MISSING)
@@ -86,6 +91,8 @@ def _get_encoder(encoding: str):
             _ENCODERS[encoding] = enc
             return enc
         except Exception as e:  # noqa: BLE001 — any failure → fallback path
+            if not cache_failure:
+                raise
             # Cache the failure so we don't retry per-call. ``None`` is a
             # legal sentinel here because the caller treats it as "use
             # heuristic".
@@ -179,10 +186,10 @@ def truncate_to_tokens(
     """
     if not text or max_tokens <= 0:
         return "" if max_tokens <= 0 else text
-    # Every byte-level BPE token covers at least one UTF-8 byte (and the
-    # heuristic fallback counts UTF-8 bytes directly), so text within this
-    # byte bound already fits without loading or invoking tiktoken.
-    if len(text.encode("utf-8", errors="surrogatepass")) <= max_tokens:
+    # Every byte-level BPE token covers at least one UTF-8 byte (and every
+    # Unicode code point encodes to at least one UTF-8 byte), so check char
+    # length first to avoid encoding long inputs just to reject them.
+    if len(text) <= max_tokens and len(text.encode("utf-8", errors="surrogatepass")) <= max_tokens:
         return text
     enc = _get_encoder(encoding)
     if enc is None:
@@ -312,7 +319,7 @@ def truncate_head_tail_tokens(
     total = head_tokens + tail_tokens
     if total <= 0:
         return ""
-    if len(text.encode("utf-8", errors="surrogatepass")) <= total:
+    if len(text) <= total and len(text.encode("utf-8", errors="surrogatepass")) <= total:
         return text
     enc = _get_encoder(encoding)
     tokens = None
@@ -450,5 +457,5 @@ def _reset_fallback_warned_for_tests() -> None:
 def __getattr__(name: str) -> object:
     """Lazily warm the default tiktoken encoding for background startup warmup."""
     if name == "DEFAULT_ENCODER":
-        return _get_encoder(PERSONA_RENDER_ENCODING)
+        return _get_encoder(PERSONA_RENDER_ENCODING, cache_failure=False)
     raise AttributeError(f"module {__name__!r} has no attribute {name!r}")

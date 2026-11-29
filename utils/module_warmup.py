@@ -83,24 +83,25 @@ MAIN_SERVER_WARMUP: tuple[str, ...] = (
     # memory_server's eager import chain before port binding. After making it lazy,
     # warm it here so first directive extraction need not wait.
     "config.prompts.prompts_directives:DIRECTIVE_PATTERNS",
-    # Loading o200k_base (200k BPE ranks) takes ~170ms from warm disk cache and several
-    # seconds if uncached, which exceeds QueryEngine's 150ms render reserve on first query.
-    # Keep it last so any uncached network fetch cannot delay the SDKs above.
-    "utils.tokenize:DEFAULT_ENCODER",
 )
 
-# Encoder-only warmup for memory_server (which serves KnowledgeService and passive
-# turn_context in both merged and multi-process deployments). Keeping it separate from
-# MAIN_SERVER_WARMUP avoids importing main-server SDKs in a standalone memory process.
-MEMORY_SERVER_WARMUP: tuple[str, ...] = (
+# Encoder-only warmup shared by memory_server and main_server on a dedicated daemon
+# thread. Loading o200k_base (200k BPE ranks) takes ~170ms from warm disk cache and
+# several seconds if uncached, which exceeds QueryEngine's 150ms render reserve on
+# first query. Keeping it off MAIN_SERVER_WARMUP ensures:
+#   1. a standalone memory_server never imports main-server SDKs, and
+#   2. an uncached tiktoken download (whose internal requests.get has no timeout)
+#      can never hold _gated_running and starve request_config_rewarm().
+TOKENIZER_WARMUP: tuple[str, ...] = (
     "utils.tokenize:DEFAULT_ENCODER",
 )
+MEMORY_SERVER_WARMUP: tuple[str, ...] = TOKENIZER_WARMUP
 
 # Entry -> name of the gate deciding whether the current configuration needs it.
-# Entries absent here are always warmed: openai, the directive patterns, the default
-# tiktoken encoder, and pyncm_async / bs4, which chat song requests (/api/music/search
-# and /api/music/play/netease) import on the event loop whatever the proactive settings
-# say, and no switch turns that off.
+# Entries absent here are always warmed: openai, the directive patterns, and
+# pyncm_async / bs4, which chat song requests (/api/music/search and
+# /api/music/play/netease) import on the event loop whatever the proactive
+# settings say, and no switch turns that off.
 _ENTRY_GATES: dict[str, str] = {
     "anthropic": "anthropic",
     "google.genai": "gemini",
@@ -409,8 +410,8 @@ def select_warmup_entries(
 
 
 _warmup_lock = threading.Lock()
-# Independent once-per-process latch for memory_server's encoder-only warmup.
-_memory_started = False
+# Independent once-per-process latch for the dedicated tokenizer warmup thread.
+_tokenizer_warmup_started = False
 # Config-gated warmup of MAIN_SERVER_WARMUP: started once by start_main_server_warmup,
 # re-run by request_config_rewarm. One worker at a time; a request arriving while
 # it runs makes it go round once more.
@@ -591,11 +592,38 @@ def _spawn_gated_worker(label: str, scope: frozenset[str] | None = None) -> None
     ).start()
 
 
-def _spawn_memory_worker() -> None:
+def _spawn_tokenizer_worker(label: str = "tokenizer") -> None:
     threading.Thread(
-        target=_warm_entries, args=(MEMORY_SERVER_WARMUP, "memory"),
-        name="module-warmup-memory", daemon=True,
+        target=_warm_entries, args=(TOKENIZER_WARMUP, label),
+        name=f"module-warmup-{label}", daemon=True,
     ).start()
+
+
+def start_tokenizer_warmup(label: str = "tokenizer") -> bool:
+    """Warm ``TOKENIZER_WARMUP`` on a dedicated daemon thread; once per process.
+
+    Decoupled from the gated worker so an uncached tiktoken download cannot
+    hold ``_gated_running`` and delay ``request_config_rewarm``. In merged mode
+    the first caller (typically ``memory_server``) warms the shared process
+    cache and later callers are a fast no-op; in multi-process deployments each
+    server warms its own process cache independently.
+    """
+    if _under_pytest():
+        return False
+
+    global _tokenizer_warmup_started
+    with _warmup_lock:
+        if _tokenizer_warmup_started:
+            return False
+        _tokenizer_warmup_started = True
+    try:
+        _spawn_tokenizer_worker(label)
+    except Exception as exc:
+        with _warmup_lock:
+            _tokenizer_warmup_started = False
+        logger.debug("[warmup] %s warmup not started: %s", label, exc)
+        return False
+    return True
 
 
 def start_memory_server_warmup() -> bool:
@@ -603,25 +631,9 @@ def start_memory_server_warmup() -> bool:
 
     Ensures ``memory_server`` populates its own ``utils.tokenize._ENCODERS``
     cache in multi-process deployments without importing ``MAIN_SERVER_WARMUP``
-    SDKs. In merged mode, ``utils.tokenize._get_encoder`` serializes and caches
-    the load, so a second warmup call across servers is a fast cache hit.
+    SDKs.
     """
-    if _under_pytest():
-        return False
-
-    global _memory_started
-    with _warmup_lock:
-        if _memory_started:
-            return False
-        _memory_started = True
-    try:
-        _spawn_memory_worker()
-    except Exception as exc:
-        with _warmup_lock:
-            _memory_started = False
-        logger.debug("[warmup] memory warmup not started: %s", exc)
-        return False
-    return True
+    return start_tokenizer_warmup("memory")
 
 
 def start_main_server_warmup() -> bool:
@@ -647,6 +659,10 @@ def start_main_server_warmup() -> bool:
             _startup_pass_missing = True
         logger.debug("[warmup] startup warmup not started: %s", exc)
         return False
+    # Also warm the default tokenizer on its own daemon thread (a no-op in merged
+    # mode if memory_server already started it; warms main_server's own cache in
+    # multi-process deployments without risking _gated_running starvation).
+    start_tokenizer_warmup("tokenizer")
     return True
 
 
