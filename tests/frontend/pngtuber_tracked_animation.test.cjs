@@ -3349,6 +3349,27 @@ function closureFixture(t) {
  m.recordDragHintPointerEdgeRelease=m.snapModelIntoScreen=m.saveOrStageCurrentConfig=async()=>{};m.image=null;
  m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.reviewed_actions.groups.drag=[5];return {...f,m};
 }
+for(const playback of ['once','loop'])test(`synchronous speech review: state-event speech owns the committed ${playback} until voice ends`,async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback=playback;
+ f.window.dispatchEvent=event=>{if(event.type==='pngtuber-layered-state-changed'&&event.detail.stateIndex===4&&!m.isSpeaking)m.setSpeaking(true);};
+ m.playLayeredAnimation(5,{force:true});await flushReviewed();
+ const body=m._trackedPlayback,start=m.layeredAnimationStart,slot=m.layeredSlotStack().at(-1);
+ assert.equal(m.isSpeaking,true);assert.equal(slot.kind,'talking');assert.equal(body.reviewedSlot,slot);
+ f.advance(3000);body.lastIndex=body.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();
+ assert.equal(m.layeredStateIndex,4);assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,start);
+ m.setSpeaking(false);m.reviewedPlaybackTick(3100);await flushReviewed();
+ assert.ok(!m.layeredSlotStack().some(entry=>entry.kind==='talking'));
+ if(playback==='once')assert.equal(m.layeredStateIndex,0);
+});
+test('synchronous speech review: a committed slot owns playback before the first draw and state event',async t=>{
+ const f=closureFixture(t),m=f.m,observations=[];
+ const observe=phase=>{if(m.layeredStateIndex===4)observations.push({phase,owned:m._trackedPlayback.reviewedSlot===m.layeredSlotStack().at(-1)});};
+ m.drawLayeredState=()=>observe('draw');
+ f.window.dispatchEvent=event=>{if(event.type==='pngtuber-layered-state-changed')observe('event');};
+ m.setSpeaking(true);await flushReviewed();
+ assert.ok(observations.some(row=>row.phase==='draw'));assert.ok(observations.some(row=>row.phase==='event'));
+ assert.ok(observations.every(row=>row.owned),JSON.stringify(observations));
+});
 test('current review: expired shared idle emotion releases speech without retaining emotion identity',async t=>{
  const f=closureFixture(t),m=f.m;m.layeredMetadata.reviewed_actions.groups.happy=[0];m.layeredMetadata.state_catalog[0].name='talking';
  m.setEmotion('happy',{durationMs:500});await flushReviewed();m.setSpeaking(true);await flushReviewed();const start=m.layeredAnimationStart;

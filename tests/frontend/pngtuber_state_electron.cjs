@@ -50,7 +50,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 39 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 41 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -189,9 +189,25 @@ app.whenReady().then(async () => {
         m=await create('/legacy',false);m.setEmotion('happy',{durationMs:0});check(m.activeLayeredEmotionIndex===0,'legacy zero emotion fixture missing');
         check(!m.emotionIsActive()&&!m.layeredEmotionHeld(),'ordinary zero emotion changed legacy arbitration');m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking});
         results.push({ordinaryZeroEmotionPreservesSpeechPriority:true});m.dispose();
+        for(const playback of ['once','loop']){
+            m=await create('/fixture');m.config.state_priority='talking';m.layeredMetadata.tracked_animations[${talking}].playback=playback;
+            const owner=m;let started=false;
+            const onState=event=>{if(event.detail.stateIndex===${talking}&&!started){started=true;owner.setSpeaking(true);}};
+            window.addEventListener('pngtuber-layered-state-changed',onState);
+            try{
+                m.playLayeredAnimation(${talking}+1,{force:true});await wait(()=>started&&m.layeredStateIndex===${talking}&&m.isSpeaking);
+                const slot=m.layeredSlotStack().at(-1);check(slot?.kind==='talking'&&m._trackedPlayback.reviewedSlot===slot,'synchronous listener speech ownership was overwritten');
+                m.layeredAnimationStart=performance.now()-m._trackedPlayback.data.duration_ms-10;
+                if(playback==='once')await wait(()=>m._trackedPlayback.lastIndex===m._trackedPlayback.data.frames.length-1);
+                await new Promise(r=>setTimeout(r,80));check(m.isSpeaking&&m.layeredStateIndex===${talking}&&m._trackedPlayback.reviewedSlot===slot,'state event speech returned before voice ended');
+                m.setSpeaking(false);if(playback==='once')await wait(()=>m.layeredMetadata.reviewed_actions.groups.idle.includes(m.layeredStateIndex));
+                check(!m.layeredSlotStack().some(entry=>entry.kind==='talking'),'speech slot remained after voice ended');
+                results.push({synchronousStateEventSpeech:playback,ownershipRetained:true});
+            }finally{window.removeEventListener('pngtuber-layered-state-changed',onState);m.dispose();}
+        }
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 39);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 41);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();

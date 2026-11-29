@@ -661,7 +661,11 @@
             }
             if (options.reviewedCommit) {
                 this.seedReviewedEntry(options.reviewedEntries);
-                if (this._trackedPlayback) this._trackedPlayback.entryPending = false;
+                if (this._trackedPlayback) {
+                    this._trackedPlayback.entryPending = false;
+                    // Establish ownership before drawing or state-event listeners can reenter.
+                    this._trackedPlayback.reviewedSlot = options.reviewedSlot || null;
+                }
                 this._reviewedSlotNeedsSync = null;
             }
             // 显式的状态切换（情绪、快捷键、外部 API）重定义"家"，并作废旧的瞬时槽：
@@ -1711,7 +1715,8 @@
                 }
                 this.setLayeredStateIndex(index, {
                     source: options.source || 'reviewed', reviewedCommit: true,
-                    emotion: options.emotion, returnToDefaultAfterMs: options.returnToDefaultAfterMs, reviewedEntries: entries, reviewedHomePolicy: options.reviewedHomePolicy
+                    emotion: options.emotion, returnToDefaultAfterMs: options.returnToDefaultAfterMs,
+                    reviewedEntries: entries, reviewedHomePolicy: options.reviewedHomePolicy, reviewedSlot: options.reviewedSlot
                 });
                 // A state-event listener may have accepted a newer direct request synchronously.
                 if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
@@ -1719,7 +1724,6 @@
                 this._reviewedPreserveIdleSince = null;
                 this._reviewedIdleCycle = 0;
                 // A fallback loop cannot wait for a one-shot completion to hand off newer work.
-                this._trackedPlayback.reviewedSlot = options.reviewedSlot || null;
                 if (this._reviewedQueued && (idleIndices.includes(index)
                     || (data.playback === 'loop' && this._reviewedReturnDeadline == null))) this.finishReviewedAction();
             }).catch(error => {
