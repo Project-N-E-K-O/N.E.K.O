@@ -315,7 +315,8 @@ def _named(change: dict[str, Any], handles: dict[str, str]) -> dict[str, Any] | 
     fields = _CHANGES.get(kind)
     if fields is None:
         return None
-    named: dict[str, Any] = {**change, "op": kind}
+    named: dict[str, Any] = {k: v for k, v in change.items() if k != "by_rules"}
+    named["op"] = kind
     for field_name in fields:
         raw_handle = str(change.get(field_name) or "").strip()
         if raw_handle == _RULES_HANDLE:
@@ -2136,6 +2137,10 @@ class SpaceKeeper:
                 logger.info("tidying did not make a change (%s): %s", named["op"], outcome)
                 continue
             made += 1
+            if named["op"] == "merge" and named["from"] not in whole_bodies:
+                # Target body now contains text from a source whose full body was
+                # not shown whole this pass; verify the merged body on a later pass.
+                whole_bodies.discard(named["into"])
             written.update(now_marks)
             # The next change is checked against the entries as this one wrote them.
             for entry_id, mark in now_marks.items():

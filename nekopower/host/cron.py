@@ -40,6 +40,7 @@ import hashlib
 import logging
 import math
 import sys
+import threading
 import time
 import uuid
 from collections.abc import Awaitable, Callable
@@ -548,6 +549,7 @@ class CronScheduler:
         self._last_mono: float | None = None
         self._resume_not_before: float = 0.0
         self._sleep_jumps_detected = 0
+        self._clock_lock = threading.Lock()
 
     @property
     def holding(self) -> bool:
@@ -761,19 +763,22 @@ class CronScheduler:
             updates["jitter_seconds"] = jitter
         # One-shot claims temporarily set enabled=False, next_run_at=None while
         # awaiting handoff; a schedule-only edit must not treat that transient
-        # claim state as an explicit user disable.
+        # claim state as an explicit user disable. Explicit schedule/enabled
+        # edits clear claim_token in Ledger.cron_update(), so a prior disable
+        # is never mistaken for a transient claim disable.
         transient_claim_disable = (
             "enabled" not in changes
             and not existing.enabled
             and not existing.recurring
             and existing.claim_token is not None
         )
-        schedule_only_keys = any(k in changes for k in ("schedule", "recurring", "jitter_seconds"))
+        effective_jitter_change = "jitter_seconds" in changes and (recurring or existing.recurring)
+        schedule_only_keys = any(k in changes for k in ("schedule", "recurring")) or effective_jitter_change
         enabled = True if (transient_claim_disable and schedule_only_keys) else bool(changes.get("enabled", existing.enabled))
         if "enabled" in changes or (transient_claim_disable and schedule_only_keys):
             updates["enabled"] = enabled
 
-        schedule_changed = any(k in changes for k in ("schedule", "recurring", "enabled", "jitter_seconds"))
+        schedule_changed = schedule_only_keys or "enabled" in changes
         expires_only = "expires_at" in changes and not schedule_changed
         if schedule_changed or expires_only:
             now = float(self._clock())
@@ -846,26 +851,33 @@ class CronScheduler:
         """Sample wall and monotonic clocks and detect OS sleep-resume jumps.
 
         Returns ``(wall_now, mono_now, remaining_buffer_seconds)``.
+        Thread-safe so dispatch predicates running inside ledger transactions
+        can check the recovery buffer without racing the scheduler loop.
         """
-        wall_now = float(self._clock())
-        mono_now = float(self._mono())
-        if self._last_wall is not None and self._last_mono is not None:
-            wall_delta = wall_now - self._last_wall
-            mono_delta = mono_now - self._last_mono
-            jump = wall_delta - mono_delta
-            if jump > self._sleep_detect_threshold():
-                self._sleep_jumps_detected += 1
-                buf = self._resume_buffer_duration()
-                self._resume_not_before = max(self._resume_not_before, mono_now + buf)
-                logger.info(
-                    "cron detected system sleep/resume jump (%.1fs); deferring execution for %.0fs",
-                    jump,
-                    buf,
-                )
-        self._last_wall = wall_now
-        self._last_mono = mono_now
-        remaining = max(0.0, self._resume_not_before - mono_now)
-        return wall_now, mono_now, remaining
+        with self._clock_lock:
+            wall_now = float(self._clock())
+            mono_now = float(self._mono())
+            if self._last_wall is not None and self._last_mono is not None:
+                wall_delta = wall_now - self._last_wall
+                mono_delta = mono_now - self._last_mono
+                jump = wall_delta - mono_delta
+                if jump > self._sleep_detect_threshold():
+                    self._sleep_jumps_detected += 1
+                    buf = self._resume_buffer_duration()
+                    self._resume_not_before = max(self._resume_not_before, mono_now + buf)
+                    logger.info(
+                        "cron detected system sleep/resume jump (%.1fs); deferring execution for %.0fs",
+                        jump,
+                        buf,
+                    )
+            self._last_wall = wall_now
+            self._last_mono = mono_now
+            remaining = max(0.0, self._resume_not_before - mono_now)
+            return wall_now, mono_now, remaining
+
+    def in_resume_buffer(self) -> bool:
+        """Return whether the scheduler is currently inside a post-sleep settling buffer."""
+        return self._observe_clocks()[2] > 0.0
 
     async def tick(self) -> float | None:
         """Run one scheduling pass. Returns seconds until next check, or None when idle."""
@@ -985,9 +997,9 @@ class CronScheduler:
                 missed_count=job.missed_count,
             )
 
-        async def _mark_expired_claim() -> None:
-            # Finalize an expired claim without clobbering concurrent user schedule edits.
-            await self._ledger.cron_restore_claim(
+        async def _mark_expired_claim() -> bool:
+            # Finalize an expired claim only if the authoritative ledger row is still expired.
+            return await self._ledger.cron_restore_claim(
                 job.id,
                 claim_token=claim_token,
                 claimed_schedule_revision=claimed_schedule_revision,
@@ -996,14 +1008,19 @@ class CronScheduler:
                 last_run_at=job.last_run_at,
                 last_status="expired",
                 missed_count=job.missed_count,
+                only_if_expired_at=float(self._clock()),
             )
+
+        async def _finalize_unstarted() -> None:
+            live = await self._ledger.cron_get(job.id)
+            if live is not None and live.expires_at is not None and float(self._clock()) >= live.expires_at:
+                if await _mark_expired_claim():
+                    return
+            await _restore_interrupted()
 
         async def _on_launch_done(started: bool, cid: str | None) -> None:
             if not started:
-                if job.expires_at is not None and float(self._clock()) >= job.expires_at:
-                    await _mark_expired_claim()
-                else:
-                    await _restore_interrupted()
+                await _finalize_unstarted()
             elif cid is not None:
                 await self._ledger.cron_update(
                     job.id,
@@ -1064,10 +1081,13 @@ class CronScheduler:
             commission_id = None
             status = f"failed:{type(exc).__name__}"
         if commission_id is None:
-            if job.expires_at is not None and float(self._clock()) >= job.expires_at:
-                await _mark_expired_claim()
+            live = await self._ledger.cron_get(job.id)
+            if live is not None and live.expires_at is not None and float(self._clock()) >= live.expires_at:
+                if await _mark_expired_claim():
+                    return
+                await _restore_interrupted()
                 return
-            if not still_wanted():
+            if not still_wanted() or self.in_resume_buffer():
                 await _restore_interrupted()
                 return
             await self._ledger.cron_update(

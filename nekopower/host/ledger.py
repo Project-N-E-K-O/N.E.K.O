@@ -1072,7 +1072,7 @@ _CRON_UPDATABLE: frozenset[str] = frozenset(
 
 
 _CRON_SCHEDULE_FIELDS: frozenset[str] = frozenset(
-    {"schedule", "recurring", "enabled", "jitter_seconds", "next_run_at"}
+    {"schedule", "recurring", "enabled", "next_run_at"}
 )
 
 
@@ -1874,11 +1874,12 @@ class Ledger:
         self,
         *,
         wanted: Callable[[], bool],
+        cron_claim_check: tuple[str, str | None, int, Callable[[], float]] | None = None,
         source_message_ref: str | None = None,
         events: Iterable[tuple[str, dict[str, Any]]] = (),
         **values: Any,
     ) -> Commission | None:
-        """File a commission only if ``wanted()`` still holds inside the SQLite transaction."""
+        """File a commission only if ``wanted()`` and any active cron claim still hold inside the transaction."""
         unknown = set(values) - set(_COMMISSION_COLUMNS)
         if unknown:
             raise ValueError(f"unknown commission fields: {sorted(unknown)}")
@@ -1887,6 +1888,20 @@ class Ledger:
         def work(conn: sqlite3.Connection) -> Commission | None:
             if not wanted():
                 return None
+            if cron_claim_check is not None:
+                job_id, expected_token, expected_sched_rev, clock_fn = cron_claim_check
+                row = conn.execute(
+                    "SELECT claim_token, schedule_revision, expires_at FROM cron_jobs WHERE id = ?",
+                    (job_id,),
+                ).fetchone()
+                if row is None:
+                    return None
+                if int(row["schedule_revision"] or 0) != int(expected_sched_rev):
+                    return None
+                if expected_token is not None and row["claim_token"] != expected_token:
+                    return None
+                if row["expires_at"] is not None and float(clock_fn()) >= float(row["expires_at"]):
+                    return None
             made = self._insert(conn, values, source_message_ref=source_message_ref)
             for kind, payload in filed_with:
                 self._event(conn, made.id, kind, payload)
@@ -5093,11 +5108,14 @@ class Ledger:
                 else:
                     set_clauses.append(f"{col} = ?")
                     set_params.append(val)
-            if clear_claim_token is not None:
+            schedule_edit = bool(set(changes) & _CRON_SCHEDULE_FIELDS)
+            if schedule_edit:
+                set_clauses.append("claim_token = NULL")
+            elif clear_claim_token is not None:
                 set_clauses.append("claim_token = CASE WHEN claim_token = ? THEN NULL ELSE claim_token END")
                 set_params.append(clear_claim_token)
             set_clauses.append("revision = revision + 1")
-            if set(changes) & _CRON_SCHEDULE_FIELDS:
+            if schedule_edit:
                 set_clauses.append("schedule_revision = schedule_revision + 1")
             assignments = ", ".join(set_clauses)
             conn.execute(
@@ -5166,23 +5184,32 @@ class Ledger:
         last_run_at: float | None,
         last_status: str,
         missed_count: int,
+        only_if_expired_at: float | None = None,
     ) -> bool:
         """Atomically undo an unstarted claim unless schedule/enabled changed concurrently.
 
         Preserves any successful manual dispatch record (``last_run_at``,
         ``last_commission_id``, ``last_status``) written while the claim was
-        active, and always releases ``claim_token`` when this claim still owns
-        the row.
+        active. When ``only_if_expired_at`` is given, finalizes the job as
+        expired only if the authoritative ledger row is still expired at that
+        timestamp; if the user extended ``expires_at`` concurrently, returns
+        False without stripping ``claim_token`` so the caller can restore the
+        schedule instead.
         """
 
         def work(conn: sqlite3.Connection) -> bool:
             now = self._clock()
+            where = "id = ? AND claim_token = ? AND schedule_revision = ?"
+            where_params: list[Any] = [job_id, claim_token, int(claimed_schedule_revision)]
+            if only_if_expired_at is not None:
+                where += " AND expires_at IS NOT NULL AND expires_at <= ?"
+                where_params.append(float(only_if_expired_at))
             cursor = conn.execute(
                 "UPDATE cron_jobs SET enabled = ?, next_run_at = ?, missed_count = ?, claim_token = NULL, "
                 "last_run_at = CASE WHEN last_status = 'dispatching' THEN ? ELSE last_run_at END, "
                 "last_status = CASE WHEN last_status = 'dispatching' THEN ? ELSE last_status END, "
                 "updated_at = ?, revision = revision + 1, schedule_revision = schedule_revision + 1 "
-                "WHERE id = ? AND claim_token = ? AND schedule_revision = ?",
+                f"WHERE {where}",
                 [
                     1 if enabled else 0,
                     next_run_at,
@@ -5190,13 +5217,20 @@ class Ledger:
                     last_run_at,
                     last_status,
                     now,
-                    job_id,
-                    claim_token,
-                    int(claimed_schedule_revision),
+                    *where_params,
                 ],
             )
             if cursor.rowcount == 1:
                 return True
+            if only_if_expired_at is not None:
+                # If our claim still owns the row, expires_at was extended concurrently:
+                # leave claim_token intact so the caller restores the original due time.
+                still_ours = conn.execute(
+                    "SELECT 1 FROM cron_jobs WHERE id = ? AND claim_token = ? AND schedule_revision = ?",
+                    (job_id, claim_token, int(claimed_schedule_revision)),
+                ).fetchone()
+                if still_ours is not None:
+                    return False
             # Schedule changed concurrently (e.g. user disabled or rescheduled);
             # keep user schedule intact but release our claim token and clear
             # any lingering 'dispatching' marker.
@@ -5205,7 +5239,7 @@ class Ledger:
                 "last_run_at = CASE WHEN last_status = 'dispatching' THEN ? ELSE last_run_at END, "
                 "last_status = CASE WHEN last_status = 'dispatching' THEN ? ELSE last_status END, "
                 "updated_at = ?, revision = revision + 1 "
-                "WHERE id = ? AND claim_token = ?",
+                "WHERE id = ? AND (claim_token = ? OR (claim_token IS NULL AND last_status = 'dispatching'))",
                 [last_run_at, last_status, now, job_id, claim_token],
             )
             return False

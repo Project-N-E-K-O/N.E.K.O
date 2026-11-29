@@ -32,7 +32,9 @@ from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
 
 from .models import logger, T, _STATE_FILE_VERSION, _WRITE_ATTEMPTS, SpaceError, _NotAsWritten, _WorkdirClearing
 from .markdown import (
+    _listed,
     _one_line,
+    _parse_document,
     _plain_lines,
     _points_at,
     _text_mark,
@@ -591,17 +593,51 @@ class StorageMixin:
             return parts[1], Path(parts[3]).stem
         return None
 
-    async def record_read(self, raw_path: str, commission_id: str | None = None) -> bool:
+    def _entry_read_identity(self, raw_path: str) -> tuple[int, str, str, str] | None:
+        """Return a stable identity token for an existing space entry file, or None if missing. Blocking."""
+        located = self._resolve_memory_entry_path(raw_path)
+        if located is None:
+            return None
+        project, entry_id = located
+        text = self._read_text(Path(raw_path))
+        if text is None:
+            return None
+        doc = _parse_document(text)
+        texts_list = _listed(doc, "texts")
+        body_id = texts_list[0] if texts_list else _text_mark(text)
+        gen = self._usage_gen.get((project, entry_id), 0)
+        return (gen, str(doc.get("created") or ""), str(doc.get("name") or ""), body_id)
+
+    async def read_token(self, raw_path: str) -> tuple[int, str, str, str] | None:
+        """Capture the current identity token of a space entry before reading it."""
+        return await self._read(self._entry_read_identity, raw_path)
+
+    async def record_read(
+        self,
+        raw_path: str,
+        commission_id: str | None = None,
+        *,
+        expected_token: tuple[int, str, str, str] | None = None,
+    ) -> bool:
         """Record that a task agent read a space entry file, updating ``usage.json`` only.
 
         Never touches the ``.md`` entry file itself so ``Layer.marks``, mtimes,
-        and user edits remain intact. Best-effort: I/O failures never break reads.
+        and user edits remain intact. Verifies under the space write lock that
+        the file still exists and (when ``expected_token`` is provided) still
+        matches the entry identity captured at read time so late reads never
+        attach to a deleted or recreated slug. Best-effort: I/O failures never
+        break reads.
         """
         from utils.file_utils import atomic_write_json
 
         def work() -> bool:
             located = self._resolve_memory_entry_path(raw_path)
             if located is None:
+                return False
+            current_identity = self._entry_read_identity(raw_path)
+            if current_identity is None:
+                return False
+            if expected_token is not None and current_identity != expected_token:
                 return False
             project, entry_id = located
             scope_key = self._usage_key(project)
@@ -630,6 +666,7 @@ class StorageMixin:
         """Remove persisted read-activity stats for a deleted entry id. Blocking, best-effort."""
         from utils.file_utils import atomic_write_json
 
+        self._usage_gen[(project, entry_id)] = self._usage_gen.get((project, entry_id), 0) + 1
         usage_path = self._paths().usage_file()
         try:
             data = self._usage_in(usage_path, strict_io=True)

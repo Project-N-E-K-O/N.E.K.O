@@ -1783,6 +1783,9 @@ class TaskAgentSession(SessionInbox):
                 self.spec = self.spec.model_copy(
                     update={
                         "instructions": refreshed["instructions"],
+                        "instructions_encoded": bool(
+                            refreshed.get("instructions_encoded", self.spec.instructions_encoded)
+                        ),
                         "workspace_brief_unavailable": bool(refreshed.get("workspace_brief_unavailable", False)),
                     }
                 )

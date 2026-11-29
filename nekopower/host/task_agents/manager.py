@@ -503,7 +503,7 @@ class TaskAgentManager(
         self._pending_compaction_fp: dict[str, tuple[str, str, dict[str, Any]]] = {}
         # In-flight read tool calls and authorized space entry paths awaiting successful tool_end.
         self._pending_space_reads: dict[str, dict[str, str]] = {}
-        self._authorized_space_reads: dict[str, list[str]] = {}
+        self._authorized_space_reads: dict[str, list[Any]] = {}
         self._events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
         self._closed = False
@@ -2064,14 +2064,16 @@ class TaskAgentManager(
             )
             if brief_loaded:
                 if reused_snapshot:
-                    space_updates, updates_fp = (
-                        ("", loaded_space_fp)
-                        if not opens_now
-                        else await self._space_updates_notice(
+                    if not opens_now:
+                        space_updates, space_fp = "", None
+                    else:
+                        space_updates, updates_fp = await self._space_updates_notice(
                             commission, kept, rules_only=not template.remembers, reused=True
                         )
-                    )
-                    space_fp = updates_fp if updates_fp is not None else loaded_space_fp
+                        # Only advance marks when the update notice read succeeded;
+                        # on transient read failure, keep prior marks so the next
+                        # reused turn still delivers the notice once readable.
+                        space_fp = updates_fp
                 else:
                     space_updates, space_fp = "", loaded_space_fp
                 overflow_for_prefetch = (
@@ -3166,6 +3168,7 @@ class TaskAgentManager(
                     self._pending_space_reads.pop(session.commission_id, None)
                 auth_paths = self._authorized_space_reads.get(session.commission_id)
                 resolved_read_path: str | None = None
+                expected_read_token: Any = None
                 resolved_raw_path: str | None = raw_read_path
                 if raw_read_path and not os.path.isabs(raw_read_path):
                     workdir = self._session_workdirs.get(session.commission_id)
@@ -3175,26 +3178,23 @@ class TaskAgentManager(
                     if resolved_raw_path:
                         raw_norm = os.path.normcase(os.path.normpath(resolved_raw_path))
                         for idx, cand in enumerate(auth_paths):
-                            if os.path.normcase(os.path.normpath(cand)) == raw_norm:
-                                resolved_read_path = auth_paths.pop(idx)
+                            cand_path, cand_token = cand if isinstance(cand, tuple) else (cand, None)
+                            if os.path.normcase(os.path.normpath(cand_path)) == raw_norm:
+                                auth_paths.pop(idx)
+                                resolved_read_path = cand_path
+                                expected_read_token = cand_token
                                 break
-                        if resolved_read_path is None:
-                            raw_base = os.path.normcase(os.path.basename(resolved_raw_path))
-                            base_matches = [
-                                idx
-                                for idx, cand in enumerate(auth_paths)
-                                if os.path.normcase(os.path.basename(cand)) == raw_base
-                            ]
-                            if len(base_matches) == 1:
-                                resolved_read_path = auth_paths.pop(base_matches[0])
                     else:
-                        resolved_read_path = auth_paths.pop(0)
+                        popped = auth_paths.pop(0)
+                        resolved_read_path, expected_read_token = popped if isinstance(popped, tuple) else (popped, None)
                     if not auth_paths:
                         self._authorized_space_reads.pop(session.commission_id, None)
                 if not event.get("is_error"):
                     candidate_path = resolved_read_path or resolved_raw_path
                     if candidate_path and await self._space.contains(candidate_path):
-                        await self._space.record_read(candidate_path, session.commission_id)
+                        await self._space.record_read(
+                            candidate_path, session.commission_id, expected_token=expected_read_token
+                        )
             if session.control_calls:
                 self._finish_control_event(session, event)
         if session.untaken_answer is not None and _shows_work_taken(event, session.sent):

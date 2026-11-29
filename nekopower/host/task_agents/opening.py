@@ -26,6 +26,7 @@ from collections.abc import Callable
 from typing import Any
 
 from nekopower.host.ledger import Commission, Session
+from nekopower.host.paths import DEFAULT_PROJECT
 from .types import logger, _REPLY_LANGUAGES, _SessionAction
 
 
@@ -542,6 +543,7 @@ class OpeningMixin:
         raw_index_mark = curr.get("index_mark")
         index_mark = str(raw_index_mark) if raw_index_mark is not None else None
         space_paths = self._paths.space()
+        project_scope = commission.project or DEFAULT_PROJECT
 
         def changed_paths(old_mark: str, new_mark: str, global_path: Path, project_path: Path) -> str:
             def split_scopes(mark: str) -> tuple[str, str] | None:
@@ -570,7 +572,7 @@ class OpeningMixin:
                 kept.space_rules_mark,
                 rules_mark,
                 space_paths.rules(None),
-                space_paths.rules(commission.project),
+                space_paths.rules(project_scope),
             )
             notices.append(space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=path_list))
         if not rules_only and index_mark is not None and index_mark != (kept.space_index_mark or ""):
@@ -578,7 +580,7 @@ class OpeningMixin:
                 kept.space_index_mark or "",
                 index_mark,
                 space_paths.index(None),
-                space_paths.index(commission.project),
+                space_paths.index(project_scope),
             )
             notices.append(space_texts.SPACE_UPDATES_NOTICE.format(paths=path_list))
         if not notices:

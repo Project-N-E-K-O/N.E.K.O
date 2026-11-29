@@ -1222,3 +1222,106 @@ async def test_cron_post_claim_sleep_buffer_restores_and_expiry_in_tx_skips_inse
     finally:
         await sched.close()
         await ledger.close()
+
+
+async def test_cron_round4_disable_then_reschedule_jitter_renewal_and_real_dispatch_tx_expiry(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    in_dispatch = asyncio.Event()
+
+    async def blocking_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str | None:
+        del job, missed, manual, still_wanted
+        in_dispatch.set()
+        await asyncio.sleep(60.0)
+        return "c1"
+
+    sched = CronScheduler(ledger, blocking_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched.kick = lambda: None  # type: ignore[method-assign]
+    tasks: list[asyncio.Task[Any]] = []
+    try:
+        # 1. Disable then reschedule without enabled=True must STAY disabled (Greptile P1 / R4 #2).
+        due1 = wall[0] + 60.0
+        j1 = await sched.create_job(name="Disable then edit", schedule=str(due1), prompt="P", lanlan_name="Lan", recurring=False)
+        wall[0] = due1 + 1.0
+        mono[0] += 61.0
+        t1 = asyncio.create_task(sched.tick())
+        tasks.append(t1)
+        await asyncio.wait_for(in_dispatch.wait(), timeout=5.0)
+        d1 = await sched.update_job(j1.id, enabled=False)
+        assert d1 is not None and d1.enabled is False and d1.claim_token is None
+        r1 = await sched.update_job(j1.id, schedule=str(wall[0] + 300.0))
+        assert r1 is not None and r1.enabled is False and r1.next_run_at is None
+        t1.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t1
+
+        # 2. One-shot jitter_seconds-only edit during claim preserves restore path (R4 #3).
+        in_dispatch.clear()
+        due2 = wall[0] + 60.0
+        j2 = await sched.create_job(name="One-shot jitter", schedule=str(due2), prompt="P", lanlan_name="Lan", recurring=False)
+        wall[0] = due2 + 1.0
+        mono[0] += 61.0
+        t2 = asyncio.create_task(sched.tick())
+        tasks.append(t2)
+        await asyncio.wait_for(in_dispatch.wait(), timeout=5.0)
+        await sched.update_job(j2.id, jitter_seconds=5.0)
+        t2.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await t2
+        after2 = await sched.get_job(j2.id)
+        assert after2 is not None and after2.enabled is True and after2.next_run_at == due2
+    finally:
+        for task in tasks:
+            if not task.done():
+                task.cancel()
+                with contextlib.suppress(asyncio.CancelledError):
+                    await task
+        await sched.close()
+        await ledger.close()
+
+    # 3. Real _dispatch_cron_job cross-layer test: job expires right before SQLite tx -> 0 commissions;
+    #    non-expired control creates commission cleanly (Nitpick + R4 #4/#5).
+    wall2 = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono2 = [100.0]
+    llm = ScriptedLLM([[call("report", {"status": "ready", "summary": "ok"}), finish("tool_calls")]])
+    host = make_host(
+        tmp_path / "host_tx_exp",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    host.cron._clock = lambda: wall2[0]
+    host.cron._mono = lambda: mono2[0]
+    host.cron.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        j_exp = await host.create_cron_job(
+            name="Expires before tx",
+            schedule=str(wall2[0] + 30.0),
+            prompt="Check",
+            lanlan_name="Lan",
+            recurring=False,
+            expires_at=wall2[0] + 60.0,
+        )
+        orig_create_if_wanted = host.ledger.create_if_wanted
+
+        async def advance_into_expiry(*args: Any, **kwargs: Any) -> Any:
+            # Advance clock past expires_at AFTER pre-tx wanted() passed, right before SQLite tx runs!
+            wall2[0] += 120.0
+            mono2[0] += 120.0
+            return await orig_create_if_wanted(*args, **kwargs)
+
+        host.ledger.create_if_wanted = advance_into_expiry  # type: ignore[method-assign]
+        res_exp = await host._dispatch_cron_job(j_exp, 0, False)
+        assert res_exp is None
+        assert await host.ledger.select(limit=10) == []
+
+        # Positive control: extending expires_at in ledger allows dispatch even past original snapshot expiry.
+        host.ledger.create_if_wanted = orig_create_if_wanted  # type: ignore[method-assign]
+        await host.cron.update_job(j_exp.id, expires_at=wall2[0] + 3600.0)
+        res_ok = await host._dispatch_cron_job(j_exp, 0, False)
+        assert res_ok is not None
+        await wait_status(host, res_ok, "done")
+    finally:
+        await host.shutdown()

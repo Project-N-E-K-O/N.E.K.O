@@ -496,8 +496,9 @@ class CallbacksMixin:
             and path.lower().endswith(".md")
         ):
             if in_space or await self._space.contains(path):
-                # Stage until ``tool_end`` confirms the read actually succeeded.
-                self._authorized_space_reads.setdefault(session_id, []).append(path)
+                # Stage with entry identity token until ``tool_end`` confirms the read succeeded.
+                token = await self._space.read_token(path)
+                self._authorized_space_reads.setdefault(session_id, []).append((path, token))
         return decision.to_json()
 
     async def _rule_on_gateway_call(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -706,7 +707,14 @@ class CallbacksMixin:
             token = uuid.uuid4().hex
             self._pending_compaction_fp[commission.id] = (token, kept.id, fp)
             result["ack_token"] = token
-        result["instructions"] = f"{base}\n\n{brief}" if brief else base
+        if brief:
+            from nekopower.runtime.prompt import escape_system_prompt_boundary
+
+            encoded_brief = escape_system_prompt_boundary(brief)
+            result["instructions"] = f"{base}\n\n{encoded_brief}" if base else encoded_brief
+        else:
+            result["instructions"] = base
+        result["instructions_encoded"] = True
         result["workspace_brief_unavailable"] = False
         return result
 
@@ -754,6 +762,9 @@ class CallbacksMixin:
                     if parent_sess is not None and parent_sess.space_tainted and parent_sess.status != "cleared":
                         self._tainted_sessions.add(parent_comm.session_id)
                         tainted = True
+        # Re-check in-memory taint synchronously after the final await so any
+        # concurrent external tool completion during ledger lookup cannot be missed.
+        tainted = tainted or self._is_externally_tainted(commission)
         if self._lessons is self._space and self._space is not None:
             message = await self._space.submit(commission, payload, external_tainted=tainted)
         else:

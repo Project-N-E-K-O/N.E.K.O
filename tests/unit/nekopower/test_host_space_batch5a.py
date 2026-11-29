@@ -1710,6 +1710,8 @@ async def test_round3_unreadable_rules_pauses_tidy_session_taint_and_full_path_r
         task_agent_model=fake_model,
         decision_llm=FakeDecisionLLM(),
     )
+    c2 = None
+    installed_read_stub = False
     try:
         r1 = await host.dispatch("task one", lanlan_name="Lan", lang="en")
         c1 = await wait_status(host, r1.commission_id, "done")
@@ -1741,16 +1743,28 @@ async def test_round3_unreadable_rules_pauses_tidy_session_taint_and_full_path_r
         cleared_sess = await host.ledger.get_session(c1.session_id)
         assert cleared_sess is not None and cleared_sess.space_tainted == 0
 
-        # Full-path-first matching when both global and project have memory/guide.md.
+        # Full-path-only matching when both global and project have memory/guide.md (no basename fallback).
         g_entry, _ = await host.space.file_entry(None, title="guide", content="Global guide.")
         p_entry, _ = await host.space.file_entry(DEFAULT_PROJECT, title="guide", content="Project guide.")
         sp = SpacePaths(host.paths.space().root)
         g_path = str(sp.memory_dir(None) / f"{g_entry.id}.md")
         p_path = str(sp.memory_dir(DEFAULT_PROJECT) / f"{p_entry.id}.md")
+        p_tok = await host.space.read_token(p_path)
+        g_tok = await host.space.read_token(g_path)
         stub = _Session(commission_id=c2.id, session_id="s-read")
         host.task_agents._sessions[c2.id] = stub
         host.task_agents._held_by["s-read"] = c2.id
-        host.task_agents._authorized_space_reads[c2.id] = [g_path, p_path]
+        host.task_agents._authorized_space_reads[c2.id] = [(g_path, g_tok), (p_path, p_tok)]
+        installed_read_stub = True
+        # A workspace file with the same basename must NOT consume the space authorization!
+        ws_guide = str(tmp_path / "guide.md")
+        await host.task_agents._handle(
+            {"type": "tool_start", "session_id": "s-read", "tool_call_id": "r0", "tool_name": "read", "args": {"file_path": ws_guide}}
+        )
+        await host.task_agents._handle(
+            {"type": "tool_end", "session_id": "s-read", "tool_call_id": "r0", "tool_name": "read", "is_error": False, "text": "ok"}
+        )
+        assert len(host.task_agents._authorized_space_reads.get(c2.id) or []) == 2
         await host.task_agents._handle(
             {"type": "tool_start", "session_id": "s-read", "tool_call_id": "r1", "tool_name": "read", "args": {"file_path": p_path}}
         )
@@ -1759,14 +1773,56 @@ async def test_round3_unreadable_rules_pauses_tidy_session_taint_and_full_path_r
         )
         assert (await host.space.read_usage(DEFAULT_PROJECT)).get(p_entry.id, {}).get("reads") == 1
         assert (await host.space.read_usage(None)).get(g_entry.id, {}).get("reads", 0) == 0
-        assert host.task_agents._authorized_space_reads.get(c2.id) == [g_path]
+        assert host.task_agents._authorized_space_reads.get(c2.id) == [(g_path, g_tok)]
+
+        # Deleting & recreating a same-slug entry rejects late record_read from the old token (R4 #10).
+        old_tok = await host.space.read_token(p_path)
+        assert await host.space.delete_entry(p_entry.id, DEFAULT_PROJECT) is True
+        await host.space.file_entry(DEFAULT_PROJECT, title="guide", content="Brand new guide.")
+        assert await host.space.record_read(p_path, c2.id, expected_token=old_tok) is False
+        assert (await host.space.read_usage(DEFAULT_PROJECT)).get(p_entry.id, {}).get("reads", 0) == 0
 
         # _Unsaid carries .tainted directly without any bounded nonce table eviction.
         env = _Unsaid("answer body", c2.id)
         env.tainted = True  # type: ignore[attr-defined]
         assert isinstance(env, _Unsaid) and getattr(env, "tainted", False) is True
     finally:
-        host.task_agents._sessions.pop(c2.id, None)
-        host.task_agents._held_by.pop("s-read", None)
-        host.task_agents._authorized_space_reads.pop(c2.id, None)
+        if installed_read_stub and c2 is not None:
+            host.task_agents._sessions.pop(c2.id, None)
+            host.task_agents._held_by.pop("s-read", None)
+            host.task_agents._authorized_space_reads.pop(c2.id, None)
         await host.shutdown()
+
+
+async def test_round4_strip_model_by_rules_and_supersede_does_not_absorb_pending(tmp_path):
+    from nekopower.host.space_keeper import _named
+
+    # Outside-diff Major: model-supplied by_rules must be stripped unless by == "rules".
+    op = _named({"op": "outdated", "entry": "n1", "by": "n2", "by_rules": True}, {"n1": "a", "n2": "b", "rules": "rules"})
+    assert op is not None and "by_rules" not in op
+    op_rules = _named({"op": "outdated", "entry": "n1", "by": "rules"}, {"n1": "a", "rules": "rules"})
+    assert op_rules is not None and op_rules.get("by_rules") is True
+
+    # R4 #8: verified replacement superseding active entry A must NOT absorb same-title pending guess P.
+    space, _root = _space(tmp_path)
+    active_a, _ = await space.file_entry(DEFAULT_PROJECT, title="Deploy", content="Old port 8000.")
+    await space.submit(
+        _commission("c-guess"),
+        {"title": "Deploy", "content": "UNVERIFIED_GUESS_BODY", "category": "lesson", "confidence": "inferred"},
+    )
+    msg = await space.submit(
+        _commission("c-fix"),
+        {
+            "title": "Deploy",
+            "content": "Verified port 9000.",
+            "category": "lesson",
+            "confidence": "verified",
+            "supersedes": active_a.id,
+        },
+    )
+    assert msg is not None and "Superseded:" in msg
+    active_entries = [e for e in await space.list_entries(DEFAULT_PROJECT) if e.status == "active"]
+    assert len(active_entries) == 1
+    body = await space.read_entry(active_entries[0].id, DEFAULT_PROJECT)
+    assert body is not None and "Verified port 9000." in body.content
+    assert "UNVERIFIED_GUESS_BODY" not in body.content

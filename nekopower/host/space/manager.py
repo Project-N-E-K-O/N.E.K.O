@@ -170,6 +170,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         self._adding: dict[str, int] = {}
         self._superseded_by: dict[str, int] = {}
         self._superseding: dict[str, int] = {}
+        # Per-(project, entry_id) deletion generation counter so late read
+        # recordings from before a deletion never attach to a recreated slug.
+        self._usage_gen: dict[tuple[str | None, str], int] = {}
         # How far the last look at what the entries rest on got, among
         # all their files; the next one goes on from there.
         self._evidence_looked_until = 0
@@ -1348,6 +1351,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # clean replacement entry instead of appending onto the entry being
                 # superseded.
                 same = None
+            if superseded_ids:
+                # Do not fold or activate unrelated same-title pending guesses when
+                # filing a verified replacement for resolved supersede targets.
+                found = []
         # A pending entry is the same note by its text or by its title, and
         # has the other of the two of its own: a text filed under another
         # title, a title another text was filed under. One the user
@@ -1748,6 +1755,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             )
             if forget_only and not has_content:
                 # Pure forget with no replacement note: expire immediately, reserving quota upfront.
+                index_pending: list[str] = []
                 for lookup in lookups:
                     if not lookup:
                         continue
@@ -1755,19 +1763,31 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         break
                     expired_id: str | None = None
                     did_expire: list[bool] = []
+                    did_unindex: list[bool] = []
                     try:
                         expired_id = await self._expire_for_correction(
-                            project, lookup, reason=supersede_reason, committed=did_expire
+                            project,
+                            lookup,
+                            reason=supersede_reason,
+                            committed=did_expire,
+                            index_removed=did_unindex,
                         )
                     finally:
                         self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
                     if expired_id is not None:
                         expired_ids.append(expired_id)
+                        if did_unindex and not did_unindex[0]:
+                            index_pending.append(expired_id)
                 if not expired_ids:
                     await self._note_unkept(commission, lesson, "not_found")
                     return f"not kept: no active host-made note matching {lookups[0]!r} was found to forget"
                 where = "the space of every project" if project is None else f"project {project}"
                 names = ", ".join(f"{eid}.md" for eid in expired_ids)
+                if index_pending:
+                    return (
+                        f"expired {names} in {where} (file marked expired and kept for audit; "
+                        "index removal failed and will be cleaned up on next maintenance)"
+                    )
                 return f"expired {names} in {where} (removed from index; file kept for audit)"
             # Replacement note with supersedes: defer expiring targets until the
             # replacement itself passes cap/removal checks and is saved, so a
@@ -2479,6 +2499,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         reason: str,
         exclude_id: str | None = None,
         committed: list[bool] | None = None,
+        index_removed: list[bool] | None = None,
     ) -> str | None:
         """Expire one active host-made entry named by id or title for an explicit correction or forget.
 
@@ -2528,7 +2549,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 committed.append(True)
             try:
                 self._index_remove(paths.index(project), f"{paths.MEMORY_DIR}/{matched.id}.md")
+                if index_removed is not None:
+                    index_removed.append(True)
             except OSError:
+                if index_removed is not None:
+                    index_removed.append(False)
                 logger.warning("expired entry %s could not be removed from index", matched.id, exc_info=True)
             return matched.id
 

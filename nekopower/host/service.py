@@ -2010,7 +2010,7 @@ class NekoPowerHost:
                 return False
             if not manual and not self._cron_enabled():
                 return False
-            if not manual and job.expires_at is not None and float(self.cron._clock()) >= job.expires_at:
+            if not manual and self.cron.in_resume_buffer():
                 return False
             return True
 
@@ -2050,9 +2050,11 @@ class NekoPowerHost:
             if report_launch_result is not None:
                 await report_launch_result(started, cid if started else None)
 
+        claim_check = None if manual else (job.id, job.claim_token, job.schedule_revision, self.cron._clock)
         try:
             commission = await self.ledger.create_if_wanted(
                 wanted=wanted,
+                cron_claim_check=claim_check,
                 id=cid,
                 lanlan_name=lanlan_name,
                 title=job.name,
@@ -2078,6 +2080,10 @@ class NekoPowerHost:
         except asyncio.CancelledError:
             if not getattr(still_wanted, "handed_over", False):
                 await asyncio.shield(_cancel_unstarted())
+            raise
+        except Exception:
+            if not getattr(still_wanted, "handed_over", False):
+                await _cancel_unstarted()
             raise
         if not submitted:
             await _cancel_unstarted()
