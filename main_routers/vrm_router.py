@@ -733,14 +733,12 @@ def _get_emotion_config_path(model_name: str) -> Path | None:
     return _get_vrm_config_path(model_name, "_emotion.json", create_dir=True)
 
 
-def _model_emotion_config_path(model_name, model_path, *, for_read=False):
+def _model_emotion_config_path(model_name, row, *, for_read=False):
     """Use the canonical config name for aliases of a registered workshop VRM."""
-    if model_path is not None and model_path.stem != model_name:
-        from services.model_workshop.runtime import snapshot
-
-        row = snapshot(get_config_manager()).record_for(model_path)
-        if row is not None:
-            canonical = _get_emotion_config_path(Path(row["local_entrypoint"]).stem)
+    if row is not None:
+        canonical_name = Path(row["local_entrypoint"]).stem
+        if canonical_name != model_name:
+            canonical = _get_emotion_config_path(canonical_name)
             if not for_read or (canonical is not None and canonical.is_file()):
                 return canonical
             # An older version may have saved a config under the alias alone.
@@ -748,8 +746,23 @@ def _model_emotion_config_path(model_name, model_path, *, for_read=False):
 
 
 def _read_emotion_config_path(model_name):
-    model_path, _ = _get_model_path(model_name)
-    return _model_emotion_config_path(model_name, model_path, for_read=True)
+    from services.model_workshop.runtime import snapshot
+
+    row = None
+    if _is_valid_vrm_model_name(model_name):
+        try:
+            config = get_config_manager()
+            vrm_dir = getattr(config, "vrm_dir", None)
+            local = _find_vrm_model_file(vrm_dir, model_name) if vrm_dir is not None else None
+            if local is not None and local.stem != model_name:
+                # Only local aliases need model lookup and the workshop registry.
+                selected, prefix = _get_model_path(model_name)
+                if prefix == VRM_USER_PATH and selected == local:
+                    row = snapshot(config).record_for(local)
+        except (OSError, ValueError, RuntimeError):
+            # Keep serving a readable legacy mapping if the alias cannot be resolved.
+            logger.debug("VRM alias lookup unavailable for %r", model_name, exc_info=True)
+    return _model_emotion_config_path(model_name, row, for_read=True)
 
 
 def _get_physics_config_path(model_name: str) -> Path | None:
@@ -1211,16 +1224,24 @@ async def update_emotion_mapping(model_name: str, request: Request):
                 content={"success": False, "error": "无效的数据：规范化后无有效情感映射"}
             )
 
-        # Check model existence.
-        model_path, _ = await _drain_sync(lambda: _get_model_path(model_name))
+        from services.model_workshop.runtime import snapshot_for_mutation, write_managed_json
+
+        config = get_config_manager()
+
+        def select_model():
+            model_path, _ = _get_model_path(model_name)
+            if model_path is None:
+                return None, None, None
+            captured = snapshot_for_mutation(config).mutation_record_for(model_path)
+            return model_path, captured, _model_emotion_config_path(model_name, captured)
+
+        model_path, captured, config_path = await _drain_sync(select_model)
         if not model_path:
             return JSONResponse(
                 status_code=404,
                 content={"success": False, "error": "模型不存在"}
             )
 
-        # Save configuration
-        config_path = await _drain_sync(lambda: _model_emotion_config_path(model_name, model_path))
         if not config_path:
             return JSONResponse(
                 status_code=500,
@@ -1228,9 +1249,8 @@ async def update_emotion_mapping(model_name: str, request: Request):
             )
 
         # Serialize this existing local edit with managed delete/reinstall.
-        from services.model_workshop.runtime import write_managed_json
         if not await _drain_sync(lambda: write_managed_json(
-            get_config_manager(), config_path, normalized_data, kind='vrm', model_path=model_path,
+            config, config_path, normalized_data, kind='vrm', model_path=model_path, captured=captured,
         )):
             await atomic_write_json_async(config_path, normalized_data, ensure_ascii=False, indent=2)
 

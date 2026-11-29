@@ -2,6 +2,7 @@
 
 import asyncio
 import json
+import os
 import threading
 from concurrent.futures import ThreadPoolExecutor
 from io import BytesIO
@@ -277,7 +278,7 @@ def test_vrm_alias_reads_and_writes_the_managed_emotion_config(legacy, tmp_path)
     assert row["package_sha256"] in service.installer.registry.load()
 
 
-@pytest.mark.parametrize("source", ["builtin", "steam"])
+@pytest.mark.parametrize("source", ["builtin", "steam", "steam_offline"])
 def test_same_named_external_mmd_mapping_uses_selected_model_url(legacy, tmp_path, monkeypatch, source):
     client, config, _ = legacy
     name = f"neko_model_{'a' * 64}"
@@ -289,7 +290,13 @@ def test_same_named_external_mmd_mapping_uses_selected_model_url(legacy, tmp_pat
         directory.mkdir()
         url_prefix = "/workshop/123"
         items = {"success": True, "items": [{"publishedFileId": 123, "installedFolder": str(directory)}]}
-        monkeypatch.setattr(mmd_router, "get_subscribed_workshop_items", AsyncMock(return_value=items))
+        if source == "steam_offline":
+            from utils import frontend_utils
+
+            monkeypatch.setattr(mmd_router, "get_subscribed_workshop_items", AsyncMock(side_effect=OSError("offline")))
+            monkeypatch.setattr(frontend_utils, "find_workshop_item_by_id", lambda _: (str(directory), "/workshop"))
+        else:
+            monkeypatch.setattr(mmd_router, "get_subscribed_workshop_items", AsyncMock(return_value=items))
     filename = name + ".pmx"
     (directory / filename).write_bytes(b"ordinary MMD")
     mapping = {"happy": ["smile"]}
@@ -304,6 +311,46 @@ def test_same_named_external_mmd_mapping_uses_selected_model_url(legacy, tmp_pat
     assert response.status_code == 409, response.text
     assert response.json()["error_code"] == "model_workshop_unavailable"
     assert json.loads(saved.read_text()) == mapping
+
+
+def test_mmd_mapping_path_handles_colon_according_to_platform(legacy):
+    client, config, _ = legacy
+    directory = config.project_root / "static" / "mmd"
+    name = "ordinary:blue"
+    mapping = {"happy": ["smile"]}
+    if os.name != "nt":
+        (directory / f"{name}.pmx").write_bytes(b"ordinary MMD")
+    response = client.post("/api/model/mmd/emotion_mapping", json={
+        "model": name, "model_url": f"/static/mmd/{name}.pmx", "mapping": mapping,
+    })
+    if os.name == "nt":
+        assert response.status_code == 400, response.text
+    else:
+        assert response.status_code == 200, response.text
+        assert json.loads((config.mmd_dir / "emotion_config" / f"{name}.json").read_text()) == mapping
+
+
+def test_vrm_emotion_save_rejects_an_installation_replaced_after_lookup(legacy, tmp_path, monkeypatch):
+    client, config, service = legacy
+    package, _ = bundle_path(tmp_path, "vrm")
+    old = install(service, package)["result"]
+    name = (service.paths.root / old["target"]).stem
+    config_path = vrm_router._get_emotion_config_path(name)
+    expected = {"happy": ["new_smile"]}
+    write = runtime.write_managed_json
+
+    def replace_before_write(*args, **kwargs):
+        runtime.remove_managed_model(config, old)
+        new = install(service, package)["result"]
+        assert new["install_id"] != old["install_id"]
+        config_path.write_text(json.dumps(expected))
+        return write(*args, **kwargs)
+
+    monkeypatch.setattr(runtime, "write_managed_json", replace_before_write)
+    response = client.post(f"/api/model/vrm/emotion_mapping/{name}", json={"happy": ["stale_smile"]})
+    assert response.status_code == 409, response.text
+    assert response.json()["error_code"] == "model_workshop_install_conflict"
+    assert json.loads(config_path.read_text()) == expected
 
 
 def test_vrm_old_delete_after_steam_wait_cannot_delete_new_attempt_or_mapping(

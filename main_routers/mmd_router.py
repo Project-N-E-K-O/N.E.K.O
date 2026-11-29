@@ -958,11 +958,22 @@ async def _resolve_mmd_mapping_model(config, model_name, model_url):
         item_id, _, relative = model_url[len("/workshop/"):].partition("/")
         if not item_id.isascii() or not item_id.isdigit():
             return None
-        result = await get_subscribed_workshop_items()
-        if not isinstance(result, dict) or not result.get("success"):
-            return None
-        folder = next((item.get("installedFolder") for item in result.get("items", [])
-                       if str(item.get("publishedFileId")) == item_id and item.get("installedFolder")), None)
+        try:
+            result = await get_subscribed_workshop_items()
+        except Exception:
+            logger.debug("Could not refresh subscribed items for MMD mapping", exc_info=True)
+            result = None
+        if isinstance(result, dict) and result.get("success"):
+            folder = next((item.get("installedFolder") for item in result.get("items", [])
+                           if str(item.get("publishedFileId")) == item_id and item.get("installedFolder")), None)
+        else:
+            # Steam can exit while the editor stays open. Resolve its local item
+            # on disk and retain the same containment and filename checks.
+            from utils.frontend_utils import find_workshop_item_by_id
+
+            folder, prefix = await _drain_sync(lambda: find_workshop_item_by_id(item_id))
+            if prefix != "/workshop":
+                return None
         if not folder:
             return None
         root = Path(folder)
@@ -970,7 +981,8 @@ async def _resolve_mmd_mapping_model(config, model_name, model_url):
         return None
     path = Path(relative)
     if (any(part in ("", ".", "..") for part in relative.split("/"))
-            or any(char in relative for char in ("\\", ":", "\x00"))
+            or any(char in relative for char in ("\\", "\x00"))
+            or (os.name == "nt" and ":" in relative)
             or path.stem != model_name or path.suffix.lower() not in ALLOWED_MODEL_EXTENSIONS):
         return None
     model_path, _ = await _drain_sync(lambda: safe_mmd_path(root, relative))
@@ -988,7 +1000,7 @@ async def update_emotion_mapping(request: Request):
 
         if not isinstance(model_name, str) or not model_name:
             return JSONResponse(status_code=400, content={"success": False, "error": "缺少模型名称"})
-        if '/' in model_name or '\\' in model_name:
+        if '/' in model_name or '\\' in model_name or (os.name == "nt" and ":" in model_name):
             return JSONResponse(status_code=400, content={"success": False, "error": "无效的模型名称"})
         if not isinstance(mapping, dict):
             return JSONResponse(status_code=400, content={"success": False, "error": "映射配置格式无效"})
