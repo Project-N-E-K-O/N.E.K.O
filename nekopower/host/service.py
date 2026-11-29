@@ -1687,7 +1687,8 @@ class NekoPowerHost:
         ``ValueError`` with a code: ``not_dismissable`` (a leader, a task
         agent another one started, a copy, or a session its task agent
         works in no longer), ``at_work`` (a commission is under way in
-        it: stopped first, or waited for) and ``tree_not_landed`` (a git
+        it or in a copy of its session: stopped first, or waited for)
+        and ``tree_not_landed`` (a git
         worktree of it holds work that is not landed).
         """
         self._first_use()

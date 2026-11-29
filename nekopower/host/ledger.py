@@ -3506,12 +3506,23 @@ class Ledger:
     # -- task agents that last ---------------------------------------------
 
     @staticmethod
-    def _under_way_in(conn: sqlite3.Connection, session_id: str) -> bool:
-        """Whether a commission is under way in a session (``UNDER_WAY_STATUSES``)."""
+    def _under_way_in(conn: sqlite3.Connection, session_id: str, *, copies: bool = False) -> bool:
+        """Whether a commission is under way in a session (``UNDER_WAY_STATUSES``).
+
+        With ``copies``, in it or in a copy made of it (or of one of
+        those): one of its commissions may be carried on there, and a
+        copy is on the board under the session it was made of only.
+        """
         marks = ", ".join("?" for _ in UNDER_WAY_STATUSES)
+        where = "session_id = ?"
+        if copies:
+            where = (
+                "session_id IN (WITH RECURSIVE mine(id) AS (SELECT ? UNION SELECT f.id FROM sessions f "
+                "JOIN mine ON f.forked_from = mine.id WHERE f.kind = 'fork') SELECT id FROM mine)"
+            )
         return (
             conn.execute(
-                f"SELECT 1 FROM commissions WHERE session_id = ? AND status IN ({marks}) LIMIT 1",
+                f"SELECT 1 FROM commissions WHERE {where} AND status IN ({marks}) LIMIT 1",
                 (session_id, *sorted(UNDER_WAY_STATUSES)),
             ).fetchone()
             is not None
@@ -3621,8 +3632,10 @@ class Ledger:
         is removed. Raises ``ValueError`` with a code:
         ``not_dismissable`` (its kind, or a session its task agent works
         in no longer), ``at_work`` while a commission is under way in it
-        (``UNDER_WAY_STATUSES``: whoever dismisses it stops that first,
-        or waits), ``tree_not_landed`` while a git worktree of it holds
+        or in a copy made of its session (``UNDER_WAY_STATUSES``:
+        whoever dismisses it stops that first, or waits; one in a copy
+        is its work as well, and would be off the board with it),
+        ``tree_not_landed`` while a git worktree of it holds
         work that is not landed (``TREE_STATES_PENDING``: what clashes
         when that is landed goes back to it to be merged). One that is
         dismissed already is returned as it stands, with False.
@@ -3649,7 +3662,7 @@ class Ledger:
                 raise ValueError("not_dismissable")
             if agent.dismissed_at is not None:
                 return session, agent, False
-            if self._under_way_in(conn, session.id):
+            if self._under_way_in(conn, session.id, copies=True):
                 raise ValueError("at_work")
             marks = ", ".join("?" for _ in TREE_STATES_PENDING)
             if conn.execute(

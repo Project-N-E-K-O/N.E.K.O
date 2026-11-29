@@ -1087,4 +1087,33 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     expect(recalled).not.toHaveBeenCalled()
     expect(byTest('library-said')).toBeNull()
   })
+
+  it('reads the page that was asked for as well where the board moves on before it is here', async () => {
+    const everyone = Array.from({ length: 120 }, (_, index) => shelved({ session_id: `s${index}`, name: `Old ${index}` }))
+    const page = (offset = 0, limit = 50) => ({ familiars: everyone.slice(offset, offset + Math.min(limit, 200)), total: everyone.length })
+    api.getLibrary.mockImplementation((_project: string | null, offset = 0, limit = 50) => Promise.resolve(page(offset, limit)))
+    const { container, state } = await mount(LibraryPane, { project: 'Ledger tool', refresh: 'a' })
+    expect(container.querySelectorAll('[data-shelved]').length).toBe(50)
+
+    // The next page is on its way when the board moves on.
+    let next: (value: unknown) => void = () => {}
+    api.getLibrary.mockReturnValueOnce(new Promise(resolve => { next = resolve }))
+    await click(byTest('library-more'))
+    api.getLibrary.mockClear()
+    state.props = { ...state.props, refresh: 'b' }
+    await flush()
+    // Read anew with the page that was asked for; the answer that was on its way adds nothing twice.
+    expect(api.getLibrary.mock.calls).toEqual([['Ledger tool', 0, 100]])
+    expect(container.querySelectorAll('[data-shelved]').length).toBe(100)
+    next(page(50, 50))
+    await flush()
+    expect(container.querySelectorAll('[data-shelved]').length).toBe(100)
+    expect(byTest('library-more')).toBeTruthy()
+
+    // Of another project a page is read, however many of this one were asked for.
+    api.getLibrary.mockClear()
+    state.props = { ...state.props, project: 'Blog' }
+    await flush()
+    expect(api.getLibrary.mock.calls).toEqual([['Blog', 0, 50]])
+  })
 })

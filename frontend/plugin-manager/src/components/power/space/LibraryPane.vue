@@ -69,6 +69,8 @@ const where = ref('')
 const projects = ref<string[]>([])
 const projectsRead = ref(false)
 let turn = 0
+// How many of them whoever looks asked to see: a page, and one more with each "more".
+let wanted = 0
 
 const others = computed(() => projects.value.filter(name => name !== chosen.value?.project))
 
@@ -93,7 +95,9 @@ async function load() {
   // As many as are shown, read anew: one that was recalled or dismissed meanwhile is among them or
   // not. In pages the host hands over whole: asked for more than it gives at once, it would give
   // that many and no more, and the rest that were shown would be gone.
-  const shown = Math.max(shelved.value.length, PAGE)
+  // Also the page that was asked for and is not here yet: its answer is not taken once this
+  // began (it is of the list as it was), and whoever asked for it would see no more otherwise.
+  const shown = Math.max(shelved.value.length, wanted, PAGE)
   try {
     const read: ShelvedFamiliar[] = []
     let all = 0
@@ -117,6 +121,7 @@ async function load() {
 
 async function more() {
   const mine = ++turn
+  wanted = shelved.value.length + PAGE
   busy.value = 'more'
   try {
     const answer = await getLibrary(props.project, shelved.value.length, PAGE)
@@ -183,6 +188,7 @@ async function recall() {
 // Another project: none of the one before stay, read or not. The board moved on: read again.
 watch(() => [props.project, props.refresh], ([project], before) => {
   if (before && project !== before[0]) {
+    wanted = 0
     shelved.value = []
     total.value = 0
     error.value = ''

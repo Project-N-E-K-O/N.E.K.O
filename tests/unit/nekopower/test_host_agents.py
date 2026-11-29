@@ -206,6 +206,30 @@ async def test_one_with_a_commission_under_way_is_not_dismissed(ledger, status):
     assert (await ledger.agent_of(member.id)).dismissed_at is None
 
 
+async def test_one_with_a_commission_under_way_in_a_copy_of_its_session_is_not_dismissed(ledger):
+    # Carried on in a copy while the session was at another, which is over by now: its work all
+    # the same, and a copy is on the board under the session it was made of only.
+    member = await _member(ledger)
+    await _job(ledger, member)
+    copy = await ledger.create_session(name="copy", lanlan_name="Lan", kind="fork", project="Shop", forked_from=member.id)
+    beside = await _job(ledger, copy, "what does the cart cost", status="working")
+    deeper = await ledger.create_session(name="deeper", lanlan_name="Lan", kind="fork", project="Shop", forked_from=copy.id)
+    waiting = await _job(ledger, deeper, "and the shipping", status="queued")
+    # (Another one's copy is not its.)
+    other = await _member(ledger, "Shop/other")
+    theirs = await ledger.create_session(name="theirs", lanlan_name="Lan", kind="fork", project="Shop", forked_from=other.id)
+    await _job(ledger, theirs, "something else", status="working")
+    for under_way in (beside, waiting):
+        with pytest.raises(ValueError, match="at_work"):
+            await ledger.dismiss_agent(member.id)
+        assert (await ledger.agent_of(member.id)).dismissed_at is None
+        if under_way.status == "queued":
+            await ledger.transition(under_way.id, "working")
+        await ledger.transition(under_way.id, "done")
+    _, agent, changed = await ledger.dismiss_agent(member.id)
+    assert changed and agent.dismissed_at is not None
+
+
 async def test_what_is_filed_in_a_dismissed_one_all_the_same_is_seen_through(ledger):
     # Whoever placed it read that the session takes work a moment before it was dismissed.
     member = await _member(ledger)
