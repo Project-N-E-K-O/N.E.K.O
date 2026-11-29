@@ -35,6 +35,7 @@ opened is told of from then on.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import dataclasses
 import functools
 import hashlib
@@ -783,6 +784,49 @@ class TaskAgentSession(SessionInbox):
         there = {tool.name for tool in executors}
         self._tools = [*executors, *(tool for tool in self._wire_tools if tool.name not in there)]
 
+        call_id_var: contextvars.ContextVar[str] = contextvars.ContextVar("_nekopower_tool_call_id", default="")
+        base_host = self._host
+
+        class _CallScopedHost:
+            @property
+            def capabilities(self) -> frozenset[str]:
+                return base_host.capabilities
+
+            async def call(self, session_id: str, callback: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+                if (
+                    callback == "decide_permission"
+                    and payload.get("tool") == "read"
+                    and isinstance(payload.get("path"), str)
+                    and payload["path"].lower().endswith(".md")
+                ):
+                    cid = call_id_var.get("")
+                    if cid and "tool_call_id" not in payload:
+                        payload = {**payload, "tool_call_id": cid}
+                return await base_host.call(session_id, callback, payload)
+
+        raw_before_tool_call = make_permission_hook(
+            workdir=workdir,
+            host=_CallScopedHost(),  # type: ignore[arg-type]
+            session_id=self.session_id,
+            is_cancelled=lambda: self.harness.cancelled,
+            # Reading back a result kept there is not reading
+            # outside the working directory.
+            readable=tuple(readable),
+            # Called, these are answered by what stands in for
+            # them, which does nothing: nobody is asked about them.
+            # Those the session was opened without, and any other
+            # the model is told of that is not there now. (Never
+            # one that is there after all.)
+            withheld=((frozenset(spec.disabled_tools) | {tool.name for tool in self._tools}) - there) | self._managed_tools,
+        )
+
+        async def _before_tool_call(call: ToolCall) -> tuple[bool, str | None]:
+            tok = call_id_var.set(str(getattr(call, "id", "") or ""))
+            try:
+                return await raw_before_tool_call(call)
+            finally:
+                call_id_var.reset(tok)
+
         self.harness = SessionHarness(
             AgentHarnessConfig(
                 provider=self,
@@ -792,21 +836,7 @@ class TaskAgentSession(SessionInbox):
                 max_turns=spec.limits.max_turns,
                 queue_mode="all",
                 session_id=self.session_id,
-                before_tool_call=make_permission_hook(
-                    workdir=workdir,
-                    host=self._host,
-                    session_id=self.session_id,
-                    is_cancelled=lambda: self.harness.cancelled,
-                    # Reading back a result kept there is not reading
-                    # outside the working directory.
-                    readable=tuple(readable),
-                    # Called, these are answered by what stands in for
-                    # them, which does nothing: nobody is asked about them.
-                    # Those the session was opened without, and any other
-                    # the model is told of that is not there now. (Never
-                    # one that is there after all.)
-                    withheld=((frozenset(spec.disabled_tools) | {tool.name for tool in self._tools}) - there) | self._managed_tools,
-                ),
+                before_tool_call=_before_tool_call,
                 after_tool_call=self._after_tool_call,
                 finish_turn=self._finish_turn,
             ),
@@ -2023,10 +2053,18 @@ class TaskAgentSession(SessionInbox):
                         file_state.mark_deleted(path)
                     continue
                 try:
-                    with path.open("rb") as handle:
-                        st = os.fstat(handle.fileno())
+                    open_flags = os.O_RDONLY | getattr(os, "O_NONBLOCK", 0) | getattr(os, "O_BINARY", 0)
+                    fd = os.open(path, open_flags)
+                    try:
+                        st = os.fstat(fd)
                         if not stat.S_ISREG(st.st_mode) or (st.st_dev, st.st_ino) != expected_ident:
+                            os.close(fd)
                             continue
+                        handle = os.fdopen(fd, "rb")
+                    except BaseException:
+                        os.close(fd)
+                        raise
+                    with handle:
                         raw = handle.read(max_read_bytes + 1)
                 except FileNotFoundError:
                     line = space_texts.COMPACTION_REREAD_DELETED_LINE.format(path=path)

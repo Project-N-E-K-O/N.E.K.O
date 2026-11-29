@@ -528,6 +528,8 @@ class CronScheduler:
         sleep_detect_seconds: float | None = None,
         resume_buffer_seconds: float | None = None,
         poll_fallback_seconds: float | None = None,
+        on_active: Callable[[], None] | None = None,
+        has_queued: Callable[[], bool] | None = None,
     ) -> None:
         self._ledger = ledger
         self._dispatch = dispatch
@@ -537,6 +539,8 @@ class CronScheduler:
         self._sleep_detect = sleep_detect_seconds
         self._resume_buffer = resume_buffer_seconds
         self._poll_fallback = poll_fallback_seconds
+        self._on_active = on_active
+        self._has_queued = has_queued if has_queued is not None else (lambda: False)
         self._wake = asyncio.Event()
         self._tick_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -553,6 +557,19 @@ class CronScheduler:
     def holding(self) -> bool:
         """Whether firing is currently paused by one or more active holds."""
         return self._holds > 0
+
+    @property
+    def generation(self) -> int:
+        """Current stop-all generation counter."""
+        return self._generation
+
+    def is_stopped_since(self, gen: int) -> bool:
+        """Return whether the scheduler closed, is held, or passed a stop-all since ``gen``."""
+        return self._closed or self._holds > 0 or self._generation != gen
+
+    def is_enabled(self) -> bool:
+        """Return whether the scheduler's enabled predicate currently permits firing."""
+        return bool(self._enabled())
 
     def _sleep_detect_threshold(self) -> float:
         if self._sleep_detect is not None:
@@ -597,6 +614,13 @@ class CronScheduler:
             except RuntimeError:
                 return
             self._task = asyncio.ensure_future(self._run())
+
+    def ensure_running(self) -> None:
+        """Start the scheduler loop if idle without disrupting an active backoff wait."""
+        if self._closed:
+            return
+        if self._task is None or self._task.done():
+            self.kick()
 
     async def close(self) -> None:
         """Stop the background loop without dropping persisted jobs."""
@@ -851,12 +875,17 @@ class CronScheduler:
                 continue
             if updated is not None and updated.enabled:
                 self.kick()
+            if updated is not None and self._on_active is not None and self._has_queued():
+                self._on_active()
             return updated
         raise RuntimeError("cron_update_conflict")
 
     async def delete_job(self, job_id: str) -> bool:
         """Delete a cron job by id."""
-        return await self._ledger.cron_delete(job_id)
+        removed = await self._ledger.cron_delete(job_id)
+        if removed and self._on_active is not None and self._has_queued():
+            self._on_active()
+        return removed
 
     async def run_now(self, job_id: str) -> dict[str, Any] | None:
         """Manually trigger a job right away without altering its regular cadence."""
@@ -934,10 +963,15 @@ class CronScheduler:
         if remaining_buffer > 0.0:
             return remaining_buffer
         if self._holds > 0 or not self._enabled():
+            if self._has_queued():
+                return self._poll_interval()
             next_due = await self._ledger.cron_next_due()
             if next_due is None:
                 return None
             return self._poll_interval()
+
+        if self._on_active is not None and self._has_queued():
+            self._on_active()
 
         due_jobs = await self._ledger.cron_due(wall_now)
         for job in due_jobs:
@@ -955,7 +989,7 @@ class CronScheduler:
 
         next_due = await self._ledger.cron_next_due()
         if next_due is None:
-            return None
+            return self._poll_interval() if self._has_queued() else None
         wait = max(0.0, next_due - float(self._clock()))
         return min(wait, self._poll_interval())
 
@@ -989,20 +1023,33 @@ class CronScheduler:
             return
 
         first_due = job.next_run_at if job.next_run_at is not None else wall_now
-        # Measure both missed count and grace window against tick start so a slow
-        # earlier job in the same tick never turns a due-on-time peer into catch-up.
+        # Measure catch-up eligibility against tick start so a slow earlier job
+        # in the same tick never flips a due-on-time peer into catch-up.
         catchup_ref = tick_wall_now if tick_wall_now is not None else wall_now
-        missed_total = count_missed_runs(
+        eligible_missed_total = count_missed_runs(
             job.schedule,
             first_due,
             catchup_ref,
             recurring=job.recurring,
             jitter_seconds=job.jitter_seconds,
         )
-        # How many earlier occurrences were missed before the single run we may fire now.
-        missed_earlier = max(0, missed_total - 1)
+        eligible_missed_earlier = max(0, eligible_missed_total - 1)
         overdue_seconds = max(0.0, catchup_ref - first_due)
-        is_catchup = missed_earlier > 0 or overdue_seconds > 60.0
+        is_catchup = eligible_missed_earlier > 0 or overdue_seconds > 60.0
+
+        # Separately count occurrences actually skipped when advancing next_run_at
+        # past wall_now (e.g. if an earlier peer in the same tick took >60s).
+        if wall_now > catchup_ref:
+            missed_total = count_missed_runs(
+                job.schedule,
+                first_due,
+                wall_now,
+                recurring=job.recurring,
+                jitter_seconds=job.jitter_seconds,
+            )
+        else:
+            missed_total = eligible_missed_total
+        missed_earlier = max(0, missed_total - 1)
 
         # Compute next strictly future run before firing so a single dispatch never loops.
         next_run: float | None = None
@@ -1131,9 +1178,7 @@ class CronScheduler:
                             return
                         await _restore_interrupted()
                         return
-                    if not dispatch_failed and (
-                        not guard.handed_over or not still_wanted() or self.in_resume_buffer()
-                    ):
+                    if not dispatch_failed and (not guard.handed_over or guard.launch_result is False):
                         await _restore_interrupted()
                         return
                     await self._ledger.cron_update(
@@ -1148,7 +1193,7 @@ class CronScheduler:
                         job.id,
                         exc_info=True,
                     )
-                    if not guard.handed_over:
+                    if not dispatch_failed and (not guard.handed_over or guard.launch_result is False):
                         with contextlib.suppress(Exception):
                             await asyncio.shield(_restore_interrupted())
                 return

@@ -1081,7 +1081,101 @@ class CronRevisionConflict(RuntimeError):
     """Raised by ``Ledger.cron_update`` when ``expected_revision`` no longer matches."""
 
 
-_CAPABILITY_NAME_RE = re.compile(r'\\?"name\\?"\s*:\s*\\?"([^"\\]+)\\?"')
+def _scan_json_string(text: str, start: int) -> tuple[str | None, int]:
+    """Read a JSON double-quoted string starting at ``start``; return ``(decoded, next_idx)``."""
+    n = len(text)
+    if start >= n or text[start] != '"':
+        return None, n
+    i = start + 1
+    while i < n:
+        ch = text[i]
+        if ch == "\\":
+            i += 2
+            continue
+        if ch == '"':
+            try:
+                val = json.loads(text[start : i + 1])
+            except (TypeError, ValueError):
+                return None, i + 1
+            return (val if isinstance(val, str) else None), i + 1
+        i += 1
+    return None, n
+
+
+def _extract_top_level_json_name(raw_str: str, *, allow_input: bool = True) -> str | None:
+    """Extract a top-level ``"name"`` string field from a possibly truncated JSON object.
+
+    Only inspects keys at depth 1 (plus one optional DSH ``"input"`` wrapper when
+    ``allow_input`` is True) so nested fields such as ``arguments.name`` can never
+    masquerade as the capability target when truncation hides the outer ``"name"``.
+    """
+    s = raw_str.lstrip()
+    if not s.startswith("{"):
+        return None
+    n = len(s)
+    i = 1
+    depth = 1
+    expect_key = True
+    while i < n and depth >= 1:
+        ch = s[i]
+        if ch in " \t\r\n":
+            i += 1
+            continue
+        if depth == 1 and expect_key:
+            if ch == "}":
+                break
+            if ch == ",":
+                i += 1
+                continue
+            if ch != '"':
+                return None
+            key, i = _scan_json_string(s, i)
+            if key is None:
+                return None
+            while i < n and s[i] in " \t\r\n":
+                i += 1
+            if i >= n or s[i] != ":":
+                return None
+            i += 1
+            while i < n and s[i] in " \t\r\n":
+                i += 1
+            if i >= n:
+                return None
+            if key == "name" and s[i] == '"':
+                val, _ = _scan_json_string(s, i)
+                if val is not None and val.strip():
+                    return val.strip()
+                return None
+            if allow_input and key == "input":
+                if s[i] == "{":
+                    nested = _extract_top_level_json_name(s[i:], allow_input=False)
+                    if nested:
+                        return nested
+                elif s[i] == '"':
+                    val, _ = _scan_json_string(s, i)
+                    if val is not None:
+                        nested = _extract_top_level_json_name(val, allow_input=False)
+                        if nested:
+                            return nested
+            expect_key = False
+            continue
+        if ch == '"':
+            _, i = _scan_json_string(s, i)
+            continue
+        if ch in "{[":
+            depth += 1
+            i += 1
+            continue
+        if ch in "}]":
+            depth -= 1
+            i += 1
+            continue
+        if depth == 1 and ch == ",":
+            expect_key = True
+            i += 1
+            continue
+        i += 1
+    return None
 
 
 def is_external_taint_tool(tool_name: str, target_name: str = "") -> bool:
@@ -1124,9 +1218,9 @@ def extract_capability_target(raw_args: Any) -> str:
                 return ""
             if isinstance(parsed, str) and parsed.strip():
                 return parsed.strip()
-            match = _CAPABILITY_NAME_RE.search(raw_str)
-            if match:
-                return match.group(1)
+            found = _extract_top_level_json_name(raw_str, allow_input=False)
+            if found:
+                return found
             if not any(ch in raw_str for ch in ("{", "}", '"', ":", "\n", " ")):
                 return raw_str
             return "<truncated>"
@@ -1143,14 +1237,11 @@ def extract_capability_target(raw_args: Any) -> str:
             return extract_capability_target(parsed)
         if isinstance(parsed, str) and parsed.strip():
             return parsed.strip()
-        match = _CAPABILITY_NAME_RE.search(raw_str)
-        if match:
-            return match.group(1)
+        found = _extract_top_level_json_name(raw_str, allow_input=True)
+        if found:
+            return found
         return "<truncated>"
     return ""
-
-
-_extract_capability_target = extract_capability_target
 
 
 def _cron_job(row: sqlite3.Row | None) -> CronJob | None:
@@ -1405,7 +1496,7 @@ class Ledger:
         self._open_lock = asyncio.Lock()
         self._closed = False
         # Latest committed cron claim state per job_id: (claim_token, schedule_revision, expires_at, enabled).
-        self._cron_claims: dict[str, tuple[str | None, int, float | None, bool]] = {}
+        self._cron_claims: dict[str, tuple[str | None, int, float | None, bool, int]] = {}
         # Tells this process's rows from those a previous process left behind.
         self.instance = uuid.uuid4().hex
         self.path: Path | None = None
@@ -4939,7 +5030,11 @@ class Ledger:
                 continue
             if kind == "tool_start":
                 tool_name = str(payload.get("tool_name") or "")
-                target_name = extract_capability_target(payload.get("args"))
+                saved_target = payload.get("capability_target")
+                if isinstance(saved_target, str) and saved_target.strip():
+                    target_name = saved_target.strip()
+                else:
+                    target_name = extract_capability_target(payload.get("args"))
                 if is_external_taint_tool(tool_name, target_name):
                     call_id = str(payload.get("tool_call_id") or "")
                     pending_by_cid.setdefault(cid, {})[call_id] = (tool_name, target_name)
@@ -5052,17 +5147,86 @@ class Ledger:
         def _check_commission_row(
             conn: sqlite3.Connection, cid: str, crow: sqlite3.Row, seen_sids: set[str]
         ) -> bool:
+            # Always check this commission's own recorded tool calls unconditionally so a
+            # delayed review of an old pre-clear commission cannot gain clean trust after
+            # its session is later cleared and reused.
+            own_ev = conn.execute(
+                "SELECT commission_id, type, payload FROM events "
+                "WHERE commission_id = ? AND type IN ('tool_start', 'tool_end') ORDER BY seq",
+                (cid,),
+            ).fetchall()
+            if self._events_have_external_success(own_ev):
+                return True
             sid = crow["session_id"]
-            if sid:
-                if self._session_is_tainted_conn(conn, str(sid), seen_sids=seen_sids):
-                    return True
-            else:
-                ev_rows = conn.execute(
-                    "SELECT commission_id, type, payload FROM events "
-                    "WHERE commission_id = ? AND type IN ('tool_start', 'tool_end') ORDER BY seq",
-                    (cid,),
-                ).fetchall()
-                if self._events_have_external_success(ev_rows):
+            if not sid:
+                return False
+            sid_str = str(sid)
+            cid_clean_rows = conn.execute(
+                "SELECT rowid, payload FROM events "
+                "WHERE commission_id = ? AND type = 'session_cleaned' ORDER BY rowid ASC",
+                (cid,),
+            ).fetchall()
+            cid_cleans = [
+                int(r["rowid"])
+                for r in cid_clean_rows
+                if not isinstance(p := _load(r["payload"]), dict) or p.get("session_id") in (None, sid_str)
+            ]
+            if not cid_cleans:
+                # Current (post-latest-clear) generation of this session.
+                return self._session_is_tainted_conn(conn, sid_str, seen_sids=seen_sids)
+            # Pre-clear commission: inspect the historical transcript generation that
+            # existed when this commission ran, without weakening post-clear checks.
+            all_clean_rows = conn.execute(
+                "SELECT e.commission_id, e.rowid, e.payload FROM events e "
+                "JOIN commissions c ON c.id = e.commission_id "
+                "WHERE c.session_id = ? AND e.type = 'session_cleaned' "
+                "ORDER BY e.rowid ASC",
+                (sid_str,),
+            ).fetchall()
+            cleans_by_cid: dict[str, list[int]] = {}
+            for r in all_clean_rows:
+                p = _load(r["payload"])
+                if isinstance(p, dict) and p.get("session_id") not in (None, sid_str):
+                    continue
+                cleans_by_cid.setdefault(str(r["commission_id"]), []).append(int(r["rowid"]))
+            k = len(cid_cleans)
+            upper_candidates = [lst[-k] for lst in cleans_by_cid.values() if len(lst) >= k]
+            upper_rowid = min(upper_candidates) if upper_candidates else cid_cleans[0]
+            lower_candidates = [lst[-(k + 1)] for lst in cleans_by_cid.values() if len(lst) >= k + 1]
+            lower_rowid = max(lower_candidates) if lower_candidates else None
+            clauses = ["c.session_id = ?", "e.type IN ('tool_start', 'tool_end')", "e.rowid < ?"]
+            params: list[Any] = [sid_str, upper_rowid]
+            if lower_rowid is not None:
+                clauses.append("e.rowid > ?")
+                params.append(lower_rowid)
+            hist_ev = conn.execute(
+                "SELECT e.commission_id, e.type, e.payload FROM events e "
+                "JOIN commissions c ON c.id = e.commission_id "
+                f"WHERE {' AND '.join(clauses)} "
+                "ORDER BY e.commission_id, e.seq",
+                params,
+            ).fetchall()
+            if self._events_have_external_success(hist_ev):
+                return True
+            if lower_rowid is None:
+                # Generation 0 (before the session's first clear): check pre-fork lineage too.
+                srow = conn.execute(
+                    "SELECT forked_from, created_at FROM sessions WHERE id = ?",
+                    (sid_str,),
+                ).fetchone()
+                if srow is not None and srow["forked_from"]:
+                    fork_ts = float(srow["created_at"]) if srow["created_at"] is not None else None
+                    if self._session_is_tainted_conn(
+                        conn, str(srow["forked_from"]), seen_sids=set(), max_event_ts=fork_ts
+                    ):
+                        return True
+            latest_clean_rowid = max((lst[-1] for lst in cleans_by_cid.values() if lst), default=0)
+            if latest_clean_rowid:
+                resumed_after = conn.execute(
+                    "SELECT 1 FROM events WHERE commission_id = ? AND rowid > ? AND type != 'session_cleaned' LIMIT 1",
+                    (cid, latest_clean_rowid),
+                ).fetchone()
+                if resumed_after is not None and self._session_is_tainted_conn(conn, sid_str, seen_sids=seen_sids):
                     return True
             return False
 
@@ -5087,13 +5251,22 @@ class Ledger:
                 queue: list[str] = [commission_id]
                 desc_seen: set[str] = {commission_id}
                 visited_desc = 0
+                truncated_desc = False
                 while queue and visited_desc < 256:
                     parent = queue.pop(0)
+                    remaining = 256 - visited_desc
                     child_rows = conn.execute(
-                        "SELECT id, session_id, parent_id FROM commissions WHERE parent_id = ?",
-                        (parent,),
+                        "SELECT id, session_id, parent_id FROM commissions "
+                        "WHERE parent_id = ? ORDER BY created_at, rowid LIMIT ?",
+                        (parent, remaining + 1),
                     ).fetchall()
+                    if len(child_rows) > remaining:
+                        truncated_desc = True
+                        child_rows = child_rows[:remaining]
                     for child in child_rows:
+                        if visited_desc >= 256:
+                            truncated_desc = True
+                            break
                         cid = str(child["id"])
                         if cid in desc_seen:
                             continue
@@ -5102,6 +5275,17 @@ class Ledger:
                         if _check_commission_row(conn, cid, child, seen_sids):
                             return True
                         queue.append(cid)
+                if visited_desc >= 256:
+                    if truncated_desc:
+                        # Fail closed when descendant tree exceeds the 256-node scan budget.
+                        return True
+                    for pending_parent in queue:
+                        extra = conn.execute(
+                            "SELECT id FROM commissions WHERE parent_id = ? LIMIT 1",
+                            (pending_parent,),
+                        ).fetchone()
+                        if extra is not None and str(extra["id"]) not in desc_seen:
+                            return True
             return False
 
         return await self.run(work)
@@ -5242,15 +5426,28 @@ class Ledger:
 
     # -- cron jobs --------------------------------------------------------
 
-    def _note_cron_claim(self, job: CronJob | None) -> None:
+    def _note_cron_claim(self, job: CronJob | None, *, bump_user_edit: bool = False) -> None:
         if job is not None:
-            self._cron_claims[job.id] = (job.claim_token, job.schedule_revision, job.expires_at, bool(job.enabled))
+            prev = self._cron_claims.get(job.id)
+            edit_rev = (prev[4] if prev is not None else 0) + (1 if bump_user_edit else 0)
+            self._cron_claims[job.id] = (
+                job.claim_token,
+                job.schedule_revision,
+                job.expires_at,
+                bool(job.enabled),
+                edit_rev,
+            )
 
     def _seed_cron_claim(self, job: CronJob | None) -> None:
         if job is not None:
             self._cron_claims.setdefault(
-                job.id, (job.claim_token, job.schedule_revision, job.expires_at, bool(job.enabled))
+                job.id, (job.claim_token, job.schedule_revision, job.expires_at, bool(job.enabled), 0)
             )
+
+    def cron_user_edit_rev(self, job_id: str) -> int | None:
+        """Return the current user schedule/enabled edit revision cached for ``job_id``, or None."""
+        state = self._cron_claims.get(job_id)
+        return None if state is None else state[4]
 
     def cron_claim_live(
         self, job_id: str, claim_token: str | None, schedule_revision: int, now: float
@@ -5259,7 +5456,7 @@ class Ledger:
         state = self._cron_claims.get(job_id)
         if state is None:
             return False
-        cur_token, cur_rev, cur_expires, _cur_enabled = state
+        cur_token, cur_rev, cur_expires, _cur_enabled, _cur_edit_rev = state
         if cur_rev != schedule_revision:
             return False
         if claim_token is not None and cur_token != claim_token:
@@ -5268,15 +5465,24 @@ class Ledger:
             return False
         return True
 
-    def cron_queued_live(self, job_id: str, schedule_revision: int, now: float) -> bool:
-        """Synchronously check whether a handed-over queued cron run is still wanted (not deleted, disabled, or expired)."""
+    def cron_queued_live(self, job_id: str, expected_user_edit_rev: int, now: float) -> bool:
+        """Synchronously check whether a handed-over queued cron run is still wanted.
+
+        Separates explicit user schedule/enabled edits (``user_edit_rev``) from
+        automatic subsequent claims so an earlier queued occurrence is cancelled
+        when the job is deleted, explicitly disabled, rescheduled, or expired,
+        but is not cancelled merely because a later automatic tick claimed the
+        final occurrence before ``expires_at``.
+        """
         state = self._cron_claims.get(job_id)
         if state is None:
             return False
-        _cur_token, cur_rev, cur_expires, cur_enabled = state
+        _cur_token, _cur_rev, cur_expires, _cur_enabled, cur_edit_rev = state
+        if cur_edit_rev != expected_user_edit_rev:
+            return False
         if cur_expires is not None and now >= cur_expires:
             return False
-        return cur_enabled or cur_rev == schedule_revision
+        return True
 
     def cron_exists_cached(self, job_id: str) -> bool:
         """Return whether a cron job id is currently present in the committed in-memory cache."""
@@ -5391,6 +5597,8 @@ class Ledger:
         if unknown:
             raise ValueError(f"cron job fields that cannot be updated: {sorted(unknown)}")
 
+        schedule_edit = bool(set(changes) & _CRON_SCHEDULE_FIELDS) and not preserve_claim
+
         def work(conn: sqlite3.Connection) -> CronJob | None:
             if not conn.execute("SELECT 1 FROM cron_jobs WHERE id = ?", (job_id,)).fetchone():
                 return None
@@ -5408,7 +5616,6 @@ class Ledger:
                 else:
                     set_clauses.append(f"{col} = ?")
                     set_params.append(val)
-            schedule_edit = bool(set(changes) & _CRON_SCHEDULE_FIELDS) and not preserve_claim
             if schedule_edit:
                 set_clauses.append("claim_token = NULL")
             elif clear_claim_token is not None:
@@ -5434,7 +5641,10 @@ class Ledger:
                 )
             return _cron_job(conn.execute("SELECT * FROM cron_jobs WHERE id = ?", (job_id,)).fetchone())
 
-        return await self.run(work, written=self._note_cron_claim)
+        return await self.run(
+            work,
+            written=lambda updated: self._note_cron_claim(updated, bump_user_edit=schedule_edit),
+        )
 
     async def cron_claim(
         self,

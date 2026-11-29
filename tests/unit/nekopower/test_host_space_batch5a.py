@@ -411,6 +411,7 @@ def test_account_middle_sampling_preserves_high_signal_lines():
 
 async def test_transient_review_error_triggers_backoff_before_permanent_failure(tmp_path):
     now = [1_760_000_000.0]
+    mono = [500.0]
     ledger = Ledger(tmp_path / "ledger.db", clock=lambda: now[0])
     space = TaskAgentSpace(lambda: SpacePaths(tmp_path / "space"), ledger=ledger, clock=lambda: now[0])
     calls = [0]
@@ -421,7 +422,14 @@ async def test_transient_review_error_triggers_backoff_before_permanent_failure(
             calls[0] += 1
             raise TimeoutError("upstream 429 rate limit")
 
-    keeper = SpaceKeeper(space=space, ledger=ledger, llm=FlakyLLM(), clock=lambda: now[0], review_delay=0)
+    keeper = SpaceKeeper(
+        space=space,
+        ledger=ledger,
+        llm=FlakyLLM(),
+        clock=lambda: now[0],
+        monotonic=lambda: mono[0],
+        review_delay=0,
+    )
     try:
         comm, _ = await ledger.create(
             lanlan_name="Lan",
@@ -439,7 +447,9 @@ async def test_transient_review_error_triggers_backoff_before_permanent_failure(
 
         # First transient failure: defers instead of recording terminal failed.
         assert await keeper.review(comm.id) == "deferred"
-        assert keeper._review_backoff_until > now[0]
+        assert keeper._review_backoff_until > mono[0]
+        st_backoff = await keeper.status()
+        assert st_backoff["review_backoff_until"] is not None and st_backoff["review_backoff_until"] > now[0]
         events = await ledger.events(comm.id)
         assert not any(e.type == "review" and e.payload.get("status") == "failed" for e in events)
 
@@ -447,8 +457,9 @@ async def test_transient_review_error_triggers_backoff_before_permanent_failure(
         assert await keeper.review(comm.id) == "deferred"
         assert calls[0] == 1
 
-        # After cooldown expires: second transient failure records terminal failed.
-        now[0] = keeper._review_backoff_until + 1.0
+        # Wall-clock jumping backward by 1 hour must NOT extend monotonic backoff!
+        now[0] -= 3600.0
+        mono[0] = keeper._review_backoff_until + 1.0
         assert await keeper.review(comm.id) == "failed"
         assert calls[0] == 2
         events_after = await ledger.events(comm.id)
@@ -1899,8 +1910,14 @@ async def test_round5_json_parser_deferred_retry_tainted_review_and_restored_rul
             )
 
     clock_now = [1000.0]
+    mono_now = [100.0]
     keeper = SpaceKeeper(
-        space=space, ledger=ledger, llm=RetryThenGlobalLLM(), clock=lambda: clock_now[0], review_delay=0
+        space=space,
+        ledger=ledger,
+        llm=RetryThenGlobalLLM(),
+        clock=lambda: clock_now[0],
+        monotonic=lambda: mono_now[0],
+        review_delay=0,
     )
     try:
         s1 = await ledger.create_session(name="s1", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT)
@@ -1922,11 +1939,11 @@ async def test_round5_json_parser_deferred_retry_tainted_review_and_restored_rul
                 await ledger.append_event(cid, "tool_end", {"tool_name": "read", "is_error": False, "text": "ok"})
             await ledger.transition(cid, "done", reason="done", result_summary="ok")
 
-        # c1 hits 429 -> deferred & schedules retry; deterministic clock keeps c2 inside
+        # c1 hits 429 -> deferred & schedules retry; deterministic monotonic clock keeps c2 inside
         # the backoff window regardless of scheduling jitter, then advances for retry.
         assert await keeper.review(c1.id) == "deferred"
         assert await keeper.review(c2.id) == "deferred"
-        clock_now[0] += 1.0
+        mono_now[0] += 1.0
         # Wait for scheduled retries to fire automatically (no manual second review() call).
         deadline = asyncio.get_running_loop().time() + 5.0
         while asyncio.get_running_loop().time() < deadline:
@@ -2420,8 +2437,12 @@ async def test_round6_taint_clear_fork_descendants_dsh_rules_and_space_invariant
     finally:
         space._edit_text = orig_edit_text  # type: ignore[method-assign]
     assert ev_res is not None
+    assert deleted_once[0] is True
     ev_after = await space.read_entry(ev_pend.id, DEFAULT_PROJECT)
     assert ev_after is not None and ev_after.status == "pending"
+    assert not any(
+        e.title == "NoEv Pending" and e.status == "active" for e in await space.list_entries(DEFAULT_PROJECT)
+    )
 
     # 2e. brief() recognizes angle-bracket link (<memory/guide.md>) as visible (not overflowed).
     space_b, root_b = _space(tmp_path / "r6_brief")
@@ -2530,12 +2551,17 @@ async def test_round6_taint_clear_fork_descendants_dsh_rules_and_space_invariant
     victim = swap_work / "victim.txt"
     victim.write_text("original content\n", encoding="utf-8")
 
+    swapped = [False]
+    do_swap = [True]
+
     async def swap_during_filter(_sid: str, payload: dict[str, Any]) -> dict[str, Any]:
         if isinstance(payload.get("filter_reread_paths"), list):
-            # Replace victim.txt with a brand-new file (distinct inode) while host filter awaits.
-            tmp_rep = swap_work / "replacement.tmp"
-            tmp_rep.write_text("SWAPPED_SECRET_CONTENT\n", encoding="utf-8")
-            os.replace(tmp_rep, victim)
+            if do_swap[0]:
+                # Replace victim.txt with a brand-new file (distinct inode) while host filter awaits.
+                tmp_rep = swap_work / "replacement.tmp"
+                tmp_rep.write_text("SWAPPED_SECRET_CONTENT\n", encoding="utf-8")
+                os.replace(tmp_rep, victim)
+                swapped[0] = True
             return {
                 "allowed_paths": list(payload["filter_reread_paths"]),
                 "reread_managed_allowed": True,
@@ -2568,11 +2594,28 @@ async def test_round6_taint_clear_fork_descendants_dsh_rules_and_space_invariant
             filter_supported=True,
             managed_host=True,
         )
+        assert swapped[0] is True
         reread_msgs = [
             m for m in swap_sess.harness.message_list
             if isinstance(m, CustomMessage) and m.custom_type == "notice:compaction_reread"
         ]
         assert not any("SWAPPED_SECRET_CONTENT" in str(m.content) for m in reread_msgs)
+
+        # Positive control with identical configuration (no swap) MUST inject the original content.
+        do_swap[0] = False
+        victim.write_text("UNSWAPPED_ORIGINAL_CONTENT\n", encoding="utf-8")
+        swap_sess._file_state.record_read(victim)
+        await swap_sess._reread_after_compaction(
+            workdir_allowed=True,
+            outside_allowed=False,
+            filter_supported=True,
+            managed_host=True,
+        )
+        ctrl_msgs = [
+            m for m in swap_sess.harness.message_list
+            if isinstance(m, CustomMessage) and m.custom_type == "notice:compaction_reread"
+        ]
+        assert any("UNSWAPPED_ORIGINAL_CONTENT" in str(m.content) for m in ctrl_msgs)
     finally:
         await swap_sess.close()
 
@@ -2610,3 +2653,385 @@ async def test_round6_taint_clear_fork_descendants_dsh_rules_and_space_invariant
             host_tok.task_agents._sessions.pop(c_tok.id, None)
             host_tok.task_agents._held_by.pop("s-tok", None)
         await host_tok.shutdown()
+
+
+async def test_round7_delayed_review_taint_nested_cap_rules_revert_supersede_and_reread(tmp_path):
+    """Verify Round 7 fixes across ledger taint, capability_target truncation, descendant cap,
+    SpaceKeeper rules_pending_mark & parse_failures scoping, space supersedes/taint-confirm, and reread permissions."""
+    from nekopower.host.ledger import extract_capability_target, is_external_taint_tool
+    from nekopower.host.task_agents.manager import TaskAgentManager
+    from nekopower.host.task_agents.types import _Session
+
+    # 1. Delayed review after mark_session_cleared + reuse still catches old web commission & pre-clear sibling,
+    # while post-clear clean commission stays clean (Greptile P1 4730334709).
+    ledger = Ledger(tmp_path / "r7_ledger.db")
+    try:
+        s_reuse = await ledger.create_session(name="reuse", lanlan_name="Lan", kind="project", project=DEFAULT_PROJECT)
+        c_web, _ = await ledger.create(
+            lanlan_name="Lan", title="web", dispatch_text="fetch", source="dispatch", route="task_agent",
+            project=DEFAULT_PROJECT, session_id=s_reuse.id,
+        )
+        await ledger.append_event(c_web.id, "tool_start", {"tool_call_id": "w1", "tool_name": "web_fetch", "args": {}})
+        await ledger.append_event(c_web.id, "tool_end", {"tool_call_id": "w1", "tool_name": "web_fetch", "is_error": False})
+        await ledger.update_session(s_reuse.id, space_tainted=1)
+        c_sib, _ = await ledger.create(
+            lanlan_name="Lan", title="sib", dispatch_text="follow", source="dispatch", route="task_agent",
+            project=DEFAULT_PROJECT, session_id=s_reuse.id,
+        )
+        await ledger.mark_session_cleared(s_reuse.id)
+        await ledger.update_session(s_reuse.id, status="closed")
+        c_new, _ = await ledger.create(
+            lanlan_name="Lan", title="clean", dispatch_text="local", source="dispatch", route="task_agent",
+            project=DEFAULT_PROJECT, session_id=s_reuse.id,
+        )
+        assert await ledger.commission_is_space_tainted(c_web.id, include_descendants=True) is True
+        assert await ledger.commission_is_space_tainted(c_sib.id, include_descendants=True) is True
+        assert await ledger.commission_is_space_tainted(c_new.id, include_descendants=True) is False
+
+        # 2. Nested arguments.name inside truncated JSON must NOT fool extract_capability_target (4730345010),
+        # and TaskAgentManager._compact() preserves pre-truncation capability_target.
+        nested_trunc = '{"arguments": {"name": "desktop_click", "blob": "' + ("x" * 200)
+        assert extract_capability_target(nested_trunc) == "<truncated>"
+        assert is_external_taint_tool("capability_call", extract_capability_target(nested_trunc)) is True
+        top_before_trunc = '{"name": "desktop_click", "arguments": {"blob": "' + ("x" * 200)
+        assert extract_capability_target(top_before_trunc) == "desktop_click"
+        assert is_external_taint_tool("capability_call", "desktop_click") is False
+
+        compact_ev = TaskAgentManager._compact(
+            {
+                "type": "tool_start",
+                "session_id": "s1",
+                "tool_call_id": "c-cap",
+                "tool_name": "capability_call",
+                "args": {"arguments": {"name": "desktop_click", "blob": "x" * 20000}, "name": "weather_api"},
+            }
+        )
+        assert compact_ev.get("capability_target") == "weather_api"
+        c_cap, _ = await ledger.create(
+            lanlan_name="Lan", title="cap", dispatch_text="cap", source="dispatch", route="task_agent"
+        )
+        await ledger.append_event(c_cap.id, "tool_start", compact_ev)
+        await ledger.append_event(c_cap.id, "tool_end", {"tool_call_id": "c-cap", "tool_name": "capability_call", "is_error": False})
+        assert await ledger.commission_is_space_tainted(c_cap.id) is True
+
+        # 3. 256-descendant cap: 256 clean descendants -> False; 257th descendant overflows budget -> fail-closed True
+        # (satisfies both 4730345014 per-row budget enforcement and 4730355956 conservative fail-closed on overflow).
+        root_c, _ = await ledger.create(
+            lanlan_name="Lan", title="root257", dispatch_text="root", source="dispatch", route="task_agent"
+        )
+        for idx in range(256):
+            await ledger.create(
+                lanlan_name="Lan", title=f"ch-{idx}", dispatch_text="ch", source="dispatch", route="task_agent",
+                parent_id=root_c.id,
+            )
+        assert await ledger.commission_is_space_tainted(root_c.id, include_descendants=True) is False
+        await ledger.create(
+            lanlan_name="Lan", title="ch-256", dispatch_text="ch", source="dispatch", route="task_agent",
+            parent_id=root_c.id,
+        )
+        assert await ledger.commission_is_space_tainted(root_c.id, include_descendants=True) is True
+    finally:
+        await ledger.close()
+
+    # 4. SpaceKeeper: rules_pending_mark revert R -> S (partial on A) -> R must NOT skip A (4730345025),
+    # and parse_failures resets when rules change from R to S (4730345027).
+    space_k, root_k = _space(tmp_path / "r7_keeper")
+    ledger_k = Ledger(tmp_path / "r7_keeper.db")
+    shown_batches: list[str] = []
+    fail_parse = [False]
+
+    class InspectLLM:
+        async def complete(self, tier: str, messages: list[dict[str, Any]], **kwargs: Any) -> str:
+            del tier, kwargs
+            shown_batches.append("\n".join(str(m.get("content", "")) for m in messages))
+            return "bad json" if fail_parse[0] else json.dumps({"operations": []})
+
+    keeper_k = SpaceKeeper(space=space_k, ledger=ledger_k, llm=InspectLLM(), review_delay=0)
+    try:
+        await space_k.write_rules("Rule R", project=DEFAULT_PROJECT)
+        e1, _ = await space_k.file_entry(DEFAULT_PROJECT, title="KeepOne", content="Body one.")
+        await keeper_k._consolidate(1000.0, await space_k.read_state())
+        st_r = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        r_mark = st_r["rules_mark"]
+        # Add entry A, simulate partial check under S (rules_mark=R, rules_pending_mark=S, rules_checked=[eA]).
+        ea, _ = await space_k.file_entry(DEFAULT_PROJECT, title="AddedDuringS", content="Added body A.")
+        layer_now = await space_k.read_layer(DEFAULT_PROJECT)
+        await space_k.write_state(
+            consolidated={
+                DEFAULT_PROJECT: {
+                    "at": 1500.0,
+                    "parse_failures": 1,
+                    "parse_failures_rules_mark": r_mark,
+                    "rules_mark": r_mark,
+                    "rules_pending_mark": "other-rules-S",
+                    "rules_checked": [ea.id],
+                    "said": {e1.id: layer_now.said[e1.id], ea.id: layer_now.said[ea.id]},
+                }
+            }
+        )
+        # User reverts rules back to R: A was only checked under S, so _consolidate MUST show A under R!
+        shown_batches.clear()
+        await keeper_k._consolidate(2000.0, await space_k.read_state())
+        assert shown_batches and "AddedDuringS" in shown_batches[-1]
+
+        # parse_failures tied to rules_mark: 1 prior failure under R must NOT exhaust new rules S on S's 1st failure.
+        await space_k.write_rules("Rule S fresh", project=DEFAULT_PROJECT)
+        st_before_s = await space_k.read_state()
+        st_before_s["consolidated"][DEFAULT_PROJECT]["parse_failures"] = 1
+        st_before_s["consolidated"][DEFAULT_PROJECT]["parse_failures_rules_mark"] = r_mark
+        await space_k.write_state(consolidated=st_before_s["consolidated"])
+        fail_parse[0] = True
+        await keeper_k._consolidate(3000.0, await space_k.read_state())
+        st_after_s1 = (await space_k.read_state()).get("consolidated", {}).get(DEFAULT_PROJECT, {})
+        assert st_after_s1.get("parse_failures") == 1
+        assert "rules_failed_mark" not in st_after_s1
+    finally:
+        await keeper_k.aclose()
+        await ledger_k.close()
+
+    # 5. Space manager fixes: unmatched supersedes reported (4730345030), tainted title-confirm re-checks evidence
+    # (4730345033), recreated same-ID not retired (4730345037), deploy.md.md exact ID (4730345039), status: Active (4730345040).
+    space_s, root_s = _space(tmp_path / "r7_space")
+    sp_s = SpacePaths(root_s)
+    ledger_s = Ledger(tmp_path / "r7_space.db")
+    space_s._ledger = ledger_s
+    try:
+        # 5a. Unmatched supersede target reported in reply & ledger, distinct from duplicate ID.
+        target_e, _ = await space_s.file_entry(DEFAULT_PROJECT, title="Old Rule", content="Old body.")
+        c_sup, _ = await ledger_s.create(
+            lanlan_name="Lan", title="sup", dispatch_text="sup", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+        )
+        sup_reply = await space_s.submit(
+            c_sup,
+            {
+                "title": "New Rule",
+                "content": "Fresh body.",
+                "category": "lesson",
+                "confidence": "verified",
+                "supersedes": [target_e.id, "nonexistent-target"],
+            },
+        )
+        assert sup_reply is not None and "Could not expire: nonexistent-target" in sup_reply
+        sup_evs = [e for e in await ledger_s.events(c_sup.id) if e.type == "lesson"]
+        assert sup_evs and sup_evs[-1].payload.get("supersede_failed") == ["nonexistent-target"]
+        # Duplicate lookups resolving to the same target ID must NOT be reported as failed.
+        target_dup, _ = await space_s.file_entry(DEFAULT_PROJECT, title="Dup Rule", content="Dup body.")
+        c_dup, _ = await ledger_s.create(
+            lanlan_name="Lan", title="dup", dispatch_text="dup", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+        )
+        dup_reply = await space_s.submit(
+            c_dup,
+            {
+                "title": "Dup Replacement",
+                "content": "Dup replacement body.",
+                "category": "lesson",
+                "confidence": "verified",
+                "supersedes": [target_dup.id, "Dup Rule"],
+            },
+        )
+        assert dup_reply is not None and "Could not expire:" not in dup_reply
+
+        # 5b. deploy.md.md exact ID without stripping .md twice, and mixed-case status: Active.
+        mem_dir = sp_s.memory_dir(DEFAULT_PROJECT)
+        mem_dir.mkdir(parents=True, exist_ok=True)
+        (mem_dir / "deploy.md").write_text(
+            "---\nname: Plain Deploy\ntype: lesson\ntexts: aaa\nstatus: active\n---\n\nKeep me.\n",
+            encoding="utf-8",
+        )
+        (mem_dir / "deploy.md.md").write_text(
+            "---\nname: Double Ext Deploy\ntype: lesson\ntexts: bbb\nstatus: Active\n---\n\nRetire me.\n",
+            encoding="utf-8",
+        )
+        c_fg, _ = await ledger_s.create(
+            lanlan_name="Lan", title="fg", dispatch_text="fg", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+        )
+        fg_reply = await space_s.submit(
+            c_fg,
+            {
+                "title": "Double Ext Deploy",
+                "category": "lesson",
+                "confidence": "verified",
+                "forget": True,
+            },
+        )
+        assert fg_reply is not None and "deploy.md.md" in fg_reply
+        plain_after = await space_s.read_entry("deploy", DEFAULT_PROJECT)
+        double_after = await space_s.read_entry("deploy.md", DEFAULT_PROJECT)
+        assert plain_after is not None and plain_after.status == "active"
+        assert double_after is not None and double_after.status == "expired"
+
+        # 5c. Recreated same-ID note with changed content between resolve and expire is NOT retired.
+        rec_e, _ = await space_s.file_entry(DEFAULT_PROJECT, title="Swap Target", content="Original v1.")
+        rec_path = mem_dir / f"{rec_e.id}.md"
+        orig_expire = space_s._expire_for_correction
+        recreated = [False]
+
+        async def recreate_before_expire(proj: str | None, tgt: str, **kw: Any) -> str | None:
+            if not recreated[0] and tgt == rec_e.id:
+                recreated[0] = True
+                rec_path.write_text(
+                    rec_path.read_text(encoding="utf-8").replace("Original v1.", "Brand new user note v2."),
+                    encoding="utf-8",
+                )
+            return await orig_expire(proj, tgt, **kw)
+
+        space_s._expire_for_correction = recreate_before_expire  # type: ignore[method-assign]
+        try:
+            c_rec, _ = await ledger_s.create(
+                lanlan_name="Lan", title="rec", dispatch_text="rec", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+            )
+            rec_reply = await space_s.submit(
+                c_rec,
+                {
+                    "title": "Replacement Note",
+                    "content": "Replacement text.",
+                    "category": "lesson",
+                    "confidence": "verified",
+                    "supersedes": [rec_e.id],
+                },
+            )
+        finally:
+            space_s._expire_for_correction = orig_expire  # type: ignore[method-assign]
+        assert recreated[0] is True
+        assert rec_reply is not None and f"Could not expire: {rec_e.id}" in rec_reply
+        rec_after = await space_s.read_entry(rec_e.id, DEFAULT_PROJECT)
+        assert rec_after is not None and rec_after.status == "active"
+
+        # 5d. Tainted verified submission must NOT fold a same-title pending entry into an active entry
+        # when local evidence disappears before write (4730345033).
+        wd_t = tmp_path / "r7_taint_wd"
+        wd_t.mkdir()
+        proof = wd_t / "proof.py"
+        proof.write_text("ok = True\n", encoding="utf-8")
+        await space_s.propose_entry(
+            DEFAULT_PROJECT, title="Shared Title", content="Other pending body.", kind="lesson", observer="obs-1"
+        )
+        other_pend = next(
+            e for e in await space_s.list_entries(DEFAULT_PROJECT)
+            if e.title == "Shared Title" and e.status == "pending"
+        )
+        active_shared, _ = await space_s.file_entry(
+            DEFAULT_PROJECT, title="Shared Title", content="Existing active body."
+        )
+        orig_fold = space_s._fold
+        unlinked_proof = [False]
+
+        def unlink_before_fold(*args: Any, **kwargs: Any) -> Any:
+            if not unlinked_proof[0] and proof.exists():
+                unlinked_proof[0] = True
+                proof.unlink()
+            return orig_fold(*args, **kwargs)
+
+        space_s._fold = unlink_before_fold  # type: ignore[method-assign]
+        try:
+            await space_s.submit(
+                _commission("c-taint-fold", workdir=str(wd_t)),
+                {
+                    "title": "Shared Title",
+                    "content": "New tainted body.",
+                    "category": "lesson",
+                    "confidence": "verified",
+                    "evidence": [str(proof)],
+                },
+                external_tainted=True,
+            )
+        finally:
+            space_s._fold = orig_fold  # type: ignore[method-assign]
+        assert unlinked_proof[0] is True
+        other_after = await space_s.read_entry(other_pend.id, DEFAULT_PROJECT)
+        assert other_after is not None and other_after.status == "pending"
+        active_after = await space_s.read_entry(active_shared.id, DEFAULT_PROJECT)
+        assert active_after is not None and "Other pending body." not in active_after.content
+    finally:
+        await ledger_s.close()
+
+    # 6. Compaction reread filter_reread_paths: space files use workdir_files category (4730345041)
+    # and tightening workdir_files mid-_rule_on_other_session drops paths and reports False (4730345044).
+    host_r = make_host(
+        tmp_path / "r7_reread_host",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: ScriptedLLM([])),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    c_r: Any = None
+    try:
+        ent_r, _ = await host_r.space.file_entry(DEFAULT_PROJECT, title="SpaceDoc", content="Space note.")
+        space_doc_path = str(SpacePaths(host_r.paths.space().root).memory_dir(DEFAULT_PROJECT) / f"{ent_r.id}.md")
+        work_r = tmp_path / "r7_reread_wd"
+        work_r.mkdir()
+        work_file = work_r / "a.txt"
+        work_file.write_text("hello\n", encoding="utf-8")
+        c_r, _ = await host_r.ledger.create(
+            lanlan_name="Lan", title="rr", dispatch_text="go", user_text="", source="dispatch", route="task_agent",
+            workdir=str(work_r),
+        )
+        host_r.task_agents._sessions[c_r.id] = _Session(commission_id=c_r.id, session_id="s-rr")
+        host_r.task_agents._held_by["s-rr"] = c_r.id
+        host_r.task_agents._session_workdirs[c_r.id] = str(work_r)
+        await host_r.permissions._store.set_mode("workdir_files", "allow")
+        await host_r.permissions._store.set_mode("outside_read", "deny")
+
+        seen_inside: list[bool] = []
+        orig_rule = host_r.task_agents._rule_on_other_session
+
+        async def spy_rule(cid: str, raw: str, *, writes: bool, names_only: bool, inside: bool) -> Any:
+            seen_inside.append(inside)
+            return await orig_rule(cid, raw, writes=writes, names_only=names_only, inside=inside)
+
+        host_r.task_agents._rule_on_other_session = spy_rule  # type: ignore[method-assign]
+        try:
+            filt_ok = await host_r.task_agents._cb_refresh_space_brief(
+                "s-rr", {"filter_reread_paths": [space_doc_path]}
+            )
+            assert seen_inside == [True]
+            assert space_doc_path in filt_ok.get("allowed_paths", [])
+        finally:
+            host_r.task_agents._rule_on_other_session = orig_rule  # type: ignore[method-assign]
+
+        # Tightening workdir_files mid-loop must drop the path and return reread_workdir_allowed=False.
+        async def tighten_mid_loop(cid: str, raw: str, *, writes: bool, names_only: bool, inside: bool) -> Any:
+            res = await orig_rule(cid, raw, writes=writes, names_only=names_only, inside=inside)
+            await host_r.permissions._store.set_mode("workdir_files", "deny")
+            return res
+
+        host_r.task_agents._rule_on_other_session = tighten_mid_loop  # type: ignore[method-assign]
+        try:
+            filt_tight = await host_r.task_agents._cb_refresh_space_brief(
+                "s-rr", {"filter_reread_paths": [str(work_file)]}
+            )
+        finally:
+            host_r.task_agents._rule_on_other_session = orig_rule  # type: ignore[method-assign]
+        assert filt_tight.get("reread_workdir_allowed") is False
+        assert filt_tight.get("allowed_paths") == []
+
+        # 7. Concurrent same-path space reads completing out of order bind tokens by tool_call_id (4730356223):
+        # call 1 got None token (old entry), entry was recreated, call 2 got valid token and finishes first ->
+        # call 2 counts 1 read on the new entry while late call 1 uses its own None token (skipped, reads stays 1).
+        tok_new = await host_r.space.read_token(space_doc_path)
+        assert tok_new is not None
+        host_r.task_agents._authorized_space_reads[c_r.id] = [
+            (space_doc_path, None, "rc-old"),
+            (space_doc_path, tok_new, "rc-new"),
+        ]
+        await host_r.task_agents._handle(
+            {"type": "tool_start", "session_id": "s-rr", "tool_call_id": "rc-old", "tool_name": "read", "args": {"file_path": space_doc_path}}
+        )
+        await host_r.task_agents._handle(
+            {"type": "tool_start", "session_id": "s-rr", "tool_call_id": "rc-new", "tool_name": "read", "args": {"file_path": space_doc_path}}
+        )
+        # Newer call finishes FIRST -> must claim tok_new (not rc-old's None)!
+        await host_r.task_agents._handle(
+            {"type": "tool_end", "session_id": "s-rr", "tool_call_id": "rc-new", "tool_name": "read", "is_error": False, "text": "ok"}
+        )
+        # Older call finishes SECOND -> must claim its own None token (skipped, no second count)!
+        await host_r.task_agents._handle(
+            {"type": "tool_end", "session_id": "s-rr", "tool_call_id": "rc-old", "tool_name": "read", "is_error": False, "text": "ok"}
+        )
+        await host_r.task_agents.settle()
+        assert (await host_r.space.read_usage(DEFAULT_PROJECT)).get(ent_r.id, {}).get("reads", 0) == 1
+    finally:
+        if c_r is not None:
+            host_r.task_agents._sessions.pop(c_r.id, None)
+            host_r.task_agents._held_by.pop("s-rr", None)
+        await host_r.shutdown()

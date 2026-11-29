@@ -1712,27 +1712,32 @@ async def test_cron_round6_queued_launch_cancel_project_preserve_revision_confli
                 await orig_update(jid, enabled=False, next_run_at=None)
             return await orig_update(jid, **kwargs)
 
+        expected_expires = wall[0] + 7200.0
         ledger.cron_update = racing_update  # type: ignore[method-assign]
         try:
-            res_race = await sched.update_job(race_job.id, expires_at=wall[0] + 7200.0)
+            res_race = await sched.update_job(race_job.id, expires_at=expected_expires)
         finally:
             ledger.cron_update = orig_update  # type: ignore[method-assign]
+        assert injected[0] is True
         assert res_race is not None and res_race.enabled is False and res_race.claim_token is None
+        assert res_race.expires_at == expected_expires
 
-        # 2c. Slow peer A taking 65s in the same tick must NOT flip due-on-time peer B (catch_up=False) into missed_skipped.
+        # 2c. Slow peer A taking 65s in the same tick must NOT flip due-on-time peer B (catch_up=False)
+        # into missed_skipped, while still counting the 10:01 occurrence skipped when advancing next_run_at.
         ja = await sched.create_job(
-            name="SlowA", schedule="* * * * *", prompt="a", lanlan_name="Lan", jitter_seconds=0.0, catch_up=False
+            name="SlowA", schedule="* * * * *", prompt="a", lanlan_name="Lan", jitter_seconds=1.0, catch_up=False
         )
         jb = await sched.create_job(
-            name="PeerB", schedule="* * * * *", prompt="b", lanlan_name="Lan", jitter_seconds=0.0, catch_up=False
+            name="PeerB", schedule="* * * * *", prompt="b", lanlan_name="Lan", jitter_seconds=2.0, catch_up=False
         )
-        assert ja.next_run_at is not None and jb.next_run_at == ja.next_run_at
-        wall[0] = ja.next_run_at + 5.0
+        assert ja.next_run_at is not None and jb.next_run_at is not None and ja.next_run_at < jb.next_run_at
+        wall[0] = jb.next_run_at + 5.0
         mono[0] += 65.0
         await sched.tick()
         assert ja.id in dispatched and jb.id in dispatched
+        assert dispatched.index(ja.id) < dispatched.index(jb.id)
         jb_after = await sched.get_job(jb.id)
-        assert jb_after is not None and jb_after.missed_count == 0 and jb_after.last_status == "dispatched"
+        assert jb_after is not None and jb_after.missed_count == 1 and jb_after.last_status == "dispatched"
 
         # 2d. Non-cancellation ledger error during unhanded-over finalization shields claim restore for one-shot job.
         due_err = wall[0] + 60.0
@@ -1761,3 +1766,237 @@ async def test_cron_round6_queued_launch_cancel_project_preserve_revision_confli
     finally:
         await sched.close()
         await ledger.close()
+
+
+async def test_round7_queued_pause_resume_edit_rev_retryable_cancel_and_unstarted_restore(tmp_path):
+    """Verify Round 7 cron/queue fixes: temporary pause preserves queued one-shot, user_edit_rev isolation,
+    retryable cancel on ledger failure, _abort_own cleanup, and unstarted handed-over restore on cron_get error."""
+    from nekopower.host.cron import _DispatchGuard
+    from tests.unit.nekopower.fakes import call, finish
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
+
+    # 1. Temporary pause (NekoPower switched off) keeps a queued one-shot reminder alive and runs it on resume.
+    switched_on = [True]
+    blocker_gate = asyncio.Event()
+    started_prompts: list[str] = []
+
+    class GatedLLM:
+        async def astream(self, messages: list[Any], **_overrides: Any):
+            text = " ".join(str(m.get("content", "")) for m in messages if isinstance(m, dict))
+            started_prompts.append(text)
+            if "BLOCKER_TASK" in text:
+                await blocker_gate.wait()
+            for ev in [call("report", {"status": "ready", "summary": "done"}), finish("tool_calls")]:
+                yield ev
+
+    host = make_host(
+        tmp_path / "host_r7_pause",
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: GatedLLM()),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+        enabled=lambda: switched_on[0],
+    )
+    host.task_agents._max_concurrent = 1
+    host.cron.kick = lambda: None  # type: ignore[method-assign]
+    try:
+        blocker, _ = await host.ledger.create(
+            lanlan_name="Lan", title="Blocker", dispatch_text="BLOCKER_TASK", user_text="", source="dispatch", route="task_agent"
+        )
+        assert await host.task_agents.submit(blocker) is True
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while not any("BLOCKER_TASK" in p for p in started_prompts) and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.02)
+
+        due_at = float(host.cron._clock()) + 1.0
+        reminder = await host.create_cron_job(
+            name="OneShotReminder", schedule=str(due_at), prompt="ONE_SHOT_PING", lanlan_name="Lan", recurring=False
+        )
+        # Wait until reminder is claimed and queued behind blocker.
+        rem_cid = await host._dispatch_cron_job(
+            (await host.ledger.cron_claim(
+                reminder.id,
+                expected_next_run_at=reminder.next_run_at,
+                expected_updated_at=reminder.updated_at,
+                expected_revision=reminder.revision,
+                claim_token="tok-r7",
+                enabled=False,
+                next_run_at=None,
+                last_status="dispatching",
+            )) or reminder,
+            0,
+            False,
+        )
+        assert rem_cid is not None and rem_cid in host.task_agents.queued
+
+        # Temporarily switch NekoPower OFF, then free the blocker slot -> reminder MUST stay queued (not cancelled)!
+        switched_on[0] = False
+        blocker_gate.set()
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while host.task_agents.running and asyncio.get_running_loop().time() < deadline:
+            await asyncio.sleep(0.02)
+        await asyncio.sleep(0.05)
+        rem_row = await host.ledger.get(rem_cid)
+        assert rem_row is not None and rem_row.status == "queued"
+        assert rem_cid in host.task_agents.queued
+        assert host.task_agents.has_deferred_queued() is True
+        # CronScheduler keeps polling even though next_due is None while deferred queued work exists.
+        assert await host.cron.tick() is not None
+
+        # Re-enable NekoPower and tick -> deferred one-shot reminder resumes and completes!
+        switched_on[0] = True
+        await host.cron.tick()
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while asyncio.get_running_loop().time() < deadline:
+            row_now = await host.ledger.get(rem_cid)
+            if row_now is not None and row_now.status == "done":
+                break
+            await asyncio.sleep(0.02)
+        rem_done = await host.ledger.get(rem_cid)
+        assert rem_done is not None and rem_done.status == "done"
+        assert any("ONE_SHOT_PING" in p for p in started_prompts)
+
+        # 2. user_edit_rev isolation: automatic subsequent claim disabling future runs does NOT cancel an
+        # earlier unexpired queued run, whereas rescheduling & re-enabling a one-shot DOES cancel it.
+        now_t = 1_760_100_000.0
+        rec_job = await host.ledger.cron_create(
+            name="RecExp",
+            schedule="* * * * *",
+            recurring=True,
+            prompt="rec",
+            lanlan_name="Lan",
+            enabled=True,
+            next_run_at=now_t,
+            expires_at=now_t + 105.0,
+        )
+        edit_rev_0 = host.ledger.cron_user_edit_rev(rec_job.id)
+        assert edit_rev_0 is not None
+        # Subsequent automatic claim sets enabled=False (next run past expires_at) without bumping user_edit_rev.
+        claimed_final = await host.ledger.cron_claim(
+            rec_job.id,
+            expected_next_run_at=rec_job.next_run_at,
+            expected_updated_at=rec_job.updated_at,
+            expected_revision=rec_job.revision,
+            claim_token="tok-final",
+            enabled=False,
+            next_run_at=None,
+            last_status="dispatching",
+        )
+        assert claimed_final is not None and claimed_final.enabled is False
+        assert host.ledger.cron_queued_live(rec_job.id, edit_rev_0, now_t + 70.0) is True
+        assert host.ledger.cron_queued_live(rec_job.id, edit_rev_0, now_t + 106.0) is False
+
+        # One-shot rescheduled & re-enabled bumps user_edit_rev -> cancels old queued run.
+        one_job = await host.ledger.cron_create(
+            name="OneResched",
+            schedule=str(now_t + 60.0),
+            recurring=False,
+            prompt="once",
+            lanlan_name="Lan",
+            enabled=True,
+            next_run_at=now_t + 60.0,
+        )
+        one_rev = host.ledger.cron_user_edit_rev(one_job.id)
+        assert one_rev is not None
+        await host.ledger.cron_claim(
+            one_job.id,
+            expected_next_run_at=one_job.next_run_at,
+            expected_updated_at=one_job.updated_at,
+            expected_revision=one_job.revision,
+            claim_token="tok-one",
+            enabled=False,
+            next_run_at=None,
+            last_status="dispatching",
+        )
+        await host.ledger.cron_update(one_job.id, schedule=str(now_t + 600.0), enabled=True, next_run_at=now_t + 600.0)
+        assert host.ledger.cron_queued_live(one_job.id, one_rev, now_t + 65.0) is False
+
+        # 3. Retryable cancel when ledger.transition fails in _start_next() + _abort_own cleanup.
+        q_fail, _ = await host.ledger.create(
+            lanlan_name="Lan", title="CancelFail", dispatch_text="never run", user_text="", source="cron", route="task_agent"
+        )
+        q_abort, _ = await host.ledger.create(
+            lanlan_name="Lan", title="AbortMe", dispatch_text="abort", user_text="", source="cron", route="task_agent"
+        )
+        await host.task_agents._give_session(q_fail)
+        await host.task_agents._give_session(q_abort)
+        host.task_agents._queue.append(q_fail.id)
+        host.task_agents._queued_wanted[q_fail.id] = lambda: False
+        host.task_agents._queue.append(q_abort.id)
+        host.task_agents._queued_wanted[q_abort.id] = lambda: True
+        host.task_agents._queued_ready[q_abort.id] = lambda: False
+        await host.task_agents._abort_own(q_abort.id)
+        assert q_abort.id not in host.task_agents._queued_wanted
+        assert q_abort.id not in host.task_agents._queued_ready
+
+        orig_transition = host.ledger.transition
+        fail_once = [True]
+
+        async def flaky_transition(cid: str, status: str, **kwargs: Any) -> Any:
+            if cid == q_fail.id and status == "cancelled" and fail_once[0]:
+                fail_once[0] = False
+                raise RuntimeError("transient sqlite lock")
+            return await orig_transition(cid, status, **kwargs)
+
+        host.ledger.transition = flaky_transition  # type: ignore[method-assign]
+        try:
+            await host.task_agents._start_next()
+            # Transient failure kept q_fail queued & retryable without starting it.
+            assert q_fail.id in host.task_agents.queued
+            assert q_fail.id not in host.task_agents.running
+            # Retry succeeds and cancels q_fail cleanly.
+            await host.task_agents._start_next()
+        finally:
+            host.ledger.transition = orig_transition  # type: ignore[method-assign]
+        assert q_fail.id not in host.task_agents.queued
+        q_fail_row = await host.ledger.get(q_fail.id)
+        assert q_fail_row is not None and q_fail_row.status == "cancelled"
+    finally:
+        await host.shutdown()
+
+    # 4. Handed-over one-shot job with explicit guard.launch_result=False is restored even if cron_get() fails.
+    wall2 = [1_760_200_000.0]
+    mono2 = [100.0]
+    ledger2 = Ledger(tmp_path / "r7_restore.db", clock=lambda: wall2[0])
+
+    async def handed_over_but_unstarted(job: CronJob, missed: int, manual: bool, wanted: Any) -> str | None:
+        del job, missed, manual
+        if isinstance(wanted, _DispatchGuard):
+            wanted.mark_handed_over()
+            await wanted.report_launch_result(False, None)
+        return None
+
+    sched2 = CronScheduler(
+        ledger2,
+        handed_over_but_unstarted,
+        clock=lambda: wall2[0],
+        monotonic=lambda: mono2[0],
+        poll_fallback_seconds=30.0,
+    )
+    try:
+        due2 = wall2[0] + 30.0
+        j2 = await sched2.create_job(
+            name="UnstartedOnce", schedule=str(due2), prompt="once", lanlan_name="Lan", recurring=False
+        )
+        orig_get2 = ledger2.cron_get
+        boom2 = [True]
+
+        async def fail_get_once(jid: str) -> CronJob | None:
+            if jid == j2.id and boom2[0]:
+                boom2[0] = False
+                raise RuntimeError("transient cron_get error")
+            return await orig_get2(jid)
+
+        ledger2.cron_get = fail_get_once  # type: ignore[method-assign]
+        try:
+            wall2[0] = due2 + 1.0
+            mono2[0] += 31.0
+            await sched2.tick()
+        finally:
+            ledger2.cron_get = orig_get2  # type: ignore[method-assign]
+        j2_after = await sched2.get_job(j2.id)
+        assert j2_after is not None and j2_after.enabled is True and j2_after.next_run_at == due2
+        assert j2_after.claim_token is None
+    finally:
+        await sched2.close()
+        await ledger2.close()

@@ -498,9 +498,12 @@ class CallbacksMixin:
             and path.lower().endswith(".md")
         ):
             if in_space or await self._space.contains(path):
-                # Stage with entry identity token until ``tool_end`` confirms the read succeeded.
+                # Stage with entry identity token (and tool_call_id when available) until
+                # ``tool_end`` confirms the read succeeded so out-of-order concurrent reads
+                # to the same path never cross-consume each other's tokens.
                 token = await self._space.read_token(path)
-                self._authorized_space_reads.setdefault(session_id, []).append((path, token))
+                call_id = str(payload.get("tool_call_id") or "")
+                self._authorized_space_reads.setdefault(session_id, []).append((path, token, call_id))
         return decision.to_json()
 
     async def _rule_on_gateway_call(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -681,10 +684,13 @@ class CallbacksMixin:
             return {}
         filter_paths = payload.get("filter_reread_paths") if isinstance(payload, dict) else None
         if isinstance(filter_paths, list):
+            rev_managed = self._permissions._store.revision("managed_delivery")
+            rev_workdir = self._permissions._store.revision("workdir_files")
+            rev_outside = self._permissions._store.revision("outside_read")
             reread_managed = not await self._permissions.forbidden("managed_delivery")
             reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
             reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
-            allowed_paths: list[str] = []
+            checked_paths: list[tuple[str, bool]] = []
             workdir_raw = self._session_workdirs.get(commission.id) or commission.workdir
             workdir_path = Path(workdir_raw) if workdir_raw else None
             space_root_path = self._paths.space().root if self._space is not None else None
@@ -695,17 +701,37 @@ class CallbacksMixin:
                     item_path = Path(item)
                     in_space = bool(space_root_path is not None and is_inside(item_path, space_root_path))
                     inside = bool(workdir_path is not None and is_inside(item_path, workdir_path))
-                    if in_space or inside:
+                    is_workdir_cat = in_space or inside
+                    if is_workdir_cat:
                         if not reread_workdir:
                             continue
                     elif not reread_outside:
                         continue
                     ruled = await self._rule_on_other_session(
-                        commission.id, item, writes=False, names_only=False, inside=inside
+                        commission.id, item, writes=False, names_only=False, inside=is_workdir_cat
                     )
                     if ruled is not None and not ruled.get("allow", False):
                         continue
-                    allowed_paths.append(item)
+                    checked_paths.append((item, is_workdir_cat))
+            # Re-verify live permissions and tightening revisions after async session-record
+            # lookups so settings tightened mid-loop cannot slip stale decisions through.
+            reread_managed = not await self._permissions.forbidden("managed_delivery")
+            reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
+            reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
+            if self._permissions._store.revision("managed_delivery") != rev_managed:
+                reread_managed = False
+                reread_workdir = False
+                reread_outside = False
+            else:
+                if self._permissions._store.revision("workdir_files") != rev_workdir:
+                    reread_workdir = False
+                if self._permissions._store.revision("outside_read") != rev_outside:
+                    reread_outside = False
+            allowed_paths = [
+                item
+                for item, is_workdir_cat in checked_paths
+                if reread_managed and (reread_workdir if is_workdir_cat else reread_outside)
+            ]
             return {
                 "allowed_paths": allowed_paths,
                 "reread_managed_allowed": reread_managed,

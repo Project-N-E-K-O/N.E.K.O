@@ -1077,6 +1077,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         by_files: bool = False,
         told: dict[str, bool | None] | None = None,
         as_marked: list[str] | None = None,
+        require_local_evidence: bool = False,
     ) -> tuple[Entry, OSError | None]:
         """Have a pending entry take effect where it is, seen by the commissions of ``known`` as well.
 
@@ -1116,6 +1117,20 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 pending.title
             ):
                 return text
+            if require_local_evidence:
+                local_ev = [
+                    ev_path
+                    for ev_path in known.evidence
+                    if ev_path not in known.outside and ev_path not in known.untold
+                ]
+                checked = _space_facade._stood(local_ev) if local_ev else {}
+                at_write.update(checked)
+                if not any(checked.get(ev_path) is True for ev_path in local_ev):
+                    raise _Rewritten(
+                        "tainted local evidence disappeared before activation",
+                        told=at_write,
+                        of=pending.id,
+                    )
             empty[:] = [not _normal(document.body)]
             if empty[0]:
                 return text
@@ -1326,7 +1341,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         *,
         may_use_place: bool = True,
         allowed: bool = False,
-        resolved_supersedes: list[tuple[str, str]] | None = None,
+        resolved_supersedes: list[tuple[str, str | None, str | None]] | None = None,
     ) -> _Taken:
         """Judge a note and keep it; see ``_judged``, which does it.
 
@@ -1371,7 +1386,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         may_use_place: bool = True,
         allowed: bool = False,
         since: _Rewritten | None = None,
-        resolved_supersedes: list[tuple[str, str]] | None = None,
+        resolved_supersedes: list[tuple[str, str | None, str | None]] | None = None,
     ) -> _Taken:
         """Judge a note and keep it: as an entry in effect when it takes effect, as a pending one when it does not.
 
@@ -1433,13 +1448,20 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             layer_entries = self._entries(directory, project)
             for raw_target in note.supersedes_lookups:
                 matched = self._match_supersede_target(layer_entries, raw_target)
-                if matched is None or matched.id in superseded_ids:
+                if matched is None:
+                    if resolved_supersedes is not None:
+                        resolved_supersedes.append((raw_target, None, None))
+                    continue
+                if matched.id in superseded_ids:
+                    # Duplicate lookup resolving to an already-selected target ID.
                     continue
                 raw_cand = self._read_text(directory / f"{matched.id}.md")
                 if raw_cand is not None and _listed(_parse_document(raw_cand), "texts"):
                     superseded_ids.add(matched.id)
                     if resolved_supersedes is not None:
-                        resolved_supersedes.append((raw_target, matched.id))
+                        resolved_supersedes.append((raw_target, matched.id, _text_mark(raw_cand)))
+                elif resolved_supersedes is not None:
+                    resolved_supersedes.append((raw_target, None, None))
             if same is not None and same.id in superseded_ids:
                 # A verified correction superseding an entry (even if the old entry
                 # already contained this text alongside stale guidance) must file a
@@ -1691,6 +1713,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # Where the text of this note is, or goes, and what that was before.
         home: Entry | None
         was: Entry | None
+        need_local_ev = note.external_tainted and not force_pending
         if own is not None and same is not None and (has_text or _normal(own.title) == _normal(same.title)):
             # Its text waits beside an entry that is not pending and has
             # that text or that title: the two are one entry from now on.
@@ -1705,7 +1728,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 by_text=content,
                 by_files=by_files,
                 told=later,
-                require_local_evidence=note.external_tainted and not force_pending,
+                require_local_evidence=need_local_ev,
             )
             waits = [item for item in waits if item[0] is not own]
         elif own is not None or same is not None:
@@ -1724,10 +1747,25 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # What it rested on is asked about as it goes: a file
                 # found gone then is not what the note brings to the entry.
                 home, _added, failed = self._fold(
-                    project, pending, home, known, allowed, by_files=by_files, told=later
+                    project,
+                    pending,
+                    home,
+                    known,
+                    allowed,
+                    by_files=by_files,
+                    told=later,
+                    require_local_evidence=need_local_ev,
                 )
             else:
-                _entry, failed = self._confirm(project, pending, known, allowed, by_files=by_files, told=later)
+                _entry, failed = self._confirm(
+                    project,
+                    pending,
+                    known,
+                    allowed,
+                    by_files=by_files,
+                    told=later,
+                    require_local_evidence=need_local_ev,
+                )
             unlisted = failed or unlisted
         became = home is not None and home.status == ENTRY_PENDING
         brought = known
@@ -1764,7 +1802,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # on are asked about once more as it is written.
                 told=later,
                 exclude_topic_ids=superseded_ids,
-                require_local_evidence=note.external_tainted and not force_pending,
+                require_local_evidence=need_local_ev,
             )
         except _LineNotAdded as exc:
             entry, how, unlisted = exc.entry, exc.how, exc
@@ -1890,12 +1928,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             )
             if forget_only and not has_content:
                 # Pure forget with no replacement note: resolve concrete unique target IDs
-                # upfront so duplicate/cased title lookups never spill onto another entry.
-                def _resolve_forget_targets() -> list[tuple[str, str]]:
+                # and file versions upfront so duplicate/cased title lookups never spill
+                # onto another entry or retire a concurrently recreated note.
+                def _resolve_forget_targets() -> list[tuple[str, str, str]]:
                     directory = self._paths().memory_dir(project)
                     layer_entries = self._entries(directory, project)
                     seen_ids: set[str] = set()
-                    resolved_targets: list[tuple[str, str]] = []
+                    resolved_targets: list[tuple[str, str, str]] = []
                     for raw_target in lookups:
                         matched = self._match_supersede_target(layer_entries, raw_target)
                         if matched is None or matched.id in seen_ids:
@@ -1903,12 +1942,12 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         raw_cand = self._read_text(directory / f"{matched.id}.md")
                         if raw_cand is not None and _listed(_parse_document(raw_cand), "texts"):
                             seen_ids.add(matched.id)
-                            resolved_targets.append((raw_target, matched.id))
+                            resolved_targets.append((raw_target, matched.id, _text_mark(raw_cand)))
                     return resolved_targets
 
                 resolved_forget = await self._read(_resolve_forget_targets)
                 index_pending: list[str] = []
-                for _raw_target, target_id in resolved_forget:
+                for _raw_target, target_id, expected_mark in resolved_forget:
                     if not self._reserve_supersede(counted, SPACE_SUPERSEDES_PER_COMMISSION):
                         break
                     expired_id: str | None = None
@@ -1920,6 +1959,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                             target_id,
                             reason=supersede_reason,
                             exact_id_only=True,
+                            expected_mark=expected_mark,
                             committed=did_expire,
                             index_removed=did_unindex,
                         )
@@ -2042,7 +2082,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # What was found of the files it names, before the write took its turn.
         looked: list[tuple[bool, tuple[list[str], list[tuple[str, str]], list[str]]]] = []
         tainted_downgrade: list[bool] = []
-        resolved_supersedes: list[tuple[str, str]] = []
+        resolved_supersedes: list[tuple[str, str | None, str | None]] = []
 
         def work(allowed: bool) -> _Taken:
             evidence, others, apart, untold = self._at_its_turn(*looked[0], allowed)
@@ -2188,8 +2228,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 entry_id, seen = taken.entry.id, taken.entry.seen
                 newly_seen, revived = taken.counted, taken.revived
             if resolved_supersedes and listed:
-                for raw_lookup, target_id in resolved_supersedes:
-                    if not target_id or reserved_supersedes <= 0:
+                for raw_lookup, target_id, expected_mark in resolved_supersedes:
+                    if not target_id:
+                        failed_supersedes.append(raw_lookup)
+                        continue
+                    if reserved_supersedes <= 0:
                         continue
                     reserved_supersedes -= 1
                     expired_id = None
@@ -2202,6 +2245,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                             reason=supersede_reason,
                             exclude_id=entry_id,
                             exact_id_only=True,
+                            expected_mark=expected_mark,
                             committed=did_expire,
                         )
                     except OSError:
@@ -2692,12 +2736,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         entries: Iterable[Entry], target: str, *, exclude_id: str | None = None
     ) -> Entry | None:
         """Resolve an active supersede target: exact entry ID first, then normalized title."""
-        wanted_id = target.removesuffix(".md").strip()
+        raw_clean = target.strip()
+        stripped_id = raw_clean[:-3].strip() if raw_clean.lower().endswith(".md") else ""
         wanted_norm = _normal(target)
         all_entries = [entry for entry in entries if exclude_id is None or entry.id != exclude_id]
-        if wanted_id:
+        for candidate_id in dict.fromkeys(cid for cid in (raw_clean, stripped_id) if cid):
             for entry in all_entries:
-                if entry.id == wanted_id:
+                if entry.id == candidate_id:
                     return entry if entry.status == ENTRY_ACTIVE else None
         if wanted_norm:
             for entry in all_entries:
@@ -2713,16 +2758,20 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         reason: str,
         exclude_id: str | None = None,
         exact_id_only: bool = False,
+        expected_mark: str | None = None,
         committed: list[bool] | None = None,
         index_removed: list[bool] | None = None,
     ) -> str | None:
         """Expire one active host-made entry named by id or title for an explicit correction or forget.
 
         User-written entries (without ``texts`` in front matter) are never
-        modified. When ``exact_id_only`` is True, only the exact entry id
-        ``target`` is inspected (no title fallback). The file stays on disk as
-        expired for auditability and is removed from the layer index without
-        adding to the user-removed blacklist in ``notes.json``.
+        modified. When ``exact_id_only`` is True, ``target`` is treated as an
+        already-resolved exact ``Entry.id`` without stripping ``.md`` again or
+        falling back to title matching. When ``expected_mark`` is given, the
+        entry is retired only if its on-disk content still matches the resolved
+        version. The file stays on disk as expired for auditability and is
+        removed from the layer index without adding to the user-removed
+        blacklist in ``notes.json``.
         """
 
         def work() -> str | None:
@@ -2730,8 +2779,6 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             directory = paths.memory_dir(project)
             if exact_id_only:
                 clean_id = target.strip()
-                if clean_id.lower().endswith(".md"):
-                    clean_id = clean_id[:-3]
                 if not clean_id or "/" in clean_id or "\\" in clean_id or clean_id == exclude_id:
                     return None
                 target_id = clean_id
@@ -2746,8 +2793,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             text = self._read_text(path)
             if text is None:
                 return None
+            if expected_mark is not None and _text_mark(text) != expected_mark:
+                return None
             document = _parse_document(text)
-            if not _listed(document, "texts") or (document.get("status") or ENTRY_ACTIVE) != ENTRY_ACTIVE:
+            if not _listed(document, "texts") or _status_of(document) != ENTRY_ACTIVE:
                 return None
             today = _date(self._clock())
 
@@ -2755,8 +2804,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
             def expire(raw: str) -> str:
                 nonlocal expired_ok
+                if expected_mark is not None and _text_mark(raw) != expected_mark:
+                    expired_ok = False
+                    return raw
                 doc = _parse_document(raw)
-                if not _listed(doc, "texts") or (doc.get("status") or ENTRY_ACTIVE) != ENTRY_ACTIVE:
+                if not _listed(doc, "texts") or _status_of(doc) != ENTRY_ACTIVE:
                     expired_ok = False
                     return raw
                 doc.set("status", ENTRY_EXPIRED)

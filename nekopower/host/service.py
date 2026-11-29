@@ -284,7 +284,14 @@ class NekoPowerHost:
         self.task_agents.set_waker(self.wakes)
         # Built-in periodic and one-shot Cron scheduler. Lazy-started on first
         # use or job creation; no hardware wake timers.
-        self.cron = CronScheduler(self.ledger, self._dispatch_cron_job, enabled=self._cron_enabled)
+        self.cron = CronScheduler(
+            self.ledger,
+            self._dispatch_cron_job,
+            enabled=self._cron_enabled,
+            on_active=self.task_agents.poke_queue,
+            has_queued=self.task_agents.has_deferred_queued,
+        )
+        self.task_agents.set_deferred_queue_notifier(self.cron.ensure_running)
         # A note that is on record is handed over whether or not whoever
         # wrote it is still there to say that it wrote one.
         self.ledger.subscribe_notes(self.wakes.kick)
@@ -2004,6 +2011,9 @@ class NekoPowerHost:
         still_wanted: Callable[[], bool] | None = None,
     ) -> str | None:
         """File and submit a commission for a due (or manually triggered) cron job."""
+        cron_gen = self.cron.generation
+        queued_edit_rev = self.ledger.cron_user_edit_rev(job.id)
+
         def wanted() -> bool:
             if self._shut_down:
                 return False
@@ -2024,17 +2034,24 @@ class NekoPowerHost:
             return True
 
         def queued_wanted() -> bool:
-            if self._shut_down:
-                return False
-            if still_wanted is not None and not still_wanted():
-                return False
-            if not self._cron_enabled():
+            # Permanent invalidation only: shutdown, stop-all, deleted/rescheduled/
+            # explicitly-disabled job, or expiry. Temporary pauses (NekoPower off
+            # or sleep-resume buffer) are checked by ``queued_ready`` instead so
+            # already-claimed one-shot reminders stay queued until resumed.
+            if self._shut_down or self.cron.is_stopped_since(cron_gen):
                 return False
             if manual:
                 return self.ledger.cron_exists_cached(job.id)
-            if self.cron.in_resume_buffer():
+            if queued_edit_rev is None:
                 return False
-            return self.ledger.cron_queued_live(job.id, job.schedule_revision, float(self.cron._clock()))
+            return self.ledger.cron_queued_live(job.id, queued_edit_rev, float(self.cron._clock()))
+
+        def queued_ready() -> bool:
+            if not self._cron_enabled() or not self.cron.is_enabled():
+                return False
+            if not manual and self.cron.in_resume_buffer():
+                return False
+            return True
 
         if not wanted():
             return None
@@ -2098,6 +2115,7 @@ class NekoPowerHost:
                 commission,
                 still_wanted=wanted,
                 queued_still_wanted=queued_wanted,
+                queued_still_ready=queued_ready,
                 on_handoff=mark_handed_over,
                 on_launch_result=on_launch_result,
             )

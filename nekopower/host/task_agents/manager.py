@@ -30,7 +30,7 @@ import sqlite3
 import threading
 import uuid
 from collections import deque
-from collections.abc import Awaitable, Callable, Iterable
+from collections.abc import Awaitable, Callable, Iterable, Sequence
 from contextlib import AsyncExitStack, asynccontextmanager
 from typing import Any
 
@@ -523,8 +523,11 @@ class TaskAgentManager(
         self._pending_space_reads: dict[str, dict[str, str]] = {}
         self._authorized_space_reads: dict[str, list[Any]] = {}
         self._space_read_tasks: set[asyncio.Task[Any]] = set()
-        # Optional liveness predicates retained for queued commissions (e.g. cron jobs).
+        # Optional liveness and readiness predicates retained for queued commissions (e.g. cron jobs).
         self._queued_wanted: dict[str, Callable[[], bool]] = {}
+        self._queued_ready: dict[str, Callable[[], bool]] = {}
+        self._deferred_queued: set[str] = set()
+        self._on_deferred_queue: Callable[[], None] | None = None
         self._events: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self._pump: asyncio.Task[None] | None = None
         self._closed = False
@@ -856,6 +859,51 @@ class TaskAgentManager(
         """Set what is told that something waits to be handed to a session (``wakes.SessionWakes``)."""
         self._waker = waker
 
+    def set_deferred_queue_notifier(self, notify: Callable[[], None] | None) -> None:
+        """Set a callback invoked when a queued commission is deferred or awaits retryable cancel."""
+        self._on_deferred_queue = notify
+
+    def has_deferred_queued(self) -> bool:
+        """Return whether any queued commission is deferred awaiting resumption or retryable cancel."""
+        return bool(self._deferred_queued)
+
+    def poke_queue(self) -> None:
+        """Re-scan the commission queue when a deferred pause condition clears."""
+        if self._queue and not self._closed:
+            self._spawn(self._start_next())
+
+    def _requeue_deferred(
+        self,
+        commission_id: str,
+        session_id: str,
+        *,
+        prompt: str | None,
+        still_wanted: Callable[[], bool] | None,
+        still_ready: Callable[[], bool] | None,
+        extra_carried: Sequence[str] = (),
+        keep_session_open: bool = False,
+    ) -> None:
+        """Return a temporarily paused cron commission to the front of the queue without cancelling it."""
+        if not keep_session_open:
+            self._discard(commission_id)
+            if self._held_by.get(session_id) == commission_id:
+                del self._held_by[session_id]
+        if self._closed:
+            return
+        if still_wanted is not None:
+            self._queued_wanted[commission_id] = still_wanted
+        if still_ready is not None:
+            self._queued_ready[commission_id] = still_ready
+        if prompt is not None:
+            self._resume[commission_id] = prompt
+        if extra_carried:
+            self._carried[commission_id] = [*extra_carried, *self._carried.get(commission_id, [])]
+        self._deferred_queued.add(commission_id)
+        if commission_id not in self._queue:
+            self._queue.appendleft(commission_id)
+        if self._on_deferred_queue is not None:
+            self._on_deferred_queue()
+
     def _kick_waker(self) -> None:
         if self._waker is not None:
             self._waker.kick()
@@ -1025,6 +1073,7 @@ class TaskAgentManager(
         wait: bool = True,
         still_wanted: Callable[[], bool] | None = None,
         queued_still_wanted: Callable[[], bool] | None = None,
+        queued_still_ready: Callable[[], bool] | None = None,
         on_handoff: Callable[[], None] | None = None,
         on_launch_result: Callable[[bool], Awaitable[None]] | None = None,
     ) -> bool:
@@ -1124,6 +1173,8 @@ class TaskAgentManager(
                 on_handoff()
             if queued_still_wanted is not None:
                 self._queued_wanted[commission.id] = queued_still_wanted
+            if queued_still_ready is not None:
+                self._queued_ready[commission.id] = queued_still_ready
             self._queue.append(commission.id)
             queued: dict[str, Any] = {"ahead": len(self._queue) - 1}
             holder = self._held_by.get(self._session_of.get(commission.id, ""))
@@ -1578,7 +1629,12 @@ class TaskAgentManager(
                     logger.warning("launch result callback failed for %s", commission_id, exc_info=True)
 
     async def _start(
-        self, commission_id: str, *, prompt: str | None = None, still_wanted: Callable[[], bool] | None = None
+        self,
+        commission_id: str,
+        *,
+        prompt: str | None = None,
+        still_wanted: Callable[[], bool] | None = None,
+        still_ready: Callable[[], bool] | None = None,
     ) -> bool:
         """Open the session of a commission and give it its work. Returns whether it started.
 
@@ -1600,14 +1656,18 @@ class TaskAgentManager(
         def unwanted() -> bool:
             return still_wanted is not None and not still_wanted()
 
+        def paused() -> bool:
+            return still_ready is not None and not still_ready()
+
         def receiving() -> bool:
             return (
-                self._sessions.get(commission_id) is session and not session.closing and not unwanted()
+                self._sessions.get(commission_id) is session and not session.closing and not unwanted() and not paused()
                 and (session.stands is None or session.stands.status not in ENDED_STATUSES)
             )
 
         brief_loaded = False
         loaded_space_fp: dict[str, Any] | None = None
+        extra_carried: list[str] = []
 
         async def open_if_authorized(runtime, spec) -> bool:
             nonlocal brief_loaded, loaded_space_fp
@@ -1625,6 +1685,22 @@ class TaskAgentManager(
             if unwanted():
                 await self._ledger.transition(commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
                 self._discard(commission_id)
+                return False
+            if paused():
+                moved_back = await self._ledger.transition(commission_id, "queued", reason="deferred while paused")
+                if moved_back.applied:
+                    await self._leave_cleared(session)
+                    self._requeue_deferred(
+                        commission_id,
+                        session.session_id,
+                        prompt=prompt,
+                        still_wanted=still_wanted,
+                        still_ready=still_ready,
+                        extra_carried=extra_carried,
+                    )
+                    await self._tree_not_started(commission_id)
+                else:
+                    self._discard(commission_id)
                 return False
             if brief is None:
                 brief_loaded = False
@@ -1878,6 +1954,7 @@ class TaskAgentManager(
             # Later messages stay in _notes and are delivered as steering.
             notes = self._notes.pop(commission.id, [])
             carried = self._carried.pop(commission.id, [])
+            extra_carried = [*carried, *notes]
             session.carried = [*carried, *session.carried, *notes]
             gateway_spec = None
             if self._gateway is not None:
@@ -1928,6 +2005,17 @@ class TaskAgentManager(
                     await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
                 self._notes.pop(commission.id, None)
                 self._discard(commission.id)
+                await self._tree_not_started(commission.id)
+                return False
+            if paused():
+                self._requeue_deferred(
+                    commission.id,
+                    session.session_id,
+                    prompt=prompt,
+                    still_wanted=still_wanted,
+                    still_ready=still_ready,
+                    extra_carried=extra_carried,
+                )
                 await self._tree_not_started(commission.id)
                 return False
             moved = await self._ledger.transition(
@@ -2193,6 +2281,19 @@ class TaskAgentManager(
                     # over, and this one is at work with nothing to end it.
                     # It is stopped here, as it would have been there.
                     await self._ledger.transition(commission.id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                    return True
+                if paused():
+                    moved_back = await self._ledger.transition(commission.id, "queued", reason="deferred while paused")
+                    if moved_back.applied:
+                        self._requeue_deferred(
+                            commission.id,
+                            session.session_id,
+                            prompt=prompt,
+                            still_wanted=still_wanted,
+                            still_ready=still_ready,
+                            extra_carried=extra_carried,
+                            keep_session_open=True,
+                        )
                     return True
                 return False
 
@@ -2808,6 +2909,8 @@ class TaskAgentManager(
         self._authorized_space_reads.pop(commission_id, None)
         self._session_workdirs.pop(commission_id, None)
         self._queued_wanted.pop(commission_id, None)
+        self._queued_ready.pop(commission_id, None)
+        self._deferred_queued.discard(commission_id)
         if self._gateway is not None:
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)
@@ -2992,11 +3095,12 @@ class TaskAgentManager(
             if (
                 session is not None
                 and session.session_id
-                and session.session_id != self._session_of.get(commission_id)
                 and self._held_by.get(session.session_id) == commission_id
-                and not self._closed
             ):
-                self._spawn(self._settle_hold(session.session_id))
+                if commission_id in self._deferred_queued:
+                    del self._held_by[session.session_id]
+                elif session.session_id != self._session_of.get(commission_id) and not self._closed:
+                    self._spawn(self._settle_hold(session.session_id))
             if self._gateway is not None:
                 self._gateway.revoke(commission_id)
         else:
@@ -3049,19 +3153,50 @@ class TaskAgentManager(
                 waits.add(commission_id)
                 continue
             # (From the looks above to the place being taken below nothing is awaited.)
-            self._queue.remove(commission_id)
-            queued_wanted = self._queued_wanted.pop(commission_id, None)
+            queued_wanted = self._queued_wanted.get(commission_id)
             if queued_wanted is not None and not queued_wanted():
+                # Pin permanently unwanted before awaiting ledger cancellation so a
+                # transient DB error can retry cancellation without ever starting it.
+                self._queued_wanted[commission_id] = lambda: False
+                try:
+                    await self._ledger.transition(commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
+                except Exception:  # noqa: BLE001 - keep queued state retryable on transient ledger failure
+                    logger.warning(
+                        "cancelling unwanted queued commission %s failed; keeping retryable",
+                        commission_id,
+                        exc_info=True,
+                    )
+                    waits.add(commission_id)
+                    self._deferred_queued.add(commission_id)
+                    if self._on_deferred_queue is not None:
+                        self._on_deferred_queue()
+                    continue
+                if commission_id in self._queue:
+                    self._queue.remove(commission_id)
+                self._queued_wanted.pop(commission_id, None)
+                self._queued_ready.pop(commission_id, None)
+                self._deferred_queued.discard(commission_id)
                 self._resume.pop(commission_id, None)
-                await self._ledger.transition(commission_id, "cancelled", reason=_STOPPED_MEANWHILE_REASON)
                 self._discard(commission_id)
                 continue
+            queued_ready = self._queued_ready.get(commission_id)
+            if queued_ready is not None and not queued_ready():
+                waits.add(commission_id)
+                self._deferred_queued.add(commission_id)
+                if self._on_deferred_queue is not None:
+                    self._on_deferred_queue()
+                continue
+            self._queue.remove(commission_id)
+            self._queued_wanted.pop(commission_id, None)
+            self._queued_ready.pop(commission_id, None)
+            self._deferred_queued.discard(commission_id)
             if self._take_place(commission_id):
                 with call_audit.commission_entry():
                     await self._start(
                         commission_id,
                         prompt=self._resume.pop(commission_id, None),
                         still_wanted=queued_wanted,
+                        still_ready=queued_ready,
                     )
             else:
                 # Its session is not known, which every way into the queue
@@ -3128,6 +3263,10 @@ class TaskAgentManager(
         from config.nekopower_settings import TASK_AGENT_EVENT_TEXT_MAX_CHARS
 
         compact: dict[str, Any] = {}
+        if event.get("type") == "tool_start" and str(event.get("tool_name") or "") == "capability_call":
+            cap_target = extract_capability_target(event.get("args"))
+            if cap_target:
+                compact["capability_target"] = cap_target[:256]
         for key, value in event.items():
             if key in ("type", "session_id", "_taint_tracked"):
                 continue
@@ -3235,14 +3374,29 @@ class TaskAgentManager(
                             resolved_raw_path = os.path.join(workdir, raw_read_path)
                     if auth_paths:
                         raw_norm = os.path.normcase(os.path.normpath(resolved_raw_path))
-                        for idx, cand in enumerate(auth_paths):
-                            cand_path, cand_token = cand if isinstance(cand, tuple) else (cand, None)
-                            if os.path.normcase(os.path.normpath(cand_path)) == raw_norm:
-                                auth_paths.pop(idx)
-                                resolved_read_path = cand_path
-                                expected_read_token = cand_token
-                                matched_auth = True
-                                break
+                        matched_idx: int | None = None
+                        if call_id:
+                            for idx, cand in enumerate(auth_paths):
+                                if isinstance(cand, tuple) and len(cand) >= 3 and cand[2] == call_id:
+                                    matched_idx = idx
+                                    break
+                        if matched_idx is None:
+                            for idx, cand in enumerate(auth_paths):
+                                if isinstance(cand, tuple) and len(cand) >= 3 and cand[2]:
+                                    continue
+                                cand_path = cand[0] if isinstance(cand, tuple) else cand
+                                if os.path.normcase(os.path.normpath(cand_path)) == raw_norm:
+                                    matched_idx = idx
+                                    break
+                        if matched_idx is not None:
+                            cand = auth_paths.pop(matched_idx)
+                            if isinstance(cand, tuple):
+                                resolved_read_path = cand[0]
+                                expected_read_token = cand[1]
+                            else:
+                                resolved_read_path = cand
+                                expected_read_token = None
+                            matched_auth = True
                         if not auth_paths:
                             self._authorized_space_reads.pop(session.commission_id, None)
                     if not event.get("is_error") and not self._closed:
@@ -4651,6 +4805,9 @@ class TaskAgentManager(
         """``abort`` for the commission itself, once the task agents it started are seen to."""
         if commission_id in self._queue:
             self._queue.remove(commission_id)
+        self._queued_wanted.pop(commission_id, None)
+        self._queued_ready.pop(commission_id, None)
+        self._deferred_queued.discard(commission_id)
         # Asked whether another member is to do it: nobody answers that any more.
         self._withdraw_beside(commission_id, "stopped")
         if commission_id in self._settling_for_queue:
@@ -5291,6 +5448,9 @@ class TaskAgentManager(
         await self._settle_at_close(TURNS_OWED_CLOSE_WAIT_SECONDS)
         queued = list(self._queue)
         self._queue.clear()
+        self._queued_wanted.clear()
+        self._queued_ready.clear()
+        self._deferred_queued.clear()
 
         async def recorded(what: str, step: Callable[[], Awaitable[Any]]) -> None:
             # How the commissions under way end is written to the ledger.

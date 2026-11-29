@@ -676,6 +676,7 @@ class SpaceKeeper:
         reap_worktrees: Callable[[float, dict[str, Any]], Any] | None = None,
         is_tainted: Callable[[Commission], bool] | None = None,
         clock: Callable[[], float] = time.time,
+        monotonic: Callable[[], float] = time.monotonic,
         review_delay: float | None = None,
     ) -> None:
         self._space = space
@@ -691,6 +692,7 @@ class SpaceKeeper:
         self._reap_worktrees = reap_worktrees
         self._is_tainted = is_tainted
         self._clock = clock
+        self._mono = monotonic
         self._review_delay = review_delay
         # From when on commissions are looked after: the first round of
         # tidying ever takes this, not its own time, which is a moment after
@@ -752,6 +754,8 @@ class SpaceKeeper:
                     "parse_failures": int(rec.get("parse_failures") or 0),
                     "has_rules_mark": bool(rec.get("rules_mark")),
                 }
+        rem_backoff = self._review_backoff_until - self._mono()
+        backoff_display = (self._clock() + rem_backoff) if rem_backoff > 0 else None
         return {
             "tidying": self._tidying,
             "review_enabled": bool(TASK_AGENT_REVIEW_ENABLED),
@@ -759,7 +763,7 @@ class SpaceKeeper:
             "upkeep_interval_seconds": SPACE_UPKEEP_INTERVAL_SECONDS,
             "upkeep_at": state.get("upkeep_at", self._last_upkeep),
             "since": state.get("since"),
-            "review_backoff_until": self._review_backoff_until if self._review_backoff_until > self._clock() else None,
+            "review_backoff_until": backoff_display,
             "layers": layers,
         }
 
@@ -779,7 +783,11 @@ class SpaceKeeper:
         """Compute updated rules-reconciliation state without skipping truncated or concurrently edited entries."""
         if not after.rules_mark:
             return {}
-        if record.get("rules_mark") == after.rules_mark and "rules_checked" not in record:
+        if (
+            record.get("rules_mark") == after.rules_mark
+            and not record.get("rules_pending_mark")
+            and "rules_checked" not in record
+        ):
             return {"rules_mark": after.rules_mark}
         if after.rules_mark != look.rules_mark:
             # Rules changed again while the model ran; keep prior mark so the next pass starts fresh.
@@ -897,10 +905,12 @@ class SpaceKeeper:
                 record = kept.get(key, {})
                 said = record.get("said")
                 before = {k: v for k, v in said.items() if isinstance(v, str)} if isinstance(said, dict) else {}
+                has_pending = bool(record.get("rules_pending_mark"))
                 rules_mark_matches = bool(look.rules_mark) and record.get("rules_mark") == look.rules_mark
                 has_tracked_checked = (
-                    (rules_mark_matches and "rules_checked" in record)
-                    or (bool(look.rules_mark) and record.get("rules_pending_mark") == look.rules_mark)
+                    (bool(look.rules_mark) and record.get("rules_pending_mark") == look.rules_mark)
+                    if has_pending
+                    else (rules_mark_matches and "rules_checked" in record)
                 )
                 prior_checked = (
                     {
@@ -912,7 +922,9 @@ class SpaceKeeper:
                     else set()
                 )
                 rules_pending = bool(look.rules_mark) and (
-                    not rules_mark_matches or ("rules_checked" in record and any(eid not in prior_checked for eid in live))
+                    not rules_mark_matches
+                    or has_pending
+                    or ("rules_checked" in record and any(eid not in prior_checked for eid in live))
                 )
                 unchecked = [eid for eid in live if eid not in prior_checked] if rules_pending else []
                 ordered_targets = unchecked if unchecked else live
@@ -926,8 +938,19 @@ class SpaceKeeper:
                 else:
                     shown, written, parsed_ok, whole_bodies, truncated_bodies, rules_truncated = seen
                     if not parsed_ok:
-                        failures = int(record.get("parse_failures") or 0) + 1
-                        kept[key] = {**record, "tried": now, "parse_failures": failures}
+                        cur_rules_key = look.rules_mark or ""
+                        prev_failures = (
+                            int(record.get("parse_failures") or 0)
+                            if record.get("parse_failures_rules_mark", "") == cur_rules_key
+                            else 0
+                        )
+                        failures = prev_failures + 1
+                        kept[key] = {
+                            **record,
+                            "tried": now,
+                            "parse_failures": failures,
+                            "parse_failures_rules_mark": cur_rules_key,
+                        }
                         failed.append(key or "_global")
                     else:
                         remembered = {**before, **{eid: look.said[eid] for eid in shown if eid in look.said}}
@@ -1080,7 +1103,7 @@ class SpaceKeeper:
     async def _retry_deferred_review(self, commission_id: str) -> None:
         try:
             while not self._closed:
-                remaining = self._review_backoff_until - self._clock()
+                remaining = self._review_backoff_until - self._mono()
                 if remaining <= 0:
                     break
                 await asyncio.sleep(remaining)
@@ -1144,8 +1167,8 @@ class SpaceKeeper:
                 SPACE_REVIEW_TRANSIENT_MAX_ATTEMPTS,
             )
 
-            now = self._clock()
-            if self._review_backoff_until > now:
+            mono_now = self._mono()
+            if self._review_backoff_until > mono_now:
                 self._schedule_deferred_review(commission_id)
                 return "deferred"
             data: dict[str, Any] | None = None
@@ -1174,7 +1197,7 @@ class SpaceKeeper:
                 if _is_transient_review_error(exc):
                     attempts = self._review_transient_attempts.get(commission_id, 0) + 1
                     self._review_transient_attempts[commission_id] = attempts
-                    self._review_backoff_until = self._clock() + SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS
+                    self._review_backoff_until = self._mono() + SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS
                     if attempts < SPACE_REVIEW_TRANSIENT_MAX_ATTEMPTS:
                         logger.warning(
                             "reviewing commission %s hit transient error (%s); deferring for retry",
@@ -1996,13 +2019,12 @@ class SpaceKeeper:
             record = kept.get(key, {})
             said = record.get("said")
             before = {k: value for k, value in said.items() if isinstance(value, str)} if isinstance(said, dict) else {}
+            has_pending = bool(record.get("rules_pending_mark"))
             rules_mark_matches = bool(look.rules_mark) and record.get("rules_mark") == look.rules_mark
             has_tracked_checked = (
-                (rules_mark_matches and "rules_checked" in record)
-                or (
-                    bool(look.rules_mark)
-                    and record.get("rules_pending_mark") == look.rules_mark
-                )
+                (bool(look.rules_mark) and record.get("rules_pending_mark") == look.rules_mark)
+                if has_pending
+                else (rules_mark_matches and "rules_checked" in record)
             )
             prior_checked = (
                 {
@@ -2015,7 +2037,7 @@ class SpaceKeeper:
             )
             restored_unchecked = (
                 [eid for eid in live if eid not in prior_checked]
-                if rules_mark_matches and "rules_checked" in record
+                if rules_mark_matches and ("rules_checked" in record or has_pending)
                 else []
             )
             rules_changed = (
@@ -2086,10 +2108,21 @@ class SpaceKeeper:
             else:
                 shown, written, parsed_ok, whole_bodies, truncated_bodies, rules_truncated = seen
                 if not parsed_ok:
-                    failures = int(record.get("parse_failures") or 0) + 1
+                    cur_rules_key = look.rules_mark or ""
+                    prev_failures = (
+                        int(record.get("parse_failures") or 0)
+                        if record.get("parse_failures_rules_mark", "") == cur_rules_key
+                        else 0
+                    )
+                    failures = prev_failures + 1
                     if failures < SPACE_CONSOLIDATE_MAX_PARSE_FAILURES:
                         # Retry once on the next round instead of silently dropping all fresh entries.
-                        kept[key] = {**record, "tried": now, "parse_failures": failures}
+                        kept[key] = {
+                            **record,
+                            "tried": now,
+                            "parse_failures": failures,
+                            "parse_failures_rules_mark": cur_rules_key,
+                        }
                         try:
                             await self._space.write_state(consolidated=kept)
                         except OSError:
@@ -2131,9 +2164,10 @@ class SpaceKeeper:
                     # ``rules_checked`` to IDs still matching their original checked content
                     # so stale IDs are never paired with newly written ``said`` values.
                     rules_fields: dict[str, Any] = {}
+                    rec_has_pending = bool(record.get("rules_pending_mark"))
                     had_current_rules = bool(look.rules_mark) and (
                         record.get("rules_pending_mark") == look.rules_mark
-                        or record.get("rules_mark") == look.rules_mark
+                        or (not rec_has_pending and record.get("rules_mark") == look.rules_mark)
                     )
                     if record.get("rules_mark") and record.get("rules_mark") != look.rules_mark:
                         rules_fields["rules_mark"] = record["rules_mark"]
@@ -2145,7 +2179,7 @@ class SpaceKeeper:
                             and after.said.get(eid) == before.get(eid)
                             and remembered.get(eid) == before.get(eid)
                         )
-                        if record.get("rules_mark") == look.rules_mark and "rules_checked" not in record:
+                        if not rec_has_pending and record.get("rules_mark") == look.rules_mark and "rules_checked" not in record:
                             after_live = {
                                 entry.id
                                 for entry in after.entries
