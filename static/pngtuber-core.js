@@ -5423,6 +5423,8 @@
                 this._reviewedSlotNeedsSync = this.layeredMetadata;
                 return false;
             }
+            // Releasing the last slot must not replace an already accepted handoff with home.
+            if (!top && this.hasReviewedActions() && this._reviewedQueued) return false;
             return this.setLayeredStateIndex(target, {
                 source: top ? `slot:${top.kind}` : 'slot-home',
                 reviewedSlot: top,
@@ -5533,6 +5535,9 @@
                 }
                 if (this._reviewedQueued?.options.emotion) this._reviewedQueued = null;
                 if (this._reviewedRetry?.options?.emotion) this._reviewedRetry = null;
+                if (Number.isFinite(this.activeLayeredEmotionIndex) && this.layeredSlotHomeIndex === this.activeLayeredEmotionIndex) {
+                    this.layeredSlotHomeIndex = this.reviewedChooseIdle();
+                }
                 this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
                 if (!options.preservePending) this.clearPendingEmotion();
                 this._reviewedSlotHomePolicy = null;

@@ -3268,3 +3268,21 @@ for(const scenario of ['ordinary','held','paused','speaking','empty'])test(`clea
  assert.equal(m.layeredStateIndex,scenario==='empty'?0:4);assert.equal(m.currentEmotion,null);
  if(scenario!=='empty'){f.advance(6000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(6000);await flushReviewed();assert.equal(m.layeredStateIndex,0);}
 });
+
+test('queued click returns to idle after clearing its saved emotion home',async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());m.layeredMetadata.state_catalog[4].name='click';
+ m.container={classList:{contains(){return false}},style:{display:'block'}};
+ m.requestReviewedState(2,{force:true,emotion:'happy'});await flushReviewed();m.showClickImage();const queued=m._reviewedQueued;assert.equal(m.layeredSlotHomeIndex,2);
+ m.clearEmotion();assert.equal(m.layeredSlotHomeIndex,0);assert.equal(m._reviewedQueued,queued);
+ f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ f.advance(6000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(6000);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+});
+for(const queuedAction of [true,false])test(`committed speech returns to idle without reviving cleared emotion or losing independent work (queued=${queuedAction})`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());delete m.syncLayeredSpeechSlot;
+ m.config.state_priority='talking';m.layeredMetadata.state_catalog[4].name='talking';
+ m.requestReviewedState(2,{force:true,emotion:'happy'});await flushReviewed();m.isSpeaking=true;m.syncLayeredSpeechSlot();await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ if(queuedAction)m.playLayeredAnimation(4);const queued=m._reviewedQueued;
+ m.clearEmotion();assert.equal(m.layeredSlotHomeIndex,0);m.isSpeaking=false;m.syncLayeredSpeechSlot();if(queuedAction)assert.equal(m._reviewedQueued,queued);
+ f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();assert.equal(m.layeredStateIndex,queuedAction?3:0);
+ if(queuedAction){f.advance(6000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(6000);await flushReviewed();assert.equal(m.layeredStateIndex,0);}
+});
