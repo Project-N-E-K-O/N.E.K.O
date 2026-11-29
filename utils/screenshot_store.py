@@ -22,6 +22,7 @@ shared ``Pictures`` directory is never touched beyond our own captures.
 
 from __future__ import annotations
 
+import asyncio
 import base64
 import binascii
 import logging
@@ -68,20 +69,23 @@ def _is_writable(directory: Path) -> bool:
     return True
 
 
+def _candidate_dirs(config_manager: Any = None) -> list[Path]:
+    candidates: list[Path] = []
+    live2d_dir = getattr(config_manager, "live2d_dir", None)
+    if live2d_dir:
+        candidates.append(Path(live2d_dir).parent / PICTURES_DIR_NAME)
+    candidates.append(Path.home() / _app_name() / PICTURES_DIR_NAME)
+    return candidates
+
+
 def resolve_screenshot_dir(config_manager: Any = None) -> Path:
     """Return a writable screenshot folder, creating it when needed.
 
     The ``Pictures`` folder beside the Live2D directory is preferred; the
     per-user ``<home>/<APP_NAME>/Pictures`` folder is the fallback.
     """
-    candidates: list[Path] = []
-    live2d_dir = getattr(config_manager, "live2d_dir", None)
-    if live2d_dir:
-        candidates.append(Path(live2d_dir).parent / PICTURES_DIR_NAME)
-    candidates.append(Path.home() / _app_name() / PICTURES_DIR_NAME)
-
     last_error: OSError | None = None
-    for candidate in candidates:
+    for candidate in _candidate_dirs(config_manager):
         try:
             candidate.mkdir(parents=True, exist_ok=True)
         except OSError as exc:
@@ -90,6 +94,14 @@ def resolve_screenshot_dir(config_manager: Any = None) -> Path:
         if _is_writable(candidate):
             return candidate
     raise OSError(f"no writable screenshot directory: {last_error}")
+
+
+def existing_screenshot_dir(config_manager: Any = None) -> Path | None:
+    """Return an existing screenshot folder without creating one."""
+    for candidate in _candidate_dirs(config_manager):
+        if candidate.is_dir():
+            return candidate
+    return None
 
 
 def purge_expired_screenshots(
@@ -164,3 +176,39 @@ def save_data_url_image(
     except OSError:
         logger.warning("failed to prune expired screenshots", exc_info=True)
     return destination
+
+
+_JANITOR_INTERVAL_SECONDS = 6 * 60 * 60
+_janitor_task: asyncio.Task | None = None
+
+
+def start_screenshot_janitor(
+    config_manager: Any = None,
+    interval_seconds: float = _JANITOR_INTERVAL_SECONDS,
+) -> bool:
+    """Start the process-wide expired-capture cleanup loop once.
+
+    The loop runs immediately and then every *interval_seconds*, so captures
+    are removed even when the user never saves another screenshot. Returns
+    ``False`` when there is no running event loop to attach the task to.
+    """
+    global _janitor_task
+    try:
+        loop = asyncio.get_running_loop()
+    except RuntimeError:
+        return False
+    if _janitor_task is not None and not _janitor_task.done():
+        return True
+
+    async def _run() -> None:
+        while True:
+            try:
+                directory = existing_screenshot_dir(config_manager)
+                if directory is not None:
+                    purge_expired_screenshots(directory)
+            except Exception:
+                logger.warning("screenshot cleanup failed", exc_info=True)
+            await asyncio.sleep(interval_seconds)
+
+    _janitor_task = loop.create_task(_run(), name="screenshot-janitor")
+    return True

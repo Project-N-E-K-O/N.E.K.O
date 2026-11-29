@@ -41,7 +41,7 @@ from main_routers.local_access import is_direct_loopback_request as _is_loopback
 from main_routers.shared_state import get_config_manager
 from utils.instance_access import _same_origin
 from utils.logger_config import get_module_logger
-from utils.screenshot_store import save_data_url_image
+from utils.screenshot_store import save_data_url_image, start_screenshot_janitor
 
 router = APIRouter(prefix="/api/screenshot", tags=["screenshot"])
 logger = get_module_logger(__name__, "Main")
@@ -62,11 +62,12 @@ async def save_screenshot(payload: SaveScreenshotRequest, request: Request):
     if not _same_origin(request):
         return JSONResponse({"success": False, "error": "cross_origin"}, status_code=403)
 
+    config_manager = get_config_manager()
     try:
         path = await asyncio.to_thread(
             save_data_url_image,
             payload.data,
-            config_manager=get_config_manager(),
+            config_manager=config_manager,
         )
     except ValueError as exc:
         return JSONResponse({"success": False, "error": str(exc)}, status_code=400)
@@ -74,4 +75,5 @@ async def save_screenshot(payload: SaveScreenshotRequest, request: Request):
         logger.warning("failed to save screenshot", exc_info=True)
         return JSONResponse({"success": False, "error": "save_failed"}, status_code=500)
 
+    start_screenshot_janitor(config_manager)
     return {"success": True, "path": str(path)}

@@ -1324,6 +1324,12 @@ async def on_startup():
             ),
             release_storage_startup_barrier=release_storage_startup_barrier,
         )
+        try:
+            from utils.screenshot_store import start_screenshot_janitor
+
+            start_screenshot_janitor(_config_manager)
+        except Exception as _e:
+            logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
         set_steamworks_initializer(ensure_steamworks_initialized)
         _register_legacy_vision_notice(role_state)
         try:

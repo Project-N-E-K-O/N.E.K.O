@@ -77,6 +77,17 @@ def test_purge_only_removes_expired_prefixed_files(tmp_path: Path) -> None:
     assert user_file.exists()
 
 
+def test_existing_dir_is_not_created(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(screenshot_store.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(screenshot_store, "_app_name", lambda: "N.E.K.O")
+
+    assert screenshot_store.existing_screenshot_dir() is None
+
+    pictures = tmp_path / "N.E.K.O" / "Pictures"
+    pictures.mkdir(parents=True)
+    assert screenshot_store.existing_screenshot_dir() == pictures
+
+
 def test_save_prunes_expired_captures(tmp_path: Path) -> None:
     manager = _ConfigManager(tmp_path / "live2d")
     pictures = tmp_path / "Pictures"
