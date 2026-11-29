@@ -3702,6 +3702,9 @@ class Ledger:
         ``ValueError("tree_not_landed")`` then while a git worktree of
         the session it had holds work that is not landed: that goes
         back to that session to be merged, and it would take none.
+        And ``ValueError("at_work")`` while a commission is under way
+        in a copy made of that session: the copy is on the board under
+        it, and would be off it with the session its task agent left.
 
         Looked at and written in one transaction. On record with the
         task agent, and with the commission last filed in the session
@@ -3740,6 +3743,9 @@ class Ledger:
                     conn, session.id, "recalled", {"session": session.id, "to": session.id, "project": session.project, "by": by}
                 )
                 return session, _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (agent.id,)).fetchone()), True
+            # (Nothing is under way in the session itself: looked at above.)
+            if self._under_way_in(conn, session.id, copies=True):
+                raise ValueError("at_work")
             marks = ", ".join("?" for _ in TREE_STATES_PENDING)
             if conn.execute(
                 f"SELECT 1 FROM worktrees WHERE session_id = ? AND state IN ({marks}) LIMIT 1",

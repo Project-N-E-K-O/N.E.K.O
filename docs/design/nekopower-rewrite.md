@@ -3623,7 +3623,7 @@ owner 2026-11-28 定的「使魔的角色、职能和编制」四步里的第 2 
   - 重新定的：模型（照新建一只这种职能的会话的取法，`settle_model`）、工作目录（新项目的）、座位（照「往项目里加一只会改文件的成员」同一个判断，`seat_of_new_member`）。所以「一次一只写」和工作副本的规矩没有为调回改任何东西：它在新项目里就是一只新成员。
   - 不带的：旧对话。使魔空间里的经验本来就按项目和全局存、不按使魔存，它在新项目读到的是新项目的和全局的。
   - 新项目里没有它这种职能（原项目自己的模板）：拒绝（`bad_preset`）。项目不存在或已归档：`LookupError`（路由回 404 `no_project`）。
-- **开新会话时**（原处满 7 天、或去别的项目），台账一笔事务里：旧会话改名让出名字（`<名字> (past)`，会话名在一个猫娘名下不能重，名字是使魔的）；建新会话（名片各列和职能照抄，`agent_id` 指回它）；角色的 `session_id` 指到新会话、`dismissed_at` 清空、写 `recalled_at`；记事件。旧会话名下有没合回的工作副本时拒绝（`tree_not_landed`）：那份改动要回到旧会话去合，而旧会话不再接活。原处开新会话沿用旧会话的工作目录和座位（它的文件还在那里；目录后来被 #4192 的清理清掉的，开工时照老路重建）。
+- **开新会话时**（原处满 7 天、或去别的项目），台账一笔事务里：旧会话改名让出名字（`<名字> (past)`，会话名在一个猫娘名下不能重，名字是使魔的）；建新会话（名片各列和职能照抄，`agent_id` 指回它）；角色的 `session_id` 指到新会话、`dismissed_at` 清空、写 `recalled_at`；记事件。旧会话名下有没合回的工作副本时拒绝（`tree_not_landed`）：那份改动要回到旧会话去合，而旧会话不再接活。旧会话的副本（会话副本，含副本的副本）里还有在办的委托时也拒绝（`at_work`）：副本在看板上只挂在原会话下面，使魔一离开旧会话，副本连同在办的委托就从看板上没了（CodeRabbit 指出；回原处接着原会话的不受影响）。原处开新会话沿用旧会话的工作目录和座位（它的文件还在那里；目录后来被 #4192 的清理清掉的，开工时照老路重建）。
 - 调回以后它和别的成员一样：编排器可以再挑它，7 天从调回那一刻重新算。
 
 **开新对话时告诉它自己是谁**
@@ -3663,7 +3663,7 @@ owner 2026-11-28 定的「使魔的角色、职能和编制」四步里的第 2 
 **路由和界面**
 
 - `POST /console/familiars/{session_id}/dismiss`：回 `{session_id, agent_id, changed, dismissed_at}`。拒绝：404 `no_familiar`；409 `at_work`、`tree_not_landed`；400 `not_dismissable`。
-- `POST /console/familiars/{session_id}/recall`，正文可带 `{"project": ...}`：回 `{session_id, agent_id, was, project, changed, anew}`（`session_id` 是它之后工作的会话，`anew` 说是不是新开的）。拒绝：404 `no_familiar`、`no_project`；409 `project_archived`、`too_many_members`、`tree_not_landed`；400 `not_recallable`、`bad_preset`。
+- `POST /console/familiars/{session_id}/recall`，正文可带 `{"project": ...}`：回 `{session_id, agent_id, was, project, changed, anew}`（`session_id` 是它之后工作的会话，`anew` 说是不是新开的）。拒绝：404 `no_familiar`、`no_project`；409 `project_archived`、`too_many_members`、`tree_not_landed`、`at_work`；400 `not_recallable`、`bad_preset`。
 - `GET /console/familiars/{session_id}/resume?before=&limit=`、`GET /console/library?project=&loose=&offset=&limit=`；页码不对回 400 `bad_page`。
 - 界面（喵能力 → 使魔空间 → 一个项目或「不归项目的」→「使魔」页签）：成员卡片下面多一栏「使魔库」（没有退下的使魔时不显示），每只一行，有「调回」；调回的对话框里选「回原处」或一个别的项目。选中一只使魔，详情多一个「履历」页签（不在看板上的也有）；成员和散活的详情里多一个「解职」按钮，带确认框，写明什么都不删、以后可以调回。八种语言。
 - 语音、文本对话、HUD 这一步都没有做（owner 2026-11-29 定，选的 A）：给她加解职 / 调回的工具要改每次请求都带的工具定义；HUD 显示的是正在发生的事，库里没有。履历和库给出来的是结构化的数据，以后那三处要呈现时各自取。

@@ -88,6 +88,7 @@ const messages: PowerMessages = {
     not_recallable: '這隻使魔不能調回。',
     project_archived: '它原來的專案已經封存了。可以把它調去別的專案。',
     recall_tree_not_landed: '它還有副本裡的改動沒合回。先處理完（合回、不要了，或者選「我自己處理」），再調回。',
+    recall_at_work: '它的副本手上還有事。先叫停，或者等它辦完，再調回。',
     recall_bad_preset: '那個專案裡沒有它這種職能（是原專案自己的範本）。先把它調回原處、改成通用的職能、再解職，然後從使魔庫調過去。',
     recall_too_many_members: '那個專案裡接活的使魔已經到上限了。',
     not_opened: '副本的目錄還在，但 git 一時打不開，過一會兒再試。',

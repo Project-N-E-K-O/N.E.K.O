@@ -230,6 +230,33 @@ async def test_one_with_a_commission_under_way_in_a_copy_of_its_session_is_not_d
     assert changed and agent.dismissed_at is not None
 
 
+async def test_one_with_a_commission_under_way_in_a_copy_of_its_session_is_not_given_a_new_session(ledger):
+    # Out of use for long itself, while a copy of its session is still at something.
+    member = await _member(ledger)
+    await _job(ledger, member)
+    copy = await ledger.create_session(name="copy", lanlan_name="Lan", kind="fork", project="Shop", forked_from=member.id)
+    ledger.clock.now += LIFETIME
+    beside = await _job(ledger, copy, "what does the cart cost", status="working")
+    assert await ledger.shelved(member) == "idle"
+    into = {"kind": "line", "project": "Blog", "workdir": None, "seat": ""}
+    with pytest.raises(ValueError, match="at_work"):
+        await ledger.recall_agent(member.id, into=into)
+    # Nothing of it was written: it is where it was, under its name.
+    kept = await ledger.get_session(member.id)
+    assert (kept.name, (await ledger.agent_of(member.id)).session_id) == (member.name, member.id)
+    assert [item.name for item in await ledger.members("Lan", "Blog")] == []
+    # Once that is over it is; and one that goes on in the session it has was never held up by it.
+    await ledger.transition(beside.id, "done")
+    made, agent, changed = await ledger.recall_agent(member.id, into=into)
+    assert changed and made.id != member.id and agent.session_id == made.id
+    other = await _member(ledger, "Shop/other")
+    await _job(ledger, other)
+    theirs = await ledger.create_session(name="theirs", lanlan_name="Lan", kind="fork", project="Shop", forked_from=other.id)
+    ledger.clock.now += LIFETIME
+    await _job(ledger, theirs, "something else", status="working")
+    assert (await ledger.recall_agent(other.id))[2] is True
+
+
 async def test_what_is_filed_in_a_dismissed_one_all_the_same_is_seen_through(ledger):
     # Whoever placed it read that the session takes work a moment before it was dismissed.
     member = await _member(ledger)
@@ -699,6 +726,18 @@ async def test_the_routes_say_why_a_task_agent_is_not_dismissed_or_recalled(host
         assert (await client.get("/console/familiars/nobody/resume", headers=HEADERS)).status_code == 404
         bad = await client.get(f"/console/familiars/{host.member}/resume", headers=HEADERS, params={"limit": 0})
         assert (bad.status_code, bad.json()["detail"]["code"]) == (400, "bad_page")
+
+        # Dismissed and long out of use, with a copy of its session at something: a new session is not for it yet.
+        assert (await post(f"{host.member}/dismiss"))[0] == 200
+        await _age(host, host.member, LIFETIME)
+        copy = await host.ledger.create_session(
+            name="copy", lanlan_name="Lan", kind="fork", project="Shop site", forked_from=host.member
+        )
+        beside = await _job(host.ledger, copy, status="working")
+        assert await post(f"{host.member}/recall", {}) == (409, "at_work")
+        await host.ledger.transition(beside.id, "done")
+        status, body = await post(f"{host.member}/recall", {})
+        assert status == 200 and (body["changed"], body["anew"]) == (True, True)
 
 
 # -- told who it is, where nothing of it is in the conversation ---------------

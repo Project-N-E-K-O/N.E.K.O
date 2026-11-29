@@ -1730,8 +1730,10 @@ class NekoPowerHost:
         (the project it was a member of is, and none is named),
         ``too_many_members`` (``PROJECT_MEMBERS_MAX``), ``bad_preset``
         (the other project has no preset of its name that can be used)
-        and ``tree_not_landed`` (it is to have a new session while a git
-        worktree of the one it has holds work that is not landed).
+        ``tree_not_landed`` (it is to have a new session while a git
+        worktree of the one it has holds work that is not landed) and
+        ``at_work`` (it is to have a new session while a commission is
+        under way in a copy of the one it has).
         """
         from config.nekopower_settings import PROJECT_MEMBERS_MAX, SESSION_SINGLE_LIFETIME_DAYS
         from nekopower.host.ledger import SHELVED_KINDS

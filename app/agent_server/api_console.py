@@ -952,7 +952,7 @@ def build_console_router(
             raise _refuse(404, "no_project" if project and str(exc.args[0] if exc.args else "") == project.strip() else "no_familiar") from None
         except ValueError as exc:
             code = str(exc)
-            if code in ("project_archived", "too_many_members", "tree_not_landed"):
+            if code in ("project_archived", "too_many_members", "tree_not_landed", "at_work"):
                 raise _refuse(409, code) from None
             raise _refuse(400, code if code in ("not_recallable", "bad_preset") else "not_recallable") from None
         return {"success": True, **recalled}
