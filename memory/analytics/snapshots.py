@@ -272,7 +272,9 @@ def _prune_old_snapshots_sync(
 
     char_dir = root.parent
     try:
-        protected = set(protect) | _pending_restore_snapshot_ids(char_dir, _journal_restore_payloads(char_dir))
+        protected = set(protect) | _pending_restore_snapshot_ids(
+            char_dir, _journal_restore_payloads(char_dir), candidates={path.name for path in stale},
+        )
     except (OSError, UnicodeDecodeError):
         return  # An unreadable journal cannot rule out a pending restore.
 
@@ -450,7 +452,7 @@ def _delete_snapshot_sync(
                 payloads = _journal_restore_payloads(char_dir)
             else:
                 payloads = _restore_payloads(event_log.read_since(character_name, None))
-            if snapshot_id in _pending_restore_snapshot_ids(char_dir, payloads):
+            if snapshot_id in _pending_restore_snapshot_ids(char_dir, payloads, candidates={snapshot_id}):
                 raise SnapshotInUseError("snapshot_in_use")
         except UnicodeDecodeError as exc:
             raise OSError("Snapshot restore journal is unreadable") from exc
@@ -748,14 +750,24 @@ def _journal_restore_payloads(char_dir: Path) -> Iterator[dict]:
         return
 
 
-def _pending_restore_snapshot_ids(char_dir: Path, payloads: Iterable[dict]) -> set[str]:
+def _pending_restore_snapshot_ids(
+    char_dir: Path, payloads: Iterable[dict], *, candidates: set[str],
+) -> set[str]:
+    """Identify backups still needed before deleting or pruning any candidates."""
     resolved = _restore_outcomes(char_dir, _COMPLETED_RESTORES_FILENAME) | _voided_restores(char_dir)
     protected: set[str] = set()
     for payload in payloads:
         source_id = payload.get("snapshot_id")
         pre_id = payload.get("pre_restore_snapshot_id")
-        if isinstance(source_id, str) and isinstance(pre_id, str) and source_id and pre_id and pre_id not in resolved:
-            protected.update((source_id, pre_id))
+        if not isinstance(source_id, str) or not isinstance(pre_id, str) or not source_id or not pre_id:
+            continue
+        refs = {source_id, pre_id}
+        if pre_id in resolved or refs.isdisjoint(candidates):
+            continue
+        if _retry_completed_restore_outcome(char_dir, payload):
+            resolved.add(pre_id)
+        else:
+            protected.update(refs)
     return protected
 
 
@@ -959,6 +971,19 @@ def _compare_with_restore(char_dir: Path, target: dict, pre: dict):
     else:
         state = _RESTORE_INTERRUPTED
     return state, live, current, relpaths
+
+
+def _retry_completed_restore_outcome(char_dir: Path, payload: dict) -> bool:
+    """Persist a missing completion outcome when all live files match the target."""
+    parts = _restore_payload_parts(payload)
+    if parts is None:
+        return False
+    _, target, pre = parts
+    try:
+        state, *_ = _compare_with_restore(char_dir, target, pre)
+    except OSError:
+        return False
+    return state == _RESTORE_DONE and _record_restore_outcome(char_dir, payload, _COMPLETED_RESTORES_FILENAME)
 
 
 def _load_matching_snapshot(char_dir: Path, snapshot_id: str, target: dict):

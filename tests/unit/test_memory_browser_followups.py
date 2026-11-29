@@ -778,6 +778,40 @@ async def test_snapshot_delete_waits_until_the_recovery_can_release_its_backups(
 
 
 @pytest.mark.asyncio
+@pytest.mark.parametrize("cleanup", ["delete", "prune"])
+async def test_snapshot_cleanup_retries_unwritten_outcome_for_verified_restore(tmp_path, cleanup):
+    from memory.analytics import snapshots
+    from memory.analytics.snapshots import SnapshotInUseError, list_snapshots
+
+    log = _event_log(tmp_path)
+    char_dir = _seed_memory(tmp_path, "likes jazz", "drinks oolong")
+    source = (await _snapshot(tmp_path))["snapshot_id"]
+    _write_json(char_dir / "facts.json", [{"id": "f2", "text": "new"}])
+    with patch.object(snapshots, "_mark_restore_outcome", side_effect=OSError("temporarily unavailable")) as mark:
+        result = await _restore(tmp_path, source, event_log=log)
+        assert mark.call_count == 2
+        with pytest.raises(SnapshotInUseError):
+            await _delete_snapshot(tmp_path, source, event_log=log)
+
+    restore_event = _journal(tmp_path)[-1]
+    rollback = result["pre_restore_snapshot_id"]
+    completed = char_dir / "browser_snapshots" / "completed_restores.json"
+    assert not completed.exists()
+    assert log.read_sentinel(NAME) == restore_event["event_id"]
+
+    if cleanup == "delete":
+        assert await _delete_snapshot(tmp_path, source, event_log=log) is True
+        expected = {rollback}
+    else:
+        new_backup = await _snapshot(tmp_path, reason="pre_restore", auto_max_keep=1)
+        expected = {source, new_backup["snapshot_id"]}
+
+    assert {item["snapshot_id"] for item in list_snapshots(NAME, memory_dir=tmp_path)} == expected
+    assert _read_json(completed) == [rollback]
+    assert _read_json(char_dir / "facts.json")[0]["text"] == "drinks oolong"
+
+
+@pytest.mark.asyncio
 async def test_compaction_and_snapshot_quotas_keep_older_unfinished_restore_backups(tmp_path):
     from memory import event_log as event_log_module
     from memory.analytics.snapshots import (
