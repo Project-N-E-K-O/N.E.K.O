@@ -57,6 +57,19 @@ _OUTDATED = "outdated"
 
 _SUPERSEDED_BY = "superseded_by"
 
+# Front-matter flag written when an entry is explicitly retired via ``forget``
+# or ``supersedes`` so ordinary submissions cannot auto-revive it while console
+# confirmation can still explicitly restore it.
+ENTRY_RETIRED_KEY = "retired"
+
+# Front-matter note written when consolidation flags an entry as potentially
+# newer than and contradicting AGENTS.md so the user can verify which is current.
+_RULE_CONFLICT = "rule_conflict"
+
+# Reserved read-only handle denoting authoritative user rules (AGENTS.md)
+# in consolidation operations.
+_RULES_HANDLE = "rules"
+
 _NOTES_FILE_VERSION = 1
 
 PROJECT_ACTIVE = "active"
@@ -144,6 +157,18 @@ class Entry:
     # For one that tidying found out of date: why. Empty for any other,
     # one that expired because its files are gone among them.
     outdated: str = ""
+    # For one that tidying flagged as potentially contradicting AGENTS.md so
+    # the user can verify which is current. Empty for any other.
+    rule_conflict: str = ""
+    # Read-activity metrics recorded by host read interception (usage.json).
+    reads: int = 0
+    last_read_at: float = 0.0
+    # True when a pending entry was filed under external untrusted taint and
+    # must stay isolated from title-based auto-promotion until explicitly verified.
+    tainted: bool = False
+    # True when an expired entry was explicitly retired via ``forget`` or
+    # ``supersedes`` rather than auto-expiring due to missing evidence files.
+    retired: bool = False
 
     def to_json(self) -> dict[str, Any]:
         data = asdict(self)
@@ -326,6 +351,18 @@ class _Note:
     # the task agent, with a file from the review, it is still the files
     # of one project.
     files_vouch: bool = True
+    # When True (untrusted external taint), the note must stay pending, never
+    # mutate an existing active entry, and never earn sighting credit toward
+    # automatic activation.
+    force_pending: bool = False
+    # True whenever the originating commission/session ingested untrusted
+    # external content, even when initial local file evidence allowed a
+    # project-level submission; write-time checks re-verify local evidence
+    # under the lock and downgrade to pending if none remain valid.
+    external_tainted: bool = False
+    # Target entry ids or titles this verified correction is superseding: those
+    # active host-made entries must not absorb the replacement via title merge.
+    supersedes_lookups: tuple[str, ...] = ()
 
 
 @dataclass(frozen=True, slots=True)
@@ -353,6 +390,9 @@ class _Taken:
     # Of the files the note named, the ones that spoke for it in the
     # end: found, and not found gone or untold of by any later look.
     spoke: tuple[str, ...] = ()
+    # True when the note was held specifically due to external untrusted taint
+    # (including when local evidence vanished before write-time verification).
+    tainted_held: bool = False
 
 # What became of an entry that was filed: a new file, added to one, or there already.
 _CREATED, _ADDED, _THERE = "created", "added", "there"
@@ -570,6 +610,11 @@ class Layer:
     made: frozenset[str]
     marks: dict[str, str]
     said: dict[str, str]
+    # Authoritative user rules (AGENTS.md) visible to this layer and their mark.
+    rules: str = ""
+    rules_mark: str = ""
+    # Read-activity statistics for entries in this layer (entry_id -> record).
+    usage: dict[str, dict[str, Any]] = field(default_factory=dict)
 
 
 @dataclass
