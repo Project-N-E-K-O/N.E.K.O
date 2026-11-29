@@ -489,7 +489,9 @@ function initAsrSlotSettings() {
         const input = asrSlotElement(id);
         if (input && !input.dataset.asrSlotInputAttached) {
             input.addEventListener('input', () => {
-                clearAsrSlotTestResult();
+                // Only a different request makes the result stale: a trailing
+                // space the request trims away keeps it (and a pending answer).
+                dropStaleAsrSlotTestResult();
                 hideAsrSlotStatus();
                 refreshAsrModelPicker();
             });

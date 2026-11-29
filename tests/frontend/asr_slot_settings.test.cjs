@@ -301,6 +301,38 @@ test('a key written into the Key Book from code clears the result it made stale'
     assert.equal(result.dataset.state, '');
 });
 
+test('typing that leaves the request unchanged keeps the result and a pending answer', async () => {
+    const env = setup({ book: { qwen: 'key-1' }, fetchResult: { success: true } });
+    choose(env, 'qwen');
+    await env.context.testAsrSlotConnectivity();
+    const result = env.elements.asrSlotTestResult;
+    assert.equal(result.dataset.state, 'ok');
+
+    // The request trims the model, so a trailing space is the same request.
+    env.elements.asrModelId.value += ' ';
+    typeInto(env, 'asrModelId');
+    assert.equal(result.dataset.state, 'ok');
+
+    let release;
+    const gated = setup({
+        book: { qwen: 'key-1' }, fetchResult: { success: true },
+        fetchGate: new Promise(resolve => { release = resolve; }),
+    });
+    choose(gated, 'qwen');
+    const pending = gated.context.testAsrSlotConnectivity();
+    gated.elements.asrModelId.value += ' ';
+    typeInto(gated, 'asrModelId');
+    release();
+    await pending;
+    assert.equal(gated.elements.asrSlotTestResult.dataset.state, 'ok');
+
+    // A different model is a different request.
+    env.elements.asrModelId.value = 'qwen3-asr-flash-2026';
+    typeInto(env, 'asrModelId');
+    assert.equal(result.dataset.state, '');
+    assert.equal(result.textContent, '');
+});
+
 test('a test answer for a key that changed while it was pending is dropped', async () => {
     let release;
     const fetchGate = new Promise(resolve => { release = resolve; });
