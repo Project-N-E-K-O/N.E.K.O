@@ -676,6 +676,7 @@ class CallbacksMixin:
         return (
             commission.id in self._tainted_commissions
             or bool(self._pending_input_taint.get(commission.id))
+            or bool(parent_id and self._pending_input_taint.get(parent_id))
             or bool(commission.session_id and commission.session_id in self._tainted_sessions)
             or bool(parent_id and parent_id in self._tainted_commissions)
             or bool(parent_sid and parent_sid in self._tainted_sessions)

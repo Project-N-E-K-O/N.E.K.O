@@ -808,8 +808,9 @@ class SpaceKeeper:
                 preserved["rules_mark"] = prev_mark
             return preserved
         if prev_mark and prev_mark != exclude_mark:
-            if prev_pending and prev_pending == exclude_mark:
-                # rules_checked belongs to the excluded pending mark, not prev_mark.
+            if prev_pending:
+                # Line above already returned for prev_pending != exclude_mark, so
+                # rules_checked here belongs to the excluded pending mark, not prev_mark.
                 return {"rules_mark": prev_mark, "rules_checked": []}
             if "rules_checked" in record:
                 base_ids = {eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str)}

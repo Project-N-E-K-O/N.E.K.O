@@ -2049,10 +2049,18 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     if forget_became_tainted:
                         if not expired_ids:
                             await self._note_unkept(commission, lesson, "tainted_supersede")
-                            return (
+                            taint_msg = (
                                 "not kept: cannot supersede or forget existing notes "
                                 "after reading external untrusted content"
                             )
+                            if missing_forgets or failed_forgets:
+                                prior_parts: list[str] = []
+                                if missing_forgets:
+                                    prior_parts.append(f"not found or not host-managed: {', '.join(missing_forgets)}")
+                                if failed_forgets:
+                                    prior_parts.append(f"could not expire: {', '.join(failed_forgets)}")
+                                return f"{taint_msg} ({'; '.join(prior_parts)})"
+                            return taint_msg
                         failed_forgets.extend(item[0] for item in resolved_forget[idx_f:])
                         break
                     if expired_id is not None:
@@ -2221,7 +2229,11 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             effective_conf = requested_conf
             files_vouch = True
             force_pending = False
-            is_tainted = live_tainted[0]
+            # Re-check live taint right after ``_at_its_turn()`` file I/O so parent
+            # taint arriving while the worker thread ran is enforced before writing.
+            is_tainted = _refresh_tainted()
+            if is_tainted and pending_supersede_lookups:
+                raise _BeforeWriteError(_BecameTainted())
             if is_tainted:
                 if project is None:
                     # Global index must never be written directly or activated
@@ -2291,6 +2303,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         missing_supersedes: list[str] = []
         failed_supersedes: list[str] = []
         index_pending_supersedes: list[str] = []
+        supersede_abort_exc: BaseException | None = None
         try:
             try:
                 try:
@@ -2403,15 +2416,19 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         if isinstance(exc.inner, _BecameTainted):
                             supersede_became_tainted = True
                         else:
-                            raise exc.inner from exc
+                            supersede_abort_exc = exc.inner
                     except OSError:
                         failed_io = True
                         failed_supersedes.append(raw_lookup)
                         logger.warning("superseded entry %s could not be expired after correction", target_id, exc_info=True)
                     finally:
                         self._settle_supersede(counted, bool(did_expire) or expired_id is not None)
-                    if supersede_became_tainted:
-                        failed_supersedes.extend(item[0] for item in resolved_supersedes[idx_s:] if item[1])
+                    if supersede_became_tainted or supersede_abort_exc is not None:
+                        for rem_raw, rem_id, _rem_mark in resolved_supersedes[idx_s:]:
+                            if not rem_id:
+                                missing_supersedes.append(rem_raw)
+                            else:
+                                failed_supersedes.append(rem_raw)
                         break
                     if expired_id is not None:
                         expired_ids.append(expired_id)
@@ -2422,28 +2439,36 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         finally:
             release_unused_supersedes()
         if self._ledger is not None:
-            # On the commission's record too, so the board can show it.
-            await self._ledger.append_event(
-                commission.id,
-                "lesson",
-                {
-                    **dict(lesson),
-                    "kept": True,
-                    "entry": entry_id,
-                    "project": project,
-                    "created": how == _CREATED,
-                    "added": how != _THERE,
-                    **({"evidence_counted": list(counted_files)} if counted_files else {}),
-                    **({"seen": seen} if newly_seen and seen else {}),
-                    **({"revived": True} if revived else {}),
-                    **({"superseded": list(expired_ids)} if expired_ids else {}),
-                    **({"supersede_index_pending": list(index_pending_supersedes)} if index_pending_supersedes else {}),
-                    **({"supersede_not_found": list(missing_supersedes)} if missing_supersedes else {}),
-                    **({"supersede_failed": list(failed_supersedes)} if failed_supersedes else {}),
-                    **({"supersede_skipped_cap": list(uncapped_supersede_lookups)} if uncapped_supersede_lookups else {}),
-                    **({} if listed else {"listed": False}),
-                },
-            )
+            # On the commission's record too, so the board can show it (even if
+            # authorization was revoked after saving the replacement note).
+            try:
+                await self._ledger.append_event(
+                    commission.id,
+                    "lesson",
+                    {
+                        **dict(lesson),
+                        "kept": True,
+                        "entry": entry_id,
+                        "project": project,
+                        "created": how == _CREATED,
+                        "added": how != _THERE,
+                        **({"evidence_counted": list(counted_files)} if counted_files else {}),
+                        **({"seen": seen} if newly_seen and seen else {}),
+                        **({"revived": True} if revived else {}),
+                        **({"superseded": list(expired_ids)} if expired_ids else {}),
+                        **({"supersede_index_pending": list(index_pending_supersedes)} if index_pending_supersedes else {}),
+                        **({"supersede_not_found": list(missing_supersedes)} if missing_supersedes else {}),
+                        **({"supersede_failed": list(failed_supersedes)} if failed_supersedes else {}),
+                        **({"supersede_skipped_cap": list(uncapped_supersede_lookups)} if uncapped_supersede_lookups else {}),
+                        **({} if listed else {"listed": False}),
+                    },
+                )
+            except Exception:
+                if supersede_abort_exc is None:
+                    raise
+                logger.warning("recording saved lesson after supersede revocation failed", exc_info=True)
+        if supersede_abort_exc is not None:
+            raise supersede_abort_exc
         where = "the space of every project" if project is None else f"project {project}"
         # Of an entry that was there before it is not known whether a line
         # lists it: the index may be one that cannot be read.
@@ -4151,11 +4176,14 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 logger.warning("project space index could not be read; preserving rules in brief", exc_info=True)
                 p_index = ""
                 index_readable = False
-            if self._stale_index_gen != gen_before:
-                stale_lines = {**stale_lines, **self._effective_stale_index_lines(paths)}
             if stale_lines:
                 g_index = self._filter_stale_index_lines(None, g_index, stale_lines)
                 p_index = self._filter_stale_index_lines(name, p_index, stale_lines)
+            if self._stale_index_gen != gen_before:
+                later_lines = self._effective_stale_index_lines(paths)
+                if later_lines:
+                    g_index = self._filter_stale_index_lines(None, g_index, later_lines)
+                    p_index = self._filter_stale_index_lines(name, p_index, later_lines)
         fingerprint = self._fingerprint_from_texts(
             paths, name, g_rules, p_rules, g_index, p_index, index_readable=index_readable
         )

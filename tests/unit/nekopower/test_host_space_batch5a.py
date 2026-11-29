@@ -4240,11 +4240,18 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
         assert p_entry.id not in await space_restarted.brief(DEFAULT_PROJECT)
 
         # Transient OSError reading entry file defers cleanup (preserves on-disk link & record)
-        # while hiding the tracked unconfirmed line from rendered briefs (4730774247 / 4730877221 / 4730905428).
+        # while hiding the tracked unconfirmed line from rendered briefs and keeping healthy content
+        # visible (4730774247 / 4730877221 / 4730905428 / 4730964275).
+        await space_restarted.write_rules("Keep healthy rule visible.", DEFAULT_PROJECT)
+        healthy_entry, _ = await space_restarted.file_entry(
+            DEFAULT_PROJECT, title="Healthy Active Entry", content="Always visible."
+        )
         orig_ttc = space_restarted._text_to_change
+        read_fail_hits = [0]
 
         def fail_read_entry(path: Path) -> str:
             if path == p_path:
+                read_fail_hits[0] += 1
                 raise OSError("temporary lock")
             return orig_ttc(path)
 
@@ -4252,6 +4259,8 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
         try:
             brief_locked = await space_restarted.brief(DEFAULT_PROJECT)
             assert p_entry.id not in brief_locked
+            assert "Keep healthy rule visible." in brief_locked
+            assert healthy_entry.id in brief_locked
             await space_restarted.check_evidence()
         finally:
             space_restarted._text_to_change = orig_ttc  # type: ignore[method-assign]
@@ -4263,8 +4272,9 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
         assert p_entry.id not in sp_st.index(DEFAULT_PROJECT).read_text(encoding="utf-8")
         assert (DEFAULT_PROJECT, p_entry.id) not in space_restarted._effective_stale_index_lines(sp_st)
 
-        # If a clean commission activates a tracked pending note via _confirm, the stale record is cleared
-        # and a subsequent transient OSError in check_evidence never deletes its active link (4730774247 / 4730905446).
+        # If a clean commission activates a tracked pending note via _confirm, the stale record is cleared;
+        # and if a stale record still points to an active note when reading fails, check_evidence defers
+        # without deleting the active link or dropping the cleanup record (4730774247 / 4730905446 / 4730964276).
         await space_restarted._write(
             space_restarted._save_stale_index_line_locked, DEFAULT_PROJECT, p_entry.id, "- [Restart Pending](memory/restart-pending.md)"
         )
@@ -4277,12 +4287,23 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
         p_active = await space_restarted.read_entry(p_entry.id, DEFAULT_PROJECT)
         assert p_active is not None and p_active.status == ENTRY_ACTIVE
         assert (DEFAULT_PROJECT, p_entry.id) not in space_restarted._effective_stale_index_lines(sp_st)
+        actual_index_line = next(
+            line
+            for line in sp_st.index(DEFAULT_PROJECT).read_text(encoding="utf-8").splitlines()
+            if f"(memory/{p_entry.id}.md)" in line
+        )
+        await space_restarted._write(
+            space_restarted._save_stale_index_line_locked, DEFAULT_PROJECT, p_entry.id, actual_index_line
+        )
+        read_fail_hits[0] = 0
         space_restarted._text_to_change = fail_read_entry  # type: ignore[method-assign]
         try:
             await space_restarted.check_evidence()
         finally:
             space_restarted._text_to_change = orig_ttc  # type: ignore[method-assign]
-        assert p_entry.id in sp_st.index(DEFAULT_PROJECT).read_text(encoding="utf-8")
+        assert read_fail_hits[0] >= 1
+        assert actual_index_line in sp_st.index(DEFAULT_PROJECT).read_text(encoding="utf-8")
+        assert (DEFAULT_PROJECT, p_entry.id) in space_restarted._effective_stale_index_lines(sp_st)
     finally:
         await ledger_st.close()
 
@@ -4383,8 +4404,13 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
             host_r13.space._expire_for_correction = orig_exp_sup  # type: ignore[method-assign]
         old_sup_after = await host_r13.space.read_entry(old_sup.id, DEFAULT_PROJECT)
         assert old_sup_after is not None and old_sup_after.status == ENTRY_ACTIVE
+        bw_events = await host_r13.ledger.events(c_bw.id)
+        lesson_evs = [ev for ev in bw_events if ev.type == "lesson" and ev.payload.get("title") == "Replacement Note"]
+        assert lesson_evs and lesson_evs[-1].payload.get("kept") is True
+        assert old_sup.id in (lesson_evs[-1].payload.get("supersede_failed") or [])
 
-        # 4c. Parent taint arriving while child note awaits submit() downgrades verified global note to pending (4730905434).
+        # 4c. Parent taint arriving while child note awaits submit() or during _at_its_turn()
+        #     downgrades verified global note to pending (4730905434 / 4730964258 / 4730964272).
         c_par, _ = await host_r13.ledger.create(
             lanlan_name="Lan", title="par", dispatch_text="par", source="dispatch", route="task_agent"
         )
@@ -4399,6 +4425,11 @@ async def test_round13_review_regressions(tmp_path: Path) -> None:
         )
         c_ch, s_ch = await host_r13.ledger.give_session(c_ch.id, kind="single", name="ch", duty="ch")
         host_r13.task_agents._held_by[s_ch.id] = c_ch.id
+        # Parent staged pending input taint is recognized immediately by child's _is_externally_tainted.
+        host_r13.task_agents._pending_input_taint[c_par.id] = {1: s_par.id}
+        assert host_r13.task_agents._is_externally_tainted(c_ch) is True
+        host_r13.task_agents._pending_input_taint.pop(c_par.id, None)
+        assert host_r13.task_agents._is_externally_tainted(c_ch) is False
         ev_ch_entered = asyncio.Event()
         ev_ch_resume = asyncio.Event()
 
