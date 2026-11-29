@@ -3874,6 +3874,164 @@ class Ledger:
 
         return await self.run(work)
 
+    async def merge_agents(
+        self, session_id: str, into_session_id: str, *, by: str = "user", told: bool = False
+    ) -> tuple[Session | None, Session | None, tuple[str, ...]]:
+        """Merge one member of a project into another: the one that stays takes over all the other was and had.
+
+        Returns the session of the one that stays, the session the
+        other worked in, and the commissions that passed from the one
+        to the other (their ids, in the order they wait in).
+        ``(None, None, ())`` when either session is not on record.
+
+        The other is no task agent of its own from here on (the owner,
+        2026-11-29): it is not shelved, and nobody recalls it. Every
+        session it worked in, with the commissions that were worked on
+        there, and what is on record of it (``agent_events``), are the
+        one's that stays; so what that one has done (``resume``) is
+        what both did. The commissions queued for the other that were
+        never started pass to the one that stays, behind what waits for
+        it already. What was said in the other's sessions stays where
+        it is, read only (``read_session``): no conversation is joined
+        to another. The card of the one that stays says in its summary
+        what the other took and did, where no one but a review wrote
+        that line, within the line's cap.
+
+        Both are members of the same project of one character, each by
+        the session it works in. Raises ``ValueError`` with a code:
+        ``not_mergeable`` (a kind that is not a member's, a session its
+        task agent works in no longer, another project, or the same
+        task agent twice), ``ended`` (the one that is to stay takes no
+        work), ``at_work`` (a commission of the other was started and
+        is under way, in its session or in a copy of it: that is seen
+        through or stopped first), ``tree_not_landed`` (a git worktree
+        of the other holds work that is not landed: the user sees to
+        that first).
+
+        Looked at and written in one transaction. On record with the
+        task agent that stays (``merged``; ``told`` says that it knows,
+        being the one that asked for it) and with the commission last
+        filed in its session where there is one.
+        """
+        if by not in PRESET_CHANGERS:
+            raise ValueError(f"unknown merger of task agents {by!r}")
+        from config.nekopower_settings import CARD_SUMMARY_MAX_TOKENS, SESSION_SINGLE_LIFETIME_DAYS
+        from utils.tokenize import count_tokens, truncate_to_tokens
+
+        lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
+
+        def work(conn: sqlite3.Connection) -> tuple[Session | None, Session | None, tuple[str, ...]]:
+            gone = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+            stays = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (into_session_id,)).fetchone())
+            if gone is None or stays is None:
+                return None, None, ()
+            theirs = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (gone.agent_id,)).fetchone())
+            mine = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (stays.agent_id,)).fetchone())
+            if (
+                gone.kind != "line"
+                or stays.kind != "line"
+                or theirs is None
+                or mine is None
+                or theirs.id == mine.id
+                or theirs.session_id != gone.id
+                or mine.session_id != stays.id
+                or gone.lanlan_name != stays.lanlan_name
+                or not gone.project
+                or gone.project != stays.project
+            ):
+                raise ValueError("not_mergeable")
+            if not self._under_way_in(conn, stays.id) and self._shelved(conn, stays, self._clock(), lifetime):
+                raise ValueError("ended")
+            # Under way and begun, in its session or a copy of it: its own to see through.
+            marks = ", ".join("?" for _ in UNDER_WAY_STATUSES)
+            begun = conn.execute(
+                "SELECT 1 FROM commissions WHERE session_id IN (WITH RECURSIVE its(id) AS (SELECT ? UNION "
+                "SELECT f.id FROM sessions f JOIN its ON f.forked_from = its.id WHERE f.kind = 'fork') SELECT id FROM its) "
+                f"AND status IN ({marks}) AND NOT (status = 'queued' AND started_at IS NULL AND session_id = ?) LIMIT 1",
+                (gone.id, *sorted(UNDER_WAY_STATUSES), gone.id),
+            ).fetchone()
+            if begun is not None:
+                raise ValueError("at_work")
+            pending = ", ".join("?" for _ in TREE_STATES_PENDING)
+            if conn.execute(
+                f"SELECT 1 FROM worktrees WHERE session_id = ? AND state IN ({pending}) LIMIT 1",
+                (gone.id, *sorted(TREE_STATES_PENDING)),
+            ).fetchone():
+                raise ValueError("tree_not_landed")
+            passed = tuple(
+                str(row["id"])
+                for row in conn.execute(
+                    "SELECT id FROM commissions WHERE session_id = ? AND status = 'queued' AND started_at IS NULL "
+                    "ORDER BY created_at, rowid",
+                    (gone.id,),
+                ).fetchall()
+            )
+            for commission_id in passed:
+                self._set_session(conn, commission_id, stays.id)
+                self._event(conn, commission_id, "merged", {"from": gone.id, "to": stays.id, "name": gone.name, "by": by})
+            # All it worked in, and all that is on record of it, are the other's from here on.
+            conn.execute("UPDATE sessions SET agent_id = ? WHERE agent_id = ?", (mine.id, theirs.id))
+            conn.execute("UPDATE agent_events SET agent_id = ? WHERE agent_id = ?", (mine.id, theirs.id))
+            conn.execute("DELETE FROM agents WHERE id = ?", (theirs.id,))
+            if _CARD_STANDING.get(stays.summary_by, 0) <= _CARD_STANDING["review"]:
+                took = " ".join(part for part in (gone.duty, gone.summary) if part)
+                if took:
+                    more = truncate_to_tokens(f"{gone.name}: {took}", CARD_SUMMARY_MAX_TOKENS // 2)
+                    kept = truncate_to_tokens(stays.summary, max(CARD_SUMMARY_MAX_TOKENS - count_tokens(more) - 2, 0))
+                    summary = _card_line("summary", f"{kept} / {more}" if kept else more)
+                    conn.execute(
+                        "UPDATE sessions SET summary = ?, summary_by = ? WHERE id = ?",
+                        (summary, stays.summary_by or "review", stays.id),
+                    )
+            noted = {
+                "from_agent": theirs.id, "from_session": gone.id, "name": gone.name, "title": gone.title,
+                "duty": gone.duty, "summary": gone.summary, "commissions": len(passed), "by": by, "told": bool(told),
+            }
+            self._agent_event(conn, mine.id, stays.id, "merged", noted)
+            if not passed:
+                # (With those that passed it is on record already, each with its own.)
+                self._event_of_session(
+                    conn, stays.id, "merged", {"from": gone.id, "to": stays.id, "name": gone.name, "by": by}
+                )
+            now = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (stays.id,)).fetchone())
+            was = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (gone.id,)).fetchone())
+            return now, was, passed
+
+        return await self.run(work)
+
+    async def merged_since(self, session_id: str, *, skip: str = "") -> list[dict[str, Any]]:
+        """Return the task agents that were merged into a session's since a commission was last started in it, the earliest first.
+
+        What its task agent has not been told of yet: each is on
+        record with it (``merged``), and one it asked for itself, or
+        was told of with the answer to that, is left out (``told``).
+        ``skip`` is the commission that is about to start there, which
+        is not counted among those that were started. Empty for a
+        session that is no task agent's own.
+        """
+
+        def work(conn: sqlite3.Connection) -> list[dict[str, Any]]:
+            row = conn.execute("SELECT agent_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
+            if row is None or not row["agent_id"]:
+                return []
+            last = conn.execute(
+                "SELECT MAX(started_at) AS at FROM commissions WHERE session_id = ? AND id != ? AND started_at IS NOT NULL",
+                (session_id, skip),
+            ).fetchone()
+            since = float(last["at"]) if last is not None and last["at"] is not None else 0.0
+            found = []
+            for event in conn.execute(
+                "SELECT payload FROM agent_events WHERE agent_id = ? AND session_id = ? AND type = 'merged' AND ts > ? "
+                "ORDER BY id",
+                (row["agent_id"], session_id, since),
+            ).fetchall():
+                said = _load(event["payload"])
+                if not said.get("told"):
+                    found.append(said)
+            return found
+
+        return await self.run(work)
+
     async def recall_agent(
         self, session_id: str, *, by: str = "user", into: dict[str, Any] | None = None, now: float | None = None,
         seat: str | None = None,

@@ -488,6 +488,9 @@ class TaskAgentManager(
         # before it was placed, with what the rule that was met returned
         # (``families.LeaderWanted``): from the answer to where it is placed again (``_give_session``).
         self._leader_rulings: dict[str, tuple[bool, Any]] = {}
+        # The sessions of members that are being merged into others this moment (``merge``):
+        # nothing that waits for one of them starts there until it is the other's.
+        self._merging: set[str] = set()
         self._starting: set[asyncio.Task[Any]] = set()
         self._control_settlements: set[asyncio.Task[None]] = set()
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}
@@ -1096,6 +1099,9 @@ class TaskAgentManager(
         if self._handing_back_to.get(session_id):
             # A commission a copy handed back is being put back in its place
             # among those that wait for the session (``_handed_back``).
+            return False
+        if session_id in self._merging:
+            # Its member is being merged into another, whose commission this is in a moment (``merge``).
             return False
         holder = self._held_by.get(session_id)
         if holder is not None and holder != commission_id:
@@ -1947,6 +1953,8 @@ class TaskAgentManager(
             # (Not one whose preset has it start from nothing it noted before, ``memory: none``:
             # what it did before would colour what it is to judge afresh.)
             past = await self._past_said(commission, kept) if template.remembers else ""
+            # And of the members that were merged into it since it last started, once.
+            took_over = await self._took_over_said(commission, kept)
             onward = await worded(cleared=False)
             anew = (
                 await worded(cleared=True, excerpt=excerpt, past=past)
@@ -1971,6 +1979,7 @@ class TaskAgentManager(
                         # that takes this message (not removed since, nor in the other runtime).
                         above=here and not session.cleared_before, opens=opens,
                     ),
+                    *(took_over if opens else []),
                     *([said] if opens else []), *carried,
                     *([prompt] if prompt is not None else []),
                 ]

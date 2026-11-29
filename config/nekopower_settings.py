@@ -319,6 +319,15 @@ is the leader's to start. The backstop; one whose member has too much waiting
 is asked about sooner (``LEADER_WHEN_UNDER_WAY``). No rule makes a leader by
 itself: one is made once the user said so (``families.LeaderWanted``)."""
 
+AGENT_MERGED_MAX_TOKENS = 150
+"""How long what a task agent is told of one that was merged into it may be,
+in tokens, beside the host's note: what was on that one's card. The line that
+is cut where a card is long is the last, what it had done."""
+
+AGENT_MERGED_TOLD = 3
+"""Of how many task agents that were merged into one since it last started it
+is told, the earliest first; of the rest it finds what is on its record."""
+
 STAFFING_DECLINED_COOLDOWN_SECONDS = 24 * 3600.0
 """For how long the user is not asked again about a change to who works on a
 project that they declined: a leader for it (a rule of the host or a member

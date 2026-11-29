@@ -34,7 +34,8 @@ from app.agent_server.api_console import TOKEN_HEADER, build_console_router
 from config import nekopower_settings as settings
 from nekopower.host.ledger import Ledger
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
-from tests.unit.nekopower.host_fakes import let_go, wait_status
+from config.prompts import prompts_nekopower_sessions as words
+from tests.unit.nekopower.host_fakes import let_go, scripts_by_commission, wait_status
 from tests.unit.nekopower.test_host_role_models import (
     AGENT_SLOT,
     OWN_SLOT,
@@ -734,3 +735,347 @@ async def test_a_commission_the_user_is_asked_about_ends_with_the_host(hosts, tm
     ended = await host.ledger.get(receipt.commission_id)
     assert ended.status == "failed" and ended.session_id is None
     assert receipt.commission_id not in task_agents._asking_beside
+
+
+# -- one member merged into another ------------------------------------------
+
+
+async def test_merged_a_member_is_no_task_agent_of_its_own_and_all_it_did_is_the_others(ledger):
+    stays = await _member(ledger, "Shop/worker", summary="Keeps the cart.")
+    gone = await _member(ledger, "Shop/worker 2", title="Pages", duty="Fixes the pages", summary="Did the header.")
+    await _job(ledger, stays, "fix the cart")
+    ledger.clock.now += 10
+    theirs = await _job(ledger, gone, "fix the header")
+    await _job(ledger, gone, "ship the footer", status="failed")
+    await ledger.add_usage(session_id=gone.id, commission_id=theirs.id, requests=3, tokens_in=50, tokens_out=5)
+    await ledger.change_preset(gone.id, "scout", by="user")
+    ledger.clock.now += 10
+
+    now, was, passed = await ledger.merge_agents(gone.id, stays.id, by="session")
+
+    assert (now.id, was.id, passed) == (stays.id, gone.id, ())
+    # It is no task agent any more: not shelved, not recalled, not dismissed, and given nothing.
+    assert await ledger.run(lambda conn: conn.execute("SELECT COUNT(*) FROM agents").fetchone()[0]) == 1
+    assert (await ledger.agent_of(gone.id)).id == stays.id and was.agent_id == stays.id
+    assert not await ledger.session_alive(was) and not await ledger.goes_on_in(gone.id)
+    assert (await ledger.library(lanlan_name="Lan", project="Shop"))[1] == 0
+    for refused, code in ((ledger.recall_agent, "not_recallable"), (ledger.dismiss_agent, "not_dismissable")):
+        with pytest.raises(ValueError, match=code):
+            await refused(gone.id)
+    assert await _on_board(ledger) == [stays.id]
+    # What it did is what the other did: its commissions, what they used, and what was on record of it.
+    record = await ledger.resume(stays.id)
+    assert record["counts"] == {"done": 2, "failed": 1}
+    assert record["usage"]["requests"] == 3
+    assert {item.id for item in record["sessions"]} == {stays.id, gone.id}
+    kinds = [event["kind"] for event in record["events"]]
+    assert kinds == ["merged", "duty_changed"]
+    merged = record["events"][0]["detail"]
+    assert (merged["name"], merged["duty"], merged["commissions"], merged["by"], merged["told"]) == (
+        "Shop/worker 2", "Fixes the pages", 0, "session", False,
+    )
+    # Read by the session it worked in, its record is the other's as well.
+    assert (await ledger.resume(gone.id))["counts"] == record["counts"]
+    # The card of the one that stays says what the other took and did; its own lines otherwise.
+    assert now.summary == "Keeps the cart. / Shop/worker 2: Fixes the pages Did the header."
+    assert (now.name, now.title, now.duty, now.preset) == (stays.name, stays.title, stays.duty, stays.preset)
+    # Nothing was said in one of them that is in the other: the session it worked in is as it was.
+    assert (was.name, was.session_dir, was.summary) == (gone.name, gone.session_dir, "Did the header.")
+
+
+async def test_what_was_queued_for_a_merged_member_and_never_started_passes_to_the_other_in_its_order(ledger):
+    stays = await _member(ledger, "Shop/worker")
+    gone = await _member(ledger, "Shop/worker 2")
+    mine = await _job(ledger, stays, "fix the cart", status="queued")
+    ledger.clock.now += 1
+    first = await _job(ledger, gone, "fix the header", status="queued")
+    ledger.clock.now += 1
+    second = await _job(ledger, gone, "fix the footer", status="queued")
+
+    now, _was, passed = await ledger.merge_agents(gone.id, stays.id)
+
+    assert passed == (first.id, second.id)
+    assert [(await ledger.get(item.id)).session_id for item in (mine, first, second)] == [stays.id] * 3
+    for item in (first, second):
+        (noted,) = [event.payload for event in await ledger.events(item.id) if event.type == "merged"]
+        assert noted == {"from": gone.id, "to": stays.id, "name": "Shop/worker 2", "by": "user"}
+    assert (await ledger.resume(now.id))["events"][0]["detail"]["commissions"] == 2
+
+
+@pytest.mark.parametrize("how", ["working", "waiting_user", "in_a_copy"])
+async def test_a_member_with_a_commission_that_was_started_and_is_under_way_is_not_merged(ledger, how):
+    stays = await _member(ledger, "Shop/worker")
+    gone = await _member(ledger, "Shop/worker 2")
+    where = gone
+    if how == "in_a_copy":
+        where = await ledger.create_session(name="copy", lanlan_name="Lan", kind="fork", project="Shop", forked_from=gone.id)
+    commission = await _job(ledger, where, status="working")
+    if how == "waiting_user":
+        await ledger.transition(commission.id, "waiting_user")
+    with pytest.raises(ValueError, match="at_work"):
+        await ledger.merge_agents(gone.id, stays.id)
+    assert (await ledger.agent_of(gone.id)).id == gone.id
+    await ledger.transition(commission.id, "working")
+    await ledger.transition(commission.id, "done")
+    assert (await ledger.merge_agents(gone.id, stays.id))[0].id == stays.id
+
+
+async def test_a_member_with_work_in_a_worktree_that_is_not_landed_is_not_merged(ledger, tmp_path):
+    stays = await _member(ledger, "Shop/worker")
+    gone = await _member(ledger, "Shop/worker 2")
+    await ledger.add_tree(
+        id="left", session_id=gone.id, project="Shop", project_dir=str(tmp_path), path=str(tmp_path / "left"),
+        workdir=str(tmp_path / "left"), state="unlanded",
+    )
+    with pytest.raises(ValueError, match="tree_not_landed"):
+        await ledger.merge_agents(gone.id, stays.id)
+    # A worktree of the one that stays is its own business.
+    with pytest.raises(ValueError, match="tree_not_landed"):
+        await ledger.merge_agents(gone.id, stays.id, by="session")
+    await ledger.update_tree("left", state="kept")
+    await ledger.add_tree(
+        id="mine", session_id=stays.id, project="Shop", project_dir=str(tmp_path), path=str(tmp_path / "mine"),
+        workdir=str(tmp_path / "mine"), state="unlanded",
+    )
+    assert (await ledger.merge_agents(gone.id, stays.id))[0].id == stays.id
+
+
+async def test_which_task_agents_are_merged_and_into_which(ledger):
+    stays = await _member(ledger, "Shop/worker")
+    gone = await _member(ledger, "Shop/worker 2")
+    elsewhere = await _member(ledger, "Blog/worker", project="Blog")
+    leader = await _leader(ledger)
+    loose = await ledger.create_session(name="loose", lanlan_name="Lan", kind="single")
+    child = await ledger.create_session(name="helper", lanlan_name="Lan", kind="child", parent_id=stays.id)
+    for one, other in (
+        (gone, gone), (gone, elsewhere), (elsewhere, stays), (gone, leader), (leader, stays), (loose, stays),
+        (gone, loose), (child, stays), (gone, child),
+    ):
+        with pytest.raises(ValueError, match="not_mergeable"):
+            await ledger.merge_agents(one.id, other.id)
+    assert await ledger.merge_agents("nobody", stays.id) == (None, None, ())
+    assert await ledger.merge_agents(gone.id, "nobody") == (None, None, ())
+    # Not into one that takes no work; one that takes none itself is merged all the same (what it did is kept so).
+    await ledger.dismiss_agent(stays.id)
+    with pytest.raises(ValueError, match="ended"):
+        await ledger.merge_agents(gone.id, stays.id)
+    await ledger.recall_agent(stays.id)
+    await ledger.dismiss_agent(gone.id)
+    assert (await ledger.merge_agents(gone.id, stays.id))[0].id == stays.id
+    # A session its task agent left is not one to merge, nor to merge into.
+    again = await _member(ledger, "Shop/worker 3")
+    with pytest.raises(ValueError, match="not_mergeable"):
+        await ledger.merge_agents(gone.id, again.id)
+    with pytest.raises(ValueError, match="not_mergeable"):
+        await ledger.merge_agents(again.id, gone.id)
+
+
+async def test_every_session_a_merged_task_agent_worked_in_is_the_others(ledger):
+    stays = await _member(ledger, "Shop/worker")
+    gone = await _member(ledger, "Blog/worker", project="Blog")
+    await _job(ledger, gone, "write the first post")
+    await ledger.dismiss_agent(gone.id)
+    here, _, _ = await ledger.recall_agent(gone.id, into={"kind": "line", "project": "Shop"})
+    await _job(ledger, here, "fix the header")
+
+    await ledger.merge_agents(here.id, stays.id)
+
+    record = await ledger.resume(stays.id)
+    assert {item.id for item in record["sessions"]} == {stays.id, gone.id, here.id}
+    assert record["counts"] == {"done": 2}
+    assert {item["project"] for item in record["projects"]} == {"Shop", "Blog"}
+    assert [event["kind"] for event in record["events"]] == ["merged", "recalled", "dismissed"]
+
+
+async def test_the_summary_the_user_wrote_is_not_added_to_and_a_long_one_keeps_room_for_what_was_taken(ledger):
+    stays = await _member(ledger, "Shop/worker")
+    await ledger.write_card(stays.id, by="user", summary="Mine alone.")
+    gone = await _member(ledger, "Shop/worker 2", duty="Fixes the pages")
+    assert (await ledger.merge_agents(gone.id, stays.id))[0].summary == "Mine alone."
+
+    long = await _member(ledger, "Shop/worker 3", summary=" ".join(["word"] * 400))
+    other = await _member(ledger, "Shop/worker 4", duty="Fixes the pages")
+    now, _, _ = await ledger.merge_agents(other.id, long.id)
+    assert now.summary.endswith("/ Shop/worker 4: Fixes the pages") and now.summary.startswith("word word")
+
+
+async def test_a_session_is_told_of_what_was_merged_into_it_since_it_last_started_and_not_of_what_it_asked_for(ledger):
+    stays = await _member(ledger, "Shop/worker")
+    await _job(ledger, stays, "fix the cart")
+    ledger.clock.now += 10
+    first = await _member(ledger, "Shop/worker 2", duty="Fixes the pages")
+    second = await _member(ledger, "Shop/worker 3", duty="Writes the posts")
+    await ledger.merge_agents(first.id, stays.id)
+    # (One it asked for itself: it was told with the answer.)
+    await ledger.merge_agents(second.id, stays.id, by="session", told=True)
+
+    since = await ledger.merged_since(stays.id)
+    assert [(item["name"], item["duty"]) for item in since] == [("Shop/worker 2", "Fixes the pages")]
+    # Once a commission was started in it after that, there is nothing left to tell.
+    ledger.clock.now += 10
+    started = await _job(ledger, stays, "fix the header", status="working")
+    assert await ledger.merged_since(stays.id) == []
+    # (The one that is about to start does not count as started.)
+    assert [item["name"] for item in await ledger.merged_since(stays.id, skip=started.id)] == ["Shop/worker 2"]
+    assert await ledger.merged_since("nobody") == []
+
+
+async def _two_members(hosts: list[Any], tmp_path: Path, scripts: dict[str, Any]) -> tuple[Any, str, str]:
+    """A host with the project "Shop site" and two members that work in its directory, one after the other."""
+    host = _host(hosts, tmp_path, scripts_by_commission(scripts), None)
+    workdir = tmp_path / "shop"
+    workdir.mkdir()
+    stays = (await host.open_session("Lan", "Shop site", preset="general", workdir=str(workdir)))["session_id"]
+    gone = (await host.open_member("Lan", "Shop site", preset="general", title="Pages", duty="Fixes the pages"))["session_id"]
+    # (In the project's directory like the first: one of the two works there at a time.)
+    await host.ledger.update_session(gone, seat="")
+    return host, stays, gone
+
+
+async def _file(host: Any, session_id: str, text: str) -> Any:
+    """File a commission of hers for a member and hand it to the task agents."""
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title=text, dispatch_text=text, source="dispatch", route="task_agent", project="Shop site",
+        session_id=session_id, lang="en",
+    )
+    await host.task_agents.submit(commission)
+    return commission
+
+
+def _user_said(request: list[dict[str, Any]]) -> str:
+    return "\n".join(str(message["content"]) for message in request if message.get("role") == "user")
+
+
+async def test_what_waited_for_a_merged_member_is_done_by_the_other_which_is_told_of_it_once(hosts, tmp_path):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    scripts = {
+        "the cart": ScriptedLLM([[wait, *_report("cart fixed")]]),
+        "the header": ScriptedLLM([_report("header fixed")]),
+        "the footer": ScriptedLLM([_report("footer fixed")]),
+    }
+    host, stays, gone = await _two_members(hosts, tmp_path, scripts)
+    first = await _file(host, stays, "fix the cart")
+    await wait_status(host, first.id, "working")
+    # Queued for the other member, which waits for the one that works in the project's directory.
+    waiting = await _file(host, gone, "fix the header")
+    assert (await host.ledger.get(waiting.id)).status == "queued" and waiting.id in host.task_agents._queue
+
+    merged = await host.merge(gone, stays)
+
+    assert merged == {"session_id": stays, "merged": gone, "name": merged["name"], "commissions": [waiting.id]}
+    assert host.task_agents._session_of[waiting.id] == stays and host.task_agents._merging == set()
+    assert (await host.ledger.get(waiting.id)).session_id == stays
+    assert [card["id"] for card in (await host.board(project="Shop site"))["projects"][0]["members"]] == [stays]
+    assert (await host.library(project="Shop site"))["total"] == 0
+    release.set()
+    await wait_status(host, first.id, "done")
+    done = await wait_status(host, waiting.id, "done")
+    await let_go(host)
+    assert (done.session_id, done.result_summary) == (stays, "header fixed")
+    # It is told whom it took over with the commission that starts next in its session, and once.
+    told = _user_said(scripts["the header"].requests[0])
+    assert words.AGENT_MERGED_NOTICE.split("{nonce}")[0] in told
+    assert f"Was addressed as: {merged['name']} (session {gone})" in told and "Took: Fixes the pages" in told
+    assert "Commissions that waited for it and wait for you now: 1" in told
+    later = await _file(host, stays, "fix the footer")
+    await wait_status(host, later.id, "done")
+    last = [message for message in scripts["the footer"].requests[0] if message.get("role") == "user"][-1]
+    assert words.AGENT_MERGED_NOTICE.split("{nonce}")[0] not in str(last["content"])
+    # What the one that went had done is the other's record.
+    record = await host.resume(stays)
+    assert [event["kind"] for event in record["events"]][0] == "merged"
+
+
+async def test_a_member_whose_commission_is_being_opened_is_at_work_and_is_not_merged(hosts, tmp_path):
+    host, stays, gone = await _two_members(hosts, tmp_path, {"the header": ScriptedLLM([_report("header fixed")])})
+    # Held by a commission that takes its place this moment: on record it is still queued and never started.
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="fix the header", dispatch_text="fix the header", source="dispatch",
+        route="task_agent", project="Shop site", session_id=gone, lang="en",
+    )
+    with pytest.raises(LookupError):
+        await host.merge("nobody", stays)
+    with pytest.raises(LookupError):
+        await host.merge(gone, "nobody")
+    host.task_agents._session_of[commission.id] = gone
+    # Nothing that waits for a member starts there while it is being merged.
+    host.task_agents._merging.add(gone)
+    assert not host.task_agents._session_free_for(commission.id) and not host.task_agents._take_place(commission.id)
+    host.task_agents._merging.discard(gone)
+    assert host.task_agents._take_place(commission.id)
+    with pytest.raises(ValueError, match="at_work"):
+        await host.merge(gone, stays)
+    assert (await host.ledger.agent_of(gone)).id == gone
+    host.task_agents._discard(commission.id)
+
+
+async def test_what_a_task_agent_is_told_of_one_merged_into_it_stays_small(ledger, monkeypatch):
+    from utils.tokenize import count_tokens
+
+    from nekopower.host.task_agents.opening import OpeningMixin
+
+    class Opens(OpeningMixin):
+        def __init__(self, book: Ledger) -> None:
+            self._ledger = book
+
+    stays = await _member(ledger, "Shop/worker")
+    one = await _member(ledger, "Shop/worker 2", title="Pages", duty="Fixes the pages of the shop", summary="Did the header and the footer.")
+    await _job(ledger, one, "fix the header", status="queued")
+    await ledger.merge_agents(one.id, stays.id)
+    commission, _ = await ledger.create(
+        lanlan_name="Lan", title="next", dispatch_text="next", source="dispatch", route="task_agent", session_id=stays.id,
+    )
+    monkeypatch.setattr("secrets.token_hex", lambda _n=8: "0" * 16)
+    (said,) = await Opens(ledger)._took_over_said(commission, await ledger.get_session(stays.id))
+    # Once for a merge, with the commission that starts next in its session. Measured: the host's
+    # note 99; with a card of usual length (and the id of the session, 32 characters) 197.
+    assert count_tokens(words.AGENT_MERGED_NOTICE.format(nonce="0" * 16)) <= 101
+    assert count_tokens(said) <= 199
+    # With every line of the card as long as it may be, what it said is within its cap.
+    long = await _member(ledger, "Shop/worker 3", title="t " * 40, duty="d " * 200, summary="s " * 600)
+    await ledger.merge_agents(long.id, stays.id)
+    told = await Opens(ledger)._took_over_said(commission, await ledger.get_session(stays.id))
+    assert len(told) == 2 and count_tokens(told[1]) <= 101 + settings.AGENT_MERGED_MAX_TOKENS + 24
+    # Of no more than a few at a time, and of none for a task agent another one started or a question asked of a copy.
+    for number in range(4, 8):
+        more = await _member(ledger, f"Shop/worker {number}", duty="more")
+        await ledger.merge_agents(more.id, stays.id)
+    assert len(await Opens(ledger)._took_over_said(commission, await ledger.get_session(stays.id))) == settings.AGENT_MERGED_TOLD
+    child, _ = await ledger.create(
+        lanlan_name="Lan", title="part", dispatch_text="part", source="task_agent", route="task_agent",
+        session_id=stays.id, parent_id=commission.id,
+    )
+    assert await Opens(ledger)._took_over_said(child, await ledger.get_session(stays.id)) == []
+
+
+async def test_the_route_merges_two_members_and_says_why_not(hosts, tmp_path):
+    host, stays, gone = await _two_members(hosts, tmp_path, {})
+
+    async def get_host() -> Any:
+        return host
+
+    app = FastAPI()
+    app.include_router(build_console_router(get_host, lambda: TOKEN))
+    async with httpx.AsyncClient(transport=httpx.ASGITransport(app=app), base_url="http://agent.test") as client:
+
+        async def post(path: str, payload: Any = None) -> tuple[int, Any]:
+            answer = await client.post(f"/console/familiars/{path}", headers=HEADERS, json=payload)
+            body = answer.json()
+            return answer.status_code, body.get("detail", {}).get("code") if answer.status_code != 200 else body
+
+        assert await post(f"{gone}/merge", {"into": "nobody"}) == (404, "no_familiar")
+        assert await post(f"{gone}/merge", {"into": gone}) == (400, "not_mergeable")
+        assert await post(f"{gone}/merge", {"into": "  "}) == (400, "not_mergeable")
+        at_work = await _job(host.ledger, await host.ledger.get_session(gone), status="working")
+        assert await post(f"{gone}/merge", {"into": stays}) == (409, "at_work")
+        await host.ledger.transition(at_work.id, "done")
+        await host.dismiss(stays)
+        assert await post(f"{gone}/merge", {"into": stays}) == (409, "ended")
+        await host.recall(stays)
+        status, body = await post(f"{gone}/merge", {"into": stays})
+        assert status == 200 and (body["session_id"], body["merged"], body["commissions"]) == (stays, gone, [])
+        assert await post(f"{gone}/merge", {"into": stays}) == (400, "not_mergeable")

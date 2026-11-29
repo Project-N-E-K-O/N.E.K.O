@@ -1719,6 +1719,30 @@ class NekoPowerHost:
             "session_id": session.id, "agent_id": agent.id, "changed": changed, "dismissed_at": agent.dismissed_at,
         }
 
+    async def merge(self, session_id: str, into_session_id: str) -> dict[str, Any]:
+        """Merge one member of a project into another, as the user asks: the one that stays takes over all the other was.
+
+        The other is no task agent of its own from then on: it is in
+        no library and is not recalled. Every session it worked in and
+        every commission worked on there are the one's that stays, so
+        what that one has done (``resume``) is what both did; the
+        commissions that waited for the other and were never started
+        wait for the one that stays. Nothing is removed, and no
+        conversation is joined to another.
+
+        Returns ``{"session_id", "merged", "name", "commissions"}``.
+        Raises ``LookupError`` for a session that is not on record, and
+        ``ValueError`` with a code: ``not_mergeable`` (not two members
+        of one project, each by the session it works in), ``ended`` (the
+        one that is to stay takes no work), ``at_work`` (a commission of
+        the other was started and is under way) and ``tree_not_landed``
+        (a git worktree of the other holds work that is not landed).
+        """
+        self._first_use()
+        # With the locks a commission is placed under: none is filed in either between the look and the write.
+        async with self._project_lock, self.task_agents.families.placing:
+            return await self.task_agents.merge(session_id, into_session_id, by="user")
+
     async def recall(self, session_id: str, project: str | None = None) -> dict[str, Any]:
         """Recall a shelved task agent, as the user asks: it takes work again, where it was or in another project.
 

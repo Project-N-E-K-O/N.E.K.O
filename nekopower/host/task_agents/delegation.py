@@ -87,6 +87,47 @@ class DelegationMixin:
             self._open_rulings[commission_id] = (detail, decision, until)
         return decision
 
+    async def merge(self, session_id: str, into_session_id: str, *, by: str, told: bool = False) -> dict[str, Any]:
+        """Merge one member of a project into another (``Ledger.merge_agents``), and have what waited for it wait for the other.
+
+        ``by`` says who merges them (``ledger.PRESET_CHANGERS``), always
+        given. The commissions that were queued for the one that goes
+        and never started are the other's on record and here alike, and
+        none of them starts between the two: nothing starts in the
+        session of the one that goes while this is under way. One that
+        is being opened this moment is at work (``at_work``), whatever
+        the record says of it yet. The one that stays is told of it with
+        the next commission that starts in its session
+        (``_took_over_said``), unless ``told`` says it knows.
+
+        Returns ``{"session_id", "merged", "name", "commissions"}``: the
+        session of the one that stays, the session the other worked in
+        and what it was called, and the commissions that passed on.
+        Raises ``LookupError`` for a session that is not on record and
+        ``ValueError`` with a code of ``Ledger.merge_agents``. Whoever
+        calls this holds what members of a project are made under
+        (``Families.placing``).
+        """
+        if self._held_by.get(session_id) is not None or session_id in self._merging:
+            raise ValueError("at_work")
+        self._merging.add(session_id)
+        try:
+            now, was, passed = await self._ledger.merge_agents(session_id, into_session_id, by=by, told=told)
+            if now is None or was is None:
+                raise LookupError(session_id if await self._ledger.get_session(session_id) is None else into_session_id)
+            # With nothing awaited since the record was written: what waited for the one waits for the other.
+            for commission_id in passed:
+                if commission_id in self._session_of:
+                    self._session_of[commission_id] = now.id
+        finally:
+            self._merging.discard(session_id)
+        # Who changes files in the project is looked at again: the one that went does no more.
+        self._unnote_writer(was.id)
+        await self._note_writer(now.id)
+        if self._queue and len(self._sessions) < self.limit and not self._closed:
+            self._spawn(self._start_next())
+        return {"session_id": now.id, "merged": was.id, "name": was.name, "commissions": list(passed)}
+
     async def _ask_for_leader(
         self, commission_id: str, wanted: Any, still_wanted: Callable[[], bool] | None = None
     ) -> None:
