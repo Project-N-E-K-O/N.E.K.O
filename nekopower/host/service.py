@@ -2032,7 +2032,18 @@ class NekoPowerHost:
         if not wanted():
             await self.ledger.transition(commission.id, "cancelled", reason="everything was stopped")
             return None
-        submitted = await self.task_agents.submit(commission, still_wanted=wanted)
+        mark_handed_over = getattr(still_wanted, "mark_handed_over", None)
+        try:
+            submitted = await self.task_agents.submit(
+                commission, still_wanted=wanted, on_handoff=mark_handed_over
+            )
+        except asyncio.CancelledError:
+            if not getattr(still_wanted, "handed_over", False):
+                with contextlib.suppress(Exception):
+                    current = await self.ledger.get(commission.id)
+                    if current is not None and current.status not in ENDED_STATUSES:
+                        await self.ledger.transition(commission.id, "cancelled", reason="everything was stopped")
+            raise
         if not submitted:
             current = await self.ledger.get(commission.id)
             if current is not None and current.status not in ENDED_STATUSES:

@@ -923,6 +923,7 @@ class TaskAgentManager(
         candidate_plugin_ids: Any = (),
         wait: bool = True,
         still_wanted: Callable[[], bool] | None = None,
+        on_handoff: Callable[[], None] | None = None,
     ) -> bool:
         """Hand a commission to a task agent: now if a place is free, else when one is.
 
@@ -1016,6 +1017,8 @@ class TaskAgentManager(
                 self._session_of.pop(commission.id, None)
                 await self._ledger.transition(commission.id, "failed", reason=_NO_PLACE_REASON)
                 return False
+            if on_handoff is not None:
+                on_handoff()
             self._queue.append(commission.id)
             queued: dict[str, Any] = {"ahead": len(self._queue) - 1}
             holder = self._held_by.get(self._session_of.get(commission.id, ""))
@@ -1042,6 +1045,8 @@ class TaskAgentManager(
         # Started as a task of its own: whoever handed the commission over may
         # be cancelled (the host shutting down), and a session half set up
         # would then belong to nobody.
+        if on_handoff is not None:
+            on_handoff()
         if commission.source in ("ask", "cron") and still_wanted is not None:
             return await asyncio.shield(self._spawn(self._launch(commission.id, still_wanted=still_wanted)))
         await asyncio.shield(self._spawn(self._launch(commission.id)))

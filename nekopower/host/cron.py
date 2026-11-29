@@ -436,6 +436,23 @@ def count_missed_runs(
 CronDispatcher = Callable[[CronJob, int, bool, Callable[[], bool]], Awaitable["str | None"]]
 
 
+class _DispatchGuard:
+    """Callable ``still_wanted`` predicate that tracks whether work crossed the handoff boundary."""
+
+    __slots__ = ("_check", "handed_over")
+
+    def __init__(self, check: Callable[[], bool]) -> None:
+        self._check = check
+        self.handed_over = False
+
+    def __call__(self) -> bool:
+        return self._check()
+
+    def mark_handed_over(self) -> None:
+        """Record that the commission has been queued or handed to a shielded launch."""
+        self.handed_over = True
+
+
 class CronScheduler:
     """In-process software scheduler for persisted ``cron_jobs`` rows.
 
@@ -876,13 +893,17 @@ class CronScheduler:
         if not still_wanted():
             await _restore_interrupted()
             return
+        guard = _DispatchGuard(still_wanted)
         try:
-            commission_id = await self._dispatch(job, missed_earlier, False, still_wanted)
+            commission_id = await self._dispatch(job, missed_earlier, False, guard)
             status = "dispatched" if commission_id else "skipped"
         except asyncio.CancelledError:
-            # Never roll back next_run_at on task cancellation (e.g. shutdown):
-            # a shielded runtime launch may already have received the prompt, and
-            # restoring the old due time would repeat the same occurrence on restart.
+            # Restore only if cancellation struck before the commission crossed
+            # the handoff boundary (e.g. during get_session / ledger.create). Once
+            # queued or handed to a shielded runtime launch, keep next_run_at
+            # advanced so a restart cannot repeat work the runtime already received.
+            if not guard.handed_over:
+                await _restore_interrupted()
             raise
         except Exception as exc:  # noqa: BLE001 - one bad job never stops the scheduler
             logger.warning("dispatching cron job %s failed (%s)", job.id, type(exc).__name__, exc_info=True)

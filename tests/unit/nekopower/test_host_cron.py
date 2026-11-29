@@ -576,16 +576,25 @@ async def test_cron_shutdown_cancellation_does_not_restore_already_advanced_due_
 
     ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
 
-    async def blocking_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str | None:
-        del job, missed, manual, still_wanted
+    async def blocking_dispatch_after_handoff(
+        job: CronJob, missed: int, manual: bool, still_wanted: Any
+    ) -> str | None:
+        del job, missed, manual
+        still_wanted.mark_handed_over()
         in_dispatch.set()
         await asyncio.Future()
         return None
 
-    sched = CronScheduler(ledger, blocking_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    sched = CronScheduler(
+        ledger, blocking_dispatch_after_handoff, clock=lambda: wall[0], monotonic=lambda: mono[0]
+    )
     try:
         job = await sched.create_job(
-            name="Shutdown cancel", schedule="* * * * *", prompt="Tick", lanlan_name="Lan", jitter_seconds=0.0
+            name="Shutdown cancel after handoff",
+            schedule="* * * * *",
+            prompt="Tick",
+            lanlan_name="Lan",
+            jitter_seconds=0.0,
         )
         original_due = job.next_run_at
         assert original_due is not None
@@ -594,7 +603,7 @@ async def test_cron_shutdown_cancellation_does_not_restore_already_advanced_due_
 
         tick_task = asyncio.create_task(sched.tick())
         await in_dispatch.wait()
-        # Simulate scheduler shutdown cancelling the in-flight tick while a shielded launch may already be running.
+        # Once work has crossed the handoff boundary, cancellation must NOT restore the old due time.
         tick_task.cancel()
         with pytest.raises(asyncio.CancelledError):
             await tick_task
@@ -605,6 +614,56 @@ async def test_cron_shutdown_cancellation_does_not_restore_already_advanced_due_
     finally:
         await sched.close()
         await ledger.close()
+
+
+async def test_cron_shutdown_cancellation_before_handoff_restores_one_shot_job(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    in_get_session = asyncio.Event()
+
+    llm = ScriptedLLM([[call("report", {"status": "ready", "summary": "ran after restart"}), finish("tool_calls")]])
+    host = make_host(
+        tmp_path,
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    host.cron._clock = lambda: wall[0]
+    host.cron._mono = lambda: mono[0]
+    try:
+        due_at = wall[0] + 60.0
+        one_shot = await host.create_cron_job(
+            name="One-shot with session",
+            schedule=str(due_at),
+            prompt="Remind me",
+            lanlan_name="Lan",
+            recurring=False,
+            session_id="sess-missing",
+        )
+        orig_get_session = host.ledger.get_session
+
+        async def slow_get_session(sid: str) -> Any:
+            in_get_session.set()
+            await asyncio.Future()
+            return await orig_get_session(sid)
+
+        host.ledger.get_session = slow_get_session  # type: ignore[method-assign]
+        wall[0] += 65.0
+        mono[0] += 65.0
+
+        tick_task = asyncio.create_task(host.cron.tick())
+        await in_get_session.wait()
+        # Cancel during get_session (before commission creation / handoff) -> one-shot job MUST be restored!
+        tick_task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await tick_task
+
+        restored = await host.cron.get_job(one_shot.id)
+        assert restored is not None and restored.enabled is True and restored.next_run_at == due_at
+        assert await host.ledger.select(limit=10) == []
+    finally:
+        await host.shutdown()
 
 
 async def _async_val(val: str) -> str:
