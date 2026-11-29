@@ -91,7 +91,7 @@ function fixture(route, type, options = {}) {
             if (match) {
                 const name = decodeURIComponent(match[1]);
                 pageConfigReads.push(name);
-                if (options.readPageConfig) await options.readPageConfig(name);
+                if (options.readPageConfig) await options.readPageConfig(name, init?.signal);
                 const card = cards[name];
                 const data = options.pageConfigs?.[name] || {
                     success: true, lanlan_name: name, model_type: card.model_type,
@@ -473,19 +473,34 @@ test('a timed-out manual waiter does not cancel the shared recovery lookup', asy
     windows.length = 0; queue.length = 0;
     const firstConfig = hold(), named = hold();
     const transport = new AbortController(), popupWait = new AbortController();
-    let deadlines = 0;
+    const deadlines = [transport.signal, popupWait.signal];
+    let firstNamedSignal;
     const cards = {
         A: { model_type: 'live2d', live2d: '/A.model3.json' },
         B: { model_type: 'live2d', live2d: '/B.model3.json' },
     };
     const follower = fixture('/chat_full', 'live2d', {
         cards, beforeFirstCharacterRead: () => firstConfig.promise,
-        readPageConfig: name => name === 'B' ? named.promise : undefined,
+        readPageConfig(name, signal) {
+            if (name !== 'B') return;
+            // Model browser fetch: cancellation of the actual transport rejects its pending read.
+            firstNamedSignal ??= signal;
+            if (!signal) return named.promise;
+            if (signal.aborted) return Promise.reject(signal.reason);
+            return new Promise((resolve, reject) => {
+                const abort = () => reject(signal.reason);
+                signal.addEventListener('abort', abort, { once: true });
+                named.promise.then(() => {
+                    signal.removeEventListener('abort', abort);
+                    resolve();
+                });
+            });
+        },
     });
     Object.assign(follower.window, {
         __NEKO_MULTI_WINDOW__: true,
         cubism4Model: undefined,
-        AbortSignal: { timeout() { return (++deadlines === 1 ? transport : popupWait).signal; } },
+        AbortSignal: { timeout() { return deadlines.shift() ?? new AbortController().signal; } },
     });
     await queueSwitch(follower, 'B', 'A', 11);
     await queueSwitch(follower, 'B', 'A', 12);
@@ -495,7 +510,8 @@ test('a timed-out manual waiter does not cancel the shared recovery lookup', asy
     await settleSwitch();
     popupWait.abort();
     await popup;
-    assert.equal(transport.signal.aborted, false);
+    assert.equal(firstNamedSignal, transport.signal);
+    assert.equal(firstNamedSignal.aborted, false);
     assert.deepEqual(follower.pageConfigReads, ['B']);
 
     cards.B = { model_type: 'vrm', vrm: '/manual-timeout.vrm' };
