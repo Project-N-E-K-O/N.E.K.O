@@ -510,6 +510,10 @@ async def test_tool_preparation_failure_reports_its_code(record, monkeypatch, co
         raise tool_runtime.ToolRuntimeError(code, "uv https://user:secret@mirror.example/simple failed")
 
     monkeypatch.setattr(packages, "prepare_tool_runtime", prepare)
+    # Packaged: a source run with pip would fall back to it instead (see the
+    # offline tests below), whatever the test interpreter has installed.
+    monkeypatch.setattr(packages, "read_tool_runtime_status", _status(True))
+    monkeypatch.setattr(packages, "sync_vendor", lambda *_args, **_kwargs: pytest.fail("must not install"))
     result = await finish(await packages.start_task(record.project_id, "sync", before["revision"]))
     assert result["status"] == "failed"
     assert result["error_code"] == code
