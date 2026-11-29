@@ -1863,7 +1863,11 @@
                     // 里苏醒后接着调 mmdManager.loadModel 跟 B 并发跑共享的 loadModel。
                     throwIfStale();
                     window.MMDLoadingOverlay?.update(mmdLoadingSessionId, { stage: 'model' });
-                    await window.mmdManager.loadModel(mmdModelUrl, { loadingSessionId: mmdLoadingSessionId });
+                    await window.mmdManager.loadModel(mmdModelUrl, {
+                        loadingSessionId: mmdLoadingSessionId,
+                        // Texture callbacks may finish after a successful switch has released its attempt.
+                        ownsLoad: () => S._currentSwitchAttemptId === myAttemptId || committedRenderer?.attemptId === myAttemptId,
+                    });
                     throwIfStale();
                     console.log('[猫娘切换] MMD 模型加载完成');
                     resetAvatarLockForCharacterSwitch('mmd');
@@ -2467,6 +2471,7 @@
     mod.rolledBackRendererNeedsRecovery = rolledBackRendererNeedsRecovery;
     mod.confirmRestoredRenderer = confirmRestoredRenderer;
     mod.hasCommittedPageModel = hasCommittedPageModel;
+    mod.committedPageModelAttempt = () => committedRenderer?.attemptId ?? null;
     mod.hasOtherCommittedPageModel = hasOtherCommittedPageModel;
 
     // Backward-compatible window global so app.js call-sites work unchanged

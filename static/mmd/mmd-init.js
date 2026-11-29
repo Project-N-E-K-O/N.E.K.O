@@ -515,13 +515,23 @@ async function autoInitMMDOnMainPage() {
     const mounted = mountedManager?.currentModel;
     // A timed-out switch can have attached a mesh without committing its owner.
     if (mounted?.mesh && mounted.url === resolvedMmdPath(startupMmdPath) && !rendererNeedsRecovery()) return;
+    const revision = window.lanlan_config?.switch_revision;
+    const refreshAttempt = mounted?.mesh && mounted.url !== resolvedMmdPath(startupMmdPath)
+        && window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision)
+        ? window.appCharacter?.committedPageModelAttempt?.() : null;
+    const mountedToken = mountedManager?._activeLoadToken;
+    // A failed switch can leave the same accepted refresh and the same old mesh alive.
+    const ownsAcceptedRefresh = () => refreshAttempt != null
+        && window.appCharacter?.committedPageModelAttempt?.() === refreshAttempt
+        && window.mmdManager === mountedManager && !mountedManager._isDisposed
+        && mountedManager.currentModel === mounted && mountedManager._activeLoadToken === mountedToken;
     const stillOwnsStartup = () => !window.appState?.isSwitchingCatgirl
         && currentStillTargetsMmd()
         && currentMmdPath() === startupMmdPath
         && (!manager || (window.mmdManager === manager && !manager._isDisposed))
         && (loadStarted
             ? manager._activeLoadToken === loadToken
-            : !startupAttemptChanged()
+            : !startupAttemptChanged() || ownsAcceptedRefresh()
                 || (!!manager && window.mmdManager === manager
                     && !manager._isDisposed && !window.mmdManager?.currentModel?.mesh));
     const scheduleCurrentMmdRecovery = () => {
@@ -622,14 +632,6 @@ async function autoInitMMDOnMainPage() {
                         if (!await ownsStartupAfterSwitchSettlement()) return;
                         if (settingsData.success && settingsData.settings) {
                             savedSettings = settingsData.settings;
-                            // 预置物理开关和强度，避免 loadModel 时不必要的 Ammo 初始化，
-                            // 且确保 warmup 使用正确的重力（防止 warmup 后变更重力导致拉丝）
-                            if (savedSettings.physics?.enabled != null) {
-                                manager.enablePhysics = !!savedSettings.physics.enabled;
-                            }
-                            if (savedSettings.physics?.strength != null) {
-                                manager.physicsStrength = Math.max(0.1, Math.min(2.0, savedSettings.physics.strength));
-                            }
                         }
                     }
                 } catch (settingsErr) {
@@ -647,6 +649,11 @@ async function autoInitMMDOnMainPage() {
             while (!stillOwnsStartup()) {
                 if (!await ownsStartupAfterSwitchSettlement()) return;
             }
+            // Apply this role's settings before warmup. A reused manager must not inherit
+            // the previous role's physics when settings are absent (constructor defaults).
+            const physics = savedSettings?.physics;
+            manager.enablePhysics = physics?.enabled == null ? true : !!physics.enabled;
+            manager.physicsStrength = physics?.strength == null ? 1.0 : Math.max(0.1, Math.min(2.0, physics.strength));
             const loading = manager.loadModel(resolvedPath, { loadingSessionId });
             loadToken = manager._activeLoadToken;
             loadStarted = true;

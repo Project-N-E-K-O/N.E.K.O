@@ -4652,3 +4652,210 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
         }
     });
 }
+
+for (const kind of ['vrm', 'mmd']) {
+    for (const newerCommits of [false, true]) {
+        test('accepted ' + kind + ' path refresh follows committed ownership after a late switch (newer=' + newerCommits + ')',
+            {timeout: 7000}, async () => {
+            const h = setupReviewWindow('/'), w = h.window;
+            const pageEntered = deferred(), pageRelease = deferred(), initEntered = deferred(), initRelease = deferred();
+            const ext = kind === 'vrm' ? '.vrm' : '.pmx';
+            const old = '/static/' + kind + '/fixture-A-old' + ext;
+            const desired = '/static/' + kind + '/fixture-A-accepted' + ext;
+            const next = '/static/' + kind + '/fixture-B' + ext;
+            const model = (name, path, rev) => ({
+                ...desktopAvatarConfig(name, kind, rev, path), [kind]: path,
+                _reserved: { character_uid: name === 'A' ? UID_A : UID_B }
+            });
+            let switchStarted = false, refreshSettingsHeld = false, roleFailureCount = 0;
+            const files = startDesktopAvatarBootstrap(h, null, async url => {
+                if (String(url).startsWith('/api/config/page_config')) {
+                    pageEntered.resolve();
+                    await pageRelease.promise;
+                    return {ok: true, json: async () => model('A', desired, 83)};
+                }
+                if (url === '/api/characters') {
+                    if (switchStarted && !newerCommits) {
+                        roleFailureCount++;
+                        return {ok: false, status: 503};
+                    }
+                    return {ok: true, json: async () => ({'猫娘': { A: model('A', old, 83), B: model('B', next, 84) }})};
+                }
+                if (kind === 'mmd' && String(url).endsWith('/A/mmd_settings') && files.loads.length
+                    && !refreshSettingsHeld) {
+                    refreshSettingsHeld = true;
+                    initEntered.resolve();
+                    await initRelease.promise;
+                }
+                return {ok: true, json: async () => ({success: false})};
+            });
+            w.location = {pathname: '/', search: '', href: 'https://example.test/'};
+            w.__NEKO_MULTI_WINDOW__ = false;
+            Object.assign(w.lanlan_config, {lanlan_name: '', model_type: '', live3d_sub_type: ''});
+            await pageEntered.promise;
+            assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision: 83}), true);
+            const owner = w[kind + 'Manager'];
+            assert.equal(owner.currentModel.url, old);
+            const originalModel = owner.currentModel;
+            const token = owner._activeLoadToken;
+            if (kind === 'vrm') {
+                let pending = true;
+                owner.initThreeJS = async () => {
+                    if (!pending) return;
+                    pending = false;
+                    initEntered.resolve();
+                    await initRelease.promise;
+                };
+            }
+            pageRelease.resolve();
+            assert.equal(await files.ready, true);
+            await initEntered.promise;
+            assert.equal(w[kind + 'Model'], desired, 'the same-revision HTTP path was actually accepted');
+            assert.deepEqual(files.loads, [old], 'the new path is waiting before loading');
+            switchStarted = true;
+            const switchResult = await w.handleCatgirlSwitch('B', 'A', {switchRevision: 84});
+            switchStarted = false;
+            assert.equal(switchResult, newerCommits);
+            assert.equal(w.lanlan_config.switch_revision, 84, 'receipt watermark advanced even when the new role rolled back');
+            if (!newerCommits) {
+                assert.equal(roleFailureCount, 1);
+                assert.equal(w[kind + 'Manager'], owner, 'rollback did not replace the original manager');
+                assert.equal(owner.currentModel, originalModel);
+                assert.equal(owner._activeLoadToken, token);
+            }
+            initRelease.resolve();
+            await files.vrmBoot;
+            for (let turn = 0; turn < 12; turn++) {
+                for (const [id, timer] of [...h.timers.entries()]) {
+                    if (timer.delay !== 50) continue;
+                    h.timers.delete(id);
+                    timer.callback();
+                }
+                await new Promise(setImmediate);
+            }
+            assert.equal(w.lanlan_config.lanlan_name, newerCommits ? 'B' : 'A');
+            assert.equal(w[kind + 'Manager'].currentModel.url, newerCommits ? next : desired,
+                'the mounted asset must match the committed owner after settlement');
+            assert.deepEqual(files.loads, [old, newerCommits ? next : desired]);
+            if (!newerCommits) assert.equal(w[kind + 'Manager'], owner, 'successful refresh reused original manager');
+        });
+    }
+}
+
+test('a PMX completed after watchdog must not enter the scene or publish loaded', {timeout:5000}, async () => {
+    const h=setupReviewWindow('/A'),w=h.window;
+    w.__NEKO_MULTI_WINDOW__=false;
+    Object.assign(w.lanlan_config,{lanlan_name:'',model_type:'',live3d_sub_type:''});
+    h.context.requestAnimationFrame=()=>0;h.context.document.querySelector=()=>null;h.context.console.debug=()=>{};
+    h.context.fetch=async url=>url==='/api/characters'?{ok:true,json:async()=>({'猫娘':{B:{model_type:'mmd',mmd:'/static/mmd/B/B.pmx'}}})}:
+        {ok:true,json:async()=>({success:true,settings:{physics:{enabled:false}}})};
+    h.load('static/mmd/mmd-core.js');h.load('static/mmd/mmd-manager.js');
+    h.load('static/mmd/mmd-init.js');h.load('static/app/app-character.js');
+    const manager=new w.MMDManager(), request=deferred(), scene=[], events=[], loads=[], data={mesh:{}};
+    w.THREE={LoadingManager:class{}};
+    manager.scene={add(mesh){scene.push(mesh);},remove(mesh){const i=scene.indexOf(mesh);if(i>=0)scene.splice(i,1);}};
+    manager.renderer={};manager._shouldRender=true;manager.enablePhysics=false;
+    manager.core._getMMDModule=async()=>({MMDLoader:class{
+        load(path,onLoad){loads.push(path);request.resolve(onLoad);}
+    }});
+    manager.core._postProcessMaterials=()=>{};
+    manager.core._logMaterialDiagnostics=()=>{};
+    manager.core._buildModelInfo=()=>({name:'fixture'});
+    manager.core._restoreUserPreferences=async()=>{};
+    w.mmdManager=null;
+    w.mmdModuleLoaded=true;
+    w._waitForMMDModules=async()=>{};
+    w.initMMDModel=async()=>{w.mmdManager=manager;return manager;};
+    w.addEventListener('mmd-model-loaded',e=>events.push(e.detail.modelPath));
+    const switching=w.handleCatgirlSwitch('B','',{switchRevision:83});
+    const complete=await Promise.race([request.promise,switching.then(v=>{throw Error('switch returned before PMX '+v);})]);
+    assert.deepEqual(loads,['/static/mmd/B/B.pmx']);
+    assert.equal(manager.currentModel,null);
+    await advanceModelBootTimer(h,45000);
+    assert.equal(w.appState.isSwitchingCatgirl,false);
+    assert.equal(w.lanlan_config.lanlan_name,'');
+    assert.equal(w.appState._currentSwitchAttemptId,null);
+    complete(data);
+    assert.equal(await switching,false);
+    assert.equal(manager.currentModel,null,'late expired mesh must never become currentModel');
+    assert.deepEqual(scene,[],'late expired mesh must never enter the scene');
+    assert.deepEqual(events,[],'expired load cannot publish success or request fallback');
+});
+
+for(const desired of ['https://cdn.example.test/null-island.vrm','https://cdn.example.test/a.vrm?tag=undefined'])test('valid HTTPS path is neither rejected nor replaced with sample: '+desired,{timeout:5000},async()=>{
+    const h=setupReviewWindow('/'),w=h.window;
+    w.__NEKO_MULTI_WINDOW__=false;
+    const start=deferred(),page=deferred();
+    const old='/static/vrm/A-old.vrm';
+    h.context.fetch=async u=>{
+        if(String(u).startsWith('/api/config/page_config')){start.resolve();await page.promise;return{ok:true,json:async()=>desktopAvatarConfig('A','vrm',83,desired)};}
+        if(u==='/api/characters')return{ok:true,json:async()=>({'猫娘':{A:{model_type:'vrm',vrm:old}}})};
+        return{ok:true,json:async()=>({})};
+    };
+    const loads=reviewFbAttachVrm(h);
+    Object.assign(w.lanlan_config,{lanlan_name:'',model_type:'',live3d_sub_type:''});
+    const ready=w.startPageConfigLoad(),boot=w.initVRMModel();
+    await start.promise;
+    assert.equal(await w.handleCatgirlSwitch('A','',{switchRevision:83}),true);
+    page.resolve();assert.equal(await ready,true);await boot;
+    assert.deepEqual(loads,[old,desired]);
+    assert.equal(w.vrmManager.currentModel.url,desired);
+});
+
+test('unavailable A MMD preferences cannot inherit reused B physics', {timeout:5000}, async()=>{
+    const h=harness(),w=h.window,started=deferred(),page=deferred(),idle=deferred(),resume=deferred(), observed=[];
+    const a='/static/mmd/A/A.pmx',b='/static/mmd/B/B.pmx',cfgA=desktopAvatarConfig('A','mmd',0,a);
+    let retained;
+    const startup=startDesktopAvatarBootstrap(h,undefined,async u=>{
+        if(String(u).startsWith('/api/config/page_config')){started.resolve();await page.promise;return{ok:true,json:async()=>cfgA};}
+        if(u==='/api/characters')return{ok:true,json:async()=>({'猫娘':{A:{...cfgA,mmd:a},B:{model_type:'mmd',mmd:b,mmd_idle_animation:'/B.vmd'}}})};
+        if(u.endsWith('/A/mmd_settings'))return{ok:false,status:503};
+        return{ok:true,json:async()=>({})};
+    },false,{async mmdLoadModel({manager,loads}){
+        if(loads.length===1){
+            retained=manager;manager.enablePhysics=false;manager.physicsStrength=0.4;
+            manager.loadAnimation=async()=>{idle.resolve();await resume.promise;};
+            manager.playAnimation=()=>{};
+        } else observed.push([manager===retained,manager.enablePhysics,manager.physicsStrength]);
+    }});
+    w.location={pathname:'/A',search:'',href:'https://example.test/A'};
+    w.__NEKO_MULTI_WINDOW__=false;
+    Object.assign(w.lanlan_config,{lanlan_name:'',model_type:'',live3d_sub_type:''});
+    await started.promise;
+    const switching=w.handleCatgirlSwitch('B','',{switchRevision:83});
+    await idle.promise;
+    await advanceModelBootTimer(h,45000);
+    page.resolve();
+    try{assert.equal(await startup.ready,true);await startup.vrmBoot;await new Promise(setImmediate);}
+    finally{resume.resolve();assert.equal(await switching,false);}
+    assert.deepEqual(startup.loads,[b,a]);
+    assert.deepEqual(observed,[[true,true,1]],'fresh A should use constructor-equivalent physics despite reusing WebGL');
+});
+
+test('successful MMD switch keeps ownership for late texture callbacks until replacement', async () => {
+    const h = setupReviewWindow('/'), w = h.window, owners = [];
+    h.context.requestAnimationFrame = () => 0;
+    h.context.document.querySelector = () => null;
+    w.__NEKO_MULTI_WINDOW__ = false;
+    Object.assign(w.lanlan_config, { lanlan_name: '', model_type: '', live3d_sub_type: '' });
+    h.context.fetch = async url => ({ ok: true, json: async () => url === '/api/characters'
+        ? {'猫娘':{ A:{model_type:'mmd',mmd:'/static/mmd/A/A.pmx'}, B:{model_type:'mmd',mmd:'/static/mmd/B/B.pmx'} }}
+        : { success: true, settings: {} } });
+    const manager = {
+        scene: {}, renderer: {}, applySettings() {}, async loadModel(url, options) {
+            owners.push(options.ownsLoad);
+            return this.currentModel = { url, mesh: {} };
+        },
+        dispose() { this.currentModel = null; }, async waitForRenderFrame() {}
+    };
+    w.mmdModuleLoaded = true;
+    w._waitForMMDModules = async () => {};
+    w.initMMDModel = async () => (w.mmdManager = manager);
+    h.load('static/app/app-character.js');
+    assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision:83}), true);
+    assert.equal(w.appState._currentSwitchAttemptId, null);
+    assert.equal(owners[0](), true, 'committed A still owns its late texture callbacks');
+    assert.equal(await w.handleCatgirlSwitch('B', 'A', {switchRevision:84}), true);
+    assert.equal(owners[0](), false, 'committed B replaced A');
+    assert.equal(owners[1](), true);
+});

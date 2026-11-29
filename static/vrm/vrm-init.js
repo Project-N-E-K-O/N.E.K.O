@@ -160,22 +160,13 @@ async function fetchVRMConfig() {
 }
 
 window._vrmConvertPath = function (modelPath, options = {}) {
-    const defaultPath = options.defaultPath || '/static/vrm/sister1.0.vrm';
-
-    // 验证输入路径的有效性
-    if (!modelPath ||
-        modelPath === 'undefined' ||
-        modelPath === 'null' ||
-        (typeof modelPath === 'string' && (modelPath.trim() === '' || modelPath.includes('undefined')))) {
-        console.warn('[VRM Path] 路径无效，使用默认路径:', modelPath);
-        return defaultPath;
-    }
-
-    // 确保 modelPath 是字符串
-    if (typeof modelPath !== 'string') {
-        console.warn('[VRM Path] 路径不是字符串，使用默认路径:', modelPath);
-        return defaultPath;
-    }
+    const defaultPath = options.defaultPath ?? '/static/vrm/sister1.0.vrm';
+    if (typeof modelPath !== 'string') return defaultPath;
+    modelPath = modelPath.trim();
+    if (!modelPath || /^(?:undefined|null)$/i.test(modelPath)) return defaultPath;
+    // Preserve valid HTTPS paths and query strings before legacy placeholder/path checks.
+    if (/^https?:\/\//i.test(modelPath)) return modelPath;
+    if (modelPath.includes('undefined')) return defaultPath;
 
     // 如果路径已经是有效的站内相对路径，直接返回，避免不必要的回退到默认路径；使用 window.VRM_PATHS 动态获取前缀，而不是硬编码
     const getConfiguredPrefixes = () => {
@@ -223,10 +214,6 @@ window._vrmConvertPath = function (modelPath, options = {}) {
 
     const userVrmPath = window.VRM_PATHS.user_vrm || '/user_vrm';
     const staticVrmPath = window.VRM_PATHS.static_vrm || '/static/vrm';
-
-    if (/^https?:\/\//.test(modelUrl)) {
-        return modelUrl;
-    }
 
     // 处理 Windows 绝对路径（驱动器字母模式，如 C:\ 或 C:/）
     const windowsPathPattern = /^[A-Za-z]:[\\/]/;
@@ -285,6 +272,11 @@ window._vrmConvertPath = function (modelPath, options = {}) {
 
 // 直接赋值确保 _vrmConvertPath 的权威性，不会被已存在的 convertVRMModelPath 覆盖
 window.convertVRMModelPath = window._vrmConvertPath;
+
+function configuredVRMAssetPath() {
+    const path = window.vrmModel;
+    return window.convertVRMModelPath(path == null ? '' : String(path), { defaultPath: '' });
+}
 
 // 共享的路径处理工具函数（供 vrm-core.js 和 vrm-init.js 使用）
 window._vrmPathUtils = window._vrmPathUtils || {
@@ -456,10 +448,13 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
                 || (startupManager && window.vrmManager !== startupManager)
                 || (selectedRenderer !== undefined && selectedRenderer !== rendererType())) return false;
             if (sameRevisionPathRefresh) {
-                // A different accepted revision/attempt supersedes this path-only refresh.
-                if (window.lanlan_config?.switch_revision !== sameRevisionPathRefresh.revision
-                    || window.appState?._switchAttemptCounter !== sameRevisionPathRefresh.attempt) return false;
-                if (!loadStarted) return true;
+                // A failed switch advances the receipt watermark, not the committed owner.
+                const { attempt, manager, model, token } = sameRevisionPathRefresh;
+                if (window.appCharacter?.committedPageModelAttempt?.() !== attempt) return false;
+                if (!loadStarted) {
+                    return window.vrmManager === manager && manager.currentModel === model
+                        && manager._activeLoadToken === token;
+                }
             }
             if (loadStarted) return startupManager._activeLoadToken === loadToken;
             // A saved-path retry is still the same startup until its next load
@@ -494,17 +489,17 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
             await window.pageConfigReady;
         }
         const resolvedStartupName = window.lanlan_config?.lanlan_name || '';
-        const mounted = window.vrmManager?.currentModel;
+        const mountedManager = window.vrmManager;
+        const mounted = mountedManager?.currentModel;
         const revision = window.lanlan_config?.switch_revision;
-        const configuredPath = window.vrmModel;
-        if (rendererType() === 'vrm' && mounted?.url && typeof configuredPath === 'string'
-            && configuredPath.trim() && !['undefined', 'null'].includes(configuredPath)
+        const url = configuredVRMAssetPath();
+        if (rendererType() === 'vrm' && mounted?.url && url
             && window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision)) {
-            const url = window.convertVRMModelPath(configuredPath);
             const escaped = /^\/(?:user_vrm|static\/vrm|workshop)\//.test(url)
                 ? url.split('/').map(encodeURIComponent).join('/') : url;
-            if (mounted.url !== url && mounted.url !== escaped) {
-                sameRevisionPathRefresh = { revision, attempt: window.appState?._switchAttemptCounter };
+            const attempt = window.appCharacter?.committedPageModelAttempt?.();
+            if (attempt != null && mounted.url !== url && mounted.url !== escaped) {
+                sameRevisionPathRefresh = { attempt, manager: mountedManager, model: mounted, token: mountedManager._activeLoadToken };
                 startupName ||= resolvedStartupName;
             }
         }
@@ -604,38 +599,8 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
             }
             return true;
         };
-        let targetModelPath = null;
-        if (window.vrmModel !== undefined && window.vrmModel !== null) {
-            const rawValue = window.vrmModel;
-            if (typeof rawValue === 'string') {
-                const trimmed = rawValue.trim();
-                // 检查是否是无效的字符串值（包括 "undefined"、"null"、空字符串、包含 "undefined" 的字符串）
-                if (trimmed !== '' &&
-                    trimmed !== 'undefined' &&
-                    trimmed !== 'null' &&
-                    !trimmed.includes('undefined') &&
-                    !trimmed.includes('null')) {
-                    targetModelPath = trimmed;
-                }
-            } else {
-                // 非字符串类型，转换为字符串后也要验证
-                const strValue = String(rawValue);
-                if (strValue !== 'undefined' && strValue !== 'null' && !strValue.includes('undefined')) {
-                    targetModelPath = strValue;
-                }
-            }
-        }
-
-        // 如果未指定路径或路径无效，使用默认模型保底
-        // 额外检查：确保 targetModelPath 不是字符串 "undefined" 或包含 "undefined"
-        if (!targetModelPath ||
-            (typeof targetModelPath === 'string' && (
-                targetModelPath === 'undefined' ||
-                targetModelPath === 'null' ||
-                targetModelPath.includes('undefined') ||
-                targetModelPath.includes('null') ||
-                targetModelPath.trim() === ''
-            ))) {
+        let targetModelPath = configuredVRMAssetPath();
+        if (!targetModelPath) {
             const failedBoot = window.__nekoPageModelConfigFailed;
             if (failedBoot?.name && failedBoot.name === startupName) {
                 // The page bootstrap exhausted its authoritative config reads.
@@ -720,7 +685,7 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         await startupManager.initThreeJS('vrm-canvas', 'vrm-container', lightingConfig);
         const deadline = Date.now() + 46000;
         if (!await ownsStartupAfterSwitchSettlement(deadline)) return;
-        const modelUrl = window.convertVRMModelPath(targetModelPath);
+        const modelUrl = targetModelPath;
 
         // A switch can start between the async check and this turn. Do not
         // steal its load token; resume the still-current cold boot on rollback.

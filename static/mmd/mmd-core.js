@@ -474,10 +474,11 @@ class MMDCore {
         // 必须在首个 await 之前确定：旧实现在模块导入 await 之后才读当前值，悬挂期间
         // 若有新调用进入会误拿新调用的 token，使下方的取代检查失效（幽灵模型叠加）。
         const loadToken = managerLoadToken !== null ? managerLoadToken : this.manager._activeLoadToken;
+        const ownsLoad = () => this.manager.isLoadCurrent(loadToken, options);
 
         // 已被更新的加载取代（如失败回退路径迟到）：在触碰 currentModel 之前退出，
         // 避免把新调用刚装好的模型 _clearModel 掉
-        if (this.manager._activeLoadToken !== loadToken) {
+        if (!ownsLoad()) {
             console.log('[MMD Core] 模型加载已被取代（进入时），跳过');
             return null;
         }
@@ -488,7 +489,7 @@ class MMDCore {
         }
 
         // 模块导入悬挂期间同样可能被取代：同上，先于 _clearModel 检查
-        if (this.manager._activeLoadToken !== loadToken) {
+        if (!ownsLoad()) {
             console.log('[MMD Core] 模型加载已被取代（模块导入后），跳过');
             return null;
         }
@@ -509,6 +510,7 @@ class MMDCore {
         this._pendingMmd = null;
         loadManager.onLoad = () => {
             loadManager._allResourcesLoaded = true;
+            if (!ownsLoad()) return;
             console.log('[MMD Core] 所有资源加载完成，检查纹理状态');
             const mmd = this._pendingMmd || this.manager.currentModel;
             if (mmd) {
@@ -535,10 +537,11 @@ class MMDCore {
                 loader.load(
                     MMDCore.toRequestUrl(modelUrl),
                     (mmd) => {
-                        this._pendingMmd = mmd;
+                        if (ownsLoad()) this._pendingMmd = mmd;
                         resolve(mmd);
                     },
                     (progress) => {
+                        if (!ownsLoad()) return;
                         this._updateLoadingOverlay(
                             loadingSessionId,
                             'model',
@@ -553,7 +556,7 @@ class MMDCore {
             });
 
             // 异步竞态检查：如果在加载期间又触发了新的加载，丢弃此结果
-            if (this.manager._activeLoadToken !== loadToken) {
+            if (!ownsLoad()) {
                 console.log('[MMD Core] 模型加载已被取代，丢弃旧模型');
                 // 释放已加载但不需要的模型资源
                 if (mmd.mesh) {
@@ -588,6 +591,7 @@ class MMDCore {
             if (this.manager.enablePhysics) {
                 this._updateLoadingOverlay(loadingSessionId, 'physics');
                 await this._initPhysics(mmd, loadingSessionId);
+                if (!ownsLoad()) return null;
                 // 如果有存储的物理强度设置，应用到刚初始化的物理引擎
                 const strength = this.manager.physicsStrength;
                 if (strength !== 1.0 && mmd.physics && typeof mmd.physics.setGravity === 'function') {

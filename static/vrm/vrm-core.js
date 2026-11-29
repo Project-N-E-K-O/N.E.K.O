@@ -782,7 +782,8 @@ class VRMCore {
         if (!modelUrl || 
             modelUrl === 'undefined' || 
             modelUrl === 'null' || 
-            (typeof modelUrl === 'string' && (modelUrl.trim() === '' || modelUrl.includes('undefined')))) {
+            (typeof modelUrl === 'string' && (modelUrl.trim() === ''
+                || (!/^https?:\/\//i.test(modelUrl) && modelUrl.includes('undefined'))))) {
             console.error('[VRM Core] 模型路径无效:', modelUrl, '类型:', typeof modelUrl);
             const errorMsg = window.t ? window.t('vrm.error.invalidModelPath', { path: modelUrl, defaultValue: `VRM 模型路径无效: ${modelUrl}` }) : `VRM 模型路径无效: ${modelUrl}`;
             throw new Error(errorMsg);
