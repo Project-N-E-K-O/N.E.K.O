@@ -2658,3 +2658,35 @@ async def test_aborted_native_confirmation_releases_source_without_terminal_upda
     assert decision["outcome"]["optionId"] == "reject-once"
     assert calls == ([("finish", "cancelled")] if already_stopped else [("finish", "completed"), ("release", None)])
     assert not session.finished_sources
+
+
+def test_first_message_distinguishes_raw_and_encoded_boundary_instructions(tmp_path: Path) -> None:
+    from types import SimpleNamespace
+
+    from config.prompts import prompts_nekopower as prompt_texts
+    from nekopower.runtime.prompt import escape_system_prompt_boundary
+
+    boundary = prompt_texts.SYSTEM_PROMPT_DYNAMIC_BOUNDARY
+    runtime = DshRuntime(Recorder(), None, launch=lambda: pytest.fail("unexpected launch"))
+
+    raw_text = f"Keep \\{boundary} and {boundary} verbatim."
+    raw_session = SimpleNamespace(
+        spec=make_spec(tmp_path, instructions=raw_text, instructions_encoded=False),
+        subagents=False,
+    )
+    assert raw_text in runtime._first_message(raw_session, "do work")
+
+    preset_text = f"Preset \\{boundary} and {boundary}."
+    space_text = f"Space {boundary}."
+    encoded_instructions = (
+        f"{escape_system_prompt_boundary(preset_text)}"
+        f"\n\n{boundary}\n\n"
+        f"{escape_system_prompt_boundary(space_text)}"
+    )
+    encoded_session = SimpleNamespace(
+        spec=make_spec(tmp_path, instructions=encoded_instructions, instructions_encoded=True),
+        subagents=False,
+    )
+    first_encoded = runtime._first_message(encoded_session, "do work")
+    assert f"{preset_text}\n\n{space_text}" in first_encoded
+    assert boundary not in first_encoded.replace(preset_text, "").replace(space_text, "")

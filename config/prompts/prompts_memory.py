@@ -2126,7 +2126,7 @@ def get_fact_extraction_group_source_addendum(lang: str = "zh") -> str:
 # Batch extraction for /scoped_history segments: one LLM call processes multiple speakers'
 # message segments, returning one object per segment: {"segment":n,"facts":[...]}.
 # Structured segment ownership, rather than per-fact segment numbers, provides two guarantees
-# enforced by memory/facts.py::extract_facts_batch:
+# enforced by memory/facts/extraction.py::extract_facts_batch:
 #   1. Nonempty facts always have ownership from enclosing segment objects;
 #      omitted per-fact fields cannot silently erase someone's content.
 #   2. Explicit coverage: absent output segments mean failed extraction requiring retry,
@@ -5951,6 +5951,19 @@ def get_memory_recall_rerank_prompt(lang: str = "zh") -> str:
 
 
 memory_recall_rerank_prompt = MEMORY_RECALL_RERANK_PROMPT["zh"]
+
+
+# The same rerank as decision questions on a native decision model (owner
+# decision D18): the new facts as the state, the candidates 16 to a question.
+# English for every language (D9).
+RECALL_DECISION_STATE_HEADER = "New facts just extracted from the recent conversation:\n"
+RECALL_DECISION_GROUP_INSTRUCTIONS = (
+    "Among these memories, which one does a new fact bear on most directly: it confirms, "
+    "contradicts, corrects, outdates or adds detail to it? The user, the AI character and other "
+    "people are different subjects; sharing a keyword is not enough. Pick none if none of these "
+    "is affected."
+)
+RECALL_DECISION_NONE = "none of these memories is affected by the new facts"
 
 
 # =====================================================================

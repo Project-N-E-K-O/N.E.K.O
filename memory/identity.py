@@ -49,7 +49,7 @@ starts *actively manufacturing* wrong merges.
 ``account_id`` IS ``stable_speaker_id`` OUTPUT, BYTE FOR BYTE. Never fold case,
 never add a reserved-platform blacklist, never splice a channel into it. Three
 SHA256 ledgers bake it in (``trust_event_id`` third arg, ``signal_identity``
-source_id, the plugin's activity id), and ``memory/facts.py``'s
+source_id, the plugin's activity id), and ``memory/facts/write_pipeline.py``'s
 ``_reconcile_existing_provenance`` turns any byte change into a permanent
 ``speaker_provenance_mixed`` stamp on the historical row — an absorbing state
 with no clearing path anywhere in the repo, which also permanently retires that

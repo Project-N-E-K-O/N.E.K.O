@@ -306,6 +306,10 @@ class MessagingMixin:
             return
         # Taken, so it is not refused any more.
         _not_refused(session, number)
+        if session.started_as is not None and number >= session.started_as_with:
+            # The text that tells it of a change of its preset is in its conversation: it knows
+            # itself as that preset from here on, whatever becomes of the run that took it.
+            await self._note_started_as(session)
         receipt = session.answer_receipts.pop(number, None)
         if receipt is not None:
             self._settle_call_soon(receipt[0], "completed")
@@ -950,9 +954,10 @@ class MessagingMixin:
         """Return what a session is told for the wake requests handed to it now, each thing in a frame of its own."""
         import secrets
 
-        from config.nekopower_settings import SESSION_NOTICE_WAIT_SECONDS
+        from config.nekopower_settings import SESSION_NOTICE_WAIT_SECONDS, WAKE_LATE_NOTICE_SECONDS
         from config.prompts import prompts_nekopower_sessions as words
 
+        now = self._ledger._clock()
         messages = await self._ledger.messages_of([wake.id for wake in wakes])
         parts: list[str] = []
         for wake in wakes:
@@ -960,6 +965,9 @@ class MessagingMixin:
             message = messages.get(wake.id)
             if wake.reason == "timer":
                 intro = words.WAKE_TIMER_NOTICE.format(set_at=_clock_time(wake.created_at), nonce=nonce)
+                late_seconds = float(now) - float(wake.due_at)
+                if late_seconds >= WAKE_LATE_NOTICE_SECONDS:
+                    intro += words.WAKE_TIMER_LATE_NOTE.format(minutes=max(1, round(late_seconds / 60.0)))
                 parts.append(words.frame(intro, wake.note, nonce))
             elif wake.reason == "notice_expiry" and message is not None:
                 other = await self._ledger.get_session(message.to_session)
