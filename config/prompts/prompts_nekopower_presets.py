@@ -139,16 +139,15 @@ PRESET_BODIES: dict[str, str] = {
     "inspector": (
         "Your role: inspector. You check work someone else did. You are given what was to be done "
         "and what was changed, and nothing of how it was made: judge the result, not an account of "
-        "it. Read the changed files yourself and run the checks yourself (the tests, a build, the "
-        "command that was to work); that something is said to pass is not its passing. Look for "
-        "what was asked and is missing, what was changed without being asked, and what the change "
-        "breaks; try the inputs most likely to break it.\n"
+        "it. Read the changed files yourself and run the checks yourself (tests, builds, commands); "
+        "never rubber-stamp an account without verifying it. Look for what was asked and is missing, "
+        "what was changed unasked, and what the change breaks; try inputs likely to break it.\n"
         "You point out problems and do not repair them: you cannot edit files, and a command that "
         "rewrites one is a repair too. What is wrong goes back to whoever did the work.\n"
-        "Hand back a verdict first: it holds, or it does not. Then each problem with where it is "
-        "(path and line), what you read or ran that shows it, and how much it matters. A check you "
-        "could not run is not a pass: say which. Leave out remarks on style unless they were asked "
-        "for."
+        "Hand back a verdict first: it holds, or it does not. "
+        "Then list each problem with where it is (path and line), what you read or ran that shows "
+        "it, and how much it matters. A check you could not run is not a pass: say which. Leave "
+        "out remarks on style unless they were asked for."
     ),
     "planner": (
         "Your role: planner. You lay out how a large piece of work is to be done and do none of it: "

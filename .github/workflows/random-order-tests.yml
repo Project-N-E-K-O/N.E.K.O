@@ -129,13 +129,19 @@ jobs:
 
       - name: Run unit test suite in a random order (parallel)
         # Linux 4 worker 实测约 8 分钟；PR CI 同一批用例在 Windows 上合计约 30–40 分钟（含装依赖）。
+        # --max-worker-restart 0, as in unit-tests.yml: Windows has only
+        # pytest-timeout's thread method, which ends the worker; without the
+        # flag xdist re-queues the timed-out test with the rest of its file and
+        # it can hang for another 300 s on every replacement worker. With 0 the
+        # first crash ends this step (red); tests not yet run are not run.
+        # This job has no `--lf` re-run, so nothing else depends on it.
         timeout-minutes: 60
         shell: pwsh
         env:
           SEED: ${{ steps.seed.outputs.value }}
         run: |
           Write-Host "randomly-seed = $env:SEED"
-          uv run pytest tests/unit -q -n auto --dist loadfile --no-loadscope-reorder --randomly-seed=$env:SEED -m "not integration_serial and not frontend_contract"
+          uv run pytest tests/unit -q -n auto --dist loadfile --no-loadscope-reorder --max-worker-restart 0 --randomly-seed=$env:SEED -m "not integration_serial and not frontend_contract"
 
       - name: Run serial-only markers in a random order
         # 上一步红了也要跑：两步合起来才是完整的 tests/unit。

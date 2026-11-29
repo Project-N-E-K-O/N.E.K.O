@@ -586,8 +586,40 @@ async def test_an_approved_request_covers_the_next_call_while_nothing_has_change
 
     await _call(world, grant, CALL_TOOL, _enable("browser"))
 
-    # The baseline of what follows: the loan is there when nothing changed under the question.
-    assert world.permissions.run_grants(grant.commission_id)
+    # The baseline of what follows: browser turn-on grants a commission-wide session loan.
+    assert world.permissions.session_grants(grant.commission_id)
+
+
+async def test_enabling_browser_covers_followup_runs_and_children_until_commission_ends(world):
+    world.permissions.set_asker(asker := Asker("once"))
+    await world.permission_store.set_mode("browser", "first_ask")
+    lead = await _commission(world)
+    child = await _commission(world, title="subtask", parent_id=lead.id, name="agent-1", source="task_agent")
+    isolated = await _commission(world, title="isolated", parent_id=lead.id, name="agent-2", source="task_agent")
+    lead_grant = _grant(world, lead, images=True, loaded=())
+    child_grant = _grant(world, child, images=True, loaded=())
+    isolated_grant = _grant(world, isolated, images=True, loaded=())
+
+    enabled = await _call(world, lead_grant, CALL_TOOL, _enable("browser"))
+    assert enabled["isError"] is False
+    # Survives end_run on the same commission and covers a sibling/child in the sharing team.
+    world.permissions.end_run(lead.id)
+    after_run = await _call(
+        world, lead_grant, CALL_TOOL, {"name": "browser_navigate_page", "arguments": {"url": "https://a.example"}}
+    )
+    from_child = await _call(
+        world, child_grant, CALL_TOOL, {"name": "browser_navigate_page", "arguments": {"url": "https://b.example"}}
+    )
+    assert after_run["isError"] is False and from_child["isError"] is False
+    assert [ask.category for _cid, ask in asker.asked] == ["enable_browser"]
+
+    # External input isolates that branch so it still asks for browser permission on its own.
+    world.permissions.received_external_input(isolated.id)
+    from_isolated = await _call(
+        world, isolated_grant, CALL_TOOL, {"name": "browser_navigate_page", "arguments": {"url": "https://c.example"}}
+    )
+    assert from_isolated["isError"] is False
+    assert [ask.category for _cid, ask in asker.asked] == ["enable_browser", "browser"]
 
 
 async def test_text_another_session_adds_while_the_switch_is_turned_on_ends_what_the_answer_covers(world):
@@ -601,7 +633,9 @@ async def test_text_another_session_adds_while_the_switch_is_turned_on_ends_what
     world.enabler.during_enable = text_arrives
 
     enabled = await _call(world, grant, CALL_TOOL, _enable("browser"))
-    covered_after_enabling = world.permissions.run_grants(grant.commission_id)
+    covered_after_enabling = world.permissions.run_grants(grant.commission_id) | world.permissions.session_grants(
+        grant.commission_id
+    )
     used = await _call(world, grant, CALL_TOOL, {"name": "browser_navigate_page", "arguments": {"url": "https://a.example"}})
 
     # The switch is on (written by this call, and left as it is), but the old yes is no ground for telling the
@@ -625,7 +659,7 @@ async def test_text_added_between_the_answer_ahead_of_the_call_and_the_call_turn
 
     assert answer["isError"] is True and _text(answer) == _APPROVAL_STALE
     assert world.enabler.enable_calls == [] and len(asker.asked) == 1
-    assert not world.permissions.run_grants(grant.commission_id)
+    assert not world.permissions.run_grants(grant.commission_id) and not world.permissions.session_grants(grant.commission_id)
     assert len(_denied_events(await world.ledger.events(grant.commission_id), "host:enable:browser")) == 1
 
 
@@ -638,7 +672,7 @@ async def test_a_setting_tightened_and_put_back_while_the_user_was_asked_turns_n
 
     assert answer["isError"] is True and _text(answer) == _APPROVAL_STALE
     assert world.enabler.enable_calls == [] and len(asker.asked) == 1
-    assert not world.permissions.run_grants(grant.commission_id)
+    assert not world.permissions.run_grants(grant.commission_id) and not world.permissions.session_grants(grant.commission_id)
 
 
 async def test_a_setting_tightened_and_put_back_while_the_switch_is_turned_on_covers_no_call(world):
@@ -653,7 +687,9 @@ async def test_a_setting_tightened_and_put_back_while_the_switch_is_turned_on_co
     world.enabler.during_enable = tightened_then_restored
 
     enabled = await _call(world, grant, CALL_TOOL, _enable("browser"))
-    covered_after_enabling = world.permissions.run_grants(grant.commission_id)
+    covered_after_enabling = world.permissions.run_grants(grant.commission_id) | world.permissions.session_grants(
+        grant.commission_id
+    )
     used = await _call(world, grant, CALL_TOOL, {"name": "browser_navigate_page", "arguments": {"url": "https://a.example"}})
 
     assert enabled["isError"] is True and _text(enabled) == _approval_stale_switched_on("browser")
@@ -678,7 +714,7 @@ async def test_a_setting_turned_to_deny_while_the_switch_is_turned_on_is_told_as
 
     assert enabled["isError"] is True and _text(enabled) == DENIED_BY_SETTINGS
     assert world.provider.switched_off.isdisjoint(BROWSER_TOOLS)
-    assert not world.permissions.run_grants(grant.commission_id)
+    assert not world.permissions.run_grants(grant.commission_id) and not world.permissions.session_grants(grant.commission_id)
     assert "capability_enabled" not in await _event_types(world, grant.commission_id)
     [denied] = _denied_events(await world.ledger.events(grant.commission_id), "host:enable:browser")
     assert denied.payload["reason"] == DENIED_BY_SETTINGS and denied.payload["switched_on"] is True
@@ -722,10 +758,11 @@ async def test_a_setting_tightened_and_put_back_while_the_lineage_is_read_grants
     granted = await world.permissions.grant_run(grant.commission_id, "browser", scope=scope)
 
     assert asked and granted is False
-    assert not world.permissions.run_grants(grant.commission_id)
+    assert not world.permissions.run_grants(grant.commission_id) and not world.permissions.session_grants(grant.commission_id)
     # Without the tightening in between it is granted.
     world.permissions.set_parent_lookup(None)
     assert await world.permissions.grant_run(grant.commission_id, "browser", scope=scope) is True
+    assert world.permissions.session_grants(grant.commission_id) == {("browser", None)}
 
 
 async def test_an_answer_that_no_longer_stands_grants_no_loan_when_the_caller_says_so(world):
@@ -736,7 +773,7 @@ async def test_an_answer_that_no_longer_stands_grants_no_loan_when_the_caller_sa
         grant.commission_id, "browser", scope=GrantScope(KIND_BUILTIN, "browser"), still_valid=lambda: False
     )
 
-    assert granted is False and not world.permissions.run_grants(grant.commission_id)
+    assert granted is False and not world.permissions.run_grants(grant.commission_id) and not world.permissions.session_grants(grant.commission_id)
 
 
 async def test_a_refusal_ruled_on_ahead_by_the_settings_is_recorded_once(world):
@@ -882,7 +919,11 @@ async def test_text_added_while_the_registry_is_read_after_the_answer_turns_noth
     answer = await _call(world, grant, CALL_TOOL, _enable("browser"))
 
     assert answer["isError"] is True and _text(answer) == _APPROVAL_STALE
-    assert world.enabler.enable_calls == [] and not world.permissions.run_grants(grant.commission_id)
+    assert (
+        world.enabler.enable_calls == []
+        and not world.permissions.run_grants(grant.commission_id)
+        and not world.permissions.session_grants(grant.commission_id)
+    )
 
 
 async def test_text_added_while_the_computer_is_checked_turns_nothing_on(world):
@@ -901,7 +942,7 @@ async def test_text_added_while_the_computer_is_checked_turns_nothing_on(world):
 
     assert answer["isError"] is True and _text(answer) == _APPROVAL_STALE
     assert world.provider.switched_off == set(BUILTIN_NAMES) and len(asker.asked) == 1
-    assert not world.permissions.run_grants(grant.commission_id)
+    assert not world.permissions.run_grants(grant.commission_id) and not world.permissions.session_grants(grant.commission_id)
     events = await world.ledger.events(grant.commission_id)
     assert "capability_enabled" not in [event.type for event in events]
     assert len(_denied_events(events, "host:enable:browser")) == 1
@@ -922,7 +963,7 @@ async def test_a_setting_tightened_and_put_back_while_the_computer_is_checked_tu
 
     assert answer["isError"] is True and _text(answer) == _APPROVAL_STALE
     assert world.provider.switched_off == set(BUILTIN_NAMES)
-    assert not world.permissions.run_grants(grant.commission_id)
+    assert not world.permissions.run_grants(grant.commission_id) and not world.permissions.session_grants(grant.commission_id)
     events = await world.ledger.events(grant.commission_id)
     assert "capability_enabled" not in [event.type for event in events]
 
@@ -957,7 +998,7 @@ async def test_a_setting_turned_to_deny_while_the_computer_is_checked_is_told_as
 
     assert answer["isError"] is True and _text(answer) == DENIED_BY_SETTINGS
     assert world.provider.switched_off == set(BUILTIN_NAMES)
-    assert not world.permissions.run_grants(grant.commission_id)
+    assert not world.permissions.run_grants(grant.commission_id) and not world.permissions.session_grants(grant.commission_id)
 
 
 async def test_plugins_that_failed_for_good_with_the_switch_on_are_told_as_not_turned_on(world):

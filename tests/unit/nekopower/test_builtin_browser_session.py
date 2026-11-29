@@ -3855,8 +3855,9 @@ async def test_what_was_open_is_left_alone_where_the_whole_browser_is_not_kept_f
     sent = world.browser.mark()
     await theirs.start()
     assert world.browser.detached_from == [] and world.browser.closed_targets == []
-    # Nor is it asked what it is: theirs is never closed, window or not.
-    assert world.browser.of("Browser.getVersion", sent) == []
+    # Attached browsers are still asked once whether they are headless so ``has_open_window`` fails closed on headless ones.
+    assert len(world.browser.of("Browser.getVersion", sent)) == 1
+    assert theirs.has_open_window is True
 
 
 async def test_one_of_what_was_open_that_is_gone_by_then_does_not_keep_the_others_from_being_asked(
@@ -4418,9 +4419,10 @@ async def test_a_browser_found_running_that_does_not_say_what_it_is_counts_as_ha
         told = {"product": "HeadlessChrome/156.0.0.0", "userAgent": 7} if answer == "not text" else {"product": "Chrome/156.0.0.0"}
         world.browser._do_Browser_getVersion = lambda command, target: told  # type: ignore[method-assign]
     await session.start()
-    # A window taken from the user is the worse mistake of the two.
+    # A window taken from the user is the worse mistake of the two, while auto-reuse fails closed when unknown.
     assert session._browser is not None and session._browser.headless is None
     assert session.shows_a_window is True
+    assert session.has_open_window is False
 
 
 async def test_a_browser_started_without_a_window_is_known_to_have_none(

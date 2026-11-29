@@ -618,6 +618,9 @@ class BrowserSession:
         # looked up yet: until then, none being known does not mean that
         # there is none.
         self._tabs_known = False
+        # True once ``start`` has finished setting up the current connection
+        # (including headless detection and own-port blocking).
+        self._ready = False
         # The process the browser's windows belong to, as the browser tells
         # it, asked once per connection.
         self._window_pid: int | None = None
@@ -836,7 +839,7 @@ class BrowserSession:
                 self._prune_tab_state()
             self._tabs_known = True
             had_a_window = bool(self._tabs)
-            if was_running and browser.owned:
+            if browser.headless is None:
                 await self._ask_whether_headless(connection, browser)
             if self._blocked_everywhere:
                 # One that was started just now, too: what it opens of its
@@ -862,6 +865,7 @@ class BrowserSession:
                 await self._open_blank_page()
             if self._selected is None and self._pages:
                 self._selected = next(iter(self._pages))
+            self._ready = True
         except (CdpError, CdpClosed, CdpTimeout) as exc:
             if connection.closed and self.closed_by_user:
                 # It went while it was being set up, and with the connection
@@ -1432,6 +1436,7 @@ class BrowserSession:
         self._closing_targets.clear()
         self._tabs.clear()
         self._tabs_known = False
+        self._ready = False
         self._not_kept.clear()
         self._handles.clear()
         self._handles_by_owner.clear()
@@ -1457,6 +1462,7 @@ class BrowserSession:
             self._closed_by_user_noted = True
         self._unwanted = True
         self._unwanted_said += 1
+        self._ready = False
 
     @property
     def shows_a_window(self) -> bool:
@@ -1486,6 +1492,29 @@ class BrowserSession:
             and self.connected
             and bool(self._tabs)
             and not self._unwanted
+        )
+
+    @property
+    def has_open_window(self) -> bool:
+        """Whether a browser window known to be visible is open or attached and ready to reuse.
+
+        True for an owned windowed browser or an attached user browser whose
+        setup completed, that is known not to be headless (``headless is False``),
+        whose debugging connection is still up with at least one tab open, and
+        that nobody has marked to be closed. False before a browser has been
+        started or attached, for a headless browser or one whose visibility
+        could not be determined, after the user closed every window, or once
+        closing has begun.
+        """
+        browser = self._browser
+        return (
+            self._ready
+            and browser is not None
+            and browser.headless is False
+            and self.connected
+            and bool(self._tabs)
+            and not self._unwanted
+            and not self.closed_by_user
         )
 
     @property

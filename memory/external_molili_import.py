@@ -17,7 +17,7 @@
 
 Same contract as ``memory.external_markdown_import``: the archive is *data*.
 Nothing in it is executed, no LLM runs here, and the mapping is deterministic
-and reviewable. The caller (``main_routers/memory_router.py``) feeds the
+and reviewable. The caller (``main_routers/memory_router/import_legacy.py``) feeds the
 produced candidates into the shared preview/commit pipeline, with
 ``source_format="molili"``.
 

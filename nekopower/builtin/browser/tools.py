@@ -47,7 +47,12 @@ from typing import Any
 from nekopower.builtin.browser.cdp import CdpClosed, CdpError, CdpTimeout
 from nekopower.builtin.browser.session import BrowserError, BrowserSession, Page, bounded
 from nekopower.builtin.browser.snapshot import Snapshot, format_lines
-from nekopower.host.capabilities import BuiltinImage, BuiltinOutcome
+from nekopower.host.capabilities import (
+    BROWSER_CLOSED_BY_USER,
+    BROWSER_NO_LONGER_OPEN,
+    BuiltinImage,
+    BuiltinOutcome,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -96,10 +101,8 @@ MAX_TIMEOUT_SECONDS = 120.0
 # pointer moved over the element): what stopped it follows in the same
 # answer, the dialog with its text or that the page has closed.
 # What a call is told that would open a browser the user has closed.
-CLOSED_BY_USER = (
-    "The browser was closed by the user. Nothing was done. Call the tool again when you still need the browser: "
-    "the user is then asked whether it may be opened again."
-)
+CLOSED_BY_USER = BROWSER_CLOSED_BY_USER
+NO_LONGER_OPEN = BROWSER_NO_LONGER_OPEN
 _STOPPED_TAKING_INPUT = "the page stopped taking input (it opened a dialog, or closed)"
 _NOT_PRESSED = f"was NOT pressed: {_STOPPED_TAKING_INPUT} before the key could be sent."
 _NOT_COMPLETED = f"was NOT completed: {_STOPPED_TAKING_INPUT} before the button was pressed and released."
@@ -218,10 +221,18 @@ class BrowserTools:
         *,
         refused: Callable[[], str | None] | None = None,
         reopen_agreement: int | None = None,
+        require_open: bool = False,
         owner: str | None = None,
     ) -> BuiltinOutcome:
         """Carry out one call and return its answer; failures come back as text for the model.
 
+        ``refused`` is asked once the call's turn has come and returns why
+        it is not to be carried out after all, or None. ``reopen_agreement``
+        is the user's agreement to this call opening a browser they closed
+        (``reopen_agreed``); without it such a browser stays closed.
+        ``require_open`` is set when permission was granted only to reuse an
+        already-open visible browser window: if no such window is open when
+        the call's turn comes, it does not start or attach a browser.
         Calls with the same ``owner`` run sequentially; calls with different
         ``owner`` values run concurrently on isolated tabs.
         """
@@ -240,6 +251,8 @@ class BrowserTools:
                             # came without their agreement (the browser was closed after
                             # the host looked, or the agreement is another call's).
                             return BuiltinOutcome(False, CLOSED_BY_USER)
+                        if require_open and not self._session.has_open_window:
+                            return BuiltinOutcome(False, NO_LONGER_OPEN)
                         try:
                             await self._session.start()
                             if not (
@@ -332,6 +345,10 @@ class BrowserTools:
     def shows_a_window(self) -> bool:
         """Whether stopping the tasks leaves the browser as it is; see ``BrowserSession.shows_a_window``."""
         return self._session.shows_a_window
+
+    def has_open_window(self) -> bool:
+        """Whether a visible browser window is already open or attached; see ``BrowserSession.has_open_window``."""
+        return self._session.has_open_window
 
     # -- building answers --------------------------------------------------
 

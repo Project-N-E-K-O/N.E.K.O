@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/zh-CN'
 import modelApiMessages from '../model-api/zh-CN'
 import modelBindingsMessages from '../model-bindings/zh-CN'
 import marketFeedbackMessages from '../market-feedback/zh-CN'
@@ -9,7 +8,6 @@ import powerMessages from '../power/zh-CN'
  * 中文语言包
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: '展开侧边栏',
     dashboard: '仪表盘',
     plugins: '插件管理',
+    privacy: '隐私',
     metrics: '性能指标',
     logs: '日志',
     runs: '运行记录',
@@ -576,14 +575,17 @@ export default {
   },
   mirrorSource: {
     title: '镜像源',
-    description: '选择插件市场的插件包和插件工具（uv、Python）从 GitHub Release 下载时使用的连接方式。',
+    description: '选择插件市场的插件包和插件工具（uv、Python）从 GitHub Release 下载、以及插件依赖访问 PyPI 索引时使用的连接方式。',
     close: '关闭镜像源',
-    proxyOptional: 'GitHub Proxy（可选）',
+    sourceMode: '下载来源',
     direct: 'GitHub 直连',
+    modeDirect: '直连官方源（GitHub / PyPI）',
     auto: '自动选源与并发下载',
-    specified: '指定代理',
+    specified: '指定镜像',
     source: '镜像源',
     autoPending: '安装时按实际插件包选择线路；下载中会调整。',
+    githubSource: 'GitHub 代理',
+    pypiSource: 'PyPI 镜像（插件依赖）',
     resetHistory: '下次安装重新选源',
     resetSuccess: '已清除短期记录，下次安装将重新选源。',
     resetFailed: '无法清除短期下载记录。',

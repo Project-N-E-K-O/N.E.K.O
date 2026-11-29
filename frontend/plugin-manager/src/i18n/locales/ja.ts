@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/ja'
 import modelApiMessages from '../model-api/ja'
 import modelBindingsMessages from '../model-bindings/ja'
 import marketFeedbackMessages from '../market-feedback/ja'
@@ -9,7 +8,6 @@ import powerMessages from '../power/ja'
  * 日本語言語パック
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: 'サイドバーを展開',
     dashboard: 'ダッシュボード',
     plugins: 'プラグイン管理',
+    privacy: 'プライバシー',
     metrics: 'パフォーマンス',
     logs: 'ログ',
     runs: '実行履歴',
@@ -576,14 +575,17 @@ export default {
   },
   mirrorSource: {
     title: 'ミラーソース',
-    description: 'Plugin Market のパッケージとプラグインツール（uv、Python）を GitHub Release からダウンロードするときの接続方法を選択します。',
+    description: 'Plugin Market のパッケージとプラグインツール（uv、Python）を GitHub Release からダウンロードするとき、およびプラグインの依存関係で PyPI インデックスにアクセスするときの接続方法を選択します。',
     close: 'ミラーソースを閉じる',
-    proxyOptional: 'GitHub Proxy（任意）',
+    sourceMode: 'ダウンロード元',
     direct: 'GitHub 直結',
+    modeDirect: '公式に直結（GitHub / PyPI）',
     auto: '自動選択と並列ダウンロード',
-    specified: 'プロキシを指定',
+    specified: 'ミラーを指定',
     source: 'ミラーソース',
     autoPending: '実際のパッケージで経路を選択し、ダウンロード中も調整します。',
+    githubSource: 'GitHub プロキシ',
+    pypiSource: 'PyPI ミラー（プラグインの依存関係）',
     resetHistory: '次回のインストールで経路を再選択',
     resetSuccess: '履歴を消去しました。次回のインストールで経路を再選択します。',
     resetFailed: '最近の転送履歴を消去できませんでした。',

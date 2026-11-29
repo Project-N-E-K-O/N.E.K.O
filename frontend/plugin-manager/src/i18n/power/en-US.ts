@@ -255,6 +255,7 @@ const messages = {
         open_beside: 'NekoPower starts another familiar that can change files',
       },
       notes: {
+        browser: 'One approval covers the whole task (including follow-ups and its child familiars). On auto, an already-open visible window is reused without asking again; closing the browser asks before opening it again, and without a window each task asks.',
         plugin_entry: 'Each plugin has its own switch.',
         managed_delivery: 'Asked per recipient even when allowed.',
         other: 'Allowed without asking; can be set to ask every time or to deny.',

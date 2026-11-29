@@ -145,7 +145,9 @@ def test_nuitka_build_keeps_the_test_only_playwright_out_of_the_bundle(workflow:
 
 
 def test_launcher_does_not_look_for_a_browser_at_start() -> None:
-    source = (ROOT / "launcher_core" / "runtime.py").read_text(encoding="utf-8")
+    launcher_dir = ROOT / "launcher_core"
+    files = [launcher_dir / "runtime.py", *sorted(launcher_dir.glob("_runtime_*.py"))]
+    source = "\n".join(path.read_text(encoding="utf-8") for path in files)
     assert "playwright" not in source.lower()
 
 

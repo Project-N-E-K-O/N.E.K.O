@@ -834,7 +834,7 @@ dsh 的提示词和工具说明是拿任务基准调过的，我们没有基准�
 - 始终允许：写进权限文件，以后这一类不再问。
 - 仅本会话允许：由宿主核实根委托、提供方、操作和资源，涉及传递信息时还核对接收者与用途。相同范围由整件任务及其分支共用；同时发起也只挂一个问题。换接收者或扩大数据范围需要重新批准。同一使魔接下一件独立委托时重新借权。
 - 收到另一个会话的留言时，收件委托及其子委托在自己的分支重新借权。该分支重新获批后可内部共享；同一任务的其他分支继续沿用原有批准。自己定时唤醒时沿用原批准。
-- 本次允许：只放行这一次调用。键鼠和浏览器两类例外：放行到使魔这一轮跑完为止，因为它们的工具是一次点击、一次按键这样的小步，只批一次调用等于每点一下问一次。
+- 本次允许：只放行这一次调用。两类内置能力例外：键鼠放行到使魔这一轮跑完为止（它的工具是一次点击、一次按键这样的小步，只批一次调用等于每点一下问一次）；浏览器（`COMMISSION_SCOPED_CATEGORIES`）放行到整件委托结束（含续跑与同队子使魔），因此在「首次询问」下不再另列同义的「仅本会话允许」，在「每次都问」下批准后同一件委托内也不再重复询问（拒绝不会留下授权，后续调用仍会再问；手动关掉浏览器后的重开询问也照常再问）。默认 `auto` 模式下，浏览器仅在尚未打开或尚未接管可见窗口时问一次；窗口已经开着且连接保持时，新委托直接复用不再重问（不开窗口的无头模式没有可见窗口，仍按每件委托询问）。
 - 拒绝：只拒这一次，不改设置。
 
 选 `auto` 或省略设置时，内置和 dsh 对已按原规则判定为工作目录内的读写照常放行。dsh 插件带来的工具（dsh 通过 ACP 交来、驱动不认识的操作，归「其它」这一类）默认放行（owner 2026-11-21 定：「装时说清，用时不问」）：把关放在安装，装插件时明说它和 dsh 同进程、全权限、没有沙箱，用户确认才装；装好以后它的工具不再逐次询问。**安装时的这一步确认还没有做**（界面上没有安装入口，见 13.1 节）：现在只能用 dsh 的命令行装，没有这道把关，默认放行已经生效。「其它」这一类按「驱动认不出名字」来归，所以用户自己给 dsh 配的、不经能力网关的 MCP 服务的工具也在这一类里，同样默认放行；下表「每个 MCP 服务」那一行只管经网关登记的服务。用户可以把这一类改成「每次都问」（只提供本次允许或拒绝，宿主无法验证提供者，不能给更长的批准）或「禁止」。宿主只看得到工具的名字，分不清是哪个插件带来的：绕开工作台、用 dsh 命令行装的插件没有经过那道确认，它的工具同样放行。别的类别在 dsh 上没有单独设置时照旧每次询问。两个运行时均保留本身的拒绝决定。设置文件无法解析时仍拒绝执行。
@@ -852,7 +852,7 @@ MCP 服务没有单独设置时沿用整个 MCP 类别的设置。比如，类�
 | 工作目录外写文件 | 首次询问 |
 | 跑命令 | 首次询问 |
 | 键鼠 | 首次询问 |
-| 浏览器 | 首次询问 |
+| 浏览器 | 首次询问（批准一次覆盖整件委托；默认 `auto` 下打开或接管可见窗口时问一次，已开窗口复用不重问；手动关窗重开另问；无头模式按每件委托询问） |
 | 每个 MCP 服务（经网关登记的） | 首次询问 |
 | 插件入口 | 放行（插件各自已有开关） |
 | 通过可信适配端交付受限信息 | 接收方先具备资格，再按范围和目的地首次询问。可选仅本会话、本次或拒绝 |
@@ -1144,7 +1144,7 @@ Claude Code 和 dsh 也是这个形态：Claude Code 的键鼠、浏览器各是
 
 **权限**
 
-- 键鼠、浏览器两个类别的「本次允许」放行到使魔这一轮跑完为止（原来只放行一次调用，工具变小后等于只批一次点击）。只管问的那只使魔自己，它开的子使魔要另问。「每次都问」的设置下也是这样。
+- 键鼠的「本次允许」放行到使魔这一轮跑完为止，只管问的那只使魔自己，它开的子使魔要另问，「每次都问」下也是这样。浏览器的「本次允许」放行到整件委托结束（含续跑与同队子使魔），批准后在「首次询问」和「每次都问」下同一件委托内均不再重复询问（拒绝不留授权、手动关窗重开仍另问）；默认 `auto` 模式下已打开或已接管的可见浏览器窗口直接复用不重问，无头模式按每件委托询问。
 
 **图片**
 
@@ -3527,6 +3527,47 @@ owner 2026-11-28 定的「使魔的角色、职能和编制」四步里的第 1 
 - **dsh 里的受限预设只靠提示词和工具约束**（owner 2026-11-28 定，原话「dsh就只靠提示词和工具约束了」「新开的也进 dsh」）。收了工具的预设不再把会话强留在内置运行时：新开的照别的会话一样选运行时（装了 dsh、没选「只用内置」就进 dsh；子使魔跟着派它的会话），在 dsh 里开过的换成这种预设后也留在 dsh、对话照旧。它在 dsh 里靠两样约束：说给它听的话（角色说明，外加一句「dsh 自带的写文件、跑命令的工具还在，按这种预设不要用」：在 dsh 里每开一件委托都带一次，31 到 34 token，转职的那次并在告知里；不只说一次，是因为模板文件可能后来才改成受限的，dsh 又自己压缩对话），和宿主收得走的那部分工具（宿主给 dsh 的工具照预设收起，网关令牌照预设发只读）。**这不是硬的**：dsh 自带的写文件、跑命令工具宿主收不走。宿主仍照台账上的预设把它当只读的（不排「一次一只写」的队、不进工作副本、不问 `open_session`），它不听就可能和别的写者同时改文件；要硬的约束，用「只用内置」。项目的老大也一样（owner 2026-11-28 定，原话「老大也进 dsh」）：它在 dsh 里靠同一句话约束「不干活」，转交和组队用的是宿主给 dsh 的工具（`hand_over`、`start_team`），用假的 dsh 跑过转交，真的 dsh 里没有跑过。这两个工具开会改文件的使魔之前要问用户（`open_session`，默认先问），dsh 给一次工具调用不到一分钟、到点就判失败，所以在 dsh 里这一问挪到调用之前（和 web search 同一个办法，`profile.ASKED_HOST_TOOLS`、`TaskAgentManager._may_open`）：先把工具走到「要问什么」为止，什么都不建，问到的结果留给紧跟着的那一次调用，调用不再问第二遍。Greptile 指出，没挪之前用户 50 秒内没答，这次转交就失败。只有预设限了请求次数的会话仍只在内置运行时里开（dsh 里宿主数不了请求，上限会悄悄失效）。在 dsh 里的会话模型照 17.10 是使魔模型（dsh 的进程按使魔模型起）。
 - 用户模板的正文改了，仍照 17.7 的旧规矩（下一次压缩才进系统提示）；只有换成另一种预设才重拼。
 - 没做：自动转职（谁判断还没定）、使魔自己转职的工具（第 3 步）、角色层和使魔库（第 2 步）、等级（第 4 步）。
+
+### 17.20 落地说明（工作副本：远端默认分支起点、分支 / PR 交付、依赖链接与非 git 目录并行写）
+
+补齐 17.8 留下的四块缺口：远端默认分支起点（`RemoteDefaultBranch`）、分支提交与 PR 交付（`BranchCommit` / `PullRequest`）、被忽略依赖目录链接进工作副本，以及非 git 目录下的隔离副本并行写。纯本地实现在 `nekopower/host/_copy_trees.py`（目录链接、纯 Python 三方文本合并、非 git 副本元数据与原子回滚），主入口仍在 `nekopower/host/worktrees.py`，宿主与控制台接线在 `nekopower/host/tree_work.py`、`nekopower/host/service.py` 和 `app/agent_server/api_console.py`。不增加任何模型请求。
+
+**1. 远端默认分支起点（`RemoteDefaultBranch`）**
+
+- `Start` 新增子类 `RemoteDefaultBranch(remote="origin", branch=None, fetch=True)`；`WorktreeManager.remote_default_branch(...)` 可单独查询远端默认分支。
+- 发现顺序：`fetch=True` 时先 `git ls-remote --symref -- <remote> HEAD` 读 `ref: refs/heads/<branch>`（查询失败直接抛出 `GitError`；仅当查询成功但未识别到分支、或 `fetch=False` 仅查本地时回退读 `refs/remotes/<remote>/HEAD`）。
+- 拉取用隔离临时引用：`git fetch --no-tags --no-write-fetch-head --refmap= --quiet -- <remote> +refs/heads/<branch>:refs/nekopower/fetch/<随机>`，解析出提交后在 `finally` 中删除临时引用——不改用户本地 `refs/remotes/*`、分支、索引和工作区；同样过子模块、内容过滤器和合并驱动检查。
+
+**2. 分支提交与 PR 交付（`BranchCommit`、`PullRequest`）**
+
+- `Landing` 新增 `BranchCommit(branch="", message="", remote=None, base_branch=None)` 与 `PullRequest(title, body="", branch="", base_branch=None, remote="origin", draft=True, commit_message="", create_pr=None)`（`title` 为必填参数），接口为 `WorktreeManager.merge_back(handle, landing)`，返回扩展后的 `MergeResult`（新增 `branch` / `commit` / `remote` / `pr_url` / `pr_number`）。
+- 安全约束：校验分支名（`git check-ref-format --branch`），拒绝 `main` / `master`、仓库默认分支、任一 worktree 已检出的分支，以及非本工作副本创建的既有分支（在 git worktree admin 目录下 `nekopower-delivery.json` 记录本副本曾交付过的分支和 PR 信息）。
+- 续推与合并：同一工作副本再次交付到自己建过的分支时，若分支尖端等于当前起点则直接提交推进，若分支另有新提交则走无工作区 `git merge-tree --write-tree --merge-base` 三方合并；有冲突直接返回 `conflict`，不触碰用户工作区。
+- 推送与回滚：配置 `remote` 时执行 `git push --no-verify -- <remote> <ref>:<ref>`（绝不 force push）；推送失败则按 CAS 回滚刚更新的本地分支引用。
+- PR 创建：默认草稿 PR（`draft=True`），先委托 `BranchCommit` 提交并推送；若传入可注入回调 `create_pr(PRRequest) -> PRInfo` 则走回调，否则调用 `gh pr create --body-file -`（超时 `WORKTREE_PR_TIMEOUT_SECONDS = 120` 秒，解析输出中的 PR URL 与编号）。对已有 PR 的后续推送直接复用已记录的 PR，不重复建 PR；上次推送成功但 PR 接口失败时，再次调用可跳过提交直接重试建 PR。
+- 宿主与路由：`TreeWork.land_tree`、`NekoPowerHost.land_worktree` 接收可选 `landing`；交付到分支 / PR 时跳过 `_quiet_in` 与 `_tell_beside`（不写项目工作文件）。`POST /console/worktrees/{tree_id}/land` 接收可选 JSON 体 `{"strategy": "working_files" | "branch" | "pr", ...}`（非法参数回 `400 bad_landing`；无请求体时与既有行为完全一致）。
+
+**3. 依赖目录链接（`WORKTREE_DEPENDENCY_*`）**
+
+- 配置项在 `config/nekopower_settings.py`：`WORKTREE_DEPENDENCY_LINK_ENABLED = True`、`WORKTREE_DEPENDENCY_DIRS = ("node_modules", ".venv", "venv", ".conda", "vendor")`、`WORKTREE_DEPENDENCY_LINK_MAX = 64`。
+- 发现方式：git 仓库用 `git ls-files -z --others --ignored --exclude-standard --directory --no-empty-directory` 一次找出根级和 monorepo 子目录下的被忽略依赖目录（受版本控制的如已跟踪 `vendor/` 不会被误链）；非 git 副本在扫描目录树时匹配同名目录并直接跳过不复制。
+- 链接机制：Windows 使用标准库 `_winapi.CreateJunction`（无需管理员或开发者模式，路径不带 `\\?\` 前缀以免生成坏联接点）；POSIX 使用 `os.symlink(..., target_is_directory=True)`。实际建出的链接列表写入副本元数据（git 侧 `nekopower-links.json`，非 git 侧 `meta.json`），带在 `Worktree.linked_dependencies` 上。
+- 快照与冲突隔离：拍快照（`_snapshot`）自动忽略已链接的依赖目录（Windows 上被 `.gitignore` 忽略的联接点不传重复 exclude pathspec；POSIX 上对带尾斜杠规则未忽略的符号链接通过 `:(exclude,literal,top)` 排除）；`prepare_conflicts` 先摘除链接再检出冲突树，结束后再重建链接。
+- 安全删除：`remove_tree_safe` 先自顶向下遍历并仅摘除所有目录联接 / 符号链接（Windows 检查 `IO_REPARSE_TAG_MOUNT_POINT` / `IO_REPARSE_TAG_SYMLINK`，忽略云盘重解析点），确认摘除后再 `shutil.rmtree`，保证删除副本时绝不删除项目目录中的真实依赖。
+- 提示词同步：有实际链接的依赖时，在开工提示（`TASK_AGENT_TREE_LINKED_DEPS`）和监工猫验收简报（`TREE_CHECK_LINKED_DEPS`）中附一句已只读链接的目录名；无链接时不附加（不引入多余的 `"node_modules"` 字样）。
+
+**4. 非 git 目录并行写（`kind="copy"`）**
+
+- `WorktreeManager(allow_non_git=True)`（默认开启，`probe(..., allow_non_git=False)` 可按需关闭）：对非 git 普通目录（含空的非 git 目录）、`git` 缺失或版本过旧时的非 git 目录，探测返回 `usable=True, kind="copy", repo_root=None`（`families.in_git` 按 `repo_root is not None` 判断，行为不变）；不存在或不可读的目录返回 `not_a_repository`，超过上限（`WORKTREE_COPY_MAX_FILES = 20_000` 或 `WORKTREE_COPY_MAX_BYTES = 512 MiB`）返回 `directory_too_large` 不可用；裸仓库和 `.git` 内部目录仍明确拒绝。
+- 存储与隔离：元数据、基线快照和备份全部放在副本目录同级 `<copies_base>/.nekopower-copies/<id>/` 下，**不往用户项目目录写入任何元数据文件**；创建时忽略 `.git`、已链接的依赖目录和单文件超过 20 MiB 的大文件。
+- 合回与冲突：`merge_back`（仅支持 `WorkingFiles`；`BranchCommit` / `PullRequest` 及 `FromRef` / `RemoteDefaultBranch` 对非 git 目录明确拒绝）对文本文件做纯 Python diff3 三方合并（超出行数或重复行配对预算时退化为整文件冲突标记，不静默覆盖），二进制文件按内容字节比对；冲突时项目目录零修改，返回 `conflict`，`prepare_conflicts` 将 `<<<<<<< project` / `=======` / `>>>>>>> worktree` 冲突标记写入副本供使魔解决；应用前先备份原文件，写入后逐文件读回校验——**应用与读回校验完成即到达提交点**：提交点前失败或被取消会尝试回滚项目目录（若个别原文件无法恢复，会保留临时原件备份并通过 `left_changed` / `kept_copies` 或取消异常附注报告未恢复路径与备份目录），提交点后被取消不会回滚已生效的项目文件，而是在基线更新完成后再向调用方传播取消（调用方需区分这两种情况，避免把已落地改动误判为未应用）；替换空目录时仅用 `os.rmdir`，绝不误删非空用户目录。
+- 生命周期：支持 `open`、`has_changes`、`remove`（校验目录身份 `(dev, ino, birth)`，Linux 无创建时间时优先绑定目录 `user.nekopower.copy_token` 扩展属性）、`reconcile` 以及 `TreeWork` 下的并行成员、组队与监工猫验收（`TASK_AGENT_IN_COPY` / `TREE_COPY_CHECK_BRIEF`）。
+
+**已知边界**
+
+- 链接进副本的依赖目录与项目目录共享同一份磁盘内容：副本里只读运行检查（pytest / eslint / tsc）不受影响，但若在副本里执行 `npm install` / `pip install` 会直接改到项目目录的依赖；提示词已明确告知只读勿改。
+- 非 git 副本的基线清单与内容对象存副本目录旁 `.nekopower-copies/<id>/base_manifest.json` 与 `blobs/`，大项目会多占一份基线磁盘空间，且受 `WORKTREE_COPY_MAX_FILES`（20,000）与 `WORKTREE_COPY_MAX_BYTES`（512 MiB）限制，超限退回单写者排队。
+- `PullRequest` 未传 `create_pr` 回调时依赖本机已安装并登录 `gh` CLI；未安装或未登录时返回 `failed` 并在 `detail` 中说明原因（分支已推送后重试不会重复提交）。
 
 ## 18. 使魔的角色、职能和编制（方向；第 1 步已落地，其余还没有）
 

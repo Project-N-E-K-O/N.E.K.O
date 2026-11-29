@@ -22,7 +22,7 @@
  },
  {
   "name": "ask_user_question",
-  "description": "Ask the user a concise question when you need confirmation, a choice, or missing information before proceeding. An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission.",
+  "description": "Ask the user a concise question only when genuinely blocked on confirmation, a choice, or missing information you cannot verify from files or tools. Give each question a unique id and text, and at least 2 unique non-empty options when providing options. An answer item with empty selected and no custom means the user skipped that question: continue without it, do not ask it again, and do not treat the skip as permission.",
   "parameters": {
    "type": "object",
    "properties": {
@@ -105,7 +105,7 @@
  },
  {
   "name": "edit",
-  "description": "Edit an existing UTF-8 text file by replacing literal text.",
+  "description": "Edit an existing UTF-8 text file by replacing literal text. Read the file before editing; edits fail if the file changed on disk since your last read or if old_string is not unique (unless replace_all is true).",
   "parameters": {
    "type": "object",
    "properties": {
@@ -163,13 +163,13 @@
  },
  {
   "name": "grep",
-  "description": "Search file contents with a regular expression. Returns matching lines with line numbers, grouped by file. Returns up to 250 matches; a larger result reports where the complete match list was saved.",
+  "description": "Search file contents with a regular expression (Python `re` syntax). Supports `output_mode` (\"content\", \"files_with_matches\", or \"count\"), `case_insensitive`, `context` lines, `multiline`, and `offset` pagination. Returns up to 250 matches; a larger result reports where the complete match list was saved.",
   "parameters": {
    "type": "object",
    "properties": {
     "pattern": {
      "type": "string",
-     "description": "Regular expression to search for (Python `re` syntax, matched line by line)."
+     "description": "Regular expression to search for (Python `re` syntax, matched line by line unless multiline is true)."
     },
     "path": {
      "type": "string",
@@ -178,6 +178,31 @@
     "include": {
      "type": "string",
      "description": "One glob filter for which files to search (e.g. \"*.ts\", \"*.{js,jsx}\"). Not a list; negation is not supported."
+    },
+    "output_mode": {
+     "type": "string",
+     "enum": [
+      "content",
+      "files_with_matches",
+      "count"
+     ],
+     "description": "Output format: \"content\" (matching lines, default), \"files_with_matches\" (file paths only), or \"count\" (match counts per file)."
+    },
+    "case_insensitive": {
+     "type": "boolean",
+     "description": "Case-insensitive regex matching. Defaults to false."
+    },
+    "context": {
+     "type": "integer",
+     "description": "Number of context lines before and after each match (content mode only)."
+    },
+    "multiline": {
+     "type": "boolean",
+     "description": "Allow regex patterns to match across line boundaries. Defaults to false."
+    },
+    "offset": {
+     "type": "integer",
+     "description": "Skip this many leading matches or files before returning results. Defaults to 0."
     }
    },
    "required": [
@@ -396,7 +421,7 @@
  },
  {
   "name": "pwsh",
-  "description": "Execute a PowerShell command (`pwsh -Command`) and return its stdout/stderr. Each call runs in a fresh pwsh process; pass `workdir` instead of using `cd`. Paths use native Windows form (`C:\\...`); read environment variables with `$env:NAME`. Long output is truncated to its tail; the full output is saved to a file whose path is reported when available. On Windows a force-killed command settles as `[exit code: 1]` without a signal marker — treat it as an interruption, not a command failure. Provide `description` before `command` in the arguments. Before any delete or move, verify that the resolved absolute target path is the intended one; never run it against a computed path you have not checked. Do not assign to automatic variables such as `$HOME`; variable names are case-insensitive, so `$home` is the same read-only variable.",
+  "description": "Execute a PowerShell command (`pwsh -Command`) and return its stdout/stderr. Prefer dedicated file and search tools (`read`, `edit`, `write`, `glob`, `grep`) over shell commands for inspecting or editing files. Each call runs in a fresh pwsh process; pass `workdir` instead of a bare `cd`. Paths use native Windows form (`C:\\...`); read environment variables with `$env:NAME`. Long output is truncated to its tail; the full output is saved to a file whose path is reported when available. On Windows a force-killed command settles as `[exit code: 1]` without a signal marker — treat it as an interruption, not a command failure. Provide `description` before `command` in the arguments. Before any delete or move, verify that the resolved absolute target path is the intended one; never run it against a computed path you have not checked. Do not assign to automatic variables such as `$HOME`; variable names are case-insensitive, so `$home` is the same read-only variable.",
   "parameters": {
    "type": "object",
    "properties": {
@@ -429,7 +454,7 @@
  },
  {
   "name": "read",
-  "description": "Read a UTF-8 text file and return line-numbered content.",
+  "description": "Read a UTF-8 text file (line-numbered, windowed up to 50 KB per call via offset and limit) or extract text from a PDF file (using pages). Prefer this over shell commands for inspecting files.",
   "parameters": {
    "type": "object",
    "properties": {
@@ -444,6 +469,10 @@
     "limit": {
      "type": "number",
      "description": "Maximum number of lines to return. Defaults to 2000."
+    },
+    "pages": {
+     "type": "string",
+     "description": "Optional 1-based page range for PDF files (e.g. \"1-5\", \"3\", \"2-4,7\"); at most 10 pages per call."
     }
    },
    "required": [
@@ -547,13 +576,13 @@
  },
  {
   "name": "schedule_wake",
-  "description": "Ask to be woken later to go on with this commission: end your turn after it, and you are started again then with your note. For what the host cannot tell you of (a deployment, a build elsewhere, a page that will change), not for what wakes you anyway (a background job, a subagent, a note sent with notify_when_done). Every wake costs a full request: choose the delay by how soon the thing can have changed. The commission stays open meanwhile; a report of ready, blocked or failed drops what is pending.",
+  "description": "Ask to be woken later to go on with this commission: end your turn after it, and you are started again then with your note. For what the host cannot tell you of (a deployment, a build elsewhere, a page that will change), not for what wakes you anyway (a background job, a subagent, a note sent with notify_when_done). Every wake costs a full request: choose the delay by how soon the thing can have changed — prefer 180-240 seconds for short checks to stay inside 5-minute prompt caches, avoid 300 seconds, and use 1200+ seconds for long waits. The commission stays open meanwhile; a report of ready, blocked or failed drops what is pending.",
   "parameters": {
    "type": "object",
    "properties": {
     "delay_seconds": {
      "type": "integer",
-     "description": "Seconds from now; 600 at least."
+     "description": "Seconds from now; 120 at least."
     },
     "note": {
      "type": "string",
@@ -667,7 +696,7 @@
  },
  {
   "name": "todo_write",
-  "description": "Record and update a task list to plan multi-step work and show progress; skip it for trivial single-step tasks. Add one todo per concrete step before you start. While work remains, keep the todos being worked on `in_progress`, several only when work runs in parallel. Mark each todo `completed` as soon as it is done.",
+  "description": "Record and update a task list to plan multi-step work and show progress; skip it for trivial single-step tasks. Add one todo per concrete step before you start. While work remains, keep the todos being worked on `in_progress`, several only when work runs in parallel. Mark a todo `completed` only after verifying it is done.",
   "parameters": {
    "type": "object",
    "properties": {
@@ -799,7 +828,7 @@
  },
  {
   "name": "write",
-  "description": "Create or fully replace a UTF-8 text file.",
+  "description": "Create or fully replace a UTF-8 text file. Read an existing file completely before overwriting it; prefer `edit` for targeted changes to existing files.",
   "parameters": {
    "type": "object",
    "properties": {

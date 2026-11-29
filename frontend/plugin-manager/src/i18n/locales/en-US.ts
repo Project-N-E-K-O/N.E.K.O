@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/en-US'
 import modelApiMessages from '../model-api/en-US'
 import modelBindingsMessages from '../model-bindings/en-US'
 import marketFeedbackMessages from '../market-feedback/en-US'
@@ -9,7 +8,6 @@ import powerMessages from '../power/en-US'
  * English language pack
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: 'Expand sidebar',
     dashboard: 'Dashboard',
     plugins: 'Plugins',
+    privacy: 'Privacy',
     metrics: 'Metrics',
     logs: 'Logs',
     runs: 'Runs',
@@ -576,14 +575,17 @@ export default {
   },
   mirrorSource: {
     title: 'Mirror Source',
-    description: 'Choose how Plugin Market packages and plugin tools (uv and Python) are downloaded from GitHub Release.',
+    description: 'Choose how Plugin Market packages and plugin tools (uv and Python) are downloaded from GitHub Release, and how plugin dependencies reach the PyPI index.',
     close: 'Close mirror source',
-    proxyOptional: 'GitHub Proxy (optional)',
+    sourceMode: 'Download source',
     direct: 'GitHub Direct',
+    modeDirect: 'Direct to official sources (GitHub / PyPI)',
     auto: 'Automatic sources and parallel download',
-    specified: 'Choose a proxy',
+    specified: 'Choose mirrors',
     source: 'Source',
     autoPending: 'Routes are selected using the actual package and adjusted during download.',
+    githubSource: 'GitHub proxy',
+    pypiSource: 'PyPI mirror (plugin dependencies)',
     resetHistory: 'Choose sources again on next install',
     resetSuccess: 'Recent transfer history cleared; the next install will select sources again.',
     resetFailed: 'Could not clear the recent transfer history.',

@@ -141,6 +141,7 @@
 <script setup lang="ts">
 import { computed, ref, shallowRef, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
+import { hasConsentWord, messageKeyReady } from '@/i18n'
 import { ElMessage } from 'element-plus'
 import '@/assets/styles/permissionPalette.css'
 import {
@@ -190,7 +191,7 @@ const emit = defineEmits<{
   /** Declared but never sent: keeps a lazy loader's close listener off the dialog. */
   close: []
 }>()
-const { t, te } = useI18n()
+const { t } = useI18n()
 
 const current = shallowRef<PermissionPanel>(props.panel)
 const busy = ref<string | null>(null)
@@ -303,7 +304,7 @@ const usedLine = computed(() => {
 
 function label(permission: string) {
   const key = capabilityMessageKey(permission, 'title')
-  return te(key) ? t(key) : permission
+  return hasConsentWord(key) ? t(key) : permission
 }
 function refusable(row: PanelRow) {
   return !NOT_REFUSABLE.has(row.permission)
@@ -347,7 +348,8 @@ async function save(row: PanelRow, state: 'granted' | 'denied', chosen?: Permiss
     }
     return true
   } catch (error) {
-    ElMessage.error(t(decisionErrorKey(error)))
+    // Not awaited: the handler goes on; the toast waits for its on-demand words.
+    void messageKeyReady(decisionErrorKey(error)).then((key) => ElMessage.error(t(key)))
     // The server may have stored it before the answer was lost: show what it holds.
     changed = true
     try {

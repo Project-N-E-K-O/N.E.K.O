@@ -11,6 +11,8 @@ const api = vi.hoisted(() => ({
 }))
 vi.mock('@/api/pluginConsent', () => api)
 vi.mock('@/i18n', () => ({
+  messageKeyReady: async (key: string) => key,
+  ensurePluginConsentMessages: async () => {},
   i18n: { global: { t: (key: string) => key } },
   localeLoadState: { pending: null },
 }))

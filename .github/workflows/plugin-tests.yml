@@ -178,8 +178,12 @@ jobs:
         # red, the crashed test is recorded for the flaky check below, and tests
         # not yet run at that point are not run.
         # The JUnit report is how the flaky check tells that the run was cut
-        # short: -q hides xdist's own "restarting disabled" line, but the
-        # crashed test's failure message is always there.
+        # short (-q hides xdist's own "restarting disabled" line): a worker that
+        # crashed while running a test leaves a `crashed while running` failure.
+        # A worker that crashes before reporting its collection leaves no such
+        # entry and no test runs at all (`tests="0"`); pytest would exit 0 or 5
+        # there, and tests/xdist_crash_guard.py (loaded by plugin/tests/
+        # conftest.py) turns that into exit 1.
         run: uv run pytest plugin/tests -n 4 --dist loadfile --max-worker-restart 0 --basetemp "${{ runner.temp }}/neko-plugin-tests" -q --durations=20 --junitxml "${{ runner.temp }}/plugin-junit/full.xml"
 
       - name: Re-run failed tests once (flaky check)
@@ -188,7 +192,11 @@ jobs:
         # WaitForExit plus taskkill of the process tree, exit 124).
         # One addition: when the full run stopped at a crashed worker, the
         # tests still queued never ran and are not in the `--lf` record, so a
-        # passing re-run says nothing about them. The step then prints no
+        # passing re-run says nothing about them. That is the case when the
+        # JUnit report is missing, records `crashed while running`, or ran no
+        # test (`tests="0"`, a crash during collection; that last case only matters
+        # with a stale `--lf` record, since on a fresh runner the re-run finds no
+        # record and exits 5, which is reported as `failed`). The step then prints no
         # verdict (the reporter does not call the run flaky) and says why in
         # the summary. A failing re-run is still reported as `failed`.
         if: failure() && steps.full-suite.outcome == 'failure'
@@ -204,7 +212,7 @@ jobs:
             $rc = 124
           }
           $junit = "${{ runner.temp }}/plugin-junit/full.xml"
-          $cutShort = -not (Test-Path -LiteralPath $junit) -or (Select-String -LiteralPath $junit -Pattern 'crashed while running' -SimpleMatch -Quiet)
+          $cutShort = -not (Test-Path -LiteralPath $junit) -or (Select-String -LiteralPath $junit -Pattern 'crashed while running' -SimpleMatch -Quiet) -or (Select-String -LiteralPath $junit -Pattern '<testsuite [^>]*\btests="0"' -Quiet)
           $verdict = if ($rc -ne 0) { 'failed' } elseif ($cutShort) { 'none' } else { 'passed' }
           if ($verdict -ne 'none') {
             Write-Host "NEKO_LF_RERUN_RESULT=$verdict (pytest exit $rc)"

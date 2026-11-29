@@ -31,6 +31,9 @@ const { configEditorMessages } = await jiti.import(
 const { pythonDependencyMessages } = await jiti.import(
   resolve(__dirname, '../src/i18n/python-dependencies.ts')
 )
+// Loaded on demand rather than with the language packs (pluginConsentBundles.ts),
+// so merged in here to keep their keys and placeholders checked.
+const CONSENT_DIR = resolve(__dirname, '../src/i18n/plugin-consent')
 
 /**
  * Compute the placeholder set for a string value.
@@ -77,8 +80,10 @@ async function loadLocale(name) {
   try {
     const mod = await jiti.import(path)
     const messages = mod?.default ?? mod
+    const consent = await jiti.import(resolve(CONSENT_DIR, `${name}.ts`))
     return {
       ...messages,
+      pluginConsent: consent?.default ?? consent,
       plugins: { ...messages.plugins, configUi: configEditorMessages[name] },
       pythonDependencies: { ...messages.pythonDependencies, ...pythonDependencyMessages[name] },
     }

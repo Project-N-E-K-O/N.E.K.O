@@ -369,7 +369,11 @@ class CallbacksMixin:
         self, session_id: str, payload: dict[str, Any], *, audit=None, recipient="", label="", grants=None, before_check=None,
     ) -> dict[str, Any]:
         session_id = self._at_work_in(session_id)
-        detail = {key: payload.get(key) for key in ("tool", "path", "command", "cwd") if payload.get(key)}
+        detail = {
+            key: payload.get(key)
+            for key in ("tool", "path", "command", "cwd", "high_risk_reason")
+            if payload.get(key)
+        }
         if label:
             detail["content_to"] = label
         from nekopower.runtime.permissions import GATEWAY_CALL_CATEGORY, HOST_TOOL_CALL_CATEGORY, WRITE_TOOL_NAMES

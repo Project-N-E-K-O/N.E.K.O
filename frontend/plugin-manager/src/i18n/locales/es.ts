@@ -1,4 +1,3 @@
-import pluginConsentMessages from '../plugin-consent/es'
 import modelApiMessages from '../model-api/es'
 import modelBindingsMessages from '../model-bindings/es'
 import marketFeedbackMessages from '../market-feedback/es'
@@ -9,7 +8,6 @@ import powerMessages from '../power/es'
  * Paquete de idioma español
  */
 export default {
-  pluginConsent: pluginConsentMessages,
   authoring: authoringMessages,
   marketFeedback: marketFeedbackMessages,
   modelApi: modelApiMessages,
@@ -68,6 +66,7 @@ export default {
     expandSidebar: 'Expandir barra lateral',
     dashboard: 'Panel',
     plugins: 'Plugins',
+    privacy: 'Privacidad',
     metrics: 'Métricas',
     logs: 'Registros',
     runs: 'Ejecuciones',
@@ -576,14 +575,17 @@ export default {
   },
   mirrorSource: {
     title: 'Fuente espejo',
-    description: 'Elige cómo se descargan desde GitHub Release los paquetes de Plugin Market y las herramientas de plugins (uv y Python).',
+    description: 'Elige cómo se descargan desde GitHub Release los paquetes de Plugin Market y las herramientas de plugins (uv y Python), y cómo las dependencias de plugins acceden al índice de PyPI.',
     close: 'Cerrar fuente espejo',
-    proxyOptional: 'GitHub Proxy (opcional)',
+    sourceMode: 'Origen de descarga',
     direct: 'GitHub directo',
+    modeDirect: 'Directo a las fuentes oficiales (GitHub / PyPI)',
     auto: 'Fuentes automáticas y descarga paralela',
-    specified: 'Elegir un proxy',
+    specified: 'Elegir réplicas',
     source: 'Fuente',
     autoPending: 'Las rutas se seleccionan con el paquete real y se ajustan durante la descarga.',
+    githubSource: 'Proxy de GitHub',
+    pypiSource: 'Réplica de PyPI (dependencias de plugins)',
     resetHistory: 'Elegir fuentes de nuevo en la próxima instalación',
     resetSuccess: 'Historial reciente borrado; la próxima instalación elegirá las fuentes de nuevo.',
     resetFailed: 'No se pudo borrar el historial reciente de descargas.',
