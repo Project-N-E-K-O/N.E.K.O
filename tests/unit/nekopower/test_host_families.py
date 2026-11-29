@@ -3093,6 +3093,45 @@ async def test_a_member_found_as_another_would_be_started_gets_its_project_a_lea
     assert [item.id for item in await host.ledger.members("Lan", "Budget app")] == [member.id]
 
 
+@pytest.mark.parametrize("since", ["nothing", "leader_dismissed"])
+async def test_a_leader_the_user_said_yes_to_is_made_also_once_the_member_has_nothing_waiting_any_more(hosts, tmp_path, since):
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    await _project(host, "Budget app", tmp_path)
+    member = await host.ledger.create_session(lanlan_name="Lan", name="Budget app", kind="line", project="Budget app")
+    waiting = []
+    for index in range(settings.LEADER_WHEN_UNDER_WAY):
+        one, _made = await host.ledger.create(
+            lanlan_name="Lan", title=f"job {index}", dispatch_text=f"job {index}", source="dispatch", route="task_agent",
+            session_id=member.id, project="Budget app",
+        )
+        waiting.append(one)
+    commission, _made = await host.ledger.create(
+        lanlan_name="Lan", title="one more for the budget app", dispatch_text="one more for the budget app",
+        source="dispatch", route="task_agent",
+    )
+    verdict = orch.Verdict(action=orch.CONTINUE, project="Budget app", agent=member.id, relation=orch.FOLLOW_UP)
+    wanted = await host.task_agents.families.place(commission, verdict)
+    assert isinstance(wanted, LeaderWanted) and (wanted.reason, wanted.project) == ("busy", "Budget app")
+
+    # While the user is asked, what waited for the member is over: the rule would not be met now.
+    for one in waiting:
+        assert (await host.ledger.transition(one.id, "cancelled", reason="not needed")).applied
+    if since == "leader_dismissed":
+        made, _ = await host.task_agents.families.make_leader("Lan", "Budget app")
+        await host.dismiss(made.id)
+    placed, session = await host.task_agents.families.place(commission, wanted.verdict, derive=True, carried=wanted)
+
+    derived = await _events(host, commission.id, "leader_derived")
+    if since == "leader_dismissed":
+        # One they made and dismissed since stands against what they said before that.
+        assert (session.id, placed.session_id, derived) == (member.id, member.id, [])
+        assert await host.ledger.lead_session("Lan", "Budget app") is None
+        return
+    # They said the project is to have a leader, and it gets one: not given to the member after all.
+    assert (session.kind, placed.session_id) == ("project", session.id)
+    assert [(item["reason"], item["asked"]) for item in derived] == [("busy", True)]
+
+
 async def test_task_agents_whose_taker_is_gone_still_become_a_project_and_one_of_them_takes_the_commission(hosts, tmp_path):
     host = _host(hosts, tmp_path, ScriptedLLM([]))
     other = await host.ledger.create_session(lanlan_name="Lan", name="report again", kind="single", title="Weekly report again")

@@ -1386,14 +1386,23 @@ async def test_a_merge_under_way_is_gone_through_before_the_host_closes_its_ledg
 
     monkeypatch.setattr(task_agents_facade, "_SHUTDOWN_START_WAIT_SECONDS", 0.05)
     asked = asyncio.ensure_future(host.merge(gone, stays))
-    await written.wait()
-    closing = asyncio.ensure_future(agents.shutdown())
-    # It is waited for, however long it takes, and not cancelled.
-    await asyncio.sleep(0.5)
-    assert not closing.done() and not asked.done() and len(agents._merges) == 1
-    go_on.set()
-    await closing
-    assert (await asked)["session_id"] == stays and agents._merges == set() and agents._merging == set()
+    closing: asyncio.Future[Any] | None = None
+    try:
+        # (Should the merge fail before it is written, that is what the test fails with.)
+        await wait_until(lambda: written.is_set() or asked.done(), what="the merge being written")
+        if asked.done():
+            await asked
+        closing = asyncio.ensure_future(agents.shutdown())
+        # It is waited for, however long it takes, and not cancelled.
+        await asyncio.sleep(0.5)
+        assert not closing.done() and not asked.done() and len(agents._merges) == 1
+        go_on.set()
+        await asyncio.wait_for(closing, 10)
+        assert (await asked)["session_id"] == stays and agents._merges == set() and agents._merging == set()
+    finally:
+        # Whatever came of it: the merge is let through, and nothing made here is left behind.
+        go_on.set()
+        await asyncio.wait([task for task in (asked, closing) if task is not None], timeout=10)
 
 
 async def test_a_member_whose_commission_is_being_opened_is_at_work_and_is_not_merged(hosts, tmp_path):
@@ -2031,6 +2040,55 @@ async def test_a_member_dismissed_or_merged_as_a_commission_is_handed_to_it_is_n
     assert agents._sessions[commission.id].handing_over is None and not agents.on_its_way_to(gone)
     release.set()
     assert (await wait_status(host, commission.id, "done")).session_id == stays
+
+
+async def test_a_member_is_not_made_for_a_hand_over_once_the_project_has_as_many_as_it_may_by_the_time_they_answer(
+    hosts, tmp_path, monkeypatch
+):
+    monkeypatch.setattr(settings, "PROJECT_MEMBERS_MAX", 3)
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, stays, _gone, _llm = await _staffed(hosts, tmp_path, [[wait, *_report("done")]])
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "working")
+    handing = asyncio.ensure_future(
+        host.task_agents._cb_hand_over(stays, {"description": "Fixes the footer", "brief": "the footer"})
+    )
+    # Room for one more as it asks; the user opens one themselves before they answer.
+    assert (await wait_status(host, commission.id, "waiting_user")).question()["category"] == "open_session"
+    await host.open_member("Lan", "Shop site", preset="general", title="Docs", duty="Writes the docs")
+    assert await host.answer(commission.id, "yes", choice="once")
+    with pytest.raises(RuntimeError, match="has 3 members that take work, which is as many as it may have"):
+        await handing
+    assert len(await host.ledger.members("Lan", "Shop site")) == 3
+    assert host.task_agents._sessions[commission.id].handing_over is None
+    assert host.task_agents._made_for_hand_over == set()
+    release.set()
+    await wait_status(host, commission.id, "done")
+
+
+async def test_asked_about_a_leader_and_not_wanted_any_more_by_the_answer_it_gets_none_and_fails(hosts, tmp_path, monkeypatch):
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="fix the header of the Shop site", dispatch_text="fix the header of the Shop site",
+        source="dispatch", route="task_agent", project="Shop site", lang="en",
+    )
+    wanted = [True]
+    assert await host.task_agents.submit(commission, still_wanted=lambda: wanted[0])
+    await wait_status(host, commission.id, "waiting_user")
+    # Switched off while they were asked; they say yes all the same.
+    wanted[0] = False
+    assert await host.answer(commission.id, "yes", choice="once")
+    failed = await wait_status(host, commission.id, "failed")
+    await let_go(host)
+    assert not failed.session_id
+    assert any("not wanted any more" in str(e.payload) for e in await host.ledger.events(commission.id))
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+    assert await host.ledger.members("Lan", "Shop site") == []
+    assert host.task_agents._leader_rulings == {} and host.task_agents._asking_beside == {}
 
 
 async def test_what_the_user_is_being_asked_about_counts_towards_how_many_are_proposed_in_a_day(hosts, tmp_path, monkeypatch):

@@ -540,6 +540,14 @@ class Families:
         session: Session | None = None
         # Whether it goes elsewhere than was decided.
         moved = carried.moved if carried is not None else False
+        if derive is True and carried is not None and carried.project and carried.reason in LEADER_RULES:
+            # The user said the project is to have a leader: it gets one, whatever became since
+            # of what the rule was met by (what waited for a member is done, say, and the rule
+            # would not be met now). Looked at below as any that goes to a leader: one the
+            # project has by now is its leader, and one they dismissed since stands against it.
+            moved = moved or action != orch.TO_LEADER
+            action, project = orch.TO_LEADER, carried.project
+            verdict = replace(verdict, reason=carried.reason)
 
         async def leader_now(reason: str, of: str) -> "bool | LeaderWanted":
             """Whether a project without a leader gets one now, a rule being met; or that the user is to be asked."""

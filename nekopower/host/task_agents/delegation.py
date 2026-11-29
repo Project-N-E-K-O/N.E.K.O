@@ -650,6 +650,14 @@ class DelegationMixin:
             self._candidates.pop(commission_id, None)
             self._excerpts.pop(commission_id, None)
             return
+        if still_wanted is not None and not still_wanted():
+            # Not wanted any more by the time they answered (NekoPower was switched off
+            # meanwhile): no leader is made for it and it is given to nobody. Whoever handed it
+            # over was told it was taken, so what became of it is said here.
+            self._candidates.pop(commission_id, None)
+            self._excerpts.pop(commission_id, None)
+            await self._fail(commission_id, "it was not wanted any more by the time the user answered", said="start")
+            return
         self._leader_rulings[commission_id] = (derive, wanted)
         try:
             await self.submit(
@@ -785,26 +793,39 @@ class DelegationMixin:
                 raise RuntimeError(texts.HAND_OVER_TWICE)
             if ahead:
                 return {}
-            target = await self._ledger.create_session(
-                name=await self._ledger.member_name(
-                    leader.lanlan_name, leader.project, f"{leader.project}/{model_name(preset)}"
-                ),
-                lanlan_name=leader.lanlan_name,
-                kind="line",
-                project=leader.project,
-                workdir=leader.workdir if leads else await self._project_workdir(leader),
-                # (The one a leader makes is the leader's member; one a member starts is nobody's.)
-                parent_id=leader.id if leads else None,
-                preset=preset,
-                duty=duty,
-                seat=seat,
-            )
+            workdir = leader.workdir if leads else await self._project_workdir(leader)
+            # Counted once more as it is made, under what members of a project are made under:
+            # the user may have taken a while, and two that hand over at once with room for one
+            # member are not both given one.
+            async with self.families.placing:
+                members = await self._ledger.members(leader.lanlan_name, leader.project)
+                taking = [member for member in members if await self._ledger.session_alive(member)]
+                if len(taking) >= PROJECT_MEMBERS_MAX:
+                    raise RuntimeError(
+                        texts.HAND_OVER_TOO_MANY_MEMBERS.format(
+                            most=PROJECT_MEMBERS_MAX, names=", ".join(member.name for member in taking)
+                        )
+                    )
+                target = await self._ledger.create_session(
+                    name=await self._ledger.member_name(
+                        leader.lanlan_name, leader.project, f"{leader.project}/{model_name(preset)}"
+                    ),
+                    lanlan_name=leader.lanlan_name,
+                    kind="line",
+                    project=leader.project,
+                    workdir=workdir,
+                    # (The one a leader makes is the leader's member; one a member starts is nobody's.)
+                    parent_id=leader.id if leads else None,
+                    preset=preset,
+                    duty=duty,
+                    seat=seat,
+                )
+                # Made for this commission, which is on its way to it from here on: not merged
+                # or dismissed while its model is settled (``on_its_way_to``). Let go of with
+                # nothing awaited before the mark below is set, which keeps it from then on.
+                self._made_for_hand_over.add(target.id)
             made = True
             changes = bool(template.changes_files)
-            # Made for this commission, which is on its way to it from here on: not merged or
-            # dismissed while its model is settled (``on_its_way_to``). Let go of with nothing
-            # awaited before the mark below is set, which keeps it from then on.
-            self._made_for_hand_over.add(target.id)
             try:
                 # The model it is sent to, by its preset: the leader's unless the user set another.
                 await self.settle_model(target)
