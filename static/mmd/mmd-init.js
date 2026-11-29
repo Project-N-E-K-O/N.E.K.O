@@ -536,7 +536,9 @@ async function autoInitMMDOnMainPage() {
                 || (!!manager && window.mmdManager === manager
                     && !manager._isDisposed && !window.mmdManager?.currentModel?.mesh));
     const scheduleCurrentMmdRecovery = () => {
-        if (recoveryScheduled || !currentStillTargetsMmd()) return;
+        // A fresh initializer exits while a switch owns the page. Preserve the
+        // one recovery opportunity for the surviving owner after settlement.
+        if (recoveryScheduled || window.appState?.isSwitchingCatgirl || !currentStillTargetsMmd()) return;
         recoveryScheduled = true;
         Promise.resolve().then(() => autoInitMMDOnMainPage()).catch(error => {
             console.warn('[MMD Init] 回滚/路径刷新后的重新启动失败:', error);
@@ -570,14 +572,23 @@ async function autoInitMMDOnMainPage() {
         } else if (window.appState?.isSwitchingCatgirl && (refreshAttempt != null || !mounted?.mesh)) {
             // A cold boot and an accepted path refresh can both outlive the
             // bounded wait. Retry only if the same role and owner survive it.
-            const resumeBoot = () => {
+            const clearResume = () => {
                 window.removeEventListener('neko-character-switch-settled', resumeBoot);
+                window.removeEventListener('pagehide', onPageHide);
+            };
+            const resumeBoot = () => {
+                if (window.appState?.isSwitchingCatgirl) return;
+                clearResume();
                 if (currentStillTargetsMmd() && currentMmdPath() === startupMmdPath
                     && window.appCharacter?.committedPageModelAttempt?.() === bootOwnerAttempt) {
                     scheduleCurrentMmdRecovery();
                 }
             };
-            window.addEventListener('neko-character-switch-settled', resumeBoot, { once: true });
+            const onPageHide = event => {
+                if (!event.persisted) clearResume();
+            };
+            window.addEventListener('neko-character-switch-settled', resumeBoot);
+            window.addEventListener('pagehide', onPageHide);
         }
         const owns = stillOwnsStartup();
         if (!owns && currentStillTargetsMmd()) {
