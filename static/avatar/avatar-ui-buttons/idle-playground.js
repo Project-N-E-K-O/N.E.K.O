@@ -2675,12 +2675,60 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
     body.vy = 0;
     const clampedX = Math.max(body.wallLeft, Math.min(nextX, body.wallRight));
     const clampedY = Math.max(body.ceilingY, Math.min(nextY, body.floorY));
-    _setNekoIdleCat1PlaygroundBodyPosition(
-        body,
-        clampedX,
-        clampedY,
-        { force: true }
-    );
+    // Clipping fix: the dragged body follows the pointer directly, while
+    // body-body separation only ran on the next animation frame — so a fast
+    // drag crossed other bodies (the yarn ball) before any collision was
+    // resolved, and a step landing clear of the ball registered no hit at
+    // all. Sweep the move in bounded substeps and run the original collision
+    // pass after each one. Shares, masses, restitution and the impulse
+    // formula are untouched: this only closes the event gap.
+    const sweepFromX = body.x;
+    const sweepFromY = body.y;
+    const sweepDistance = Math.hypot(clampedX - sweepFromX, clampedY - sweepFromY);
+    const sweepSteps = sweepDistance <= _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX ? 1
+        : Math.min(_NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_MAX_STEPS,
+            Math.ceil(sweepDistance / _NEKO_IDLE_CAT1_PLAYGROUND_DRAG_SWEEP_STEP_PX));
+    const sweepDirectionX = Math.sign(clampedX - sweepFromX);
+    const sweepDirectionY = Math.sign(clampedY - sweepFromY);
+    for (let sweepStep = 1; sweepStep <= sweepSteps; sweepStep += 1) {
+        const sweepRatio = sweepStep / sweepSteps;
+        _setNekoIdleCat1PlaygroundBodyPosition(
+            body,
+            sweepFromX + (clampedX - sweepFromX) * sweepRatio,
+            sweepFromY + (clampedY - sweepFromY) * sweepRatio,
+            { force: true }
+        );
+        _resolveNekoIdleCat1PlaygroundBodyCollisions(state);
+        // The resolver picks the push direction by comparing body centers;
+        // once a fast-swept body straddles the ball's center that comparison
+        // flips and shoves the ball through to the wrong side (the visible
+        // clipping). Eject every overlapped body out along the sweep
+        // direction instead, with the original contact impulse, so the event
+        // always ends with the swept path clear. A grounded body is never
+        // ejected upward: it is pushed sideways, gravity keeps it grounded.
+        if (sweepDirectionX === 0 && sweepDirectionY === 0) continue;
+        state.bodies.forEach((other) => {
+            if (!other || other === body || other.dragging || other.actionControl) return;
+            const draggedRect = _getNekoIdleCat1PlaygroundBodyCollisionRect(body);
+            const otherRect = _getNekoIdleCat1PlaygroundBodyCollisionRect(other);
+            const overlapXNow = Math.min(draggedRect.right, otherRect.right) - Math.max(draggedRect.left, otherRect.left);
+            const overlapYNow = Math.min(draggedRect.bottom, otherRect.bottom) - Math.max(draggedRect.top, otherRect.top);
+            if (overlapXNow <= 0 || overlapYNow <= 0) return;
+            if (sweepDirectionX !== 0) {
+                other.x += sweepDirectionX * overlapXNow;
+                other.vx = sweepDirectionX * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC * other.inverseMass;
+            } else if (!other.grounded) {
+                other.y += sweepDirectionY * overlapYNow;
+                other.vy = sweepDirectionY * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC * other.inverseMass;
+            } else {
+                const awayX = otherRect.left + otherRect.width / 2 >= draggedRect.left + draggedRect.width / 2 ? 1 : -1;
+                other.x += awayX * overlapXNow;
+                other.vx = awayX * _NEKO_IDLE_CAT1_PLAYGROUND_BODY_PUSH_VELOCITY_PX_PER_SEC * other.inverseMass;
+            }
+            _clampNekoIdleCat1PlaygroundBodyToBounds(other);
+            _setNekoIdleCat1PlaygroundBodyPosition(other, other.x, other.y, { force: other.desktop });
+        });
+    }
     if (body.id === 'cat') window.NekoDesktopWindowGravity?.dragBody?.(button, body);
     state.pointerMoved = state.pointerMoved || movedPastThreshold;
     _recordNekoIdleCat1PlaygroundPointerSample(state, event, {
@@ -2692,6 +2740,10 @@ function _handleNekoIdleCat1PlaygroundPointerMove(button, event) {
             x: body.x + state.pointerOffsetX, y: body.y + state.pointerOffsetY
         });
         _syncNekoIdleReturnCurrentArt(button);
+        // The drag art swap above can change the collision hull; the sweep ran
+        // against the previous hull, so resolve once more against the final
+        // one before the pointer event ends.
+        _resolveNekoIdleCat1PlaygroundBodyCollisions(state);
     }
     return true;
 }
