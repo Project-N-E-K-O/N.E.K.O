@@ -894,7 +894,13 @@ def build_console_router(
         if not lines:
             raise _refuse(400, "nothing_to_change")
         host = await get_host()
-        session, written = await host.ledger.write_card(session_id, by="user", **lines)
+        try:
+            session, written = await host.ledger.write_card(session_id, by="user", **lines)
+        except ValueError as exc:
+            if str(exc) != "ended":
+                raise
+            # Its task agent works in another session by now: its card is that one's.
+            raise _refuse(409, "card_ended") from None
         if session is None:
             raise _refuse(404, "no_familiar")
         return {"success": True, "written": list(written)}

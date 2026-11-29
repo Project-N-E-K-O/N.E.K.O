@@ -81,6 +81,7 @@ const messages: PowerMessages = {
     tree_not_landed: 'Ele ainda tem alterações numa cópia que não foram integradas ao projeto. Resolva-as primeiro (integrar, descartar ou «eu mesmo cuido») e depois dê a ele uma função que não altere arquivos.',
     not_changeable: 'Não dá para mudar a função deste familiar.',
     ended: 'Este familiar não pega mais trabalho, então a função dele não pode ser mudada.',
+    card_ended: 'Este familiar já trabalha em outro lugar, e o que você mudar aqui não iria com ele. Atualize e mude lá.',
     changed_meanwhile: 'A função dele acabou de ser mudada. Dê uma olhada e tente de novo.',
     dismiss_at_work: 'Ele ainda tem algo em mãos. Interrompa ou espere terminar, e então dispense.',
     dismiss_tree_not_landed: 'Há alterações em uma cópia dele que ainda não foram integradas. Resolva isso primeiro (integrar, descartar ou cuidar você mesmo) e então dispense.',

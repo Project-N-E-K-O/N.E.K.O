@@ -81,6 +81,7 @@ const messages: PowerMessages = {
     tree_not_landed: 'Todavía tiene cambios en una copia que aún no se integraron en el proyecto. Resuélvelos primero (integrar, descartar o «me encargo yo») y luego dale un rol que no cambie archivos.',
     not_changeable: 'No se puede cambiar el rol de este familiar.',
     ended: 'Este familiar ya no toma trabajo, así que no se puede cambiar su rol.',
+    card_ended: 'Este familiar ya trabaja en otro sitio, y lo que cambies aquí no iría con él. Actualiza y cámbialo allí.',
     changed_meanwhile: 'Su rol acaba de cambiar. Échale un vistazo e inténtalo de nuevo.',
     dismiss_at_work: 'Todavía tiene algo entre manos. Detenlo o espera a que termine, y luego despídelo.',
     dismiss_tree_not_landed: 'Hay cambios en una copia suya que aún no se han integrado. Ocúpate de ellos primero (integrarlos, descartarlos o encargarte tú) y luego despídelo.',

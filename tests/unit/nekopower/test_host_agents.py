@@ -257,6 +257,25 @@ async def test_one_with_a_commission_under_way_in_a_copy_of_its_session_is_not_g
     assert (await ledger.recall_agent(other.id))[2] is True
 
 
+async def test_the_card_of_a_session_its_task_agent_left_is_written_by_nobody(ledger):
+    member = await _member(ledger, title="Cart keeper")
+    await _job(ledger, member)
+    helper = await ledger.create_session(name="helper", lanlan_name="Lan", kind="child", parent_id=member.id)
+    await ledger.dismiss_agent(member.id)
+    # Dismissed, it is in the session it had: its card is written as before.
+    assert (await ledger.write_card(member.id, by="user", duty="keeps the cart working"))[1] == ("duty",)
+    made, _, _ = await ledger.recall_agent(member.id, into={"kind": "line", "project": "Blog", "workdir": None, "seat": ""})
+    assert (made.title, made.duty) == ("Cart keeper", "keeps the cart working")
+    for by, lines in (("user", {"title": "Somebody else"}), ("review", {"summary": "Did more."}), ("self", {"duty": "other things"})):
+        with pytest.raises(ValueError, match="ended"):
+            await ledger.write_card(member.id, by=by, **lines)
+    past = await ledger.get_session(member.id)
+    assert (past.title, past.duty, past.summary) == ("Cart keeper", "keeps the cart working", "")
+    # Where it works now it is written, and so is that of a session that is no task agent's own.
+    assert (await ledger.write_card(made.id, by="user", title="Blog keeper"))[1] == ("title",)
+    assert (await ledger.write_card(helper.id, by="review", summary="Looked it up."))[1] == ("summary",)
+
+
 async def test_what_is_filed_in_a_dismissed_one_all_the_same_is_seen_through(ledger):
     # Whoever placed it read that the session takes work a moment before it was dismissed.
     member = await _member(ledger)
@@ -738,6 +757,11 @@ async def test_the_routes_say_why_a_task_agent_is_not_dismissed_or_recalled(host
         await host.ledger.transition(beside.id, "done")
         status, body = await post(f"{host.member}/recall", {})
         assert status == 200 and (body["changed"], body["anew"]) == (True, True)
+        # It works in the new one from here on: the card of the one it left is not the user's to write any more.
+        left = await client.patch(f"/console/familiars/{host.member}/card", headers=HEADERS, json={"title": "Old"})
+        assert (left.status_code, left.json()["detail"]["code"]) == (409, "card_ended")
+        now = await client.patch(f"/console/familiars/{body['session_id']}/card", headers=HEADERS, json={"title": "New"})
+        assert (now.status_code, now.json()["written"]) == (200, ["title"])
 
 
 # -- told who it is, where nothing of it is in the conversation ---------------

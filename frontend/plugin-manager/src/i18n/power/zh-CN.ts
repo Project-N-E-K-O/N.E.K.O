@@ -81,6 +81,7 @@ const messages: PowerMessages = {
     tree_not_landed: '它还有副本里的改动没合回。先处理完（合回、不要了，或者选「我自己处理」），再改成不会改文件的职能。',
     not_changeable: '这只使魔的职能不能改。',
     ended: '这只使魔已经不再接活了，职能改不了。',
+    card_ended: '这只使魔已经换了地方干活，在这里改的它带不走。刷新一下再改。',
     changed_meanwhile: '它的职能刚刚被改过，请看一眼再试。',
     dismiss_at_work: '它手上还有事。先叫停，或者等它办完，再解职。',
     dismiss_tree_not_landed: '它还有副本里的改动没合回。先处理完（合回、不要了，或者选「我自己处理」），再解职。',

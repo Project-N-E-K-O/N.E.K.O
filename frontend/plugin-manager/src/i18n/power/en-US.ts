@@ -88,6 +88,7 @@ const messages = {
     tree_not_landed: 'It still has changes in a copy that are not merged back. Deal with them first (merge, discard, or handle them yourself), then make it a kind that changes no files.',
     not_changeable: 'This familiar cannot be made another kind.',
     ended: 'This familiar takes no more work, so its kind cannot be changed.',
+    card_ended: 'This familiar works somewhere else by now, and what is changed here would not go with it. Refresh, then change it there.',
     changed_meanwhile: 'Its kind was changed just now. Have a look and try again.',
     dismiss_at_work: 'It still has something in hand. Stop that, or wait for it to finish, then dismiss it.',
     dismiss_tree_not_landed: 'Changes in a copy of it are not merged back yet. Deal with them first (merge them back, discard them, or see to them yourself), then dismiss it.',

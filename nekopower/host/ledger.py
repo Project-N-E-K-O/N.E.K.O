@@ -3097,6 +3097,11 @@ class Ledger:
         None is left alone; an empty one empties the line, and it has no
         author then, unless it is the user who emptied it: that line stays
         the user's, empty. Read and written in one go.
+
+        Raises ``ValueError("ended")`` for a session its task agent
+        works in no longer (``recall_agent`` gave it another): its card
+        went with it, and what is written here it would not have. Looked
+        at with the write, whatever whoever writes read a while before.
         """
         unknown = set(lines) - set(CARD_FIELDS)
         if unknown:
@@ -3110,6 +3115,9 @@ class Ledger:
             current = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
             if current is None:
                 return None, ()
+            agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (current.agent_id,)).fetchone())
+            if agent is not None and agent.session_id != current.id:
+                raise ValueError("ended")
             changes: dict[str, Any] = {}
             written: list[str] = []
             for name, value in wanted.items():

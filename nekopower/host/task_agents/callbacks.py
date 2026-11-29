@@ -640,7 +640,13 @@ class CallbacksMixin:
         # another one started nor a copy is one.)
         if session.kind not in _ADDRESSED_KINDS:
             return {"message": CARD_NOT_ITS_OWN}
-        _kept, written = await self._ledger.write_card(session.id, by="self", duty=duty)
+        try:
+            _kept, written = await self._ledger.write_card(session.id, by="self", duty=duty)
+        except ValueError as exc:
+            if str(exc) != "ended":
+                raise
+            # A session its task agent left: the card is the one it has where it works now.
+            return {"message": CARD_NOT_ITS_OWN}
         return None if written else {"message": CARD_DUTY_IS_THE_USERS}
 
     async def _cb_note_lesson(
