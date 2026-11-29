@@ -923,6 +923,27 @@ def _snapshot_tool_flag_seqs() -> dict[str, tuple[str, int]]:
     }
 
 
+def _filter_unchanged_tool_intent(
+    src_intent: dict,
+    baseline_seqs: dict[str, tuple[str, int]],
+) -> dict:
+    """Drop persisted tool flags whose lifecycle sequence changed since snapshot."""
+    filtered = dict(src_intent)
+    for flag_key, seq_attr in _TOOL_FLAG_SEQ_ATTRS:
+        _, expected_seq = baseline_seqs[flag_key]
+        if getattr(Modules, seq_attr) != expected_seq:
+            filtered.pop(flag_key, None)
+    return filtered
+
+
+def _has_tool_restore_targets(src_intent: dict) -> bool:
+    return bool(
+        src_intent.get("computer_use_enabled")
+        or src_intent.get("browser_use_enabled")
+        or src_intent.get("headless_browser_enabled")
+    )
+
+
 async def _do_restore_agent_intent() -> None:
     from app.agent_runtime_intent import load_intent
 
@@ -969,18 +990,15 @@ async def _do_restore_agent_intent() -> None:
     # browser switches, and the plugins (on their own lifecycle).
     parallel: List[asyncio.Task] = []
 
-    active_tool_intent = dict(intent)
-    for flag_key, seq_attr in _TOOL_FLAG_SEQ_ATTRS:
-        _, initial_seq = initial_tool_seqs[flag_key]
-        if getattr(Modules, seq_attr) != initial_seq:
-            active_tool_intent.pop(flag_key, None)
+    active_tool_intent = _filter_unchanged_tool_intent(intent, initial_tool_seqs)
+    if _has_tool_restore_targets(active_tool_intent):
+        async def _guarded_restore_tool_flags() -> None:
+            latest_intent = _filter_unchanged_tool_intent(intent, initial_tool_seqs)
+            if not _has_tool_restore_targets(latest_intent):
+                return
+            await _restore_tool_flags(latest_intent)
 
-    if (
-        active_tool_intent.get("computer_use_enabled")
-        or active_tool_intent.get("browser_use_enabled")
-        or active_tool_intent.get("headless_browser_enabled")
-    ):
-        t = asyncio.create_task(_restore_tool_flags(active_tool_intent))
+        t = asyncio.create_task(_guarded_restore_tool_flags())
         Modules._persistent_tasks.add(t)
         t.add_done_callback(Modules._persistent_tasks.discard)
         parallel.append(t)
@@ -988,7 +1006,14 @@ async def _do_restore_agent_intent() -> None:
     from app.agent_runtime_intent import get_intent
 
     if intent.get("user_plugin_enabled") and get_intent("user_plugin_enabled") is not False:
-        t = asyncio.create_task(_restore_user_plugin())
+        expected_up_seq = Modules.user_plugin_lifecycle_seq
+
+        async def _guarded_restore_user_plugin() -> None:
+            if Modules.user_plugin_lifecycle_seq != expected_up_seq or get_intent("user_plugin_enabled") is False:
+                return
+            await _restore_user_plugin()
+
+        t = asyncio.create_task(_guarded_restore_user_plugin())
         Modules._persistent_tasks.add(t)
         t.add_done_callback(Modules._persistent_tasks.discard)
         parallel.append(t)

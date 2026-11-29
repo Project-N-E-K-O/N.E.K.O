@@ -1971,6 +1971,47 @@ async def test_restore_tool_flags_skips_headless_when_user_toggled_during_waylan
     agent_runtime_intent.reset_cache_for_testing()
 
 
+async def test_do_restore_skips_headless_toggled_between_create_task_and_execution(
+    modules, search, browser, monkeypatch
+):
+    from app import agent_runtime_intent
+
+    saved_intent: dict[str, bool] = {
+        "analyzer_enabled": True,
+        "browser_use_enabled": True,
+        "headless_browser_enabled": True,
+    }
+    monkeypatch.setattr(agent_runtime_intent, "_load_from_disk", lambda: dict(saved_intent))
+    monkeypatch.setattr(agent_runtime_intent, "_save_to_disk", lambda data: saved_intent.update(data))
+    agent_runtime_intent.reset_cache_for_testing()
+
+    async def _fake_agent_command(payload):
+        modules.analyzer_enabled = True
+        return {"success": True}
+
+    monkeypatch.setattr(api_routes, "agent_command", _fake_agent_command)
+    monkeypatch.setattr(api_routes, "_emit_agent_status_update", lambda *_a, **_kw: _coro_return(None))
+
+    api_routes._reset_intent_restore_for_testing()
+    try:
+        # _do_restore_agent_intent queues _guarded_restore_tool_flags without awaiting its body.
+        await api_routes._do_restore_agent_intent()
+        assert len(api_routes._intent_restore_background_tasks) == 1
+
+        # Before the queued task starts running, user explicitly disables headless_browser.
+        await api_routes.set_agent_flags({"headless_browser_enabled": False})
+        assert modules.agent_flags["headless_browser_enabled"] is False
+
+        await asyncio.gather(*list(api_routes._intent_restore_background_tasks))
+
+        assert modules.agent_flags["headless_browser_enabled"] is False
+        assert modules.agent_flags["browser_use_enabled"] is True
+        assert agent_runtime_intent.load_intent()["headless_browser_enabled"] is False
+    finally:
+        api_routes._reset_intent_restore_for_testing()
+        agent_runtime_intent.reset_cache_for_testing()
+
+
 async def _coro_append(target: list[int]) -> None:
     target.append(1)
 
