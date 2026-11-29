@@ -506,8 +506,16 @@ class BillingUsageMixin:
                     columns = dict(choice.columns())
             except asyncio.CancelledError:
                 raise
-            except Exception:  # noqa: BLE001 - it goes on where it is sent, and is settled again when that cannot be used
+            except Exception:  # noqa: BLE001 - settled when it is next opened, as one that was never settled
                 logger.warning("choosing the model of session %s by its preset failed", kept.id, exc_info=True)
+            if not columns:
+                # None could be chosen now: what is on record is the model the user set, which a
+                # start would go on with as long as its slot does. Nothing is kept of it, so that
+                # the next start chooses by its preset (``_session_model``).
+                columns = {
+                    "model_slot": "", "model_name": "", "model_ident": "", "model_fallback": "", "model_tier": "",
+                    "model_free": 0,
+                }
         # (Written only where its preset is still the one a model was chosen by: ``changed_meanwhile``.)
         changed, was = await self._ledger.set_model(
             kept.id, wanted, was=kept.model_set, preset=kept.preset, **columns

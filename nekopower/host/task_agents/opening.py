@@ -260,7 +260,7 @@ class OpeningMixin:
         if commission.parent_id is not None or commission.source == "ask" or not session.agent_id:
             return []
         try:
-            merged = await self._ledger.merged_since(session.id, skip=commission.id)
+            merged = await self._ledger.merged_since(session.id)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - it starts without it
@@ -271,6 +271,11 @@ class OpeningMixin:
 
         def one_line(text: Any) -> str:
             return " ".join(str(text or "").split())
+
+        # Which of them this opening tells of: on record as told once it was taken (``_merged_ids``).
+        self._merged_ids[commission.id] = [
+            int(item["event_id"]) for item in merged[: settings.AGENT_MERGED_TOLD] if item.get("event_id") is not None
+        ]
 
         def put_together() -> list[str]:
             said: list[str] = []

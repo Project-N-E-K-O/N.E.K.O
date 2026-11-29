@@ -976,7 +976,7 @@ const messages = {
     addedTree: 'Summoned. It changes files in a copy of its own and merges them back into the project folder when done.',
     leader: 'Add a boss cat',
     leaderTitle: 'Add a boss cat to "{project}"',
-    leaderHint: 'The familiars there now become its members. There is no way to remove the boss cat from these pages yet.',
+    leaderHint: 'The familiars there now become its members. If you no longer want one, dismiss it from its own page: it goes to the library and can be recalled at any time.',
     leaderMake: 'Add',
     leaderMade: 'The boss cat is in place.',
     leaderThere: 'This project has a boss cat already.',
@@ -1001,7 +1001,7 @@ const messages = {
       openHint: 'Another one is started without asking. The judgement can be wrong: something that goes on with the busy one\'s work, only put in other words, can be taken for unrelated; it is then handed, without asking or telling you, to a new familiar that knows nothing of what came before, in another copy.',
       queue: 'Queue as before',
       queueHint: 'None is started: it waits behind the busy one until that one is done.',
-      permission: 'With “NekoPower starts another familiar that can change files” set to “Never allow” in the permissions, none is started whichever you choose here; set to “Always allow”, “Ask me each time” no longer asks and starts one.',
+      permission: 'With “NekoPower starts another familiar” set to “Never allow” in the permissions, none is started whichever you choose here; set to “Always allow”, “Ask me each time” no longer asks and starts one.',
     },
   },
 }

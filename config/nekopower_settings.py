@@ -350,8 +350,9 @@ work to hand out: a third member, a member with too much waiting, or the
 user asking."""
 
 LEADER_WHEN_UNDER_WAY = 3
-"""The user is asked whether a project without a leader gets one when a new
-commission would be this many under way in the member it would go to, or more:
+"""The user is asked whether a project without a leader gets one when the
+member a new commission would go to has this many under way already, or more
+(counted before the new one is placed, which is not among them):
 the one it is at, and those that wait for it (``families.family_is_busy``)."""
 
 LEADER_GIT_PROBE_SECONDS = 300.0

@@ -35,7 +35,7 @@ from config import nekopower_settings as settings
 from nekopower.host.ledger import Ledger
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from config.prompts import prompts_nekopower_sessions as words
-from tests.unit.nekopower.host_fakes import let_go, scripts_by_commission, wait_status
+from tests.unit.nekopower.host_fakes import let_go, scripts_by_commission, wait_status, wait_until
 from tests.unit.nekopower.test_host_role_models import (
     AGENT_SLOT,
     OWN_SLOT,
@@ -504,6 +504,29 @@ async def test_a_task_agent_set_to_a_slot_that_breaks_goes_on_with_its_presets_d
     assert (card["model_fallback"], card["model_set"]) == ("slot_not_found", OWN_SLOT)
 
 
+async def test_a_setting_taken_away_while_the_presets_model_cannot_be_chosen_leaves_none_on_record(
+    hosts, tmp_path, monkeypatch
+):
+    host, _manager_, member = await _shop(hosts, tmp_path, ScriptedLLM([_report("first")]))
+    await host.set_model(member, OWN_SLOT)
+    assert (await host.ledger.get_session(member)).model_name == "own-model"
+
+    async def fails(*_args: Any, **_kwargs: Any) -> Any:
+        raise RuntimeError("the settings cannot be read")
+
+    monkeypatch.setattr(host.task_agents, "_choose_model", fails)
+    changed = await host.set_model(member, None)
+    now = await host.ledger.get_session(member)
+    # Nothing of the model the user had set is kept: a start would go on with it otherwise.
+    assert (changed["model_set"], now.model_set, now.model_slot, now.model_name, now.model_ident) == (None, "", "", "", "")
+    monkeypatch.undo()
+    receipt = await host.dispatch("Fix the cart of the Shop site", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    assert (await host.ledger.get_session(member)).model_name == "agent-model"
+
+
 async def test_what_the_user_set_goes_with_a_task_agent_into_the_project_it_is_recalled_into(hosts, tmp_path):
     host, _manager_, member = await _shop(hosts, tmp_path)
     (tmp_path / "blog").mkdir()
@@ -525,7 +548,12 @@ async def test_a_run_under_way_goes_on_with_the_model_it_was_opened_with_and_the
     class Talks(ScriptedLLM):
         pass
 
-    llm = Talks([_report("first"), _report("second")])
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    llm = Talks([[wait, *_report("first")], _report("second")])
     manager = _manager(tmp_path, _default_slots())
 
     def pick(spec: Any) -> Any:
@@ -536,13 +564,22 @@ async def test_a_run_under_way_goes_on_with_the_model_it_was_opened_with_and_the
     workdir = tmp_path / "shop"
     workdir.mkdir()
     member = (await host.open_session("Lan", "Shop site", preset="general", workdir=str(workdir)))["session_id"]
-    for text in ("Fix the cart of the Shop site", "Fix the footer of the Shop site"):
-        receipt = await host.dispatch(text, lanlan_name="Lan", lang="en")
-        await host.brain.settle()
-        await wait_status(host, receipt.commission_id, "done")
-        await let_go(host)
-        if len(opened_with) == 1:
-            await host.set_model(member, OWN_SLOT)
+    first = await host.dispatch("Fix the cart of the Shop site", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    await wait_status(host, first.commission_id, "working")
+    await wait_until(lambda: len(llm.requests) == 1, what="the first request")
+    # Set while its run is under way: said so, and the run is neither stopped nor opened anew.
+    changed = await host.set_model(member, OWN_SLOT)
+    assert (changed["at_work"], changed["model_set"]) == (True, OWN_SLOT)
+    assert (await host.ledger.get(first.commission_id)).status == "working" and opened_with == ["agent-model"]
+    release.set()
+    done = await wait_status(host, first.commission_id, "done")
+    await let_go(host)
+    assert done.result_summary == "first" and opened_with == ["agent-model"]
+    second = await host.dispatch("Fix the footer of the Shop site", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    await wait_status(host, second.commission_id, "done")
+    await let_go(host)
     assert opened_with == ["agent-model", "own-model"]
     assert (await host.ledger.get_session(member)).model_was == ""
 
@@ -757,6 +794,69 @@ async def test_a_leader_the_user_made_while_they_were_asked_has_the_commission_w
     assert derived == []
 
 
+async def test_a_leader_made_and_dismissed_while_they_were_asked_stands_against_a_yes_that_comes_later(
+    hosts, tmp_path, monkeypatch
+):
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    receipt, _question = await _asked(host, "fix the header of the Shop site")
+    leader = (await host.derive_leader("Shop site", "Lan"))["session_id"]
+    await host.dismiss(leader)
+
+    assert await host.answer(receipt.commission_id, "yes", choice="once")
+    done = await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    # No second leader beside the one they dismissed: it goes to a member, as in a project whose leader was dismissed.
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+    assert done.session_id != leader and (await host.ledger.get_session(done.session_id)).kind == "line"
+    assert [e.payload for e in await host.ledger.events(receipt.commission_id) if e.type == "leader_derived"] == []
+
+
+async def test_a_commission_asked_about_is_handed_over_again_as_it_was_handed_over(hosts, tmp_path, monkeypatch):
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    agents = host.task_agents
+    handed: list[dict[str, Any]] = []
+    submit = agents.submit
+
+    async def spied(commission: Any, **kwargs: Any) -> bool:
+        handed.append(kwargs)
+        return await submit(commission, **kwargs)
+
+    monkeypatch.setattr(agents, "submit", spied)
+    results: list[tuple[bool, bool]] = []
+
+    async def on_launch_result(started: bool, queued: bool) -> None:
+        results.append((started, queued))
+
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="fix the header of the Shop site", dispatch_text="fix the header of the Shop site",
+        source="dispatch", route="task_agent", project="Shop site", lang="en",
+    )
+    assert await agents.submit(commission, wait=False, on_launch_result=on_launch_result)
+    await wait_status(host, commission.id, "waiting_user")
+    assert await host.answer(commission.id, "no", choice="deny")
+    await wait_status(host, commission.id, "done")
+    await let_go(host)
+    # The second time, by what asked: with all it was handed over with the first time.
+    assert len(handed) == 2 and handed[1]["wait"] is False and handed[1]["on_launch_result"] is on_launch_result
+    assert {"queued_still_wanted", "queued_still_ready", "on_handoff"} <= set(handed[1])
+
+
+async def test_one_that_never_started_and_is_taken_up_again_is_placed_without_anybody_being_asked(
+    hosts, tmp_path, monkeypatch
+):
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="fix the header of the Shop site", dispatch_text="fix the header of the Shop site",
+        source="dispatch", route="task_agent", project="Shop site", lang="en",
+    )
+    # As after a restart: nothing of it is known here, and the rule that would have the user asked is met.
+    assert await host.task_agents._know_session(commission.id)
+    placed = await host.ledger.get(commission.id)
+    assert placed.session_id and (await host.ledger.get_session(placed.session_id)).kind == "line"
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+    assert placed.status == "queued" and host.task_agents._leader_rulings == {} and await _staffing(host, commission.id) == []
+
+
 async def test_a_commission_the_user_is_asked_about_ends_with_the_host(hosts, tmp_path, monkeypatch):
     host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
     receipt, _question = await _asked(host, "fix the header of the Shop site")
@@ -929,7 +1029,7 @@ async def test_the_summary_the_user_wrote_is_not_added_to_and_a_long_one_keeps_r
     assert now.summary.endswith("/ Shop/worker 4: Fixes the pages") and now.summary.startswith("word word")
 
 
-async def test_a_session_is_told_of_what_was_merged_into_it_since_it_last_started_and_not_of_what_it_asked_for(ledger):
+async def test_a_session_is_told_of_what_was_merged_into_it_until_it_is_on_record_as_told_and_not_of_what_it_asked_for(ledger):
     stays = await _member(ledger, "Shop/worker")
     await _job(ledger, stays, "fix the cart")
     ledger.clock.now += 10
@@ -941,12 +1041,15 @@ async def test_a_session_is_told_of_what_was_merged_into_it_since_it_last_starte
 
     since = await ledger.merged_since(stays.id)
     assert [(item["name"], item["duty"]) for item in since] == [("Shop/worker 2", "Fixes the pages")]
-    # Once a commission was started in it after that, there is nothing left to tell.
+    # A commission that started in it since is nothing to go by: its start may have failed before
+    # anything was said to it. It is left to tell until it is on record as told.
     ledger.clock.now += 10
-    started = await _job(ledger, stays, "fix the header", status="working")
+    await _job(ledger, stays, "fix the header", status="working")
+    assert [item["name"] for item in await ledger.merged_since(stays.id)] == ["Shop/worker 2"]
+    await ledger.merged_told([item["event_id"] for item in since])
     assert await ledger.merged_since(stays.id) == []
-    # (The one that is about to start does not count as started.)
-    assert [item["name"] for item in await ledger.merged_since(stays.id, skip=started.id)] == ["Shop/worker 2"]
+    # (Noted twice, or of a row that is none, nothing happens.)
+    await ledger.merged_told([since[0]["event_id"], 10**9])
     assert await ledger.merged_since("nobody") == []
 
 
@@ -1085,6 +1188,7 @@ async def test_what_a_task_agent_is_told_of_one_merged_into_it_stays_small(ledge
     class Opens(OpeningMixin):
         def __init__(self, book: Ledger) -> None:
             self._ledger = book
+            self._merged_ids: dict[str, list[int]] = {}
 
     stays = await _member(ledger, "Shop/worker")
     one = await _member(ledger, "Shop/worker 2", title="Pages", duty="Fixes the pages of the shop", summary="Did the header and the footer.")
@@ -1094,11 +1198,15 @@ async def test_what_a_task_agent_is_told_of_one_merged_into_it_stays_small(ledge
         lanlan_name="Lan", title="next", dispatch_text="next", source="dispatch", route="task_agent", session_id=stays.id,
     )
     monkeypatch.setattr("secrets.token_hex", lambda _n=8: "0" * 16)
-    (said,) = await Opens(ledger)._took_over_said(commission, await ledger.get_session(stays.id))
+    opens = Opens(ledger)
+    (said,) = await opens._took_over_said(commission, await ledger.get_session(stays.id))
+    # Which of them it told of is kept, to be put on record once the message was taken.
+    assert opens._merged_ids[commission.id] == [item["event_id"] for item in await ledger.merged_since(stays.id)]
     # Once for a merge, with the commission that starts next in its session. Measured: the host's
-    # note 99; with a card of usual length (and the id of the session, 32 characters) 197.
+    # note 99; with a card of usual length 197, of which the id of the session it worked in (32
+    # characters, random) is some 20: counted with a fixed one in its place, not to go by chance.
     assert count_tokens(words.AGENT_MERGED_NOTICE.format(nonce="0" * 16)) <= 101
-    assert count_tokens(said) <= 199
+    assert one.id in said and count_tokens(said.replace(one.id, "0123456789abcdef" * 2)) <= 201
     # With every line of the card as long as it may be, what it said is within its cap.
     long = await _member(ledger, "Shop/worker 3", title="t " * 40, duty="d " * 200, summary="s " * 600)
     await ledger.merge_agents(long.id, stays.id)
@@ -1540,6 +1648,36 @@ async def test_asked_ahead_of_the_call_the_call_is_answered_by_what_the_user_sai
     assert (await host.ledger.agent_of(gone)).dismissed_at is not None
     asked = [event for event in await host.ledger.events(commission.id) if event.type == "status" and event.payload.get("to") == "waiting_user"]
     assert len(asked) == 1 and len(await _staffing(host, commission.id)) == 1
+    release.set()
+    await wait_status(host, commission.id, "done")
+
+
+async def test_a_call_that_comes_too_late_for_what_was_allowed_ahead_of_it_has_the_user_asked_anew(hosts, tmp_path):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, stays, gone, _llm = await _staffed(hosts, tmp_path, [[wait, *_report("done")]])
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "working")
+    arguments = {"tool": "retire", "arguments": {"member": "Shop site/general", "reason": "its area is gone"}}
+    agents = host.task_agents
+    ruling = asyncio.ensure_future(agents._rule_on_host_tool(commission.id, {"tool": "more_tools", "arguments": arguments}))
+    await wait_status(host, commission.id, "waiting_user")
+    assert await host.answer(commission.id, "yes", choice="once")
+    await ruling
+    # The call does not follow in time: what was allowed holds no longer.
+    detail, decision, _until = agents._staff_rulings[commission.id]
+    agents._staff_rulings[commission.id] = (detail, decision, 0.0)
+    call = asyncio.ensure_future(agents._cb_staff(stays, arguments))
+    # Asked anew, and not refused as proposed for this commission already.
+    await wait_status(host, commission.id, "waiting_user")
+    assert (await host.ledger.agent_of(gone)).dismissed_at is None
+    assert await host.answer(commission.id, "yes", choice="once")
+    assert "takes no more work from here on" in (await call)["message"]
+    assert (await host.ledger.agent_of(gone)).dismissed_at is not None
+    assert [item["outcome"] for item in await _staffing(host, commission.id)] == ["allowed", "allowed"]
     release.set()
     await wait_status(host, commission.id, "done")
 

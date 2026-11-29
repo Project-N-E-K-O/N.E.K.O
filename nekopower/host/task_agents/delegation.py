@@ -255,6 +255,10 @@ class DelegationMixin:
         ruled = self._staff_rulings.pop(commission.id, None)
         if not ahead and ruled is not None and ruled[0] == detail and asyncio.get_running_loop().time() < ruled[2]:
             return ruled[1]
+        # Asked ahead of this very call and allowed, and the call came too late for that to
+        # hold: the user is asked anew, and it is not refused as one that was proposed already
+        # (what was allowed then was never carried out).
+        late = not ahead and ruled is not None and ruled[0] == detail and ruled[1].allow
         action, project = str(detail.get("action") or ""), detail.get("project")
         member = str(detail.get("member_id") or "")
         now = self._ledger._clock()
@@ -262,7 +266,7 @@ class DelegationMixin:
             commission.lanlan_name, project, action, since=now - settings.STAFFING_DECLINED_COOLDOWN_SECONDS, member=member
         ):
             raise RuntimeError(texts.STAFF_DECLINED_LATELY)
-        if await self._ledger.staffing_asked(
+        if not late and await self._ledger.staffing_asked(
             commission.lanlan_name, project, since=0.0, commission_id=commission.id, action=action
         ):
             raise RuntimeError(texts.STAFF_ONCE.format(tool=action))
@@ -499,7 +503,8 @@ class DelegationMixin:
         return {"message": texts.STAFF_PROJECT_MADE.format(project=made.name)}
 
     async def _ask_for_leader(
-        self, commission_id: str, wanted: Any, still_wanted: Callable[[], bool] | None = None
+        self, commission_id: str, wanted: Any, still_wanted: Callable[[], bool] | None = None,
+        again: dict[str, Any] | None = None,
     ) -> None:
         """Ask the user whether a project gets a leader, a rule of the host being met for a commission; then place it.
 
@@ -513,6 +518,8 @@ class DelegationMixin:
         again (``submit``) and placed with what the user said
         (``Families.place``): a leader is made and it is the leader's,
         or it goes to a member as in a project that is to have none.
+        ``again`` is what it was handed over with besides
+        (``submit``), which it is handed over with again.
         What they said is on record with it (``staffing``): declined,
         nobody is asked about a leader for that project again for a
         while (``Families.may_ask_for_leader``). Where nobody can be
@@ -566,7 +573,8 @@ class DelegationMixin:
         self._leader_rulings[commission_id] = (derive, wanted)
         try:
             await self.submit(
-                commission, candidate_plugin_ids=self._candidates.get(commission_id, ()), still_wanted=still_wanted
+                commission, candidate_plugin_ids=self._candidates.get(commission_id, ()), still_wanted=still_wanted,
+                **(again or {}),
             )
         finally:
             self._leader_rulings.pop(commission_id, None)

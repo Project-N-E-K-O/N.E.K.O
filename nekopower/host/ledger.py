@@ -4459,14 +4459,13 @@ class Ledger:
 
         return await self.run(work)
 
-    async def merged_since(self, session_id: str, *, skip: str = "") -> list[dict[str, Any]]:
-        """Return the task agents that were merged into a session's since a commission was last started in it, the earliest first.
+    async def merged_since(self, session_id: str) -> list[dict[str, Any]]:
+        """Return the task agents that were merged into a session's and that it was not told of yet, the earliest first.
 
-        What its task agent has not been told of yet: each is on
-        record with it (``merged``), and one it asked for itself, or
-        was told of with the answer to that, is left out (``told``).
-        ``skip`` is the commission that is about to start there, which
-        is not counted among those that were started. Empty for a
+        Each is on record with it (``merged``); one it asked for
+        itself, or was told of since (``merged_told``), is left out
+        (``told``). Each with the row it is on record as
+        (``event_id``), by which it is noted as told. Empty for a
         session that is no task agent's own.
         """
 
@@ -4474,23 +4473,42 @@ class Ledger:
             row = conn.execute("SELECT agent_id FROM sessions WHERE id = ?", (session_id,)).fetchone()
             if row is None or not row["agent_id"]:
                 return []
-            last = conn.execute(
-                "SELECT MAX(started_at) AS at FROM commissions WHERE session_id = ? AND id != ? AND started_at IS NOT NULL",
-                (session_id, skip),
-            ).fetchone()
-            since = float(last["at"]) if last is not None and last["at"] is not None else 0.0
             found = []
             for event in conn.execute(
-                "SELECT payload FROM agent_events WHERE agent_id = ? AND session_id = ? AND type = 'merged' AND ts > ? "
-                "ORDER BY id",
-                (row["agent_id"], session_id, since),
+                "SELECT id, payload FROM agent_events WHERE agent_id = ? AND session_id = ? AND type = 'merged' ORDER BY id",
+                (row["agent_id"], session_id),
             ).fetchall():
                 said = _load(event["payload"])
                 if not said.get("told"):
-                    found.append(said)
+                    found.append({**said, "event_id": int(event["id"])})
             return found
 
         return await self.run(work)
+
+    async def merged_told(self, event_ids: Iterable[int]) -> None:
+        """Note that a task agent was told of those merged into it (rows ``merged_since`` returned): none is told again.
+
+        Written once the message that told of them was taken: a start
+        that failed before it leaves them to be told with the next.
+        """
+        wanted = [int(item) for item in event_ids]
+        if not wanted:
+            return
+
+        def work(conn: sqlite3.Connection) -> None:
+            for event_id in wanted:
+                row = conn.execute(
+                    "SELECT payload FROM agent_events WHERE id = ? AND type = 'merged'", (event_id,)
+                ).fetchone()
+                if row is None:
+                    continue
+                said = _load(row["payload"])
+                if said.get("told"):
+                    continue
+                said["told"] = True
+                conn.execute("UPDATE agent_events SET payload = ? WHERE id = ?", (_dump(said), event_id))
+
+        await self.run(work)
 
     async def recall_agent(
         self, session_id: str, *, by: str = "user", into: dict[str, Any] | None = None, now: float | None = None,

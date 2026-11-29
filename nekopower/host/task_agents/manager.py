@@ -431,6 +431,11 @@ class TaskAgentManager(
         # For a commission whose opening message tells its session what
         # copies of it finished: those commissions (``_copies_said``).
         self._forks_said: dict[str, list[str]] = {}
+        # By commission: the merges its opening message tells its session of (rows of
+        # ``agent_events``), on record as told once that message was taken.
+        self._merged_said: dict[str, list[int]] = {}
+        # The same as they were read for a commission's opening, whether or not it says them.
+        self._merged_ids: dict[str, list[int]] = {}
         # What the message that opens a commission in a leader's session
         # tells of the commissions the leader handed over, by the commission
         # it opens: on record as told once the session took the message
@@ -1161,7 +1166,17 @@ class TaskAgentManager(
                 # handed over again then (``_ask_for_leader``). On record as asked about from
                 # here, with nothing awaited between: whoever stops it meanwhile takes that back.
                 self._asking_beside[commission.id] = _Beside("", asyncio.get_running_loop().create_future(), stays=True)
-                self._spawn(self._ask_for_leader(commission.id, ask.wanted, still_wanted))
+                self._spawn(
+                    self._ask_for_leader(
+                        commission.id, ask.wanted, still_wanted,
+                        # As it was handed over, so it is handed over again once the user said.
+                        again={
+                            "wait": wait, "queued_still_wanted": queued_still_wanted,
+                            "queued_still_ready": queued_still_ready, "on_handoff": on_handoff,
+                            "on_launch_result": on_launch_result,
+                        },
+                    )
+                )
                 return True
             except Exception as exc:  # noqa: BLE001 - the commission fails with the reason
                 logger.warning("giving commission %s a session failed: %s", commission.id, exc)
@@ -1438,6 +1453,13 @@ class TaskAgentManager(
                 placed = await self.families.place(commission, verdict)
             if isinstance(placed, LeaderWanted):
                 # A rule would give its project a leader: nothing is given to it until the user said.
+                if verdict.members and placed.project:
+                    # Task agents that became the project's members with it are its members while
+                    # the user is asked: counted as ones that change files from here on, as below.
+                    guessed = {member for member in verdict.members if member not in self._writes_in}
+                    for member in guessed:
+                        self._writes_in[member] = (placed.project, member)
+                    await self._note_members(placed.project, {*verdict.members, *self._held_by}, guessed)
                 raise _LeaderAsk(placed)
             commission, session = placed
             self._session_of[commission.id] = session.id
@@ -1459,22 +1481,7 @@ class TaskAgentManager(
             # task agents they started, which were none of a project's when they began. Until all
             # of them are noted, none that changes files starts in the project (``_noting``): one
             # that came free meanwhile would start beside one not noted yet.
-            noting = commission.project
-            if noting:
-                self._noting[noting] = self._noting.get(noting, 0) + 1
-            try:
-                for other in {session.id, *verdict.members, *self._held_by}:
-                    await self._note_writer(other, guessed=other in guessed, batch=True)
-            finally:
-                if noting:
-                    left = self._noting.get(noting, 1) - 1
-                    if left > 0:
-                        self._noting[noting] = left
-                    else:
-                        self._noting.pop(noting, None)
-                # What waited is looked at once, now that all of them are noted.
-                if self._queue and not self._closed:
-                    self._spawn(self._start_next())
+            await self._note_members(commission.project, {session.id, *verdict.members, *self._held_by}, guessed)
             return commission
         commission = await self._file_under_project(commission)
         # What the session takes, as the first line of its card says until
@@ -2388,6 +2395,7 @@ class TaskAgentManager(
                 return [*parts, *notes], opens
 
             text, opens = first_message(runtime_name)
+            self._note_merged_said(commission.id, opens)
 
             async def stopped_meanwhile() -> bool:
                 current = await self._ledger.get(commission.id)
@@ -2491,6 +2499,7 @@ class TaskAgentManager(
                             else onward
                         )
                         text, opens = first_message(runtime_name)
+                        self._note_merged_said(commission.id, opens)
                     # Whether a person's words are in it: what she dispatched or the
                     # user said, told to the session for the first time (the message
                     # that tells a commission what it is, unless it was filed for
@@ -3056,6 +3065,8 @@ class TaskAgentManager(
         # one, should this one's not have been taken.
         self._forks_said.pop(commission_id, None)
         self._handed_said.pop(commission_id, None)
+        self._merged_said.pop(commission_id, None)
+        self._merged_ids.pop(commission_id, None)
         self._drop_search_ruling(commission_id)
         self._open_rulings.pop(commission_id, None)
         self._staff_rulings.pop(commission_id, None)
@@ -3367,6 +3378,39 @@ class TaskAgentManager(
                     commission_id, "the task agent could not be started: its session is not known", said="start"
                 )
 
+    def _note_merged_said(self, commission_id: str, opens: bool) -> None:
+        """Keep which merges a commission's first message tells of: those read for it, where it opens with what a session is told."""
+        told = self._merged_ids.get(commission_id) if opens else None
+        if told:
+            self._merged_said[commission_id] = list(told)
+        else:
+            self._merged_said.pop(commission_id, None)
+
+    async def _note_members(self, project: str | None, sessions: set[str], guessed: set[str]) -> None:
+        """Look at each of these sessions for whether it changes files in a project, with none starting there meanwhile.
+
+        For task agents that became a project's members together: until
+        all of them are noted, none that changes files starts in the
+        project (``_noting``). ``guessed`` are those counted as ones
+        that change files before this was awaited, each of which is
+        taken off again when it does not.
+        """
+        if project:
+            self._noting[project] = self._noting.get(project, 0) + 1
+        try:
+            for other in sessions:
+                await self._note_writer(other, guessed=other in guessed, batch=True)
+        finally:
+            if project:
+                left = self._noting.get(project, 1) - 1
+                if left > 0:
+                    self._noting[project] = left
+                else:
+                    self._noting.pop(project, None)
+            # What waited is looked at once, now that all of them are noted.
+            if self._queue and not self._closed:
+                self._spawn(self._start_next())
+
     async def _know_session(self, commission_id: str) -> bool:
         """Make a commission's session known to this manager, from the ledger; False for a commission without one.
 
@@ -3381,7 +3425,17 @@ class TaskAgentManager(
         commission = await self._ledger.get(commission_id)
         if commission is None or commission.route != "task_agent":
             return False
-        await self._give_session(commission)
+        try:
+            await self._give_session(commission)
+        except _LeaderAsk as ask:
+            # One that never started and is taken up again (it failed while the user was asked,
+            # with the host that asked): nobody is asked here, and it is placed as in a project
+            # that is to have no leader, as where nobody can be asked.
+            self._leader_rulings[commission_id] = (False, ask.wanted)
+            try:
+                await self._give_session(commission)
+            finally:
+                self._leader_rulings.pop(commission_id, None)
         # (Taken up again, it is not looked at for another member: ``_try_beside`` is for what is handed over.)
         self._apart.pop(commission_id, None)
         return commission_id in self._session_of
@@ -3790,6 +3844,13 @@ class TaskAgentManager(
             except Exception:  # noqa: BLE001 - told again with the next commission, which does little harm
                 logger.warning("noting that a leader was told what came of a commission it handed over failed", exc_info=True)
         self._handed_said.pop(session.commission_id, None)
+        # And whom its task agent took over, said with the same message.
+        merged = self._merged_said.pop(session.commission_id, None)
+        if merged:
+            try:
+                await self._ledger.merged_told(merged)
+            except Exception:  # noqa: BLE001 - told again with the next commission, which does little harm
+                logger.warning("noting that a task agent was told whom it took over failed", exc_info=True)
 
     async def _note_started_as(self, session: _Session) -> None:
         """Put on record which preset a session's task agent was started under, where a start has that to say.

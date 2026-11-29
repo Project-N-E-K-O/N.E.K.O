@@ -1976,7 +1976,8 @@ class NekoPowerHost:
                     "agent_id": row.agent.id,
                     "name": row.agent.name,
                     "kind": session.kind,
-                    "project": session.project if session.kind == "line" else None,
+                    # (A member's and a dismissed leader's; None for one of a commission that belongs to none.)
+                    "project": session.project if session.kind in PROJECT_KINDS else None,
                     "lanlan_name": session.lanlan_name,
                     "preset": session.preset,
                     "avatar": SHADOW if session.preset == SHADOW else (found.avatar if found is not None else "general"),

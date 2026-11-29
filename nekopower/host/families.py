@@ -544,7 +544,9 @@ class Families:
         async def leader_now(reason: str, of: str) -> "bool | LeaderWanted":
             """Whether a project without a leader gets one now, a rule being met; or that the user is to be asked."""
             if derive is True:
-                return True
+                # The user said so a while ago. One they made and dismissed since stands
+                # against it: the project goes on without, as one whose leader was dismissed.
+                return not await self._ledger.leader_dismissed(commission.lanlan_name, of)
             if derive is None and await self.may_ask_for_leader(commission.lanlan_name, of):
                 return LeaderWanted(
                     reason=reason,

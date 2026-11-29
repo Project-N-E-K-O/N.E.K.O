@@ -969,7 +969,7 @@ const messages: PowerMessages = {
     addedTree: 'Invocado. Ele altera arquivos numa cópia própria e os integra na pasta do projeto ao terminar.',
     leader: 'Pôr um gato chefe',
     leaderTitle: 'Pôr um gato chefe em «{project}»',
-    leaderHint: 'Os familiares que estão lá passam a ser membros dele. Por enquanto não há como tirar o gato chefe por estas páginas.',
+    leaderHint: 'Os familiares que estão lá passam a ser membros dele. Se não quiser mais um, dispense-o na página dele: ele vai para a biblioteca e pode ser chamado de volta a qualquer momento.',
     leaderMake: 'Pôr',
     leaderMade: 'O gato chefe está no lugar.',
     leaderThere: 'Este projeto já tem um gato chefe.',
@@ -994,7 +994,7 @@ const messages: PowerMessages = {
       openHint: 'Outro é chamado sem perguntar. O julgamento pode errar: algo que na verdade continua o trabalho do ocupado, só dito de outro jeito, pode ser tomado por sem relação; então, sem perguntar nem avisar, vai para um familiar novo que não sabe nada do que veio antes, em outra cópia.',
       queue: 'Esperar a vez como antes',
       queueHint: 'Ninguém é chamado: espera atrás do ocupado até ele terminar.',
-      permission: 'Com «NekoPower chama outro familiar que pode alterar arquivos» em «Proibir» nas permissões, nenhum é chamado, seja qual for a escolha aqui; em «Permitir sempre», «Perguntar sempre» deixa de perguntar e chama.',
+      permission: 'Com «NekoPower chama outro familiar» em «Proibir» nas permissões, nenhum é chamado, seja qual for a escolha aqui; em «Permitir sempre», «Perguntar sempre» deixa de perguntar e chama.',
     },
   },
 }

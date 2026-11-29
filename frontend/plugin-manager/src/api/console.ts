@@ -274,8 +274,8 @@ export interface BoardCard {
   model: string | null
   /** Why the model set for its preset could not be used and its default was; absent when it could. */
   model_fallback?: string | null
-  /** The slot of the model panel the user set for this one, whatever its kind; empty when it goes by its kind. */
-  model_set?: string
+  /** The slot of the model panel the user set for this one, whatever its kind; null (or left out) when it goes by its kind. */
+  model_set?: string | null
   usage?: { requests: number; tokens: number }
   context_tokens?: number
   last_active_at?: number | null
