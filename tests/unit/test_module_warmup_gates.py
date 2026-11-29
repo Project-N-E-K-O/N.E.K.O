@@ -242,6 +242,7 @@ def test_selection_keeps_ungated_entries_and_drops_closed_gates():
         "pyncm_async",
         "bs4",
         "config.prompts.prompts_directives:DIRECTIVE_PATTERNS",
+        "utils.tokenize:DEFAULT_ENCODER",
     )
 
     opened = {name: True for name in _GATES}

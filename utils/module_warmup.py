@@ -83,13 +83,17 @@ MAIN_SERVER_WARMUP: tuple[str, ...] = (
     # memory_server's eager import chain before port binding. After making it lazy,
     # warm it here so first directive extraction need not wait.
     "config.prompts.prompts_directives:DIRECTIVE_PATTERNS",
+    # Loading o200k_base (200k BPE ranks) takes ~170ms from warm disk cache and several
+    # seconds if uncached, which exceeds QueryEngine's 150ms render reserve on first query.
+    # Keep it last so any uncached network fetch cannot delay the SDKs above.
+    "utils.tokenize:DEFAULT_ENCODER",
 )
 
 # Entry -> name of the gate deciding whether the current configuration needs it.
-# Entries absent here are always warmed: openai, the directive patterns, and
-# pyncm_async / bs4, which chat song requests (/api/music/search and
-# /api/music/play/netease) import on the event loop whatever the proactive
-# settings say, and no switch turns that off.
+# Entries absent here are always warmed: openai, the directive patterns, the default
+# tiktoken encoder, and pyncm_async / bs4, which chat song requests (/api/music/search
+# and /api/music/play/netease) import on the event loop whatever the proactive settings
+# say, and no switch turns that off.
 _ENTRY_GATES: dict[str, str] = {
     "anthropic": "anthropic",
     "google.genai": "gemini",

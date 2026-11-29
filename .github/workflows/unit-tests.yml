@@ -112,6 +112,10 @@ jobs:
         # CAM++ frontend parity test cannot silently importorskip in CI.
         run: uv pip install kaldi-native-fbank==1.22.3
 
+      - name: Warm tiktoken cache (o200k_base)
+        shell: pwsh
+        run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
+
       - name: Run unit test suite
         id: full-suite
         # Separate pytest process from plugin/tests, which carries its own
@@ -312,6 +316,10 @@ jobs:
         # code, so a failed first install would otherwise pass silently and
         # leave the rapidocr tests to skip.
         run: uv pip install pyclipper==1.4.0 kaldi-native-fbank==1.22.3
+
+      - name: Warm tiktoken cache (o200k_base)
+        shell: pwsh
+        run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
 
       - name: Download selection
         uses: actions/download-artifact@v4
