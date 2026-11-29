@@ -4803,10 +4803,19 @@ for(const desired of ['https://cdn.example.test/null-island.vrm','https://cdn.ex
     assert.equal(w.vrmManager.currentModel.url,desired);
 });
 
-test('VRM startup encodes local filename delimiters without changing its query', {timeout:5000}, async () => {
+for (const [label, configured, expected] of [
+    ['raw workshop hash', '/workshop/A#1.vrm?variant=raw#preview', '/workshop/A%231.vrm?variant=raw#preview'],
+    ['quoted space from page_config', '/workshop/123/A%20B.vrm', '/workshop/123/A%20B.vrm'],
+    ['quoted hash, Unicode, and literal percent sequence from page_config',
+        '/workshop/123/A%20%23%20%E8%83%8C%E6%99%AF%20100%2520%20%2B%26%20%5Bx%5D.vrm',
+        '/workshop/123/A%20%23%20%E8%83%8C%E6%99%AF%20100%2520%20%2B%26%20%5Bx%5D.vrm'],
+    ['quoted local query stays untouched', '/user_vrm/100%25%20done.vrm?variant=raw%20%23#preview',
+        '/user_vrm/100%25%20done.vrm?variant=raw%20%23#preview'],
+    ['raw literal percent with no escape', '/user_vrm/50%.vrm', '/user_vrm/50%25.vrm'],
+    ['HTTPS leaves its pathname and query intact', 'https://cdn.example.test/A%2520%23.vrm?variant=raw%20%23#preview',
+        'https://cdn.example.test/A%2520%23.vrm?variant=raw%20%23#preview']
+]) test('VRM startup quotes an asset pathname exactly once: ' + label, {timeout:5000}, async () => {
     const h = harness(), w = h.window;
-    const configured = '/workshop/A#1.vrm?variant=raw#preview';
-    const expected = '/workshop/A%231.vrm?variant=raw#preview';
     const startup = startDesktopAvatarBootstrap(h, undefined, async url => {
         if (String(url).startsWith('/api/config/page_config')) {
             return {ok:true,json:async()=>desktopAvatarConfig('A','vrm',83,configured)};

@@ -283,7 +283,12 @@ function encodeLocalVRMAssetPath(path) {
     const queryIndex = path.indexOf('?');
     const pathname = queryIndex < 0 ? path : path.slice(0, queryIndex);
     const suffix = queryIndex < 0 ? '' : path.slice(queryIndex);
-    return pathname.split('/').map(segment => encodeURIComponent(segment)).join('/') + suffix;
+    // page_config and managed reloads already quote local paths, including
+    // literal percent signs as %25. Keep existing URL escapes and quote the raw
+    // bytes still present in legacy paths (for example, a filename with '#').
+    const segments = pathname.split('/').map(segment =>
+        encodeURIComponent(segment).replace(/%25(?=[0-9a-f]{2})/gi, '%'));
+    return segments.join('/') + suffix;
 }
 
 // 共享的路径处理工具函数（供 vrm-core.js 和 vrm-init.js 使用）
