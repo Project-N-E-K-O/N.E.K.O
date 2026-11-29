@@ -148,6 +148,7 @@ class DelegationMixin:
 
         def let_go(done: "asyncio.Future[Any]") -> None:
             self._merging.discard(session_id)
+            self._merges.discard(done)
             if not done.cancelled():
                 # (Looked at, so that one nobody waits for any more is not reported as never retrieved.)
                 done.exception()
@@ -160,6 +161,8 @@ class DelegationMixin:
         # until it is.
         self._merging.add(session_id)
         work = asyncio.ensure_future(carried_out())
+        # (What the host waits for before it closes the ledger, as it shuts down.)
+        self._merges.add(work)
         work.add_done_callback(let_go)
         now, was, passed = await asyncio.shield(work)
         return {"session_id": now.id, "merged": was.id, "name": was.name, "commissions": list(passed)}

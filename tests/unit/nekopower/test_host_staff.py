@@ -503,6 +503,20 @@ async def test_a_task_agent_set_to_a_slot_that_breaks_goes_on_with_its_presets_d
     )
     card = (await host.board(project="Shop site"))["projects"][0]["members"][0]
     assert (card["model_fallback"], card["model_set"]) == ("slot_not_found", OWN_SLOT)
+    # The slot is in the panel again, and the user sets it to the same once more: sent there
+    # from its next start, with nothing new on record of what they set.
+    _write_slots(manager, _default_slots())
+    events = len((await host.resume(member))["events"])
+    again = await host.set_model(member, OWN_SLOT)
+    now = await host.ledger.get_session(member)
+    assert (again["model_set"], again["changed"]) == (OWN_SLOT, False)
+    assert (now.model_slot, now.model_name, now.model_fallback, now.model_set) == (OWN_SLOT, "own-model", "", OWN_SLOT)
+    assert len((await host.resume(member))["events"]) == events
+    receipt = await host.dispatch("Fix the footer of the Shop site", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    assert (await host.ledger.get_session(member)).model_name == "own-model"
 
 
 async def test_a_setting_taken_away_while_the_presets_model_cannot_be_chosen_leaves_none_on_record(
@@ -1309,8 +1323,11 @@ async def test_a_merge_whose_request_is_given_up_is_gone_through_to_the_end(host
         await asked
     # Nothing starts in the session of the one that goes until that is done.
     assert gone in agents._merging and agents._session_of[waiting.id] == gone
+    # (And the host waits for it before it closes the ledger, should it shut down meanwhile.)
+    assert len(agents._merges) == 1
     go_on.set()
     await wait_until(lambda: gone not in agents._merging, what="the merge being gone through")
+    assert agents._merges == set()
     assert agents._session_of[waiting.id] == stays and (await host.ledger.get(waiting.id)).session_id == stays
     release.set()
     done = await wait_status(host, waiting.id, "done")

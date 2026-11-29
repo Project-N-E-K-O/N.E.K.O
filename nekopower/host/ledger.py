@@ -3634,7 +3634,18 @@ class Ledger:
             if was is not None and current.model_set != was:
                 raise ValueError("changed_meanwhile")
             if current.model_set == slot:
-                return current, current.model_set
+                sent_to = columns.get("model_ident")
+                if slot and sent_to and sent_to != current.model_ident:
+                    # Set to the same slot again, and on record as sent elsewhere: the slot could
+                    # not be used for good at some start (it was gone, say) and can be again. What
+                    # it resolves to now is written; nothing new is on record of what the user set.
+                    again: dict[str, Any] = dict(columns)
+                    if current.session_dir and current.model_ident and not current.model_was:
+                        again["model_was"] = current.model_ident
+                    assignments = ", ".join(f"{name} = ?" for name in again)
+                    conn.execute(f"UPDATE sessions SET {assignments} WHERE id = ?", [*again.values(), session_id])
+                    current = _session(conn.execute("SELECT * FROM sessions WHERE id = ?", (session_id,)).fetchone())
+                return current, slot
             if preset is not None and current.preset != preset:
                 # What it is sent to without a setting of its own was chosen by the preset
                 # whoever asks read: it has another by now, whose model that is not.

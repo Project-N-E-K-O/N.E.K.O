@@ -519,6 +519,9 @@ class TaskAgentManager(
         # By commission: whose project the user is being asked about a leader for (character, project).
         self._leader_asks: dict[str, tuple[str, str]] = {}
         self._starting: set[asyncio.Task[Any]] = set()
+        # Merges that are being carried out (``merge``): gone through to the end before the
+        # ledger is closed, and never cancelled (the record and what waits here are one).
+        self._merges: set[asyncio.Future[Any]] = set()
         self._control_settlements: set[asyncio.Task[None]] = set()
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}
         # Commissions and sessions that ingested external untrusted input (for space taint checks).
@@ -5790,6 +5793,10 @@ class TaskAgentManager(
                 # A cancelled start may still be settling a SQLite transaction.
                 # _starting owns it until completion, even if the grace period expires.
                 await asyncio.wait(pending, timeout=_task_agents_facade._SHUTDOWN_START_WAIT_SECONDS)
+        if self._merges:
+            # A merge that is under way is gone through to the end, and not cancelled: its
+            # record may be written already, and what waits here goes with it.
+            await asyncio.wait(list(self._merges), timeout=_task_agents_facade._SHUTDOWN_START_WAIT_SECONDS)
         if self._fork_records:
             # Copies that are being put on record: waited for as long as
             # a start is, and left to go on after that. A ledger that is
