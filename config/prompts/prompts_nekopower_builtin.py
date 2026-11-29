@@ -496,10 +496,13 @@ TOOL_GROUP_FIRST_RESULT = "This first call returned:"
 # Chrome DevTools MCP.
 BUILTIN_GROUP_GUIDANCE: dict[str, str] = {
     "keyboard_mouse": (
-        "Operates the real desktop via screenshots, Windows UI Automation uids (ui_tree), and mouse/keyboard "
-        "input. On Windows, prefer ui_tree or screenshot uids over guessing 0-999 coordinates; refresh stale "
-        "uids. Verify outcomes visually before asserting, prefer keyboard shortcuts, note input cannot be "
-        "rolled back, and record details you need before screenshots age out."
+        "The computer tool operates the user's real desktop via screenshots, Windows UI Automation "
+        "control uids (action ui_tree), and mouse/keyboard input. On Windows, prefer acting by "
+        "control uid from ui_tree or the latest screenshot over guessing 0-999 coordinates; refresh "
+        "ui_tree if a uid becomes stale. Look before you assert: inspect the current screen or "
+        "ui_tree to verify outcomes before moving on, prefer keyboard shortcuts where quicker, and "
+        "note that input is not rolled back when stopped. Only the most recent screenshots stay "
+        "visible, so write down what you will need later."
     ),
     "browser": (
         "Drives the visible browser on the user's computer (shared session; stays open). Use headless_ tools "
