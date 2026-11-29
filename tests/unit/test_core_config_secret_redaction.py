@@ -1097,6 +1097,30 @@ def test_get_reports_an_unknown_asr_slot_when_the_config_cannot_be_read(
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("vendor, saved", [
+    ("follow_core", True),
+    ("", True),
+    # A named vendor still reads the transport, so it is still refused.
+    ("glm", False),
+])
+def test_a_leftover_asr_transport_only_blocks_a_slot_that_reads_it(
+    config_manager, core_config_router, vendor, saved
+):
+    # A transport the save API never writes (a hand-edited file) must not
+    # block switching back to "follow": the slot then reads none of it.
+    _write_core_config(config_manager, {
+        **_ASR_SAVED, "asrModelProvider": "qwen", "asrModelTransport": "stream",
+        "asrModelApiKey": "",
+    })
+    result = asyncio.run(core_config_router.update_core_config(_FakeRequest({
+        "asrModelProvider": vendor,
+    })))
+    assert result["success"] is saved, result
+    stored = config_manager.load_json_config("core_config.json", {})["asrModelProvider"]
+    assert stored == (vendor if saved else "qwen")
+
+
+@pytest.mark.unit
 @pytest.mark.parametrize("fields", [
     {"asrModelProvider": "deepseek"},
     {"asrModelProvider": "custom", "asrModelUrl": "192.168.1.5:8081"},

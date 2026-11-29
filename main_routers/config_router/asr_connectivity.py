@@ -103,10 +103,13 @@ def _resolve_test_endpoint(
             api_key = submitted_key.strip()
     else:
         url = spec.default_url
-        if submitted_key.strip() and not masked:
-            api_key = submitted_key.strip()
-        else:
+        # Only the mask means "the saved key". An empty key is a field the
+        # user cleared: testing the saved key then would report on a key the
+        # form no longer holds.
+        if masked:
             api_key = _get_save_provider_api_key(core_cfg, api_config, vendor)
+        else:
+            api_key = submitted_key.strip()
         if not api_key:
             return _failure("key_required", "请先在 API Key 设置里填写该服务商的 Key")
 

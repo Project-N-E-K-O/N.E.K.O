@@ -179,6 +179,8 @@ def test_models_base_url_strips_the_transcription_path() -> None:
         ("gemini", "gemini-3.1-flash-lite", True),
         ("gemini", "gemini-embedding-001", False),
         ("gemini", "gemini-2.5-flash-live", False),
+        # Live API only, although the id says neither "live" nor "realtime".
+        ("gemini", "gemini-2.5-flash-native-audio-preview-12-2025", False),
         # A custom server's list is never filtered, so nothing is a "candidate".
         ("custom", "gigaam-v3", False),
         ("unknown", "whisper-1", False),
@@ -968,7 +970,13 @@ async def test_worker_posts_one_wav_per_commit_and_emits_one_final() -> None:
             assert wav_file.readframes(wav_file.getnframes()) == pcm
 
         await requests.put(_AsrWorkerRequest(kind="shutdown", generation=0))
-        await _next_event(responses, "closed")
+        # Everything after the first final, up to closing: a repeated commit
+        # must not re-send the last final (one request is not enough to show
+        # that, since a re-sent final needs no request).
+        later = []
+        while not later or later[-1].kind != "closed":
+            later.append(await asyncio.wait_for(responses.get(), 1))
+        assert [event.kind for event in later].count("final") == 0
         await asyncio.wait_for(task, 1)
         assert client.closed is True
     finally:
@@ -1134,6 +1142,30 @@ def test_asr_test_endpoint_keeps_a_saved_key_on_its_own_url() -> None:
     )
     refused = asr_connectivity._resolve_test_endpoint(moved, saved, {})
     assert refused["error_code"] == "key_required"
+
+
+@pytest.mark.parametrize(
+    ("submitted", "expected"),
+    [
+        ("__NEKO_SECRET_MASKED__", "saved-qwen"),  # the mask: the saved key
+        ("typed-qwen", "typed-qwen"),  # typed but not saved yet
+        ("", None),  # cleared in the form: not the saved key
+        ("   ", None),
+    ],
+)
+def test_asr_test_endpoint_uses_a_vendors_saved_key_only_for_the_mask(
+    monkeypatch, submitted, expected
+) -> None:
+    monkeypatch.setattr(
+        asr_connectivity, "_get_save_provider_api_key", lambda _cfg, _api, vendor: f"saved-{vendor}"
+    )
+    request = asr_connectivity.AsrConnectivityTestRequest(provider_key="qwen", api_key=submitted)
+    outcome = asr_connectivity._resolve_test_endpoint(request, {}, {})
+    if expected is None:
+        assert outcome["error_code"] == "key_required"
+    else:
+        assert isinstance(outcome, AsrSlotEndpoint)
+        assert outcome.api_key == expected
 
 
 def test_asr_test_endpoint_rejects_unknown_vendors() -> None:

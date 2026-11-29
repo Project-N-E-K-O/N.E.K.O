@@ -113,8 +113,10 @@ ASR_SLOT_VENDORS: dict[str, AsrSlotVendor] = {
         credential_field=_route_credential("gemini"),
         # Gemini transcribes with its general multimodal models.
         model_include=("gemini",),
+        # native-audio models are Live API only; the slot sends one request.
         model_exclude=(
-            "realtime", "live", "stream", "tts", "embedding", "image", "imagen", "veo",
+            "realtime", "live", "native-audio", "stream", "tts", "embedding", "image",
+            "imagen", "veo",
         ),
     ),
     "qwen": AsrSlotVendor(
@@ -353,7 +355,11 @@ def validate_asr_slot_fields(provider: object, transport: object, url: object) -
     """Save-time check of the slot fields; returns an error message or ``None``."""
 
     vendor = str(provider or "").strip().lower()
-    if vendor and vendor != ASR_SLOT_FOLLOW_CORE and vendor not in ASR_SLOT_VENDORS:
+    if not vendor or vendor == ASR_SLOT_FOLLOW_CORE:
+        # The slot follows the Core and reads none of its other fields, so a
+        # leftover transport must not block switching back to "follow".
+        return None
+    if vendor not in ASR_SLOT_VENDORS:
         return "Unsupported speech-recognition provider"
     normalized_transport = str(transport or "").strip().lower()
     if normalized_transport and normalized_transport not in ASR_SLOT_TRANSPORTS:
