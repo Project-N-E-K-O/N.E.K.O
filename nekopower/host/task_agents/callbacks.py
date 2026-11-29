@@ -60,7 +60,7 @@ class CallbacksMixin:
 
     async def _ask(
         self, commission_id: str, question: dict[str, Any], *, at_answer: Callable[[], None] | None = None,
-        direct: _Session | None = None,
+        direct: _Session | None = None, allow_unload: bool = False,
     ) -> dict[str, Any]:
         """Put a question to the user and wait for the answer.
 
@@ -91,7 +91,7 @@ class CallbacksMixin:
             if not moved.applied or moved.commission is None:
                 raise RuntimeError(f"the commission cannot wait for the user ({moved.refusal})")
             session.question, session.at_answer, session.question_id = future, at_answer, question["id"]
-            if direct is None and question.get("kind") == "questions":
+            if direct is None and allow_unload and question.get("kind") == "questions":
                 self._schedule_wait_unload(commission_id, session, question["id"])
             try:
                 await self._reporter.question(moved.commission, question)
@@ -134,7 +134,39 @@ class CallbacksMixin:
             timer.cancel()
 
     async def _unload_idle_waiter(self, commission_id: str, session: _Session, question_id: str) -> None:
-        """Unload a long-waiting ask_user runtime session when no background jobs/monitors are waking."""
+        """Unload a long-waiting ask_user runtime session when no background jobs/monitors/children are active."""
+        from nekopower.host.ledger import ACTIVE_STATUSES
+
+        if (
+            self._closed
+            or self._sessions.get(commission_id) is not session
+            or session.closing
+            or session.question_id != question_id
+            or session.question is None
+            or session.question.done()
+            or session.waking_jobs > 0
+        ):
+            return
+        # Never tear down a parent waiting for active child task agents.
+        children = await self._ledger.select(parent_id=commission_id)
+        if any(child.status in ACTIVE_STATUSES for child in children):
+            return
+        # Check live in-process jobs/monitors as well so work started mid-turn
+        # (before EndedEvent updates session.waking_jobs) is never unloaded.
+        from nekopower.host.runtimes import RUNTIME_BUILTIN
+
+        builtin = self._runtimes.get(RUNTIME_BUILTIN)
+        if builtin is not None:
+            core = getattr(builtin, "_core", None)
+            live_sess = getattr(core, "_sessions", {}).get(session.session_id) if core is not None else None
+            if live_sess is not None and (
+                live_sess.jobs.running()
+                or live_sess.jobs.waking()
+                or live_sess.monitors.active_monitors()
+                or live_sess.monitors.waking()
+            ):
+                return
+        # Re-check after await in case the question was answered or closed concurrently.
         if (
             self._closed
             or self._sessions.get(commission_id) is not session
@@ -146,8 +178,74 @@ class CallbacksMixin:
         ):
             return
         session.unloaded_for_wait = True
-        session.question.cancel()
-        await self._close_session(session)
+        session.unloaded_question_id = question_id
+        try:
+            await self._close_session(session)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - keep question answerable or retry close
+            logger.warning("closing idle waiting_user session %s failed", commission_id, exc_info=True)
+            if session.question is not None and not session.question.done():
+                # Close did not tear down the live callback: restore live answerability
+                # and deliver any answer stashed during the failed close handoff.
+                session.unloaded_for_wait = False
+                session.unloaded_question_id = ""
+                stashed, session.unloaded_answer = session.unloaded_answer, None
+                if stashed is not None:
+                    ans_text, _qid, ans_selected, ans_in_chat = stashed
+                    if session.at_answer is not None:
+                        session.at_answer()
+                    session.question.set_result(
+                        {
+                            "text": ans_text,
+                            "choice": None,
+                            "selected": ans_selected,
+                            "replied_in_chat": ans_in_chat,
+                        }
+                    )
+            else:
+                # Callback was already cancelled before close raised: retry close so
+                # the session releases its slot and hands off to cold resume.
+                self._spawn(self._retry_close_unloaded_waiter(session))
+            return
+        if session.question is not None and not session.question.done():
+            session.question.cancel()
+
+    async def _retry_close_unloaded_waiter(self, session: _Session) -> None:
+        """Retry closing an unloaded waiting_user session whose first close raised after cancelling its question."""
+        from config.nekopower_settings import REST_LOOK_RETRY_DELAYS
+
+        commission_id = session.commission_id
+        for delay in REST_LOOK_RETRY_DELAYS:
+            await asyncio.sleep(delay)
+            if self._closed or self._sessions.get(commission_id) is not session or session.closing:
+                return
+            try:
+                await self._close_session(session)
+                return
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - bounded retry for transient close failure
+                logger.warning("retrying close of idle waiting_user session %s failed", commission_id, exc_info=True)
+        if not self._closed and self._sessions.get(commission_id) is session and not session.closing:
+            # Give up on the runtime handle and release the slot so cold resume
+            # can take over if the user already answered or answers later.
+            unloaded, session.unloaded_answer = session.unloaded_answer, None
+            claimed = unloaded is not None
+            if claimed:
+                self._answering_closed.add(commission_id)
+            await self._release(commission_id)
+            if claimed and unloaded is not None:
+                self._spawn(
+                    self._answer_closed(
+                        commission_id,
+                        unloaded[0],
+                        claimed=True,
+                        question_id=unloaded[1],
+                        selected=unloaded[2],
+                        replied_in_chat=unloaded[3],
+                    )
+                )
 
     async def _note_tool_answer(self, commission_id: str, question: dict[str, Any], answer: dict[str, Any]) -> None:
         """Put on record that the user answered what a tool asked (``tool_answered``), for the timeline.
@@ -644,7 +742,12 @@ class CallbacksMixin:
     async def _cb_ask_user(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         session_id = self._at_work_in(session_id)
         questions = list(payload.get("questions") or [])
-        answer = await self._ask(session_id, {"kind": "questions", "questions": questions})
+        active_jobs = int(payload.get("active_jobs") or 0)
+        answer = await self._ask(
+            session_id,
+            {"kind": "questions", "questions": questions},
+            allow_unload=(active_jobs <= 0),
+        )
         text = str(answer.get("text") or "")
         answers = build_answers(questions, text, answer.get("selected"))
         if answer.get("replied_in_chat"):
@@ -705,25 +808,65 @@ class CallbacksMixin:
         text = str(answer.get("text") or "").strip()
         choice = str(answer.get("choice") or "").strip().lower()
         selected_map = answer.get("selected") if isinstance(answer.get("selected"), dict) else {}
-        selected_labels = [
+        selected_labels = {
             str(label).strip().lower()
             for labels in selected_map.values()
             if isinstance(labels, list)
             for label in labels
-        ]
-        combined = " ".join([choice, *selected_labels, text.lower()])
-        if choice == "approve_clear" or any("clear" in lbl for lbl in selected_labels):
+            if str(label).strip()
+        }
+        # Fail-closed: only lift the plan write lock on an explicit structured
+        # approval option or an exact, unambiguous affirmative reply. Negated or
+        # conditional free-text replies (e.g. "don't approve") stay in revise.
+        exact_approve_keep = frozenset(
+            {
+                "approve",
+                "approved",
+                "approve and keep context",
+                "approve and keep context (recommended)",
+                "lgtm",
+                "yes",
+                "ok",
+                "同意",
+                "批准",
+                "通过",
+            }
+        )
+        exact_approve_clear = frozenset(
+            {
+                "approve and clear exploration context",
+                "approve and clear",
+                "approve clear",
+                "同意并清空上下文",
+                "批准并清空上下文",
+            }
+        )
+        if choice == "approve_clear":
             decision = "approve_clear"
-        elif choice == "approve" or any("approve" in lbl for lbl in selected_labels):
+        elif choice == "approve":
             decision = "approve"
-        elif choice in ("revise", "reject", "deny") or any("revision" in lbl for lbl in selected_labels):
+        elif choice in ("revise", "reject", "deny"):
             decision = "revise"
-        elif "clear" in combined and "approve" in combined:
-            decision = "approve_clear"
-        elif "approve" in combined and "not" not in combined:
-            decision = "approve"
+        elif selected_labels:
+            if "request revisions" in selected_labels:
+                decision = "revise"
+            elif "approve and clear exploration context" in selected_labels:
+                decision = "approve_clear"
+            elif selected_labels & {
+                "approve and keep context",
+                "approve and keep context (recommended)",
+            }:
+                decision = "approve"
+            else:
+                decision = "revise"
         else:
-            decision = "revise"
+            normalized = " ".join(text.lower().strip(" .!。！").split())
+            if normalized in exact_approve_clear:
+                decision = "approve_clear"
+            elif normalized in exact_approve_keep:
+                decision = "approve"
+            else:
+                decision = "revise"
         return {"decision": decision, "feedback": text}
 
     async def _cb_goal_evaluate(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -772,21 +915,23 @@ class CallbacksMixin:
         )
         llm = None
         try:
-            llm = await create_chat_llm_async(
-                api_cfg["model"],
-                api_cfg.get("base_url") or "",
-                api_cfg["api_key"],
-                max_completion_tokens=GOAL_EVALUATOR_OUTPUT_MAX_TOKENS,
-                timeout=GOAL_EVALUATOR_TIMEOUT_SECONDS,
-                provider_type=api_cfg.get("provider_type"),
-                streaming=False,
-            )
-            response = await llm.ainvoke(
-                [
-                    SystemMessage(content=GOAL_EVALUATOR_SYSTEM_PROMPT),
-                    HumanMessage(content=bounded_user),
-                ]
-            )
+            async with asyncio.timeout(GOAL_EVALUATOR_TIMEOUT_SECONDS):
+                llm = await create_chat_llm_async(
+                    api_cfg["model"],
+                    api_cfg.get("base_url") or "",
+                    api_cfg["api_key"],
+                    max_completion_tokens=GOAL_EVALUATOR_OUTPUT_MAX_TOKENS,
+                    timeout=GOAL_EVALUATOR_TIMEOUT_SECONDS,
+                    max_retries=0,
+                    provider_type=api_cfg.get("provider_type"),
+                    streaming=False,
+                )
+                response = await llm.ainvoke(
+                    [
+                        SystemMessage(content=GOAL_EVALUATOR_SYSTEM_PROMPT),
+                        HumanMessage(content=bounded_user),
+                    ]
+                )
             text = str(getattr(response, "content", "") or "").strip()
             if text.startswith("```"):
                 lines = [ln for ln in text.splitlines() if not ln.strip().startswith("```")]
@@ -797,7 +942,7 @@ class CallbacksMixin:
                 if isinstance(parsed, dict) and isinstance(parsed.get("ok"), bool):
                     return {
                         "ok": parsed["ok"],
-                        "impossible": bool(parsed.get("impossible", False)),
+                        "impossible": parsed.get("impossible") is True,
                         "reason": str(parsed.get("reason") or "").strip(),
                     }
         except asyncio.CancelledError:
@@ -976,7 +1121,21 @@ class CallbacksMixin:
         if self._space is not None:
             result["space_root"] = str(self._paths.space().root)
         if self._gateway is not None:
-            recovered_caps = await self._gateway.compaction_recovery_context(commission.id)
+            raw_compactions = payload.get("compactions") if isinstance(payload, dict) else None
+            compactions = (
+                raw_compactions
+                if isinstance(raw_compactions, int) and not isinstance(raw_compactions, bool)
+                else None
+            )
+            try:
+                recovered_caps = await self._gateway.compaction_recovery_context(
+                    commission.id, compactions=compactions
+                )
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - capability recovery is best-effort and must not drop the brief
+                logger.warning("compaction capability recovery lookup failed", exc_info=True)
+                recovered_caps = None
             if recovered_caps:
                 result["recovered_capabilities"] = recovered_caps
         if brief is None:

@@ -29,7 +29,7 @@ import pytest
 from config import nekopower_settings as settings
 from config.prompts import prompts_nekopower as texts
 from nekopower.host.capabilities import BUILTIN_GROUP_BROWSER, builtin_tool
-from nekopower.host.gateway import CALL_TOOL, SEARCH_TOOL, _note_compactions
+from nekopower.host.gateway import SEARCH_TOOL, _note_compactions
 from nekopower.host.model_capabilities import ModelCapabilityStore
 from nekopower.runtime import fork as fork_module
 from nekopower.runtime.guards import GoalNoProgressGuard
@@ -53,9 +53,8 @@ from nekopower.runtime.precompact import (
     PrecompactSidecar,
     read_precompact,
     sidecar_is_warm_early_return,
-    write_precompact,
 )
-from nekopower.runtime.prompt import frame_untrusted_notification, wrap_system_reminder
+from nekopower.runtime.prompt import wrap_system_reminder
 from nekopower.runtime.protocol import GoalSpec, ModelConfig
 from nekopower.runtime.session import TRANSCRIPT_FILE
 from nekopower.runtime.tools.host_tools import render_answers
@@ -142,13 +141,30 @@ async def test_cache_ttl_self_learning_grows_past_24m_tightens_on_miss_and_expir
     assert info_user["source"] == "user"
     assert info_user["idle_after"] == pytest.approx(900.0)
 
-    # After 14+ days without cache observations, learned bounds expire on a non-user-overridden model.
+    # After 14+ days without cache observations, learned bounds expire on a model without a user override,
+    # and a subsequent single-bound observation does NOT resurrect the expired opposite bound.
+    ttl_model = "expiring-learned-model"
+    await store.observe_cache_usage(url, ttl_model, gap_seconds=None, cache_read=0, cache_write=10_000, now=now)
+    await store.observe_cache_usage(url, ttl_model, gap_seconds=3_600.0, cache_read=9_000, cache_write=0, now=now)
+    await store.observe_cache_usage(url, ttl_model, gap_seconds=7_200.0, cache_read=0, cache_write=9_000, now=now)
+    fresh_learned = await store.cache_ttl_info(url, ttl_model, now=now)
+    assert fresh_learned["source"] == "learned"
+    assert fresh_learned["ttl_low"] == pytest.approx(3_600.0)
+    assert fresh_learned["ttl_high"] == pytest.approx(7_200.0)
+
     later = now + settings.MODEL_CACHE_TTL_REMEMBERED_SECONDS + 10.0
     expired = await store.cache_ttl_info("https://api.anthropic.com/v1", "claude-sonnet", now=later)
     assert expired["cache_supported"] is None
-    expired_custom = await store.cache_ttl_info(url, "other-model", now=later)
-    assert expired_custom["source"] == "default"
-    assert expired_custom["cache_supported"] is None
+    expired_learned = await store.cache_ttl_info(url, ttl_model, now=later)
+    assert expired_learned["source"] == "default"
+    assert expired_learned["cache_supported"] is None
+    assert expired_learned["ttl_low"] is None and expired_learned["ttl_high"] is None
+
+    # A new hit after expiry must clear the old expired ttl_high instead of resurrecting it.
+    await store.observe_cache_usage(url, ttl_model, gap_seconds=600.0, cache_read=8_000, cache_write=0, now=later)
+    refreshed = await store.cache_ttl_info(url, ttl_model, now=later)
+    assert refreshed["ttl_low"] == pytest.approx(600.0)
+    assert refreshed["ttl_high"] is None
 
 
 async def test_idle_sidecar_leaves_transcript_untouched_discards_early_and_consumes_cold(tmp_path: Path) -> None:
@@ -1144,5 +1160,349 @@ async def test_console_routes_redirect_ask_ephemeral_and_context_breakdown(monke
         # Empty input -> 400.
         assert client.post("/console/commissions/no-such/redirect", json={"text": "   "}, headers=headers).status_code == 400
         assert client.post("/console/commissions/no-such/ask_ephemeral", json={"question": " "}, headers=headers).status_code == 400
+        # Overflowing JSON integer timeout -> 400 bad_number (not 500 OverflowError).
+        big = client.post(
+            "/console/commissions/no-such/ask_ephemeral",
+            json={"question": "status?", "timeout": 10**400},
+            headers=headers,
+        )
+        assert big.status_code == 400 and big.json()["detail"]["code"] == "bad_number"
     finally:
         await host.shutdown()
+
+    # After host shutdown, ask_ephemeral reports 503 agent_unreachable (not 409 unsupported).
+    app2 = FastAPI()
+
+    async def get_closed_host() -> Any:
+        return host
+
+    app2.include_router(build_console_router(get_closed_host, lambda: "tok-5b"))
+    closed_resp = TestClient(app2).post(
+        "/console/commissions/any/ask_ephemeral",
+        json={"question": "still alive?"},
+        headers={TOKEN_HEADER: "tok-5b"},
+    )
+    assert closed_resp.status_code == 503
+    assert closed_resp.json()["detail"]["code"] == "agent_unreachable"
+
+
+# ---------------------------------------------------------------------------
+# 8. Review-Round Security & Edge-Case Hardening Tests
+# ---------------------------------------------------------------------------
+
+
+def test_review_hardening_plan_symlink_precompact_overflow_error_str_and_empty_diff(tmp_path: Path) -> None:
+    import os
+
+    from nekopower.runtime.tools.plan import PlanState
+
+    # PrecompactSidecar.from_json rejects non-finite floats and OverflowError cleanly.
+    bad_sidecar = PrecompactSidecar.from_json(
+        {
+            "version": 1,
+            "created_at": 100.0,
+            "anchor_entry_id": "a1",
+            "tail_entry_id": "t1",
+            "replaced_entry_ids": ["a1"],
+            "stored_summary": "sum",
+            "tokens_before": float("inf"),
+        }
+    )
+    assert bad_sidecar is None
+
+    # classify_model_error classifies context overflow on raw string inputs too.
+    assert classify_model_error("maximum context length exceeded") == "context_overflow"
+
+    # runtime_context_notice explicitly emits (none) when an empty list is passed, even alongside time_text.
+    rt_empty = texts.runtime_context_notice("2026-11-29 10:00", [], [])
+    assert "Background jobs still running: (none)" in rt_empty
+    assert "Todo list: (none)" in rt_empty
+
+    # PlanState.is_plan_file allows regular plan.md and rejects a symlinked plan.md pointing outside session_dir.
+    sess_dir = tmp_path / "sess"
+    sess_dir.mkdir()
+    outside = tmp_path / "outside_target.txt"
+    outside.write_text("secret", encoding="utf-8")
+    plan_file = sess_dir / PLAN_FILENAME
+    state = PlanState(plan_file)
+    assert state.is_plan_file(plan_file) is True
+    assert state.is_plan_file(outside) is False
+
+    try:
+        os.symlink(outside, plan_file)
+    except OSError:
+        # Windows without developer-mode symlink privileges: verify normal file still passes.
+        plan_file.write_text("# Plan", encoding="utf-8")
+        assert state.is_plan_file(plan_file) is True
+    else:
+        assert state.is_plan_file(outside) is False
+        assert state.is_plan_file(plan_file) is False
+
+
+async def test_review_hardening_plan_fail_closed_approval_and_subagent_lock(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    # Verify host _cb_plan_approval fails closed on negated/ambiguous free text.
+    server = FakePluginServer.install(monkeypatch)
+    host = make_host(tmp_path / "plan_neg", server, decision_llm=FakeDecisionLLM())
+    try:
+        replies = iter(
+            [
+                {"text": "I don't approve this plan", "choice": None, "selected": None},
+                {"text": "Please make this clear before I approve", "choice": None, "selected": None},
+                {"text": "", "choice": None, "selected": {"0": ["Approve and keep context (Recommended)"]}},
+                {"text": "", "choice": None, "selected": {"0": ["Approve and clear exploration context"]}},
+            ]
+        )
+
+        async def fake_ask(_cid: str, _question: dict[str, Any], **_kw: Any) -> dict[str, Any]:
+            return next(replies)
+
+        monkeypatch.setattr(host.task_agents, "_ask", fake_ask)
+        payload = {"plan_path": str(tmp_path / "plan.md"), "plan_text": "# Plan", "summary": "s"}
+        assert (await host.task_agents._cb_plan_approval("c1", payload))["decision"] == "revise"
+        assert (await host.task_agents._cb_plan_approval("c1", payload))["decision"] == "revise"
+        assert (await host.task_agents._cb_plan_approval("c1", payload))["decision"] == "approve"
+        assert (await host.task_agents._cb_plan_approval("c1", payload))["decision"] == "approve_clear"
+    finally:
+        await host.shutdown()
+
+    # Verify Plan mode blocks writable subagent (default worker) while permitting read-only scout/fork.
+    sub_starts: list[dict[str, Any]] = []
+
+    async def subagent_start_cb(_sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        sub_starts.append(payload)
+        return {"name": "scout-1"}
+
+    async def approve_cb(_sid: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        return {"decision": "approve", "feedback": ""}
+
+    spec = make_spec(tmp_path, "plan-sub")
+    plan_file = str(Path(spec.session_dir) / PLAN_FILENAME)
+    llm = ScriptedLLM(
+        [
+            [call("enter_plan_mode", {"reason": "design"}, "e1"), finish("tool_calls")],
+            [call("subagent", {"description": "write code", "prompt": "edit files"}, "s_bad"), finish("tool_calls")],
+            [
+                call("subagent", {"description": "scan", "prompt": "read only", "preset": "scout"}, "s_ok"),
+                finish("tool_calls"),
+            ],
+            [call("write", {"file_path": plan_file, "content": "# Plan\n1. Step\n"}, "w1"), finish("tool_calls")],
+            [call("exit_plan_mode", {"summary": "ready"}, "x1"), finish("tool_calls")],
+            [say("done"), finish()],
+        ]
+    )
+    async def _noop_cb(_sid: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    session, events = await open_session(
+        spec,
+        llm,
+        HostCallbacks(
+            plan_approval=approve_cb,
+            subagent_start=subagent_start_cb,
+            subagent_list=_noop_cb,
+            subagent_send=_noop_cb,
+            subagent_interrupt=_noop_cb,
+        ),
+    )
+    try:
+        session.prompt("Design carefully.")
+        await events.wait_ended()
+        by_id = {e["tool_call_id"]: e for e in events.of("tool_end")}
+        assert by_id["s_bad"]["is_error"] is True and "plan mode is active" in by_id["s_bad"]["text"]
+        assert by_id["s_ok"]["is_error"] is False
+        assert len(sub_starts) == 1 and sub_starts[0]["preset"] == "scout"
+    finally:
+        await session.close()
+
+
+async def test_review_hardening_fork_parent_chain_contiguous_and_abort_clears_redirect(tmp_path: Path) -> None:
+    from nekopower.runtime.loop.session import CustomEntry, JsonlSessionStorage, MessageEntry, SessionInfoEntry, SessionState
+
+    # Fork with an intermediate CustomEntry between the in-flight AssistantMessage and sibling ToolResultMessage
+    # MUST keep a contiguous parent_id chain readable by SessionState.from_entries!
+    src = tmp_path / "fork_src"
+    dst = tmp_path / "fork_dst"
+    src.mkdir()
+    info = SessionInfoEntry(cwd=str(tmp_path))
+    u1 = MessageEntry(parent_id=info.id, message=UserMessage(content="Run two tools"))
+    a1 = MessageEntry(
+        parent_id=u1.id,
+        message=AssistantMessage(
+            content=[
+                ToolCall(id="c-todo", name="todo_write", arguments={"todos": []}),
+                ToolCall(id="c-fork", name="subagent", arguments={"fork": True, "description": "scan", "prompt": "scan"}),
+            ],
+            stop_reason="toolUse",
+        ),
+    )
+    custom_mid = CustomEntry(parent_id=a1.id, namespace="nekopower.todo", data={"items": []})
+    tr_todo = MessageEntry(
+        parent_id=custom_mid.id,
+        message=ToolResultMessage(tool_call_id="c-todo", tool_name="todo_write", content="ok"),
+    )
+    coro = JsonlSessionStorage(src / TRANSCRIPT_FILE).append_batch([info, u1, a1, custom_mid, tr_todo])
+    try:
+        coro.send(None)
+    except StopIteration:
+        pass
+
+    fork_module.fork_record(src, dst, pending_tool_call_id="c-fork")
+    dst_storage = JsonlSessionStorage(dst / TRANSCRIPT_FILE)
+    read_coro = dst_storage.read_all()
+    try:
+        read_coro.send(None)
+        dst_entries = []
+    except StopIteration as stop:
+        dst_entries = stop.value
+    restored = SessionState.from_entries(dst_entries)
+    assert restored.active_leaf_id is not None
+
+    # Normal abort() MUST clear any pending soft redirect so clicking Stop does not launch the cancelled redirect!
+    hold = asyncio.Event()
+
+    async def stall() -> None:
+        await hold.wait()
+
+    llm = ScriptedLLM([[say("working..."), stall], [say("must not run"), finish()]])
+    session, events = await open_session(make_spec(tmp_path, "abort-redir"), llm)
+    try:
+        session.prompt("Start long task.")
+        await events.wait_for(lambda e: e["type"] == "text")
+        session.redirect("Actually do B.")
+        session.abort()  # Explicit user stop cancels the pending redirect too.
+        ended = await events.wait_ended()
+        assert ended["reason"] == "aborted"
+        assert ended["redirected"] is False
+        await asyncio.sleep(0.05)
+        assert len(llm.requests) == 1
+        assert session.running is False
+    finally:
+        hold.set()
+        await session.close()
+
+
+async def test_review_hardening_hot_and_cold_context_breakdown_schema_match(
+    monkeypatch: Any, tmp_path: Path
+) -> None:
+    server = FakePluginServer.install(monkeypatch)
+    gate = asyncio.Event()
+    started = asyncio.Event()
+
+    async def hold() -> None:
+        started.set()
+        await gate.wait()
+
+    llm = ScriptedLLM([[hold, say("hello"), finish()]])
+    host = make_host(
+        tmp_path / "ctx_schema",
+        server,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        comm, _ = await host.ledger.create(
+            lanlan_name="Lan", title="ctx", dispatch_text="hello world", source="dispatch", route="task_agent"
+        )
+        await host.task_agents.submit(comm)
+        await asyncio.wait_for(started.wait(), 10.0)
+        fresh = await host.ledger.get(comm.id)
+        assert fresh is not None and fresh.session_id
+
+        hot = await host.session_context(fresh.session_id)
+        assert isinstance(hot, dict)
+        # Verify ask_ephemeral honors free-key quota pre-admission and emits usage accounting.
+        live = host.task_agents._sessions[comm.id]
+        live.free = True
+        meter_calls: list[str] = []
+
+        async def deny_meter(cid: str) -> bool:
+            meter_calls.append(cid)
+            return False
+
+        host.task_agents._meter = deny_meter
+        with pytest.raises(RuntimeError, match="quota"):
+            await host.ask_ephemeral(comm.id, "Can I bypass quota?")
+        assert meter_calls == [comm.id]
+        assert host.task_agents._quota_out is True
+        host.task_agents._meter = None
+        host.task_agents._quota_out = False
+        live.free = False
+
+        gate.set()
+        await wait_status(host, comm.id, "done")
+        await wait_until(lambda: comm.id not in host.task_agents._sessions, what="session closed")
+
+        cold = await host.session_context(fresh.session_id)
+        assert isinstance(cold, dict)
+        assert set(hot.keys()) == set(cold.keys())
+        assert {
+            "system",
+            "tools",
+            "space_brief",
+            "messages",
+            "compact_buffer",
+            "free",
+            "free_hard",
+            "total_used",
+            "compaction_window",
+            "hard_limit",
+            "estimated",
+        } == set(hot.keys())
+    finally:
+        gate.set()
+        await host.shutdown()
+
+
+async def test_review_hardening_monitor_stream_bounded_and_explicit_timeout_with_persistent(tmp_path: Path) -> None:
+    from nekopower.runtime.tools.monitor import MonitorRegistry
+
+    # Unbounded newline-less stream stays O(line_max_chars) and drops remainder until newline.
+    lines, buf, overflow = MonitorRegistry._consume_stream_chunk(
+        "A" * 10_000, "", False, line_max_chars=50
+    )
+    assert overflow is True
+    assert len(buf) == 50
+    assert lines == []
+    lines2, buf2, overflow2 = MonitorRegistry._consume_stream_chunk(
+        "B" * 5_000 + "\nSHORT\n", buf, overflow, line_max_chars=50
+    )
+    assert overflow2 is False
+    assert buf2 == ""
+    assert len(lines2) == 2 and lines2[0].startswith("A" * 49) and lines2[1] == "SHORT"
+
+    # Explicit timeout_ms is honored even when persistent=True.
+    script = tmp_path / "work" / "hang.py"
+    script.parent.mkdir(parents=True, exist_ok=True)
+    script.write_text("import time\nprint('ALIVE', flush=True)\ntime.sleep(30)\n", encoding="utf-8")
+    if sys.platform == "win32":
+        cmd = f"& '{sys.executable.replace(chr(39), chr(39)*2)}' '{str(script).replace(chr(39), chr(39)*2)}'"
+    else:
+        cmd = f'"{sys.executable}" "{script}"'
+
+    async def allow_all(_sid: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        return {"allow": True}
+
+    llm = ScriptedLLM(
+        [
+            [
+                call(
+                    "monitor",
+                    {"description": "persistent with explicit cap", "command": cmd, "persistent": True, "timeout_ms": 1_000},
+                    "mp1",
+                ),
+                finish("tool_calls"),
+            ],
+            [say("started"), finish()],
+            [say("noticed timeout"), finish()],
+            [say("done"), finish()],
+        ]
+    )
+    session, events = await open_session(make_spec(tmp_path, "mon-pers"), llm, HostCallbacks(decide_permission=allow_all))
+    try:
+        session.prompt("run persistent capped monitor")
+        await wait_until(lambda: not session.monitors.active_monitors(), timeout=15.0, what="explicit timeout stops monitor")
+    finally:
+        await session.close()

@@ -891,7 +891,9 @@ def classify_model_error(exc: BaseException | str, status_code: int | None = Non
             if isinstance(resp_code, int) and not isinstance(resp_code, bool):
                 code = resp_code
     text = str(exc)
-    if isinstance(exc, BaseException) and is_context_overflow(exc):
+    if (isinstance(exc, BaseException) and is_context_overflow(exc)) or (
+        isinstance(exc, str) and says_context_overflow(text)
+    ):
         return "context_overflow"
     if code in (401, 403):
         return "auth"

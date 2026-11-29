@@ -715,13 +715,13 @@ def runtime_context_notice(
     if running_jobs is not None:
         if running_jobs:
             lines.append("Background jobs still running: " + "; ".join(running_jobs))
-        elif time_text is None:
+        else:
             lines.append("Background jobs still running: (none)")
     if open_todos is not None:
         if open_todos:
             lines.append("Todo list:")
             lines.extend(f"- [{status}] {content}" for status, content in open_todos)
-        elif time_text is None:
+        else:
             lines.append("Todo list: (none)")
     if not lines:
         return ""

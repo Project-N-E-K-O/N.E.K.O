@@ -33,6 +33,7 @@ from __future__ import annotations
 
 import json
 import logging
+import math
 import time
 from collections.abc import Callable, Sequence
 from dataclasses import dataclass
@@ -87,17 +88,24 @@ class PrecompactSidecar:
             created_at = float(raw["created_at"])
             raw_expires = raw.get("expires_at")
             expires_at = float(raw_expires) if raw_expires is not None else None
+            if not math.isfinite(created_at) or (expires_at is not None and not math.isfinite(expires_at)):
+                return None
             anchor = str(raw["anchor_entry_id"])
             tail = str(raw["tail_entry_id"])
             replaced = tuple(str(item) for item in raw["replaced_entry_ids"] if str(item))
             summary = str(raw["stored_summary"])
-            tokens_before = int(raw["tokens_before"])
+            raw_tokens = raw["tokens_before"]
+            if isinstance(raw_tokens, bool) or (
+                isinstance(raw_tokens, float) and not math.isfinite(raw_tokens)
+            ):
+                return None
+            tokens_before = int(raw_tokens)
             model = str(raw.get("model") or "")
             source = raw.get("source", "idle")
             if source not in ("idle", "active"):
                 return None
             complete = bool(raw.get("complete", True))
-        except (KeyError, TypeError, ValueError):
+        except (KeyError, TypeError, ValueError, OverflowError):
             return None
         if not anchor or not tail or not replaced or not summary.strip():
             return None
@@ -159,6 +167,30 @@ def sidecar_is_warm_early_return(sidecar: PrecompactSidecar, *, now: float | Non
         return False
     current = time.time() if now is None else now
     return current < sidecar.expires_at
+
+
+def sidecar_is_valid_for_rows(
+    sidecar: PrecompactSidecar,
+    rows: Sequence[Row],
+    *,
+    current_model: str,
+) -> bool:
+    """Return True when ``sidecar`` still matches ``current_model`` and every replaced entry in ``rows``."""
+    if sidecar.model and current_model and sidecar.model != current_model:
+        return False
+    if not rows:
+        return False
+    id_to_index = {row.entry_id: idx for idx, row in enumerate(rows)}
+    anchor_idx = id_to_index.get(sidecar.anchor_entry_id)
+    if anchor_idx is None:
+        return False
+    last_idx = -1
+    for entry_id in sidecar.replaced_entry_ids:
+        idx = id_to_index.get(entry_id)
+        if idx is None or idx <= last_idx:
+            return False
+        last_idx = idx
+    return last_idx <= anchor_idx
 
 
 def apply_precompact_to_rows(

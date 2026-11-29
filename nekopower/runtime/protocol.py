@@ -467,6 +467,9 @@ class UsageEvent(_SessionEvent):
     # with what the session used, and says nothing of how long the
     # conversation is (``context_tokens`` is 0).
     summary: bool = False
+    # Wall-clock epoch seconds when this model request began (used by host
+    # prompt-cache TTL learning so generation latency never inflates ttl_low).
+    request_started_at: float | None = None
 
 
 class EphemeralAnswerEvent(_SessionEvent):
@@ -578,6 +581,9 @@ class EndedEvent(_SessionEvent):
     # that is being stopped is not among them: whoever stopped it knows,
     # and nothing follows its end.)
     waking_jobs: int = 0
+    # True when an ``aborted`` run ended specifically to hand off immediately
+    # to a soft ``redirect`` turn in the same hot session (LOOP-16).
+    redirected: bool = False
 
 
 class ErrorEvent(_SessionEvent):

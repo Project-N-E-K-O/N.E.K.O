@@ -686,6 +686,12 @@ class ModelCapabilityStore:
 
             if valid_gap and (observed_cache or entry.get("cache_supported") is True):
                 low, high = self._fresh_ttl_bounds(entry, now=current)
+                if low is None and high is None:
+                    # Drop any expired stored bounds before writing a fresh
+                    # observation so stale values cannot be resurrected by the
+                    # updated ``cache_ttl_noted_at`` timestamp.
+                    entry.pop("cache_ttl_low", None)
+                    entry.pop("cache_ttl_high", None)
                 clamped_gap = max(MODEL_CACHE_TTL_MIN_SECONDS, min(MODEL_CACHE_TTL_MAX_SECONDS, float(gap_seconds)))
                 if cache_read > 0:
                     # Observed a warm hit after ``gap_seconds``: true TTL is at least this long.

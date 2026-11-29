@@ -439,7 +439,7 @@ class ToolContext:
     session_dir: Path | None = None
     plan: Any = None
     monitors: Any = None
-    clear_for_plan: Callable[[str], Awaitable[None]] | None = None
+    clear_for_plan: Callable[[str], Awaitable[bool]] | None = None
     goal_evidence: Callable[[], str] | None = None
 
     def resolve(self, raw: str) -> Path:

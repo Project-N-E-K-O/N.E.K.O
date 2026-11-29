@@ -452,7 +452,10 @@ def build_job_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> lis
             f"{job.id} [{job.kind}] {job.status} — {bounded_label(job.label)}" for job in jobs
         ]
         if ctx.monitors is not None:
-            for mon in ctx.monitors.all_monitors():
+            mon_items = ctx.monitors.all_monitors()
+            if handoff is not None:
+                mon_items = [mon for mon in mon_items if mon.origin in handoff.visible_origins]
+            for mon in mon_items:
                 rows.append(
                     f"{mon.id} [monitor:{mon.kind}] {mon.status} — {bounded_label(mon.description)}"
                 )

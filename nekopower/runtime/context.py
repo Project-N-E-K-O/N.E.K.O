@@ -954,8 +954,8 @@ class ContextManager:
         system_tokens: int = 0,
         tools_tokens: int = 0,
         space_brief_tokens: int = 0,
-    ) -> dict[str, int]:
-        """Return a 6-part transparent breakdown of current context usage."""
+    ) -> dict[str, Any]:
+        """Return a 6-part transparent breakdown matching the console /context schema."""
         measured_total = await self.measure(messages)
         fixed = max(0, int(self.fixed_tokens))
         sys_tok = max(0, int(system_tokens))
@@ -969,16 +969,19 @@ class ContextManager:
         threshold = max(0, int(self.policy.threshold))
         compact_buffer = max(0, window - threshold)
         free = max(0, threshold - measured_total)
+        free_hard = max(0, window - measured_total)
         return {
-            "system_tokens": sys_base_tok,
-            "tools_tokens": tools_tok,
-            "space_brief_tokens": space_tok,
-            "messages_tokens": messages_tok,
-            "compact_buffer_tokens": compact_buffer,
-            "free_tokens": free,
+            "system": sys_base_tok,
+            "tools": tools_tok,
+            "space_brief": space_tok,
+            "messages": messages_tok,
+            "compact_buffer": compact_buffer,
+            "free": free,
+            "free_hard": free_hard,
             "total_used": measured_total,
-            "threshold": threshold,
-            "window": window,
+            "compaction_window": threshold,
+            "hard_limit": window,
+            "estimated": False,
         }
 
     async def precompute(
@@ -998,7 +1001,12 @@ class ContextManager:
             return None
         row_list = list(rows)
         policy = self.policy
-        sizes = [estimate_tokens(row.message, policy.image_tokens) for row in row_list]
+        image_tokens = policy.image_tokens
+
+        def _estimate_rows() -> list[int]:
+            return [estimate_tokens(row.message, image_tokens) for row in row_list]
+
+        sizes = await asyncio.to_thread(_estimate_rows)
         estimated = sum(sizes)
         measured = tokens_before - self.fixed_tokens
         if estimated > 0 and measured > estimated:

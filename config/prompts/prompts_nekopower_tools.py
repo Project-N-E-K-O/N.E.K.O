@@ -712,20 +712,24 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
     'subagent': {
         'name': 'subagent',
         'description': (
-            'Launch an independently managed subagent in its own fresh context to handle focused, '
-            'self-contained work (research, scoped edits, analysis) so intermediate output does '
-            'not fill this conversation. Returns its name immediately; when it finishes while '
-            'you remain active, the runtime delivers its completion notice with the final answer '
-            '(unless it messaged you first). Use `send_message` to steer it while active or '
-            'waiting (completed agents cannot be resumed).\n'
+            'Launch an independently managed subagent to handle focused, self-contained work '
+            '(research, scoped edits, analysis) so intermediate output does not fill this '
+            'conversation. By default (`fork: false`) it starts in its own fresh context; pass '
+            '`fork: true` to start a read-only forked subagent that inherits this conversation '
+            'prefix (reusing prompt cache when warm). Returns its name immediately; when it '
+            'finishes while you remain active, the runtime delivers its completion notice with '
+            'the final answer (unless it messaged you first). Use `send_message` to steer it '
+            'while active or waiting (completed agents cannot be resumed).\n'
             '\n'
             'Usage notes:\n'
             '- Start independent delegations together in one response (parallel tool calls) and '
             'wait rather than polling `list_agents`.\n'
-            '- **Self-contained prompt**: a new subagent sees NOTHING of this conversation. Brief '
-            'it like an expert colleague who just walked in: explain what you want and why, what '
-            'you already learned or ruled out, whether it should edit code or only inspect, and '
-            'exact commands for lookups vs open questions for investigations.\n'
+            '- **Self-contained prompt (standard `fork: false`)**: a fresh subagent sees NOTHING '
+            'of this conversation. Brief it like an expert colleague who just walked in: explain '
+            'what you want and why, what you already learned or ruled out, whether it should edit '
+            'code or only inspect, and exact commands for lookups vs open questions for '
+            'investigations. With `fork: true`, it inherits the current conversation prefix '
+            'read-only, so state only the focused read-only investigation or verification task.\n'
             '- **Never delegate understanding**: do not write "based on your findings, fix the '
             'bug" — synthesize first and give exact file paths, symbols/line numbers, and concrete '
             'changes.\n'
@@ -779,8 +783,10 @@ DSH_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 'prompt': {
                     'type': 'string',
                     'description': (
-                        'The complete, self-contained task for the subagent. It does not '
-                        "share this conversation's context, so include everything it needs."
+                        'Task instructions for the subagent. For standard (`fork: false`) '
+                        'subagents, make it complete and self-contained since it does not share '
+                        "this conversation's context; for `fork: true`, keep it concise since "
+                        'the subagent inherits this conversation prefix read-only.'
                     ),
                 },
             },
@@ -1335,7 +1341,12 @@ NEKOPOWER_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
                 },
                 'persistent': {
                     'type': 'boolean',
-                    'description': 'When true, keep watching until the process exits or you call job_kill.',
+                    'description': (
+                        'When true, disable the default timeout and keep watching until the '
+                        'process exits or you call job_kill. An explicit timeout_ms or 30s of '
+                        'sustained congestion still stops the monitor (monitor stop does not '
+                        'mean the monitored process exited cleanly on its own).'
+                    ),
                 },
                 'workdir': {
                     'type': 'string',

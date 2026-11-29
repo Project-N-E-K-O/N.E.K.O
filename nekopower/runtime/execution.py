@@ -22,7 +22,7 @@ from nekopower.runtime.tools.base import ToolAborted, ToolCallInfo, ToolError, r
 
 JOB_TOOLS = frozenset({"job_list", "job_output", "job_kill"})
 EXECUTION_TOOLS = JOB_TOOLS | {
-    "read", "write", "edit", "read_image", "glob", "grep", "pwsh", "bash", "web_fetch",
+    "read", "write", "edit", "read_image", "glob", "grep", "pwsh", "bash", "monitor", "web_fetch",
 }
 
 
@@ -52,7 +52,7 @@ def resource_ref(request, arguments) -> str:
 
 
 def managed_tool(tool: AgentTool, host: HostBridge, session: str, workdir: Path,
-                 readable: tuple[Path, ...] = (), jobs=None, *, spill=None, cap=None, plan_state=None) -> AgentTool:
+                 readable: tuple[Path, ...] = (), jobs=None, *, spill=None, cap=None, plan_state=None, monitors=None) -> AgentTool:
     if tool.name not in EXECUTION_TOOLS or "execution_action" not in host.capabilities:
         return tool
 
@@ -76,6 +76,12 @@ def managed_tool(tool: AgentTool, host: HostBridge, session: str, workdir: Path,
             visible = jobs.visible()
             origins = [job.origin for job in visible if job.origin and (
                 tool.name == "job_list" or job.id == str(arguments.get("job_id", "")).strip())]
+        if monitors is not None and tool.name in JOB_TOOLS:
+            mon_target = str(arguments.get("job_id", "")).strip()
+            origins.extend(
+                mon.origin for mon in monitors.all_monitors()
+                if mon.origin and (tool.name == "job_list" or mon.id == mon_target)
+            )
         if spill and request.path and (saved := spill.protected.get(Path(request.path))):
             origins.append(saved.origin)
         try:
@@ -95,7 +101,7 @@ def managed_tool(tool: AgentTool, host: HostBridge, session: str, workdir: Path,
 
         from nekopower.runtime.tools.jobs import JOB_HANDOFF, JobHandoff
 
-        output = CommandOutput(receipt) if tool.name in {"bash", "pwsh"} else None
+        output = CommandOutput(receipt) if tool.name in {"bash", "pwsh", "monitor"} else None
         handoff = JobHandoff(frozenset(ruling.get("origins", []))) if tool.name in JOB_TOOLS or output else None
 
         protected = OutputScope(receipt) if spill is not None else None

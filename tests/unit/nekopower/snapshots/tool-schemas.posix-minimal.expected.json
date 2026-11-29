@@ -231,7 +231,7 @@
     },
     "persistent": {
      "type": "boolean",
-     "description": "When true, keep watching until the process exits or you call job_kill."
+     "description": "When true, disable the default timeout and keep watching until the process exits or you call job_kill. An explicit timeout_ms or 30s of sustained congestion still stops the monitor (monitor stop does not mean the monitored process exited cleanly on its own)."
     },
     "workdir": {
      "type": "string",

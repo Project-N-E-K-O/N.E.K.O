@@ -170,6 +170,19 @@ def build_console_router(
         if not expected or not secrets.compare_digest(given.encode(), expected.encode()):
             raise _refuse(403, "forbidden")
 
+    def parse_finite_float(raw: Any, field: str) -> float | None:
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise _refuse(400, "bad_number", field=field)
+        try:
+            num = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            raise _refuse(400, "bad_number", field=field) from None
+        if not math.isfinite(num):
+            raise _refuse(400, "bad_number", field=field)
+        return num
+
     router = APIRouter(prefix="/console", dependencies=[Depends(authorized)])
     # The download that was started from here, and why the last one failed
     # when the installation itself does not say (dsh was in use).
@@ -1084,12 +1097,8 @@ def build_console_router(
         question = text_of(body, "question", required=True)
         if not question.strip():
             raise _refuse(400, "bad_text", field="question")
-        raw_timeout = body.get("timeout")
-        timeout = 30.0
-        if raw_timeout is not None:
-            if isinstance(raw_timeout, bool) or not isinstance(raw_timeout, (int, float)) or not math.isfinite(raw_timeout):
-                raise _refuse(400, "bad_number", field="timeout")
-            timeout = max(1.0, min(60.0, float(raw_timeout)))
+        parsed_timeout = parse_finite_float(body.get("timeout"), "timeout")
+        timeout = 30.0 if parsed_timeout is None else max(1.0, min(60.0, parsed_timeout))
         host = await get_host()
         try:
             answer = await host.ask_ephemeral(commission_id, question, timeout=timeout)
@@ -1098,6 +1107,8 @@ def build_console_router(
         except ValueError:
             raise _refuse(400, "bad_text", field="question") from None
         except RuntimeError as exc:
+            if type(exc).__name__ == "HostShuttingDown":
+                raise _refuse(503, "agent_unreachable") from None
             raise _refuse(409, "unsupported", message=str(exc)) from None
         return {"success": True, **answer}
 
@@ -1791,19 +1802,6 @@ def build_console_router(
         return {"success": True}
 
     # -- built-in periodic cron jobs --------------------------------------
-
-    def parse_finite_float(raw: Any, field: str) -> float | None:
-        if raw is None:
-            return None
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-            raise _refuse(400, "bad_number", field=field)
-        try:
-            num = float(raw)
-        except (TypeError, ValueError, OverflowError):
-            raise _refuse(400, "bad_number", field=field) from None
-        if not math.isfinite(num):
-            raise _refuse(400, "bad_number", field=field)
-        return num
 
     @router.get("/cron/jobs")
     async def list_cron_jobs(lanlan_name: str | None = None, enabled_only: bool = False) -> dict[str, Any]:

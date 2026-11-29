@@ -1166,12 +1166,16 @@ class CapabilityGateway:
         if len(grant.discovered_capabilities) > COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS:
             del grant.discovered_capabilities[:-COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS]
 
-    async def compaction_recovery_context(self, commission_id: str) -> str | None:
+    async def compaction_recovery_context(
+        self, commission_id: str, *, compactions: int | None = None
+    ) -> str | None:
         """Build a compact post-compaction block restoring prior lazy groups and discovered capabilities.
 
         Also re-marks recovered lazy built-in groups in ``grant.loaded_groups``
         so the first tool call after compaction does not waste a round on
-        ``TOOL_GROUP_NOT_LOADED``.
+        ``TOOL_GROUP_NOT_LOADED``. When ``compactions`` is supplied, advances
+        the grant epoch first so sessions without device tools still fold and
+        recover previously loaded lazy groups.
         """
         from config.nekopower_settings import (
             COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS,
@@ -1182,6 +1186,8 @@ class CapabilityGateway:
         grant = next((g for g in self._grants.values() if g.commission_id == commission_id), None)
         if grant is None or grant.reads_only:
             return None
+        if compactions is not None:
+            _note_compactions(grant, compactions)
         groups = sorted(grant.prior_loaded_groups - grant.mounted_groups)
         discovered = list(grant.discovered_capabilities[-COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS:])
         if not groups and not discovered:

@@ -752,6 +752,15 @@ def make_permission_hook(
                     f"plan mode is active: {call.name} is locked until exit_plan_mode is approved "
                     f"(write your plan to {plan_state.plan_path})",
                 )
+            if call.name == "subagent":
+                is_fork = call.arguments.get("fork") is True
+                preset = str(call.arguments.get("preset") or "").strip().lower()
+                if not is_fork and preset not in ("scout", "planner"):
+                    return (
+                        True,
+                        "plan mode is active: subagent is restricted to read-only presets "
+                        "(scout, planner) or fork=true until exit_plan_mode is approved",
+                    )
             if call.name in gateway_tools and call.name != "capability_search":
                 return (
                     True,

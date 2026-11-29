@@ -180,7 +180,13 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                                 norm_opt["preview"] = preview_text
                         normalized_options.append(norm_opt)
                     item["options"] = normalized_options
-            reply = await ask_host("ask_user", {"questions": questions}, call)
+            active_jobs = len(ctx.jobs.running()) + (
+                len(ctx.monitors.active_monitors()) if ctx.monitors is not None else 0
+            )
+            ask_payload: dict[str, Any] = {"questions": questions}
+            if active_jobs > 0:
+                ask_payload["active_jobs"] = active_jobs
+            reply = await ask_host("ask_user", ask_payload, call)
             return render_answers(reply, choice_question_ids=frozenset(choice_question_ids))
 
         tools.append(define_tool(schemas["ask_user_question"], ask_user_question))
@@ -327,6 +333,8 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             if args.get("fork") is True:
                 payload["fork"] = True
                 payload["tool_call_id"] = call.id
+            if ctx.plan is not None and ctx.plan.active:
+                payload["plan_active"] = True
             reply = await ask_host("subagent_start", payload, call)
             started = reply.get("name")
             if not isinstance(started, str) or not started:

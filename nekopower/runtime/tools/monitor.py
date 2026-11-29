@@ -36,7 +36,7 @@ import asyncio
 import logging
 import os
 import time
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any, Literal
@@ -73,6 +73,8 @@ class MonitorHandle:
     notice_suppressed: bool = False
     stdout_offset: int = 0
     stderr_offset: int = 0
+    origin: str = ""
+    command_finished: asyncio.Event | None = None
     settled: asyncio.Event = field(default_factory=asyncio.Event)
 
     @property
@@ -92,7 +94,7 @@ def _format_batch(
     *,
     dropped: int = 0,
     batch_max_chars: int,
-) -> str:
+) -> tuple[str, int]:
     header = f"monitor {monitor.id} ({bounded_label(monitor.description)}) output:"
     body_lines: list[str] = []
     used = len(header) + 1
@@ -108,22 +110,47 @@ def _format_batch(
             continue
         body_lines.append(line)
         used += add
-    if dropped > 0 or omitted_for_cap > 0:
-        total_dropped = dropped + omitted_for_cap
+    total_dropped = dropped + omitted_for_cap
+    if total_dropped > 0:
         body_lines.append(f"[{total_dropped} additional line(s) omitted under rate/size budget]")
     raw = "\n".join([header, *body_lines])
-    return frame_untrusted_notification("monitor", texts.MONITOR_NOTIFICATION_PREAMBLE, raw)
+    return frame_untrusted_notification("monitor", texts.MONITOR_NOTIFICATION_PREAMBLE, raw), omitted_for_cap
 
 
 class MonitorRegistry:
     """Manages streaming monitors owned by one task agent session."""
 
-    def __init__(self, deliver: Callable[[str, str], object]) -> None:
+    def __init__(
+        self,
+        deliver: Callable[[str, str], object],
+        *,
+        authorize: Callable[[str], Awaitable[bool]] | None = None,
+    ) -> None:
         self._deliver = deliver
+        self._authorize = authorize
         self._monitors: dict[str, MonitorHandle] = {}
         self._tasks: dict[asyncio.Task[None], MonitorHandle] = {}
         self._counter = 0
         self._closing = False
+
+    async def _can_deliver(self, handle: MonitorHandle) -> bool:
+        """Validate managed-delivery policy before streaming a monitor batch into the session."""
+        if self._closing or handle.notice_suppressed:
+            return False
+        if not handle.origin:
+            return True
+        if handle.command_finished is not None and not handle.command_finished.is_set():
+            await handle.command_finished.wait()
+            if self._closing or handle.notice_suppressed:
+                return False
+        if self._authorize is None:
+            return False
+        try:
+            return bool(await self._authorize(handle.origin))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail-closed on managed-delivery check error
+            return False
 
     def active_monitors(self) -> list[MonitorHandle]:
         return [item for item in self._monitors.values() if item.active]
@@ -160,6 +187,8 @@ class MonitorRegistry:
         process: procs.ShellProcess,
         timeout_seconds: float | None,
         persistent: bool,
+        origin: str = "",
+        command_finished: asyncio.Event | None = None,
     ) -> MonitorHandle:
         self._counter += 1
         handle = MonitorHandle(
@@ -171,6 +200,8 @@ class MonitorRegistry:
             started_at=time.time(),
             persistent=persistent,
             timeout_seconds=timeout_seconds,
+            origin=origin,
+            command_finished=command_finished,
         )
         self._monitors[handle.id] = handle
         task = asyncio.ensure_future(self._pump(handle))
@@ -205,35 +236,79 @@ class MonitorRegistry:
         if self._tasks:
             await asyncio.wait(tuple(self._tasks), timeout=timeout_seconds)
 
+    @staticmethod
+    def _consume_stream_chunk(
+        chunk: str,
+        partial: str,
+        overflowing: bool,
+        *,
+        line_max_chars: int,
+        prefix: str = "",
+    ) -> tuple[list[str], str, bool]:
+        """Parse newline-delimited lines from ``chunk`` with O(line_max_chars) bounded partial buffering."""
+        if not chunk:
+            return [], partial, overflowing
+        lines: list[str] = []
+        cap = max(1, line_max_chars - len(prefix))
+        idx = 0
+        length = len(chunk)
+        while idx < length:
+            nl = chunk.find("\n", idx)
+            cr = chunk.find("\r", idx)
+            if nl == -1:
+                sep = cr
+            elif cr == -1:
+                sep = nl
+            else:
+                sep = min(nl, cr)
+            if sep == -1:
+                # No line terminator in the remainder of this chunk: cap partial memory.
+                if not overflowing:
+                    piece = chunk[idx:]
+                    room = cap - len(partial)
+                    if len(piece) > room:
+                        partial = _clip_line(partial + piece[: max(0, room + 1)], cap)
+                        overflowing = True
+                    else:
+                        partial += piece
+                break
+            # Line terminator arrived.
+            if not overflowing:
+                piece = chunk[idx:sep]
+                if len(partial) + len(piece) > cap:
+                    line_text = _clip_line(partial + piece[: max(0, cap - len(partial) + 1)], cap)
+                else:
+                    line_text = partial + piece
+            else:
+                line_text = partial
+            cleaned = line_text.rstrip("\r\n")
+            if cleaned:
+                lines.append(_clip_line(f"{prefix}{cleaned}", line_max_chars))
+            partial = ""
+            overflowing = False
+            idx = sep + 1
+            if chunk[sep] == "\r" and idx < length and chunk[idx] == "\n":
+                idx += 1
+        return lines, partial, overflowing
+
     def _read_new_lines(
-        self, handle: MonitorHandle, partial_out: str, partial_err: str, line_max_chars: int
-    ) -> tuple[list[str], str, str]:
+        self,
+        handle: MonitorHandle,
+        partial_out: str,
+        partial_err: str,
+        out_overflow: bool,
+        err_overflow: bool,
+        line_max_chars: int,
+    ) -> tuple[list[str], str, str, bool, bool]:
         out, handle.stdout_offset, _out_lossy = handle.process.stdout.read_from(handle.stdout_offset)
         err, handle.stderr_offset, _err_lossy = handle.process.stderr.read_from(handle.stderr_offset)
-        lines: list[str] = []
-        if out:
-            combined = partial_out + out
-            parts = combined.splitlines(keepends=True)
-            partial_out = ""
-            for part in parts:
-                if part.endswith(("\n", "\r")):
-                    cleaned = part.rstrip("\r\n")
-                    if cleaned:
-                        lines.append(_clip_line(cleaned, line_max_chars))
-                else:
-                    partial_out = part
-        if err:
-            combined_err = partial_err + err
-            parts_err = combined_err.splitlines(keepends=True)
-            partial_err = ""
-            for part in parts_err:
-                if part.endswith(("\n", "\r")):
-                    cleaned = part.rstrip("\r\n")
-                    if cleaned:
-                        lines.append(_clip_line(f"[stderr] {cleaned}", line_max_chars))
-                else:
-                    partial_err = part
-        return lines, partial_out, partial_err
+        out_lines, partial_out, out_overflow = self._consume_stream_chunk(
+            out, partial_out, out_overflow, line_max_chars=line_max_chars
+        )
+        err_lines, partial_err, err_overflow = self._consume_stream_chunk(
+            err, partial_err, err_overflow, line_max_chars=line_max_chars, prefix="[stderr] "
+        )
+        return [*out_lines, *err_lines], partial_out, partial_err, out_overflow, err_overflow
 
     async def _pump(self, handle: MonitorHandle) -> None:
         from config.nekopower_settings import (
@@ -248,15 +323,18 @@ class MonitorRegistry:
         tokens = float(MONITOR_TOKEN_BUCKET_BURST)
         last_refill = time.monotonic()
         congested_since: float | None = None
+        # Explicit timeout always applies; persistent monitors without timeout_ms pass timeout_seconds=None.
         deadline = (
             time.monotonic() + handle.timeout_seconds
-            if handle.timeout_seconds is not None and not handle.persistent
+            if handle.timeout_seconds is not None
             else None
         )
         pending_lines: list[str] = []
         dropped_count = 0
         partial_out = ""
         partial_err = ""
+        out_overflow = False
+        err_overflow = False
         congested_stop = False
         timed_out = False
 
@@ -271,9 +349,10 @@ class MonitorRegistry:
                     )
                     last_refill = now
 
-                new_lines, partial_out, partial_err = self._read_new_lines(
-                    handle, partial_out, partial_err, MONITOR_LINE_MAX_CHARS
+                new_lines, partial_out, partial_err, out_overflow, err_overflow = self._read_new_lines(
+                    handle, partial_out, partial_err, out_overflow, err_overflow, MONITOR_LINE_MAX_CHARS
                 )
+                cycle_overloaded = False
                 if new_lines:
                     # Cap queued memory even under flood.
                     room = max(0, 200 - len(pending_lines))
@@ -281,29 +360,38 @@ class MonitorRegistry:
                         pending_lines.extend(new_lines[:room])
                     if len(new_lines) > room:
                         dropped_count += len(new_lines) - room
+                        cycle_overloaded = True
 
                 if pending_lines:
                     if tokens >= 1.0:
                         tokens -= 1.0
-                        congested_since = None
-                        if not self._closing and not handle.notice_suppressed:
-                            text = _format_batch(
-                                handle,
-                                pending_lines,
-                                dropped=dropped_count,
-                                batch_max_chars=MONITOR_BATCH_MAX_CHARS,
-                            )
-                            self._deliver("monitor", text)
+                        batch_lines = list(pending_lines)
+                        batch_dropped = dropped_count
                         pending_lines.clear()
                         dropped_count = 0
+                        text, omitted_for_cap = _format_batch(
+                            handle,
+                            batch_lines,
+                            dropped=batch_dropped,
+                            batch_max_chars=MONITOR_BATCH_MAX_CHARS,
+                        )
+                        if batch_dropped > 0 or omitted_for_cap > 0 or tokens < 1.0:
+                            cycle_overloaded = True
+                        if await self._can_deliver(handle):
+                            self._deliver("monitor", text)
                     else:
-                        if congested_since is None:
-                            congested_since = now
-                        elif now - congested_since >= MONITOR_CONGESTION_STOP_SECONDS:
-                            congested_stop = True
-                            handle.stop_reason = "sustained congestion"
-                            handle.process.kill()
-                            break
+                        cycle_overloaded = True
+
+                if cycle_overloaded:
+                    if congested_since is None:
+                        congested_since = now
+                    elif now - congested_since >= MONITOR_CONGESTION_STOP_SECONDS:
+                        congested_stop = True
+                        handle.stop_reason = "sustained congestion"
+                        handle.process.kill()
+                        break
+                elif not pending_lines and dropped_count == 0 and tokens >= 1.0:
+                    congested_since = None
 
                 if not handle.process.running:
                     break
@@ -316,17 +404,22 @@ class MonitorRegistry:
                 await asyncio.sleep(min(float(MONITOR_BATCH_WINDOW_SECONDS), 0.2))
 
             await handle.process.wait()
-            # Drain any final lines emitted right before exit.
-            tail_lines, partial_out, partial_err = self._read_new_lines(
-                handle, partial_out, partial_err, MONITOR_LINE_MAX_CHARS
+            # Drain any final lines emitted right before exit, plus already-buffered pending_lines.
+            tail_lines, partial_out, partial_err, out_overflow, err_overflow = self._read_new_lines(
+                handle, partial_out, partial_err, out_overflow, err_overflow, MONITOR_LINE_MAX_CHARS
             )
             if partial_out.strip():
                 tail_lines.append(_clip_line(partial_out.strip(), MONITOR_LINE_MAX_CHARS))
             if partial_err.strip():
                 tail_lines.append(_clip_line(f"[stderr] {partial_err.strip()}", MONITOR_LINE_MAX_CHARS))
-            if tail_lines and not congested_stop and not self._closing and not handle.notice_suppressed:
-                pending_lines.extend(tail_lines[:50])
-                text = _format_batch(
+            if tail_lines:
+                room = max(0, 200 - len(pending_lines))
+                if room > 0:
+                    pending_lines.extend(tail_lines[:room])
+                if len(tail_lines) > room:
+                    dropped_count += len(tail_lines) - room
+            if pending_lines and not congested_stop and await self._can_deliver(handle):
+                text, _omitted = _format_batch(
                     handle,
                     pending_lines,
                     dropped=dropped_count,
@@ -385,8 +478,8 @@ def build_monitor_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) ->
 
     async def monitor(args: dict[str, Any], call: ToolCallInfo) -> str:
         from config.nekopower_settings import MONITOR_DEFAULT_TIMEOUT_MS, MONITOR_MAX_TIMEOUT_MS
+        from nekopower.runtime.tools.base import ToolAborted
 
-        del call
         command = str(args.get("command") or "").strip()
         description = str(args.get("description") or "").strip()
         if not command:
@@ -404,11 +497,15 @@ def build_monitor_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) ->
             timeout_seconds = timeout_ms / 1000.0
         cwd = resolve_workdir(args.get("workdir"))
         monitors.ensure_capacity()
+        from nekopower.runtime.execution import COMMAND_OUTPUT
+        from nekopower.runtime.tools.protected_outputs import OUTPUT_SCOPE
+
+        scope = OUTPUT_SCOPE.get()
         argv = shell_argv(kind, command)
         env = {**env_for_user_programs(os.environ), **ENV_OVERRIDES}
 
         def reserve(stream: str) -> Any:
-            return lambda: ctx.spill.reserve(f"monitor-{stream}", ".log")
+            return lambda: ctx.spill.reserve(f"monitor-{stream}", ".log", scope=scope)
 
         stdout = procs.OutputBuffer(MAX_OUTPUT_BYTES, reserve("stdout"), protected=ctx.spill.protected)
         stderr = procs.OutputBuffer(MAX_OUTPUT_BYTES, reserve("stderr"), protected=ctx.spill.protected)
@@ -422,6 +519,12 @@ def build_monitor_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) ->
             )
         except OSError as exc:
             raise ToolError(f"could not start monitor: {exc}") from exc
+        if call.cancelled():
+            process.kill()
+            raise ToolAborted
+        output = COMMAND_OUTPUT.get()
+        if output is not None:
+            output.retained = True
         handle = monitors.start(
             kind=kind,
             description=description,
@@ -429,6 +532,8 @@ def build_monitor_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) ->
             process=process,
             timeout_seconds=timeout_seconds,
             persistent=persistent,
+            origin=output.receipt if output is not None else "",
+            command_finished=output.finished if output is not None else None,
         )
         mode = "persistent" if persistent else f"timeout {int((timeout_seconds or 0) * 1000)}ms"
         return (

@@ -423,18 +423,23 @@ class DelegationMixin:
         if parent.parent_id is not None:
             raise RuntimeError("a child task agent cannot start further task agents")
         workdir = await self._child_workdir(parent, payload.get("cwd"))
-        preset = await self._preset_wanted(parent, payload.get("preset"))
+        is_fork = payload.get("fork") is True
+        preset = None if is_fork else await self._preset_wanted(parent, payload.get("preset"))
         place = await self._ledger.get_session(parent.session_id) if parent.session_id else None
+        if payload.get("plan_active") is True and not is_fork:
+            if place is None:
+                raise RuntimeError("plan mode is active: cannot verify read-only subagent preset")
+            await self._leader_starts_readers(place, preset)
         if place is not None and place.kind == "project":
             from config.nekopower_settings import TEAM_MAX_WORKING
             from config.prompts.prompts_nekopower_brain import START_TEAM_TOO_MANY
 
-            await self._leader_starts_readers(place, preset)
+            if not is_fork:
+                await self._leader_starts_readers(place, preset)
             # As many at work for one commission of a leader as a team has, however they were started.
             working = len(await self._ledger.select(parent_id=parent.id, statuses=_STILL_WORKING))
             if working >= TEAM_MAX_WORKING:
                 raise RuntimeError(START_TEAM_TOO_MANY.format(most=TEAM_MAX_WORKING, working=working))
-        is_fork = payload.get("fork") is True
         fork_session_id: str | None = None
         prompt_text = str(payload.get("prompt") or "")
         if is_fork:

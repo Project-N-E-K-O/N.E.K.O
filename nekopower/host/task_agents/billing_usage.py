@@ -26,7 +26,7 @@ import dataclasses
 from collections.abc import AsyncIterator
 from typing import Any
 
-from nekopower.host.ledger import Commission, Session
+from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, USAGE_LIMIT
 from .types import (
@@ -782,20 +782,37 @@ class BillingUsageMixin:
                 self._last_request_at[session.carries_on_for] = now
             # Bidirectional prompt-cache TTL self-learning (Decision 1 Option A).
             if self._model_capabilities is not None and session.model is not None and session.model[1]:
+                import math
+
                 from nekopower.host.model_capabilities import model_key
 
                 base_url, model_name = session.model
                 wall_now = self._ledger._clock()
+                raw_started = event.get("request_started_at")
+                req_start = (
+                    min(wall_now, float(raw_started))
+                    if isinstance(raw_started, (int, float))
+                    and not isinstance(raw_started, bool)
+                    and math.isfinite(raw_started)
+                    and float(raw_started) > 0
+                    else wall_now
+                )
                 cur_key = model_key(base_url, model_name)
+                cache_read = int(event.get("cache_read") or 0)
+                cache_write = int(event.get("cache_write") or 0)
                 prev = self._last_cache_request_at.get(session.session_id)
+                if prev is None and session.carries_on_for is not None:
+                    prev = self._last_cache_request_at.get(session.carries_on_for)
                 gap_seconds: float | None = None
-                if prev is not None and prev[1] == cur_key:
-                    gap_seconds = max(0.0, wall_now - prev[0])
-                elif session.carries_on_for is not None:
-                    parent_prev = self._last_cache_request_at.get(session.carries_on_for)
-                    if parent_prev is not None and parent_prev[1] == cur_key:
-                        gap_seconds = max(0.0, wall_now - parent_prev[0])
-                self._last_cache_request_at[session.session_id] = (wall_now, cur_key)
+                if prev is not None and prev[2] == cur_key:
+                    prev_start, prev_end, _prev_key = prev
+                    # Use request start time (not response end time) so slow
+                    # generation never inflates the learned cache TTL lower bound:
+                    # - Hit proves cache survived from prev_end to req_start.
+                    # - Miss proves cache expired within req_start - prev_start.
+                    anchor = prev_end if cache_read > 0 else prev_start
+                    gap_seconds = max(0.0, req_start - anchor)
+                self._last_cache_request_at[session.session_id] = (req_start, wall_now, cur_key)
                 if len(self._last_cache_request_at) > _LAST_REQUESTS_KEPT:
                     oldest_sid = next(iter(self._last_cache_request_at))
                     if oldest_sid != session.session_id:
@@ -807,8 +824,8 @@ class BillingUsageMixin:
                         base_url,
                         model_name,
                         gap_seconds=gap_seconds,
-                        cache_read=int(event.get("cache_read") or 0),
-                        cache_write=int(event.get("cache_write") or 0),
+                        cache_read=cache_read,
+                        cache_write=cache_write,
                         cache_write_1h=cache_write_1h,
                     )
                 except asyncio.CancelledError:
@@ -820,7 +837,7 @@ class BillingUsageMixin:
             remaining = self._graceful_wind_up[session.commission_id] - 1
             if remaining <= 0:
                 self._graceful_wind_up.pop(session.commission_id, None)
-                self._spawn(self.abort(session.commission_id))
+                self._spawn(self._abort_exhausted_wind_up(session.commission_id))
             else:
                 self._graceful_wind_up[session.commission_id] = remaining
         if self._meter is None or not session.free or session.closing or event.get("summary"):
@@ -844,6 +861,20 @@ class BillingUsageMixin:
         await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
         await self._end_what_it_started(commission_id)
         await self._close_session(session)
+
+    async def _abort_exhausted_wind_up(self, commission_id: str) -> None:
+        """Transition an exhausted graceful-interrupt child to ``cancelled`` before calling ``abort``."""
+        reason = "interrupted by another task agent (graceful wind-up exhausted)"
+        moved = await self._ledger.transition(
+            commission_id,
+            "cancelled",
+            reason=reason,
+            only_from=ACTIVE_STATUSES,
+            result_summary=reason,
+        )
+        if not moved.applied and (moved.commission is None or moved.commission.status != "cancelled"):
+            return
+        await self.abort(commission_id)
 
     # -- what a commission may use ----------------------------------------
 

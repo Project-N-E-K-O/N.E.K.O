@@ -51,10 +51,25 @@ def _sha256_text(text: str) -> str:
     return hashlib.sha256(text.encode("utf-8", errors="replace")).hexdigest()
 
 
+def _is_trusted_plan_location(path: Path) -> bool:
+    """Return True iff ``path`` is not a symlink/reparse point escaping its parent directory."""
+    try:
+        if os.path.islink(path):
+            return False
+        expected_dir = os.path.realpath(path.parent)
+        expected = os.path.normcase(os.path.join(expected_dir, path.name))
+        actual = os.path.normcase(os.path.realpath(path))
+        return actual == expected
+    except OSError:
+        return False
+
+
 def _read_bounded_plan(path: Path, max_tokens: int) -> tuple[str, bool, str] | None:
     """Read ``plan.md`` bounded to ``max_tokens``. Returns ``(text, truncated, full_sha256)`` or None."""
     from utils.tokenize import count_tokens, truncate_to_tokens
 
+    if not _is_trusted_plan_location(path):
+        return None
     try:
         raw = path.read_text(encoding="utf-8", errors="replace")
     except FileNotFoundError:
@@ -92,10 +107,13 @@ class PlanState:
         return self._plan_path
 
     def is_plan_file(self, candidate: Path) -> bool:
-        """Return True iff ``candidate`` resolves to this session's ``plan.md``."""
+        """Return True iff ``candidate`` resolves to this session's non-symlink ``plan.md``."""
+        if not _is_trusted_plan_location(self._plan_path):
+            return False
         try:
+            expected_dir = os.path.realpath(self._plan_path.parent)
+            expected = os.path.normcase(os.path.join(expected_dir, self._plan_path.name))
             target = os.path.normcase(os.path.realpath(candidate))
-            expected = os.path.normcase(os.path.realpath(self._plan_path))
             return target == expected
         except OSError:
             return False
@@ -239,13 +257,23 @@ def build_plan_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         # Re-read plan.md in case the user edited it on disk while reviewing.
         after = await asyncio.to_thread(_read_bounded_plan, plan.plan_path, PLAN_FILE_MAX_TOKENS)
         edited_by_user = after is not None and after[2] != before_digest
-        final_text = after[0] if after is not None else plan_text
-        final_digest = after[2] if after is not None else before_digest
 
         if decision in ("approve", "approve_clear"):
-            plan.approve(final_digest)
+            if after is None:
+                return (
+                    f"Plan was NOT approved because {plan.plan_path} was deleted, emptied, or became "
+                    "unreadable during review; plan mode remains active (mutating tools remain locked). "
+                    f"Restore a non-empty plan to {plan.plan_path} and call exit_plan_mode again."
+                )
+            final_text, _after_truncated, final_digest = after
             if decision == "approve_clear" and ctx.clear_for_plan is not None:
-                await ctx.clear_for_plan(final_text)
+                cleared = await ctx.clear_for_plan(final_text)
+                if not cleared:
+                    raise ToolError(
+                        "plan was approved, but clearing the exploration context could not be "
+                        "persisted to disk; plan mode remains active so you can retry"
+                    )
+            plan.approve(final_digest)
             notes: list[str] = [
                 "Plan approved. Write lock lifted; proceed with implementing the approved plan."
             ]

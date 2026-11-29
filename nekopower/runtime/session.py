@@ -133,6 +133,7 @@ from nekopower.runtime.precompact import (
     apply_precompact_to_rows,
     clear_precompact,
     read_precompact,
+    sidecar_is_valid_for_rows,
     sidecar_is_warm_early_return,
     write_precompact,
 )
@@ -556,6 +557,8 @@ class TaskAgentSession(SessionInbox):
         self._last_assistant: AssistantMessage | None = None
         self._context_due = True
         self._context_injected_at = 0.0
+        self._time_context_injected_at = 0.0
+        self._last_request_started_at: float | None = None
         self._last_runtime_snapshot: tuple[Any, ...] | None = None
         self._output_nudges = 0
         self._empty_nudges = 0
@@ -703,7 +706,7 @@ class TaskAgentSession(SessionInbox):
         )
         self.plan = PlanState(session_dir / PLAN_FILENAME, on_change=self._save_plan)
         self.jobs = JobRegistry(self._job_finished)
-        self.monitors = MonitorRegistry(self.deliver_notice)
+        self.monitors = MonitorRegistry(self.deliver_notice, authorize=self._authorize_monitor_delivery)
         spill = SpillStore(session_dir / OUTPUTS_DIRECTORY)
         tool_context = ToolContext(
             session_id=self.session_id,
@@ -788,7 +791,7 @@ class TaskAgentSession(SessionInbox):
         executors = [
             managed_tool(tool, scoped_host, self.session_id, workdir, tuple(readable), self.jobs,  # type: ignore[arg-type]
                          spill=spill, cap=lambda *args: self.context.cap_tool_result(*args),
-                         plan_state=self.plan) for tool in builtins
+                         plan_state=self.plan, monitors=self.monitors) for tool in builtins
         ]
         self._managed_tools = {wrapped.name for original, wrapped in zip(builtins, executors) if wrapped is not original}
         executors = [
@@ -1082,6 +1085,7 @@ class TaskAgentSession(SessionInbox):
             else:
                 kind = "notice"
             self.transcript.register(message, entry_id, kind)
+        self._recorder.last_id = state.active_leaf_id
         for custom in state.custom_entries:
             if custom.namespace == TODO_NAMESPACE:
                 self.todos.restore(custom.data.get("items"))
@@ -1103,7 +1107,6 @@ class TaskAgentSession(SessionInbox):
         if self.goals.current is not None and self.goals.current.phase in ("complete", "blocked"):
             self._closed_goal_info = (self.goals.current.phase, self.goals.current.objective)
         self._compactions = len(state.compaction_entries)
-        self._recorder.last_id = state.active_leaf_id
         replies = [message for message in self.harness.message_list if isinstance(message, AssistantMessage)]
         self._last_request_failed = bool(replies) and replies[-1].stop_reason == "error"
         if self._file_state is not None:
@@ -1297,7 +1300,8 @@ class TaskAgentSession(SessionInbox):
                     try:
                         self.goals.resume(self.goals.current)
                     except ToolError:
-                        pass
+                        # Goal may have transitioned concurrently; keep current phase.
+                        logger.debug("session %s: could not resume paused goal", self.session_id)
                 gateway = self._gateway
                 if opening:
                     lang_match = _REPLY_LANGUAGE_RE.search(message.text)
@@ -1379,6 +1383,7 @@ class TaskAgentSession(SessionInbox):
                         total_tokens=usage.total_tokens,
                         context_tokens=prompt_tokens + usage.output,
                         context_window=self._window,
+                        request_started_at=self._last_request_started_at,
                     )
                 )
                 self._maybe_schedule_active_precompute(prompt_tokens)
@@ -1529,6 +1534,7 @@ class TaskAgentSession(SessionInbox):
                         request_max_output if request_max_output is not None else self._max_output
                     )
                     less = request_max_output is not None or effective_max_output < self.spec.model.max_output_tokens
+                    self._last_request_started_at = time.time()
                     async for event in self._model.stream_response(
                         model=model,
                         system=self._system,
@@ -1829,12 +1835,14 @@ class TaskAgentSession(SessionInbox):
         if (
             self._precompact_sidecar is not None
             and self._precompact_sidecar.source == "active"
-            and self._precompact_sidecar.tail_entry_id == rows[-1].entry_id
+            and sidecar_is_valid_for_rows(
+                self._precompact_sidecar, rows, current_model=self.spec.model.model
+            )
         ):
             return
         task = asyncio.ensure_future(self._run_precompute_sidecar())
         self._precompute_task = task
-        task.add_done_callback(lambda done: self._on_precompute_done(done))
+        task.add_done_callback(self._on_precompute_done)
 
     def _on_precompute_done(self, task: "asyncio.Task[None]") -> None:
         if self._precompute_task is task:
@@ -2078,7 +2086,9 @@ class TaskAgentSession(SessionInbox):
         ack_token: str | None = None
         if not self.spec.idle_compaction and "refresh_space_brief" in self._host.capabilities:
             try:
-                refreshed = await self._host.call(self.session_id, "refresh_space_brief", {})
+                refreshed = await self._host.call(
+                    self.session_id, "refresh_space_brief", {"compactions": self._compactions}
+                )
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - fall back to existing instructions
@@ -2546,7 +2556,7 @@ class TaskAgentSession(SessionInbox):
     def _inject_runtime_context(self) -> None:
         """Append full runtime context on start/compaction or compact diffs mid-run."""
         loop_time = asyncio.get_running_loop().time()
-        time_due = (loop_time - self._context_injected_at) >= RUNTIME_CONTEXT_INTERVAL_SECONDS
+        time_due = (loop_time - self._time_context_injected_at) >= RUNTIME_CONTEXT_INTERVAL_SECONDS
         running_jobs = [
             f"{job.id} ({job.kind}: {bounded_label(job.label)})"
             for job in self.jobs.running()
@@ -2555,6 +2565,7 @@ class TaskAgentSession(SessionInbox):
         running_jobs.extend(
             f"{mon.id} (monitor: {bounded_label(mon.description)})"
             for mon in self.monitors.active_monitors()
+            if not mon.origin
         )
         open_todos = [(item["status"], item["content"]) for item in self.todos.open_items()]
         goal = self.goals.current
@@ -2570,14 +2581,17 @@ class TaskAgentSession(SessionInbox):
             else None
         )
         jobs_key = tuple(running_jobs)
-        snapshot = (jobs_key, plan_status, active_goal, self._reply_language_hint)
+        todos_key = tuple(open_todos)
+        snapshot = (jobs_key, todos_key, plan_status, active_goal, self._reply_language_hint)
+        refreshed_time = False
 
         if self._context_due or self._last_runtime_snapshot is None:
             now = self._clock()
+            refreshed_time = True
             text = texts.runtime_context_notice(
                 f"{now.strftime('%Y-%m-%d %H:%M %z')} ({now.strftime('%A')})",
-                running_jobs,
-                open_todos,
+                running_jobs or None,
+                open_todos or None,
                 active_goal=active_goal,
                 reply_language=self._reply_language_hint,
                 model_name=self.spec.model.model,
@@ -2586,18 +2600,25 @@ class TaskAgentSession(SessionInbox):
             )
             self._goal_sentinel_due = False
         else:
-            prev_jobs, prev_plan, prev_goal, prev_lang = self._last_runtime_snapshot
+            prev_jobs, prev_todos, prev_plan, prev_goal, prev_lang = self._last_runtime_snapshot
             jobs_changed = jobs_key != prev_jobs
+            todos_changed = todos_key != prev_todos
             plan_changed = plan_status != prev_plan
             goal_changed = active_goal != prev_goal
             lang_changed = self._reply_language_hint != prev_lang
             if not (time_due or jobs_changed or plan_changed or goal_changed or lang_changed or sentinel):
                 return
             now = self._clock()
+            refreshed_time = time_due
+            # Pass open_todos whenever time refresh fires and either there are
+            # open items or the list transitioned from non-empty to empty.
+            todos_payload: list[tuple[str, str]] | None = None
+            if time_due and (open_todos or prev_todos or todos_changed):
+                todos_payload = open_todos
             text = texts.runtime_context_notice(
                 f"{now.strftime('%Y-%m-%d %H:%M %z')} ({now.strftime('%A')})" if time_due else None,
                 running_jobs if jobs_changed else None,
-                open_todos if time_due else None,
+                todos_payload,
                 active_goal=active_goal if (goal_changed or time_due) else None,
                 reply_language=self._reply_language_hint if lang_changed else None,
                 plan_status=plan_status if plan_changed else None,
@@ -2614,33 +2635,47 @@ class TaskAgentSession(SessionInbox):
         self._record(message)
         self._context_due = False
         self._context_injected_at = loop_time
+        if refreshed_time:
+            self._time_context_injected_at = loop_time
         self._last_runtime_snapshot = snapshot
 
-    def context_breakdown(self) -> dict[str, Any]:
+    async def context_breakdown(self) -> dict[str, Any]:
         """Return a 6-part token diagnostic breakdown for the console /context endpoint."""
         from utils.tokenize import count_tokens
 
-        system_tokens = count_tokens(self._system)
+        system_text = self._system
         tools_text = json.dumps(
             [[tool.name, tool.description, dict(tool.parameters)] for tool in self._wire_tools],
             ensure_ascii=False,
         )
-        tools_tokens = count_tokens(tools_text)
-        space_tokens = count_tokens(self.spec.instructions) if self.spec.instructions else 0
-        # ``self._system`` already includes ``spec.instructions``; separate them cleanly.
-        base_system_tokens = max(0, system_tokens - space_tokens)
-        return self.context.context_breakdown(
+        space_text = self.spec.instructions or ""
+
+        def _count_prefix() -> tuple[int, int, int]:
+            return (
+                count_tokens(system_text),
+                count_tokens(tools_text),
+                count_tokens(space_text) if space_text else 0,
+            )
+
+        system_tokens, tools_tokens, space_tokens = await asyncio.to_thread(_count_prefix)
+        return await self.context.context_breakdown(
             self.transcript.messages,
-            system_tokens=base_system_tokens,
+            system_tokens=system_tokens,
             tools_tokens=tools_tokens,
             space_brief_tokens=space_tokens,
         )
 
-    async def _clear_for_plan(self, approved_plan_text: str) -> None:
-        """Replace exploration history with the approved plan context (MULTI-08)."""
+    async def _clear_for_plan(self, approved_plan_text: str) -> bool:
+        """Replace exploration history with the approved plan context (MULTI-08).
+
+        Returns True iff the replacement compaction entry persisted to disk (or
+        the transcript was already empty). If disk persistence fails, restores
+        the prior transcript so memory and disk stay consistent.
+        """
         rows = self.transcript.rows()
         if not rows:
-            return
+            return True
+        before, due_before, as_it_was = self._compactions, self._compaction_due, rows
         transcript_path = str(self._session_dir / TRANSCRIPT_FILE)
         prefix = texts.PLAN_APPROVED_CLEAR_PREFIX.replace("<<TRANSCRIPT_PATH>>", transcript_path)
         stored_summary = f"{prefix}{approved_plan_text}"
@@ -2662,7 +2697,7 @@ class TaskAgentSession(SessionInbox):
                 complete=True,
             )
         )
-        await self._recorder.flush()
+        return await self._summary_on_record(before, due_before, as_it_was)
 
     def _goal_evidence_excerpt(self) -> str:
         """Build a compact tail excerpt of recent assistant/tool messages for Goal Stop evaluation."""
@@ -3058,6 +3093,27 @@ class TaskAgentSession(SessionInbox):
         """Append untrusted-source framing to a background job notice while keeping its leading header."""
         return f"{text}\n\n{wrap_system_reminder(texts.JOB_NOTIFICATION_PREAMBLE)}"
 
+    async def _authorize_monitor_delivery(self, origin: str) -> bool:
+        """Authorize a streamed monitor batch through the host's managed-delivery audit path."""
+        if not origin:
+            return True
+        if self._closing or self._abort_requested or "execution_action" not in self._host.capabilities:
+            return False
+        try:
+            ruling = await asyncio.wait_for(
+                self._host.call(
+                    self.session_id,
+                    "execution_action",
+                    {"phase": "job_notice", "receipt": origin},
+                ),
+                CLOSE_GRACE_SECONDS,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail-closed on delivery authorization error
+            return False
+        return ruling.get("allow") is True
+
     async def _job_finished(self, job: Job) -> None:
         if job.command_finished is not None:
             await job.command_finished.wait()
@@ -3091,9 +3147,10 @@ class TaskAgentSession(SessionInbox):
 
     @property
     def busy(self) -> bool:
-        """True while a run is in progress or a background job or monitor is still running."""
+        """True while a run, ephemeral side-question, background job, or monitor is active."""
         return (
             self.running
+            or bool(self._ephemeral_tasks)
             or bool(self.jobs.running())
             or bool(self.jobs.waking())
             or bool(self.monitors.active_monitors())
@@ -3211,14 +3268,18 @@ class TaskAgentSession(SessionInbox):
         *,
         keep_queue: bool = False,
         spare_background_jobs: bool = False,
+        _clear_redirect: bool = True,
     ) -> bool:
         """Stop the current run and optionally the session's background jobs/monitors.
 
         Returns False when there was nothing to stop. By default background jobs
         and monitors stop too (so finishing later does not wake an aborted
-        session) and queued inputs are cleared; callers performing a soft
-        redirect can pass ``keep_queue=True`` and/or ``spare_background_jobs=True``.
+        session) and queued inputs (including any pending soft redirect) are
+        cleared; callers performing a soft redirect can pass ``keep_queue=True``,
+        ``spare_background_jobs=True``, and ``_clear_redirect=False``.
         """
+        if _clear_redirect:
+            self._pending_redirect = None
         self._cancel_precompute()
         stopped_jobs = 0
         if not spare_background_jobs:
@@ -3256,8 +3317,12 @@ class TaskAgentSession(SessionInbox):
         if not self.running:
             self.steer(text, human=human)
             return
+        if self._pending_redirect is not None:
+            # A previous redirect was superseded before the abort completed:
+            # account for its input number so host sent/inputs stay synchronized.
+            self._inputs += 1
         self._pending_redirect = (text, human)
-        self.abort(keep_queue=False, spare_background_jobs=spare_background_jobs)
+        self.abort(keep_queue=False, spare_background_jobs=spare_background_jobs, _clear_redirect=False)
 
     def ask_ephemeral(self, ask_id: str, question: str) -> None:
         """Launch a zero-tool, non-persisted, cache-reusing one-shot side-question (LOOP-19/20)."""
@@ -3268,11 +3333,25 @@ class TaskAgentSession(SessionInbox):
         if ask_id in self._ephemeral_tasks:
             return
         token = SimpleCancellationToken()
-        task = asyncio.ensure_future(self._run_ephemeral(ask_id, question, token))
+        emitted = [False]
+        task = asyncio.ensure_future(self._run_ephemeral(ask_id, question, token, emitted))
         self._ephemeral_tasks[ask_id] = (task, token)
 
-        def _cleanup(_done: "asyncio.Task[None]") -> None:
+        def _cleanup(done: "asyncio.Task[None]") -> None:
             self._ephemeral_tasks.pop(ask_id, None)
+            if not emitted[0] and not self._closing:
+                emitted[0] = True
+                was_cancelled = done.cancelled()
+                self._emit(
+                    protocol.EphemeralAnswerEvent(
+                        session_id=self.session_id,
+                        ask_id=ask_id,
+                        answer="",
+                        needs_disk=False,
+                        cancelled=was_cancelled,
+                        error=None if was_cancelled else "ephemeral side-question ended unexpectedly",
+                    )
+                )
 
         task.add_done_callback(_cleanup)
 
@@ -3288,7 +3367,11 @@ class TaskAgentSession(SessionInbox):
         return True
 
     async def _run_ephemeral(
-        self, ask_id: str, question: str, token: SimpleCancellationToken
+        self,
+        ask_id: str,
+        question: str,
+        token: SimpleCancellationToken,
+        emitted: list[bool] | None = None,
     ) -> None:
         text = ""
         needs_disk = False
@@ -3324,6 +3407,7 @@ class TaskAgentSession(SessionInbox):
             ephemeral_prompt = f"{question}\n\n{wrap_system_reminder(texts.EPHEMERAL_SIDE_QUESTION_REMINDER)}"
             snapshot.append(UserMessage(content=ephemeral_prompt))
             repaired = _provider_context(snapshot)
+            ephem_started_at = time.time()
             reply = await self._model.complete(
                 system=self._system,
                 messages=repaired,
@@ -3333,6 +3417,22 @@ class TaskAgentSession(SessionInbox):
                 signal=token,
                 skip_cache_write=True,
             )
+            if reply.usage is not None:
+                # Report side-question usage so ledger and request quota count it
+                # without overwriting the session's live context_tokens measurement.
+                self._emit(
+                    protocol.UsageEvent(
+                        session_id=self.session_id,
+                        input=reply.usage.input,
+                        output=reply.usage.output,
+                        cache_read=reply.usage.cache_read,
+                        cache_write=reply.usage.cache_write,
+                        cache_write_1h=reply.usage.cache_write_1h,
+                        context_tokens=0,
+                        summary=False,
+                        request_started_at=ephem_started_at,
+                    )
+                )
             text = reply.text.strip()
             if text.startswith("[NEEDS_DISK]"):
                 needs_disk = True
@@ -3344,6 +3444,8 @@ class TaskAgentSession(SessionInbox):
                 cancelled = True
             else:
                 error = str(exc)
+        if emitted is not None:
+            emitted[0] = True
         self._emit(
             protocol.EphemeralAnswerEvent(
                 session_id=self.session_id,
@@ -3740,6 +3842,11 @@ class TaskAgentSession(SessionInbox):
                             )
                     else:
                         self._goal_idle_wrapup_rounds = 0
+                if self._abort_requested:
+                    # Aborted while awaiting the independent stop evaluator: do
+                    # not start another continuation round.
+                    reason = "aborted"
+                    break
                 following = next_goal_round(self.goals)
                 if following is None:
                     # MULTI-02: if a subagent finishes with an empty final message
@@ -3803,6 +3910,10 @@ class TaskAgentSession(SessionInbox):
         self._timer_wake_run = False
         self._run_task = None
         last = self._last_assistant
+        # LOOP-16: capture pending redirect before emitting EndedEvent so the
+        # host knows unambiguously whether this abort is a soft-redirect handoff.
+        pending_redirect, self._pending_redirect = self._pending_redirect, None
+        will_redirect = reason == "aborted" and pending_redirect is not None and not self._closing
         self._emit(
             protocol.EndedEvent(
                 session_id=self.session_id,
@@ -3814,10 +3925,9 @@ class TaskAgentSession(SessionInbox):
                 inputs=self._inputs,
                 jobs=len(self.jobs.running()) + len(self.monitors.active_monitors()),
                 waking_jobs=len(self.jobs.waking()) + len(self.monitors.waking()),
+                redirected=will_redirect,
             )
         )
-        # LOOP-16: soft redirect launches the new human directive immediately in the same hot session.
-        pending_redirect, self._pending_redirect = self._pending_redirect, None
         if pending_redirect is not None and not self._closing:
             r_text, r_human = pending_redirect
             self.prompt(r_text, human=r_human)

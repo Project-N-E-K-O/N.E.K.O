@@ -251,19 +251,25 @@ def fork_record(
             reply = _reply(path[call_idx])
             assert reply is not None
             # Keep everything up to the parent's in-flight assistant turn plus
-            # any results already recorded for sibling calls in that batch.
+            # any results already recorded for sibling calls in that batch,
+            # re-linking parent_id when intermediate custom entries were skipped.
             call_ids = {tc.id for tc in reply.tool_calls}
             prefix = path[: call_idx + 1]
-            tail_answered = [
-                entry
-                for entry in path[call_idx + 1 :]
-                if entry.type == "message"
-                and isinstance(entry.message, ToolResultMessage)
-                and entry.message.tool_call_id in call_ids
-            ]
+            prev_id = prefix[-1].id
+            tail_answered: list[SessionEntry] = []
+            for entry in path[call_idx + 1 :]:
+                if (
+                    entry.type == "message"
+                    and isinstance(entry.message, ToolResultMessage)
+                    and entry.message.tool_call_id in call_ids
+                ):
+                    if entry.parent_id != prev_id:
+                        entry = entry.model_copy(update={"parent_id": prev_id})
+                    tail_answered.append(entry)
+                    prev_id = entry.id
             path = [*prefix, *tail_answered]
             answered_ids = _answered(tail_answered)
-            parent_id = path[-1].id
+            parent_id = prev_id
             for tc in reply.tool_calls:
                 if tc.id in answered_ids:
                     continue
