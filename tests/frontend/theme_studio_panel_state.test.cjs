@@ -1276,13 +1276,32 @@ test('contrastFixColor picks the closer light direction and audit handles active
   assert.equal(afterDual.length, 2);
   assert.equal(afterDual.every((r) => r.ok), true);
 
-  // 7. When nothing can be auto-fixed and both stuck solid + failing gradient exist, toast mentions both.
+  // 6b. Narrow feasible window (#808080 over #000000 and #ffffff): 1/255 stepping finds #757575 (4.56:1 and 4.61:1).
   __ntsPanel.state.palette = {
-    name: 'StuckSolidAndGrad',
+    name: 'NarrowDualSurfaceWindow',
     enabled: true,
     vars: {
       '--nts-chat-bg': '#000000',
       '--nts-panel-glass-tint': '#ffffff',
+      '--nts-panel-text': '#808080',
+    },
+    dark_vars: passingDarkVars,
+  };
+  __ntsPanel.state.edited = { light: {}, dark: {} };
+  __ntsPanel.fixAllAudit();
+  assert.equal(__ntsPanel.state.edited.light['--nts-panel-text'], '#757575');
+  const afterNarrowDual = __ntsPanel.auditRowsForMode('light').filter((r) => r.key === '--nts-panel-text');
+  assert.equal(afterNarrowDual.length, 2);
+  assert.equal(afterNarrowDual.every((r) => r.ok), true);
+
+  // 7. When nothing can be auto-fixed (#101010 vs #f0f0f0 has max joint contrast ~4.09 < 4.55)
+  //    and a failing gradient also exists, toast mentions both.
+  __ntsPanel.state.palette = {
+    name: 'StuckSolidAndGrad',
+    enabled: true,
+    vars: {
+      '--nts-chat-bg': '#101010',
+      '--nts-panel-glass-tint': '#f0f0f0',
       '--nts-panel-text': '#808080',
       '--nts-user-bubble-bg': '#000000',
       '--nts-user-bubble-text': '#ffffff',

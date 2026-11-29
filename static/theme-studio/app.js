@@ -1329,7 +1329,8 @@ function mixToward(c, target, t) {
 
 /**
  * Find a foreground color that meets every { bg, need } constraint simultaneously
- * with the smallest shift toward black or white in 1% steps.
+ * with the smallest shift toward black or white in 1/255 steps (visiting every
+ * integer RGB channel value along each path).
  * Returns null if all constraints already pass or no single opaque color satisfies them.
  */
 function contrastFixColorMulti(fg, constraints) {
@@ -1345,13 +1346,14 @@ function contrastFixColorMulti(fg, constraints) {
     { color: { r: 0, g: 0, b: 0 }, name: 'dark' },
     { color: { r: 255, g: 255, b: 255 }, name: 'light' }
   ];
+  var steps = 255;
   var best = null;
   targets.forEach(function (target) {
-    for (var step = 1; step <= 100; step++) {
+    for (var step = 1; step <= steps; step++) {
       // Round to 8-bit channels before measuring: the input receives #rrggbb, and if a
       // float value passed but the rounded one falls below the threshold, users would
-      // see "fixed it, still red".
-      var t = step / 100;
+      // see "fixed it, still red". Using 255 steps ensures no rounded RGB value is skipped.
+      var t = step / steps;
       var raw = mixToward(base, target.color, t);
       var c = { r: Math.round(raw.r), g: Math.round(raw.g), b: Math.round(raw.b), a: 1 };
       var minRatio = Infinity;
@@ -1377,7 +1379,7 @@ function contrastFixColorMulti(fg, constraints) {
 
 /**
  * Find a foreground color that just meets the threshold on the given background.
- * Tries both toward black and toward white in 1% steps and picks the smallest change
+ * Tries both toward black and toward white in 1/255 steps and picks the smallest change
  * that passes: dark text on light backgrounds usually gets darker, light text on dark
  * backgrounds lighter; when the color is already extreme (pure white on mid blue) it goes
  * the other way (to dark text) — both are valid under WCAG. Returns null if it already
