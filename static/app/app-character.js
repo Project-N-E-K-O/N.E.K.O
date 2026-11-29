@@ -467,9 +467,14 @@
                 if (switchRevision) {
                     const revalidateFollowerModel = options.refreshFollowerModel === true;
                     // A verified change of renderer type is not a duplicate switch.
-                    const reloadOnTypeChange = revalidateFollowerModel ? () => handleCatgirlSwitch(
-                        newCatgirl, oldCatgirl, { forceReload: true, switchRevision }
-                    ) : undefined;
+                    const attemptAtRequest = S._switchAttemptCounter;
+                    const reloadOnTypeChange = revalidateFollowerModel ? (currentRevision) => {
+                        // Even an unstamped switch to another role can have taken over.
+                        if (S._switchAttemptCounter !== attemptAtRequest) return;
+                        return handleCatgirlSwitch(newCatgirl, oldCatgirl, {
+                            forceReload: true, switchRevision: currentRevision
+                        });
+                    } : undefined;
                     window.appChatAvatar?.onCharacterScopeCommitted?.(
                         newCatgirl, switchRevision, revalidateFollowerModel, undefined, reloadOnTypeChange
                     );

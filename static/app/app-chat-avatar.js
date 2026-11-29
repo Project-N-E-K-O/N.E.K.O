@@ -1901,6 +1901,20 @@
             scope.modelKey === current.modelKey;
     }
 
+    function waitForFollowerModelLookup(lookup, signal) {
+        if (!signal) return lookup;
+        if (signal.aborted) return Promise.resolve();
+        // A popup's timeout stops waiting, not the lookup shared with switch recovery.
+        return new Promise(resolve => {
+            const finish = () => {
+                signal.removeEventListener('abort', finish);
+                resolve();
+            };
+            signal.addEventListener('abort', finish, { once: true });
+            lookup.then(finish, finish);
+        });
+    }
+
     // Observe the character commit, not the early configuration/revision assignment.
     // The Pet and its follower can finish the same switch in either order.
     mod.onCharacterScopeCommitted = function (name, revision, refreshFollowerModel = false, signal, onFollowerModelTypeChanged) {
@@ -1912,10 +1926,23 @@
             // Chat has no renderer to update its bootstrap key. Resolve the same named
             // page configuration used at startup, without delaying the character commit.
             const observedRevision = config.switch_revision;
-            const model = {name, revision, type: getCurrentModelType(), key: ''};
+            if (revision && revision !== observedRevision) return;
+            const previous = followerCommittedModel;
+            const type = getCurrentModelType();
+            const samePendingModel = previous?.name === name && previous.type === type && !previous.key;
+            if (samePendingModel && previous.revision === revision && previous.lookup) {
+                if (onFollowerModelTypeChanged) previous.onTypeChange = onFollowerModelTypeChanged;
+                return waitForFollowerModelLookup(previous.lookup, signal);
+            }
+            // A newer stamped receipt for the same role can supersede the request, not its recovery intent.
+            const onTypeChange = onFollowerModelTypeChanged
+                || (samePendingModel && revision > 0 && revision >= previous.revision ? previous.onTypeChange : undefined);
+            const model = {name, revision, type, key: '', onTypeChange};
             followerCommittedModel = model;
-            if (revision && revision !== config.switch_revision) return;
-            return fetch('/api/config/page_config?lanlan_name=' + encodeURIComponent(name), {cache: 'no-store', signal})
+            const lookupSignal = window.AbortSignal?.timeout?.(5000);
+            model.lookup = fetch('/api/config/page_config?lanlan_name=' + encodeURIComponent(name), {
+                cache: 'no-store', signal: lookupSignal
+            })
                 .then(response => response.ok ? response.json() : null)
                 .then(data => {
                     if (!data?.success || data.lanlan_name !== name || model !== followerCommittedModel ||
@@ -1926,8 +1953,10 @@
                         || (reportedType === 'live3d' && ['vrm', 'mmd'].includes(String(data.live3d_sub_type || '').toLowerCase()));
                     if (modelTypeFromConfig(data) !== model.type) {
                         // Recover only from a verified, current response with a real type change.
-                        if (hasValidType) return onFollowerModelTypeChanged?.();
-                        return;
+                        if (!hasValidType) return;
+                        const recover = model.onTypeChange;
+                        model.onTypeChange = undefined;
+                        return recover?.(revision);
                     }
                     const path = typeof data.model_path === 'string' ? data.model_path.trim() : '';
                     const key = model.type === 'pngtuber' ? pngtuberCacheKey(data.pngtuber)
@@ -1935,6 +1964,7 @@
                     if (key.endsWith(':')) return;
                     const previousDataUrl = mod.getCurrentAvatarDataUrl();
                     model.key = key;
+                    model.onTypeChange = undefined;
                     const dataUrl = mod.getCurrentAvatarDataUrl();
                     // Existing replies may have rendered before this stored portrait became usable.
                     if (dataUrl && dataUrl !== previousDataUrl) {
@@ -1943,7 +1973,9 @@
                         }));
                     }
                     mod.onCharacterScopeCommitted(name, revision);
-                }).catch(() => { /* No verified model identity; do not request with the bootstrap key. */ });
+                }).catch(() => { /* No verified model identity; do not request with the bootstrap key. */ })
+                .finally(() => { model.lookup = null; });
+            return waitForFollowerModelLookup(model.lookup, signal);
         }
         const modelKey = getCurrentModelCacheKey();
         if (!Number.isSafeInteger(revision) ||

@@ -83,7 +83,10 @@ function fixture(route, type, options = {}) {
         },
         fetch: async (url, init) => {
             if (init?.method === 'POST') requests.push(url);
-            if (url === '/api/characters' && window.appState.isSwitchingCatgirl && ++characterReads === 1) await firstCharacterRead?.();
+            if (url === '/api/characters' && window.appState.isSwitchingCatgirl) {
+                if (++characterReads === 1) await firstCharacterRead?.();
+                await options.onCharacterRead?.(characterReads);
+            }
             const match = url.match(/^\/api\/config\/page_config\?lanlan_name=(.+)$/);
             if (match) {
                 const name = decodeURIComponent(match[1]);
@@ -362,6 +365,187 @@ test('confirmed same-role model type change still completes a full recovery', as
         [11, 'live2d:/original.model3.json'], [12, 'vrm:/updated.vrm'],
     ]);
 });
+
+for (const [route, newestFirst] of [['/chat', false], ['/chat_full', true]]) {
+    for (const kind of ['changed type', 'unchanged type', 'different role']) {
+        test(route + ': pending type recovery follows only the current role and revision (' + kind + ')', async () => {
+            windows.length = 0; queue.length = 0;
+            const firstConfig = hold(), named = [hold(), hold(), hold()];
+            let namedB = 0;
+            const cards = {
+                A: { model_type: 'live2d', live2d: '/A.model3.json' },
+                B: { model_type: 'live2d', live2d: '/B.model3.json' },
+                C: { model_type: 'live2d', live2d: '/C.model3.json' },
+            };
+            const follower = fixture(route, 'live2d', {
+                cards, beforeFirstCharacterRead: () => firstConfig.promise,
+                readPageConfig: name => name === 'B' ? named[namedB++]?.promise : undefined,
+            });
+            await queueSwitch(follower, 'B', 'A', 11);
+            await queueSwitch(follower, 'B', 'A', 12);
+            firstConfig.release();
+            await settleSwitch();
+            assert.deepEqual(follower.commits, ['B']);
+            assert.equal(follower.window.appState.isSwitchingCatgirl, false);
+            assert.deepEqual(follower.pageConfigReads, ['B']);
+
+            if (kind !== 'unchanged type') cards.B = { model_type: 'vrm', vrm: '/B-new.vrm' };
+            await queueSwitch(follower, 'B', 'B', 13);
+            await queueSwitch(follower, 'B', 'B', 14);
+            await settleSwitch();
+            assert.deepEqual(follower.pageConfigReads, ['B', 'B', 'B']);
+            if (kind === 'different role') {
+                await queueSwitch(follower, 'C', 'B', 15);
+                await settleSwitch();
+            }
+            const order = newestFirst ? [2, 0, 1] : [0, 1, 2];
+            for (const n of order) {
+                named[n].release();
+                await settleSwitch();
+                if (n !== 2 && order[0] === 0 && kind !== 'different role') {
+                    assert.deepEqual(follower.commits, ['B'], 'a stale response cannot recover the old revision');
+                }
+            }
+
+            const expectedCommits = { 'changed type': ['B', 'B'], 'unchanged type': ['B'], 'different role': ['B', 'C'] };
+            assert.deepEqual(follower.commits, expectedCommits[kind]);
+            const count = expectedCommits[kind].length;
+            assert.deepEqual(follower.effects, { clears: count, reconnects: count });
+            const scope = { 'changed type': [14, 'vrm:/B-new.vrm'], 'unchanged type': [14, 'live2d:/B.model3.json'],
+                'different role': [15, 'live2d:/C.model3.json'] };
+            assert.deepEqual(follower.received.filter(event => event.type === 'neko:avatar-scope-committed')
+                .map(event => [event.detail.revision, event.detail.modelKey]), [scope[kind]]);
+        });
+    }
+}
+
+for (const manualFirst of [false, true]) {
+    for (const changed of [false, true]) {
+        test('manual refresh shares committed lookup before or after recovery attaches (' + manualFirst + ', ' + changed + ')', async () => {
+            windows.length = 0; queue.length = 0;
+            const firstConfig = hold(), firstAchievement = hold(), named = hold();
+            let attempts = 0, captures = 0;
+            const cards = {
+                A: { model_type: 'live2d', live2d: '/A.model3.json' },
+                B: { model_type: 'live2d', live2d: '/B.model3.json' },
+            };
+            const follower = fixture('/chat_full', 'live2d', {
+                cards, beforeFirstCharacterRead: () => firstConfig.promise,
+                unlockAchievement: () => ++attempts === 1 ? firstAchievement.promise : undefined,
+                readPageConfig: name => name === 'B' ? named.promise : undefined,
+            });
+            follower.window.__NEKO_MULTI_WINDOW__ = true;
+            follower.window.cubism4Model = undefined;
+            follower.window.avatarPortrait = { capture: async () => {
+                captures++;
+                return { dataUrl: injectedA, modelType: 'live2d' };
+            } };
+            await queueSwitch(follower, 'B', 'A', 11);
+            await queueSwitch(follower, 'B', 'A', 12);
+            firstConfig.release();
+            await settleSwitch();
+            assert.deepEqual(follower.commits, ['B']);
+
+            if (!manualFirst) {
+                firstAchievement.release();
+                await settleSwitch();
+            }
+            const popup = follower.window.appChatAvatar.showPopup(null, { forceRefresh: true, showCard: false });
+            await settleSwitch();
+            if (manualFirst) {
+                firstAchievement.release();
+                await settleSwitch();
+            }
+            assert.deepEqual(follower.pageConfigReads, ['B'], 'one in-flight read is shared by both callers');
+            if (changed) cards.B = { model_type: 'vrm', vrm: '/manual.vrm' };
+            named.release();
+            await popup;
+            await settleSwitch();
+            assert.deepEqual(follower.commits, changed ? ['B', 'B'] : ['B']);
+            assert.equal(captures, changed ? 0 : 1);
+            assert.deepEqual(committedRevisions(follower), [12]);
+            assert.deepEqual(follower.writes, []);
+        });
+    }
+}
+
+test('a timed-out manual waiter does not cancel the shared recovery lookup', async () => {
+    windows.length = 0; queue.length = 0;
+    const firstConfig = hold(), named = hold();
+    const transport = new AbortController(), popupWait = new AbortController();
+    let deadlines = 0;
+    const cards = {
+        A: { model_type: 'live2d', live2d: '/A.model3.json' },
+        B: { model_type: 'live2d', live2d: '/B.model3.json' },
+    };
+    const follower = fixture('/chat_full', 'live2d', {
+        cards, beforeFirstCharacterRead: () => firstConfig.promise,
+        readPageConfig: name => name === 'B' ? named.promise : undefined,
+    });
+    Object.assign(follower.window, {
+        __NEKO_MULTI_WINDOW__: true,
+        cubism4Model: undefined,
+        AbortSignal: { timeout() { return (++deadlines === 1 ? transport : popupWait).signal; } },
+    });
+    await queueSwitch(follower, 'B', 'A', 11);
+    await queueSwitch(follower, 'B', 'A', 12);
+    firstConfig.release();
+    await settleSwitch();
+    const popup = follower.window.appChatAvatar.showPopup(null, { forceRefresh: true, showCard: false });
+    await settleSwitch();
+    popupWait.abort();
+    await popup;
+    assert.equal(transport.signal.aborted, false);
+    assert.deepEqual(follower.pageConfigReads, ['B']);
+
+    cards.B = { model_type: 'vrm', vrm: '/manual-timeout.vrm' };
+    named.release();
+    await settleSwitch();
+    assert.deepEqual(follower.commits, ['B', 'B']);
+    assert.deepEqual(committedRevisions(follower), [12]);
+});
+
+for (const replaceReceipt of [false, true]) {
+    test('an active unstamped different-role switch fences older model recovery (' + replaceReceipt + ')', async () => {
+        windows.length = 0; queue.length = 0;
+        const firstConfig = hold(), differentConfig = hold(), named = hold();
+        const cards = {
+            A: { model_type: 'live2d', live2d: '/A.model3.json' },
+            B: { model_type: 'live2d', live2d: '/B.model3.json' },
+            C: { model_type: 'live2d', live2d: '/C.model3.json' },
+        };
+        const follower = fixture('/chat_full', 'live2d', {
+            cards, beforeFirstCharacterRead: () => firstConfig.promise,
+            onCharacterRead: n => n === 2 ? differentConfig.promise : undefined,
+            readPageConfig: name => name === 'B' ? named.promise : undefined,
+        });
+        await queueSwitch(follower, 'B', 'A', 11);
+        await queueSwitch(follower, 'B', 'A', 12);
+        firstConfig.release();
+        await settleSwitch();
+        assert.deepEqual(follower.pageConfigReads, ['B']);
+
+        cards.B = { model_type: 'vrm', vrm: '/must-not-replay.vrm' };
+        if (replaceReceipt) {
+            await queueSwitch(follower, 'B', 'B', 13);
+            await settleSwitch();
+        }
+        // Unstamped C advances the switch attempt without yet touching the active name or revision.
+        await queueSwitch(follower, 'C', 'B', 0);
+        await settleSwitch();
+        assert.equal(follower.window.appState.isSwitchingCatgirl, true);
+        assert.equal(follower.window.lanlan_config.lanlan_name, 'B');
+        assert.equal(follower.window.lanlan_config.switch_revision, replaceReceipt ? 13 : 12);
+        named.release();
+        await settleSwitch();
+        assert.equal(follower.window.appState._pendingCatgirlSwitch, null, 'the delayed check cannot enqueue B');
+        differentConfig.release();
+        await settleSwitch();
+        assert.deepEqual(follower.commits, ['B', 'C']);
+        assert.deepEqual(follower.effects, { clears: 2, reconnects: 2 });
+        assert.equal(follower.window.lanlan_config.lanlan_name, 'C');
+    });
+}
 
 test('a late model type mismatch cannot reload a superseded pending role', async () => {
     windows.length = 0; queue.length = 0;
