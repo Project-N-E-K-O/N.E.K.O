@@ -8,6 +8,7 @@ All filesystem work and child output reads run outside the server event loop.
 from __future__ import annotations
 
 import asyncio
+import contextvars
 import importlib.util
 import os
 import re
@@ -520,12 +521,50 @@ def _execute(task: _Task) -> dict:
     return _task_result(task.before, after)
 
 
+def _on_own_thread(function, *args) -> asyncio.Future:
+    """Run ``function`` on a thread of its own, as ``asyncio.to_thread`` would.
+
+    Not in the loop's default executor: a task waiting behind another one's
+    tool preparation would hold one of its threads, and the download runs on
+    this loop and needs those threads for its file operations (as
+    plugin_tool_runtime.ensure_tool_runtime). Tasks are one per project.
+    """
+    loop = asyncio.get_running_loop()
+    future: asyncio.Future = loop.create_future()
+
+    def settle(result, error: BaseException | None) -> None:
+        if future.done():
+            return
+        if error is not None:
+            future.set_exception(error)
+        else:
+            future.set_result(result)
+
+    def work() -> None:
+        result = error = None
+        try:
+            result = function(*args)
+        except BaseException as exc:  # Handed to the awaiting task, as concurrent.futures does.
+            error = exc
+        try:
+            loop.call_soon_threadsafe(settle, result, error)
+        except RuntimeError:
+            pass  # The loop is closed: nobody awaits the outcome any more.
+
+    context = contextvars.copy_context()
+    try:
+        threading.Thread(target=context.run, args=(work,), name="plugin-python-packages-task", daemon=True).start()
+    except RuntimeError as exc:  # No thread to be had: the task fails like any other error.
+        future.set_exception(exc)
+    return future
+
+
 async def _run(task: _Task) -> None:
     with _lock:
         task.status = "running"
         task.started_at = task.updated_at = time.time()
         task.deadline = time.monotonic() + env_seconds("NEKO_PLUGIN_PYTHON_PACKAGES_BUDGET", 1200.0)
-    execution = asyncio.create_task(asyncio.to_thread(_execute, task))
+    execution = _on_own_thread(_execute, task)
     outcome = "failed"
     try:
         task.result = await asyncio.shield(execution)

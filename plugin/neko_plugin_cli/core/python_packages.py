@@ -228,17 +228,19 @@ def _edit_requirements(text: str, data: dict, requirements: list[str]) -> str:
     raise PythonPackagesError("PYTHON_PACKAGES_FORMAT_UNSUPPORTED", "Edit project.dependencies in your editor first; this TOML layout cannot be changed losslessly")
 
 
-def _create_staged_pyproject(plugin_dir: Path) -> tuple[int, Path]:
+def _create_staged_pyproject(plugin_dir: Path, *, replacing: bool) -> tuple[int, Path]:
     """Create the replacement pyproject.toml next to the original.
 
-    Mode 0o666 under the umask, as an editor would create the file: mkstemp's
-    0o600 would stay on a new pyproject.toml (an existing one's mode is copied).
+    Replacing a file: owner-only (0o600) until the original's mode is copied
+    after writing, so a private original (it may hold index credentials) is
+    never readable by others, not even while staged or left by a crash. A new
+    file: 0o666 under the umask, as an editor would create it.
     """
     flags = os.O_WRONLY | os.O_CREAT | os.O_EXCL | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOINHERIT", 0)
     for _ in range(100):
         staged = plugin_dir / f".python-packages-{secrets.token_hex(8)}.toml"
         try:
-            return os.open(staged, flags, 0o666), staged
+            return os.open(staged, flags, 0o600 if replacing else 0o666), staged
         except FileExistsError:
             continue
     raise FileExistsError(f"Could not create a temporary file in {plugin_dir}")
@@ -287,7 +289,8 @@ def save_python_requirements(plugin_dir: Path, requirements: list[str], revision
             expected.setdefault("project", {})["dependencies"] = requirements
             if parsed_updated != expected:
                 raise PythonPackagesError("PYTHON_PACKAGES_FORMAT_UNSUPPORTED", "Cannot preserve the other TOML fields in this layout")
-            descriptor, staged = _create_staged_pyproject(plugin_dir)
+            replacing = path.exists()
+            descriptor, staged = _create_staged_pyproject(plugin_dir, replacing=replacing)
             try:
                 with os.fdopen(descriptor, "wb") as file_obj:
                     file_obj.write(updated.encode("utf-8"))

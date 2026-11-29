@@ -782,3 +782,28 @@ def test_tool_failure_without_a_pip_fallback_still_fails(record, monkeypatch, co
     with pytest.raises(tool_runtime.ToolRuntimeError) as raised:
         packages._installer_options(task)
     assert raised.value.code == code
+
+
+@pytest.mark.asyncio
+async def test_task_leaves_the_default_executor_to_the_loop(record, monkeypatch):
+    # Tool downloads run on the loop and use its default executor for file
+    # operations; a task (or one waiting behind another's preparation) must
+    # not hold those threads. With a single one, holding it would deadlock.
+    from concurrent.futures import ThreadPoolExecutor
+
+    loop = asyncio.get_running_loop()
+    executor = ThreadPoolExecutor(max_workers=1)
+    loop.set_default_executor(executor)
+
+    def execute(task):
+        nested = asyncio.run_coroutine_threadsafe(asyncio.to_thread(lambda: "file operation"), loop)
+        assert nested.result(timeout=3) == "file operation"
+        return packages._task_result(task.before, task.before)
+
+    monkeypatch.setattr(packages, "_execute", execute)
+    try:
+        snapshot = packages.read_packages(record.project_id)
+        result = await finish(await packages.start_task(record.project_id, "check", snapshot["revision"]))
+        assert result["status"] == "succeeded", result
+    finally:
+        executor.shutdown(wait=False, cancel_futures=True)

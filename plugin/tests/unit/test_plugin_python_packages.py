@@ -515,9 +515,25 @@ def test_save_creates_a_new_pyproject_with_the_umask_mode(tmp_path):
 
 
 @pytest.mark.skipif(sys.platform == "win32", reason="POSIX permission bits")
-def test_save_keeps_the_mode_of_an_existing_pyproject(tmp_path):
+@pytest.mark.parametrize("mode", [0o600, 0o640])
+def test_save_keeps_the_mode_of_an_existing_pyproject(tmp_path, monkeypatch, mode):
+    # The staged copy is owner-only while written: a private original may hold
+    # index credentials, and a crash before its mode is copied leaves the copy.
     project = _project(tmp_path, '[project]\nname="example"\n')
-    (project / "pyproject.toml").chmod(0o640)
+    (project / "pyproject.toml").chmod(mode)
     snapshot = inspect_python_packages(project)
-    save_python_requirements(project, ["demo"], snapshot["revision"])
-    assert stat.S_IMODE((project / "pyproject.toml").stat().st_mode) == 0o640
+    staged_modes = []
+    fsync = os.fsync
+
+    def checking_fsync(descriptor):
+        staged_modes.extend(stat.S_IMODE(item.stat().st_mode) for item in project.glob(".python-packages-*"))
+        fsync(descriptor)
+
+    monkeypatch.setattr(os, "fsync", checking_fsync)
+    previous = os.umask(0o022)
+    try:
+        save_python_requirements(project, ["demo"], snapshot["revision"])
+    finally:
+        os.umask(previous)
+    assert staged_modes == [0o600]
+    assert stat.S_IMODE((project / "pyproject.toml").stat().st_mode) == mode
