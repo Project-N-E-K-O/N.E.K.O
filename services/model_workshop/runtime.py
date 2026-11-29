@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import os
+import re
 import shutil
 import stat
 import threading
@@ -90,6 +91,19 @@ class Snapshot:
         return next(
             (row for row in self.records if self.matches(path, row["target"])), None
         )
+
+    def mutation_record_for(self, path) -> dict | None:
+        row = self.record_for(path)
+        if row is None:
+            relative = self.relative(path)
+            # A stale request for a retired installation must not fall back to
+            # an ordinary writer or delete a concurrent reinstall.
+            if relative and re.match(
+                r"(?i)^(?:(?:live2d|mmd)/neko_model_[0-9a-f]{64}(?:/|$)|vrm/neko_model_[0-9a-f]{64}\.vrm$)",
+                relative,
+            ):
+                raise WorkshopError("model_workshop_unavailable")
+        return row
 
     def require(self, path) -> None:
         relative = self.relative(path)
@@ -441,8 +455,18 @@ def remove_managed_model(config, captured, auxiliary=None):
             if auxiliary is not None and auxiliary() is False:
                 raise OSError("associated configuration cleanup incomplete")
         except OSError as exc:
-            # Keep the completed record: status reports actual missing/partial
-            # resources, and an old delete cannot remove a later reinstall.
+            raise WorkshopError("model_workshop_delete_partial") from exc
+        try:
+            # A completed row is the evidence that a leftover committing
+            # journal must not recover. Retire those journals before the row.
+            for journal in installer.registry.journals():
+                if journal["phase"] == "committing" and journal["record"]["package_sha256"] == digest:
+                    installer.cleanup_private_stage(journal)
+            del state["installed"][digest]
+            del state["attempts"][digest]
+            installer.registry.save(state["installed"], state["attempts"])
+        except (OSError, WorkshopError) as exc:
+            # A partial delete remains registered until cleanup can finish.
             raise WorkshopError("model_workshop_delete_partial") from exc
         return dict(success=True, deleted=True)
 
@@ -516,6 +540,10 @@ def write_managed_json(
             raise WorkshopError("model_workshop_install_conflict")
     captured = current
     if captured is None:
+        if kind in ("vrm", "mmd") and state.paths is not None and isinstance(name, str):
+            if re.fullmatch(r"(?i)neko_model_[0-9a-f]{64}", name):
+                raise WorkshopError("model_workshop_unavailable")
+        state.mutation_record_for(path)
         return False
     service = get_service(config)
     installer = service.installer
@@ -559,14 +587,14 @@ def write_managed_json(
 
 def reject_managed_upload(config, path):
     """Old raw-upload entry points must not replace a managed model through a second writer."""
-    if snapshot_for_mutation(config).record_for(path) is not None:
+    if snapshot_for_mutation(config).mutation_record_for(path) is not None:
         raise WorkshopError("model_workshop_install_conflict")
 
 
 def write_managed_blob(config, path, data):
     """Preserve existing motion/expression imports without resurrecting a deleted model."""
     state = snapshot_for_mutation(config)
-    captured = state.record_for(path)
+    captured = state.mutation_record_for(path)
     if captured is None:
         return False
     service = get_service(config)

@@ -182,7 +182,7 @@ def test_original_delete_endpoints_coordinate_model_and_auxiliary_config(
         )
     assert response.status_code == 200, response.text
     assert not (service.paths.root / row["target"]).exists()
-    assert service.installer.registry.installed()[0]["status"] == "missing"
+    assert service.installer.registry.read() == {"installed": {}, "attempts": {}}
     assert mapping is None or not mapping.exists()
 
 

@@ -981,7 +981,7 @@ async def _cleanup_vrm_model_configs(model_name: str):
 async def _delete_managed_vrm(config_mgr, target):
     """Keep the original deletion entry points, but fence all managed cleanup together."""
     from services.model_workshop import runtime
-    captured = await _drain_sync(lambda: runtime.snapshot_for_mutation(config_mgr).record_for(target))
+    captured = await _drain_sync(lambda: runtime.snapshot_for_mutation(config_mgr).mutation_record_for(target))
     if captured is None:
         return False
     model_name = target.stem

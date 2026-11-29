@@ -238,6 +238,33 @@ def test_delete_rechecks_the_captured_attempt_and_preserves_a_new_reinstall(
     assert (owned.paths.root / new["target"]).exists()
 
 
+def test_successful_delete_releases_capacity_without_reviving_old_journal(owned, tmp_path, monkeypatch):
+    from services.model_workshop import registry
+
+    monkeypatch.setattr(registry, "MAX_INSTALLED", 2)
+    path, _ = bundle_path(tmp_path)
+    with monkeypatch.context() as pending_cleanup:
+        def busy(_journal):
+            raise OSError("unfinished stage cleanup")
+
+        pending_cleanup.setattr(owned.installer, "cleanup_private_stage", busy)
+        row = install(owned, path)["result"]
+        assert journal(owned, row["install_id"])["phase"] == "committing"
+    path, _ = bundle_path(tmp_path, "vrm")
+    kept = install(owned, path)["result"]
+    path, _ = bundle_path(tmp_path, "pmx")
+    assert install(owned, path)["error"] == "model_workshop_state_too_large"
+
+    runtime.remove_managed_model(owned.config, row)
+    state = owned.installer.registry.read()
+    assert set(state["installed"]) == {kept["package_sha256"]}
+    assert state["attempts"] == {kept["package_sha256"]: kept["install_id"]}
+    assert journal(owned, row["install_id"]) is None
+    with pytest.raises(WorkshopError, match="model_workshop_unavailable"):
+        runtime.snapshot_for_mutation(owned.config).mutation_record_for(owned.paths.root / row["target"])
+    assert install(owned, path)["phase"] == "completed"
+
+
 def test_delete_holds_lifecycle_through_associated_config_cleanup(owned, tmp_path):
     path, _ = bundle_path(tmp_path, "vrm")
     row = install(owned, path)["result"]

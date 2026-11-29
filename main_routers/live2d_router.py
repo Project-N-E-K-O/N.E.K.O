@@ -2208,7 +2208,7 @@ def delete_model(model_name: str):
         # installation lifecycle lock. No prefix-based claim or second uninstall API.
         from services.model_workshop import runtime as model_workshop
         try:
-            captured = model_workshop.snapshot_for_mutation(config_mgr).record_for(model_dir)
+            captured = model_workshop.snapshot_for_mutation(config_mgr).mutation_record_for(model_dir)
             if captured is not None:
                 return model_workshop.remove_managed_model(config_mgr, captured)
         except model_workshop.WorkshopError as exc:
