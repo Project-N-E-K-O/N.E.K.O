@@ -116,10 +116,22 @@ class DelegationMixin:
             now, was, passed = await self._ledger.merge_agents(session_id, into_session_id, by=by, told=told)
             if now is None or was is None:
                 raise LookupError(session_id if await self._ledger.get_session(session_id) is None else into_session_id)
-            # With nothing awaited since the record was written: what waited for the one waits for the other.
-            for commission_id in passed:
-                if commission_id in self._session_of:
-                    self._session_of[commission_id] = now.id
+            # With nothing awaited since the record was written: what waited for the one waits for
+            # the other, behind what waits for that one already (the queue is one for all sessions,
+            # and what is first in it for a session starts first there).
+            taken = {commission_id for commission_id in passed if commission_id in self._session_of}
+            waits = [commission_id for commission_id in self._queue if self._session_of.get(commission_id) == now.id]
+            if taken and waits:
+                order = list(self._queue)
+                last = order.index(waits[-1])
+                ahead = [commission_id for commission_id in order[:last] if commission_id in taken]
+                if ahead:
+                    kept_order = [commission_id for commission_id in order if commission_id not in ahead]
+                    at = kept_order.index(waits[-1]) + 1
+                    self._queue.clear()
+                    self._queue.extend([*kept_order[:at], *ahead, *kept_order[at:]])
+            for commission_id in taken:
+                self._session_of[commission_id] = now.id
         finally:
             self._merging.discard(session_id)
         # Who changes files in the project is looked at again: the one that went does no more.
@@ -255,9 +267,20 @@ class DelegationMixin:
         ):
             raise RuntimeError(texts.STAFF_ONCE.format(tool=action))
         asked = await self._ledger.staffing_asked(commission.lanlan_name, project, since=now - 86400.0)
-        if asked >= settings.STAFFING_PER_PROJECT_DAILY:
+        # Those the user is being asked about this moment count as well: they are on record
+        # only once answered, and two members that propose at once are not both let through.
+        place = (commission.lanlan_name, str(project or ""))
+        if asked + self._staff_asking.get(place, 0) >= settings.STAFFING_PER_PROJECT_DAILY:
             raise RuntimeError(texts.STAFF_TOO_MANY.format(most=settings.STAFFING_PER_PROJECT_DAILY))
-        decision = await self._permissions.ask_each_time(commission.id, STAFFING, detail=detail)
+        self._staff_asking[place] = self._staff_asking.get(place, 0) + 1
+        try:
+            decision = await self._permissions.ask_each_time(commission.id, STAFFING, detail=detail)
+        finally:
+            left = self._staff_asking.get(place, 0) - 1
+            if left > 0:
+                self._staff_asking[place] = left
+            else:
+                self._staff_asking.pop(place, None)
         if decision.allow or decision.reason == DENIED_BY_USER:
             await self._ledger.append_event(
                 commission.id,

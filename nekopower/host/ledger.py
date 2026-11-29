@@ -3425,7 +3425,7 @@ class Ledger:
 
     async def change_preset(
         self, session_id: str, preset: str, *, by: str, was: str | None = None, seat: str | None = None,
-        without_trees: bool = False, model: dict[str, Any] | None = None,
+        without_trees: bool = False, model: dict[str, Any] | None = None, model_set: str | None = None,
     ) -> tuple[Session | None, str, str | None]:
         """Change the preset of a session and put the change on record.
 
@@ -3439,7 +3439,9 @@ class Ledger:
         under way in it), and ``ValueError("changed_meanwhile")`` when
         ``was`` is given and is not the preset it has by now (whoever
         asks looked at the session a while before, and what it found
-        allowed is of that preset). ``seat`` is written with it when
+        allowed is of that preset), or ``model_set`` is given and is
+        not what the user set its model to by now (``model`` was chosen
+        by that). ``seat`` is written with it when
         given. ``by`` says who changes it (``PRESET_CHANGERS``). With
         ``without_trees``, raises ``ValueError("tree_not_landed")`` while
         a git worktree of the session holds work that is not landed
@@ -3497,6 +3499,11 @@ class Ledger:
                 raise ValueError("changed_meanwhile")
             if current.preset == preset:
                 return current, current.preset, None
+            if model_set is not None and current.model_set != model_set:
+                # The model it is sent to was chosen by whether the user set one for it, as
+                # whoever asks read that a while before: set or taken away since, what was
+                # chosen is the model of neither.
+                raise ValueError("changed_meanwhile")
             if without_trees:
                 marks = ", ".join("?" for _ in TREE_STATES_PENDING)
                 if conn.execute(
@@ -3577,7 +3584,7 @@ class Ledger:
         return await self.run(work)
 
     async def set_model(
-        self, session_id: str, slot: str, *, was: str | None = None, by: str = "user", **columns: Any
+        self, session_id: str, slot: str, *, was: str | None = None, by: str = "user", preset: str | None = None, **columns: Any
     ) -> tuple[Session | None, str]:
         """Set which model one task agent is sent to, or take that away; returns its session and what was set before.
 
@@ -3596,8 +3603,10 @@ class Ledger:
         other kind, ``ValueError("ended")`` for a session its task
         agent works in no longer or was dismissed from (with nothing
         under way in it), and ``ValueError("changed_meanwhile")`` when
-        ``was`` is given and is not what is set by now. Looked at and
-        written in one transaction; on record with the task agent
+        ``was`` is given and is not what is set by now, or ``preset``
+        is given and is not the preset it has by now (the columns of
+        one whose setting is taken away were chosen by that). Looked at
+        and written in one transaction; on record with the task agent
         (``agent_events``). ``(None, "")`` for a session that is not
         on record; one set to ``slot`` already is returned as it stands.
         """
@@ -3626,6 +3635,10 @@ class Ledger:
                 raise ValueError("changed_meanwhile")
             if current.model_set == slot:
                 return current, current.model_set
+            if preset is not None and current.preset != preset:
+                # What it is sent to without a setting of its own was chosen by the preset
+                # whoever asks read: it has another by now, whose model that is not.
+                raise ValueError("changed_meanwhile")
             changes: dict[str, Any] = {"model_set": slot, **columns}
             if (
                 current.session_dir

@@ -508,6 +508,9 @@ class TaskAgentManager(
         # about to propose, asked ahead of the call (``_may_staff``): what was asked, what was
         # decided, and until when the call that follows is answered by it.
         self._staff_rulings: dict[str, tuple[dict[str, Any], PermissionDecision, float]] = {}
+        # How many changes to who works on a project the user is being asked about this moment,
+        # by character and project: counted with those of the day that are on record.
+        self._staff_asking: dict[tuple[str, str], int] = {}
         self._starting: set[asyncio.Task[Any]] = set()
         self._control_settlements: set[asyncio.Task[None]] = set()
         self._read_corrections: dict[str, tuple[call_audit.Call, str, str | None]] = {}

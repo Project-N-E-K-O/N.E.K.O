@@ -152,7 +152,9 @@ class BillingUsageMixin:
         model = await self._model_as(kept, preset)
         # (Its worktrees are looked for once more as it is written: one may have been made since.)
         changed, was, _on = await self._ledger.change_preset(
-            kept.id, preset, by=by, was=kept.preset, seat=seat, without_trees=reads, model=model
+            kept.id, preset, by=by, was=kept.preset, seat=seat, without_trees=reads, model=model,
+            # (Whether it has a model of its own decided what was chosen for it just now.)
+            model_set=kept.model_set,
         )
         if changed is None:
             raise LookupError(session_id)
@@ -506,7 +508,10 @@ class BillingUsageMixin:
                 raise
             except Exception:  # noqa: BLE001 - it goes on where it is sent, and is settled again when that cannot be used
                 logger.warning("choosing the model of session %s by its preset failed", kept.id, exc_info=True)
-        changed, was = await self._ledger.set_model(kept.id, wanted, was=kept.model_set, **columns)
+        # (Written only where its preset is still the one a model was chosen by: ``changed_meanwhile``.)
+        changed, was = await self._ledger.set_model(
+            kept.id, wanted, was=kept.model_set, preset=kept.preset, **columns
+        )
         if changed is None:
             raise LookupError(session_id)
         return {

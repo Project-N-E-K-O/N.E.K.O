@@ -363,6 +363,30 @@ async def test_the_model_set_for_one_task_agent_is_on_its_row_and_on_record_with
     assert await ledger.set_model("nobody", "slot_x") == (None, "")
 
 
+async def test_a_model_set_and_a_preset_changed_at_once_leave_nobody_with_the_model_of_the_other(ledger):
+    member = await _member(ledger, preset="general")
+    own = {"model_slot": "slot_x", "model_name": "own-model", "model_ident": "ident-own"}
+    # The setting is taken away with the model of the preset it was read with, and the preset is another by now.
+    await ledger.set_model(member.id, "slot_x", was="", preset="general", **own)
+    await ledger.change_preset(member.id, "scout", by="user", was="general", model={}, model_set="slot_x")
+    with pytest.raises(ValueError, match="changed_meanwhile"):
+        await ledger.set_model(member.id, "", was="slot_x", preset="general", model_name="general-model", model_ident="ident-general")
+    kept = await ledger.get_session(member.id)
+    assert (kept.preset, kept.model_set, kept.model_name) == ("scout", "slot_x", "own-model")
+    # Its preset is changed with the model of one that has none of its own, and the user set one since.
+    with pytest.raises(ValueError, match="changed_meanwhile"):
+        await ledger.change_preset(
+            member.id, "planner", by="user", was="scout", model={"model_name": "planner-model", "model_ident": "ident-planner"},
+            model_set="",
+        )
+    kept = await ledger.get_session(member.id)
+    assert (kept.preset, kept.model_set, kept.model_name) == ("scout", "slot_x", "own-model")
+    # Read as they stand, both are written.
+    await ledger.change_preset(member.id, "planner", by="user", was="scout", model={}, model_set="slot_x")
+    kept, _was = await ledger.set_model(member.id, "", was="slot_x", preset="planner", model_name="planner-model", model_ident="ident-planner")
+    assert (kept.preset, kept.model_set, kept.model_name) == ("planner", "", "planner-model")
+
+
 async def test_where_a_started_task_agent_last_ran_is_kept_when_the_user_sets_it_another_model(ledger):
     member = await _member(ledger, session_dir="somewhere")
     await ledger.keep_model(member.id, member.preset, model_name="agent-model", model_ident="ident-agent")
@@ -996,6 +1020,40 @@ async def test_what_waited_for_a_merged_member_is_done_by_the_other_which_is_tol
     assert [event["kind"] for event in record["events"]][0] == "merged"
 
 
+async def test_what_passes_to_the_one_that_stays_waits_behind_what_waits_for_it_already(hosts, tmp_path):
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    scripts = {
+        "the cart": ScriptedLLM([[wait, *_report("cart fixed")]]),
+        "the header": ScriptedLLM([_report("header fixed")]),
+        "the footer": ScriptedLLM([_report("footer fixed")]),
+        "the links": ScriptedLLM([_report("links fixed")]),
+    }
+    host, stays, gone = await _two_members(hosts, tmp_path, scripts)
+    first = await _file(host, stays, "fix the cart")
+    await wait_status(host, first.id, "working")
+    # Filed for the one that goes before anything waited for the one that stays, and after.
+    header = await _file(host, gone, "fix the header")
+    footer = await _file(host, stays, "fix the footer")
+    links = await _file(host, gone, "fix the links")
+    agents = host.task_agents
+    assert list(agents._queue) == [header.id, footer.id, links.id]
+
+    await host.merge(gone, stays)
+
+    # Behind what waited for the one that stays, in the order they waited in.
+    assert list(agents._queue) == [footer.id, header.id, links.id]
+    assert {agents._session_of[item.id] for item in (header, footer, links)} == {stays}
+    release.set()
+    done = [await wait_status(host, item.id, "done") for item in (footer, header, links)]
+    await let_go(host)
+    assert [item.started_at for item in done] == sorted(item.started_at for item in done)
+    assert [item.session_id for item in done] == [stays, stays, stays]
+
+
 async def test_a_member_whose_commission_is_being_opened_is_at_work_and_is_not_merged(hosts, tmp_path):
     host, stays, gone = await _two_members(hosts, tmp_path, {"the header": ScriptedLLM([_report("header fixed")])})
     # Held by a commission that takes its place this moment: on record it is still queued and never started.
@@ -1440,6 +1498,23 @@ async def test_as_many_are_proposed_for_a_project_in_a_day_as_may_be_and_no_more
     await wait_status(host, commission.id, "done")
     assert "as many changes to who works on this project were proposed today as may be (1)" in _tool_results(llm.requests[-1])
     assert len(await _staffing(host, commission.id)) == 1
+    # Nothing is counted as being asked about once it was answered.
+    assert host.task_agents._staff_asking == {}
+
+
+async def test_what_the_user_is_being_asked_about_counts_towards_how_many_are_proposed_in_a_day(hosts, tmp_path, monkeypatch):
+    monkeypatch.setattr(settings, "STAFFING_PER_PROJECT_DAILY", 1)
+    host, stays, _gone, llm = await _staffed(
+        hosts, tmp_path, [_more("retire", member="Shop site/general", reason="r"), _report("went on")]
+    )
+    # Another member of the project proposed one a moment ago, and the user has not answered it yet:
+    # nothing of it is on record, and this one is not put beside it all the same.
+    host.task_agents._staff_asking[("Lan", "Shop site")] = 1
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "done")
+    assert "as many changes to who works on this project were proposed today as may be (1)" in _tool_results(llm.requests[-1])
+    assert await _staffing(host, commission.id) == []
+    assert host.task_agents._staff_asking == {("Lan", "Shop site"): 1}
 
 
 async def test_asked_ahead_of_the_call_the_call_is_answered_by_what_the_user_said(hosts, tmp_path):
