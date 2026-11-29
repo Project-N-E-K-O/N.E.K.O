@@ -660,12 +660,19 @@ class DelegationMixin:
             return
         self._leader_rulings[commission_id] = (derive, wanted)
         try:
-            await self.submit(
+            taken = await self.submit(
                 commission, candidate_plugin_ids=self._candidates.get(commission_id, ()), still_wanted=still_wanted,
                 **(again or {}),
             )
         finally:
             self._leader_rulings.pop(commission_id, None)
+        if not taken and not self._closed:
+            # Neither started nor queued. Where it is left as it was (not wanted any more by the
+            # time it was placed), whoever hands it over says what became of it: that is this,
+            # the second time. (One that failed or was stopped on the way is over already.)
+            left = await self._ledger.get(commission_id)
+            if left is not None and left.status == "queued":
+                await self._fail(commission_id, "it was not wanted any more by the time it was placed", said="start")
 
     async def _cb_hand_over(self, session_id: str, payload: dict[str, Any], *, ahead: bool = False) -> dict[str, Any]:
         """Hand the commission a leader is at over to a member of its project (the ``hand_over`` tool).

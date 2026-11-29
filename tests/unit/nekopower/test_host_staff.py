@@ -2097,6 +2097,35 @@ async def test_asked_about_a_leader_and_not_wanted_any_more_by_the_answer_it_get
     assert host.task_agents._leader_rulings == {} and host.task_agents._asking_beside == {}
 
 
+async def test_asked_about_a_leader_and_not_wanted_any_more_as_it_is_placed_it_is_not_left_queued(hosts, tmp_path, monkeypatch):
+    host, _clock = await _in_a_repository(hosts, tmp_path, monkeypatch)
+    commission, _ = await host.ledger.create(
+        lanlan_name="Lan", title="fix the header of the Shop site", dispatch_text="fix the header of the Shop site",
+        source="dispatch", route="task_agent", project="Shop site", lang="en",
+    )
+    wanted = [True]
+    families = host.task_agents.families
+    place = families.place
+
+    async def meanwhile(*args: Any, **kwargs: Any) -> Any:
+        if kwargs.get("derive") is not None:
+            # Wanted still when they answered, and switched off while it is placed with what they said.
+            wanted[0] = False
+        return await place(*args, **kwargs)
+
+    assert await host.task_agents.submit(commission, still_wanted=lambda: wanted[0])
+    await wait_status(host, commission.id, "waiting_user")
+    monkeypatch.setattr(families, "place", meanwhile)
+    assert await host.answer(commission.id, "no", choice="deny")
+    # Not started and not queued, and not left as it was with nobody to end it either.
+    await wait_status(host, commission.id, "failed")
+    await let_go(host)
+    assert any("not wanted any more" in str(e.payload) for e in await host.ledger.events(commission.id))
+    agents = host.task_agents
+    assert commission.id not in agents._queue and commission.id not in agents._session_of
+    assert agents._leader_rulings == {} and agents._asking_beside == {}
+
+
 async def test_what_the_user_is_being_asked_about_counts_towards_how_many_are_proposed_in_a_day(hosts, tmp_path, monkeypatch):
     monkeypatch.setattr(settings, "STAFFING_PER_PROJECT_DAILY", 1)
     host, stays, _gone, llm = await _staffed(
