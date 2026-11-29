@@ -389,6 +389,8 @@
             _mmdDeferredDispose = null;
         };
 
+        const isChatFollower = !supportsLocalModelRuntime();
+        let advancedPageRevision = false;
         // forceReload bypasses same-name dedupe, never backend commit order.
         if (switchRevision) {
             const pageRevision = Number.isSafeInteger(window.lanlan_config?.switch_revision)
@@ -406,9 +408,13 @@
                 console.log('[character switch] stale revision ignored:', switchRevision, latestRevision, newCatgirl);
                 return false;
             }
-            if (switchRevision > latestRevision) {
+            if (isChatFollower && S._committedChatScopeRevision === undefined) {
+                S._committedChatScopeRevision = pageRevision;
+            }
+            if (switchRevision > latestRevision || (isChatFollower && switchRevision > pageRevision)) {
                 S._latestCatgirlSwitchRevision = switchRevision;
                 if (window.lanlan_config) {
+                    advancedPageRevision = switchRevision > pageRevision;
                     window.lanlan_config.switch_revision = switchRevision;
                 }
             }
@@ -448,7 +454,7 @@
         const currentConfigWantsVrm = currentModelType === 'vrm'
             || (currentModelType === 'live3d' && currentLive3dSubType === 'vrm');
         const sameCurrentCharacterMissingVrm = !!(
-            supportsLocalModelRuntime()
+            !isChatFollower
             && window.lanlan_config
             && window.lanlan_config.lanlan_name === newCatgirl
             && currentConfigWantsVrm
@@ -465,7 +471,9 @@
             if (!sameCurrentCharacterMissingVrm) {
                 // A newer stamped receipt can invalidate the follower's old portrait without reloading the model.
                 if (switchRevision) {
-                    const revalidateFollowerModel = options.refreshFollowerModel === true;
+                    if (isChatFollower) S._committedChatScopeRevision = switchRevision;
+                    const revalidateFollowerModel = options.refreshFollowerModel === true
+                        || (isChatFollower && advancedPageRevision);
                     // A verified change of renderer type is not a duplicate switch.
                     const attemptAtRequest = S._switchAttemptCounter;
                     const reloadOnTypeChange = revalidateFollowerModel ? (currentRevision) => {
@@ -505,6 +513,10 @@
                 window.lanlan_config.lanlan_name = previousLanlanConfig.lanlan_name;
                 window.lanlan_config.model_type = previousLanlanConfig.model_type;
                 window.lanlan_config.live3d_sub_type = previousLanlanConfig.live3d_sub_type;
+                // Roll back the avatar identity, not the high-water mark of observed receipts.
+                if (isChatFollower && S._committedChatScopeRevision !== undefined) {
+                    window.lanlan_config.switch_revision = S._committedChatScopeRevision;
+                }
             }
             window.appChatAvatarState?.rollbackCharacterSwitch(myAttemptId);
         };
@@ -2117,6 +2129,7 @@
             // newCatgirl，剩下的只是 unlockAchievement 等无关副作用 await。从这里开始 watchdog
             // 触发应识别为"已完成"跳过回滚（避免破坏成功状态）。
             switchHasCommitted = true;
+            if (isChatFollower && switchRevision) S._committedChatScopeRevision = switchRevision;
             window.appChatAvatarState?.commitCharacterSwitch(myAttemptId, {
                 uid: catgirlConfig._reserved?.character_uid || '',
                 name: newCatgirl

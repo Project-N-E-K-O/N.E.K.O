@@ -154,6 +154,105 @@ async function switchFollower(follower, next, previous, revision) {
     assert.equal(follower.window.lanlan_config.lanlan_name, next);
     assert.equal(follower.commits.at(-1), next);
 }
+for (const route of ['/chat', '/chat_full']) {
+    for (const outcome of ['failure', 'watchdog']) {
+        test(route + ' retains an IPC-only avatar for the restored committed role (' + outcome + ')', async () => {
+            windows.length = 0; queue.length = 0;
+            const held = hold();
+            const follower = fixture(route, 'live2d', {
+                beforeFirstCharacterRead: async () => {
+                    await held.promise;
+                    throw new Error('controlled characters fetch failed');
+                },
+            });
+            const incoming = { action: 'avatar_updated', lanlan_name: 'A', dataUrl: injectedA, modelType: 'live2d' };
+            await follower.event(incoming);
+            assert.equal(follower.dataUrl(), injectedA);
+            assert.equal(follower.store.has('neko_avatar:A'), false);
+
+            await queueSwitch(follower, 'B', 'A', 11);
+            await settleSwitch();
+            assert.equal(follower.window.appState.isSwitchingCatgirl, true);
+            if (outcome === 'watchdog') follower.runWatchdog();
+            held.release();
+            await settleSwitch();
+            assert.equal(follower.window.lanlan_config.lanlan_name, 'A');
+            assert.deepEqual(follower.commits, []);
+            assert.equal(follower.window.appState._latestCatgirlSwitchRevision, 11, 'late committed controls must not roll back ordering');
+            assert.equal(follower.dataUrl(), injectedA, 'old IPC-only portrait survives the failed attempt');
+            assert.deepEqual(follower.writes, []);
+            assert.deepEqual(follower.effects, {clears: 0, reconnects: 0});
+
+            await queueSwitch(follower, 'C', 'A', 10);
+            await settleSwitch();
+            assert.equal(follower.window.lanlan_config.lanlan_name, 'A', 'older backend receipt remains stale');
+            await queueSwitch(follower, 'B', 'A', 11);
+            await settleSwitch();
+            assert.deepEqual(follower.commits, ['B'], 'the same current receipt can retry after a rollback');
+            assert.equal(follower.window.lanlan_config.switch_revision, 11);
+            assert.equal(follower.dataUrl(), '', 'a genuine commit must not inherit A portrait');
+        });
+    }
+
+    test(route + ' revalidates a newer idle same-name receipt without clearing chat', async () => {
+        windows.length = 0; queue.length = 0;
+        const named = hold();
+        const cards = { A: {model_type: 'live2d', live2d: '/Shared.model3.json'} };
+        const follower = fixture(route, 'live2d', {cards, readPageConfig: () => named.promise});
+        const fromPet = dataUrl => follower.event({ action: 'avatar_updated', lanlan_name: 'A', dataUrl, modelType: 'live2d' });
+        await fromPet(injectedA);
+        assert.equal(follower.dataUrl(), injectedA);
+        cards.A = {model_type: 'live2d', live2d: '/new-owner.model3.json'};
+        await follower.event({ action: 'reload_model', lanlan_name: 'A' });
+        // Pet's genuine same-name update is already visible, but its incoming packet has no key.
+        await fromPet(portraitA);
+        assert.equal(follower.dataUrl(), portraitA);
+        follower.store.set('neko_avatar:A', JSON.stringify({
+            dataUrl: portraitA, modelType: 'live2d', cacheKey: 'live2d:/new-owner.model3.json',
+        }));
+        await queueSwitch(follower, 'A', 'A', 11);
+        await settleSwitch();
+        await queueSwitch(follower, 'A', 'A', 11); // duplicate delivery over the other channel
+        named.release();
+        await settleSwitch();
+        assert.equal(follower.dataUrl(), portraitA, 'portrait for the actual model is restored for the new receipt');
+        assert.deepEqual(follower.effects, {clears: 0, reconnects: 0});
+        assert.deepEqual(follower.commits, []);
+        assert.deepEqual(follower.writes, []);
+        assert.deepEqual(follower.pageConfigReads, ['A'], 'new receipt refreshes the key exactly once');
+        assert.deepEqual(follower.received.filter(e => e.type === 'neko:avatar-scope-committed')
+            .map(e => [e.detail.revision, e.detail.modelKey]), [[11, 'live2d:/new-owner.model3.json']]);
+    });
+}
+
+test('rollback restores the most recent committed follower portrait, not the startup identity', async () => {
+    windows.length = 0; queue.length = 0;
+    const tail = hold();
+    let achievements = 0;
+    const follower = fixture('/chat_full', 'live2d', {
+        unlockAchievement: () => ++achievements === 1 ? tail.promise : undefined,
+        onCharacterRead: read => {
+            if (read === 2) throw new Error('controlled failure in queued C');
+        },
+    });
+    await queueSwitch(follower, 'B', 'A', 11);
+    await settleSwitch();
+    assert.deepEqual(follower.commits, ['B']);
+    assert.equal(follower.window.appState.isSwitchingCatgirl, true);
+    await follower.event({ action: 'avatar_updated', lanlan_name: 'B', dataUrl: injectedA, modelType: 'live2d' });
+    assert.equal(follower.dataUrl(), injectedA);
+
+    await queueSwitch(follower, 'C', 'B', 12);
+    tail.release();
+    await settleSwitch();
+    assert.equal(follower.window.lanlan_config.lanlan_name, 'B');
+    assert.equal(follower.window.lanlan_config.switch_revision, 11);
+    assert.equal(follower.window.appState._latestCatgirlSwitchRevision, 12);
+    assert.equal(follower.dataUrl(), injectedA);
+    assert.deepEqual(follower.commits, ['B']);
+    assert.deepEqual(follower.writes, []);
+});
+
 function ownerCompletes(owner, name, revision, type) {
     Object.assign(owner.window.lanlan_config, {lanlan_name: name, switch_revision: revision});
     // Call production same-key loaded handler. Fixture is deliberately not
