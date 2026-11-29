@@ -120,13 +120,8 @@
         >{{ t(`power.space.familiars.views.${name}`) }}</button>
       </div>
       <TranscriptPane v-if="view === 'talk'" :session-id="selected.id" />
-      <!-- Read again whenever the board says it used more, not only when what it has in hand changes.
-           (When it was last in use as well: a commission that began and was over between two
-           readings of the board leaves it with nothing in hand, as it was before.) -->
-      <ResumePane
-        v-else-if="view === 'resume'" :session-id="selected.id"
-        :refresh="`${selected.commission?.id}:${selected.state}:${selected.preset}:${selected.last_active_at ?? ''}`"
-      />
+      <!-- Read again whenever the board says something of it changed (`resumeKey`). -->
+      <ResumePane v-else-if="view === 'resume'" :session-id="selected.id" :refresh="resumeKey" />
       <UsagePane
         v-else-if="view === 'usage'" :session-id="selected.id"
         :refresh="`${selected.commission?.id}:${selected.state}:${selected.usage?.tokens ?? 0}:${selected.context_tokens ?? 0}`"
@@ -322,6 +317,18 @@ const hasLeader = computed(() => members.value.some(card => card.leader))
 // Whose familiars they are: a new one of the project is that character's as well.
 const lanlanName = computed(() => members.value.find(card => card.lanlan_name)?.lanlan_name ?? null)
 const selected = computed(() => members.value.find(card => card.id === props.selectedId) ?? null)
+// What the record of the chosen one is read again by: what it has in hand, what it used and when
+// it was last in use (a commission that began and was over between two readings of the board
+// leaves it with nothing in hand, as it was before), and the same of those shown under it. A
+// commission of it carried on in a copy is its own, and changes the copy's card and not its.
+// Not by every change of the board: what another familiar does is nothing of this one's record.
+const resumeKey = computed(() => {
+  const card = selected.value
+  if (!card) return ''
+  const of = (item: BoardCard) =>
+    `${item.id}:${item.commission?.id}:${item.state}:${item.usage?.tokens ?? 0}:${item.last_active_at ?? ''}`
+  return [card.preset, of(card), ...members.value.filter(item => item.parent === card.id).map(of)].join('|')
+})
 // The one the address names is not on the board. Known only once the board was read, of the
 // project the address means: a board that could not be read, or another project's, holds nobody.
 const offBoard = computed(() => Boolean(
@@ -441,7 +448,9 @@ async function dismiss() {
   }
   const took = await act('dismiss', () => dismissFamiliar(card.id), t('power.space.familiars.dismissed', { name: card.name }), words)
   if (!took) {
-    dismissError.value = error.value
+    // In the dialog of the one that was to be dismissed: another may be chosen by now, and its
+    // dialog says nothing of this one.
+    if (props.selectedId === card.id) dismissError.value = error.value
     return
   }
   dismissing.value = false

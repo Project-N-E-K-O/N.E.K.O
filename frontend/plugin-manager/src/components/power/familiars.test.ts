@@ -1146,4 +1146,53 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     await flush()
     expect(api.getResume).toHaveBeenCalledTimes(2)
   })
+
+  it('reads what a familiar has done anew as it uses more, and as a copy of it goes on', async () => {
+    vi.useFakeTimers()
+    api.getResume.mockResolvedValue(resume())
+    const working = (tokens: number) => member({
+      state: 'working', usage: { requests: 3, tokens }, commission: { id: 'c2', title: 'Fix the cart', status: 'working', started_at: 0 },
+    })
+    const copy = (last: number) =>
+      card({ id: 's5', name: 'copy', kind: 'fork', preset: 'general', leader: false, parent: 's2', title: '', last_active_at: last })
+    const other = (tokens: number) => member({ id: 's3', name: 'Ledger tool/other', agent_id: 's3', usage: { requests: 1, tokens } })
+    const next = async (members: BoardCard[], revision: string) => {
+      api.getProjectBoard.mockResolvedValue(boardOf(members, revision))
+      await vi.advanceTimersByTimeAsync(2100)
+      await flush()
+    }
+    const { container } = await show([card(), working(100), copy(10), other(5)])
+    await click(container.querySelector('[data-view="resume"]'))
+    expect(api.getResume).toHaveBeenCalledTimes(1)
+    // The same commission still in hand, more used on it.
+    await next([card(), working(900), copy(10), other(5)], 'r2')
+    expect(api.getResume).toHaveBeenCalledTimes(2)
+    // A commission of it was over in a copy of it: the copy's card says so, its own does not.
+    await next([card(), working(900), copy(40), other(5)], 'r3')
+    expect(api.getResume).toHaveBeenCalledTimes(3)
+    // The copy is gone from the board.
+    await next([card(), working(900), other(5)], 'r4')
+    expect(api.getResume).toHaveBeenCalledTimes(4)
+    // What another familiar does is nothing of its record.
+    await next([card(), working(900), other(700)], 'r5')
+    expect(api.getResume).toHaveBeenCalledTimes(4)
+  })
+
+  it('says why a familiar was not dismissed in its own dialog, and not in that of one chosen meanwhile', async () => {
+    let refuse: (reason: unknown) => void = () => {}
+    api.dismissFamiliar.mockReturnValue(new Promise((_resolve, reject) => { refuse = reject }))
+    const other = member({ id: 's3', name: 'Ledger tool/other', agent_id: 's3' })
+    const { state } = await show([card(), member(), other])
+    await click(byTest('familiar-dismiss'))
+    await click(byTest('familiar-dismiss-confirm'))
+    expect(api.dismissFamiliar).toHaveBeenCalledWith('s2')
+    // Another is chosen while the answer is on its way.
+    state.props = { ...state.props, selectedId: 's3' }
+    await flush()
+    refuse(refusal('at_work', {}, 409))
+    await flush()
+    await click(byTest('familiar-dismiss'))
+    expect(byTest('familiar-dismiss-confirm')).toBeTruthy()
+    expect(byTest('dismiss-error')).toBeNull()
+  })
 })
