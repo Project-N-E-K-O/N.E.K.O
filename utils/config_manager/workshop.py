@@ -24,8 +24,8 @@ import threading
 import time
 
 from utils.file_utils import (
-    _REPLACE_BUSY_WINERRORS,
     atomic_write_json,
+    is_replace_busy_read_error,
     read_json_tolerating_replace,
     running_on_event_loop,
 )
@@ -373,11 +373,11 @@ class WorkshopMixin:
             # workshop root even though the user's config is fine — silently changing roots is worse than an error.
             # ⚠️ Fall back only for "transient busy" errors. If an established cache masked **all** read failures,
             # genuine faults such as malformed JSON would never surface, and upload / publish would keep using the old root.
-            # Use the same criterion as writes: the OS winerror, not a guess based on the message.
-            # ⚠️ But winerror 5 (ACCESS_DENIED) is itself **ambiguous**: both the transient os.replace
-            # window and permanently revoked permissions use the same code, so the code alone cannot distinguish them. Add another gate based on
+            # Use the shared OS error predicate (Win32 codes 5/32, or Windows CRT open() EACCES with winerror=None).
+            # ⚠️ Both winerror 5 (ACCESS_DENIED) and CRT EACCES are **ambiguous**: both the transient os.replace
+            # window and permanently revoked permissions use them, so the code alone cannot distinguish them. Add another gate based on
             # **duration** — see _note_workshop_config_fallback.
-            busy_code = getattr(e, "winerror", None) in _REPLACE_BUSY_WINERRORS
+            busy_code = is_replace_busy_read_error(e)
             last_good = getattr(self, "_last_good_workshop_config", None)
             if busy_code and last_good is not None:
                 # Delegate log levels to it: warning on first occurrence, debug during the grace period, one ERROR after
