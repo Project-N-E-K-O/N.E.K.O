@@ -807,6 +807,89 @@ def test_delayed_schedule_tick_rechecks_fresh_stamp_under_lock(tmp_path):
     assert applied == ["amber-dusk"]
 
 
+@pytest.mark.unit
+def test_save_material_preset_holds_write_lock_across_read_and_apply(tmp_path):
+    import asyncio
+    import threading
+    from theme_studio import materials as ts_materials
+
+    studio = ts_service.ThemeStudioService(data_dir=tmp_path / "data")
+    studio._ensure_dirs()
+
+    initial_mat = ts_materials.default_materials()
+    initial_mat["enabled"] = True
+    initial_mat["global"]["blur"] = 18
+    studio._apply_and_store(name="Initial", materials_in=initial_mat)
+
+    scheduled_mat = ts_materials.default_materials()
+    scheduled_mat["enabled"] = True
+    scheduled_mat["global"]["blur"] = 37
+
+    real_read = studio._read_unlocked
+    save_read_entered = threading.Event()
+    allow_save_continue = threading.Event()
+    sched_started = threading.Event()
+    sched_done = threading.Event()
+    first_call = {"done": False}
+    save_holder = {}
+    sched_error = []
+
+    def gated_read(*args, **kwargs):
+        result = real_read(*args, **kwargs)
+        if not first_call["done"]:
+            first_call["done"] = True
+            save_read_entered.set()
+            assert allow_save_continue.wait(timeout=5)
+        return result
+
+    studio._read_unlocked = gated_read
+
+    def run_save():
+        save_holder["result"] = asyncio.run(studio.save_material_preset(name="SavedA"))
+
+    def run_scheduled_switch():
+        sched_started.set()
+        try:
+            studio._apply_and_store(
+                name="Scheduled",
+                vars_in={"--nts-accent": "#ff00aa"},
+                materials_in=scheduled_mat,
+            )
+        except Exception as exc:  # noqa: BLE001
+            sched_error.append(exc)
+        finally:
+            sched_done.set()
+
+    t_save = threading.Thread(target=run_save)
+    t_save.start()
+    assert save_read_entered.wait(timeout=5)
+
+    # Another thread must not be able to acquire _WRITE_LOCK between the read and write.
+    acquired = ts_service._WRITE_LOCK.acquire(blocking=False)
+    if acquired:
+        ts_service._WRITE_LOCK.release()
+    assert not acquired, "save_material_preset must hold _WRITE_LOCK across snapshot read and write"
+
+    t_sched = threading.Thread(target=run_scheduled_switch)
+    t_sched.start()
+    assert sched_started.wait(timeout=5)
+    assert not sched_done.is_set()
+
+    allow_save_continue.set()
+    t_save.join(timeout=5)
+    t_sched.join(timeout=5)
+    assert not t_save.is_alive()
+    assert not t_sched.is_alive()
+    assert sched_error == []
+    assert save_holder["result"].ok
+    assert save_holder["result"].value["materials"]["custom_presets"]["SavedA"]["global"]["blur"] == 18
+
+    final = real_read(strict=True)
+    assert final["name"] == "Scheduled"
+    assert final["materials"]["global"]["blur"] == 37
+    assert final["materials"]["custom_presets"]["SavedA"]["global"]["blur"] == 18
+
+
 def _rgba_parts(value):
     body = value[value.index("(") + 1 : value.rindex(")")]
     return [float(part) for part in body.split(",")]

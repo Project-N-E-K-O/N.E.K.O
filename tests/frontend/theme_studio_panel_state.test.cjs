@@ -1643,3 +1643,107 @@ test('loader refreshes cached material pointer-follow and delay on host light/da
   win.dispatchEvent({ type: 'pointermove', clientX: 200, clientY: 300 });
   assert.equal(scheduledTimers.length, 0);
 });
+
+test('reloadPalette with discardEdits preserves name, palette, and material edits made while get_theme is in flight', async () => {
+  const initialMaterials = makeBaseMaterials(22, {});
+  const harness = createStudioHarness(initialMaterials);
+  mountPanelDomStubs(harness);
+  await harness.bootMaterials();
+  const { NekoMaterials, __ntsPanel } = harness.window;
+
+  const baseDiskPalette = {
+    name: 'Initial',
+    enabled: true,
+    vars: { '--nts-accent': '#111111', '--nts-link': '#222222' },
+    dark_vars: {},
+    materials: JSON.parse(JSON.stringify(initialMaterials)),
+    updated_at: '2026-11-29T10:00:00Z',
+  };
+  __ntsPanel.state.palette = JSON.parse(JSON.stringify(baseDiskPalette));
+  __ntsPanel.renderMeta({ discard: true });
+  NekoMaterials.sync(baseDiskPalette);
+
+  // Case 1: Clean panel clicks Reload; user edits name, toggle, accent, and blur while get_theme is pending.
+  let resolveGetTheme;
+  let pendingPalette = {
+    name: 'FromDisk',
+    enabled: true,
+    vars: { '--nts-accent': '#111111', '--nts-link': '#222222' },
+    dark_vars: {},
+    materials: makeBaseMaterials(22, {}),
+    updated_at: '2026-11-29T10:01:00Z',
+  };
+  harness.setFetchHandler((url) => {
+    if (String(url).endsWith('/run/get_theme')) {
+      return new Promise((resolve) => {
+        resolveGetTheme = () => resolve({
+          ok: true,
+          status: 200,
+          async json() { return { ok: true, result: JSON.parse(JSON.stringify(pendingPalette)) }; },
+        });
+      });
+    }
+    return Promise.resolve({ ok: true, status: 200, async json() { return { ok: true, result: {} }; } });
+  });
+
+  const reloadPromise = __ntsPanel.reloadPalette({ discardEdits: true });
+
+  // Edit name, enabled toggle, palette accent, and materials blur while get_theme has not returned.
+  harness.themeNameInput.value = 'EditedDuringReload';
+  harness.themeEnabledInput.checked = false;
+  __ntsPanel.state.edited.light['--nts-accent'] = '#abcdef';
+
+  const nav = harness.document.getElementById('mt-tabs');
+  nav.children.find((b) => b.textContent === '基础材质').click();
+  const pane = harness.document.getElementById('mt-pane');
+  const rangeInput = harness.findDescendants(
+    pane,
+    (n) => n.tagName === 'INPUT' && n.getAttribute('type') === 'range',
+  )[0];
+  assert.ok(rangeInput, 'expected blur range input');
+  rangeInput.value = '37';
+  rangeInput.dispatchEvent({ type: 'input' });
+
+  resolveGetTheme();
+  await reloadPromise;
+
+  assert.equal(harness.themeNameInput.value, 'EditedDuringReload');
+  assert.equal(__ntsPanel.state.metaName, 'FromDisk');
+  assert.equal(harness.themeEnabledInput.checked, false);
+  assert.equal(__ntsPanel.state.metaEnabled, true);
+  assert.equal(__ntsPanel.state.edited.light['--nts-accent'], '#abcdef');
+  assert.equal(NekoMaterials.snapshot().global.blur, 37);
+  assert.equal(NekoMaterials.isDirty(), true);
+
+  // Case 2: Pre-reload confirmed drafts are discarded while a new edit made during Reload is preserved.
+  __ntsPanel.state.edited.light['--nts-link'] = '#999999';
+  harness.themeNameInput.value = 'PreReloadDraft';
+  pendingPalette = {
+    name: 'DiskSecond',
+    enabled: true,
+    vars: { '--nts-accent': '#111111', '--nts-link': '#222222' },
+    dark_vars: {},
+    materials: makeBaseMaterials(22, {}),
+    updated_at: '2026-11-29T10:02:00Z',
+  };
+  const reloadPromise2 = __ntsPanel.reloadPalette({ discardEdits: true });
+  // Leave --nts-link, theme-name, and materials untouched (all confirmed for discard), but edit --nts-accent in flight.
+  __ntsPanel.state.edited.light['--nts-accent'] = '#fedcba';
+  resolveGetTheme();
+  await reloadPromise2;
+
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-link'), false);
+  assert.equal(__ntsPanel.state.edited.light['--nts-accent'], '#fedcba');
+  assert.equal(harness.themeNameInput.value, 'DiskSecond');
+  assert.equal(harness.themeEnabledInput.checked, true);
+  assert.equal(NekoMaterials.snapshot().global.blur, 22);
+  assert.equal(NekoMaterials.isDirty(), false);
+
+  // Case 3: With no in-flight edits, discardEdits clears all remaining drafts cleanly.
+  const reloadPromise3 = __ntsPanel.reloadPalette({ discardEdits: true });
+  resolveGetTheme();
+  await reloadPromise3;
+
+  assert.deepEqual(Object.keys(__ntsPanel.state.edited.light), []);
+  assert.equal(NekoMaterials.isDirty(), false);
+});

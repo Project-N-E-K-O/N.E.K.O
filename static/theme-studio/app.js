@@ -3912,17 +3912,23 @@ function renderMeta(options) {
   // back to the disk values, otherwise the panel says "discarded" while these two linger, keep blocking
   // external sync, and get written on the next apply.
   var discard = !!(options && options.discard);
+  var discardName = (options && Object.prototype.hasOwnProperty.call(options, 'discardName'))
+    ? !!options.discardName : discard;
+  var discardEnabled = (options && Object.prototype.hasOwnProperty.call(options, 'discardEnabled'))
+    ? !!options.discardEnabled : discard;
+  var forceKeepName = !!(options && options.keepName);
+  var forceKeepEnabled = !!(options && options.keepEnabled);
   var nameInput = $('theme-name');
   var enabledInput = $('theme-enabled');
   var prevMetaName = String(state.metaName || '');
   var hasSubmittedName = !!(options && Object.prototype.hasOwnProperty.call(options, 'nameSubmitted'));
   var currentNameTrimmed = nameInput ? nameInput.value.trim() : '';
   var submittedNameMatch = hasSubmittedName && currentNameTrimmed === String(options.nameSubmitted || '').trim();
-  var keepName = !discard && !!nameInput &&
+  var keepName = forceKeepName || (!discardName && !!nameInput &&
     currentNameTrimmed !== prevMetaName.trim() &&
-    !submittedNameMatch;
-  var keepEnabled = !discard && !!enabledInput &&
-    (!!enabledInput.checked !== !!state.metaEnabled);
+    !submittedNameMatch);
+  var keepEnabled = forceKeepEnabled || (!discardEnabled && !!enabledInput &&
+    (!!enabledInput.checked !== !!state.metaEnabled));
   // The baseline must refresh on every palette read-back: applyTheme uses it to tell whether name/enabled really changed.
   var nextMetaName = p.name || '';
   state.metaName = nextMetaName;
@@ -3933,7 +3939,7 @@ function renderMeta(options) {
   var when = p.updated_at ? String(p.updated_at).replace('T', ' ').slice(0, 19) : '—';
   $('meta-updated').textContent = when;
   if (!keepName && nameInput &&
-      (discard || submittedNameMatch || document.activeElement !== nameInput ||
+      (discardName || submittedNameMatch || document.activeElement !== nameInput ||
        nameInput.value === prevMetaName ||
        (currentNameTrimmed === prevMetaName.trim() && nextMetaName.trim() !== prevMetaName.trim()))) {
     nameInput.value = nextMetaName;
@@ -6748,6 +6754,24 @@ async function reloadPalette(options) {
   // submit values the user thinks were discarded.
   var discardEdits = !!(options && options.discardEdits);
   var keepMaterialDrafts = !!(options && options.keepMaterialDrafts);
+  // Snapshot pre-reload drafts before awaiting get_theme: Reload does not lock
+  // the editor, so only drafts present at click time may be discarded on readback,
+  // while edits entered while get_theme is in flight are preserved.
+  var preReload = null;
+  if (discardEdits) {
+    var preNameInput = $('theme-name');
+    var preEnabledInput = $('theme-enabled');
+    preReload = {
+      edited: { light: cloneValueMap(state.edited.light), dark: cloneValueMap(state.edited.dark) },
+      cleared: { light: cloneValueMap(state.cleared.light), dark: cloneValueMap(state.cleared.dark) },
+      invalidRows: cloneValueMap(invalidRows),
+      name: preNameInput ? preNameInput.value : null,
+      enabled: preEnabledInput ? !!preEnabledInput.checked : null,
+      materials: (window.NekoMaterials && typeof window.NekoMaterials.snapshot === 'function')
+        ? window.NekoMaterials.snapshot()
+        : null
+    };
+  }
   setLoading(true);
   try {
     var palette = await callPlugin('get_theme', {});
@@ -6757,14 +6781,49 @@ async function reloadPalette(options) {
     var materialsDeferred = keepMaterialDrafts && materialsDirtyCount() > 0;
     externalSyncState.materialsDeferred = materialsDeferred;
     state.palette = palette;
-    if (discardEdits) {
-      state.edited = { light: {}, dark: {} };
-      state.cleared = { light: {}, dark: {} };
-      markAllRowsValid();
-      clearRgbMemory();
-      // Since "Reload" discards unapplied edits, drop the undo stack too: otherwise Ctrl+Z
-      // would bring back the edits just discarded.
-      resetUndoHistory();
+    if (discardEdits && preReload) {
+      var keptInFlightEdits = false;
+      var discardedKeys = {};
+      ['light', 'dark'].forEach(function (mode) {
+        var nextEd = {};
+        var curEd = state.edited[mode] || {};
+        var snapEd = preReload.edited[mode] || {};
+        Object.keys(curEd).forEach(function (k) {
+          if (!Object.prototype.hasOwnProperty.call(snapEd, k) || curEd[k] !== snapEd[k]) {
+            nextEd[k] = curEd[k];
+            keptInFlightEdits = true;
+          } else {
+            discardedKeys[k] = true;
+          }
+        });
+        state.edited[mode] = nextEd;
+
+        var nextCl = {};
+        var curCl = state.cleared[mode] || {};
+        var snapCl = preReload.cleared[mode] || {};
+        Object.keys(curCl).forEach(function (k) {
+          if (!Object.prototype.hasOwnProperty.call(snapCl, k) || curCl[k] !== snapCl[k]) {
+            nextCl[k] = curCl[k];
+            keptInFlightEdits = true;
+          } else {
+            discardedKeys[k] = true;
+          }
+        });
+        state.cleared[mode] = nextCl;
+      });
+      Object.keys(preReload.invalidRows).forEach(function (k) { delete invalidRows[k]; });
+      Object.keys(discardedKeys).forEach(function (k) {
+        if (!Object.prototype.hasOwnProperty.call(state.edited.light, k) &&
+            !Object.prototype.hasOwnProperty.call(state.edited.dark, k)) {
+          delete invalidRows[k];
+        }
+      });
+      if (!keptInFlightEdits) {
+        clearRgbMemory();
+        // Since "Reload" discards unapplied edits, drop the undo stack too: otherwise Ctrl+Z
+        // would bring back the edits just discarded.
+        resetUndoHistory();
+      }
     }
     // Update the baseline signature too: otherwise an external-sync poll right after this read would misjudge the same data as "changed".
     if (!materialsDeferred) {
@@ -6776,7 +6835,17 @@ async function reloadPalette(options) {
       // new values or old ones again, and pulls the panel back to disk.
       externalSyncState.lastSignature = '';
     }
-    var metaOpts = { discard: discardEdits };
+    var curNameInput = $('theme-name');
+    var curEnabledInput = $('theme-enabled');
+    var nameChangedInFlight = !!(discardEdits && preReload && curNameInput && curNameInput.value !== preReload.name);
+    var enabledChangedInFlight = !!(discardEdits && preReload && curEnabledInput && !!curEnabledInput.checked !== preReload.enabled);
+    var metaOpts = {
+      discard: discardEdits,
+      discardName: discardEdits && !nameChangedInFlight,
+      discardEnabled: discardEdits && !enabledChangedInFlight,
+      keepName: nameChangedInFlight,
+      keepEnabled: enabledChangedInFlight
+    };
     if (options && Object.prototype.hasOwnProperty.call(options, 'nameSubmitted')) {
       metaOpts.nameSubmitted = options.nameSubmitted;
     }
@@ -6784,11 +6853,13 @@ async function reloadPalette(options) {
     renderPaletteHint();
     // Refresh the materials subtree from disk: after import/reset/apply the material
     // center's "saved" baseline must update too, or it keeps showing "N pending".
-    // The save path passes the submitted material snapshot: materials edited while
-    // waiting only update the baseline and are not overwritten.
+    // The save path (and discardEdits reload) passes the pre-request material snapshot:
+    // materials edited while waiting only update the baseline and are not overwritten.
     var materialsSyncOptions = (options && Object.prototype.hasOwnProperty.call(options, 'materialsSubmitted'))
       ? { submitted: options.materialsSubmitted }
-      : undefined;
+      : (discardEdits && preReload && preReload.materials !== null
+        ? { submitted: preReload.materials }
+        : undefined);
     if (!materialsDeferred) syncMaterials(palette, materialsSyncOptions);
     syncAll();
     applyFilters();

@@ -2287,15 +2287,18 @@ class ThemeStudioService(NekoPluginBase):
                 # normalize_materials would silently drop it, so the save would report Ok
                 # while nothing was stored; refuse before writing.
                 return Err(SdkError(_msg("theme.preset.nameReserved", name=title)))
-            palette = self._read_unlocked(strict=True)
-            source = materials if isinstance(materials, dict) else palette.get("materials")
-            clean, warnings = _materials.normalize_materials(source)
+            # Hold the reentrant write lock across snapshot read and _apply_and_store so a
+            # concurrent scheduled theme switch cannot interleave between them.
+            with _WRITE_LOCK:
+                palette = self._read_unlocked(strict=True)
+                source = materials if isinstance(materials, dict) else palette.get("materials")
+                clean, warnings = _materials.normalize_materials(source)
+                stored = dict(clean.get("custom_presets") or {})
+                stored[title] = {section: dict(clean.get(section) or {}) for section in _materials.SECTIONS}
+                clean["custom_presets"] = stored
+                palette, errors, _accepted = self._apply_and_store(materials_in=clean)
             for warning in warnings:
                 self._log("warning", f"混合材质预设：{warning}")
-            stored = dict(clean.get("custom_presets") or {})
-            stored[title] = {section: dict(clean.get(section) or {}) for section in _materials.SECTIONS}
-            clean["custom_presets"] = stored
-            palette, errors, _accepted = self._apply_and_store(materials_in=clean)
             if errors:
                 return Err(SdkError(_msg("theme.errorSeparator").join(errors)))
             current = palette.get("materials") or {}
