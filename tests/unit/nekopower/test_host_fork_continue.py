@@ -2323,3 +2323,39 @@ async def test_what_came_of_it_in_the_copy_goes_with_what_is_said_after_its_taki
     assert head in said and "\n    tables.py is not there\n" in said
     assert "look under data/" in said
 
+
+async def test_a_commission_stuck_in_its_copy_is_not_taken_up_in_a_session_whose_task_agent_was_dismissed(hosts, tmp_path):
+    release, wait = _gate()
+    scripts = {
+        EXPORT: ScriptedLLM(
+            [[wait, call("glob", {"pattern": "*.py"}, "call-x"), finish("tool_calls")], _report("export added", "call-y")]
+        ),
+        FILES: ScriptedLLM(
+            [
+                [call("report", {"status": "blocked", "summary": "tables.py is not there"}, "call-b"), finish("tool_calls")],
+                _report("found it in data/tables.py", "call-r"),
+            ]
+        ),
+    }
+    host = _host(hosts, tmp_path, scripts)
+    first = await _export_at_work(host, scripts)
+    second = await _dispatch(host, FILES)
+    stuck = await wait_status(host, second.id, "blocked")
+    copy_id = stuck.session_id
+    assert (await host.ledger.get_session(copy_id)).kind == "fork"
+    release.set()
+    await wait_status(host, first.id, "done")
+    # Nothing is under way in it or in its copy: its member is dismissed.
+    assert (await host.ledger.get_session(first.session_id)).kind == "line"
+    assert (await host.dismiss(first.session_id))["changed"]
+
+    # Taken up it would be the member's, which takes no work: not started there, and not moved.
+    assert not await host.task_agents.tell(second.id, "look under data/")
+    kept = await host.ledger.get(second.id)
+    assert (kept.status, kept.session_id) == ("blocked", copy_id)
+    assert not [event for event in await host.ledger.events(second.id) if event.type == "back_from_copy"]
+    assert len(scripts[FILES].requests) == 1
+    # Recalled, it is taken up there as ever.
+    await host.recall(first.session_id)
+    assert await host.task_agents.tell(second.id, "look under data/")
+    assert (await wait_status(host, second.id, "done")).session_id == first.session_id

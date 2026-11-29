@@ -4320,10 +4320,22 @@ class TaskAgentManager(
             # has ended (a session of one commission, over for long), which
             # nothing is given to any more. What was said is then work of
             # its own, as for a commission that was done.
-            if commission.session_id and not await self._ledger.session_alive(
-                await self._ledger.get_session(commission.session_id)
-            ):
-                return False
+            if commission.session_id:
+                place = await self._ledger.get_session(commission.session_id)
+                if (
+                    place is not None
+                    and place.kind == "fork"
+                    and place.forked_from
+                    and _carried_on(commission)
+                    and await self._ledger.carried_on_in(place.id)
+                ):
+                    # One that ended in a copy it was carried on in is taken up in the session
+                    # the copy was made of (``_back_from_copy``): whether that one takes work is
+                    # what is asked. (A copy is no task agent's own, and always does: asked of
+                    # the copy, one whose task agent was dismissed or left would be started.)
+                    place = await self._ledger.get_session(place.forked_from)
+                if not await self._ledger.session_alive(place):
+                    return False
             if still_wanted is not None and not still_wanted():
                 return False
             called_off = self._called_off(commission_id)

@@ -1183,3 +1183,23 @@ async def test_it_starts_without_being_told_who_it_is_where_that_cannot_be_put_t
 
     monkeypatch.setattr("utils.tokenize.count_tokens", broken)
     assert await _opens(ledger)._past_said(now, await ledger.get_session(member.id)) == ""
+
+
+async def test_recalled_into_a_new_session_it_works_where_its_files_are_by_now(hosts, tmp_path):
+    host = await _shop(hosts, tmp_path)
+    loose = await host.ledger.create_session(name="weather", lanlan_name="Lan", kind="single")
+    here = host.task_agents._paths.session_dir(loose.id, None)
+    (here / "work").mkdir(parents=True)
+    (here / "work" / "notes.txt").write_text("kept", encoding="utf-8")
+    # On record where the data folder was before the user moved it by hand: nothing is there any more.
+    was = tmp_path / "data as it was" / "sessions" / loose.id
+    await host.ledger.update_session(loose.id, session_dir=str(was), workdir=str(was / "work"))
+    await _age(host, loose.id, LIFETIME)
+    recalled = await host.recall(loose.id)
+    made = await host.ledger.get_session(recalled["session_id"])
+    assert recalled["anew"] and Path(made.workdir) == here / "work" and (Path(made.workdir) / "notes.txt").exists()
+    # A project's directory is the user's, and is written as it was.
+    before = (await host.ledger.get_session(host.member)).workdir
+    await _age(host, host.member, LIFETIME)
+    recalled = await host.recall(host.member)
+    assert recalled["anew"] and (await host.ledger.get_session(recalled["session_id"])).workdir == before

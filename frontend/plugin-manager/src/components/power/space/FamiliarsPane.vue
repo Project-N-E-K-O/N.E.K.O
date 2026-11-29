@@ -303,6 +303,10 @@ const kindInDsh = computed(() =>
 // Asked for as often as the home panel asks: it answers "unchanged" quickly.
 const POLL_MS = 2000
 const POLL_FAILED_MS = 15000
+// The library is read again when the board moves on, and now and then besides: one that is off
+// the board is shelved by how long it was out of use alone, which changes nothing on the board.
+const LIBRARY_EVERY_MS = 5 * 60_000
+let libraryAt = Date.now()
 let timer: ReturnType<typeof setTimeout> | null = null
 let alive = true
 let turn = 0
@@ -380,6 +384,10 @@ async function load() {
     if (mine !== turn) return
     if (!answer.unchanged) board.value = answer
     error.value = ''
+    if (Date.now() - libraryAt >= LIBRARY_EVERY_MS) {
+      libraryAt = Date.now()
+      libraryTurn.value += 1
+    }
   } catch (failure) {
     if (mine !== turn) return
     error.value = describeConsoleError(failure, t, te)
@@ -554,7 +562,11 @@ async function crewChanged(sessionId: string) {
 }
 
 function onVisibility() {
-  if (!document.hidden && alive) void load()
+  if (document.hidden || !alive) return
+  // (Nothing was read while the page was not looked at: who is in the library may be others by now.)
+  libraryAt = Date.now()
+  libraryTurn.value += 1
+  void load()
 }
 
 watch(() => props.project, () => {

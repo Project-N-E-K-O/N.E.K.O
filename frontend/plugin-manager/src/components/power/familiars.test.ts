@@ -1201,4 +1201,23 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     expect(byTest('familiar-dismiss-confirm')).toBeTruthy()
     expect(byTest('dismiss-error')).toBeNull()
   })
+
+  it('reads the library again now and then, and when the page is looked at again, with nothing new on the board', async () => {
+    vi.useFakeTimers()
+    await show([card(), member()])
+    const read = () => api.getLibrary.mock.calls.length
+    const first = read()
+    // The board as it was: the library is not read for that.
+    await vi.advanceTimersByTimeAsync(2100 * 3)
+    await flush()
+    expect(read()).toBe(first)
+    // One that is off the board was shelved by its age meanwhile, which the board says nothing of.
+    await vi.advanceTimersByTimeAsync(5 * 60_000)
+    await flush()
+    expect(read()).toBe(first + 1)
+    // And when the page is looked at again.
+    document.dispatchEvent(new Event('visibilitychange'))
+    await flush()
+    expect(read()).toBe(first + 2)
+  })
 })

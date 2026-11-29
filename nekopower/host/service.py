@@ -1804,6 +1804,16 @@ class NekoPowerHost:
             # reading it all again costs more than it is worth by then.
             lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
             anew = moving or self.ledger._clock() - kept.last_active_at >= lifetime
+            if anew and not moving and kept.workdir:
+                # Where its files are by now. The data folder may have been moved by hand since
+                # the session it had was kept, and that one is found again by the place its
+                # session is on record at (``_workdir_of``); a new session has no such place, and
+                # would be opened where the files used to be. (A directory elsewhere, a project
+                # of the user's, is where it was, and is written as it was.)
+                tasks = self.task_agents
+                found = await asyncio.to_thread(lambda: tasks._workdir_of(kept, tasks._session_dir_of(kept)))
+                if Path(found) != Path(kept.workdir):
+                    workdir = str(found)
             into = (
                 {"kind": "line" if member_of is not None else "single", "project": member_of if member_of is not None else kept.project,
                  "workdir": workdir, "seat": seat, "parent_id": made_by}
