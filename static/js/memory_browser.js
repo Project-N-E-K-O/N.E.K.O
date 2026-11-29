@@ -80,13 +80,12 @@
     let memoryWideSidebarExpanded = true;
     let memoryRolePanelPositionFrame = 0;
     let memoryRolePanelResizeObserver = null;
-    let memoryRolePanelTop = '';
     const MEMORY_ROLE_HOVER_CLOSE_MS = 120;
     let memoryRoleHoverPreviewOpen = false;
     let memoryRoleHoverCloseTimer = 0;
     let memoryRolePanelInitialized = false;
     let memoryRoleListRequestId = 0;
-    const MEMORY_AUXILIARY_PANEL_NAMES = ['settings', 'guide', 'import', 'insights', 'visit'];
+    const MEMORY_AUXILIARY_PANEL_NAMES = ['settings', 'guide', 'import', 'insights', 'visit', 'profile-browse', 'profile-vault'];
     let activeMemoryAuxiliaryPanel = '';
     let memoryAuxiliaryPanelOpener = null;
     let repetitionInsightsReport = null;
@@ -1804,12 +1803,32 @@
     function syncMemoryRolePanelPosition() {
         const panel = document.getElementById('memory-role-panel');
         const utilityBar = document.querySelector('.memory-utility-bar');
-        if (!utilityBar) return;
-        const nextTop = Math.ceil(utilityBar.getBoundingClientRect().bottom) + 'px';
-        if (memoryRolePanelTop === nextTop) return;
-        memoryRolePanelTop = nextTop;
-        document.body.style.setProperty('--memory-floating-panel-top', nextTop);
-        if (panel) panel.style.setProperty('--memory-role-panel-top', nextTop);
+        const editorHeader = document.querySelector('.memory-editor-header');
+        if (!panel || !utilityBar || !editorHeader) return;
+
+        const floatingPanelTop = `${Math.ceil(utilityBar.getBoundingClientRect().bottom)}px`;
+        const headerRect = editorHeader.getBoundingClientRect();
+        const rolePanelGap = 4;
+        const rolePanelTop = Math.ceil(headerRect.bottom) + rolePanelGap;
+        const rolePanelBottom = Math.ceil(window.innerHeight - headerRect.top) + rolePanelGap;
+        const spaceBelow = window.innerHeight - rolePanelTop - 18;
+        const spaceAbove = window.innerHeight - rolePanelBottom - 12;
+        const opensAbove = spaceBelow < 120 && spaceAbove > spaceBelow;
+        const rolePreviewTop = `${Math.ceil(editorHeader.offsetTop + headerRect.height) + rolePanelGap}px`;
+        const pageStyle = document.body.style;
+        if (pageStyle.getPropertyValue('--memory-floating-panel-top') !== floatingPanelTop) {
+            pageStyle.setProperty('--memory-floating-panel-top', floatingPanelTop);
+        }
+        if (panel.style.getPropertyValue('--memory-role-panel-top') !== `${rolePanelTop}px`) {
+            panel.style.setProperty('--memory-role-panel-top', `${rolePanelTop}px`);
+        }
+        if (opensAbove && panel.style.getPropertyValue('--memory-role-panel-bottom') !== `${rolePanelBottom}px`) {
+            panel.style.setProperty('--memory-role-panel-bottom', `${rolePanelBottom}px`);
+        }
+        panel.classList.toggle('is-above', opensAbove);
+        if (pageStyle.getPropertyValue('--memory-role-preview-top') !== rolePreviewTop) {
+            pageStyle.setProperty('--memory-role-preview-top', rolePreviewTop);
+        }
     }
 
     function scheduleMemoryRolePanelPositionSync() {
@@ -1955,6 +1974,8 @@
                 scheduleMemoryRolePanelPositionSync
             );
             memoryRolePanelResizeObserver.observe(utilityBar);
+            const editorHeader = trigger.closest('.memory-editor-header');
+            if (editorHeader) memoryRolePanelResizeObserver.observe(editorHeader);
         }
         if (hoverTarget && leftColumn) {
             const handleHoverPreviewLeave = function (event) {
@@ -3069,7 +3090,7 @@
         if (!panel) return [];
         return Array.from(panel.querySelectorAll(
             'button:not([disabled]), input:not([disabled]):not([type="hidden"]), '
-            + 'select:not([disabled]), textarea:not([disabled]), a[href], [tabindex]:not([tabindex="-1"])'
+            + 'select:not([disabled]), textarea:not([disabled]), a[href], summary, [tabindex]:not([tabindex="-1"])'
         )).filter(function (element) {
             if (element.hidden || element.getAttribute('aria-hidden') === 'true') return false;
             const style = window.getComputedStyle(element);
@@ -3110,19 +3131,20 @@
         if (backdrop) backdrop.hidden = true;
         document.body.classList.remove('memory-aux-panel-open');
 
-        if (restoreFocus && opener && document.contains(opener) && !opener.disabled) {
+        if (restoreFocus && opener?.isConnected && !opener.disabled && opener.getClientRects().length) {
             restoreMemoryAuxiliaryPanelFocus(opener, showFocusRing);
         } else if (restoreFocus) {
             const fallback = getMemoryAuxiliaryTrigger(closingName);
-            restoreMemoryAuxiliaryPanelFocus(fallback, showFocusRing);
+            const menuTrigger = document.querySelector('#memory-tools > summary');
+            restoreMemoryAuxiliaryPanelFocus(fallback?.getClientRects().length ? fallback : menuTrigger, showFocusRing);
         }
     }
 
     function openMemoryAuxiliaryPanel(name, opener) {
         const panel = getMemoryAuxiliaryPanel(name);
         const trigger = getMemoryAuxiliaryTrigger(name);
-        if (!panel || !trigger || trigger.disabled) return;
-        if (activeMemoryAuxiliaryPanel === 'import' && window._memoryImportInProgress && name !== 'import') return;
+        if (!MEMORY_AUXILIARY_PANEL_NAMES.includes(name) || !panel || !trigger || trigger.disabled) return false;
+        if (activeMemoryAuxiliaryPanel === 'import' && window._memoryImportInProgress && name !== 'import') return false;
 
         setMemoryRoleHoverPreviewOpen(false);
         MEMORY_AUXILIARY_PANEL_NAMES.forEach(function (panelName) {
@@ -3145,6 +3167,7 @@
         }
         if (name === 'visit') openVisitMemoryPanel();
         panel.focus({ preventScroll: true });
+        return true;
     }
 
     function createMemoryAuxiliaryFocusRingResolver(element) {
@@ -3166,6 +3189,8 @@
     }
 
     function initMemoryAuxiliaryPanels() {
+        const memoryTools = document.getElementById('memory-tools');
+        const memoryToolsTrigger = memoryTools?.querySelector('summary');
         MEMORY_AUXILIARY_PANEL_NAMES.forEach(function (name) {
             const trigger = getMemoryAuxiliaryTrigger(name);
             const panel = getMemoryAuxiliaryPanel(name);
@@ -3177,7 +3202,9 @@
                     return;
                 }
                 shouldShowTriggerFocusRing(event);
-                openMemoryAuxiliaryPanel(name, trigger);
+                const fromMemoryTools = memoryTools?.contains(trigger);
+                if (fromMemoryTools) memoryTools.open = false;
+                openMemoryAuxiliaryPanel(name, fromMemoryTools ? memoryToolsTrigger : trigger);
             });
             panel.querySelectorAll('[data-memory-panel-close]').forEach(function (button) {
                 const shouldShowCloseFocusRing = createMemoryAuxiliaryFocusRingResolver(button);
@@ -3186,6 +3213,7 @@
                 });
             });
         });
+        window.nekoMemoryAuxiliaryPanels = { open: openMemoryAuxiliaryPanel };
 
         const backdrop = document.getElementById('memory-aux-panel-backdrop');
         if (backdrop) {
@@ -3194,18 +3222,30 @@
             });
         }
 
+        document.addEventListener('pointerdown', function (event) {
+            if (memoryTools?.open && !memoryTools.contains(event.target)) memoryTools.open = false;
+        });
+
         document.addEventListener('keydown', function (event) {
             if (event.key !== 'Tab' && event.key !== 'Escape') return;
             const storageDialog = document.querySelector('#storage-location-overlay:not([hidden])')
                 || document.querySelector('#storage-location-modal:not([hidden])');
-            if (!storageDialog && !activeMemoryAuxiliaryPanel) return;
+            const lineageDrawer = document.querySelector('#memory-lineage-drawer:not([hidden])');
+            if (event.key === 'Escape' && lineageDrawer && !storageDialog) return;
+            if (event.key === 'Escape' && memoryTools?.open && !storageDialog && !activeMemoryAuxiliaryPanel) {
+                event.preventDefault();
+                memoryTools.open = false;
+                memoryToolsTrigger.focus({ preventScroll: true });
+                return;
+            }
+            if (!storageDialog && !lineageDrawer && !activeMemoryAuxiliaryPanel) return;
             if (event.key === 'Escape' && !storageDialog) {
                 event.preventDefault();
                 closeMemoryAuxiliaryPanel(true, true);
                 return;
             }
             if (event.key !== 'Tab') return;
-            const panel = storageDialog || getMemoryAuxiliaryPanel(activeMemoryAuxiliaryPanel);
+            const panel = storageDialog || lineageDrawer || getMemoryAuxiliaryPanel(activeMemoryAuxiliaryPanel);
             const focusable = getMemoryPanelFocusableElements(panel);
             if (!focusable.length) {
                 event.preventDefault();

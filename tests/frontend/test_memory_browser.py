@@ -109,6 +109,8 @@ def _open_auxiliary_panel(page: Page, panel_name: str) -> None:
     trigger = page.locator(f"#memory-{panel_name}-trigger")
     panel = page.locator(f"#memory-{panel_name}-panel")
     expect(trigger).to_be_enabled()
+    if page.locator(f"#memory-tools:not([open]) #memory-{panel_name}-trigger").count():
+        page.locator("#memory-tools > summary").click()
     trigger.click()
     expect(trigger).to_have_attribute("aria-expanded", "true")
     expect(panel).to_be_visible()
@@ -1493,6 +1495,7 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
     expect(utility_bar).to_have_count(1)
     expect(mock_page.locator(".container-header .memory-global-actions")).to_have_count(0)
     expect(utility_bar.locator(".memory-global-actions")).to_have_count(1)
+    expect(utility_bar.locator("#memory-role-panel-trigger")).to_have_count(0)
     expect(utility_bar.locator("#memory-export-logs-status")).to_have_count(1)
     expect(mock_page.locator(".tips-container")).to_be_in_viewport()
 
@@ -1526,7 +1529,7 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
                     && barStyle.borderRadius === '12px'
                     && barStyle.boxShadow !== 'none',
                 actionsSingleRow: Math.round(actionRect.height) <= 36,
-                actionsEqualSize: actionSizes.length === 3
+                actionsEqualSize: actionSizes.length === 4
                     && actionSizes.every(size =>
                         size[0] === actionSizes[0][0] && size[1] === 36
                     ),
@@ -1559,7 +1562,9 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
         "pageMinWidth": "720px",
     }
 
-    role_trigger = mock_page.locator("#memory-role-panel-trigger")
+    editor_context = mock_page.locator(".memory-editor-context")
+    role_trigger = editor_context.locator("#memory-role-panel-trigger:first-child")
+    expect(editor_context.locator(".editor-title")).to_have_count(0)
     expect(role_trigger).to_be_visible()
     expect(role_trigger).to_have_text("角色列表 · 测试猫娘")
     expect(role_trigger).to_have_attribute("aria-label", "角色列表 · 测试猫娘")
@@ -1571,13 +1576,13 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
     expect(role_icon).to_have_css("color", "rgb(64, 197, 241)")
     expect(role_icon.locator(".memory-role-panel-trigger-frame")).to_have_count(1)
     header_action = mock_page.locator(".memory-header-action").first
-    import_action = mock_page.locator("#memory-import-trigger")
+    tools_action = mock_page.locator("#memory-tools > summary")
     expect(header_action).to_have_css("color", "rgb(20, 126, 166)")
-    expect(import_action).to_have_css("color", "rgb(20, 126, 166)")
+    expect(tools_action).to_have_css("color", "rgb(20, 126, 166)")
     mock_page.evaluate("document.documentElement.setAttribute('data-theme', 'dark')")
     expect(role_icon).to_have_css("color", "rgb(56, 189, 248)")
     expect(header_action).to_have_css("color", "rgb(125, 211, 252)")
-    expect(import_action).to_have_css("color", "rgb(125, 211, 252)")
+    expect(tools_action).to_have_css("color", "rgb(125, 211, 252)")
     mock_page.evaluate("document.documentElement.removeAttribute('data-theme')")
     expect(role_trigger).to_have_css("width", "36px")
     expect(role_trigger).to_have_css("background-color", "rgba(0, 0, 0, 0)")
@@ -1597,21 +1602,14 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
             const triggerRect = tooltip.parentElement.getBoundingClientRect();
             return {
                 belowTrigger: tooltipRect.top >= triggerRect.bottom,
-                afterTrigger: tooltipRect.left >= triggerRect.right,
                 alignedLeft: Math.abs(tooltipRect.left - triggerRect.left) <= 1,
-                alignedMiddle: Math.abs(
-                    (tooltipRect.top + tooltipRect.height / 2)
-                    - (triggerRect.top + triggerRect.height / 2)
-                ) <= 1,
             };
         }
         """
     )
     assert tooltip_position == {
-        "belowTrigger": False,
-        "afterTrigger": True,
-        "alignedLeft": False,
-        "alignedMiddle": True,
+        "belowTrigger": True,
+        "alignedLeft": True,
     }
     if width >= 840:
         expect(role_trigger).to_have_attribute("aria-expanded", "true")
@@ -1646,6 +1644,8 @@ def test_memory_browser_export_logs_header_fits_and_keyboard_focus_is_visible(
 
     mock_page.locator("body").click(position={"x": 1, "y": 1})
     mock_page.locator("#memory-guide-trigger").focus()
+    mock_page.keyboard.press("Tab")
+    expect(mock_page.locator("#memory-insights-trigger")).to_be_focused()
     mock_page.keyboard.press("Tab")
     trigger = mock_page.locator("#memory-export-logs-trigger")
     expect(trigger).to_be_focused()
@@ -1686,13 +1686,14 @@ def test_memory_browser_header_controls_do_not_jump_at_layout_boundary(
                 const bar = document.querySelector('.memory-utility-bar').getBoundingClientRect();
                 const actions = document.querySelector('.memory-global-actions').getBoundingClientRect();
                 const trigger = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
+                const editorHeader = document.querySelector('.memory-editor-header').getBoundingClientRect();
                 return {
                     barLeft: bar.left,
                     barRight: window.innerWidth - bar.right,
                     actionsRight: bar.right - actions.right,
                     actionsTop: actions.top - bar.top,
-                    triggerLeft: trigger.left - bar.left,
-                    triggerTop: trigger.top - bar.top,
+                    triggerLeft: trigger.left - editorHeader.left,
+                    triggerTop: trigger.top - editorHeader.top,
                 };
             }
             """
@@ -1829,7 +1830,6 @@ def test_memory_browser_horizontal_insets_do_not_jump_at_density_boundary(
                 const bar = document.querySelector('.memory-utility-bar').getBoundingClientRect();
                 const actions = document.querySelector('.memory-global-actions').getBoundingClientRect();
                 const action = document.querySelector('.memory-header-action');
-                const trigger = document.getElementById('memory-role-panel-trigger').getBoundingClientRect();
                 const notice = document.querySelector('.tips-container').getBoundingClientRect();
                 const tipIcon = document.querySelector('.tips-container img').getBoundingClientRect();
                 const tipStyle = getComputedStyle(document.querySelector('.tip-text'));
@@ -1839,7 +1839,6 @@ def test_memory_browser_horizontal_insets_do_not_jump_at_density_boundary(
                     barLeft: bar.left,
                     barRight: window.innerWidth - bar.right,
                     actionsRight: bar.right - actions.right,
-                    triggerLeft: trigger.left - bar.left,
                     noticeHeight: notice.height,
                     tipIconWidth: tipIcon.width,
                     tipFontSize: parseFloat(tipStyle.fontSize),
@@ -2024,7 +2023,7 @@ def test_memory_browser_auxiliary_panels_keep_mounted_controls_operable_and_rest
 
     expect(mock_page.locator("#memory-import-trigger")).to_be_enabled()
     _open_auxiliary_panel(mock_page, "import")
-    import_trigger = mock_page.locator("#memory-import-trigger")
+    tools_trigger = mock_page.locator("#memory-tools > summary")
     import_panel = mock_page.locator("#memory-import-panel")
     import_help = import_panel.locator(".external-memory-import-help")
     import_tooltip = import_panel.locator("#external-memory-import-note-tooltip")
@@ -2085,26 +2084,26 @@ def test_memory_browser_auxiliary_panels_keep_mounted_controls_operable_and_rest
 
     mock_page.keyboard.press("Escape")
     expect(mock_page.locator("#memory-import-panel")).to_be_hidden()
-    expect(import_trigger).to_be_focused()
-    assert import_trigger.evaluate("button => button.matches(':focus-visible')") is True
+    expect(tools_trigger).to_be_focused()
+    assert tools_trigger.evaluate("button => button.matches(':focus-visible')") is True
     expect(guide_trigger).to_have_attribute("aria-expanded", "false")
 
     _open_auxiliary_panel(mock_page, "import")
     import_panel.locator("[data-memory-panel-close]").click()
     expect(import_panel).to_be_hidden()
-    expect(import_trigger).to_be_focused()
-    pointer_focus = import_trigger.evaluate(
+    expect(tools_trigger).to_be_focused()
+    pointer_focus = tools_trigger.evaluate(
         """
         button => ({
             focusVisible: button.matches(':focus-visible'),
-            outlineWidth: getComputedStyle(button).outlineWidth,
+            outlineStyle: getComputedStyle(button).outlineStyle,
             boxShadow: getComputedStyle(button).boxShadow,
         })
         """
     )
     assert pointer_focus == {
         "focusVisible": False,
-        "outlineWidth": "0px",
+        "outlineStyle": "none",
         "boxShadow": "none",
     }
 
@@ -2206,12 +2205,12 @@ def test_memory_browser_auxiliary_panels_use_existing_icon_assets(
     mock_page.goto(f"{running_server}/memory_browser")
 
     close_buttons = mock_page.locator("[data-memory-panel-close]")
-    expect(close_buttons).to_have_count(4)
+    expect(close_buttons).to_have_count(7)
     expect(
         close_buttons.locator(
             "img[src='/static/icons/close_button.png'][alt=''][aria-hidden='true']"
         )
-    ).to_have_count(4)
+    ).to_have_count(7)
 
     setting_help = mock_page.locator(".memory-setting-help")
     expect(setting_help).to_have_count(4)
@@ -2347,9 +2346,9 @@ def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
         """
         () => {
             const panel = document.getElementById('memory-role-panel');
-            const utilityBar = document.querySelector('.memory-utility-bar');
+            const editorHeader = document.querySelector('.memory-editor-header');
             const panelRect = panel.getBoundingClientRect();
-            const utilityBarRect = utilityBar.getBoundingClientRect();
+            const editorHeaderRect = editorHeader.getBoundingClientRect();
             const isHit = (element) => {
                 const rect = element.getBoundingClientRect();
                 const hit = document.elementFromPoint(
@@ -2359,7 +2358,7 @@ def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
                 return element.contains(hit);
             };
             return {
-                panelBelowUtilityBar: panelRect.top >= utilityBarRect.bottom,
+                panelBelowEditorHeader: panelRect.top >= editorHeaderRect.bottom,
                 panelUsesLeftDrawerWidth:
                     Math.abs(panelRect.left - 10) <= 1 && panelRect.width <= 321,
                 triggerHit: isHit(document.getElementById('memory-role-panel-trigger')),
@@ -2371,7 +2370,7 @@ def test_memory_browser_compact_role_panel_reuses_selection_and_restores_focus(
         """
     )
     assert geometry == {
-        "panelBelowUtilityBar": True,
+        "panelBelowEditorHeader": True,
         "panelUsesLeftDrawerWidth": True,
         "triggerHit": True,
         "guideHit": True,
@@ -2438,15 +2437,16 @@ def test_memory_browser_compact_role_panel_stays_inside_low_viewport(
         """
         () => {
             const panelRect = document.getElementById('memory-role-panel').getBoundingClientRect();
-            const utilityBarRect = document.querySelector('.memory-utility-bar').getBoundingClientRect();
+            const editorHeaderRect = document.querySelector('.memory-editor-header').getBoundingClientRect();
             return {
-                panelBelowUtilityBar: panelRect.top >= utilityBarRect.bottom,
-                panelWithinViewport: panelRect.bottom <= window.innerHeight - 12,
+                panelAboveEditorHeader: panelRect.bottom <= editorHeaderRect.top,
+                panelWithinViewport: panelRect.top >= 12 && panelRect.bottom <= window.innerHeight - 12,
             };
         }
         """
     )
-    assert geometry == {"panelBelowUtilityBar": True, "panelWithinViewport": True}
+    assert geometry == {"panelAboveEditorHeader": True, "panelWithinViewport": True}
+    expect(panel.locator("#memory-file-list .cat-btn").first).to_be_in_viewport()
 
 
 @pytest.mark.frontend
@@ -2851,10 +2851,13 @@ def test_memory_browser_wide_collapsed_sidebar_has_hover_preview_without_reflow(
     assert role_list_box is not None
     assert selected_role_box is not None
     assert preview_box["x"] == pytest.approx(main_box["x"], abs=0.5)
-    assert preview_box["y"] == pytest.approx(main_box["y"], abs=0.5)
-    assert preview_box["height"] == pytest.approx(main_box["height"], abs=0.5)
-    assert hover_box["y"] == pytest.approx(main_box["y"], abs=0.5)
-    assert hover_box["height"] == pytest.approx(main_box["height"], abs=0.5)
+    trigger_box = trigger.bounding_box()
+    assert trigger_box["y"] + trigger_box["height"] < preview_box["y"]
+    assert preview_box["y"] == pytest.approx(hover_box["y"], abs=0.5)
+    assert preview_box["height"] == pytest.approx(hover_box["height"], abs=0.5)
+    assert preview_box["y"] + preview_box["height"] == pytest.approx(
+        main_box["y"] + main_box["height"], abs=0.5
+    )
     assert selected_role_box["y"] >= role_list_box["y"] - 0.5
     preview_editor_box = editor.bounding_box()
     assert preview_editor_box is not None
@@ -7089,15 +7092,63 @@ def test_memory_browser_defaults_to_imprint_tab_with_warm_summary_and_radar(
     expect(mock_page.locator(".imprint-summary-text")).to_contain_text("重新整理后的关系总结", timeout=5_000)
     assert len(note_requests) == 1
 
+    review_button = mock_page.locator(".imprint-attention-banner").get_by_role("button", name="去看看")
+    review_button.click()
+    expect(mock_page.locator("#memory-tab-profile")).to_have_attribute("aria-selected", "true")
+    profile = mock_page.locator("#memory-panel-profile")
+    expect(profile.get_by_role("heading", name="帮 TA 确认一下")).to_be_focused()
+    expect(profile.get_by_role("button", name="按新的更新")).to_be_visible()
+    expect(mock_page.locator("#memory-aux-panel-backdrop")).to_be_hidden()
+
 
 @pytest.mark.frontend
-def test_memory_browser_profile_tab_optimistic_diagnostics_and_bottom_search(
+@pytest.mark.parametrize("width", [1440, 720])
+def test_memory_browser_imprint_long_timeline_keeps_radar_compact(
+    mock_page: Page, running_server: str, seed_memory_file, width,
+):
+    overview = _build_default_memory_overview()
+    long_text = "夏夜的风很轻，我们聊了好多没来得及说的事。" * 55
+    evolution = overview["imprint"]["evolution"][0]
+    evolution["previous_text"] = long_text
+    evolution["current_text"] = "后来我们约好每周都留一点时间给彼此。" * 25
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file, overview_data=overview)
+    mock_page.set_viewport_size({"width": width, "height": 1400})
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+
+    grid = mock_page.locator(".imprint-visual-grid")
+    chart = grid.locator(".imprint-radar-svg")
+    timeline = grid.locator(".imprint-timeline-list")
+    expect(timeline.locator(".imprint-evolution-old")).to_have_text(long_text)
+    radar_box, timeline_box = [card.bounding_box() for card in grid.locator(":scope > section").all()]
+    chart_box = chart.bounding_box()
+    assert radar_box["y"] + radar_box["height"] - chart_box["y"] - chart_box["height"] < 30
+
+    if width > 980:
+        assert radar_box["y"] == pytest.approx(timeline_box["y"], abs=1)
+        assert radar_box["height"] == pytest.approx(timeline_box["height"], abs=1)
+        assert timeline.evaluate("list => list.scrollHeight > list.clientHeight")
+        timeline.focus()
+        timeline.press("End")
+        mock_page.wait_for_function("""() => {
+            const list = document.querySelector('.imprint-timeline-list');
+            return Math.abs(list.scrollTop + list.clientHeight - list.scrollHeight) <= 1;
+        }""")
+    else:
+        assert timeline_box["y"] >= radar_box["y"] + radar_box["height"]
+        assert timeline.evaluate("list => list.scrollHeight === list.clientHeight")
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("width", [1440, 720])
+def test_memory_browser_profile_tab_browse_search_and_diagnostics(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
+    width: int,
 ):
-    """Profile tab renders optimistic 6-axis diagnostics at top and places keyword search at the very bottom."""
+    """Profile displays reviews first and opens the memory browser from its tools menu."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.set_viewport_size({"width": width, "height": 900})
     search_queries: list[str] = []
 
     def handle_search(route):
@@ -7124,47 +7175,144 @@ def test_memory_browser_profile_tab_optimistic_diagnostics_and_bottom_search(
         )
 
     mock_page.route("**/api/memory/search/**", handle_search)
-    mock_page.goto(f"{running_server}/memory_browser")
+    mock_page.route("**/api/visit/**", lambda route: route.fulfill(json={"ok": True, "peers": [], "items": []}))
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
     expect(mock_page.locator(".imprint-hero-card")).to_be_visible(timeout=10_000)
 
+    sidebar = mock_page.locator("#memory-profile-health")
+    expect(sidebar).to_be_hidden()
     mock_page.locator("#memory-tab-profile").click()
-    expect(mock_page.locator("#memory-panel-profile")).to_be_visible()
+    report = sidebar.locator("#memory-health-report")
+    expect(report).to_be_visible()
 
-    summary_bar = mock_page.locator(".memory-health-summary-bar")
-    expect(summary_bar).to_be_visible()
-    expect(summary_bar).to_have_attribute("aria-expanded", "false")
-    expect(summary_bar).to_contain_text("整体很棒，稍作梳理更贴合你 (88/100)")
+    profile = mock_page.locator("#memory-panel-profile")
+    expect(profile).to_be_visible()
+    attention = profile.locator(".memory-attention-box")
+    expect(attention.get_by_role("heading", name="帮 TA 确认一下")).to_be_visible()
+    expect(attention.locator(".memory-attention-summary-types > span")).to_have_text([
+        "发现矛盾记忆 1", "TA 的近期猜想 1", "高度相似记忆 1",
+    ])
+    expect(attention.locator(".memory-attention-list")).to_be_visible()
+    expect(attention.get_by_role("button", name="按新的更新")).to_be_in_viewport()
+    expect(profile.locator(".memory-profile-browser, #memory-vault-section")).to_have_count(0)
 
-    # Expand 6-axis technical health diagnostics
-    summary_bar.click()
-    expect(summary_bar).to_have_attribute("aria-expanded", "true")
-    expect(mock_page.locator(".memory-health-encourage-note")).to_contain_text("非常稳健")
-    expect(mock_page.locator(".memory-health-card")).to_have_count(6)
-    expect(mock_page.locator(".memory-health-funnel-row")).to_contain_text("近30天漏斗")
+    gear = mock_page.locator("#memory-tools > summary")
+    menu = mock_page.locator("#memory-tools-menu")
+    expect(menu).to_be_hidden()
+    expect(mock_page.locator("#memory-visit-trigger, #memory-import-trigger").first).to_be_hidden()
+    gear.press("Enter")
+    expect(menu.get_by_role("button")).to_have_text(["浏览记忆", "记忆保险箱", "串门记忆", "导入记忆"])
+    _open_auxiliary_panel(mock_page, "profile-browse")
+    expect(menu).to_be_hidden()
+    browser_panel = mock_page.locator("#memory-profile-browse-panel")
+    browser = browser_panel.locator(".memory-profile-browser")
+    search_input = browser.get_by_role("searchbox", name="按关键词查找某段记忆")
+    expect(search_input).to_be_in_viewport()
+    results = browser.locator("#memory-profile-results")
+    first_card = results.locator(".memory-entry-card").first
+    expect(first_card).to_be_in_viewport()
+    expect(first_card.get_by_role("button", name="保存", exact=True)).to_be_hidden()
+    expect(first_card.get_by_role("button", name="取消", exact=True)).to_be_hidden()
+    expect(browser.get_by_role("button", name="清空", exact=True)).to_be_hidden()
 
-    # Verify search footer sits below the memory cards and protected character card section
-    vertical_order = mock_page.evaluate(
-        """
-        () => {
-            const health = document.querySelector('.memory-health-shell').getBoundingClientRect();
-            const cards = document.querySelector('.memory-cards-list').getBoundingClientRect();
-            const searchFooter = document.getElementById('memory-profile-search-footer').getBoundingClientRect();
-            return {
-                healthHeight: Math.round(health.height),
-                searchBelowCards: searchFooter.top >= cards.bottom - 1,
-            };
-        }
-        """
-    )
-    assert vertical_order["healthHeight"] > 200
-    assert vertical_order["searchBelowCards"] is True
+    relationship_filter = browser.get_by_role("button", name="我们的关系与回忆", exact=False)
+    relationship_filter.press("Enter")
+    expect(relationship_filter).to_be_focused()
+    expect(relationship_filter).to_have_attribute("aria-pressed", "true")
+    expect(results).to_contain_text("约定每周五晚上一起看电影")
 
-    # Run keyword search from bottom search box
-    search_input = mock_page.locator("#memory-profile-search-footer input.memory-search-input")
     search_input.fill("燕麦拿铁")
-    mock_page.locator("#memory-profile-search-footer button.is-primary").click()
-    expect(mock_page.locator("#memory-profile-search-footer")).to_contain_text("搜索结果 (1)", timeout=5_000)
+    search_input.press("Enter")
+    expect(results).to_contain_text("搜索结果 (1)")
+    expect(results).to_contain_text("最近改喝燕麦拿铁")
+    expect(search_input).to_be_focused()
     assert search_queries == ["燕麦拿铁"]
+    browser.get_by_role("button", name="清空", exact=True).click()
+    expect(search_input).to_be_focused()
+    expect(search_input).to_have_value("")
+    expect(relationship_filter).to_have_attribute("aria-pressed", "true")
+    expect(results).to_contain_text("约定每周五晚上一起看电影")
+    mock_page.keyboard.press("Escape")
+    expect(browser_panel).to_be_hidden()
+    expect(gear).to_be_focused()
+    if width == 1440:
+        for panel_name in ("visit", "import"):
+            _open_auxiliary_panel(mock_page, panel_name)
+            expect(menu).to_be_hidden()
+            mock_page.keyboard.press("Escape")
+            expect(mock_page.locator(f"#memory-{panel_name}-panel")).to_be_hidden()
+            expect(gear).to_be_focused()
+
+    summary = sidebar.locator("summary")
+    expect(summary).to_contain_text("健康诊断")
+    expect(report.locator(".memory-health-overall")).to_have_text("88/100")
+    expect(report.locator(".memory-health-meter")).to_have_attribute("value", "88")
+    health_labels = [
+        "前后一致", "重复记忆", "记忆搜索",
+        "记忆来源", "记忆整理", "近况与边界",
+    ]
+    expect(report.locator(".memory-health-status > strong")).to_have_text("有几项待检查")
+    expect(report.locator(".memory-health-status > span")).to_have_text("你可以先看看下方标出的问题。")
+    expect(report.locator(".memory-health-dimension-head > strong")).to_have_text(health_labels)
+    expect(report.locator(".memory-health-score")).to_have_text(["88", "90", "94", "100", "92", "96"])
+    expect(report).to_contain_text("可能重复 1 对")
+    expect(report).to_contain_text("已生成搜索数据 34/36")
+    expect(report.locator(".memory-health-finding").first).to_have_text("1 处记忆冲突等你确认")
+    expect(report.locator(".memory-health-footer")).to_contain_text("近 30 天 · 新记下 27 条")
+    review_box, sidebar_box = attention.bounding_box(), sidebar.bounding_box()
+    if width == 1440:
+        assert review_box["x"] + review_box["width"] < sidebar_box["x"]
+        assert review_box["y"] == pytest.approx(sidebar_box["y"], abs=1)
+        assert sidebar.evaluate("node => getComputedStyle(node).overflowY") == "auto"
+    else:
+        assert review_box["y"] + review_box["height"] < sidebar_box["y"]
+
+    reopen = mock_page.locator("#memory-health-reopen")
+    expect(reopen).to_be_hidden()
+    summary.press("Space")
+    expect(sidebar).to_be_hidden()
+    expect(reopen).to_be_focused()
+    expect(reopen).to_contain_text("88/100")
+    main_box = profile.locator(".memory-profile-layout").bounding_box()
+    review_box = attention.bounding_box()
+    assert main_box["x"] + main_box["width"] - review_box["x"] - review_box["width"] <= 16
+
+    mock_page.locator("#memory-tab-imprint").click()
+    expect(reopen).to_be_hidden()
+    mock_page.locator("#memory-tab-profile").click()
+    expect(reopen).to_be_visible()
+    reopen.press("Enter")
+    expect(report).to_be_visible()
+    expect(summary).to_be_focused()
+    expect(reopen).to_be_hidden()
+    for tab_name, panel_name in (("imprint", "profile-browse"), ("recent", "profile-vault")):
+        mock_page.locator(f"#memory-tab-{tab_name}").click()
+        expect(sidebar).to_be_hidden()
+        expect(gear).to_be_visible()
+        expect(menu).to_be_hidden()
+        gear.click()
+        expect(menu.get_by_role("button")).to_have_text(["浏览记忆", "记忆保险箱", "串门记忆", "导入记忆"])
+        _open_auxiliary_panel(mock_page, panel_name)
+        mock_page.keyboard.press("Escape")
+        expect(mock_page.locator(f"#memory-{panel_name}-panel")).to_be_hidden()
+        expect(gear).to_be_focused()
+
+
+@pytest.mark.frontend
+def test_memory_browser_profile_health_sidebar_opens_by_default_on_direct_entry(
+    mock_page: Page,
+    running_server: str,
+    seed_memory_file,
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    report = mock_page.locator("#memory-health-report")
+    expect(report).to_be_visible(timeout=10_000)
+
+    mock_page.locator("#memory-tab-imprint").click()
+    expect(report).to_be_hidden()
+    mock_page.locator("#memory-tab-profile").click()
+    expect(report).to_be_visible()
 
 
 @pytest.mark.frontend
@@ -7194,27 +7342,38 @@ def test_memory_browser_profile_tab_manual_corrections_and_directives(
 
         mock_page.route(f"**/api/memory/{endpoint}", _make_handler(endpoint))
 
-    mock_page.goto(f"{running_server}/memory_browser?tab=profile")
-    expect(mock_page.locator(".memory-attention-box")).to_be_visible(timeout=10_000)
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile", wait_until="networkidle")
+    attention = mock_page.locator(".memory-attention-box")
+    expect(attention).to_be_visible(timeout=10_000)
 
     # 1. Resolve contradiction
-    mock_page.get_by_role("button", name="按新的更新").click()
-    mock_page.wait_for_timeout(150)
+    with mock_page.expect_response("**/api/memory/correction/resolve"):
+        mock_page.get_by_role("button", name="按新的更新").click()
     assert any(ep == "correction/resolve" and body.get("action") == "keep_new" for ep, body in recorded_calls)
 
     # 2. Confirm pending reflection
-    mock_page.get_by_role("button", name="确实如此").click()
-    mock_page.wait_for_timeout(150)
+    with mock_page.expect_response("**/api/memory/reflection/review"):
+        mock_page.get_by_role("button", name="确实如此").click()
     assert any(ep == "reflection/review" and body.get("decision") == "confirm" for ep, body in recorded_calls)
 
     # 3. Merge near-duplicate pair
-    mock_page.get_by_role("button", name="合并为一条").click()
-    mock_page.wait_for_timeout(150)
+    with mock_page.expect_response("**/api/memory/duplicate/merge"):
+        mock_page.get_by_role("button", name="合并为一条").click()
     assert any(ep == "duplicate/merge" and body.get("keep_id") == "prom_1" for ep, body in recorded_calls)
 
-    # 4. Toggle pin flag on a persona card
-    mock_page.get_by_role("button", name="取消牢记").first.click()
-    mock_page.wait_for_timeout(150)
+    # 4. Open and dismiss the card menu, then toggle the pin from it.
+    _open_auxiliary_panel(mock_page, "profile-browse")
+    card = mock_page.locator("#memory-profile-results .memory-entry-card").first
+    more = card.get_by_role("button", name="更多操作")
+    unpin = card.get_by_role("button", name="取消牢记")
+    expect(unpin).to_be_hidden()
+    more.click()
+    expect(unpin).to_be_visible()
+    mock_page.locator("#memory-profile-browse-title").click()
+    expect(unpin).to_be_hidden()
+    more.click()
+    with mock_page.expect_response("**/api/memory/persona/flags"):
+        unpin.click()
     assert any(ep == "persona/flags" and body.get("user_pinned") is False for ep, body in recorded_calls)
 
     # 5. Switch to Off-Limits Directives and add + remove one topic
@@ -7222,22 +7381,22 @@ def test_memory_browser_profile_tab_manual_corrections_and_directives(
     directive_input = mock_page.locator(".memory-directive-form input.memory-search-input")
     expect(directive_input).to_be_visible()
     directive_input.fill("相亲话题")
-    mock_page.get_by_role("button", name="添加边界").click()
-    mock_page.wait_for_timeout(150)
+    with mock_page.expect_response("**/api/memory/directive/add"):
+        mock_page.get_by_role("button", name="添加边界").click()
     assert any(ep == "directive/add" and body.get("term") == "相亲话题" for ep, body in recorded_calls)
 
-    mock_page.locator(".memory-directive-chip", has_text="加班").get_by_role("button", name="解除").click()
-    mock_page.wait_for_timeout(150)
+    with mock_page.expect_response("**/api/memory/directive/remove"):
+        mock_page.locator(".memory-directive-chip", has_text="加班").get_by_role("button", name="解除").click()
     assert any(ep == "directive/remove" and body.get("term") == "加班" for ep, body in recorded_calls)
 
 
 @pytest.mark.frontend
-def test_memory_browser_advanced_diagnostics_setting_auto_expands_health_panel(
+def test_memory_browser_advanced_diagnostics_appears_in_the_health_sidebar(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
 ):
-    """Enabling Advanced Memory Diagnostics in Settings persists and auto-expands the health panel."""
+    """Advanced diagnostics tools are available in the expanded sidebar."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     mock_page.goto(f"{running_server}/memory_browser")
     expect(mock_page.locator(".imprint-hero-card")).to_be_visible(timeout=10_000)
@@ -7251,8 +7410,10 @@ def test_memory_browser_advanced_diagnostics_setting_auto_expands_health_panel(
 
     mock_page.keyboard.press("Escape")
     mock_page.locator("#memory-tab-profile").click()
-    expect(mock_page.locator(".memory-health-summary-bar")).to_have_attribute("aria-expanded", "true")
-    expect(mock_page.locator(".memory-health-card")).to_have_count(6)
+    expect(mock_page.locator("#memory-health-report")).to_be_visible()
+    expect(mock_page.locator(".memory-health-dimension")).to_have_count(6)
+    expect(mock_page.locator(".memory-health-finding").first).to_contain_text("[N1]")
+    expect(mock_page.locator("#memory-dev-tools-box")).to_be_visible()
 
 
 @pytest.mark.frontend
@@ -7293,12 +7454,12 @@ def test_memory_browser_recent_bubble_double_click_inline_edit(
 
 
 @pytest.mark.frontend
-def test_memory_browser_star_map_renders_constellations_and_manual_theme_refresh(
+def test_memory_browser_star_map_renders_clusters_and_manual_name_refresh(
     mock_page: Page,
     running_server: str,
     seed_memory_file,
 ):
-    """Imprint tab renders the interactive Canvas Memory Star Map and refreshes cluster themes only on click."""
+    """Imprint tab renders the interactive star map and refreshes cluster names on click."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
     label_calls: list[dict] = []
 
@@ -7334,14 +7495,203 @@ def test_memory_browser_star_map_renders_constellations_and_manual_theme_refresh
     mock_page.route("**/api/memory/star_map/label_clusters/**", handle_label_clusters)
     mock_page.goto(f"{running_server}/memory_browser")
 
-    expect(mock_page.locator("#memory-starmap-card canvas.starmap-canvas")).to_be_visible(timeout=10_000)
-    expect(mock_page.locator(".starmap-legend-pill")).to_have_count(2)
+    canvas = mock_page.locator("#memory-starmap-card canvas.starmap-canvas")
+    legend = mock_page.locator(".starmap-legend-pill")
+    expect(canvas).to_be_visible(timeout=10_000)
+    expect(legend).to_have_count(2)
     expect(mock_page.locator(".starmap-detail-text")).to_contain_text("燕麦拿铁")
+    expect(legend.first).to_have_attribute("aria-pressed", "true")
+    light_canvas = canvas.evaluate("node => node.toDataURL()")
+    light_dot = legend.first.locator(".starmap-legend-dot").evaluate("node => node.style.backgroundColor")
+    mock_page.evaluate("window.nekoTheme.apply(true, {persist: false})")
+    mock_page.wait_for_function(
+        "before => document.querySelector('.starmap-canvas').toDataURL() !== before", arg=light_canvas,
+    )
+    assert legend.first.locator(".starmap-legend-dot").evaluate("node => node.style.backgroundColor") != light_dot
+    expect(mock_page.locator(".starmap-detail-text")).to_contain_text("燕麦拿铁")
+    legend.last.click()
+    expect(legend.last).to_have_attribute("aria-pressed", "true")
+    expect(mock_page.locator(".starmap-detail-text")).to_contain_text("每周五晚上一起看电影")
     assert len(label_calls) == 0
 
-    mock_page.locator("#memory-starmap-card").get_by_role("button", name="刷新星云主题").click()
+    star_map = mock_page.locator("#memory-starmap-card")
+    expect(star_map.locator(".imprint-section-sub")).to_contain_text("相近的回忆会自然聚成星团")
+    star_map.get_by_role("button", name="刷新星团名称").click()
     expect(mock_page.locator(".starmap-legend-pill").first).to_contain_text("早安咖啡时光", timeout=5_000)
+    expect(mock_page.locator("#memory-imprint-toast-slot")).to_contain_text("星团名称已更新")
     assert len(label_calls) == 1
+
+    mock_page.route("**/api/memory/search/**", lambda route: route.fulfill(json={
+        "success": True,
+        "results": [{"kind": "persona", "id": "prom_1", "entity": "master", "text": "最近改喝燕麦拿铁"}],
+    }))
+    correction = star_map.get_by_role("button", name="去校准")
+    selected_map = canvas.evaluate("node => node.toDataURL()")
+    correction.press("Enter")
+    browse = mock_page.locator("#memory-profile-browse-panel")
+    expect(browse).to_be_visible()
+    expect(mock_page.locator("#memory-tab-imprint")).to_have_attribute("aria-selected", "true")
+    expect(browse.get_by_role("searchbox")).to_have_value("最近改喝燕麦拿铁")
+    expect(browse).to_contain_text("搜索结果 (1)")
+    expect(browse.get_by_role("button", name="修改")).to_be_visible()
+    mock_page.keyboard.press("Escape")
+    expect(browse).to_be_hidden()
+    expect(correction).to_be_focused()
+    assert canvas.evaluate("node => node.toDataURL()") == selected_map
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("reduced_motion", ["no-preference", "reduce"])
+def test_memory_browser_star_map_centers_and_zooms_in_on_clicked_star(
+    mock_page: Page, running_server: str, seed_memory_file, reduced_motion,
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.set_viewport_size({"width": 1440, "height": 1000})
+    mock_page.emulate_media(reduced_motion=reduced_motion)
+    mock_page.add_init_script("""(() => {
+        const proto = CanvasRenderingContext2D.prototype;
+        const { clearRect, arc } = proto;
+        window.starMapFrames = [];
+        proto.clearRect = function (...args) {
+            if (this.canvas.classList.contains('starmap-canvas')) {
+                window.starMapFrames.push([]);
+            }
+            return clearRect.apply(this, args);
+        };
+        proto.arc = function (x, y, ...args) {
+            if (this.canvas.classList.contains('starmap-canvas')) {
+                const frame = window.starMapFrames.at(-1);
+                const last = frame.at(-1);
+                if (!last || x !== last[0] || y !== last[1]) frame.push([x, y]);
+            }
+            return arc.call(this, x, y, ...args);
+        };
+    })()""")
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+
+    canvas = mock_page.locator("#memory-starmap-card canvas.starmap-canvas")
+    mock_page.wait_for_function("window.starMapFrames.at(-1)?.length === 2")
+    initial = mock_page.evaluate("window.starMapFrames.at(-1)")
+    width, height = canvas.evaluate("canvas => [canvas.clientWidth, canvas.clientHeight]")
+    center = [width / 2, height / 2]
+
+    canvas.click(position={"x": initial[1][0], "y": initial[1][1]})
+    expect(mock_page.locator(".starmap-detail-text")).to_contain_text("每周五晚上一起看电影")
+
+    initial_separation = initial[1][0] - initial[0][0]
+    mock_page.wait_for_function("""(separation) => {
+        const [first, second] = window.starMapFrames.at(-1);
+        return Math.abs((second[0] - first[0]) / separation - 1.8) < 1e-7;
+    }""", arg=initial_separation, timeout=5_000)
+    assert mock_page.evaluate("window.starMapFrames.at(-1)[1]") == pytest.approx(center, abs=0.5)
+    zoom_levels = [
+        (second[0] - first[0]) / initial_separation
+        for first, second in mock_page.evaluate("window.starMapFrames")
+    ]
+    assert any(1.01 < zoom < 1.79 for zoom in zoom_levels) == (reduced_motion == "no-preference")
+
+    mock_page.get_by_role("button", name="重置视角").click()
+    assert mock_page.evaluate("window.starMapFrames.at(-1)") == initial
+
+
+@pytest.mark.frontend
+@pytest.mark.parametrize("width", [1440, 720])
+def test_memory_browser_star_map_legend_stays_with_canvas_when_detail_is_long(
+    mock_page: Page, running_server: str, seed_memory_file, width,
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.set_viewport_size({"width": width, "height": 1000})
+    short_text = "周五晚饭后一起看电影。"
+    long_text = "这一天我们聊了很多，也记下了彼此以后想一起完成的事情。" * 60 + "这是最后一句。"
+    points = [
+        {"uid": "short", "id": "short", "kind": "fact", "text": short_text, "x": -0.5, "y": 0.1,
+         "cluster_id": 0, "neighbors": ["long"]},
+        {"uid": "long", "id": "long", "kind": "fact", "text": long_text, "x": 0.5, "y": -0.1,
+         "cluster_id": 1, "neighbors": ["short"]},
+    ]
+    mock_page.route("**/api/memory/star_map/**", lambda route: route.fulfill(json={
+        "success": True, "ready": True, "points": points, "clusters": [
+            {"id": 0, "label": "周五电影夜", "count": 1, "medoid_uid": "short"},
+            {"id": 1, "label": "长篇对话", "count": 1, "medoid_uid": "long"},
+        ],
+    }))
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    stage = mock_page.locator(".starmap-stage")
+    legend = mock_page.locator(".starmap-legend")
+    detail = mock_page.locator(".starmap-detail-card")
+    body = detail.locator(".starmap-detail-body")
+    expect(body.locator(".starmap-detail-text")).to_have_text(short_text)
+    legend.scroll_into_view_if_needed()
+    initial_stage = stage.bounding_box()
+    initial_legend = legend.bounding_box()
+    assert initial_legend["x"] == pytest.approx(initial_stage["x"], abs=1)
+    assert initial_legend["y"] == pytest.approx(initial_stage["y"] + initial_stage["height"] + 8, abs=1)
+
+    legend.get_by_role("button", name="长篇对话 (1)").click()
+    expect(body.locator(".starmap-detail-text")).to_have_text(long_text)
+    assert stage.bounding_box() == pytest.approx(initial_stage, abs=1)
+    assert legend.bounding_box() == pytest.approx(initial_legend, abs=1)
+    detail_box = detail.bounding_box()
+    assert detail_box["height"] <= initial_stage["height"] + 1
+    if width > 900:
+        assert detail_box["y"] == pytest.approx(initial_stage["y"], abs=1)
+    else:
+        assert detail_box["y"] >= initial_legend["y"] + initial_legend["height"]
+    correct = detail.get_by_role("button", name="去校准")
+    correct_position = correct.bounding_box()
+    assert body.evaluate("node => { node.scrollTop = node.scrollHeight; return node.scrollTop; }") > 0
+    assert correct.bounding_box() == pytest.approx(correct_position, abs=1)
+
+    legend.get_by_role("button", name="周五电影夜 (1)").click()
+    expect(body.locator(".starmap-detail-text")).to_have_text(short_text)
+    assert body.evaluate("node => node.scrollTop") == 0
+
+
+@pytest.mark.frontend
+def test_memory_browser_star_map_lineage_opens_in_detail_card_and_restores_memory(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.set_viewport_size({"width": 1440, "height": 1000})
+    conversation = "早上的咖啡改成了燕麦拿铁，原来真的很喜欢这个味道。" * 24
+
+    def handle_lineage(route):
+        assert parse_qs(urlparse(route.request.url).query)["entry_id"] == ["prom_1"]
+        route.fulfill(json={
+            "success": True,
+            "target": {"id": "prom_1", "text": "最近改喝燕麦拿铁"},
+            "steps": {
+                "conversations": [{"role": "human", "text": conversation}],
+                "facts": [{"id": "root", "text": "改喝燕麦拿铁"}],
+            },
+        })
+
+    mock_page.route("**/api/memory/lineage/**", handle_lineage)
+    mock_page.goto(f"{running_server}/memory_browser", wait_until="networkidle")
+    detail = mock_page.locator(".starmap-detail-card")
+    original_height = detail.bounding_box()["height"]
+    trigger = detail.get_by_role("button", name="为什么这么记？")
+    trigger.click()
+
+    heading = detail.get_by_role("heading", name="为什么 TA 会这么记？")
+    expect(heading).to_be_visible()
+    expect(detail.locator(".lineage-step-card")).to_have_count(3)
+    story = detail.locator(".starmap-lineage-story")
+    expect(story).to_contain_text(conversation)
+    expect(mock_page.locator("#memory-lineage-backdrop")).to_be_hidden()
+    assert story.evaluate("body => body.scrollHeight > body.clientHeight")
+    assert detail.bounding_box()["height"] == pytest.approx(original_height, abs=1)
+
+    back = detail.get_by_role("button", name="返回", exact=True)
+    expect(back).to_be_focused()
+    back.click()
+    expect(detail.locator(".starmap-detail-text")).to_have_text("最近改喝燕麦拿铁")
+    expect(trigger).to_be_focused()
+    trigger.click()
+    expect(heading).to_be_visible()
+    mock_page.keyboard.press("Escape")
+    expect(heading).to_be_hidden()
+    expect(trigger).to_be_focused()
 
 
 @pytest.mark.frontend
@@ -7399,6 +7749,7 @@ def test_memory_browser_lineage_drawer_and_cascade_related_memories(
     )
 
     mock_page.goto(f"{running_server}/memory_browser?tab=profile")
+    _open_auxiliary_panel(mock_page, "profile-browse")
     expect(mock_page.locator(".memory-entry-card").first).to_be_visible(timeout=10_000)
 
     # 1. Open 3-step lineage drawer & forget root fact
@@ -7408,12 +7759,13 @@ def test_memory_browser_lineage_drawer_and_cascade_related_memories(
     expect(drawer).to_contain_text("① 当时的那几句聊天")
     expect(drawer).to_contain_text("② 记下的那件事")
     expect(drawer).to_contain_text("③ 最终形成的印象")
-    drawer.get_by_role("button", name="忘掉这条源头记忆").click()
-    mock_page.wait_for_timeout(150)
+    with mock_page.expect_response("**/api/memory/fact/archive"):
+        drawer.get_by_role("button", name="忘掉这条源头记忆").click()
     assert any(item.get("fact_id") == "fact_root_1" for item in archived_facts)
 
     mock_page.keyboard.press("Escape")
     expect(drawer).to_be_hidden()
+    expect(mock_page.locator("#memory-profile-browse-panel")).to_be_visible()
 
     # 2. Edit a persona card and verify cascade related-memories review banner appears
     first_card = mock_page.locator(".memory-entry-card").first
@@ -7477,18 +7829,72 @@ def test_memory_browser_phase3_vault_snapshots_and_keepsake_export(
     mock_page.locator("#memory-tab-profile").click()
     expect(mock_page.locator("#memory-dev-tools-box")).to_have_count(0)
 
-    # Expand Memory Vault, create a snapshot, and restore an existing one via 2-step inline confirm
+    profile = mock_page.locator("#memory-panel-profile")
+    expect(profile.get_by_text("角色初始设定（受保护", exact=False)).to_have_count(0)
+    expect(profile.get_by_text("性格温柔细心，喜欢泡茶和听雨声")).to_have_count(0)
+
+    # Open Memory Vault, create a snapshot, and restore an existing one via inline confirmation.
+    _open_auxiliary_panel(mock_page, "profile-vault")
     vault = mock_page.locator("#memory-vault-section")
-    vault.locator("summary").click()
+    expect(mock_page.locator("#memory-snapshot-label-input")).to_be_visible()
     mock_page.locator("#memory-snapshot-label-input").fill("我的安全点")
-    mock_page.locator("#memory-snapshot-create-btn").click()
-    mock_page.wait_for_timeout(150)
+    with mock_page.expect_response("**/api/memory/snapshots/create/**"):
+        mock_page.locator("#memory-snapshot-create-btn").click()
     assert "我的安全点" in created_labels
 
     vault.get_by_role("button", name="恢复至此").first.click()
-    vault.get_by_role("button", name="确认恢复").click()
-    mock_page.wait_for_timeout(150)
+    with mock_page.expect_response("**/api/memory/snapshots/restore/**"):
+        vault.get_by_role("button", name="确认恢复").click()
     assert "snap_20261121_090000_abc123" in restored_ids
+
+
+@pytest.mark.frontend
+def test_memory_browser_vault_deletes_manual_and_automatic_backups_individually(
+    mock_page: Page, running_server: str, seed_memory_file,
+):
+    _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    backups = [
+        {"snapshot_id": "manual_one", "label": "整理前的手动安全点", "reason": "manual"},
+        {"snapshot_id": "auto_one", "label": "恢复前的备份", "reason": "pre_restore"},
+    ]
+    delete_calls: list[str] = []
+
+    def handle_delete(route):
+        snapshot_id = _request_json(route)["snapshot_id"]
+        delete_calls.append(snapshot_id)
+        if snapshot_id == "auto_one" and delete_calls.count("auto_one") == 1:
+            route.fulfill(status=409, json={"success": False, "error": "snapshot_in_use"})
+            return
+        backups[:] = [backup for backup in backups if backup["snapshot_id"] != snapshot_id]
+        route.fulfill(json={"success": True, "deleted": True})
+
+    mock_page.route("**/api/memory/snapshots/*", lambda route: route.fulfill(json={"success": True, "snapshots": backups}))
+    mock_page.route("**/api/memory/snapshots/delete/**", handle_delete)
+    mock_page.goto(f"{running_server}/memory_browser?tab=profile", wait_until="networkidle")
+    _open_auxiliary_panel(mock_page, "profile-vault")
+    vault = mock_page.locator("#memory-vault-section")
+    manual = vault.locator(".memory-vault-row").filter(has_text="整理前的手动安全点")
+    automatic = vault.locator(".memory-vault-row").filter(has_text="恢复前的备份")
+
+    manual.get_by_role("button", name="删除", exact=True).click()
+    expect(manual).to_contain_text("这条备份将无法用于恢复")
+    expect(automatic.get_by_role("button", name="确认删除")).to_have_count(0)
+    manual.get_by_role("button", name="取消").click()
+    expect(manual.get_by_role("button", name="恢复至此")).to_be_visible()
+    assert delete_calls == []
+
+    manual.get_by_role("button", name="删除", exact=True).click()
+    manual.get_by_role("button", name="确认删除").click()
+    expect(manual).to_have_count(0)
+    expect(automatic.get_by_role("button", name="删除", exact=True)).to_be_enabled()
+
+    automatic.get_by_role("button", name="删除", exact=True).click()
+    automatic.get_by_role("button", name="确认删除").click()
+    expect(automatic).to_contain_text("这条备份正在用于恢复")
+    automatic.get_by_role("button", name="删除", exact=True).click()
+    automatic.get_by_role("button", name="确认删除").click()
+    expect(vault).to_contain_text("还没有安全点")
+    assert delete_calls == ["manual_one", "auto_one", "auto_one"]
 
 
 @pytest.mark.frontend
