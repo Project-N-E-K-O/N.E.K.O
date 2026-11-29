@@ -75,12 +75,13 @@ RUN echo "deb https://mirrors.aliyun.com/debian/ bookworm main non-free non-free
     echo "deb-src https://mirrors.aliyun.com/debian/ bookworm-backports main non-free non-free-firmware contrib" >> /etc/apt/sources.list
 
 # 2. Update system and install base dependencies
-# Acquire::Retries: apt retries a failed download (e.g. a mirror briefly
-# unreachable from the CI runner) with backoff instead of failing the build.
+# Acquire::Retries: apt (2.6 in bookworm) already retries 3 times with
+# exponential backoff (1, 2, 4 s), which a CI runner losing the mirror for a
+# few seconds still exhausted. 8 retries ride out roughly two minutes.
 RUN if [ -n "$HTTP_PROXY" ]; then export http_proxy=$HTTP_PROXY; fi; \
     if [ -n "$HTTPS_PROXY" ]; then export https_proxy=$HTTPS_PROXY; fi; \
-    apt-get -o Acquire::Retries=3 update && \
-    apt-get -o Acquire::Retries=3 install -y --no-install-recommends \
+    apt-get -o Acquire::Retries=8 update && \
+    apt-get -o Acquire::Retries=8 install -y --no-install-recommends \
     wget \
     curl \
     python3.11 \
@@ -200,7 +201,7 @@ RUN cd /app && \
 
 # 6d. CAM++ is pre-fetched and SHA/size verified on the native CI runner. The
 # image build only verifies the copied package-local asset; it never downloads
-# under QEMU. Reject the obsolete data/ location and duplicate model bytes.
+# the weight. Reject the obsolete data/ location and duplicate model bytes.
 RUN cd /app && \
     python3 scripts/prepare_speaker_model.py --offline && \
     test -s /app/main_logic/asr_client/speaker_shadow/models/THIRD_PARTY_NOTICES.md && \

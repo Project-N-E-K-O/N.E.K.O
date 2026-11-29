@@ -516,11 +516,12 @@ jobs:
   # ============================================================================
   create-manifests:
     needs: [calculate-version, build-standard, build-full]
-    # Standard-only steps below also check needs.build-standard.result, so a
-    # failed standard build skips just its own manifests and the full
-    # manifests are still published; the run stays red either way.
+    # Runs when at least one image kind built. Standard-only steps check
+    # needs.build-standard.result and full-only steps check
+    # needs.build-full.result, so a failed build skips just its own manifests
+    # and the other kind is still published; the run stays red either way.
     # 手动触发 (workflow_dispatch) 时跳过仓库检查，允许 fork 构建
-    if: (github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && needs.build-full.result == 'success'
+    if: (github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository) && always() && (needs.build-standard.result == 'success' || needs.build-full.result == 'success')
     runs-on: ubuntu-latest
     permissions:
       contents: read
@@ -573,6 +574,7 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-arm64
 
       - name: Create and push multi-arch manifest for full version (GHCR)
+        if: needs.build-full.result == 'success'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -582,7 +584,7 @@ jobs:
             ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-full-linux-arm64
 
       - name: Create and push multi-arch manifest for full version (DockerHub)
-        if: needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: needs.build-full.result == 'success' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -603,7 +605,7 @@ jobs:
             ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-arm64
 
       - name: Create and push CI short tags - full (GHCR)
-        if: needs.calculate-version.outputs.is_main_commit == 'true'
+        if: needs.build-full.result == 'success' && needs.calculate-version.outputs.is_main_commit == 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -625,7 +627,7 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-arm64
 
       - name: Create and push CI short tags - full (DockerHub)
-        if: needs.calculate-version.outputs.is_main_commit == 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: needs.build-full.result == 'success' && needs.calculate-version.outputs.is_main_commit == 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -647,7 +649,7 @@ jobs:
             ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-arm64
 
       - name: Create and push PR short tags - full (GHCR)
-        if: github.event_name == 'pull_request'
+        if: needs.build-full.result == 'success' && github.event_name == 'pull_request'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -675,7 +677,7 @@ jobs:
             ghcr.io/${{ needs.calculate-version.outputs.image_name }}:${VERSION}-standard-linux-arm64
 
       - name: Create and push latest manifests - full (GHCR)
-        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true'
+        if: needs.build-full.result == 'success' && github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
@@ -703,7 +705,7 @@ jobs:
             ${{ secrets.DOCKERHUB_USERNAME }}/n.e.k.o:${VERSION}-standard-linux-arm64
 
       - name: Create and push latest manifests - full (DockerHub)
-        if: github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
+        if: needs.build-full.result == 'success' && github.event_name != 'pull_request' && needs.calculate-version.outputs.is_main_commit != 'true' && needs.calculate-version.outputs.skip_dockerhub != 'true' && steps.check_dockerhub.outputs.has_credentials == 'true'
         run: |
           VERSION=${{ needs.calculate-version.outputs.image_version }}
 
