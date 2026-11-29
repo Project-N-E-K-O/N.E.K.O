@@ -1191,7 +1191,7 @@ test('contrastFixColor picks the closer light direction and audit handles active
   const toastNode = harness.document.getElementById('toast');
   assert.match(toastNode.textContent, /--nts-text-gradient/);
 
-  // 4. When solid rows are fixed alongside failing gradient rows, toast reports remaining unfixed items.
+  // 4. When solid rows are fixed alongside failing gradient rows, toast deduplicates gradient count per (mode, key).
   __ntsPanel.state.palette = {
     name: 'MixedFixAndGrad',
     enabled: true,
@@ -1209,7 +1209,91 @@ test('contrastFixColor picks the closer light direction and audit handles active
   __ntsPanel.fixAllAudit();
   assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-topbar-text'), true);
   assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-text-gradient'), false);
-  assert.match(toastNode.textContent, /自动调不动/);
+  assert.match(toastNode.textContent, /1 项自动调不动/);
+
+  // 5. Chip solid --nts-chip-text stays audited and auto-fixable even when --nts-text-gradient passes,
+  //    and chip text-gradient is audited separately on its own row.
+  __ntsPanel.state.palette = {
+    name: 'ChipSolidAndGrad',
+    enabled: true,
+    vars: {
+      '--nts-chat-bg': '#ffffff',
+      '--nts-chip-bg': '#ffffff',
+      '--nts-chip-text': '#eeeeee',
+      '--nts-text-gradient': 'linear-gradient(120deg, #111111 0%, #222222 100%)',
+    },
+    dark_vars: passingDarkVars,
+  };
+  __ntsPanel.state.edited = { light: {}, dark: {} };
+  const chipRows = __ntsPanel.auditRowsForMode('light');
+  const solidChipRow = chipRows.find((r) => r.key === '--nts-chip-text');
+  const gradChipRow = chipRows.find((r) => r.key === '--nts-text-gradient' && r.name.includes('chip'));
+  assert.ok(solidChipRow, 'expected solid --nts-chip-text row');
+  assert.equal(solidChipRow.ok, false);
+  assert.equal(solidChipRow.canAutoFix, true);
+  assert.ok(gradChipRow, 'expected separate chip gradient row');
+  assert.equal(gradChipRow.ok, true);
+  assert.equal(gradChipRow.canAutoFix, false);
+  __ntsPanel.fixAllAudit();
+  assert.equal(Object.prototype.hasOwnProperty.call(__ntsPanel.state.edited.light, '--nts-chip-text'), true);
+  const fixedChipRow = __ntsPanel.auditRowsForMode('light').find((r) => r.key === '--nts-chip-text');
+  assert.ok(fixedChipRow && fixedChipRow.ok);
+
+  // Reverse: solid --nts-chip-text passes while --nts-text-gradient fails on chip.
+  __ntsPanel.state.palette = {
+    name: 'ChipGradFailOnly',
+    enabled: true,
+    vars: {
+      '--nts-chat-bg': '#ffffff',
+      '--nts-chip-bg': '#ffffff',
+      '--nts-chip-text': '#111111',
+      '--nts-text-gradient': 'linear-gradient(120deg, #111111 0%, #eeeeee 100%)',
+    },
+    dark_vars: passingDarkVars,
+  };
+  __ntsPanel.state.edited = { light: {}, dark: {} };
+  const chipRevRows = __ntsPanel.auditRowsForMode('light');
+  assert.equal(chipRevRows.find((r) => r.key === '--nts-chip-text').ok, true);
+  const chipRevGrad = chipRevRows.find((r) => r.key === '--nts-text-gradient' && r.name.includes('chip'));
+  assert.ok(chipRevGrad);
+  assert.equal(chipRevGrad.ok, false);
+  assert.equal(chipRevGrad.canAutoFix, false);
+
+  // 6. fixAllAudit solves multi-surface variables (--nts-panel-text on chat + panel glass) jointly.
+  __ntsPanel.state.palette = {
+    name: 'DualSurfacePanelText',
+    enabled: true,
+    vars: {
+      '--nts-chat-bg': '#d8d8d8',
+      '--nts-panel-glass-tint': '#9a9a9a',
+      '--nts-panel-text': '#888888',
+    },
+    dark_vars: passingDarkVars,
+  };
+  __ntsPanel.state.edited = { light: {}, dark: {} };
+  __ntsPanel.fixAllAudit();
+  const afterDual = __ntsPanel.auditRowsForMode('light').filter((r) => r.key === '--nts-panel-text');
+  assert.equal(afterDual.length, 2);
+  assert.equal(afterDual.every((r) => r.ok), true);
+
+  // 7. When nothing can be auto-fixed and both stuck solid + failing gradient exist, toast mentions both.
+  __ntsPanel.state.palette = {
+    name: 'StuckSolidAndGrad',
+    enabled: true,
+    vars: {
+      '--nts-chat-bg': '#000000',
+      '--nts-panel-glass-tint': '#ffffff',
+      '--nts-panel-text': '#808080',
+      '--nts-user-bubble-bg': '#000000',
+      '--nts-user-bubble-text': '#ffffff',
+      '--nts-text-gradient': 'linear-gradient(120deg, #ffffff 0%, #111111 100%)',
+    },
+    dark_vars: passingDarkVars,
+  };
+  __ntsPanel.state.edited = { light: {}, dark: {} };
+  __ntsPanel.fixAllAudit();
+  assert.match(toastNode.textContent, /手动改背景色/);
+  assert.match(toastNode.textContent, /--nts-text-gradient/);
 });
 
 test('applyTargetedBaselinePresetDelta reconciles stale pre-delete and pre-rename sync() without resurrecting presets', async () => {
@@ -1405,6 +1489,7 @@ test('loader refreshes cached material pointer-follow and delay on host light/da
   };
   FakeMutationObserver.prototype.disconnect = function () {};
 
+  let computedStyleCalls = 0;
   const win = {
     innerWidth: 800,
     innerHeight: 400,
@@ -1412,6 +1497,7 @@ test('loader refreshes cached material pointer-follow and delay on host light/da
     document: doc,
     MutationObserver: FakeMutationObserver,
     getComputedStyle(el) {
+      computedStyleCalls += 1;
       const dark = el.getAttribute('data-theme') === 'dark';
       return {
         getPropertyValue(prop) {
@@ -1514,8 +1600,14 @@ test('loader refreshes cached material pointer-follow and delay on host light/da
   assert.equal(scheduledTimers.length, 0);
   assert.equal(inlineProps.has('--nts-mt-mx'), false);
 
+  // Unrelated html class mutations must not trigger extra getComputedStyle reads.
+  const callsAfterApply = computedStyleCalls;
+  docEl.setAttribute('class', 'resizing');
+  assert.equal(computedStyleCalls, callsAfterApply);
+
   // Switch host to dark mode without re-calling apply(): MutationObserver refreshes cached follow & delay.
   docEl.setAttribute('data-theme', 'dark');
+  assert.equal(computedStyleCalls, callsAfterApply + 1);
   win.dispatchEvent({ type: 'pointermove', clientX: 600, clientY: 100 });
   assert.equal(scheduledTimers.length, 1);
   assert.equal(scheduledTimers[0].delay, 25);

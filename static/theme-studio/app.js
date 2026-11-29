@@ -1328,18 +1328,19 @@ function mixToward(c, target, t) {
 }
 
 /**
- * Find a foreground color that just meets the threshold on the given background.
- * Tries both toward black and toward white in 1% steps and picks the smallest change
- * that passes: dark text on light backgrounds usually gets darker, light text on dark
- * backgrounds lighter; when the color is already extreme (pure white on mid blue) it goes
- * the other way (to dark text) — both are valid under WCAG. Returns null if it already
- * passes or there is no solution.
+ * Find a foreground color that meets every { bg, need } constraint simultaneously
+ * with the smallest shift toward black or white in 1% steps.
+ * Returns null if all constraints already pass or no single opaque color satisfies them.
  */
-function contrastFixColor(fg, bg, need) {
-  if (!fg || !bg) return null;
-  var base = colorOver(fg, bg);
+function contrastFixColorMulti(fg, constraints) {
+  if (!fg || !constraints || !constraints.length) return null;
+  var base = colorOver(fg, constraints[0].bg);
   if (!base) return null;
-  if (contrastRatio(base, bg) >= need) return null;
+  var allPass = constraints.every(function (con) {
+    var over = colorOver(fg, con.bg);
+    return !!(over && contrastRatio(over, con.bg) >= con.need);
+  });
+  if (allPass) return null;
   var targets = [
     { color: { r: 0, g: 0, b: 0 }, name: 'dark' },
     { color: { r: 255, g: 255, b: 255 }, name: 'light' }
@@ -1353,16 +1354,38 @@ function contrastFixColor(fg, bg, need) {
       var t = step / 100;
       var raw = mixToward(base, target.color, t);
       var c = { r: Math.round(raw.r), g: Math.round(raw.g), b: Math.round(raw.b), a: 1 };
-      var ratio = contrastRatio(c, bg);
-      if (ratio >= need) {
+      var minRatio = Infinity;
+      var ok = true;
+      for (var i = 0; i < constraints.length; i++) {
+        var ratio = contrastRatio(c, constraints[i].bg);
+        if (ratio < constraints[i].need) {
+          ok = false;
+          break;
+        }
+        if (ratio < minRatio) minRatio = ratio;
+      }
+      if (ok) {
         if (!best || t < best.t) {
-          best = { color: c, ratio: ratio, t: t, toward: target.name };
+          best = { color: c, ratio: minRatio, t: t, toward: target.name };
         }
         return;
       }
     }
   });
   return best;
+}
+
+/**
+ * Find a foreground color that just meets the threshold on the given background.
+ * Tries both toward black and toward white in 1% steps and picks the smallest change
+ * that passes: dark text on light backgrounds usually gets darker, light text on dark
+ * backgrounds lighter; when the color is already extreme (pure white on mid blue) it goes
+ * the other way (to dark text) — both are valid under WCAG. Returns null if it already
+ * passes or there is no solution.
+ */
+function contrastFixColor(fg, bg, need) {
+  if (!fg || !bg) return null;
+  return contrastFixColorMulti(fg, [{ bg: bg, need: need }]);
 }
 
 /** {r,g,b} -> '#rrggbb' (rounded and clamped to 0–255). */
@@ -1452,6 +1475,21 @@ function auditRowsForMode(mode) {
   var bgs = { chat: msgListBg, surface: surface, input: inputBg, glass: glass, ai: aiBg, user: userBg, chip: chipBg, send: sendBg };
   var textGradStops = gradientStops(explicitValueForMode('--nts-text-gradient', mode));
 
+  function worstTextGradientStop(bg) {
+    var worstStop = null;
+    var worstRatio = Infinity;
+    textGradStops.forEach(function (stop) {
+      var comp = colorOver(stop, bg);
+      if (!comp) return;
+      var r = contrastRatio(comp, bg);
+      if (r < worstRatio) {
+        worstRatio = r;
+        worstStop = comp;
+      }
+    });
+    return worstStop ? { fg: worstStop, ratio: worstRatio } : null;
+  }
+
   var out = [];
   READ_PAIRS.forEach(function (pair) {
     var bg = bgs[pair.bg];
@@ -1461,41 +1499,45 @@ function auditRowsForMode(mode) {
     var ratio = fg ? contrastRatio(fg, bg) : 0;
     var key = pair.fg;
     var canAutoFix = true;
-    var usesTextGrad = textGradStops.length > 0 && (pair.bg === 'ai' || pair.bg === 'user' || pair.bg === 'chip');
-    if (usesTextGrad) {
-      var worstStop = null;
-      var worstRatio = Infinity;
-      textGradStops.forEach(function (stop) {
-        var comp = colorOver(stop, bg);
-        if (!comp) return;
-        var r = contrastRatio(comp, bg);
-        if (r < worstRatio) {
-          worstRatio = r;
-          worstStop = comp;
-        }
-      });
-      // When --nts-text-gradient is active, the loader fills message body glyphs with
-      // the gradient instead of the solid text color, so always judge by the worst stop.
-      if (worstStop) {
-        fg = worstStop;
-        ratio = worstRatio;
-        key = '--nts-text-gradient';
-        canAutoFix = false;
-      }
+    var gradResult = textGradStops.length > 0 ? worstTextGradientStop(bg) : null;
+    if (gradResult && (pair.bg === 'ai' || pair.bg === 'user')) {
+      // Message bubble body glyphs are filled with --nts-text-gradient instead of the
+      // solid bubble text color, so judge bubble rows directly by the worst stop.
+      fg = gradResult.fg;
+      ratio = gradResult.ratio;
+      key = '--nts-text-gradient';
+      canAutoFix = false;
     }
-    if (!fg) return;
-    out.push({
-      name: pair.name,
-      key: key,
-      mode: mode,
-      ratio: Math.round(ratio * 100) / 100,
-      need: pair.need,
-      ok: ratio >= pair.need,
-      canAutoFix: canAutoFix,
-      // The two opaque colors used by auto-fix: fg is already composited onto bg, bg is the computed backdrop.
-      fg: fg,
-      bg: bg
-    });
+    if (fg) {
+      out.push({
+        name: pair.name,
+        key: key,
+        mode: mode,
+        ratio: Math.round(ratio * 100) / 100,
+        need: pair.need,
+        ok: ratio >= pair.need,
+        canAutoFix: canAutoFix,
+        // The two opaque colors used by auto-fix: fg is already composited onto bg, bg is the computed backdrop.
+        fg: fg,
+        bg: bg
+      });
+    }
+    if (gradResult && pair.bg === 'chip') {
+      // Visit badges and composer option chips still paint solid --nts-chip-text,
+      // while system message chips can also render --nts-text-gradient; audit both
+      // separately (matching theme_studio/contrast.py).
+      out.push({
+        name: pair.name + ' (' + tsT('core.typeLabel.gradient', '渐变') + ')',
+        key: '--nts-text-gradient',
+        mode: mode,
+        ratio: Math.round(gradResult.ratio * 100) / 100,
+        need: pair.need,
+        ok: gradResult.ratio >= pair.need,
+        canAutoFix: false,
+        fg: gradResult.fg,
+        bg: bg
+      });
+    }
   });
   return out;
 }
@@ -1551,26 +1593,60 @@ function applyAuditFix(row, quiet) {
   return true;
 }
 
+/**
+ * Fix a variable that may participate in multiple audit rows within one mode
+ * (e.g. --nts-panel-text over both chat background and panel glass), picking
+ * one foreground color that satisfies every background simultaneously.
+ */
+function applyAuditFixGroup(rows, mode) {
+  if (!rows || !rows.length) return false;
+  if (rows.length === 1) return applyAuditFix(rows[0], true);
+  var key = rows[0].key;
+  var rawFg = auditParse(key, mode, '') || rows[0].fg;
+  var constraints = rows.map(function (r) {
+    return { bg: r.bg, need: r.need + 0.05 };
+  });
+  var fix = contrastFixColorMulti(rawFg, constraints);
+  if (!fix) return false;
+  if (mode && state.mode !== mode) setMode(mode);
+  var hex = colorToHex(fix.color);
+  if (!hex) return false;
+  markEdited(key, hex);
+  syncRow(key);
+  return true;
+}
+
 /** Fill in fix values for every failed item in both light and dark sets at once (the user still has to click "Apply"). */
 function fixAllAudit() {
   var original = state.mode;
   var fixed = 0;
   var stuck = 0;
-  var skippedGrad = 0;
+  var skippedGradKeys = {};
   ['light', 'dark'].forEach(function (mode) {
-    var badRows = auditRowsForMode(mode).filter(function (r) { return !r.ok; });
-    var fixable = [];
-    badRows.forEach(function (r) {
-      if (r.canAutoFix === false) skippedGrad += 1;
-      else fixable.push(r);
+    var allRows = auditRowsForMode(mode);
+    var rowsByKeyInMode = {};
+    var failedFixableKeys = [];
+    var seenFixableKey = {};
+    allRows.forEach(function (r) {
+      if (r.canAutoFix === false) {
+        if (!r.ok) skippedGradKeys[mode + ':' + r.key] = true;
+        return;
+      }
+      if (!rowsByKeyInMode[r.key]) rowsByKeyInMode[r.key] = [];
+      rowsByKeyInMode[r.key].push(r);
+      if (!r.ok && !seenFixableKey[r.key]) {
+        seenFixableKey[r.key] = true;
+        failedFixableKeys.push(r.key);
+      }
     });
-    if (!fixable.length) return;
+    if (!failedFixableKeys.length) return;
     if (state.mode !== mode) setMode(mode);
-    fixable.forEach(function (r) {
-      if (applyAuditFix(r, true)) fixed += 1;
+    failedFixableKeys.forEach(function (key) {
+      if (applyAuditFixGroup(rowsByKeyInMode[key], mode)) fixed += 1;
       else stuck += 1;
     });
   });
+  var skippedGrad = Object.keys(skippedGradKeys).length;
   if (state.mode !== original) setMode(original);
   renderAudit(true);
   if (!fixed) {
@@ -1578,7 +1654,11 @@ function fixAllAudit() {
       showToast(tsT('core.audit.fixNoneGradient', '不达标项来自文字渐变（--nts-text-gradient），请手动调整渐变色'), 'warn');
       return;
     }
-    showToast(tsT('core.audit.fixNone', '没有能自动修正的项：这组底色和文字太接近，需要手动改背景色'), 'error');
+    var msg = tsT('core.audit.fixNone', '没有能自动修正的项：这组底色和文字太接近，需要手动改背景色');
+    if (skippedGrad) {
+      msg += ' / ' + tsT('core.audit.fixNoneGradient', '不达标项来自文字渐变（--nts-text-gradient），请手动调整渐变色');
+    }
+    showToast(msg, 'error');
     return;
   }
   var unfixed = stuck + skippedGrad;

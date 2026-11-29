@@ -189,7 +189,9 @@
   //          (data-nts-squircle now lists the modes: "l", "d" or "l d").
   //   1.6.55 Refresh cached material pointer-follow/delay values when host
   //          switches light/dark mode (data-theme / class / neko-theme-changed).
-  var SCRIPT_VERSION = '1.6.55';
+  //   1.6.56 Only refresh material pointer cache when data-theme actually changes,
+  //          avoiding extra getComputedStyle calls on unrelated html class toggles.
+  var SCRIPT_VERSION = '1.6.56';
 
   // Allowed colour value shapes. Deliberately conservative: only plain colours, so
   // arbitrary CSS can never be injected into a variable.
@@ -3637,8 +3639,13 @@
     // then switches to dark never sees that hint.
     try {
       if (window.MutationObserver) {
+        var lastObservedTheme = document.documentElement.getAttribute('data-theme');
         var mo = new window.MutationObserver(function () {
-          refreshMaterialPointerCache();
+          var nextTheme = document.documentElement.getAttribute('data-theme');
+          if (nextTheme !== lastObservedTheme) {
+            lastObservedTheme = nextTheme;
+            refreshMaterialPointerCache();
+          }
           if (lastApply) warnIfModeUncovered(lastApply.light, lastApply.dark);
         });
         mo.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme', 'class'] });
