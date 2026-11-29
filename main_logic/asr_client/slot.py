@@ -218,7 +218,18 @@ def normalize_custom_asr_url(raw_url: object) -> str:
         path = "/v1" + _TRANSCRIPTIONS_PATH
     else:
         path = path + _TRANSCRIPTIONS_PATH
-    return urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+    request_url = urllib.parse.urlunsplit((parts.scheme, parts.netloc, path, parts.query, ""))
+    # The request goes out through httpx, whose parser is stricter than
+    # urlsplit() (an out-of-range IPv4 host such as 256.1.1.1 passes the
+    # latter). A URL it cannot build could never be sent, so it is refused
+    # here, at save time, as the page already does.
+    import httpx
+
+    try:
+        httpx.URL(request_url)
+    except httpx.InvalidURL:
+        return ""
+    return request_url
 
 
 def custom_asr_url_for_key(url: str, api_key: str) -> str:

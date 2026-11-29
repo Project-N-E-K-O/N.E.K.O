@@ -1255,12 +1255,16 @@ def test_a_half_filled_draft_with_its_key_saves_again_until_the_url_changes(
     {"asrModelProvider": "custom", "asrModelUrl": "http://lan-box:8081"},
 ])
 def test_valid_asr_slot_is_saved(config_manager, core_config_router, fields):
+    # With the switch on, so the save really goes through the slot check.
     _write_core_config(config_manager, {
         "coreApi": "free", "assistApi": "free", "coreApiKey": "free-access",
+        "enableCustomApi": True,
     })
     result = asyncio.run(core_config_router.update_core_config(_FakeRequest(fields)))
-    assert result["success"] is True
-    assert config_manager.load_json_config("core_config.json", {})["asrModelProvider"] == fields["asrModelProvider"]
+    assert result["success"] is True, result
+    saved = config_manager.load_json_config("core_config.json", {})
+    for field, value in fields.items():
+        assert saved[field] == value, field
 
 
 @pytest.mark.unit
@@ -1410,3 +1414,19 @@ def test_core_switch_still_replaces_an_entry_nothing_else_reads(
     })))
     assert result["success"] is True, result
     assert config_manager.load_json_config("core_config.json", {})["assistApiKeyQwen"] == "sk-core-qwen"
+
+
+@pytest.mark.unit
+def test_a_draft_url_with_surrounding_blanks_keeps_its_key(config_manager, core_config_router):
+    # Stored through the API with blanks around it; the page sends it back
+    # trimmed. That is the same address, so the key stays with it.
+    _write_core_config(config_manager, {
+        **_ASR_FREE_CORE, "enableCustomApi": False,
+        "asrModelProvider": "custom", "asrModelUrl": " lan-box:8081 ", "asrModelApiKey": "draft-key",
+    })
+    result = _save(core_config_router, {
+        "enableCustomApi": False, "asrModelProvider": "custom", "asrModelUrl": "lan-box:8081",
+        "asrModelApiKey": core_config_router.CORE_CONFIG_SECRET_SENTINEL,
+    })
+    assert result["success"] is True, result
+    assert config_manager.load_json_config("core_config.json", {})["asrModelApiKey"] == "draft-key"

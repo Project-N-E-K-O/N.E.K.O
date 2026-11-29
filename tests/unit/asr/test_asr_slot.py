@@ -144,6 +144,9 @@ def core_config(monkeypatch):
         ("http://lan-box:abc", ""),
         ("http://[::1", ""),
         ("http://lan box:8081", ""),
+        # httpx cannot build an out-of-range IPv4 host, so it is refused here.
+        ("http://256.1.1.1:8081", ""),
+        ("http://192.168.1.5:8081", "http://192.168.1.5:8081/v1/audio/transcriptions"),
     ],
 )
 def test_custom_url_accepts_base_or_full_path(raw, expected) -> None:

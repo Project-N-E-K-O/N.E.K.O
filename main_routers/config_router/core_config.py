@@ -921,7 +921,9 @@ async def update_core_config(request: Request):
                 and new_asr_vendor == ASR_SLOT_CUSTOM
                 # An unchanged address keeps the key where it was, even a
                 # half-filled one saved with the master switch off.
-                and asr_candidate.get("asrModelUrl") != core_cfg.get("asrModelUrl")
+                # (compared without surrounding blanks: the page trims what it sends)
+                and str(asr_candidate.get("asrModelUrl") or "").strip()
+                != str(core_cfg.get("asrModelUrl") or "").strip()
                 and not saved_custom_asr_key_may_go_to(
                     core_cfg.get("asrModelUrl"), asr_candidate.get("asrModelUrl"),
                 )
