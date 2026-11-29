@@ -214,3 +214,36 @@ def test_infer_emotion_labels():
     assert indextts_module._infer_emotion("有点委屈，想哭") == "sad"
     assert indextts_module._infer_emotion("哇，竟然是真的") == "surprised"
     assert indextts_module._infer_emotion("早点休息吧") == "neutral"
+
+
+def test_emotion_styles_are_finer_than_one_sad_label():
+    crying = indextts_module._emotion_vector("呜……你是不是不要我了，我真的好想哭……")
+    sad = indextts_module._emotion_vector("对不起，是我不好，你别难过了。")
+    whisper = indextts_module._emotion_vector("嘘，小声点，乖，晚安，睡吧。")
+    assert crying and sad and whisper
+    dims = indextts_module._EMO_DIMS
+    assert crying[dims.index("sad")] > sad[dims.index("sad")]
+    assert whisper[dims.index("calm")] > 0.4
+    assert indextts_module._emotion_vector("今天早点休息吧。") is None
+
+
+def test_emotion_vector_stays_within_safe_limits():
+    texts = ["呜呜呜想哭想哭眼泪……", "太好了！好耶！超开心！", "气死我了！闭嘴！滚！",
+             "好怕好怕，不敢，发抖", "一个人好寂寞，好想你……"]
+    dims = indextts_module._EMO_DIMS
+    for t in texts:
+        vec = indextts_module._emotion_vector(t)
+        assert vec is not None and len(vec) == 8
+        assert sum(vec) <= 0.8 + 1e-6
+        # afraid garbles words on this voice; melancholic above ~0.3 swallows syllables
+        assert vec[dims.index("afraid")] == 0
+        assert vec[dims.index("melancholic")] <= 0.2 + 1e-6
+
+
+def test_breathy_styles_pause_at_commas_without_changing_words():
+    text = "一个人在家好寂寞，好想你，你什么时候回来呀"
+    style, _ = indextts_module._infer_emotion_style(text)
+    shaped = indextts_module._shape_text_for_style(text, style)
+    assert "……" in shaped and "，" not in shaped
+    assert shaped.replace("……", "") == text.replace("，", "")
+    assert indextts_module._shape_text_for_style("你好，我在。", "happy") == "你好，我在。"

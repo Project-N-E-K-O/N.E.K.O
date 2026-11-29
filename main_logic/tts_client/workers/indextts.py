@@ -78,33 +78,105 @@ INDEXTTS_FIRST_SENTENCE_CHARS = 50
 _OUTPUT_RATE = 48000
 _RATE_RE = re.compile(r"rate\s*=\s*(\d+)", re.IGNORECASE)
 
-# 情绪 → 语气：合成前按这句回复文本猜一个情绪标签，让插件按情绪注入语气。
-# 轻量关键词启发式，与 system_router/emotion.py 的降级回退同思路（无 LLM 调用、
-# 微秒级）；只覆盖主情绪，猜不到就 neutral（不注入、走原声）。英文/日文暂不覆盖，
-# 回 neutral，安全不跑偏。
-_EMOTION_HINTS = {
-    "happy": ("开心", "高兴", "快乐", "太棒", "好耶", "哈哈", "嘻嘻", "喜欢", "爱你",
-              "可爱", "太好了", "真开心", "幸福", "兴奋", "棒极了"),
-    "sad": ("难过", "伤心", "悲伤", "不开心", "想哭", "失落", "委屈", "心疼", "遗憾",
-            "失望", "沮丧", "低落", "寂寞", "孤独", "忧郁"),
-    "angry": ("生气", "愤怒", "讨厌", "烦死", "气死", "可恶", "混蛋", "别烦", "闭嘴",
-              "发火", "恼火", "真烦", "受不了"),
-    "surprised": ("哇", "天啊", "竟然", "居然", "没想到", "惊讶", "震惊", "不会吧",
-                  "真的假的", "不可思议", "太神奇"),
+# 情绪 → 语气：合成前按回复文本推一个情绪，直接换算成 IndexTTS 的 8 维情绪向量
+# （happy, angry, sad, afraid, disgusted, melancholic, surprised, calm）。
+# 只用一个标签、固定强度时，「难过」和「想哭」听起来一样，气声、哽咽都出不来。
+# 这里细分出更多语气，并按关键词命中数调强度。实测（同一句难过台词，各合成 2 次）：
+#   不注入：         气声比 0.19  停顿 30%  音色相似 0.88
+#   旧做法 sad=0.7： 气声比 0.22  停顿 46%  音色相似 0.87
+#   想哭配方：       气声比 0.27  停顿 57%  音色相似 0.83
+# 向量总和越大情绪越重、越偏离原声，所以总和封顶 0.8（与上游 webui 的归一化一致）。
+_EMO_DIMS = ("happy", "angry", "sad", "afraid", "disgusted", "melancholic", "surprised", "calm")
+_EMOTION_STYLES = {
+    # 风格: (基础向量, 满强度向量)；强度按命中数在两者之间插值
+    "happy":     ({"happy": 0.45}, {"happy": 0.7, "surprised": 0.1}),
+    "excited":   ({"happy": 0.45, "surprised": 0.15}, {"happy": 0.55, "surprised": 0.25}),
+    "shy":       ({"happy": 0.25, "calm": 0.25}, {"happy": 0.3, "calm": 0.35}),
+    "sad":       ({"sad": 0.45, "melancholic": 0.15}, {"sad": 0.6, "melancholic": 0.2}),
+    "crying":    ({"sad": 0.55, "melancholic": 0.15}, {"sad": 0.65, "melancholic": 0.15}),
+    # 这把声音上 afraid 维度只要约 0.3 就开始念错字（「外面好黑」→「七幼人」），melancholic
+    # 超过约 0.3 会吞字（「好想你」→「呃呃呃」）：afraid 不用，melancholic 压在 0.2，
+    # 用 sad / calm 补足情绪量。
+    "lonely":    ({"sad": 0.35, "melancholic": 0.15, "calm": 0.1}, {"sad": 0.45, "melancholic": 0.2, "calm": 0.1}),
+    "whisper":   ({"calm": 0.45, "melancholic": 0.15}, {"calm": 0.55, "melancholic": 0.2}),
+    "angry":     ({"angry": 0.5}, {"angry": 0.7, "disgusted": 0.1}),
+    "sulky":     ({"angry": 0.25, "sad": 0.25}, {"angry": 0.3, "sad": 0.3, "disgusted": 0.1}),
+    "afraid":    ({"sad": 0.35, "calm": 0.15}, {"sad": 0.45, "calm": 0.15}),
+    "surprised": ({"surprised": 0.55}, {"surprised": 0.7, "happy": 0.1}),
 }
+# 关键词（简繁都收）。顺序有意义：更具体的风格排前面，同分时先命中的赢。
+_EMOTION_HINTS = (
+    ("crying", ("想哭", "要哭", "哭了", "在哭", "哭出来", "呜呜", "嗚嗚", "呜", "嗚", "哽咽",
+                "眼泪", "眼淚", "泪", "淚", "不要我了", "别丢下", "別丟下", "抽泣")),
+    ("whisper", ("嘘", "噓", "小声", "小聲", "悄悄", "轻轻", "輕輕", "晚安", "睡吧", "乖",
+                 "别吵", "別吵", "偷偷", "耳边", "耳邊")),
+    ("lonely", ("寂寞", "孤单", "孤單", "孤独", "孤獨", "好想你", "想你了", "一个人", "一個人",
+                "没人", "沒人", "空荡荡", "空蕩蕩")),
+    ("sulky", ("哼", "才不", "不理你", "坏蛋", "壞蛋", "笨蛋", "讨厌啦", "討厭啦", "人家")),
+    ("shy", ("害羞", "脸红", "臉紅", "不好意思", "羞", "讨厌啦", "嘿嘿", "那个……", "其实")),
+    ("excited", ("太好了", "好耶", "太棒", "耶", "超开心", "超開心", "兴奋", "興奮", "激动", "激動")),
+    ("sad", ("难过", "難過", "伤心", "傷心", "委屈", "心疼", "失落", "失望", "沮丧", "沮喪",
+             "低落", "遗憾", "遺憾", "对不起", "對不起", "舍不得", "捨不得", "心里难受", "心裡難受")),
+    ("afraid", ("害怕", "好怕", "怕怕", "吓死", "嚇死", "恐怖", "不敢", "发抖", "發抖")),
+    ("angry", ("生气", "生氣", "气死", "氣死", "愤怒", "憤怒", "烦死", "煩死", "可恶", "可惡",
+               "闭嘴", "閉嘴", "受不了", "滚", "滾")),
+    ("surprised", ("哇", "天啊", "竟然", "居然", "没想到", "沒想到", "不会吧", "不會吧",
+                   "真的假的", "诶？", "欸？")),
+    ("happy", ("开心", "開心", "高兴", "高興", "快乐", "快樂", "哈哈", "嘻嘻", "喜欢", "喜歡",
+               "爱你", "愛你", "可爱", "可愛", "幸福", "好棒")),
+)
+_EMO_SUM_CAP = 0.8
+
+
+def _infer_emotion_style(text: str) -> tuple[str, int]:
+    """按关键词猜语气风格，返回 (风格, 命中数)；猜不到返回 ("neutral", 0)。"""
+    t = text or ""
+    best, best_score = "neutral", 0
+    for style, words in _EMOTION_HINTS:
+        score = sum(t.count(w) for w in words)
+        if score > best_score:
+            best, best_score = style, score
+    return best, best_score
+
+
+def _emotion_vector(text: str) -> list[float] | None:
+    """回复文本 → 8 维情绪向量；中性返回 None（不注入，走原声）。"""
+    style, hits = _infer_emotion_style(text)
+    if style == "neutral":
+        return None
+    base, full = _EMOTION_STYLES[style]
+    # 命中 1 次用基础强度，3 次及以上用满强度；句子里有省略号/感叹号叠加一点
+    k = min(1.0, (hits - 1) / 2)
+    if style in ("crying", "sad", "lonely", "whisper") and ("……" in text or "..." in text):
+        k = min(1.0, k + 0.35)
+    if style in ("excited", "angry", "surprised") and ("！" in text or "!" in text):
+        k = min(1.0, k + 0.35)
+    vec = [base.get(d, 0.0) * (1 - k) + full.get(d, 0.0) * k for d in _EMO_DIMS]
+    total = sum(vec)
+    if total > _EMO_SUM_CAP:
+        vec = [v * _EMO_SUM_CAP / total for v in vec]
+    return [round(v, 4) for v in vec]
 
 
 def _infer_emotion(text: str) -> str:
-    """按文本关键词猜一个情绪标签（happy/sad/angry/surprised/neutral）。"""
-    t = text or ""
-    if not t:
-        return "neutral"
-    best, best_score = "neutral", 0
-    for label, words in _EMOTION_HINTS.items():
-        score = sum(t.count(w) for w in words)
-        if score > best_score:
-            best, best_score = label, score
-    return best
+    """兼容旧接口：返回粗粒度标签（happy/sad/angry/surprised/neutral）。"""
+    style, _ = _infer_emotion_style(text)
+    return {
+        "excited": "happy", "shy": "happy", "crying": "sad", "lonely": "sad",
+        "whisper": "neutral", "sulky": "angry", "afraid": "sad",
+    }.get(style, style)
+
+
+# 哭腔/气声这类语气，靠停顿换气才出得来：把逗号换成省略号，让模型在这里停一下、带出气息。
+# 只动标点，不改字。
+_BREATHY_STYLES = ("crying", "lonely", "whisper")
+
+
+def _shape_text_for_style(text: str, style: str) -> str:
+    if style not in _BREATHY_STYLES:
+        return text
+    shaped = re.sub(r"[，,](?!…)", "……", text)
+    return shaped
 
 
 def _env_chars(name: str, default: int) -> int:
@@ -167,17 +239,19 @@ def indextts_tts_worker(
         client = httpx.AsyncClient(timeout=httpx.Timeout(120.0, connect=5.0), trust_env=False)
 
         async def synthesize(text: str, speech_id: str) -> None:
+            style, _ = _infer_emotion_style(text)
             payload = {
                 "model": effective_model,
-                "input": text.strip(),
+                "input": _shape_text_for_style(text.strip(), style),
                 "voice": effective_voice,
                 "response_format": "pcm",
             }
-            # 情绪 → 语气：让插件按这句回复的情绪注入语气（插件侧按标签映射成
-            # 8 维情绪向量；不支持/neutral 时插件忽略、走原声）。
-            emotion = _infer_emotion(text)
-            if emotion != "neutral":
-                payload["emotion"] = emotion
+            # 情绪 → 语气：直接传 8 维情绪向量（插件优先用 emo_vector，其次 emotion 标签；
+            # 旧版插件不认 emo_vector 时仍能按 emotion 标签粗略注入）。中性不注入、走原声。
+            vec = _emotion_vector(text)
+            if vec is not None:
+                payload["emo_vector"] = vec
+                payload["emotion"] = _infer_emotion(text)
             async with client.stream("POST", speech_url, json=payload, headers=headers) as response:
                 if response.status_code != 200:
                     await response.aread()
