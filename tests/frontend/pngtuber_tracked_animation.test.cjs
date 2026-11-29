@@ -703,7 +703,7 @@ test('pointer release keeps legacy restoration and dedicated tracked drag comple
         m.saveOrStageCurrentConfig=async()=>{saved++};
         m._dragState={pointerId:7,moved:tracked};
         await m.endDrag({...avatarClickEvent(),pointerId:7});
-        assert.equal(restored,1);assert.deepEqual(restarts,[0]);
+        assert.equal(restored,tracked?0:1);assert.deepEqual(restarts,tracked?[]:[0]);
         assert.equal(saved,tracked?1:0);
         assert.equal(m._suppressNextClick,tracked);
     }
@@ -3210,5 +3210,25 @@ test('emotion-priority speech respects active looping emotion at track zero',asy
  m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';m.layeredMetadata.tracked_animations[0].playback='loop';
  m.layeredStateIndex=1;m.initializeTrackedPlayback(m.layeredMetadata,'/meta.json');m.setEmotion('happy',{durationMs:0});await flushReviewed();
  assert.equal(m.emotionIsActive(),true);assert.equal(m.layeredEmotionHeld(),true);m.isSpeaking=true;m.syncLayeredSpeechSlot();await flushReviewed();assert.equal(m.layeredStateIndex,0);
- m.clearEmotion();await flushReviewed();assert.equal(m.layeredEmotionHeld(),false);m.syncLayeredSpeechSlot();await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ m.clearEmotion();await flushReviewed();assert.equal(m.layeredEmotionHeld(),false);assert.equal(m.layeredStateIndex,4);
+});
+
+for(const succeeds of [true,false])test(`initial idle recovery survives failed replacement but ends on successful replacement (${succeeds})`,async t=>{
+ const f=await pendingInitialEntryFixture(),m=f.manager;t.after(()=>m.clearLayeredTimers());let resolve,reject;
+ m.prepareReviewedEntry=()=>new Promise((a,b)=>{resolve=a;reject=b});m.requestReviewedState(2,{force:true,emotion:'happy'});
+ f.fail();assert.equal(await f.loading,true);assert.ok(m._reviewedRecovery);
+ if(succeeds)resolve([{image:{}}]);else reject(Error('replacement unavailable'));await flushReviewed();
+ if(succeeds){assert.equal(m.layeredStateIndex,2);assert.equal(m._reviewedRecovery,null);f.advance(2300);m.reviewedPlaybackTick(2300);await flushReviewed();assert.equal(m.layeredStateIndex,2);}
+ else assert.ok(m._reviewedRecovery);
+});
+for(const lifecycle of ['active','pause','hide'])test(`clearing emotion hands ongoing speech to talking and restores idle home (${lifecycle})`,async t=>{
+ const f=realReviewedFixture({fakeTimers:true}),m=f.manager;t.after(()=>m.clearLayeredTimers());delete m.syncLayeredSpeechSlot;
+ m.config.state_priority='emotion';m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.tracked_animations[2].playback='loop';
+ m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.container={classList:{add(){},remove(){},contains(){return false}},style:{display:'block'}};m.attachLayeredHotkeys=m.attachLayeredPlayEvent=m.attachLayeredPointerTracking=()=>{};
+ m.setEmotion('happy',{durationMs:0});await flushReviewed();m.isSpeaking=true;m.syncLayeredSpeechSlot();assert.equal(m.layeredSlotStack().length,0);
+ if(lifecycle==='pause')m.pauseRendering();if(lifecycle==='hide'){m.hide();m.isSpeaking=true;}m.clearEmotion();
+ if(lifecycle==='pause')m.resumeRendering();if(lifecycle==='hide')m.show();await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ assert.equal(m.layeredSlotHomeIndex,0);assert.equal(m._reviewedSlotHomePolicy,null);
+ m.isSpeaking=false;m.syncLayeredSpeechSlot();await flushReviewed();assert.equal(m.layeredStateIndex,0);
 });

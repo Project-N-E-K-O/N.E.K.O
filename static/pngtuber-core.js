@@ -1673,6 +1673,8 @@
                 }
                 // Validate before changing the visible state or publishing its event.
                 this.validateTrackedAnimation(data);
+                // Initial-entry failure may schedule recovery while this request decodes.
+                this._reviewedRecovery = null;
                 const canvas = this.canvasElement;
                 if (canvas) {
                     const snapshot = document.createElement('canvas');
@@ -4737,8 +4739,7 @@
             this.setModelDraggingState(false);
             // Pointer capture starts on every press, even a stationary click.
             // Without a drag performance there is nothing to restore or rewind.
-            const hasDragPerformance = this.layeredSlotStateIndex('drag') !== null
-                || this.layeredTransientSlots?.some(slot => slot.kind === 'drag');
+            const hasDragPerformance = this.layeredTransientSlots?.some(slot => slot.kind === 'drag');
             if (!this._trackedPlayback || (state.moved && hasDragPerformance)) {
                 this.restoreStateImage();
                 this.restartLayeredAnimationLoop();
@@ -5517,7 +5518,7 @@
             if (!this._reviewedClearEmotionMetadata || this._renderingPaused || this._reviewedHidden) return;
             const current = this._reviewedClearEmotionMetadata === this.layeredMetadata;
             this._reviewedClearEmotionMetadata = null;
-            if (current && this.hasReviewedActions()) this.requestReviewedState(0, { source: 'emotion-clear', returnToIdle: true });
+            if (current && this.hasReviewedActions()) this.clearEmotion();
         }
 
         clearEmotion(options = {}) {
@@ -5526,13 +5527,16 @@
                 this.currentEmotion = null; this.activeLayeredEmotionIndex = null; this.clearPendingEmotion();
                 this._reviewedSlotHomePolicy = null;
                 if (options.render !== false) {
-                    if (this.isSpeaking && this.layeredSlotStack().at(-1)?.kind === 'talking') {
-                        this.layeredSlotHomeIndex = this.reviewedChooseIdle();
-                        return true;
-                    }
                     if (this._renderingPaused || this._reviewedHidden) {
                         this._reviewedClearEmotionMetadata = this.layeredMetadata;
                         return true;
+                    }
+                    if (this.isSpeaking) {
+                        const idle = this.reviewedChooseIdle();
+                        const speech = this.syncLayeredSpeechSlot();
+                        this.layeredSlotHomeIndex = idle;
+                        this._reviewedSlotHomePolicy = null;
+                        if (speech) return true;
                     }
                     return this.requestReviewedState(0, { source: 'emotion-clear', returnToIdle: true });
                 }
