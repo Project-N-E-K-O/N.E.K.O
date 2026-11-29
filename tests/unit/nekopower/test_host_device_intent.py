@@ -395,3 +395,23 @@ async def test_dsh_accept_device_inputs_preserves_headless_track_when_headless_o
     DshRuntime._accept_device_inputs(session_both, [open_headless, follow_click], None)
     assert session_both.device_intents == {HEADLESS: 2}
     assert session_both.device_browser_track == HEADLESS
+
+
+def test_code_task_non_action_cue_preserves_active_browser_track():
+    from nekopower.device_intent import classify_device_intent_with_track
+    from nekopower.host.capabilities import BUILTIN_GROUP_HEADLESS_BROWSER as HEADLESS
+
+    assert classify_device_intent_with_track(
+        "Implement headless mode in config", browser_context=True, browser_track=BROWSER
+    ) == ((), True, BROWSER)
+    assert classify_device_intent_with_track(
+        "Refactor Chrome helper in app.py", browser_context=True, browser_track=HEADLESS
+    ) == ((), True, HEADLESS)
+    assert classify_device_intent_with_track(
+        "Implement headless mode in config, then click Continue",
+        browser_context=True,
+        browser_track=BROWSER,
+    ) == ((BROWSER,), True, BROWSER)
+    assert classify_device_intent_with_track(
+        "Open the headless browser", browser_context=True, browser_track=BROWSER
+    ) == ((HEADLESS,), True, HEADLESS)

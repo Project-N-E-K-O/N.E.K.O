@@ -287,10 +287,11 @@ def classify_device_intent_with_track(
         if desktop_target or desktop_action or (not web_target and screenshot) or switches_away:
             web_context = False
             preferred_track = None
-        if headless_cue:
-            preferred_track = BUILTIN_GROUP_HEADLESS_BROWSER
-        elif visible_browser_cue:
-            preferred_track = BUILTIN_GROUP_BROWSER
+        if browser or not code:
+            if headless_cue:
+                preferred_track = BUILTIN_GROUP_HEADLESS_BROWSER
+            elif visible_browser_cue:
+                preferred_track = BUILTIN_GROUP_BROWSER
         web_context = web_context or explicit_web or browser
         if click and web_context and not desktop_target and not file_object and not code:
             browser = True
@@ -308,7 +309,7 @@ def classify_device_intent_with_track(
             preferred_track = clause_track
             next_track = clause_track
             next_browser_context = True
-        elif headless_cue or visible_browser_cue:
+        elif (headless_cue or visible_browser_cue) and not code:
             next_track = preferred_track
         # An ambiguous web object can fall back to discovery. Do not turn a
         # page click or screenshot into input or capture on the real desktop.

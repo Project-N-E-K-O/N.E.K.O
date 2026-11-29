@@ -1840,6 +1840,88 @@ async def test_overtaken_browser_disable_does_not_clobber_newer_concurrent_enabl
     agent_runtime_intent.reset_cache_for_testing()
 
 
+async def test_gate_fail_preserves_explicit_false_browser_disable_and_persists_intent(
+    modules, search, browser, scheduled, monkeypatch
+):
+    from app import agent_runtime_intent
+
+    saved_intent: dict[str, bool] = {"browser_use_enabled": True}
+    monkeypatch.setattr(agent_runtime_intent, "_load_from_disk", lambda: dict(saved_intent))
+    monkeypatch.setattr(agent_runtime_intent, "_save_to_disk", lambda data: saved_intent.update(data))
+    agent_runtime_intent.reset_cache_for_testing()
+    monkeypatch.setattr(
+        api_routes,
+        "_check_agent_api_gate",
+        lambda: {"ready": False, "reasons": ["AGENT_ENDPOINT_NOT_CONFIGURED"]},
+    )
+    modules.agent_flags["browser_use_enabled"] = True
+
+    res = await api_routes.set_agent_flags(
+        {"headless_browser_enabled": True, "browser_use_enabled": False}
+    )
+    await asyncio.gather(*scheduled)
+
+    assert res["agent_flags"]["headless_browser_enabled"] is False
+    assert res["agent_flags"]["browser_use_enabled"] is False
+    assert browser.closes == 1
+    assert agent_runtime_intent.load_intent()["browser_use_enabled"] is False
+    assert "headless_browser_enabled" not in agent_runtime_intent.load_intent()
+    agent_runtime_intent.reset_cache_for_testing()
+
+
+async def test_overtaken_user_plugin_disable_does_not_clobber_newer_concurrent_enable(
+    modules, search, browser, monkeypatch
+):
+    from app import agent_runtime_intent
+
+    first_check_entered = asyncio.Event()
+    release_first_check = asyncio.Event()
+    saved_intent: dict[str, bool] = {}
+
+    monkeypatch.setattr(agent_runtime_intent, "_load_from_disk", lambda: dict(saved_intent))
+    monkeypatch.setattr(agent_runtime_intent, "_save_to_disk", lambda data: saved_intent.update(data))
+    agent_runtime_intent.reset_cache_for_testing()
+
+    real_to_thread = asyncio.to_thread
+    first_call = True
+
+    async def gated_to_thread(fn, *args, **kwargs):
+        nonlocal first_call
+        if fn is capabilities._browser_availability and first_call:
+            first_call = False
+            first_check_entered.set()
+            await release_first_check.wait()
+        return await real_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr(api_routes.asyncio, "to_thread", gated_to_thread)
+    monkeypatch.setattr(api_routes, "_ensure_plugin_lifecycle_started", lambda *_args, **_kw: _coro_return(True))
+    monkeypatch.setattr(api_routes, "_ensure_plugin_lifecycle_stopped", lambda *_args, **_kw: _coro_return(None))
+    modules.agent_flags["user_plugin_enabled"] = True
+
+    req1 = asyncio.ensure_future(
+        api_routes.set_agent_flags(
+            {"headless_browser_enabled": True, "user_plugin_enabled": False}
+        )
+    )
+    await first_check_entered.wait()
+
+    # Newer request re-enables user_plugin while req1 awaits headless browser availability.
+    req2 = await api_routes.set_agent_flags({"user_plugin_enabled": True})
+    assert req2["agent_flags"]["user_plugin_enabled"] is True
+    newer_task = modules.user_plugin_enable_task
+    assert newer_task is not None
+
+    release_first_check.set()
+    await req1
+    if modules._persistent_tasks:
+        await asyncio.gather(*list(modules._persistent_tasks))
+
+    assert modules.agent_flags["user_plugin_enabled"] is True
+    assert modules.user_plugin_enable_task is newer_task
+    assert agent_runtime_intent.load_intent()["user_plugin_enabled"] is True
+    agent_runtime_intent.reset_cache_for_testing()
+
+
 async def _coro_append(target: list[int]) -> None:
     target.append(1)
 

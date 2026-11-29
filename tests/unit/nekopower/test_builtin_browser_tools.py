@@ -2097,22 +2097,22 @@ async def test_new_call_waits_for_idle_fallback_kill_and_does_not_cancel_cleanup
             headless_tools.call("headless_navigate_page", {"url": ORDER}), 10.0
         )
         assert first.success, first.text
-        monkeypatch.setattr(session, "close", _slow_session_close)
-        monkeypatch.setattr(session, "kill", _blocking_kill)
+        with monkeypatch.context() as session_patch:
+            session_patch.setattr(session, "close", _slow_session_close)
+            session_patch.setattr(session, "kill", _blocking_kill)
 
-        await asyncio.wait_for(asyncio.to_thread(kill_started.wait, 5.0), 6.0)
-        idle_task = headless_tools._idle_close_task
-        assert idle_task is not None
+            await asyncio.wait_for(asyncio.to_thread(kill_started.wait, 5.0), 6.0)
+            idle_task = headless_tools._idle_close_task
+            assert idle_task is not None
 
-        # A new call arriving mid-kill must wait for _closing to clear and never cancel cleanup.
-        next_call = asyncio.ensure_future(
-            headless_tools.call("headless_navigate_page", {"url": TERMS})
-        )
-        await asyncio.sleep(0.05)
-        assert not next_call.done()
-        assert not idle_task.done() and not idle_task.cancelled()
+            # A new call arriving mid-kill must wait for _closing to clear and never cancel cleanup.
+            next_call = asyncio.ensure_future(
+                headless_tools.call("headless_navigate_page", {"url": TERMS})
+            )
+            await asyncio.sleep(0.05)
+            assert not next_call.done()
+            assert not idle_task.done() and not idle_task.cancelled()
 
-        monkeypatch.undo()
         release_kill.set()
         await asyncio.wait_for(asyncio.shield(idle_task), 5.0)
         outcome = await asyncio.wait_for(next_call, 10.0)

@@ -313,6 +313,24 @@ async def _apply_browser_flag(
     return lifecycle_seq
 
 
+def _demote_unready_browser_flag(
+    flag_key: str,
+    capability_key: str,
+    seq_attr: str,
+    bumped: bool,
+    old_enabled: bool,
+    lifecycle_seq: int,
+    reason: str,
+) -> tuple[int, str, None]:
+    """Turn off an LLM-coupled browser sub-switch when the agent API gate is not ready."""
+    if not bumped and old_enabled:
+        lifecycle_seq = getattr(Modules, seq_attr) + 1
+        setattr(Modules, seq_attr, lifecycle_seq)
+    _put_switch_off(flag_key)
+    _set_capability(capability_key, False, reason)
+    return lifecycle_seq, reason, None
+
+
 @app.post("/agent/flags")
 async def set_agent_flags(payload: Dict[str, Any]):
     lanlan_name = (payload or {}).get("lanlan_name")
@@ -389,28 +407,34 @@ async def set_agent_flags(payload: Dict[str, Any]):
     # nullifying them, then fall through to the per-flag handling so uf still
     # processes normally.
     if gate.get("ready") is not True and any(x is True for x in (cf, bf, hf)):
-        if not bumped_bf and old_flags.get("browser_use_enabled", False):
-            Modules.browser_use_lifecycle_seq += 1
-            browser_use_lifecycle_seq = Modules.browser_use_lifecycle_seq
-        if not bumped_hf and old_flags.get("headless_browser_enabled", False):
-            Modules.headless_browser_lifecycle_seq += 1
-            headless_browser_lifecycle_seq = Modules.headless_browser_lifecycle_seq
-        if not bumped_cf:
-            Modules.computer_use_switch_seq += 1
-            computer_use_switch_seq = Modules.computer_use_switch_seq
-        _put_switch_off("computer_use_enabled")
-        _put_switch_off("browser_use_enabled")
-        _put_switch_off("headless_browser_enabled")
-        first_reason = (gate.get('reasons') or ['AGENT_ENDPOINT_NOT_CONFIGURED'])[0]
-        browser_use_close_reason = first_reason
-        headless_browser_close_reason = first_reason
-        _set_capability("computer_use", False, first_reason)
-        _set_capability("browser_use", False, first_reason)
-        _set_capability("headless_browser", False, first_reason)
-        # Swallow these requests so the per-flag handlers below don't re-toggle
-        # them ON; ``uf`` is intentionally left alone so user_plugin processing
-        # proceeds.
-        cf = bf = hf = None
+        first_reason = (gate.get("reasons") or ["AGENT_ENDPOINT_NOT_CONFIGURED"])[0]
+        if cf is not False:
+            if not bumped_cf:
+                Modules.computer_use_switch_seq += 1
+                computer_use_switch_seq = Modules.computer_use_switch_seq
+            _put_switch_off("computer_use_enabled")
+            _set_capability("computer_use", False, first_reason)
+            cf = None
+        if bf is not False:
+            browser_use_lifecycle_seq, browser_use_close_reason, bf = _demote_unready_browser_flag(
+                "browser_use_enabled",
+                "browser_use",
+                "browser_use_lifecycle_seq",
+                bumped_bf,
+                old_flags.get("browser_use_enabled", False),
+                browser_use_lifecycle_seq,
+                first_reason,
+            )
+        if hf is not False:
+            headless_browser_lifecycle_seq, headless_browser_close_reason, hf = _demote_unready_browser_flag(
+                "headless_browser_enabled",
+                "headless_browser",
+                "headless_browser_lifecycle_seq",
+                bumped_hf,
+                old_flags.get("headless_browser_enabled", False),
+                headless_browser_lifecycle_seq,
+                first_reason,
+            )
 
     prev_up = Modules.agent_flags.get("user_plugin_enabled", False)
 
@@ -494,7 +518,9 @@ async def set_agent_flags(payload: Dict[str, Any]):
     )
 
     if isinstance(uf, bool):
-        if uf and not _approval_stands():
+        if Modules.user_plugin_lifecycle_seq != user_plugin_lifecycle_seq:
+            logger.info("[Agent] UserPlugin toggle request overtaken by a later one; left as it is")
+        elif uf and not _approval_stands():
             logger.info("[Agent] UserPlugin enable skipped: the approval no longer stands")
         elif uf:  # Attempting to enable UserPlugin — non-blocking (like CUA)
             if conditional_uf:
