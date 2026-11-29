@@ -461,6 +461,9 @@
         }
 
         function selectPoint(point) {
+            hoveredUid = null;
+            tooltip.hidden = true;
+            canvas.style.cursor = 'grab';
             selectedUid = point ? point.uid : null;
             renderDetail(point);
             if (point) focusCameraOn(point);
@@ -552,11 +555,7 @@
             dragMoved = false;
             if (!wasDrag) {
                 const hit = hitTest(ev.clientX, ev.clientY);
-                if (hit) {
-                    hoveredUid = null;
-                    tooltip.hidden = true;
-                    selectPoint(hit);
-                }
+                if (hit) selectPoint(hit);
             }
         });
 
@@ -583,8 +582,10 @@
             draw();
         });
 
-        renderDetail(selectedUid ? pointByUid[selectedUid] : null, previousView);
-        window.requestAnimationFrame(draw);
+        const selectedPoint = pointByUid[selectedUid] || null;
+        renderDetail(selectedPoint, previousView);
+        if (previousView?.resumeFocus) focusCameraOn(selectedPoint);
+        else window.requestAnimationFrame(draw);
 
         let ro = null;
         if (typeof ResizeObserver !== 'undefined') {
@@ -595,6 +596,7 @@
         themeObserver.observe(document.documentElement, { attributes: true, attributeFilter: ['data-theme'] });
 
         return function unmount() {
+            const resumeFocus = cameraFrame !== null;
             stopCameraAnimation();
             themeObserver.disconnect();
             if (ro) {
@@ -602,7 +604,7 @@
                 ro = null;
             }
             return {
-                selectedUid, scale, offsetX, offsetY,
+                selectedUid, scale, offsetX, offsetY, resumeFocus,
                 lineageOpen: Boolean(closeLineage),
                 focusLineage: Boolean(closeLineage && detail.contains(document.activeElement)),
             };

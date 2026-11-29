@@ -3254,7 +3254,7 @@
             const first = focusable[0];
             const last = focusable[focusable.length - 1];
             const active = document.activeElement;
-            if (!panel.contains(active) || active === panel) {
+            if (!panel.contains(active) || active === panel || (event.shiftKey && !focusable.includes(active))) {
                 event.preventDefault();
                 (event.shiftKey ? last : first).focus();
             } else if (event.shiftKey && active === first) {

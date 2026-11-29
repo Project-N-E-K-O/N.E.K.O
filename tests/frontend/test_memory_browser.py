@@ -7531,6 +7531,7 @@ def test_memory_browser_star_map_renders_clusters_and_manual_name_refresh(
 ):
     """Imprint tab renders the interactive star map and refreshes cluster names on click."""
     _install_ready_memory_browser_routes(mock_page, seed_memory_file)
+    mock_page.emulate_media(reduced_motion="reduce")
     label_calls: list[dict] = []
 
     def handle_label_clusters(route):
@@ -7661,7 +7662,12 @@ def test_memory_browser_star_map_centers_and_zooms_in_on_clicked_star(
     assert any(1.01 < zoom < 1.79 for zoom in zoom_levels) == (reduced_motion == "no-preference")
 
     legend = mock_page.locator(".starmap-legend-pill")
-    legend.first.click()
+    canvas.hover(position={"x": center[0], "y": center[1]})
+    tooltip = mock_page.locator(".starmap-tooltip")
+    expect(tooltip).to_contain_text("每周五晚上一起看电影")
+    expect(tooltip).to_be_visible()
+    legend.first.press("Enter")
+    expect(tooltip).to_be_hidden()
     mock_page.wait_for_function(
         "x => Math.abs(window.starMapFrames.at(-1)[0][0] - x) < 0.5", arg=center[0],
     )
@@ -7672,6 +7678,37 @@ def test_memory_browser_star_map_centers_and_zooms_in_on_clicked_star(
 
     mock_page.get_by_role("button", name="重置视角").click()
     assert mock_page.evaluate("window.starMapFrames.at(-1)") == initial
+
+    mock_page.route("**/api/memory/export/**", lambda route: route.fulfill(status=500, json={}))
+    export = mock_page.locator("#memory-export-keepsake-btn")
+    with mock_page.expect_response("**/api/memory/export/**"):
+        mock_page.evaluate("""() => {
+            document.querySelector('.starmap-legend-pill').click();
+            document.querySelector('#memory-export-keepsake-btn').click();
+        }""")
+    expect(export).to_be_enabled()
+    mock_page.wait_for_function("""([centerX, separation]) => {
+        const [first, second] = window.starMapFrames.at(-1);
+        return Math.abs(first[0] - centerX) < 0.5
+            && Math.abs((second[0] - first[0]) / separation - 1.8) < 1e-7;
+    }""", arg=[center[0], initial_separation], timeout=5_000)
+
+    mock_page.get_by_role("button", name="重置视角").click()
+    canvas.hover(position={"x": center[0], "y": center[1]})
+    mock_page.mouse.wheel(0, -100)
+    mock_page.wait_for_function("""(separation) => {
+        const [first, second] = window.starMapFrames.at(-1);
+        return Math.abs((second[0] - first[0]) / separation - 1.15) < 1e-7;
+    }""", arg=initial_separation)
+    zoomed = mock_page.evaluate("window.starMapFrames.at(-1)")
+    with mock_page.expect_response("**/api/memory/export/**"):
+        export.click()
+    expect(export).to_be_enabled()
+    mock_page.wait_for_function("""() => {
+        const canvas = document.querySelector('.starmap-canvas');
+        return Boolean(canvas.style.width);
+    }""")
+    assert mock_page.evaluate("window.starMapFrames.at(-1)") == zoomed
 
 
 @pytest.mark.frontend
@@ -8004,9 +8041,14 @@ def test_memory_browser_vault_deletes_manual_and_automatic_backups_individually(
     manual.get_by_role("button", name="重试", exact=True).press("Enter")
     expect(manual).to_have_count(0)
     expect(mock_page.locator("#memory-profile-vault-title")).to_be_focused()
-    expect(automatic.get_by_role("button", name="删除", exact=True)).to_be_enabled()
+    automatic_delete = automatic.get_by_role("button", name="删除", exact=True)
+    expect(automatic_delete).to_be_enabled()
+    mock_page.keyboard.press("Shift+Tab")
+    expect(automatic_delete).to_be_focused()
+    mock_page.keyboard.press("Tab")
+    expect(mock_page.locator("#memory-profile-vault-panel [data-memory-panel-close]")).to_be_focused()
 
-    automatic.get_by_role("button", name="删除", exact=True).click()
+    automatic_delete.click()
     automatic.get_by_role("button", name="确认删除").click()
     expect(automatic).to_contain_text("这条备份正在用于恢复")
     automatic.get_by_role("button", name="删除", exact=True).click()
