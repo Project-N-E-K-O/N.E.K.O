@@ -778,6 +778,56 @@
     // Backward compat
     window.addScreenshotToList = mod.addScreenshotToList;
 
+    /**
+     * Persist a captured screenshot to the local Pictures folder.
+     * Failures are non-fatal: the screenshot stays in the pending list.
+     * @param {string} dataUrl
+     * @returns {Promise<boolean>}
+     */
+    mod.saveScreenshotToDisk = function saveScreenshotToDisk(dataUrl) {
+        if (!dataUrl || typeof dataUrl !== 'string') return Promise.resolve(false);
+        return fetch('/api/screenshot/save', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ data: dataUrl })
+        }).then(function (response) {
+            return response.json().catch(function () { return null; }).then(function (parsed) {
+                if (response.ok && parsed && parsed.success) {
+                    var saved = window.t
+                        ? window.t('app.screenshotSaved', { path: parsed.path || '' })
+                        : ('Screenshot saved: ' + (parsed.path || ''));
+                    var hint = window.t
+                        ? window.t('app.screenshotDeleteHint')
+                        : 'The image will be deleted in 7 days';
+                    if (typeof window.showStatusToast === 'function') {
+                        window.showStatusToast(hint ? saved + ', ' + hint : saved, 6000);
+                    }
+                    return true;
+                }
+                var reason = (parsed && (parsed.error || parsed.detail)) || ('HTTP ' + response.status);
+                if (typeof window.showStatusToast === 'function') {
+                    window.showStatusToast(
+                        window.t ? window.t('app.screenshotSaveFailed', { error: reason })
+                            : ('Screenshot save failed: ' + reason),
+                        5000
+                    );
+                }
+                return false;
+            });
+        }).catch(function (error) {
+            console.warn('[screenshot] failed to save locally', error);
+            if (typeof window.showStatusToast === 'function') {
+                window.showStatusToast(
+                    window.t
+                        ? window.t('app.screenshotSaveFailed', { error: error && error.message ? error.message : String(error) })
+                        : 'Screenshot save failed',
+                    5000
+                );
+            }
+            return false;
+        });
+    };
+
     // 按钮截图与多窗口/F4 代理回传共用同一条入列路径，保证都在裁剪完成后才压缩，
     // 也避免独立 Chat 把全分辨率 data URL 长期留在附件列表中。
     mod.enqueueCapturedScreenshotResult = async function enqueueCapturedScreenshotResult(result) {
@@ -785,6 +835,7 @@
         var avatarPos = result.dataUrl === result.originalDataUrl ? result.avatarPos : null;
         var compactDataUrl = await mod.compressScreenshotDataUrlTo720p(result.dataUrl);
         mod.addScreenshotToList(compactDataUrl, avatarPos, { source: 'screenshot' });
+        void mod.saveScreenshotToDisk(result.dataUrl);
         if (typeof window.showStatusToast === 'function') {
             window.showStatusToast(
                 window.t ? window.t('app.screenshotAdded') : '\u622A\u56FE\u5DF2\u6DFB\u52A0\uFF0C\u70B9\u51FB\u53D1\u9001\u4E00\u8D77\u53D1\u9001',

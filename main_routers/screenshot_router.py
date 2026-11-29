@@ -1,0 +1,77 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""
+Screenshot Router
+
+Persists screenshots captured in the web UI to the user's local Pictures
+folder and prunes captures older than the retention window.
+
+Endpoints:
+
+    POST /api/screenshot/save -- store a ``data:image/...;base64,`` payload
+
+URL convention: routes declared WITHOUT trailing slash. See
+``main_routers/characters_router.py`` docstring or
+``.agent/rules/neko-guide.md`` (section "API URL 末尾不带斜杠", no trailing API URL slash) for rationale;
+enforced by ``scripts/check_api_trailing_slash.py``.
+"""  # noqa: DOCSTRING_CJK
+
+from __future__ import annotations
+
+import asyncio
+
+from fastapi import APIRouter, Request
+from fastapi.responses import JSONResponse
+from pydantic import BaseModel, ConfigDict, Field
+
+from main_routers.local_access import is_direct_loopback_request as _is_loopback_request
+from main_routers.shared_state import get_config_manager
+from utils.instance_access import _same_origin
+from utils.logger_config import get_module_logger
+from utils.screenshot_store import save_data_url_image
+
+router = APIRouter(prefix="/api/screenshot", tags=["screenshot"])
+logger = get_module_logger(__name__, "Main")
+
+
+class SaveScreenshotRequest(BaseModel):
+    """A single screenshot encoded as an image data URL."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    data: str = Field(..., min_length=1, max_length=32_000_000)
+
+
+@router.post("/save")
+async def save_screenshot(payload: SaveScreenshotRequest, request: Request):
+    if not _is_loopback_request(request):
+        return JSONResponse({"success": False, "error": "loopback_only"}, status_code=403)
+    if not _same_origin(request):
+        return JSONResponse({"success": False, "error": "cross_origin"}, status_code=403)
+
+    try:
+        path = await asyncio.to_thread(
+            save_data_url_image,
+            payload.data,
+            config_manager=get_config_manager(),
+        )
+    except ValueError as exc:
+        return JSONResponse({"success": False, "error": str(exc)}, status_code=400)
+    except OSError:
+        logger.warning("failed to save screenshot", exc_info=True)
+        return JSONResponse({"success": False, "error": "save_failed"}, status_code=500)
+
+    return {"success": True, "path": str(path)}

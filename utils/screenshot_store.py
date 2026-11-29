@@ -1,0 +1,166 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Persist web-UI screenshots to a local Pictures folder.
+
+Captures are written next to the Live2D asset tree when that location is
+writable, with a per-user fallback. Every successful save prunes copies older
+than the retention window. Only files created by this module are pruned, so a
+shared ``Pictures`` directory is never touched beyond our own captures.
+"""
+
+from __future__ import annotations
+
+import base64
+import binascii
+import logging
+import os
+import re
+import uuid
+from datetime import datetime, timezone
+from pathlib import Path
+from typing import Any
+
+logger = logging.getLogger(__name__)
+
+SCREENSHOT_PREFIX = "neko_screenshot_"
+PICTURES_DIR_NAME = "Pictures"
+DEFAULT_RETENTION_DAYS = 7
+MAX_IMAGE_BYTES = 20 * 1024 * 1024
+
+_DATA_URL_RE = re.compile(
+    r"^data:image/(?P<kind>png|jpe?g|webp);base64,(?P<payload>[A-Za-z0-9+/=\s]+)$",
+    re.IGNORECASE,
+)
+_EXTENSIONS = {"png": ".png", "jpg": ".jpg", "jpeg": ".jpg", "webp": ".webp"}
+
+
+def _app_name() -> str:
+    try:
+        from config import APP_NAME
+
+        return str(APP_NAME or "N.E.K.O")
+    except Exception:  # pragma: no cover - config is always importable in the app
+        return "N.E.K.O"
+
+
+def _is_writable(directory: Path) -> bool:
+    probe = directory / f".write-test-{uuid.uuid4().hex}"
+    try:
+        probe.write_bytes(b"")
+    except OSError:
+        return False
+    try:
+        probe.unlink()
+    except OSError:
+        pass
+    return True
+
+
+def resolve_screenshot_dir(config_manager: Any = None) -> Path:
+    """Return a writable screenshot folder, creating it when needed.
+
+    The ``Pictures`` folder beside the Live2D directory is preferred; the
+    per-user ``<home>/<APP_NAME>/Pictures`` folder is the fallback.
+    """
+    candidates: list[Path] = []
+    live2d_dir = getattr(config_manager, "live2d_dir", None)
+    if live2d_dir:
+        candidates.append(Path(live2d_dir).parent / PICTURES_DIR_NAME)
+    candidates.append(Path.home() / _app_name() / PICTURES_DIR_NAME)
+
+    last_error: OSError | None = None
+    for candidate in candidates:
+        try:
+            candidate.mkdir(parents=True, exist_ok=True)
+        except OSError as exc:
+            last_error = exc
+            continue
+        if _is_writable(candidate):
+            return candidate
+    raise OSError(f"no writable screenshot directory: {last_error}")
+
+
+def purge_expired_screenshots(
+    directory: Path | str,
+    retention_days: int = DEFAULT_RETENTION_DAYS,
+    *,
+    now: datetime | None = None,
+) -> int:
+    """Delete screenshots older than *retention_days* and return the count."""
+    if retention_days <= 0:
+        return 0
+    folder = Path(directory)
+    if not folder.is_dir():
+        return 0
+    cutoff = (now or datetime.now(timezone.utc)).timestamp() - retention_days * 86400
+    removed = 0
+    for entry in folder.glob(f"{SCREENSHOT_PREFIX}*"):
+        try:
+            if entry.is_file() and entry.stat().st_mtime < cutoff:
+                entry.unlink()
+                removed += 1
+        except OSError:
+            logger.warning("failed to remove expired screenshot %s", entry, exc_info=True)
+    return removed
+
+
+def save_data_url_image(
+    data_url: str,
+    *,
+    config_manager: Any = None,
+    filename_prefix: str = SCREENSHOT_PREFIX,
+    retention_days: int = DEFAULT_RETENTION_DAYS,
+) -> Path:
+    """Decode an image data URL and write it to the screenshot folder.
+
+    Raises ``ValueError`` for a malformed or oversized payload and ``OSError``
+    when the folder or file cannot be written.
+    """
+    if not isinstance(data_url, str):
+        raise ValueError("invalid image payload")
+    match = _DATA_URL_RE.match(data_url.strip())
+    if match is None:
+        raise ValueError("unsupported image data URL")
+
+    payload = re.sub(r"\s+", "", match.group("payload"))
+    try:
+        image_bytes = base64.b64decode(payload, validate=True)
+    except (binascii.Error, ValueError) as exc:
+        raise ValueError("invalid base64 image payload") from exc
+    if not image_bytes:
+        raise ValueError("empty image payload")
+    if len(image_bytes) > MAX_IMAGE_BYTES:
+        raise ValueError("image payload too large")
+
+    extension = _EXTENSIONS[match.group("kind").lower()]
+    folder = resolve_screenshot_dir(config_manager)
+    filename = f"{filename_prefix}{datetime.now():%Y%m%d_%H%M%S}_{uuid.uuid4().hex[:8]}{extension}"
+    destination = folder / filename
+    temporary = folder / f".{filename}.tmp"
+    try:
+        temporary.write_bytes(image_bytes)
+        os.replace(temporary, destination)
+    except OSError:
+        try:
+            temporary.unlink()
+        except OSError:
+            pass
+        raise
+
+    try:
+        purge_expired_screenshots(folder, retention_days)
+    except OSError:
+        logger.warning("failed to prune expired screenshots", exc_info=True)
+    return destination
