@@ -111,6 +111,10 @@ class DelegationMixin:
         """
         if self._held_by.get(session_id) is not None or session_id in self._merging:
             raise ValueError("at_work")
+        if any(live.handing_over is not None and live.handing_over[0] == session_id for live in self._sessions.values()):
+            # A commission is on its way to it (handed over, and not there yet): the one that
+            # hands it over would write it into this session all the same.
+            raise ValueError("at_work")
         if any(asking.main == session_id for asking in self._asking_beside.values()):
             # The user is being asked whether another member is to do what waits for it: that
             # commission is at no session on record meanwhile, and goes back to this one when
@@ -740,6 +744,9 @@ class DelegationMixin:
             # It went while the member was looked for or made (stopped, say): nothing is marked,
             # and nothing awaited between this look and the mark. (A member made for it stays, idle.)
             raise RuntimeError("the commission is not at work any more; nothing is handed over")
+        if target.id in self._merging:
+            # It is being merged into another member this moment: it takes nothing more.
+            raise RuntimeError(f"{target.name} takes no more work; hand the commission to another member")
         # (That it was handed over is put on record once the other task agent has it: ``_handed_over``.)
         # With whether a member made for it was made as one that changes files, which
         # the user was asked about then: None for a member that was there.

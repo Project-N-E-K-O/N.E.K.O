@@ -23,6 +23,7 @@ from __future__ import annotations
 
 import asyncio
 import sqlite3
+import types
 from pathlib import Path
 from typing import Any
 
@@ -1210,6 +1211,11 @@ async def test_a_member_the_user_is_asked_about_another_beside_is_not_merged_unt
     # Asked of the one that stays, nothing stands in the way; nor once it is answered.
     agents._asking_beside["c-asked"] = _Beside(stays, asyncio.get_running_loop().create_future())
     agents._asking_beside.pop("c-asked")
+    # Nor is one merged that a commission is on its way to: handed over to it, and not there yet.
+    agents._sessions["c-handed"] = types.SimpleNamespace(handing_over=(gone, "Shop site/general", "brief", "general", False, None))
+    with pytest.raises(ValueError, match="at_work"):
+        await host.merge(gone, stays)
+    agents._sessions.pop("c-handed")
     assert (await host.merge(gone, stays))["session_id"] == stays
 
 
