@@ -49,6 +49,7 @@ function fixture({ paced = false, playbackTransform = source => source } = {}) {
         setTimeout: setTimer, clearTimeout: id => timers.delete(id),
         setInterval: setTimer, clearInterval: id => timers.delete(id),
         localStorage: window.localStorage, navigator: {}, URL, URLSearchParams,
+        Event,
         CustomEvent: class { constructor(type, options) { this.type = type; this.detail = options.detail; } },
         resetOggOpusDecoder: async () => {},
     });
