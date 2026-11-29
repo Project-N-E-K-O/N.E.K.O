@@ -1025,7 +1025,8 @@ class ShelvedRow:
     session: Session
     # ``dismissed`` or ``idle`` (``SHELVED``).
     shelved: str
-    # Since when: when it was dismissed, or when its last commission was over.
+    # Since when it is shelved: when it was dismissed, or when it had been out of use for the
+    # lifetime (since its last commission was over, or since it was last recalled).
     since: float
     # How many commissions of hers it has done, in all its sessions.
     done: int
@@ -2202,7 +2203,9 @@ class Ledger:
         user wrote (``"user"``) is not written over by a review or by the
         session later (``write_card``), also one the user left empty.
         """
-        unknown = set(values) - set(_SESSION_COLUMNS)
+        # (Which task agent it is a session of is not for a caller to say: one of a kind that
+        # has one is made with its own, and only a recall gives one a session more.)
+        unknown = set(values) - (set(_SESSION_COLUMNS) - {"agent_id"})
         if unknown:
             raise ValueError(f"unknown session fields: {sorted(unknown)}")
         return await self.run(lambda conn: self._insert_session(conn, values))
@@ -2907,7 +2910,9 @@ class Ledger:
 
         For a member of a project and a session of one commission
         (``PRESET_CHANGED_KINDS``): raises ``ValueError("not_changeable")``
-        for any other, and ``ValueError("changed_meanwhile")`` when
+        for any other, ``ValueError("ended")`` for a session its task
+        agent works in no longer or was dismissed from (with nothing
+        under way in it), and ``ValueError("changed_meanwhile")`` when
         ``was`` is given and is not the preset it has by now (whoever
         asks looked at the session a while before, and what it found
         allowed is of that preset). ``seat`` is written with it when
@@ -2956,6 +2961,14 @@ class Ledger:
                 return None, "", None
             if current.kind not in PRESET_CHANGED_KINDS:
                 raise ValueError("not_changeable")
+            agent = _agent(conn.execute("SELECT * FROM agents WHERE id = ?", (current.agent_id,)).fetchone())
+            if agent is not None and (
+                agent.session_id != current.id
+                or (agent.dismissed_at is not None and not self._under_way_in(conn, current.id))
+            ):
+                # Its task agent works in another session by now, or was dismissed: looked at
+                # here, with the write, whatever whoever asks read a while before.
+                raise ValueError("ended")
             if was is not None and current.preset != was:
                 raise ValueError("changed_meanwhile")
             if current.preset == preset:
@@ -3163,6 +3176,9 @@ class Ledger:
         # is its row of ``agents``): one that is not is on the board only while something is
         # under way in it.
         in_post = "({0}.id IS NULL OR ({0}.session_id = {1}.id AND {0}.dismissed_at IS NULL))"
+        # When a session was last in use: when a commission of it last changed, or when its task
+        # agent was last recalled if that was later.
+        used = "MAX({1}.last_active_at, COALESCE({0}.recalled_at, 0))"
         whose = [lanlan_name] if lanlan_name is not None else []
 
         def chunks(items: list[str], size: int = 400) -> Iterable[list[str]]:
@@ -3189,21 +3205,21 @@ class Ledger:
             leads += sessions_of(
                 "SELECT * FROM (SELECT s.*, s.rowid AS number, EXISTS (SELECT 1 FROM commissions "
                 f"WHERE commissions.session_id = s.id AND commissions.status IN ({marks})) AS under_way, "
-                f"{in_post.format('a', 's')} AS in_post, MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) AS used_at, "
+                f"{in_post.format('a', 's')} AS in_post, {used.format('a', 's')} AS used_at, "
                 "NOT EXISTS (SELECT 1 FROM sessions o LEFT JOIN agents b ON b.id = o.agent_id "
                 "WHERE o.kind = 'line' AND o.lanlan_name = s.lanlan_name "
-                f"AND o.project = s.project AND {in_post.format('b', 'o')} AND (o.last_active_at > s.last_active_at "
-                "OR (o.last_active_at = s.last_active_at AND o.rowid > s.rowid))) AS latest "
+                f"AND o.project = s.project AND {in_post.format('b', 'o')} AND ({used.format('b', 'o')} > {used.format('a', 's')} "
+                f"OR ({used.format('b', 'o')} = {used.format('a', 's')} AND o.rowid > s.rowid))) AS latest "
                 f"FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.kind = 'line'{who_s}{of_project_s}) "
                 "WHERE under_way OR (in_post AND (latest OR used_at >= ?)) "
-                "ORDER BY under_way DESC, last_active_at DESC, number DESC",
+                "ORDER BY under_way DESC, used_at DESC, number DESC",
                 [*under_way, *whose, *named, recent_since],
             )
             if project is None:
                 leads += sessions_of(
                     "SELECT * FROM (SELECT s.*, s.rowid AS number, EXISTS (SELECT 1 FROM commissions "
                     f"WHERE commissions.session_id = s.id AND commissions.status IN ({marks})) AS under_way, "
-                    f"{in_post.format('a', 's')} AS in_post, MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) AS used_at "
+                    f"{in_post.format('a', 's')} AS in_post, {used.format('a', 's')} AS used_at "
                     f"FROM sessions s LEFT JOIN agents a ON a.id = s.agent_id WHERE s.kind = 'single'{who_s}) "
                     "WHERE under_way OR (in_post AND used_at >= ?) "
                     "ORDER BY under_way DESC, used_at DESC, number DESC LIMIT ?",
@@ -3824,8 +3840,11 @@ class Ledger:
             total = int(conn.execute(f"SELECT COUNT(*) AS found {source}", given).fetchone()["found"])
             rows = conn.execute(
                 f"SELECT s.*, a.id AS of_agent {source} "
-                "ORDER BY COALESCE(a.dismissed_at, s.last_active_at) DESC, s.rowid DESC LIMIT ? OFFSET ?",
-                [*given, max(int(limit), 0), max(int(offset), 0)],
+                # By when each was shelved: dismissed, or out of use for the lifetime (counted from
+                # when it was last recalled, where that was later than its last commission).
+                "ORDER BY COALESCE(a.dismissed_at, MAX(s.last_active_at, COALESCE(a.recalled_at, 0)) + ?) DESC, "
+                "s.rowid DESC LIMIT ? OFFSET ?",
+                [*given, lifetime, max(int(limit), 0), max(int(offset), 0)],
             ).fetchall()
             found: list[ShelvedRow] = []
             for row in rows:
@@ -3843,7 +3862,11 @@ class Ledger:
                         agent=agent,
                         session=session,
                         shelved="dismissed" if agent.dismissed_at is not None else "idle",
-                        since=float(agent.dismissed_at if agent.dismissed_at is not None else session.last_active_at),
+                        since=float(
+                            agent.dismissed_at
+                            if agent.dismissed_at is not None
+                            else max(session.last_active_at, agent.recalled_at or 0.0) + lifetime
+                        ),
                         done=int(done["done"]),
                     )
                 )
@@ -3856,7 +3879,7 @@ class Ledger:
     ) -> dict[str, Any] | None:
         """Return what a task agent has done, put together from what is on record of it; None for a session with none.
 
-        By any session of it. ``{"agent", "session", "sessions",
+        By any session of it. ``{"agent", "session", "shelved", "sessions",
         "counts", "usage", "projects", "jobs", "next", "more",
         "events"}``: the task agent and the session it works in; all
         its sessions, the newest first; how many of her commissions it
@@ -3876,6 +3899,9 @@ class Ledger:
         for. Nothing is asked of a model, and nothing is written. One
         transaction: what is handed back fits together.
         """
+        from config.nekopower_settings import SESSION_SINGLE_LIFETIME_DAYS
+
+        lifetime = SESSION_SINGLE_LIFETIME_DAYS * 86400.0
         mine = self._SESSIONS_OF_AGENT
         theirs = "FROM commissions c WHERE c.session_id IN (SELECT id FROM mine) AND c.parent_id IS NULL"
 
@@ -3940,9 +3966,16 @@ class Ledger:
                     (agent.id, max(int(events), 0)),
                 )
             ]
+            current = next((item for item in sessions if item.id == agent.session_id), None)
             return {
                 "agent": agent,
-                "session": next((item for item in sessions if item.id == agent.session_id), None),
+                "session": current,
+                # How it stands as one that takes work (``SHELVED``), read with the rest.
+                "shelved": (
+                    ""
+                    if current is None or self._under_way_in(conn, current.id)
+                    else self._shelved(conn, current, self._clock(), lifetime)
+                ),
                 "sessions": sessions,
                 "counts": counts,
                 "usage": {name: int(used[name]) for name in _USAGE_COLUMNS},

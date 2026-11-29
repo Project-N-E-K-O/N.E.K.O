@@ -95,7 +95,7 @@ const messages = {
     not_recallable: 'This familiar cannot be recalled.',
     project_archived: 'The project it was in is archived. You can recall it into another project.',
     recall_tree_not_landed: 'Changes in a copy of it are not merged back yet. Deal with them first (merge them back, discard them, or see to them yourself), then recall it.',
-    recall_bad_preset: 'That project has no kind like its own (a template of the project it was in). Recall it where it was, make it a kind every project has, then recall it there.',
+    recall_bad_preset: 'That project has no kind like its own (a template of the project it was in). Recall it where it was, make it a kind every project has, dismiss it again, then recall it into that project from the library.',
     recall_too_many_members: 'That project already has as many familiars that take work as it may.',
     not_opened: 'The folder of this copy is there, but git could not open it just now. Try again in a while.',
     moved: 'The project moved to another folder or was archived, so this copy is not merged into where it was. Take what you need from the copy yourself, or discard it.',

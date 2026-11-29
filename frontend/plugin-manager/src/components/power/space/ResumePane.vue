@@ -37,7 +37,7 @@
           <p v-if="job.result" class="muted">{{ job.result }}</p>
         </li>
       </ul>
-      <el-button v-if="more" text size="small" :loading="loadingMore" data-testid="resume-more" @click="older">
+      <el-button v-if="more" text size="small" :loading="loadingMore" :disabled="refreshing" data-testid="resume-more" @click="older">
         {{ t('power.space.resume.more') }}
       </el-button>
 
@@ -79,6 +79,8 @@ const loadingMore = ref(false)
 const error = ref('')
 // It has no record of its own: said so, and not as something that went wrong.
 const none = ref(false)
+// It is being read anew: no older page is asked for meanwhile, which the reading would not know of.
+const refreshing = ref(false)
 let turn = 0
 
 const day = (seconds: number | null | undefined) => (seconds ? new Date(seconds * 1000).toLocaleDateString() : '')
@@ -107,7 +109,10 @@ async function load() {
   const mine = ++turn
   // As many as are shown are read anew, page by page: a thing of an older page that ended
   // meanwhile is shown as it stands now, like the counts above it.
-  const shown = jobs.value.length
+  // (An older page asked for just now is this reading's to bring: what that one comes back
+  // with is not taken, being of the reading before.)
+  const shown = jobs.value.length + (loadingMore.value ? 1 : 0)
+  refreshing.value = true
   try {
     const first = await getResume(props.sessionId)
     if (mine !== turn) return
@@ -137,11 +142,14 @@ async function load() {
       return
     }
     error.value = describeConsoleError(failure, t, te)
+  } finally {
+    // (A later reading is under way where this is not the latest: it says when it is done.)
+    if (mine === turn) refreshing.value = false
   }
 }
 
 async function older() {
-  if (next.value === null || loadingMore.value) return
+  if (next.value === null || loadingMore.value || refreshing.value) return
   const mine = turn
   loadingMore.value = true
   try {

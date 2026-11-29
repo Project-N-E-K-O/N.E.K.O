@@ -104,7 +104,10 @@ def _idle_seconds(session: Session, agent: Any, now: float) -> float:
     Since its last commission was over, or since the user recalled its
     task agent if that was later. For ever where the user dismissed
     its task agent, or that works in another session by now
-    (``ledger.Agent``): it is not chosen until the user recalls it.
+    (``ledger.Agent``): it is given no work until the user recalls it.
+    (Whose a session is is another matter: the sessions that did a
+    thing that came up often enough become a project's all the same,
+    shelved ones among them, and stay shelved there.)
     """
     if agent is None:
         return max(0.0, now - session.last_active_at)
@@ -347,6 +350,22 @@ class Families:
         verdict.seconds = round(time.perf_counter() - started, 4)
         return verdict
 
+    async def _on_staff(self, members: list[Session]) -> int:
+        """Return how many of a project's members count towards its getting a leader: all but those the user dismissed.
+
+        One that was out of use for long counts, as it did before
+        there was a library. One the user dismissed, and a session
+        its task agent left for another, does not: the next
+        commission of a project whose members were dismissed is a
+        new member's to do, not a leader's to hand out.
+        """
+        lasting = await self._ledger.agents_of([member.id for member in members])
+        return sum(
+            1
+            for member in members
+            if (agent := lasting.get(member.id)) is None or (agent.session_id == member.id and agent.dismissed_at is None)
+        )
+
     async def _changes_files(self, session: Session) -> bool:
         """Whether a member can change files, by the template it is opened by; False when that cannot be told.
 
@@ -534,7 +553,7 @@ class Families:
                 # A member that takes work is there after all: no other is started beside it.
                 session, action, moved = takes[0], orch.CONTINUE, True
                 commission = await self._file(commission, project, known, session_id=session.id)
-            elif len(members) + 1 >= settings.LEADER_AT_MEMBERS:
+            elif await self._on_staff(members) + 1 >= settings.LEADER_AT_MEMBERS:
                 # The third task agent of a project is its leader's to start.
                 action, moved = orch.TO_LEADER, True
                 verdict = replace(verdict, reason=LEADER_THIRD)

@@ -153,13 +153,16 @@ async function recall() {
   if (!item || busy.value) return
   busy.value = 'recall'
   recallError.value = ''
+  // Where it is recalled to, as it stood when this was asked: what is chosen in the dialog
+  // meanwhile is not what the answer is about.
+  const target = where.value
   try {
-    const answer = await recallFamiliar(item.session_id, where.value || undefined)
+    const answer = await recallFamiliar(item.session_id, target || undefined)
     recalling.value = false
     said.value = t(answer.anew ? 'power.space.library.recalledAnew' : 'power.space.library.recalled', { name: item.name })
     await load()
     // Into another project it is not among the familiars shown here.
-    if (!where.value) emit('recalled', answer.session_id)
+    if (!target) emit('recalled', answer.session_id)
   } catch (failure) {
     recallError.value = describe(failure)
   }

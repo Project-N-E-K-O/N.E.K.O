@@ -88,7 +88,7 @@ const messages: PowerMessages = {
     not_recallable: 'Não dá para chamar este familiar de volta.',
     project_archived: 'O projeto em que ele estava foi arquivado. Você pode chamá-lo para outro projeto.',
     recall_tree_not_landed: 'Há alterações em uma cópia dele que ainda não foram integradas. Resolva isso primeiro (integrar, descartar ou cuidar você mesmo) e então chame de volta.',
-    recall_bad_preset: 'Esse projeto não tem uma função como a dele (é um modelo do projeto em que estava). Chame-o de volta onde estava, dê a ele uma função comum e depois leve-o para lá.',
+    recall_bad_preset: 'Esse projeto não tem uma função como a dele (é um modelo do projeto em que estava). Chame-o de volta onde estava, dê a ele uma função comum, dispense-o de novo e então chame-o para esse projeto pela biblioteca.',
     recall_too_many_members: 'Esse projeto já tem o máximo de familiares que pegam trabalho.',
     not_opened: 'A pasta desta cópia existe, mas o git não conseguiu abri-la agora. Tente de novo daqui a pouco.',
     moved: 'O projeto mudou de pasta ou foi arquivado, então esta cópia não é integrada onde estava. Pegue você mesmo o que precisar da cópia ou descarte-a.',

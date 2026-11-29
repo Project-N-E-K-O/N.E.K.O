@@ -957,4 +957,60 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     expect(container.querySelectorAll('[data-shelved]').length).toBe(250)
     expect(byTest('library-more')).toBeTruthy()
   })
+
+  it('selects the recalled one by where it was sent when asked, whatever is chosen in the dialog meanwhile', async () => {
+    api.getLibrary.mockResolvedValue({ familiars: [shelved()], total: 1 })
+    api.listProjects.mockResolvedValue({ projects: [{ name: 'Ledger tool', archive_year: null }, { name: 'Blog', archive_year: null }] })
+    let answer: (value: unknown) => void = () => {}
+    api.recallFamiliar.mockReturnValue(new Promise(resolve => { answer = resolve }))
+    const { container } = await show([card()], '')
+    await click(container.querySelector('[data-testid="library-recall"]'))
+    // Into another project: chosen as the dialog's select would, by what it is bound to.
+    const select = byTest('recall-where') as unknown as { __vueParentComponent?: { emit: (name: string, value: string) => void } }
+    select.__vueParentComponent?.emit('update:modelValue', 'Blog')
+    await flush()
+    await click(byTest('recall-confirm'))
+    expect(api.recallFamiliar).toHaveBeenCalledWith('s7', 'Blog')
+    // Changed back while the answer is on its way.
+    select.__vueParentComponent?.emit('update:modelValue', '')
+    await flush()
+    answer({ session_id: 's99', agent_id: 's7', was: 's7', project: 'Blog', changed: true, anew: true })
+    await flush()
+    // It is a member of the other project: not chosen among the familiars of this one.
+    expect(selected).not.toHaveBeenCalled()
+  })
+
+  it('asks for no older page while the record is read anew, and one asked for just before is brought by that reading', async () => {
+    const old = { id: 'c1', title: 'Set up', project: null, status: 'done', created_at: 1_600_000_000, started_at: null, ended_at: 1_600_000_100, result: '', session_id: 's1' }
+    const { container, state } = await mount(ResumePane, { sessionId: 's2', refresh: 'a' })
+    expect(byTest('resume-more')).toBeTruthy()
+
+    // Read anew, the answer still on its way: the button takes nothing.
+    let first: (value: unknown) => void = () => {}
+    api.getResume.mockClear()
+    api.getResume.mockReturnValueOnce(new Promise(resolve => { first = resolve }))
+    state.props = { ...state.props, refresh: 'b' }
+    await flush()
+    await click(byTest('resume-more'))
+    expect(api.getResume.mock.calls).toEqual([['s2']])
+    first(resume())
+    await flush()
+    expect([...container.querySelectorAll('[data-job]')].map(item => item.getAttribute('data-job'))).toEqual(['c3', 'c2'])
+
+    // An older page asked for, and read anew before it came: the reading brings that page as well.
+    let older: (value: unknown) => void = () => {}
+    api.getResume.mockClear()
+    api.getResume.mockReturnValueOnce(new Promise(resolve => { older = resolve }))
+    await click(byTest('resume-more'))
+    expect(api.getResume.mock.calls).toEqual([['s2', 12]])
+    api.getResume.mockImplementation((_id: string, before?: number) =>
+      Promise.resolve(before === 12 ? resume({ jobs: [old], next: null, more: false }) : resume()))
+    state.props = { ...state.props, refresh: 'c' }
+    await flush()
+    older(resume({ jobs: [{ ...old, title: 'Of the reading before' }], next: null, more: false }))
+    await flush()
+    expect([...container.querySelectorAll('[data-job]')].map(item => item.getAttribute('data-job'))).toEqual(['c3', 'c2', 'c1'])
+    expect(container.querySelector('[data-job="c1"]')?.textContent).toContain('Set up')
+    expect(byTest('resume-more')).toBeNull()
+  })
 })

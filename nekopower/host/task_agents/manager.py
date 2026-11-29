@@ -1912,7 +1912,9 @@ class TaskAgentManager(
             excerpt = self._excerpt(commission)
             # And, where its task agent did something before, who it is: a session that
             # holds nothing may be one it was recalled into, or one whose record was removed.
-            past = await self._past_said(commission, kept)
+            # (Not one whose preset has it start from nothing it noted before, ``memory: none``:
+            # what it did before would colour what it is to judge afresh.)
+            past = await self._past_said(commission, kept) if template.remembers else ""
             onward = await worded(cleared=False)
             anew = (
                 await worded(cleared=True, excerpt=excerpt, past=past)

@@ -1127,8 +1127,8 @@ AGENT_PAST_MAX_TOKENS = 285
 """Cap on all it is told there of itself: its card and those commissions, the
 latest first, so that what is cut off a long one is the oldest of them. The
 note they come with is the host's and is not counted in it; with that and the
-two marker lines it comes to about 400 tokens at most (measured: about 240 for a card of
-ordinary length and three commissions)."""
+two marker lines it comes to about 400 tokens at most (measured: about 250 for a name, a
+card of ordinary length and three commissions)."""
 
 RESUME_PAGE_ROWS = 30
 """Commissions in a page of what a task agent has done (``NekoPowerHost.resume``)

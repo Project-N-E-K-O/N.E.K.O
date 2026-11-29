@@ -1769,6 +1769,10 @@ class NekoPowerHost:
                 if len(taking) >= PROJECT_MEMBERS_MAX:
                     raise ValueError("too_many_members")
                 if moving:
+                    if kept.preset == PRESET_OF_KIND["project"]:
+                        # (A member a ledger of long ago left with the leader's preset: no member
+                        # is added to a project as that, ``open_member``.)
+                        raise ValueError("bad_preset")
                     try:
                         resolved = await asyncio.to_thread(self.task_agents.templates.resolve, kept.preset, member_of)
                     except Exception:  # noqa: BLE001 - the project has no preset of that name that can be used
@@ -1818,7 +1822,8 @@ class NekoPowerHost:
         ``agent_id``, ``name``, ``kind``, ``project``, ``lanlan_name``,
         ``preset``, ``avatar``, ``label``, ``title``, ``duty``,
         ``summary``, ``shelved`` (``dismissed`` by the user, or ``idle``
-        for one whose last commission was over long ago), ``since``,
+        for one whose last commission was over long ago), ``since``
+        (when it was shelved),
         ``done`` (how many commissions it has done) and
         ``last_active_at``. ``limit`` of them from ``offset`` on
         (``LIBRARY_PAGE_ROWS`` when not said, ``LIBRARY_PAGE_MAX_ROWS``
@@ -1907,7 +1912,7 @@ class NekoPowerHost:
         ``dismissed`` or ``recalled``; ``session_id``, ``detail``).
         """
         from config.nekopower_settings import RESUME_PAGE_MAX_ROWS, RESUME_PAGE_ROWS, RESUME_RESULT_MAX_TOKENS
-        from nekopower.host.ledger import UNDER_WAY_STATUSES
+        from nekopower.host.ledger import PROJECT_KINDS, UNDER_WAY_STATUSES
 
         self._first_use()
         page = RESUME_PAGE_ROWS if limit is None else max(1, min(int(limit), RESUME_PAGE_MAX_ROWS))
@@ -1972,12 +1977,13 @@ class NekoPowerHost:
                 "recalled_at": agent.recalled_at,
                 "session_id": agent.session_id,
                 "kind": current.kind if current is not None else None,
-                "project": current.project if current is not None and current.kind == "line" else None,
+                # (A leader's and a member's; None for one of a commission that belongs to none.)
+                "project": current.project if current is not None and current.kind in PROJECT_KINDS else None,
                 "preset": current.preset if current is not None else "",
                 "title": current.title if current is not None else "",
                 "duty": current.duty if current is not None else "",
                 "summary": current.summary if current is not None else "",
-                "shelved": await self.ledger.shelved(current),
+                "shelved": found["shelved"],
             },
             "sessions": [
                 {

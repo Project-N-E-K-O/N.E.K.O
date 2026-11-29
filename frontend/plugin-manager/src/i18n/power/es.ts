@@ -88,7 +88,7 @@ const messages: PowerMessages = {
     not_recallable: 'Este familiar no se puede recuperar.',
     project_archived: 'El proyecto en el que estaba está archivado. Puedes recuperarlo en otro proyecto.',
     recall_tree_not_landed: 'Hay cambios en una copia suya que aún no se han integrado. Ocúpate de ellos primero (integrarlos, descartarlos o encargarte tú) y luego recupéralo.',
-    recall_bad_preset: 'Ese proyecto no tiene un rol como el suyo (es una plantilla del proyecto en el que estaba). Recupéralo donde estaba, dale un rol común y luego llévalo allí.',
+    recall_bad_preset: 'Ese proyecto no tiene un rol como el suyo (es una plantilla del proyecto en el que estaba). Recupéralo donde estaba, dale un rol común, despídelo de nuevo y luego recupéralo en ese proyecto desde la biblioteca.',
     recall_too_many_members: 'Ese proyecto ya tiene tantos familiares que toman trabajo como admite.',
     not_opened: 'La carpeta de esta copia está, pero git no pudo abrirla ahora. Inténtalo de nuevo en un rato.',
     moved: 'El proyecto cambió de carpeta o se archivó, así que esta copia no se integra donde estaba. Saca tú lo que necesites de la copia o descártala.',

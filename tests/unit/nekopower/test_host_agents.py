@@ -383,7 +383,8 @@ async def test_the_library_lists_those_that_take_no_work_the_one_shelved_last_fi
 
     rows, total = await ledger.library(project="Shop")
     assert [(row.session.id, row.shelved, row.done) for row in rows] == [(dismissed.id, "dismissed", 0), (old.id, "idle", 1)]
-    assert total == 2 and rows[0].since == ledger.clock.now and rows[1].since == old.last_active_at + 0.0
+    # Since when each is shelved: dismissed just now; out of use for the lifetime, as of now.
+    assert total == 2 and rows[0].since == ledger.clock.now and rows[1].since == old.last_active_at + LIFETIME
     assert [row.session.id for row in (await ledger.library(loose=True))[0]] == [loose.id]
     everyone, total = await ledger.library()
     assert {row.session.id for row in everyone} == {dismissed.id, old.id, loose.id, elsewhere.id} and total == 4
@@ -698,6 +699,7 @@ async def test_recalled_into_a_new_session_it_is_told_who_it_is_with_its_first_c
     said = _said(llm.requests[1])
     assert said.count(KNOWN) == 1
     for line in (
+        "Addressed as: Shop site",
         "Known as: Cart keeper",
         "Takes: keeps the cart of the shop working",
         f'- "{first.title}" (done): the cart adds up again',
@@ -775,7 +777,7 @@ async def test_what_a_task_agent_is_told_of_itself_stays_small(ledger, monkeypat
         now = await _job(ledger, member, "now", status="queued")
         return count_tokens(await _opens(ledger)._past_said(now, await ledger.get_session(member.id)))
 
-    # A card of ordinary length and three commissions. Measured 227 (about 240 with a marker made up as usual).
+    # Its name, a card of ordinary length and three commissions. Measured 236 (about 250 with a marker made up as usual).
     ordinary = await told(
         "Shop/ordinary",
         {
@@ -790,7 +792,7 @@ async def test_what_a_task_agent_is_told_of_itself_stays_small(ledger, monkeypat
             ("round tax to cents", "Tax is rounded half up per line; three tests added."),
         ],
     )
-    assert ordinary <= 229, ordinary
+    assert ordinary <= 238, ordinary
     # Every line as long as it gets: cut to the cap, whatever is on record. Measured 381 (about 396).
     long = "word " * 400
     longest = await told("Shop/longest", {"title": "t " * 30, "duty": long, "summary": long}, [(long, long)] * 3)
@@ -823,3 +825,142 @@ async def test_a_dismissed_member_is_given_nothing_and_another_takes_what_would_
     await host.recall(host.member)
     (entry,) = [item for item in (await host.timeline(project="Shop site"))["entries"] if item["kind"] == "recalled"]
     assert entry["detail"] == {"by": "user", "to": host.member, "project": "Shop site"}
+
+
+# -- what a review found ------------------------------------------------------
+
+
+async def test_which_task_agent_a_session_is_one_of_is_not_for_whoever_makes_it_to_say(ledger):
+    member = await _member(ledger)
+    with pytest.raises(ValueError, match="agent_id"):
+        await ledger.create_session(name="another", lanlan_name="Lan", kind="line", project="Shop", agent_id=member.id)
+    with pytest.raises(ValueError, match="agent_id"):
+        await ledger.create_session(name="another", lanlan_name="Lan", kind="line", project="Shop", agent_id="nobody")
+    assert [item.name for item in await ledger.members("Lan", "Shop")] == ["Shop/worker"]
+
+
+async def test_the_preset_of_a_session_its_task_agent_left_or_was_dismissed_from_is_not_changed(ledger):
+    member = await _member(ledger)
+    await ledger.dismiss_agent(member.id)
+    with pytest.raises(ValueError, match="ended"):
+        await ledger.change_preset(member.id, "scout", by="user")
+    # While something filed in it all the same is under way, it is at work as any other.
+    commission = await _job(ledger, member, status="working")
+    assert (await ledger.change_preset(member.id, "scout", by="user"))[1] == "general"
+    await ledger.transition(commission.id, "done")
+
+    made, _, _ = await ledger.recall_agent(member.id, into={"kind": "line", "project": "Blog"})
+    with pytest.raises(ValueError, match="ended"):
+        await ledger.change_preset(member.id, "planner", by="user")
+    # Nothing of it is on record, with the session or with the task agent; the one it works in is changed.
+    assert (await ledger.get_session(member.id)).preset == "scout"
+    assert [event["kind"] for event in (await ledger.resume(made.id))["events"]].count("duty_changed") == 1
+    assert (await ledger.change_preset(made.id, "planner", by="user"))[0].preset == "planner"
+
+
+async def test_a_project_is_shown_with_the_member_last_in_use_and_a_recall_is_a_use(ledger):
+    first = await _member(ledger, "Shop/first")
+    ledger.clock.now += DAY
+    await _member(ledger, "Shop/second")
+    ledger.clock.now += 10 * DAY
+    assert await _on_board(ledger) == ["Shop/second"]
+    await ledger.recall_agent(first.id)
+    # Long after either was at anything: the one recalled, which takes work, and not the one that is idle.
+    ledger.clock.now += 4 * DAY
+    assert await _on_board(ledger) == ["Shop/first"]
+
+
+async def test_the_library_is_in_the_order_they_were_shelved_in_a_recall_counted(ledger):
+    recalled = await _member(ledger, "Shop/recalled")
+    await _job(ledger, recalled)
+    start = ledger.clock.now
+    ledger.clock.now = start + 5 * DAY
+    await ledger.dismiss_agent(recalled.id)
+    ledger.clock.now = start + 6 * DAY
+    await ledger.recall_agent(recalled.id)
+    ledger.clock.now = start + 10 * DAY
+    dismissed = await _member(ledger, "Shop/dismissed")
+    await ledger.dismiss_agent(dismissed.id)
+    # Out of use for the lifetime since it was recalled: shelved on the thirteenth day, after the other.
+    ledger.clock.now = start + 14 * DAY
+    rows, _ = await ledger.library(project="Shop")
+    assert [(row.session.name, row.shelved, row.since) for row in rows] == [
+        ("Shop/recalled", "idle", start + 6 * DAY + LIFETIME),
+        ("Shop/dismissed", "dismissed", start + 10 * DAY),
+    ]
+
+
+async def test_how_a_task_agent_stands_is_read_with_its_record(ledger):
+    member = await _member(ledger)
+    assert (await ledger.resume(member.id))["shelved"] == ""
+    await ledger.dismiss_agent(member.id)
+    record = await ledger.resume(member.id)
+    assert (record["shelved"], record["agent"].dismissed_at) == ("dismissed", ledger.clock.now)
+    await _job(ledger, member, status="working")
+    assert (await ledger.resume(member.id))["shelved"] == ""
+    leader = await ledger.create_session(name="Shop", lanlan_name="Lan", kind="project", project="Shop")
+    ledger.clock.now += LIFETIME * 3
+    assert (await ledger.resume(leader.id))["shelved"] == ""
+
+
+async def test_a_dismissed_task_agent_of_one_commission_that_becomes_a_projects_stays_shelved_there(ledger):
+    loose = await ledger.create_session(name="weather", lanlan_name="Lan", kind="single")
+    await _job(ledger, loose, "the weather")
+    await ledger.dismiss_agent(loose.id)
+    (adopted,) = await ledger.adopt([loose.id], "Weather")
+    assert (adopted.kind, adopted.project, adopted.agent_id) == ("line", "Weather", loose.id)
+    assert not await ledger.session_alive(adopted)
+    assert [row.session.id for row in (await ledger.library(project="Weather"))[0]] == [loose.id]
+    assert (await ledger.library(loose=True))[1] == 0
+
+
+async def test_the_record_of_a_leader_says_which_project_it_leads(hosts, tmp_path):
+    host = await _shop(hosts, tmp_path)
+    leader = (await host.derive_leader("Shop site", "Lan"))["session_id"]
+    record = await host.resume(leader)
+    assert (record["agent"]["kind"], record["agent"]["project"], record["agent"]["shelved"]) == ("project", "Shop site", "")
+    await host.dismiss(host.member)
+    record = await host.resume(host.member)
+    assert (record["agent"]["project"], record["agent"]["shelved"]) == ("Shop site", "dismissed")
+    assert record["agent"]["dismissed_at"] == host.clock.now
+
+
+async def test_a_member_left_with_the_leaders_preset_is_not_recalled_into_another_project_as_that(hosts, tmp_path):
+    host = await _shop(hosts, tmp_path)
+    await _project(host, tmp_path, "Blog")
+    # As a ledger of long ago left the one session its project had.
+    await host.ledger.run(lambda conn: conn.execute("UPDATE sessions SET preset = 'boss' WHERE id = ?", (host.member,)))
+    await host.dismiss(host.member)
+    with pytest.raises(ValueError, match="bad_preset"):
+        await host.recall(host.member, "Blog")
+    assert (await host.ledger.agent_of(host.member)).session_id == host.member
+    assert [member.id for member in await host.ledger.members("Lan", "Blog")] != [host.member]
+    # Where it was, it goes on as it did.
+    assert (await host.recall(host.member))["changed"]
+
+
+async def test_members_the_user_dismissed_do_not_count_towards_a_project_getting_a_leader(hosts, tmp_path):
+    llm = ScriptedLLM([_report("the cart adds up again")])
+    host = await _shop(hosts, tmp_path, llm=llm)
+    other = (await host.open_member("Lan", "Shop site", preset="general"))["session_id"]
+    await host.dismiss(host.member)
+    await host.dismiss(other)
+
+    done = await _done(host, "fix the cart of the Shop site")
+    # A member of its own does it: the two that were dismissed are not who a third would be counted from.
+    taker = await host.ledger.get_session(done.session_id)
+    assert taker.id not in (host.member, other) and (taker.kind, taker.project) == ("line", "Shop site")
+    assert await host.ledger.lead_session("Lan", "Shop site") is None
+
+
+async def test_one_whose_preset_starts_from_nothing_it_noted_before_is_not_told_what_it_did(hosts, tmp_path):
+    llm = ScriptedLLM([_report("the cart was looked at"), _report("the footer was looked at")])
+    host = await _shop(hosts, tmp_path, preset="inspector", llm=llm)
+    first = await _done(host, "look at the cart of the Shop site")
+    assert first.session_id == host.member
+    await _age(host, host.member, LIFETIME)
+    recalled = await host.recall(host.member)
+    assert recalled["anew"]
+    second = await _done(host, "look at the footer of the Shop site")
+    assert second.session_id == recalled["session_id"]
+    assert KNOWN not in _said(llm.requests[1])

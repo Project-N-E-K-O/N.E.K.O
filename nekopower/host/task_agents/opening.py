@@ -219,7 +219,7 @@ class OpeningMixin:
 
         For a member of a project and a task agent of one commission
         that finished a commission before, in this session or in one it
-        had earlier (``Ledger.past_of``): its card, and the commissions
+        had earlier (``Ledger.past_of``): its name, its card, and the commissions
         it finished last, between two marker lines under a note of the
         host's (``AGENT_PAST_NOTICE``). It was recalled into a new
         session, or what was said in its session was removed, being
@@ -254,7 +254,10 @@ class OpeningMixin:
         def one_line(text: Any, most: int) -> str:
             return truncate_to_tokens(" ".join(str(text or "").split()), most)
 
-        lines = [
+        # The name other sessions and the user address it by, which a new session has from
+        # its task agent; then what its card says of it.
+        lines = [words.AGENT_PAST_NAME.format(name=one_line(session.name, settings.AGENT_PAST_TITLE_MAX_TOKENS))]
+        lines += [
             wording.format(**{name: " ".join(value.split())})
             for name, wording, value in (
                 ("title", words.AGENT_PAST_TITLE, session.title),

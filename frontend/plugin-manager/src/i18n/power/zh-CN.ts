@@ -88,7 +88,7 @@ const messages: PowerMessages = {
     not_recallable: '这只使魔不能调回。',
     project_archived: '它原来的项目已经归档了。可以把它调去别的项目。',
     recall_tree_not_landed: '它还有副本里的改动没合回。先处理完（合回、不要了，或者选「我自己处理」），再调回。',
-    recall_bad_preset: '那个项目里没有它这种职能（是原项目自己的模板）。先把它调回原处、改成通用的职能，再调过去。',
+    recall_bad_preset: '那个项目里没有它这种职能（是原项目自己的模板）。先把它调回原处、改成通用的职能、再解职，然后从使魔库调过去。',
     recall_too_many_members: '那个项目里接活的使魔已经到上限了。',
     not_opened: '副本的目录还在，但 git 一时打不开，过会儿再试。',
     moved: '项目已经改过目录或被收进归档，这份副本不往旧地方合。要用的话进副本里自己拿，或者选「不要了」。',
