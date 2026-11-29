@@ -512,7 +512,7 @@ jobs:
           cache-to: type=gha,mode=max,scope=linux-${{ matrix.arch }}-full
 
   # ============================================================================
-  # Job 4: Create multi-arch manifests (runs after both versions are built)
+  # Job 4: Create multi-arch manifests (runs after either version is built)
   # ============================================================================
   create-manifests:
     needs: [calculate-version, build-standard, build-full]
