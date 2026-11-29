@@ -91,7 +91,8 @@ test('休眠绑定恢复不读取共享 asset_source 字段', () => {
 
 test('Live2D keeps backend disambiguation labels for local, Steam and managed models', () => {
     const start = source.indexOf('function createLive2DModelOption(');
-    const end = source.indexOf('async function captureWorkshopListContext()', start);
+    const end = source.indexOf('async function loadLive2DModelOptions(', start);
+    assert.ok(start >= 0 && end > start, 'expected the Live2D option factory before its list loader');
     const sandbox = {
         getLive2DModelSelection: helpers.getLive2DModelSelection,
         document: { createElement() { return { dataset: {}, setAttribute() {} }; } },

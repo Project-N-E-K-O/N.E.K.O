@@ -48,6 +48,7 @@ class FormatLimits:
     vrm_morph_bytes: int = 512 * 1024 * 1024
     vrm_morph_weights: int = 8000000
     vrm_weight_tracks: int = 100000
+    vrm_weight_track_visits: int = 1000000
     vrm_skin_weight_work: int = 10000000
     vrm_instanced_vertices: int = 5000000
     vrm_spring_bone_work: int = 500000
@@ -800,20 +801,23 @@ def _validate_vrm_joint_indices(
                 if binary is None:
                     # Repeated backwards seeks on a compressed ZIP member
                     # would re-inflate the GLB. Keep one disk-backed copy.
-                    with resources.archive.open("model/" + entry) as handle:
-                        handle.seek(binary_start)
-                        spool = stack.enter_context(TemporaryFile())
-                        remaining = binary_size
-                        while remaining:
-                            chunk = handle.read(min(remaining, 1024 * 1024))
-                            _require(chunk, entry)
-                            spool.write(chunk)
-                            remaining -= len(chunk)
-                        spool.flush()
-                    if binary_size:
-                        binary = stack.enter_context(mmap.mmap(spool.fileno(), binary_size, access=mmap.ACCESS_READ))
-                    else:
-                        binary = b""
+                    try:
+                        with resources.archive.open("model/" + entry) as handle:
+                            handle.seek(binary_start)
+                            spool = stack.enter_context(TemporaryFile())
+                            remaining = binary_size
+                            while remaining:
+                                chunk = handle.read(min(remaining, 1024 * 1024))
+                                _require(chunk, entry)
+                                spool.write(chunk)
+                                remaining -= len(chunk)
+                            spool.flush()
+                        if binary_size:
+                            binary = stack.enter_context(mmap.mmap(spool.fileno(), binary_size, access=mmap.ACCESS_READ))
+                        else:
+                            binary = b""
+                    except OSError as exc:
+                        raise BundleError("model_install_io_error") from exc
                 raw = binary
             start = view.get("byteOffset", 0) + part.get("byteOffset", 0)
             return raw, start, view
@@ -1163,7 +1167,7 @@ def _vrm(resources: _Resources) -> None:
         mesh_weight_counts.append(sum(counts))
         mesh_weight_tracks.append(tracks)
         mesh_supports_instancing.append(supports_instancing)
-    weight_animation_nodes = set()
+    weight_animation_nodes = Counter()
     weight_tracks = 0
     for animation in animations:
         _require(isinstance(animation, dict), entry)
@@ -1230,10 +1234,11 @@ def _vrm(resources: _Resources) -> None:
                 weight_tracks += mesh_weight_tracks[mesh_index]
                 _require(weight_tracks <= resources.limits.vrm_weight_tracks, entry, "model_accessor_budget_exceeded")
                 expected *= target_count
-                weight_animation_nodes.add(target["node"])
+                weight_animation_nodes[target["node"]] += 1
             _require(output["count"] == expected, entry)
     instanced_vertices = 0
     skinned_meshes: dict[int, set[int]] = {}
+    unskinned_meshes = set()
     mesh_references: dict[int, int] = {}
     node_parents: dict[int, int] = {}
     node_constraints: dict[int, tuple[str, int]] = {}
@@ -1314,6 +1319,8 @@ def _vrm(resources: _Resources) -> None:
             mesh_references[mesh_index] = mesh_references.get(mesh_index, 0) + 1
             if "skin" in node:
                 skinned_meshes.setdefault(mesh_index, set()).add(node["skin"])
+            else:
+                unskinned_meshes.add(mesh_index)
             instanced_vertices += instances * mesh_draw_counts[mesh_index]
             _require(instanced_vertices <= resources.limits.vrm_instanced_vertices, entry, "model_accessor_budget_exceeded")
     # Shared meshes keep their weights and clone them for every node reference.
@@ -1339,6 +1346,9 @@ def _vrm(resources: _Resources) -> None:
         for primitive in meshes[mesh_index]["primitives"]:
             if primitive.get("mode", 4) not in triangle_modes:
                 continue
+            # GLTFLoader marks the entire mesh as skinned when any node uses
+            # a skin, but only binds a skeleton for nodes that declare one.
+            _require(mesh_index not in unskinned_meshes, entry, "unsupported_model_structure")
             attrs = primitive["attributes"]
             _require("JOINTS_0" in attrs and "WEIGHTS_0" in attrs, entry)
             joints, weights = accessors[attrs["JOINTS_0"]], accessors[attrs["WEIGHTS_0"]]
@@ -1355,6 +1365,8 @@ def _vrm(resources: _Resources) -> None:
     colors, heights = [0] * len(nodes), [1] * len(nodes)
     node_order = []
     morph_subtrees = set()
+    subtree_sizes = {}
+    weight_track_visits = 0
     for start in range(len(nodes)):
         stack = [(start, False)]
         while stack:
@@ -1373,6 +1385,11 @@ def _vrm(resources: _Resources) -> None:
                              entry, "unsupported_model_structure")
                     if descendant_morph or nodes[node].get("mesh") in meshes_with_rendered_morphs:
                         morph_subtrees.add(node)
+                    size = 1 + _vrm_node_attachments(nodes[node], meshes) + sum(subtree_sizes[child] for child in children)
+                    subtree_sizes[node] = size
+                    weight_track_visits += size * weight_animation_nodes.get(node, 0)
+                    _require(weight_track_visits <= resources.limits.vrm_weight_track_visits, entry,
+                             "model_accessor_budget_exceeded")
                 colors[node] = 2
             elif colors[node] != 2:
                 _require(colors[node] == 0, entry)
@@ -1619,7 +1636,8 @@ def _pmx(resources: _Resources, reader: _MmdReader, tga_references: dict[str, st
     ik_work = 0
     parents, ik_weights, grants = [], {}, {}
     bones = reader.count(minimum=26 + bone)
-    _require(max_vertex_bone < bones, path)
+    # The loader stores skin indices in a Uint16Array even for a four-byte PMX field.
+    _require(max_vertex_bone < min(bones, 1 << 16), path)
     for _ in range(bones):
         reader.text()
         reader.text()

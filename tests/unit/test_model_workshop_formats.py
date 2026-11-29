@@ -8,6 +8,7 @@ import zipfile
 
 import pytest
 
+from services.model_workshop.bundle import BundleError
 from services.model_workshop.formats import (
     FormatLimits, ModelFormatError, validate_live2d_bundle, validate_vrm_bundle,
     validate_mmd_bundle, validate_model_bundle,
@@ -1309,6 +1310,29 @@ def test_vrm_skin_weight_budget_counts_each_skinned_triangle_primitive(tmp_path)
         validate_vrm_bundle(path, format_limits=FormatLimits(vrm_skin_weight_work=5))
 
 
+@pytest.mark.parametrize("both_skinned,mode,accepted", [(True, 4, True), (False, 4, False), (False, 1, True)])
+def test_shared_vrm_mesh_requires_skin_for_each_triangle_instance(tmp_path, both_skinned, mode, accepted):
+    def graph(data):
+        data["accessors"] = [
+            {"componentType": 5126, "count": 3, "type": "VEC3"},
+            {"componentType": 5121, "count": 3, "type": "VEC4"},
+            {"componentType": 5126, "count": 3, "type": "VEC4"},
+        ]
+        data["meshes"] = [{"primitives": [{"attributes": {"POSITION": 0, "JOINTS_0": 1, "WEIGHTS_0": 2}, "mode": mode}]}]
+        data["nodes"] = [{"mesh": 0, "skin": 0, "children": [1]}, {"mesh": 0}]
+        data["skins"] = [{"joints": [0]}]
+        if both_skinned:
+            data["nodes"][1]["skin"] = 0
+
+    raw = vrm_bytes(change=graph)
+    path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": raw})
+    if accepted:
+        assert validate_vrm_bundle(path).model_format == "vrm"
+    else:
+        with pytest.raises(ModelFormatError, match="^unsupported_model_structure$"):
+            validate_vrm_bundle(path)
+
+
 def test_vrm_extra_documentation_is_rejected_instead_of_discarded(tmp_path):
     path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": vrm_bytes(), "LICENSE.txt": b"Read me"})
     with pytest.raises(ModelFormatError, match="unsupported_model_resource"):
@@ -1320,8 +1344,14 @@ def test_vrm_extra_documentation_is_rejected_instead_of_discarded(tmp_path):
     ("interleaved", 1, True), ("interleaved", 2, False),
     ("sparse", 1, True), ("sparse", 2, False), ("shared_mesh", 1, False),
 ])
-def test_vrm_checks_stored_joint_indices_against_each_skin(tmp_path, layout, joint, accepted):
-    binary = bytes((2 if layout == "sparse" else joint, 0, 0, 0, 0, joint, 0, 0, 0, 99, 99, 99))
+def test_vrm_checks_stored_joint_indices_against_each_skin(tmp_path, monkeypatch, layout, joint, accepted):
+    # Put an opposite result at the BIN/default offset for the inline and strided cases.
+    first = joint
+    if layout == "sparse":
+        first = 2
+    elif layout in ("inline", "interleaved"):
+        first = 2 if accepted else 1
+    binary = bytes((first, 0, 0, 0, 0, joint, 0, 0, 0, 99, 99, 99))
 
     def graph(data):
         data["bufferViews"].extend([
@@ -1338,7 +1368,8 @@ def test_vrm_checks_stored_joint_indices_against_each_skin(tmp_path, layout, joi
             data["bufferViews"][1]["byteStride"] = 12
             data["accessors"][1]["byteOffset"] = 5
         if layout == "inline":
-            data["buffers"][0]["uri"] = "data:application/octet-stream;base64," + base64.b64encode(binary).decode()
+            inline = bytes((joint,)) + binary[1:]
+            data["buffers"][0]["uri"] = "data:application/octet-stream;base64," + base64.b64encode(inline).decode()
         if layout == "sparse":
             data["accessors"][1]["sparse"] = {"count": 1, "indices": {"bufferView": 2, "componentType": 5121},
                                               "values": {"bufferView": 3}}
@@ -1355,6 +1386,15 @@ def test_vrm_checks_stored_joint_indices_against_each_skin(tmp_path, layout, joi
         assert validate_vrm_bundle(path).model_format == "vrm"
     else:
         with pytest.raises(ModelFormatError, match="^invalid_model_structure$"):
+            validate_vrm_bundle(path)
+    if layout == "interleaved" and accepted:
+        from services.model_workshop import formats
+
+        def temporary_file_unavailable():
+            raise OSError("temporary storage unavailable")
+
+        monkeypatch.setattr(formats, "TemporaryFile", temporary_file_unavailable)
+        with pytest.raises(BundleError, match="^model_install_io_error$"):
             validate_vrm_bundle(path)
 
 
@@ -1746,6 +1786,20 @@ def test_vrm_weight_track_budget_counts_each_animated_primitive(tmp_path):
     assert validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_tracks=4)).model_format == "vrm"
     with pytest.raises(ModelFormatError, match="^model_accessor_budget_exceeded$"):
         validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_tracks=3))
+
+
+def test_vrm_weight_channels_count_all_descendants_even_without_morphs(tmp_path):
+    def graph(data):
+        vrm_animation_output(data, "weights", "SCALAR", 5126, False, 2, 1, "LINEAR")
+        data["nodes"][0]["children"] = [len(data["nodes"]), len(data["nodes"]) + 1]
+        data["nodes"].extend([{}, {}])
+        data["animations"] *= 2
+
+    raw = vrm_bytes(change=graph)
+    path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": raw})
+    assert validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_track_visits=8)).model_format == "vrm"
+    with pytest.raises(ModelFormatError, match="^model_accessor_budget_exceeded$"):
+        validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_track_visits=7))
 
 
 @pytest.mark.parametrize('options', [
@@ -2262,8 +2316,8 @@ def mmd_runtime_bytes(kind, *, vertices=3, morph_kinds=(), iterations=(), links=
         return raw
     def text(value):
         encoded = value.encode(); return struct.pack('<i', len(encoded)) + encoded
-    bone_width = 2 if max([len(parents), *parents, *grants.values()]) > 127 else 1
-    bone_code = 'h' if bone_width == 2 else 'b'
+    largest_bone = max(len(parents), max(parents, default=-1), max(grants.values(), default=-1))
+    bone_code, bone_width = ("i", 4) if largest_bone > 32767 else ("h", 2) if largest_bone > 127 else ("b", 1)
     raw = b'PMX ' + struct.pack('<f', 2.0) + bytes([8, 1, 0, 4, 1, 1, bone_width, 4, 1]) + text('Fixture') + text('') * 3
     weight = bytes(1 + bone_width) if vertex_weight is None else vertex_weight
     raw += struct.pack('<i', vertices) + (bytes(32) + weight + struct.pack('<f', 1.0)) * vertices
@@ -2328,6 +2382,18 @@ def test_mmd_material_table_has_a_loader_budget(tmp_path, kind, materials, accep
     else:
         with pytest.raises(ModelFormatError, match='^model_binary_too_complex$'):
             validate_model_bundle(path)
+
+
+@pytest.mark.parametrize("index,accepted", [(65535, True), (65536, False)])
+def test_pmx_checks_vertex_indices_fit_the_renderer_attribute(tmp_path, index, accepted):
+    entry = "Avatar.pmx"
+    raw = mmd_runtime_bytes("pmx", vertices=1, parents=[-1] * 65537, vertex_weight=struct.pack("<Bi", 0, index))
+    path = make_native_bundle(tmp_path, kind="mmd", entry=entry, files={entry: raw})
+    if accepted:
+        assert validate_mmd_bundle(path).model_format == "mmd"
+    else:
+        with pytest.raises(ModelFormatError, match="^invalid_model_structure$"):
+            validate_mmd_bundle(path)
 
 
 @pytest.mark.parametrize('kind', ['pmx', 'pmd'])
