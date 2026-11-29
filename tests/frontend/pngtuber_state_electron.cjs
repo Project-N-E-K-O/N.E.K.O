@@ -50,7 +50,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 41 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 44 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -205,9 +205,24 @@ app.whenReady().then(async () => {
                 results.push({synchronousStateEventSpeech:playback,ownershipRetained:true});
             }finally{window.removeEventListener('pngtuber-layered-state-changed',onState);m.dispose();}
         }
+        for(const policy of ['persistent','remaining','expired']){
+            m=await create('/fixture');m.config.state_priority='talking';const shared=m.layeredStateIndex;
+            m.layeredMetadata.reviewed_actions.groups.idle=[shared];m.layeredMetadata.reviewed_actions.groups.happy=[shared];
+            m.setEmotion('happy',{durationMs:policy==='persistent'?0:policy==='remaining'?5000:150});const deadline=m._reviewedReturnDeadline;
+            m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking});
+            if(policy==='expired')await wait(()=>performance.now()>deadline+30);
+            m.setSpeaking(false);await wait(()=>m.layeredStateIndex===shared&&!m.hasPendingReviewedAction());
+            if(policy==='expired')check(m.currentEmotion===null&&m.activeLayeredEmotionIndex===null,'expired shared home retained emotion identity');
+            else{
+                check(m.currentEmotion==='happy'&&m.activeLayeredEmotionIndex===shared,'shared idle home lost valid emotion identity');
+                check(m._reviewedReturnDeadline===deadline&&m._reviewedHoldLast===(policy==='persistent'),'shared home return policy changed');
+                m.config.state_priority='emotion';m.setSpeaking(true);check(m.layeredStateIndex===shared,'restored identity did not participate in speech arbitration');m.setSpeaking(false);
+            }
+            results.push({sharedIdleEmotionHome:policy,identityCorrect:true});m.dispose();
+        }
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 41);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 44);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();

@@ -1709,8 +1709,11 @@
                 if (idleIndices.includes(index)) {
                     this._reviewedIdleEntryFailures?.delete(index);
                 }
+                const homePolicy = options.reviewedHomePolicy;
+                const restoresEmotion = homePolicy?.metadata === metadata && homePolicy.index === index
+                    && this.currentEmotion && this.activeLayeredEmotionIndex === index;
                 if (options.emotion) { this.currentEmotion = options.emotion; this.activeLayeredEmotionIndex = index; }
-                else if (idleIndices.includes(index)) {
+                else if (idleIndices.includes(index) && !restoresEmotion) {
                     this.currentEmotion = null; this.activeLayeredEmotionIndex = null;
                 }
                 this.setLayeredStateIndex(index, {

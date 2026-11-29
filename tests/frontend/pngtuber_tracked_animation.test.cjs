@@ -3377,6 +3377,28 @@ test('current review: expired shared idle emotion releases speech without retain
  assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);assert.equal(m.layeredAnimationStart,start);
  assert.equal(m.reviewedLeisureEligible({proactiveEnabled:false,owner:true,busy:false}),true);
 });
+for(const durationMs of [0,1000])test(`home identity review: speech restores shared idle emotion identity (duration=${durationMs})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.happy=[0];m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setEmotion('happy',{durationMs});await flushReviewed();const deadline=m._reviewedReturnDeadline;
+ f.advance(200);m.setSpeaking(true);await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ f.advance(400);m.setSpeaking(false);await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,'happy');assert.equal(m.activeLayeredEmotionIndex,0);
+ assert.equal(m._reviewedReturnDeadline,deadline);assert.equal(m._reviewedHoldLast,durationMs===0);
+ m.config.state_priority='emotion';m.setSpeaking(true);await flushReviewed();assert.equal(m.layeredStateIndex,0);m.setSpeaking(false);
+ if(durationMs){f.advance(deadline+1);m.reviewedPlaybackTick(deadline+1);await flushReviewed();assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);}
+});
+for(const ending of ['ordinary-idle','expired','decode-expired'])test(`home identity review: ${ending} still clears a shared idle emotion`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.happy=[0];m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setEmotion('happy',{durationMs:1000});await flushReviewed();f.advance(200);m.setSpeaking(true);await flushReviewed();assert.equal(m.layeredStateIndex,4);
+ let release;
+ if(ending==='decode-expired'){
+  const prepare=m.prepareReviewedEntry;m.prepareReviewedEntry=index=>{if(index===0&&!release)return new Promise(resolve=>release=resolve);return prepare.call(m,index);};
+ }
+ if(ending==='ordinary-idle')m.requestReviewedState(0,{force:true,returnToIdle:true});
+ else {f.advance(ending==='expired'?1200:400);m.setSpeaking(false);}
+ if(ending==='decode-expired'){assert.equal(m._reviewedPreparing,true);f.advance(1200);release([{image:{}}]);}
+ await flushReviewed();assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);
+});
 test('current review: explicit persistent emotion can commit onto a shared idle index',async t=>{
  const f=closureFixture(t),m=f.m;m.layeredMetadata.reviewed_actions.groups.happy=[0];m.config.state_priority='emotion';
  m.layeredMetadata.tracked_animations[3].playback='loop';
