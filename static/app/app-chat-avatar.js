@@ -1923,9 +1923,18 @@
                         window.lanlan_config.switch_revision !== observedRevision ||
                         modelTypeFromConfig(data) !== model.type) return;
                     const path = typeof data.model_path === 'string' ? data.model_path.trim() : '';
-                    model.key = model.type === 'pngtuber' ? pngtuberCacheKey(data.pngtuber)
+                    const key = model.type === 'pngtuber' ? pngtuberCacheKey(data.pngtuber)
                         : model.type === 'vrm' ? vrmCacheKey(path) : model.type + ':' + path;
-                    if (model.key.endsWith(':')) { model.key = ''; return; }
+                    if (key.endsWith(':')) return;
+                    const previousDataUrl = mod.getCurrentAvatarDataUrl();
+                    model.key = key;
+                    const dataUrl = mod.getCurrentAvatarDataUrl();
+                    // Existing replies may have rendered before this stored portrait became usable.
+                    if (dataUrl && dataUrl !== previousDataUrl) {
+                        window.dispatchEvent(new CustomEvent('chat-avatar-display-updated', {
+                            detail: { dataUrl, modelType: model.type, source: 'follower-model-key' }
+                        }));
+                    }
                     mod.onCharacterScopeCommitted(name, revision);
                 }).catch(() => { /* No verified model identity; do not request with the bootstrap key. */ });
         }

@@ -9,6 +9,7 @@ const injectedA = 'data:image/png;base64,cHJpb3I=';
 const wrong = 'data:image/png;base64,d3Jvbmc=';
 const queue = [];
 const windows = [];
+let relayTimestamp = Date.now();
 function fixture(route, type, options = {}) {
     const defaultModelPath = type === 'vrm' ? '/Shared.vrm' : '/Shared.model3.json';
     const modelKey = type + ':' + defaultModelPath;
@@ -68,7 +69,11 @@ function fixture(route, type, options = {}) {
         clearTimeout(fn) { timers.delete(fn); },
         clearInterval() {},
         cancelAnimationFrame() {},
-        BroadcastChannel: class { close() {} },
+        Date: options.realAvatarRelay ? class extends Date { static now() { return ++relayTimestamp; } } : Date,
+        BroadcastChannel: class {
+            postMessage(detail) { queue.push({from: route, ...detail}); }
+            close() {}
+        },
         localStorage: {
             getItem: key => store.get(key) ?? null,
             removeItem: key => store.delete(key),
@@ -108,8 +113,13 @@ function fixture(route, type, options = {}) {
     });
     if (route === '/' || options.fromStorage) store.set('neko_avatar:A', JSON.stringify({dataUrl: portraitA, modelType: type, cacheKey: modelKey}));
     load('static/app/app-chat-avatar.js');
+    if (options.realAvatarRelay) {
+        load('static/app/app-interpage/cross-window-broadcast-and-bridge.js');
+        load('static/app/app-interpage/composer-voice-sync.js');
+    }
     load('static/app/app-interpage/guide-message-relay.js');
     load('static/app/app-character.js');
+    if (options.realAvatarRelay) load('static/app/app-interpage/listeners-and-api.js');
     window.appChatAvatar.init();
     const dataUrl = () => window.appChatAvatar.getModelAvatarDataUrl();
     const event = (data) => i.handleNekoBroadcastMessage({data});
@@ -127,7 +137,7 @@ async function flush() {
         const m = queue.shift();
         if (!m) return;
         for (const w of windows.filter(w => w.window.location.pathname !== m.from &&
-                (m.to === '/' ? w.window.location.pathname === '/' : w.window.location.pathname !== '/'))) {
+                (!m.to || (m.to === '/' ? w.window.location.pathname === '/' : w.window.location.pathname !== '/')))) {
             await w.event(m);
         }
     }
@@ -461,3 +471,33 @@ test('legacy unstamped follower switches still discard the old role and accept t
     assert.equal(follower.dataUrl(),wrong);
     assert.deepEqual(follower.writes,[]);
 });
+
+
+for (const route of ['/chat', '/chat_full']) {
+    test(route + ': follower refresh shows its result locally without relaying it back to Pet', async () => {
+        windows.length = 0; queue.length = 0;
+        const pet = fixture('/', 'live2d', {realAvatarRelay: true});
+        const follower = fixture(route, 'live2d', {realAvatarRelay: true});
+        await flush();
+        const petBefore = pet.store.get('neko_avatar:A');
+        assert.equal(pet.dataUrl(), portraitA);
+        follower.window.avatarPortrait = {capture: async () => ({dataUrl: wrong, modelType: 'live2d'})};
+        const writeCount = pet.writes.length;
+        const postCount = pet.requests.length;
+        await follower.window.appChatAvatar.showPopup(null, {forceRefresh: true, showCard: false});
+        assert.equal(follower.dataUrl(), wrong, 'display still consumes the follower capture');
+        assert.deepEqual(follower.writes, []);
+        await flush();
+        assert.equal(pet.store.get('neko_avatar:A'), petBefore);
+        assert.equal(pet.dataUrl(), portraitA);
+        assert.equal(pet.writes.length, writeCount);
+        assert.equal(pet.requests.length, postCount);
+
+        // Pet-owned captures must still be forwarded through the same bridge.
+        pet.window.avatarPortrait = {capture: async () => ({dataUrl: injectedA, modelType: 'live2d'})};
+        await pet.window.appChatAvatar.showPopup(null, {forceRefresh: true, showCard: false});
+        await flush();
+        assert.equal(JSON.parse(pet.store.get('neko_avatar:A')).dataUrl, injectedA);
+        assert.equal(follower.dataUrl(), injectedA);
+    });
+}

@@ -566,6 +566,56 @@ test('display update refreshes existing assistant avatars without changing user 
     assert.equal(updates[1][1].avatarUrl, undefined);
 });
 
+for (const pathname of ['/chat', '/chat_full']) {
+    for (const scenario of ['matching portrait', 'different model', 'custom avatar']) {
+        test(pathname + ': late named model lookup updates an existing reply only for a newly visible portrait (' + scenario + ')', async () => {
+            const h = harness(); const config = deferred(); const writes = []; const updates = [];
+            h.window.location.pathname = pathname;
+            h.window.__NEKO_MULTI_WINDOW__ = true;
+            h.window.lanlan_config.switch_revision = 90;
+            const stored = 'data:image/png;base64,U1RPUkVE';
+            const custom = scenario === 'custom avatar' ? 'data:image/png;base64,Q1VTVE9N' : '';
+            h.window.appChatAvatarState = { getDataUrl: () => custom };
+            const storageValue = JSON.stringify({
+                dataUrl: stored, modelType: 'live2d', capturedAt: 1,
+                cacheKey: scenario === 'different model' ? 'live2d:/other.json' : 'live2d:/current.json'
+            });
+            h.context.localStorage = {
+                getItem: name => name === 'neko_avatar:A' ? storageValue : null,
+                setItem(...args) { writes.push(args); }
+            };
+            h.context.fetch = async (url, options) => {
+                assert.equal(url, '/api/config/page_config?lanlan_name=A');
+                assert.equal(options.cache, 'no-store');
+                return { ok: true, json: () => config.promise };
+            };
+            h.load('static/app/app-chat-avatar.js');
+            const avatar = h.window.appChatAvatar;
+            h.load('static/app/app-chat-adapter.js');
+            const messages = [];
+            h.window.reactChatWindowHost = {
+                getState: () => ({ messages }),
+                updateMessage(id, patch) {
+                    updates.push(id);
+                    Object.assign(messages.find(message => message.id === id), patch);
+                }
+            };
+            const resolution = avatar.onCharacterScopeCommitted('A', 90, true);
+            messages.push({ id: 'reply', role: 'assistant', avatarUrl: avatar.getCurrentAvatarDataUrl() || undefined });
+            messages.push({ id: 'user', role: 'user', avatarUrl: custom || undefined });
+            assert.equal(messages[0].avatarUrl, custom || undefined);
+            assert.equal(avatar.hasCurrentModelAvatar(), false);
+            config.resolve({ success: true, lanlan_name: 'A', model_type: 'live2d', model_path: '/current.json' });
+            await resolution;
+            assert.equal(avatar.hasCurrentModelAvatar(), scenario !== 'different model');
+            assert.deepEqual(updates, scenario === 'matching portrait' ? ['reply'] : []);
+            assert.equal(messages[0].avatarUrl, scenario === 'matching portrait' ? stored : (custom || undefined));
+            assert.equal(messages[1].avatarUrl, custom || undefined);
+            assert.deepEqual(writes, []);
+        });
+    }
+}
+
 test('restore leaves no custom image behind as an assistant message fallback', () => {
     const custom = 'data:image/png;base64,CUSTOM';
     let display = custom; let model = '';
