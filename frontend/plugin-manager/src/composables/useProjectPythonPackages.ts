@@ -48,20 +48,25 @@ export function useProjectPythonPackages(
     baseline.value = [...draft.value]
     revision.value = next.revision
   }
+  /** Whether this call notified. */
   function notifyTerminalTask(next: PythonPackagesTask | null, notify = true) {
-    if (!next || pythonTaskActive(next)) return
+    if (!next || pythonTaskActive(next)) return false
     const key = `${next.task_id}:${next.status}`
-    if (terminalNotifications.has(key)) return
+    if (terminalNotifications.has(key)) return false
     terminalNotifications.add(key)
     if (notify) onChanged()
+    return notify
   }
-  function applySnapshot(next: PythonPackagesSnapshot, replaceDraft: boolean, notifyTask = true) {
+  function applySnapshot(next: PythonPackagesSnapshot, replaceDraft: boolean, notify = true) {
+    const previous = snapshot.value
     if (replaceDraft) resetDraft(next)
     snapshot.value = next
     task.value = next.task
     snapshotRefreshPending = !pythonTaskActive(next.task) && !!next.operation
     schedule()
-    notifyTerminalTask(next.task, notifyTask)
+    const notified = notifyTerminalTask(next.task, notify)
+    // pyproject.toml changed outside this page: what was checked before is stale.
+    if (notify && !notified && previous && previous.revision !== next.revision) onChanged()
   }
   async function reload(discardDraft = false) {
     const id = projectId.value
@@ -163,7 +168,7 @@ export function useProjectPythonPackages(
       // An earlier refresh must not restore its snapshot after this write.
       request += 1
       loading.value = false
-      // The save notification also covers any terminal task in this snapshot.
+      // The save notification also covers any terminal task or new revision in this snapshot.
       applySnapshot(next, true, false)
       onChanged()
     } catch (cause) {

@@ -86,7 +86,8 @@ or mounted vendors retain their documented in-place update limitations.
 Installer tools come from the shared plugin tool layer
 (`plugin/server/infrastructure/plugin_tool_runtime.py`), which other packaged
 plugin tools use as well. Source servers use their Python interpreter and
-existing uv, with the existing pip fallback when uv is unavailable. A packaged
+the developer's uv; without one, the layer downloads the pinned uv, and when
+that download fails (offline, say) the host's pip installs instead. A packaged
 server prepares the tools on the first sync that has packages to install: it
 downloads the pinned uv archive for this platform from its GitHub release
 (SHA-256 checked against a digest pinned in the source; a compatible uv

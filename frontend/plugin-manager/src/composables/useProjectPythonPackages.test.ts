@@ -55,6 +55,26 @@ afterEach(() => {
   vi.useRealTimers()
 })
 describe('project Python package session', () => {
+  it('notifies when a refresh finds pyproject.toml changed elsewhere, keeping the draft', async () => {
+    api.getProjectPythonPackages.mockResolvedValue(state({ revision: 'r1' }))
+    const session = await mount()
+    await session.reload()
+    expect(session.changed).not.toHaveBeenCalled()
+    session.editing.value = true
+    session.draft.value = [...session.draft.value, 'edited-in-page']
+    await flush()
+    api.getProjectPythonPackages.mockResolvedValue(state({ revision: 'r2' }))
+    await session.reload()
+    expect(session.changed).toHaveBeenCalledTimes(1)
+    expect(session.draft.value).toContain('edited-in-page')
+    await session.reload()
+    expect(session.changed).toHaveBeenCalledTimes(1)
+    // Another project's first snapshot is no change of this one.
+    api.getProjectPythonPackages.mockResolvedValue(state({ revision: 'other' }))
+    session.projectId.value = 'p2'
+    await flush()
+    expect(session.changed).toHaveBeenCalledTimes(1)
+  })
   it('notifies once when refresh observes a terminal task before polling', async () => {
     const status = 'succeeded'
     const finished = task({ status, phase: 'finished' })

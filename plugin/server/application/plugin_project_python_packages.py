@@ -440,17 +440,24 @@ def _install_env(runtime_env: dict[str, str], *, packaged: bool) -> dict[str, st
 def _installer_options(task: _Task) -> dict:
     """uv and Python from the shared plugin tool layer.
 
-    Source checkouts get the host interpreter and the developer's uv (pip
-    when there is none); packaged servers get the prepared uv and managed
-    CPython, downloaded on first use. Installer children run with the
-    layer's environment, plus the user's package index settings in a
-    packaged build (see _install_env). Raises ToolRuntimeError.
+    Source checkouts get the host interpreter and the developer's uv, or the
+    pinned uv the layer downloads; when that download fails (offline), the
+    host's pip, as the page announced (see _source_pip_fallback). Packaged
+    servers get the prepared uv and managed CPython, downloaded on first use.
+    Installer children run with the layer's environment, plus the user's
+    package index settings in a packaged build (see _install_env). Raises
+    ToolRuntimeError.
     """
     try:
         runtime = prepare_tool_runtime(
             cancel=task.cancel_event, deadline=task.deadline,
             progress=lambda event: _tool_progress(task, event),
         )
+    except ToolRuntimeError as exc:
+        fallback = _source_pip_fallback(task, exc)
+        if fallback is None:
+            raise
+        return fallback
     finally:
         with _lock:
             task.tool_progress = None
@@ -461,6 +468,28 @@ def _installer_options(task: _Task) -> dict:
         # A packaged build has no pip of its own to fall back to.
         "allow_pip_fallback": not runtime.packaged,
         "installer_runner": lambda argv, **kwargs: _command(task, argv, env=env, **kwargs),
+    }
+
+
+def _source_pip_fallback(task: _Task, exc: ToolRuntimeError) -> dict | None:
+    """Installer options for the host's pip when a source run could not get uv.
+
+    The layer downloads the pinned uv when a source checkout has none, so an
+    offline one fails there; the host's pip may still install from a local
+    index, wheel or cache. None (re-raise) for a packaged build, which has no
+    pip of its own, without pip, or when the task was canceled or is out of time.
+    """
+    if exc.code in ("canceled", "timeout") or read_tool_runtime_status().packaged:
+        return None
+    if importlib.util.find_spec("pip") is None:
+        return None
+    # vendor_sync picks the installer: a uv on PATH too old for the layer, else pip.
+    _log(task, f"[WARN] Could not prepare uv ({exc.code}: {exc.detail}); using this server's own installer")
+    return {
+        "python": sys.executable,
+        "uv_executable": None,
+        "allow_pip_fallback": True,
+        "installer_runner": lambda argv, **kwargs: _command(task, argv, **kwargs),
     }
 
 

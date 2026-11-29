@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import dataclasses
 import shutil
 import subprocess
 import sys
@@ -735,3 +736,45 @@ async def test_packaged_install_keeps_the_users_index_but_preparation_does_not(r
     # Everything else the layer dropped stays dropped, and its own settings stay.
     assert "UV_PYTHON_INSTALL_MIRROR" not in env and "UV_CACHE_DIR" not in env
     assert env["UV_PYTHON_INSTALL_DIR"] == prepared_env["UV_PYTHON_INSTALL_DIR"]
+
+
+def _status(packaged: bool):
+    status = dataclasses.replace(tool_runtime.read_tool_runtime_status(), packaged=packaged)
+    return lambda: status
+
+
+def _failing_prepare(code: str):
+    def prepare(**_kwargs):
+        raise tool_runtime.ToolRuntimeError(code, "https://user:secret@mirror.example/uv: offline")
+    return prepare
+
+
+def test_offline_source_run_installs_with_pip(record, monkeypatch):
+    # From source, a missing uv is downloaded; offline, the host's pip still installs.
+    monkeypatch.setattr(packages, "prepare_tool_runtime", _failing_prepare("download_failed"))
+    monkeypatch.setattr(packages, "read_tool_runtime_status", _status(False))
+    monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: object() if name == "pip" else None)
+    task = packages._Task("offline", record.project_id, "sync", record.source_dir, "package_demo", {})
+    options = packages._installer_options(task)
+    assert options["python"] == sys.executable
+    assert options["uv_executable"] is None
+    assert options["allow_pip_fallback"] is True
+    assert task.tool_progress is None
+    assert any("download_failed" in line and "own installer" in line for line in task.log)
+    assert all("secret" not in line for line in task.log)
+
+
+@pytest.mark.parametrize(("code", "packaged", "has_pip"), [
+    ("download_failed", True, True),  # a packaged build has no pip of its own
+    ("download_failed", False, False),
+    ("canceled", False, True),
+    ("timeout", False, True),
+])
+def test_tool_failure_without_a_pip_fallback_still_fails(record, monkeypatch, code, packaged, has_pip):
+    monkeypatch.setattr(packages, "prepare_tool_runtime", _failing_prepare(code))
+    monkeypatch.setattr(packages, "read_tool_runtime_status", _status(packaged))
+    monkeypatch.setattr(packages.importlib.util, "find_spec", lambda name: object() if has_pip else None)
+    task = packages._Task("fails", record.project_id, "sync", record.source_dir, "package_demo", {})
+    with pytest.raises(tool_runtime.ToolRuntimeError) as raised:
+        packages._installer_options(task)
+    assert raised.value.code == code
