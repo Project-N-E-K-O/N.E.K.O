@@ -1256,7 +1256,7 @@ describe('dismissing a familiar, the library, and what one has done', () => {
 
   it('sets which model one familiar is sent to, whatever its kind, from the slots of the model panel', async () => {
     api.getRoleModels.mockResolvedValue({ presets: [], slots: [slot('fast', 'Fast', 'small-1'), slot('strong', 'Strong', 'big-2')], slots_error: null })
-    api.setFamiliarModel.mockResolvedValue({ session_id: 's2', model_set: 'strong', was: '', changed: true, at_work: false })
+    api.setFamiliarModel.mockResolvedValue({ session_id: 's2', model_set: 'strong', was: null, model: 'big-2', changed: true, at_work: false })
     api.listCommissions.mockResolvedValue({ commissions: [], more: false })
     await show([card(), member()])
     // Not set: it goes by its kind, and nothing on its card says otherwise.
@@ -1290,7 +1290,7 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     expect(api.setFamiliarModel).toHaveBeenCalledWith('s1', null)
     // Not taken: said in the editor, which stays open.
     expect(byTest('card-error')?.textContent).toContain(words.errors.model_changed_meanwhile)
-    api.setFamiliarModel.mockResolvedValue({ session_id: 's1', model_set: '', was: 'old-slot', changed: true, at_work: false })
+    api.setFamiliarModel.mockResolvedValue({ session_id: 's1', model_set: null, was: 'old-slot', model: 'agent-model', changed: true, at_work: false })
     await click(byTest('card-save'))
     expect(api.setFamiliarModel).toHaveBeenCalledTimes(2)
     expect(byTest('card-error')).toBeNull()

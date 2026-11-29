@@ -509,8 +509,11 @@ export const dismissFamiliar = (sessionId: string) =>
 /** What came of setting which model one familiar is sent to. */
 export interface FamiliarModel {
   session_id: string
-  model_set: string
-  was: string
+  /** The slot it is set to; null when it goes by its kind. */
+  model_set: string | null
+  was: string | null
+  /** The model it is sent to from its next start, by name; null when none is known. */
+  model: string | null
   changed: boolean
   /** A run of it is under way, which goes on with the model it was opened with. */
   at_work: boolean
