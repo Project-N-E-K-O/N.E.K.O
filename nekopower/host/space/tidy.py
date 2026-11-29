@@ -767,6 +767,10 @@ class TidyMixin:
         new_body = "\n\n".join(parts)
         new_marks = [mark for _day, _text, mark in remaining]
 
+        new_created = entry.created
+        if effective_days[0] == drop_day:
+            new_created = remaining[0][0] or entry.created
+
         described = document.get("description")
         redescribed = described
         old_first_auto = _space_facade._cut(_one_line(dated[0][1]), SPACE_ENTRY_DESCRIPTION_MAX_TOKENS)
@@ -776,6 +780,8 @@ class TidyMixin:
         def change(replaced: _Document) -> None:
             replaced.body = new_body
             replaced.set("texts", ", ".join(new_marks))
+            if new_created != entry.created:
+                replaced.set("created", new_created)
             if redescribed != described:
                 replaced.set("description", redescribed)
 

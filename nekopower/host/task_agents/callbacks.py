@@ -682,17 +682,24 @@ class CallbacksMixin:
         brief = await self._space_brief(commission, rules_only=not template.remembers)
         # Compaction summarizes away earlier overflow prefetches, so allow fresh prefetch later.
         self._prefetched_by_session.pop(kept.id, None)
-        if brief is None:
-            return {"workspace_brief_unavailable": True}
-        if self._space is not None:
-            fp = await self._space.brief_fingerprint(commission.project)
-            await self._record_space_marks(kept.id, fp)
+        reread_managed = not await self._permissions.forbidden("managed_delivery")
+        reread_workdir = reread_managed and (await self._permissions._store.mode("workdir_files") == "allow")
+        reread_outside = reread_managed and (await self._permissions._store.mode("outside_read") == "allow")
         result: dict[str, Any] = {
-            "instructions": f"{base}\n\n{brief}" if brief else base,
-            "workspace_brief_unavailable": False,
+            "reread_managed_allowed": reread_managed,
+            "reread_workdir_allowed": reread_workdir,
+            "reread_outside_allowed": reread_outside,
         }
         if self._space is not None:
             result["space_root"] = str(self._paths.space.root)
+        if brief is None:
+            result["workspace_brief_unavailable"] = True
+            return result
+        if self._space is not None:
+            fp = await self._space.brief_fingerprint(commission.project)
+            await self._record_space_marks(kept.id, fp)
+        result["instructions"] = f"{base}\n\n{brief}" if brief else base
+        result["workspace_brief_unavailable"] = False
         return result
 
     async def _cb_note_lesson(

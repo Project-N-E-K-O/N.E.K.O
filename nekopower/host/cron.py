@@ -36,10 +36,11 @@ import asyncio
 import calendar
 import hashlib
 import logging
+import math
 import time
 from collections.abc import Awaitable, Callable
 from dataclasses import dataclass
-from datetime import datetime, timedelta
+from datetime import datetime, timedelta, tzinfo
 from typing import Any
 
 from nekopower.host.ledger import CronJob, Ledger
@@ -106,12 +107,60 @@ class CronSchedule:
             return dom_ok or dow_ok
         return dom_ok and dow_ok
 
-    def next_after(self, after: float) -> float:
-        """Return the earliest local unix timestamp strictly after ``after`` matching this schedule."""
-        base = datetime.fromtimestamp(float(after)).astimezone()
-        tz = base.tzinfo
-        # Move to the next whole minute strictly after ``after``.
-        candidate = base.replace(second=0, microsecond=0) + timedelta(minutes=1)
+    @staticmethod
+    def _resolve_wall_time(
+        year: int,
+        month: int,
+        day: int,
+        hour: int,
+        minute: int,
+        *,
+        after: float,
+        tz: tzinfo | None,
+    ) -> float | None:
+        """Resolve local wall-clock ``(year, month, day, hour, minute)`` using date-appropriate DST rules.
+
+        Returns the earliest unix timestamp strictly after ``after`` whose wall
+        time round-trips cleanly (skipping nonexistent spring-forward gap times
+        and resolving fall-back ambiguous hours across folds 0 and 1).
+        """
+        for fold in (0, 1):
+            if tz is None:
+                dt = datetime(year, month, day, hour, minute, 0, fold=fold)
+                ts = dt.timestamp()
+                roundtrip = datetime.fromtimestamp(ts)
+            else:
+                dt = datetime(year, month, day, hour, minute, 0, tzinfo=tz, fold=fold)
+                ts = dt.timestamp()
+                roundtrip = datetime.fromtimestamp(ts, tz=tz)
+            if (
+                roundtrip.year == year
+                and roundtrip.month == month
+                and roundtrip.day == day
+                and roundtrip.hour == hour
+                and roundtrip.minute == minute
+                and ts > after
+            ):
+                return ts
+        return None
+
+    def next_after(self, after: float, *, tz: tzinfo | None = None) -> float:
+        """Return the earliest local unix timestamp strictly after ``after`` matching this schedule.
+
+        Uses date-specific local OS timezone (or ``tz`` when supplied) for every
+        candidate date so daylight-saving transitions keep wall-clock schedules
+        aligned instead of drifting by an hour.
+        """
+        after_f = float(after)
+        # Start from the next whole epoch minute strictly after ``after`` so
+        # DST fall-back and spring-forward transitions start at the exact next
+        # real wall-clock minute.
+        next_minute_ts = (int(math.floor(after_f)) // 60 + 1) * 60
+        candidate = (
+            datetime.fromtimestamp(next_minute_ts)
+            if tz is None
+            else datetime.fromtimestamp(next_minute_ts, tz=tz)
+        )
         max_year = candidate.year + _MAX_SEARCH_YEARS
         min_minute = min(self.minutes)
         min_hour = min(self.hours)
@@ -171,12 +220,11 @@ class CronSchedule:
                         hour = min_hour
                 continue
 
-            matched = datetime(year, month, day, hour, minute, 0, tzinfo=tz)
-            ts = matched.timestamp()
-            if ts > after:
+            ts = self._resolve_wall_time(year, month, day, hour, minute, after=after_f, tz=tz)
+            if ts is not None:
                 return ts
-            # DST fallback repeat: advance one minute.
-            next_dt = matched + timedelta(minutes=1)
+            # Nonexistent spring-forward minute or already-passed fall-back fold: advance one minute.
+            next_dt = datetime(year, month, day, hour, minute) + timedelta(minutes=1)
             year, month, day, hour, minute = (
                 next_dt.year,
                 next_dt.month,
@@ -292,16 +340,18 @@ def parse_one_shot_timestamp(schedule: str) -> float | None:
     if not text:
         return None
     try:
-        return float(text)
+        numeric = float(text)
     except ValueError:
-        pass
+        numeric = None
+    if numeric is not None:
+        return numeric if math.isfinite(numeric) else None
     iso = text[:-1] + "+00:00" if text.endswith(("Z", "z")) else text
     try:
         dt = datetime.fromisoformat(iso)
     except ValueError:
         return None
     if dt.tzinfo is None:
-        dt = dt.astimezone()
+        return dt.timestamp()
     return dt.timestamp()
 
 
@@ -334,6 +384,7 @@ def next_fire_time(
     *,
     recurring: bool = True,
     jitter_seconds: float = 0.0,
+    tz: tzinfo | None = None,
 ) -> float | None:
     """Return the next unix timestamp strictly after ``after`` when ``schedule`` fires."""
     jitter = max(0.0, float(jitter_seconds)) if recurring else 0.0
@@ -345,12 +396,12 @@ def next_fire_time(
     # Advance base occurrence until base + jitter is strictly after ``after``.
     cursor = float(after) - jitter
     for _ in range(4):
-        base = parsed.next_after(cursor)
+        base = parsed.next_after(cursor, tz=tz)
         fire = base + jitter
         if fire > after:
             return fire
         cursor = base
-    return parsed.next_after(float(after)) + jitter
+    return parsed.next_after(float(after), tz=tz) + jitter
 
 
 def count_missed_runs(
@@ -361,6 +412,7 @@ def count_missed_runs(
     recurring: bool = True,
     jitter_seconds: float = 0.0,
     limit: int = 100,
+    tz: tzinfo | None = None,
 ) -> int:
     """Count how many scheduled fires fell in ``[first_due, now]`` (capped at ``limit``)."""
     if first_due > now:
@@ -372,7 +424,7 @@ def count_missed_runs(
     count = 1
     cursor = first_due - jitter
     while count < limit:
-        nxt = parsed.next_after(cursor)
+        nxt = parsed.next_after(cursor, tz=tz)
         if nxt + jitter > now:
             break
         count += 1
@@ -380,7 +432,7 @@ def count_missed_runs(
     return count
 
 
-CronDispatcher = Callable[[CronJob, int, bool], Awaitable["str | None"]]
+CronDispatcher = Callable[[CronJob, int, bool, Callable[[], bool]], Awaitable["str | None"]]
 
 
 class CronScheduler:
@@ -417,10 +469,16 @@ class CronScheduler:
         self._task: asyncio.Task[None] | None = None
         self._closed = False
         self._holds = 0
+        self._generation = 0
         self._last_wall: float | None = None
         self._last_mono: float | None = None
         self._resume_not_before: float = 0.0
         self._sleep_jumps_detected = 0
+
+    @property
+    def holding(self) -> bool:
+        """Whether firing is currently paused by one or more active holds."""
+        return self._holds > 0
 
     def _sleep_detect_threshold(self) -> float:
         if self._sleep_detect is not None:
@@ -444,8 +502,9 @@ class CronScheduler:
         return CRON_POLL_FALLBACK_SECONDS
 
     def hold(self) -> None:
-        """Pause firing while a stop-all is in progress."""
+        """Pause firing while a stop-all is in progress and invalidate in-flight dispatches."""
         self._holds += 1
+        self._generation += 1
 
     def release(self) -> None:
         """Resume scheduling once all holds are released."""
@@ -598,7 +657,14 @@ class CronScheduler:
         if "catch_up" in changes:
             updates["catch_up"] = bool(changes["catch_up"])
         if "expires_at" in changes:
-            updates["expires_at"] = float(changes["expires_at"]) if changes["expires_at"] is not None else None
+            raw_expires = changes["expires_at"]
+            if raw_expires is not None:
+                exp_val = float(raw_expires)
+                if not math.isfinite(exp_val):
+                    raise ValueError("bad_number")
+                updates["expires_at"] = exp_val
+            else:
+                updates["expires_at"] = None
 
         recurring = bool(changes.get("recurring", existing.recurring))
         if "recurring" in changes:
@@ -609,7 +675,14 @@ class CronScheduler:
             updates["schedule"] = schedule
         jitter = existing.jitter_seconds
         if "jitter_seconds" in changes:
-            jitter = max(0.0, min(float(changes["jitter_seconds"]), CRON_MAX_JITTER_SECONDS))
+            raw_jitter = changes["jitter_seconds"]
+            if raw_jitter is None:
+                jitter = deterministic_jitter(job_id, CRON_MAX_JITTER_SECONDS) if recurring else 0.0
+            else:
+                jitter_val = float(raw_jitter)
+                if not math.isfinite(jitter_val):
+                    raise ValueError("bad_number")
+                jitter = max(0.0, min(jitter_val, CRON_MAX_JITTER_SECONDS))
             updates["jitter_seconds"] = jitter
         enabled = bool(changes.get("enabled", existing.enabled))
         if "enabled" in changes:
@@ -642,8 +715,13 @@ class CronScheduler:
         job = await self._ledger.cron_get(job_id)
         if job is None:
             return None
+        gen = self._generation
+
+        def still_wanted() -> bool:
+            return not self._closed and self._holds == 0 and self._generation == gen
+
         now = float(self._clock())
-        commission_id = await self._dispatch(job, 0, True)
+        commission_id = await self._dispatch(job, 0, True, still_wanted) if still_wanted() else None
         status = "dispatched" if commission_id else "skipped"
         updated = await self._ledger.cron_update(
             job.id,
@@ -716,6 +794,13 @@ class CronScheduler:
         return min(wait, self._poll_interval())
 
     async def _process_due_job(self, job: CronJob, wall_now: float, *, max_catchup: int) -> None:
+        gen = self._generation
+
+        def still_wanted() -> bool:
+            return not self._closed and self._holds == 0 and self._generation == gen and self._enabled()
+
+        if not still_wanted():
+            return
         if job.expires_at is not None and wall_now >= job.expires_at:
             await self._ledger.cron_update(
                 job.id,
@@ -755,6 +840,8 @@ class CronScheduler:
 
         should_fire = (not is_catchup) or (job.catch_up and max_catchup >= 1)
         if not should_fire:
+            if not still_wanted():
+                return
             await self._ledger.cron_update(
                 job.id,
                 enabled=still_enabled,
@@ -764,6 +851,19 @@ class CronScheduler:
             )
             return
 
+        async def _restore_interrupted() -> None:
+            current = await self._ledger.cron_get(job.id)
+            if current is not None and current.next_run_at == next_run and current.last_run_at == wall_now:
+                await self._ledger.cron_update(
+                    job.id,
+                    enabled=job.enabled,
+                    next_run_at=job.next_run_at,
+                    last_run_at=job.last_run_at,
+                    missed_count=job.missed_count,
+                )
+
+        if not still_wanted():
+            return
         # Persist next_run_at first so a crash mid-dispatch cannot trigger a storm on restart.
         await self._ledger.cron_update(
             job.id,
@@ -772,15 +872,22 @@ class CronScheduler:
             last_run_at=wall_now,
             missed_count=job.missed_count + missed_earlier,
         )
+        if not still_wanted():
+            await _restore_interrupted()
+            return
         try:
-            commission_id = await self._dispatch(job, missed_earlier, False)
+            commission_id = await self._dispatch(job, missed_earlier, False, still_wanted)
             status = "dispatched" if commission_id else "skipped"
         except asyncio.CancelledError:
+            await _restore_interrupted()
             raise
         except Exception as exc:  # noqa: BLE001 - one bad job never stops the scheduler
             logger.warning("dispatching cron job %s failed (%s)", job.id, type(exc).__name__, exc_info=True)
             commission_id = None
             status = f"failed:{type(exc).__name__}"
+        if commission_id is None and not still_wanted():
+            await _restore_interrupted()
+            return
         await self._ledger.cron_update(
             job.id,
             last_commission_id=commission_id,

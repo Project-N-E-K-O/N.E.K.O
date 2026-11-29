@@ -1974,7 +1974,7 @@ class NekoPowerHost:
     # -- space inspection and cron jobs -----------------------------------
 
     def _cron_enabled(self) -> bool:
-        if self._shut_down:
+        if self._shut_down or self.cron.holding:
             return False
         if self._enabled_switch is not None and not self._enabled_switch():
             return False
@@ -1982,9 +1982,24 @@ class NekoPowerHost:
             return False
         return True
 
-    async def _dispatch_cron_job(self, job: CronJob, missed: int, manual: bool) -> str | None:
+    async def _dispatch_cron_job(
+        self,
+        job: CronJob,
+        missed: int,
+        manual: bool,
+        still_wanted: Callable[[], bool] | None = None,
+    ) -> str | None:
         """File and submit a commission for a due (or manually triggered) cron job."""
-        if self._shut_down or (not manual and not self._cron_enabled()):
+        def wanted() -> bool:
+            if self._shut_down:
+                return False
+            if still_wanted is not None and not still_wanted():
+                return False
+            if not manual and not self._cron_enabled():
+                return False
+            return True
+
+        if not wanted():
             return None
         dispatch_text = job.prompt
         if missed > 0:
@@ -2000,6 +2015,8 @@ class NekoPowerHost:
                 target_session_id = session.id
                 if target_project is None:
                     target_project = session.project
+        if not wanted():
+            return None
         lanlan_name = job.lanlan_name or "default"
         commission, _created = await self.ledger.create(
             lanlan_name=lanlan_name,
@@ -2012,7 +2029,15 @@ class NekoPowerHost:
             session_id=target_session_id,
             delivery=job.delivery,
         )
-        await self.task_agents.submit(commission)
+        if not wanted():
+            await self.ledger.transition(commission.id, "cancelled", reason="everything was stopped")
+            return None
+        submitted = await self.task_agents.submit(commission, still_wanted=wanted)
+        if not submitted:
+            current = await self.ledger.get(commission.id)
+            if current is not None and current.status not in ENDED_STATUSES:
+                await self.ledger.transition(commission.id, "cancelled", reason="everything was stopped")
+            return None
         return commission.id
 
     async def space_status(self, project: str | None = None) -> dict[str, Any]:

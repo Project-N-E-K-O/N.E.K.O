@@ -378,3 +378,20 @@ SPACE_CONSOLIDATE_RELATIVE_TIME_WORDS: tuple[str, ...] = (
 SPACE_CONSOLIDATE_LAYER_GLOBAL = "all projects"
 # Rendered with str.format: project.
 SPACE_CONSOLIDATE_LAYER_PROJECT = "project {project}"
+
+# Extra optional parameters added to the ``note_lesson`` tool schema for
+# immediate verified superseding and forgetting of outdated active notes.
+NOTE_LESSON_SUPERSEDES_PARAMETER: dict[str, str] = {
+    "type": "string",
+    "description": (
+        "Optional id or exact title of an outdated active note that this verified "
+        "correction replaces. Requires confidence='verified'."
+    ),
+}
+NOTE_LESSON_FORGET_PARAMETER: dict[str, str] = {
+    "type": "boolean",
+    "description": (
+        "Set true with confidence='verified' to expire the named active note (by "
+        "supersedes or title) without filing replacement content."
+    ),
+}

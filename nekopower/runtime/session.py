@@ -983,9 +983,18 @@ class TaskAgentSession(SessionInbox):
         replies = [message for message in self.harness.message_list if isinstance(message, AssistantMessage)]
         self._last_request_failed = bool(replies) and replies[-1].stop_reason == "error"
         if self._file_state is not None:
+            succeeded_read_ids = {
+                message.tool_call_id
+                for message in self.harness.message_list
+                if isinstance(message, ToolResultMessage) and message.tool_name == "read" and not message.is_error
+            }
             for message in replies:
                 for tool_call in message.tool_calls:
-                    if tool_call.name != "read" or not isinstance(tool_call.arguments, dict):
+                    if (
+                        tool_call.name != "read"
+                        or tool_call.id not in succeeded_read_ids
+                        or not isinstance(tool_call.arguments, dict)
+                    ):
                         continue
                     raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
                     if isinstance(raw, str) and raw.strip():
@@ -1725,6 +1734,7 @@ class TaskAgentSession(SessionInbox):
         made none itself: the host takes the word for that one.
         """
         await self._refresh_device_tools(compacted=True)
+        refreshed: dict[str, Any] = {}
         if not self.spec.idle_compaction and "refresh_space_brief" in self._host.capabilities:
             try:
                 refreshed = await self._host.call(self.session_id, "refresh_space_brief", {})
@@ -1749,7 +1759,19 @@ class TaskAgentSession(SessionInbox):
         self.context.fixed_tokens = await self._fixed_tokens()
         self.context.invalidate()
         if tell and not self.spec.idle_compaction and not self._compaction_breaker_tripped:
-            await self._reread_after_compaction()
+            managed_host = (
+                "decide_permission" in self._host.capabilities
+                or "execution_action" in self._host.capabilities
+            )
+            if managed_host:
+                managed_ok = refreshed.get("reread_managed_allowed") is True
+                workdir_ok = managed_ok and refreshed.get("reread_workdir_allowed") is True
+                outside_ok = managed_ok and refreshed.get("reread_outside_allowed") is True
+            else:
+                managed_ok = refreshed.get("reread_managed_allowed", True) is True
+                workdir_ok = managed_ok and refreshed.get("reread_workdir_allowed", True) is True
+                outside_ok = managed_ok and refreshed.get("reread_outside_allowed") is True
+            await self._reread_after_compaction(workdir_allowed=workdir_ok, outside_allowed=outside_ok)
         # Re-arm runtime context so todos, running jobs, active goal, and reply
         # language are re-injected on the next turn after compaction.
         self._context_due = True
@@ -1769,9 +1791,11 @@ class TaskAgentSession(SessionInbox):
             )
         )
 
-    async def _reread_after_compaction(self) -> None:
+    async def _reread_after_compaction(
+        self, *, workdir_allowed: bool = True, outside_allowed: bool = False
+    ) -> None:
         """Re-inject fresh excerpts of recently read files after compaction within strict token caps."""
-        if self._file_state is None:
+        if self._file_state is None or (not workdir_allowed and not outside_allowed):
             return
         recent = self._file_state.recent_reads()
         if not recent:
@@ -1792,7 +1816,7 @@ class TaskAgentSession(SessionInbox):
         if available < 120:
             return
 
-        # Skip files already read inside the retained post-compaction tail.
+        # Skip files already read successfully inside the retained post-compaction tail.
         retained_keys: set[str] = set()
         rows = self.transcript.rows()
         summary_idx = -1
@@ -1800,16 +1824,26 @@ class TaskAgentSession(SessionInbox):
             if row.kind == "summary":
                 summary_idx = idx
         tail_rows = rows[summary_idx + 1 :] if summary_idx >= 0 else rows
+        retained_succeeded = {
+            row.message.tool_call_id
+            for row in tail_rows
+            if isinstance(row.message, ToolResultMessage) and row.message.tool_name == "read" and not row.message.is_error
+        }
         for row in tail_rows:
             if not isinstance(row.message, AssistantMessage):
                 continue
             for tool_call in row.message.tool_calls:
-                if tool_call.name != "read" or not isinstance(tool_call.arguments, dict):
+                if (
+                    tool_call.name != "read"
+                    or tool_call.id not in retained_succeeded
+                    or not isinstance(tool_call.arguments, dict)
+                ):
                     continue
                 raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
                 if isinstance(raw, str) and raw.strip():
                     retained_keys.add(os.path.normcase(os.path.realpath(resolve_path(self._workdir, raw))))
 
+        workdir = self._workdir
         session_dir = self._session_dir
         spill_dir = self.context.spill.directory
         space_root = self._space_root
@@ -1823,15 +1857,22 @@ class TaskAgentSession(SessionInbox):
             space_paths: list[Path] = []
             other_paths: list[Path] = []
             for path in recent:
-                key = os.path.normcase(os.path.realpath(path))
+                resolved = Path(os.path.realpath(path))
+                key = os.path.normcase(str(resolved))
                 if key in retained_keys:
                     continue
-                if is_inside(path, session_dir) or is_inside(path, spill_dir):
+                if is_inside(resolved, session_dir) or is_inside(resolved, spill_dir):
                     continue
-                if space_root is not None and is_inside(path, space_root):
-                    space_paths.append(path)
-                else:
-                    other_paths.append(path)
+                in_space = space_root is not None and is_inside(resolved, space_root)
+                in_workdir = is_inside(resolved, workdir)
+                if in_space:
+                    if workdir_allowed:
+                        space_paths.append(resolved)
+                elif in_workdir:
+                    if workdir_allowed:
+                        other_paths.append(resolved)
+                elif outside_allowed:
+                    other_paths.append(resolved)
             ordered = [*space_paths, *other_paths][:COMPACTION_REREAD_MAX_FILES]
             if not ordered:
                 return ""

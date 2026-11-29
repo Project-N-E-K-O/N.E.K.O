@@ -1329,7 +1329,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         # Where a note that does not take effect goes: the pending entry
         # that has its text, else the one of its title.
         lead = own or (waits[0][0] if waits else None)
-        observer = note.known.observer
+        observer = None if note.force_pending else note.known.observer
+        source = None if note.force_pending else note.source
         # How many commissions have seen it, this one counted. An entry
         # nobody is named for (one the user wrote, or filed from the
         # console) counts as seen once, by whoever put it there. A note
@@ -1341,7 +1342,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             seen = same.seen + sum(1 for item in arriving if item not in counted_there)
         else:
             observers = {seen_by for pending, _has in waits for seen_by in pending.seen_by}
-            seen = max(len(observers | set(arriving)), 1)
+            seen = len(observers) if note.force_pending else max(len(observers | set(arriving)), 1)
         # What was said of the same text while it waited counts with what
         # is said now. Of the files it rested on then, not the ones that
         # are gone: one that was removed since no longer speaks for it.
@@ -1448,7 +1449,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             # Checked by hand under its title, or seen by a commission that had not seen it.
             return known.confidence == VERIFIED or any(item not in pending.seen_by for item in arriving)
 
-        if not (settled or vouched or seen >= SPACE_SEEN_TO_TAKE_EFFECT):
+        if note.force_pending or not (settled or vouched or seen >= SPACE_SEEN_TO_TAKE_EFFECT):
             if own is None and not may_use_place:
                 raise _NoPlace("the commission has no place left for a note that would wait")
             # Raises OSError when the file it would wait in cannot be
@@ -1460,7 +1461,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 content=content,
                 kind=note.kind,
                 description=note.description,
-                source=note.source,
+                source=source,
                 into=lead,
                 # Judged anew over a file that was found gone as this very
                 # entry was asked about: it goes from its record.
@@ -1779,18 +1780,22 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             local_evidence = [path for path in counted_files if path not in apart]
             effective_conf = requested_conf
             files_vouch = True
+            force_pending = False
             if external_tainted:
                 if project is None:
-                    # Global index must never be written directly by a single
-                    # commission that ingested external untrusted content.
+                    # Global index must never be written directly or activated
+                    # by commissions that ingested external untrusted content.
                     effective_conf = INFERRED
                     files_vouch = False
+                    force_pending = True
                     tainted_downgrade.append(True)
-                elif requested_conf == VERIFIED and not local_evidence:
-                    # Uncorroborated project-level verified claims under taint
-                    # are held as pending until confirmed by a clean run.
+                elif not local_evidence:
+                    # Uncorroborated project-level claims under taint are held
+                    # as pending with zero sighting credit until a clean run or
+                    # the user confirms them.
                     effective_conf = INFERRED
                     files_vouch = False
+                    force_pending = True
                     tainted_downgrade.append(True)
             note = _Note(
                 title=str(lesson.get("title") or ""),
@@ -1806,6 +1811,7 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     observer=counted,
                 ),
                 files_vouch=files_vouch,
+                force_pending=force_pending,
             )
             def as_judged(gone: tuple[str, ...], spoke: tuple[str, ...]) -> None:
                 # The files that count are the ones that spoke for the note
@@ -3230,18 +3236,13 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
 
     # -- what a task agent is handed --------------------------------------
 
-    async def brief(self, project: str | None, *, rules_only: bool = False) -> str:
-        """Return what the space adds to a task agent's instructions; empty when it holds nothing.
-
-        The rules and the index of the space, then those of the commission's
-        project, each within its own cap. The entries are not included: the
-        task agent reads the ones it needs.
-
-        ``rules_only``: the rules and neither index, for a session that is
-        to go by nothing noted before (a preset with ``memory: none``).
-        The rules are the user's word to every task agent, not something
-        remembered: no preset is opened without them.
-        """
+    def _compose_brief_blocking(
+        self,
+        project: str | None,
+        *,
+        rules_only: bool = False,
+    ) -> tuple[str, dict[str | None, set[str]], dict[str | None, bool]]:
+        """Assemble the space brief and report which index entry ids were shown vs overflowed. Blocking."""
         from config.nekopower_settings import (
             SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS,
             SPACE_BRIEF_GLOBAL_RULES_MAX_TOKENS,
@@ -3253,71 +3254,49 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         from utils.tokenize import count_tokens, take_lines_within_token_budget, truncate_to_tokens
 
         name = project or DEFAULT_PROJECT
+        paths = self._paths()
 
-        def archived_meanwhile() -> bool:
-            return name != DEFAULT_PROJECT and not self._paths().project_dir(name).is_dir()
+        def text_of(path: Path) -> str:
+            return self._read_text(path) or ""
 
-        try:
-            if await self._read(archived_meanwhile):
-                # A commission of a project that was idle long is taken up
-                # again at the moment the project is archived: the project
-                # is brought back, or the task agent would start without
-                # its rules and its index.
-                await self._write(lambda: self._revive(name))
-        except (OSError, ValueError):
-            logger.warning("a project of the task agent space could not be brought back", exc_info=True)
-
-        def work() -> tuple[str, list[tuple[str, str, int, bool, dict[str, dict[str, Any]]]]]:
-            # Heading, text, cap, is_index, usage map for this layer.
-            paths = self._paths()
-
-            def text_of(path: Path) -> str:
-                return self._read_text(path) or ""
-
-            global_usage = self._usage_for_layer(None)
-            project_usage = self._usage_for_layer(name)
-            return str(paths.root), [
-                (texts.SPACE_BRIEF_GLOBAL_RULES_HEADER, text_of(paths.rules(None)), SPACE_BRIEF_GLOBAL_RULES_MAX_TOKENS, False, {}),
-                (texts.SPACE_BRIEF_GLOBAL_INDEX_HEADER, text_of(paths.index(None)), SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS, True, global_usage),
-                (
-                    texts.SPACE_BRIEF_PROJECT_RULES_HEADER.format(project=name),
-                    text_of(paths.rules(name)),
-                    SPACE_BRIEF_PROJECT_RULES_MAX_TOKENS,
-                    False,
-                    {},
-                ),
-                (
-                    texts.SPACE_BRIEF_PROJECT_INDEX_HEADER.format(project=name),
-                    text_of(paths.index(name)),
-                    SPACE_BRIEF_PROJECT_INDEX_MAX_TOKENS,
-                    True,
-                    project_usage,
-                ),
-            ]
-
-        try:
-            root, sections = await self._read(work)
-        except (OSError, ValueError):
-            logger.warning("the task agent space could not be read for a task agent's instructions", exc_info=True)
-            return ""
+        global_usage = self._usage_for_layer(None)
+        project_usage = self._usage_for_layer(name)
+        # Heading, text, cap, is_index, usage map, scope project.
+        sections: list[tuple[str, str, int, bool, dict[str, dict[str, Any]], str | None]] = [
+            (texts.SPACE_BRIEF_GLOBAL_RULES_HEADER, text_of(paths.rules(None)), SPACE_BRIEF_GLOBAL_RULES_MAX_TOKENS, False, {}, None),
+            (texts.SPACE_BRIEF_GLOBAL_INDEX_HEADER, text_of(paths.index(None)), SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS, True, global_usage, None),
+            (
+                texts.SPACE_BRIEF_PROJECT_RULES_HEADER.format(project=name),
+                text_of(paths.rules(name)),
+                SPACE_BRIEF_PROJECT_RULES_MAX_TOKENS,
+                False,
+                {},
+                name,
+            ),
+            (
+                texts.SPACE_BRIEF_PROJECT_INDEX_HEADER.format(project=name),
+                text_of(paths.index(name)),
+                SPACE_BRIEF_PROJECT_INDEX_MAX_TOKENS,
+                True,
+                project_usage,
+                name,
+            ),
+        ]
         kept = [
-            (header, text.strip(), cap, is_index, usage)
-            for header, text, cap, is_index, usage in sections
+            (header, text.strip(), cap, is_index, usage, scope)
+            for header, text, cap, is_index, usage, scope in sections
             if text.strip() and not (rules_only and is_index)
         ]
         if not kept:
-            return ""
-        # (The note that goes with the indexes says where the files of the
-        # space are and how to add to them: nothing a session without memory
-        # is to do.)
-        note = texts.SPACE_BRIEF_RULES_NOTE if rules_only else texts.SPACE_BRIEF_NOTE.format(root=root, project=name)
+            return "", {}, {}
+        note = texts.SPACE_BRIEF_RULES_NOTE if rules_only else texts.SPACE_BRIEF_NOTE.format(root=str(paths.root), project=name)
+        link_re = re.compile(r"\(memory/([^)/]+)\.md\)")
 
         def _usage_boosted_lines(raw_text: str, usage: dict[str, dict[str, Any]]) -> list[str]:
             """Promote frequently read evergreen entries when usage stats exist, preserving order otherwise."""
             raw_lines = raw_text.split("\n")
             if not usage:
                 return raw_lines
-            link_re = re.compile(r"\(memory/([^)/]+)\.md\)")
             scored: list[tuple[int, float, int, str]] = []
             has_boosted = False
             for idx, line in enumerate(raw_lines):
@@ -3333,82 +3312,110 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                     scored.append((0, 0.0, idx, line))
             if not has_boosted:
                 return raw_lines
-            # Keep non-entry header lines at the top in original order; among link lines,
-            # boost entries with recorded reads while preserving recency order for ties.
             header_lines = [line for idx, line in enumerate(raw_lines) if not link_re.search(line)]
             entry_items = [item for item in scored if link_re.search(item[3])]
             entry_items.sort(key=lambda item: (item[0] > 0, item[0], item[1], -item[2]), reverse=True)
             return [*header_lines, *(item[3] for item in entry_items)]
 
-        def compose() -> str:
-            # An index has no cap on its length, and counting its tokens
-            # takes as long as it is long: every text is counted once, and
-            # not on the event loop.
-            sizes = [count_tokens(text) for _header, text, _cap, _is_index, _usage in kept]
+        # An index has no cap on its length, and counting its tokens takes as long
+        # as it is long: every text is counted once, and not on the event loop.
+        sizes = [count_tokens(text) for _header, text, _cap, _is_index, _usage, _scope in kept]
+        shown = list(sizes)
+        shown_part_ids: dict[int, set[str]] = {}
 
-            # How many tokens of its text each part shows, as it stands.
-            shown = list(sizes)
+        def part(position: int, cap: int) -> str:
+            header, text, _cap, is_index, usage, _scope = kept[position]
+            if is_index and usage:
+                text = "\n".join(_usage_boosted_lines(text, usage))
+            if sizes[position] > cap:
+                cut_note = texts.SPACE_BRIEF_CUT_NOTE
+                if is_index:
+                    all_lines = text.split("\n")
+                    total_entries = sum(1 for item in all_lines if item.strip())
+                    lines, _dropped = take_lines_within_token_budget(all_lines, cap)
+                    text = "\n".join(lines)
+                    if count_tokens(text) > cap:
+                        text = ""
+                        shown_entries = 0
+                    else:
+                        shown_entries = sum(1 for item in lines if item.strip())
+                    if shown_entries > 0 and total_entries > shown_entries:
+                        cut_note = texts.SPACE_BRIEF_INDEX_CUT_NOTE.format(
+                            shown=shown_entries, total=total_entries
+                        )
+                text = truncate_to_tokens(text, cap).rstrip()
+                shown[position] = count_tokens(text)
+                if is_index:
+                    shown_part_ids[position] = {m.group(1) for m in link_re.finditer(text)}
+                text = f"{text}\n{cut_note}".lstrip("\n")
+            elif is_index:
+                shown_part_ids[position] = {m.group(1) for m in link_re.finditer(text)}
+            return f"{header}\n{text}"
 
-            def part(position: int, cap: int) -> str:
-                header, text, _cap, is_index, usage = kept[position]
-                if is_index and usage:
-                    text = "\n".join(_usage_boosted_lines(text, usage))
-                if sizes[position] > cap:
-                    cut_note = texts.SPACE_BRIEF_CUT_NOTE
-                    if is_index:
-                        all_lines = text.split("\n")
-                        total_entries = sum(1 for item in all_lines if item.strip())
-                        # Whole lines, so no line ends in half a link. The
-                        # first line is handed back even when it alone is
-                        # over: then no line is shown, only that it was cut.
-                        lines, _dropped = take_lines_within_token_budget(all_lines, cap)
-                        text = "\n".join(lines)
-                        if count_tokens(text) > cap:
-                            text = ""
-                            shown_entries = 0
-                        else:
-                            shown_entries = sum(1 for item in lines if item.strip())
-                        if shown_entries > 0 and total_entries > shown_entries:
-                            cut_note = texts.SPACE_BRIEF_INDEX_CUT_NOTE.format(
-                                shown=shown_entries, total=total_entries
-                            )
-                    text = truncate_to_tokens(text, cap).rstrip()
-                    shown[position] = count_tokens(text)
-                    text = f"{text}\n{cut_note}".lstrip("\n")
-                return f"{header}\n{text}"
+        parts = [part(position, cap) for position, (_header, _text, cap, _is_index, _usage, _scope) in enumerate(kept)]
 
-            parts = [part(position, cap) for position, (_header, _text, cap, _is_index, _usage) in enumerate(kept)]
+        def whole() -> str:
+            return "\n\n".join([note, *parts])
 
-            def whole() -> str:
-                return "\n\n".join([note, *parts])
-
+        brief = whole()
+        positions = list(reversed(range(len(kept))))
+        indexes_first = [at for at in positions if kept[at][3]] + [at for at in positions if not kept[at][3]]
+        for position in indexes_first:
+            over = count_tokens(brief) - SPACE_BRIEF_MAX_TOKENS
+            if over <= 0:
+                break
+            parts[position] = part(position, max(0, shown[position] - over - _BRIEF_CUT_ROOM))
             brief = whole()
-            # The parts have caps that leave room for the headings and the
-            # note. The note names the directory of the space, though, and
-            # the headings the project: with a long path or name the whole
-            # is over its cap. What is over comes off the parts, so that
-            # each still ends at a whole line and says that it was cut; cut
-            # off at the end of the whole, the last part would end anywhere
-            # and say nothing. It comes off the indexes first, the last
-            # first, and off the rules only when the indexes are used up:
-            # the rules are the user's own words, the indexes were written
-            # by task agents and reviews and point at files that hold the
-            # rest.
-            positions = list(reversed(range(len(kept))))
-            indexes_first = [at for at in positions if kept[at][3]] + [at for at in positions if not kept[at][3]]
-            for position in indexes_first:
-                over = count_tokens(brief) - SPACE_BRIEF_MAX_TOKENS
-                if over <= 0:
-                    break
-                # Off what the part shows, not off its cap: an index that
-                # was over its cap ends at a whole line some way below it,
-                # and a cap brought down by less than that leaves it as
-                # long as it was, with the rules to give way in its place.
-                parts[position] = part(position, max(0, shown[position] - over - _BRIEF_CUT_ROOM))
-                brief = whole()
-            return truncate_to_tokens(brief, SPACE_BRIEF_MAX_TOKENS)
+        final_brief = truncate_to_tokens(brief, SPACE_BRIEF_MAX_TOKENS)
+        shown_by_scope: dict[str | None, set[str]] = {}
+        overflowed_by_scope: dict[str | None, bool] = {}
+        for position, (_header, raw_text, _cap, is_index, _usage, scope) in enumerate(kept):
+            if not is_index:
+                continue
+            all_ids = {m.group(1) for m in link_re.finditer(raw_text)}
+            # Guard against final_brief hard-truncating a part in degenerate tiny budgets.
+            visible_ids = {
+                eid for eid in shown_part_ids.get(position, set()) if f"(memory/{eid}.md)" in final_brief
+            }
+            shown_by_scope[scope] = visible_ids
+            overflowed_by_scope[scope] = bool(all_ids - visible_ids)
+        return final_brief, shown_by_scope, overflowed_by_scope
 
-        return await asyncio.to_thread(compose)
+    async def brief(self, project: str | None, *, rules_only: bool = False) -> str:
+        """Return what the space adds to a task agent's instructions; empty when it holds nothing.
+
+        The rules and the index of the space, then those of the commission's
+        project, each within its own cap. The entries are not included: the
+        task agent reads the ones it needs.
+
+        ``rules_only``: the rules and neither index, for a session that is
+        to go by nothing noted before (a preset with ``memory: none``).
+        The rules are the user's word to every task agent, not something
+        remembered: no preset is opened without them.
+        """
+        name = project or DEFAULT_PROJECT
+
+        def archived_meanwhile() -> bool:
+            return name != DEFAULT_PROJECT and not self._paths().project_dir(name).is_dir()
+
+        try:
+            if await self._read(archived_meanwhile):
+                # A commission of a project that was idle long is taken up
+                # again at the moment the project is archived: the project
+                # is brought back, or the task agent would start without
+                # its rules and its index.
+                await self._write(lambda: self._revive(name))
+        except (OSError, ValueError):
+            logger.warning("a project of the task agent space could not be brought back", exc_info=True)
+
+        try:
+            rendered, _shown, _overflow = await self._read(
+                lambda: self._compose_brief_blocking(project, rules_only=rules_only)
+            )
+            return rendered
+        except (OSError, ValueError):
+            logger.warning("the task agent space could not be read for a task agent's instructions", exc_info=True)
+            return ""
 
     async def prefetch_overflow(
         self,
@@ -3419,13 +3426,12 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
     ) -> tuple[str, list[str]]:
         """Return a zero-LLM lexical prefetch block for relevant active entries outside the brief index window.
 
-        Only active entries that did not fit into the brief's 500-token index
-        windows are candidates. Returns ``(rendered_text, prefetched_keys)``
-        where each key is ``"<scope>:<entry_id>"`` for session-level dedup.
+        Only active entries that did not fit into the rendered brief's index
+        windows (accounting for usage-based promotion and total brief shrinkage)
+        are candidates. Returns ``(rendered_text, prefetched_keys)`` where each
+        key is ``"<scope>:<entry_id>"`` for session-level dedup.
         """
         from config.nekopower_settings import (
-            SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS,
-            SPACE_BRIEF_PROJECT_INDEX_MAX_TOKENS,
             SPACE_PREFETCH_ENTRY_MAX_TOKENS,
             SPACE_PREFETCH_MAX_ENTRIES,
             SPACE_PREFETCH_MIN_SIMILARITY,
@@ -3433,27 +3439,25 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
         )
         from config.prompts import prompts_nekopower_space as texts
         from nekopower.host.selection import similarity
-        from utils.tokenize import count_tokens, take_lines_within_token_budget, truncate_to_tokens
+        from utils.tokenize import count_tokens, truncate_to_tokens
 
         text_query = str(query or "").strip()
         if not text_query:
             return "", []
         name = project or DEFAULT_PROJECT
         excluded = set(exclude_ids)
-        link_re = re.compile(r"\(memory/([^)/]+)\.md\)")
 
         def collect() -> tuple[str, list[str]]:
             paths = self._paths()
+            _brief_text, shown_by_scope, overflowed_by_scope = self._compose_brief_blocking(
+                project, rules_only=False
+            )
             candidates: list[tuple[float, str, Path, Entry]] = []
-            for scope_project, cap in ((None, SPACE_BRIEF_GLOBAL_INDEX_MAX_TOKENS), (name, SPACE_BRIEF_PROJECT_INDEX_MAX_TOKENS)):
-                index_text = (self._read_text(paths.index(scope_project)) or "").strip()
-                if not index_text:
+            for scope_project in (None, name):
+                if not overflowed_by_scope.get(scope_project, False):
+                    # Entire index fits in the rendered system prompt brief; nothing overflowed.
                     continue
-                if count_tokens(index_text) <= cap:
-                    # Entire index fits in the system prompt brief; nothing overflowed.
-                    continue
-                shown_lines, _dropped = take_lines_within_token_budget(index_text.split("\n"), cap)
-                shown_ids = {m.group(1) for line in shown_lines for m in [link_re.search(line)] if m}
+                shown_ids = shown_by_scope.get(scope_project, set())
                 mem_dir = paths.memory_dir(scope_project)
                 scope_key = self._usage_key(scope_project)
                 for entry in self._entries(mem_dir, scope_project, with_content=True):

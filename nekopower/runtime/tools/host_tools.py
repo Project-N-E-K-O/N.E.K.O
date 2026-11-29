@@ -170,11 +170,21 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
     if "note_lesson" in capabilities:
 
         async def note_lesson(args: dict[str, Any], call: ToolCallInfo) -> str:
-            title = str(args["title"]).strip()
-            content = str(args["content"]).strip()
-            if not title or not content:
-                raise ToolError("title and content must be non-empty strings")
-            payload = {
+            title = str(args.get("title") or "").strip()
+            content = str(args.get("content") or "").strip()
+            forget = bool(args.get("forget"))
+            raw_supersedes = args.get("supersedes")
+            if isinstance(raw_supersedes, list):
+                supersedes: Any = [str(item).strip() for item in raw_supersedes if str(item).strip()]
+            elif isinstance(raw_supersedes, str) and raw_supersedes.strip():
+                supersedes = raw_supersedes.strip()
+            else:
+                supersedes = None
+            if not title or (not content and not forget):
+                raise ToolError(
+                    "title and content must be non-empty strings (content may be omitted only when forget=true)"
+                )
+            payload: dict[str, Any] = {
                 "title": title,
                 "content": content,
                 "category": str(args["category"]),
@@ -186,10 +196,30 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                 "confidence": str(args["confidence"]),
                 "evidence": [str(path) for path in args.get("evidence") or [] if str(path).strip()],
             }
+            if supersedes:
+                payload["supersedes"] = supersedes
+            if forget:
+                payload["forget"] = True
             reply = await ask_host("note_lesson", payload, call)
             return f"lesson submitted.{_host_note(reply)}"
 
-        tools.append(define_tool(schemas["note_lesson"], note_lesson))
+        from config.prompts.prompts_nekopower_space import (
+            NOTE_LESSON_FORGET_PARAMETER,
+            NOTE_LESSON_SUPERSEDES_PARAMETER,
+        )
+
+        note_schema = schemas["note_lesson"]
+        note_params = dict(note_schema["parameters"])
+        note_params["properties"] = {
+            **note_params["properties"],
+            "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
+            "forget": NOTE_LESSON_FORGET_PARAMETER,
+        }
+        note_params["required"] = [
+            field for field in note_params.get("required", ()) if field != "content"
+        ]
+        note_schema = {**note_schema, "parameters": note_params}
+        tools.append(define_tool(note_schema, note_lesson))
 
     if offers_subagents(capabilities):
 

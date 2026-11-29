@@ -16,7 +16,8 @@
 
 from __future__ import annotations
 
-from datetime import datetime
+import asyncio
+from datetime import datetime, timedelta, tzinfo
 from pathlib import Path
 from typing import Any
 
@@ -117,7 +118,8 @@ async def test_sleep_resume_applies_60s_settling_buffer_and_catches_up_at_most_o
 
     ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
 
-    async def fake_dispatch(job: CronJob, missed: int, manual: bool) -> str:
+    async def fake_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str:
+        assert still_wanted() is True
         dispatched.append((job.id, missed, manual))
         return f"comm-{len(dispatched)}"
 
@@ -182,8 +184,8 @@ async def test_offline_disabled_defers_and_catchup_false_skips_overdue(tmp_path)
 
     ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
 
-    async def fake_dispatch(job: CronJob, missed: int, manual: bool) -> str:
-        del missed, manual
+    async def fake_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str:
+        del missed, manual, still_wanted
         dispatched.append(job.id)
         return f"c-{len(dispatched)}"
 
@@ -235,8 +237,8 @@ async def test_expired_job_disables_itself_and_one_shot_fires_once(tmp_path):
 
     ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
 
-    async def fake_dispatch(job: CronJob, missed: int, manual: bool) -> str:
-        del missed, manual
+    async def fake_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str:
+        del missed, manual, still_wanted
         dispatched.append(job.id)
         return "c1"
 
@@ -284,8 +286,8 @@ async def test_hold_and_release_pauses_cron_during_stop_all(tmp_path):
     dispatched: list[str] = []
     ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
 
-    async def fake_dispatch(job: CronJob, missed: int, manual: bool) -> str:
-        del missed, manual
+    async def fake_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str:
+        del missed, manual, still_wanted
         dispatched.append(job.id)
         return "c1"
 
@@ -371,10 +373,200 @@ async def test_console_cron_crud_and_manual_run(tmp_path):
             done = await wait_status(host, cid, "done")
             assert done.source == "cron" and done.delivery == "passive"
 
+            # Reset jitter_seconds to null restores deterministic default without 500.
+            patched_null = await client.patch(
+                f"/console/cron/jobs/{job_id}",
+                json={"jitter_seconds": None},
+                headers=HEADERS,
+            )
+            assert patched_null.status_code == 200
+            assert patched_null.json()["job"]["jitter_seconds"] == deterministic_jitter(
+                job_id, CRON_MAX_JITTER_SECONDS
+            )
+
             # Delete job.
             deleted = await client.delete(f"/console/cron/jobs/{job_id}", headers=HEADERS)
             assert deleted.status_code == 200
             assert (await client.get("/console/cron/jobs", headers=HEADERS)).json()["jobs"] == []
+    finally:
+        await host.shutdown()
+
+
+class _UsEasternDst(tzinfo):
+    """Minimal deterministic US Eastern DST tzinfo for 2026 (no external tzdata required).
+
+    2026 DST starts Sunday 2026-03-08 02:00 EST -> 03:00 EDT (UTC-4)
+    and ends Sunday 2026-11-01 02:00 EDT -> 01:00 EST (UTC-5).
+    """
+
+    _STD = timedelta(hours=-5)
+    _DST = timedelta(hours=1)
+    _ZERO = timedelta(0)
+
+    def _is_dst(self, dt: datetime | None) -> bool:
+        if dt is None:
+            return False
+        naive = dt.replace(tzinfo=None)
+        start = datetime(2026, 3, 8, 2, 0)
+        end = datetime(2026, 11, 1, 2, 0)
+        if naive < start or naive >= end:
+            return False
+        if datetime(2026, 11, 1, 1, 0) <= naive < end:
+            return dt.fold == 0
+        return True
+
+    def utcoffset(self, dt: datetime | None) -> timedelta:
+        return self._STD + self.dst(dt)
+
+    def dst(self, dt: datetime | None) -> timedelta:
+        return self._DST if self._is_dst(dt) else self._ZERO
+
+    def tzname(self, dt: datetime | None) -> str:
+        return "EDT" if self._is_dst(dt) else "EST"
+
+    def fromutc(self, dt: datetime) -> datetime:
+        # Standard UTC -> local conversion with fold support on 2026-11-01 05:00..06:59 UTC.
+        std_local = dt.replace(tzinfo=None) + self._STD
+        # 2026-03-08 07:00 UTC is 02:00 EST -> jumps to 03:00 EDT.
+        # 2026-11-01 06:00 UTC is 01:00 EST (fold=1).
+        utc_naive = dt.replace(tzinfo=None)
+        if datetime(2026, 3, 8, 7, 0) <= utc_naive < datetime(2026, 11, 1, 6, 0):
+            return (std_local + self._DST).replace(tzinfo=self, fold=0)
+        fold = 1 if datetime(2026, 11, 1, 6, 0) <= utc_naive < datetime(2026, 11, 1, 7, 0) else 0
+        return std_local.replace(tzinfo=self, fold=fold)
+
+
+def test_cron_next_after_keeps_wall_time_across_dst_transitions():
+    tz = _UsEasternDst()
+    daily_9am = parse_cron("0 9 * * *")
+
+    # Spring-forward: 2026-03-07 09:00 EST -> 2026-03-08 09:00 EDT (23 hours later, STILL 09:00!).
+    before_spring = datetime(2026, 3, 7, 9, 0, tzinfo=tz).timestamp()
+    after_spring_ts = daily_9am.next_after(before_spring, tz=tz)
+    after_spring = datetime.fromtimestamp(after_spring_ts, tz=tz)
+    assert (after_spring.year, after_spring.month, after_spring.day, after_spring.hour, after_spring.minute) == (
+        2026,
+        3,
+        8,
+        9,
+        0,
+    )
+    assert after_spring_ts - before_spring == 23 * 3600
+
+    # Fall-back: 2026-10-31 09:00 EDT -> 2026-11-01 09:00 EST (25 hours later, STILL 09:00!).
+    before_fall = datetime(2026, 10, 31, 9, 0, tzinfo=tz).timestamp()
+    after_fall_ts = daily_9am.next_after(before_fall, tz=tz)
+    after_fall = datetime.fromtimestamp(after_fall_ts, tz=tz)
+    assert (after_fall.year, after_fall.month, after_fall.day, after_fall.hour, after_fall.minute) == (
+        2026,
+        11,
+        1,
+        9,
+        0,
+    )
+    assert after_fall_ts - before_fall == 25 * 3600
+
+    # Nonexistent spring-forward wall time (02:30 on 2026-03-08) is skipped to 2026-03-09 02:30 EDT.
+    gap_sched = parse_cron("30 2 * * *")
+    pre_gap = datetime(2026, 3, 8, 1, 0, tzinfo=tz).timestamp()
+    gap_next = datetime.fromtimestamp(gap_sched.next_after(pre_gap, tz=tz), tz=tz)
+    assert (gap_next.year, gap_next.month, gap_next.day, gap_next.hour, gap_next.minute) == (2026, 3, 9, 2, 30)
+
+    # Ambiguous fall-back wall time (01:30 on 2026-11-01) fires once at fold=0 and does not double-fire.
+    ambig_sched = parse_cron("30 1 * * *")
+    first_130 = datetime(2026, 11, 1, 1, 30, tzinfo=tz, fold=0).timestamp()
+    next_130 = datetime.fromtimestamp(ambig_sched.next_after(first_130, tz=tz), tz=tz)
+    assert (next_130.year, next_130.month, next_130.day, next_130.hour, next_130.minute) == (2026, 11, 2, 1, 30)
+
+
+async def test_cron_in_flight_dispatch_cancelled_by_stop_all_and_restored(tmp_path):
+    wall = [datetime(2026, 6, 1, 10, 0, 0).astimezone().timestamp()]
+    mono = [100.0]
+    started_dispatch = asyncio.Event()
+    allow_finish = asyncio.Event()
+    committed: list[str] = []
+
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+
+    async def slow_dispatch(job: CronJob, missed: int, manual: bool, still_wanted: Any) -> str | None:
+        del missed, manual
+        started_dispatch.set()
+        await allow_finish.wait()
+        if not still_wanted():
+            return None
+        committed.append(job.id)
+        return "c-real"
+
+    sched = CronScheduler(ledger, slow_dispatch, clock=lambda: wall[0], monotonic=lambda: mono[0])
+    try:
+        job = await sched.create_job(
+            name="Stop-all race", schedule="* * * * *", prompt="Tick", lanlan_name="Lan", jitter_seconds=0.0
+        )
+        original_due = job.next_run_at
+        assert original_due is not None
+        wall[0] += 65.0
+        mono[0] += 65.0
+
+        tick_task = asyncio.create_task(sched.tick())
+        await started_dispatch.wait()
+        # stop-all arrives while dispatch is mid-flight!
+        sched.hold()
+        allow_finish.set()
+        await tick_task
+
+        assert committed == []
+        # The interrupted occurrence must stay pending (next_run_at restored), not lost!
+        restored = await sched.get_job(job.id)
+        assert restored is not None and restored.next_run_at == original_due and restored.enabled is True
+
+        # After stop-all releases the hold, the restored occurrence dispatches cleanly.
+        sched.release()
+        await sched.tick()
+        assert committed == [job.id]
+    finally:
+        await sched.close()
+        await ledger.close()
+
+
+async def test_host_dispatch_cron_job_cancels_commission_when_stop_all_mid_submit(tmp_path):
+    llm = ScriptedLLM([[call("report", {"status": "ready", "summary": "should not run"}), finish("tool_calls")]])
+    host = make_host(
+        tmp_path,
+        None,
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        job = await host.create_cron_job(
+            name="Host stop-all race",
+            schedule="* * * * *",
+            prompt="Run check",
+            lanlan_name="Lan",
+            jitter_seconds=0.0,
+        )
+        entered_submit = asyncio.Event()
+        release_submit = asyncio.Event()
+        orig_submit = host.task_agents.submit
+
+        async def paused_submit(commission: Any, **kwargs: Any) -> bool:
+            entered_submit.set()
+            await release_submit.wait()
+            return await orig_submit(commission, **kwargs)
+
+        host.task_agents.submit = paused_submit  # type: ignore[method-assign]
+
+        dispatch_task = asyncio.create_task(
+            host._dispatch_cron_job(job, 0, False, still_wanted=lambda: not host.cron.holding)
+        )
+        await entered_submit.wait()
+        async with host.stopping_everything():
+            release_submit.set()
+            cid = await dispatch_task
+        assert cid is None
+        assert llm.requests == []
+        all_comms = await host.ledger.select(limit=10)
+        assert len(all_comms) == 1 and all_comms[0].status == "cancelled"
     finally:
         await host.shutdown()
 

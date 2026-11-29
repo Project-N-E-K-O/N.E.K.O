@@ -1042,7 +1042,7 @@ class TaskAgentManager(
         # Started as a task of its own: whoever handed the commission over may
         # be cancelled (the host shutting down), and a session half set up
         # would then belong to nobody.
-        if commission.source == "ask" and still_wanted is not None:
+        if commission.source in ("ask", "cron") and still_wanted is not None:
             return await asyncio.shield(self._spawn(self._launch(commission.id, still_wanted=still_wanted)))
         await asyncio.shield(self._spawn(self._launch(commission.id)))
         return True

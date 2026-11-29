@@ -678,6 +678,40 @@ class SpaceKeeper:
             "layers": layers,
         }
 
+    @staticmethod
+    def _rules_progress(
+        record: dict[str, Any],
+        look: Layer,
+        after: Layer,
+        shown: set[str],
+        prior_checked: set[str],
+        *,
+        force_complete: bool = False,
+    ) -> dict[str, Any]:
+        """Compute updated rules-reconciliation state without skipping truncated batches."""
+        if not after.rules_mark:
+            return {}
+        if force_complete or record.get("rules_mark") == after.rules_mark:
+            return {"rules_mark": after.rules_mark}
+        if after.rules_mark != look.rules_mark:
+            # Rules changed again while the model ran; keep prior mark so the next pass starts fresh.
+            return {"rules_mark": record["rules_mark"]} if record.get("rules_mark") else {}
+        after_live = {
+            entry.id
+            for entry in after.entries
+            if entry.id in after.made and entry.status != ENTRY_EXPIRED
+        }
+        checked_now = (prior_checked | set(shown)) & after_live
+        if after_live <= checked_now:
+            return {"rules_mark": after.rules_mark}
+        fields: dict[str, Any] = {
+            "rules_pending_mark": look.rules_mark,
+            "rules_checked": sorted(checked_now),
+        }
+        if record.get("rules_mark"):
+            fields["rules_mark"] = record["rules_mark"]
+        return fields
+
     async def tidy_now(self, project: str | None = None) -> dict[str, Any]:
         """Run an immediate consolidation pass on demand for one project layer or all layers."""
         from config.nekopower_settings import SPACE_CONSOLIDATE_ENABLED, SPACE_CONSOLIDATE_MIN_ENTRIES
@@ -692,6 +726,7 @@ class SpaceKeeper:
         self._tidying = True
         now = self._clock()
         touched: list[str] = []
+        failed: list[str] = []
         try:
             try:
                 state = await self._space.read_state()
@@ -725,35 +760,53 @@ class SpaceKeeper:
                 record = kept.get(key, {})
                 said = record.get("said")
                 before = {k: v for k, v in said.items() if isinstance(v, str)} if isinstance(said, dict) else {}
-                seen = await self._look_over(look, live, now)
+                rules_pending = bool(look.rules_mark) and record.get("rules_mark") != look.rules_mark
+                prior_checked = (
+                    {eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str)}
+                    if rules_pending and record.get("rules_pending_mark") == look.rules_mark
+                    else set()
+                )
+                unchecked = [eid for eid in live if eid not in prior_checked] if rules_pending else []
+                ordered_targets = list(dict.fromkeys([*unchecked, *live]))
+                seen = await self._look_over(look, ordered_targets, now)
                 after = await self._layer_or_none(look.project) if seen is not None else None
                 if seen is None or after is None:
                     kept[key] = {**record, "tried": now}
+                    failed.append(key or "_global")
                 else:
-                    shown, written, _parsed_ok = seen
-                    remembered = {**before, **{eid: look.said[eid] for eid in shown if eid in look.said}}
-                    remembered.update(
-                        {
-                            eid: after.said[eid]
-                            for eid, mark in written.items()
-                            if mark is not None and after.marks.get(eid) == mark
+                    shown, written, parsed_ok = seen
+                    if not parsed_ok:
+                        failures = int(record.get("parse_failures") or 0) + 1
+                        kept[key] = {**record, "tried": now, "parse_failures": failures}
+                        failed.append(key or "_global")
+                    else:
+                        remembered = {**before, **{eid: look.said[eid] for eid in shown if eid in look.said}}
+                        remembered.update(
+                            {
+                                eid: after.said[eid]
+                                for eid, mark in written.items()
+                                if mark is not None and after.marks.get(eid) == mark
+                            }
+                        )
+                        for eid, mark in written.items():
+                            if mark is None:
+                                remembered.pop(eid, None)
+                        rules_fields = self._rules_progress(record, look, after, shown, prior_checked)
+                        kept[key] = {
+                            "at": now,
+                            "parse_failures": 0,
+                            **rules_fields,
+                            "said": {eid: val for eid, val in remembered.items() if eid in after.said},
                         }
-                    )
-                    for eid, mark in written.items():
-                        if mark is None:
-                            remembered.pop(eid, None)
-                    kept[key] = {
-                        "at": now,
-                        "parse_failures": 0,
-                        **({"rules_mark": after.rules_mark} if after.rules_mark else {}),
-                        "said": {eid: val for eid, val in remembered.items() if eid in after.said},
-                    }
-                    touched.append(key or "_global")
+                        touched.append(key or "_global")
                 try:
                     await self._space.write_state(consolidated=kept)
                 except OSError:
                     logger.warning("manual tidy state could not be saved", exc_info=True)
-            return {"ran": True, "layers": touched}
+            result: dict[str, Any] = {"ran": True, "layers": touched}
+            if failed:
+                result["failed_layers"] = failed
+            return result
         finally:
             self._tidying = False
 
@@ -1719,7 +1772,8 @@ class SpaceKeeper:
             for key, value in (kept_before.items() if isinstance(kept_before, dict) else ())
             if key in keys and isinstance(value, dict)
         }
-        due: list[tuple[float, int, Layer, list[str], dict[str, str]]] = []
+        due: list[tuple[float, int, Layer, list[str], dict[str, str], set[str]]] = []
+        state_updated = False
         for layer in layers:
             try:
                 # With no model: what earlier tidying could not finish.
@@ -1730,12 +1784,27 @@ class SpaceKeeper:
             if look is None:
                 continue
             live = sorted(entry.id for entry in look.entries if entry.id in look.made and entry.status != ENTRY_EXPIRED)
-            record = kept.get(_layer_key(layer), {})
+            key = _layer_key(layer)
+            record = kept.get(key, {})
             said = record.get("said")
-            before = {key: value for key, value in said.items() if isinstance(value, str)} if isinstance(said, dict) else {}
+            before = {k: value for k, value in said.items() if isinstance(value, str)} if isinstance(said, dict) else {}
             rules_changed = bool(look.rules_mark) and record.get("rules_mark") != look.rules_mark
+            prior_checked = (
+                {eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str)}
+                if rules_changed and record.get("rules_pending_mark") == look.rules_mark
+                else set()
+            )
             if rules_changed and len(live) >= 1:
-                changed = live
+                unchecked = [eid for eid in live if eid not in prior_checked]
+                content_changed = [entry_id for entry_id in live if before.get(entry_id) != look.said.get(entry_id)]
+                changed = list(dict.fromkeys([*unchecked, *content_changed]))
+                if not changed:
+                    kept[key] = {
+                        **{k: v for k, v in record.items() if k not in ("rules_pending_mark", "rules_checked")},
+                        "rules_mark": look.rules_mark,
+                    }
+                    state_updated = True
+                    continue
             else:
                 if len(live) < SPACE_CONSOLIDATE_MIN_ENTRIES:
                     continue
@@ -1746,8 +1815,13 @@ class SpaceKeeper:
             # cannot be asked about does not keep the others from their turn.
             times = [record.get(name) for name in ("at", "tried")]
             at = max((float(value) for value in times if isinstance(value, (int, float))), default=0.0)
-            due.append((at, len(due), look, changed, before))
-        for _at, _order, look, changed, before in sorted(due, key=lambda item: item[:2])[:SPACE_CONSOLIDATE_LAYERS_PER_UPKEEP]:
+            due.append((at, len(due), look, changed, before, prior_checked))
+        if state_updated and not due:
+            try:
+                await self._space.write_state(consolidated=kept)
+            except OSError:
+                logger.warning("what tidying looked over could not be kept; it is looked over again", exc_info=True)
+        for _at, _order, look, changed, before, prior_checked in sorted(due, key=lambda item: item[:2])[:SPACE_CONSOLIDATE_LAYERS_PER_UPKEEP]:
             if self._closed:
                 return
             key = _layer_key(look.project)
@@ -1786,10 +1860,13 @@ class SpaceKeeper:
                         # half way: news to the next round, which makes the
                         # change once more.
                         remembered.pop(entry_id, None)
+                rules_fields = self._rules_progress(
+                    record, look, after, shown, prior_checked, force_complete=not parsed_ok
+                )
                 kept[key] = {
                     "at": now,
                     "parse_failures": 0,
-                    **({"rules_mark": after.rules_mark} if after.rules_mark else {}),
+                    **rules_fields,
                     # Of the entries that are there.
                     "said": {entry_id: value for entry_id, value in remembered.items() if entry_id in after.said},
                 }

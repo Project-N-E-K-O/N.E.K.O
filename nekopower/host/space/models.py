@@ -340,6 +340,10 @@ class _Note:
     # the task agent, with a file from the review, it is still the files
     # of one project.
     files_vouch: bool = True
+    # When True (untrusted external taint), the note must stay pending, never
+    # mutate an existing active entry, and never earn sighting credit toward
+    # automatic activation.
+    force_pending: bool = False
 
 
 @dataclass(frozen=True, slots=True)
