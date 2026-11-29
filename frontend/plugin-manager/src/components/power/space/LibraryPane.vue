@@ -170,8 +170,9 @@ async function recall() {
     recalling.value = false
     said.value = t(answer.anew ? 'power.space.library.recalledAnew' : 'power.space.library.recalled', { name: item.name })
     await load()
-    // Into another project it is not among the familiars shown here.
-    if (!target) emit('recalled', answer.session_id)
+    // Into another project it is not among the familiars shown here; nor is it once another
+    // project is shown, which may be so by the time the list was read again.
+    if (!target && props.project === project) emit('recalled', answer.session_id)
   } catch (failure) {
     // (Why it was not, for the dialog it was asked in: that one is closed when another project is shown.)
     if (props.project === project) recallError.value = describe(failure)

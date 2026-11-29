@@ -814,6 +814,10 @@ _SESSION_UPDATABLE: frozenset[str] = (
     - frozenset(_USAGE_COLUMNS)
     - _CARD_COLUMNS
 )
+# What whoever makes a session may say of it (``create_session``, ``project_session``): any
+# column but which task agent it is a session of. One of a kind that has one is made with
+# its own, and only a recall gives a task agent a session more (``recall_agent``).
+_SESSION_GIVEN: frozenset[str] = frozenset(_SESSION_COLUMNS) - {"agent_id"}
 # How long the name of a preset may be: that of a template (``templates.py``).
 _PRESET_NAME_MAX = 64
 
@@ -2205,7 +2209,7 @@ class Ledger:
         """
         # (Which task agent it is a session of is not for a caller to say: one of a kind that
         # has one is made with its own, and only a recall gives one a session more.)
-        unknown = set(values) - (set(_SESSION_COLUMNS) - {"agent_id"})
+        unknown = set(values) - _SESSION_GIVEN
         if unknown:
             raise ValueError(f"unknown session fields: {sorted(unknown)}")
         return await self.run(lambda conn: self._insert_session(conn, values))
@@ -2287,7 +2291,8 @@ class Ledger:
         are handed over at the same time get the same one. ``values`` are
         for the session that is made.
         """
-        unknown = set(values) - set(_SESSION_COLUMNS)
+        # (Not which task agent it is a session of: a leader that is made is its own, as in ``create_session``.)
+        unknown = set(values) - _SESSION_GIVEN
         if unknown:
             raise ValueError(f"unknown session fields: {sorted(unknown)}")
 

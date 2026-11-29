@@ -843,6 +843,12 @@ async def test_which_task_agent_a_session_is_one_of_is_not_for_whoever_makes_it_
     with pytest.raises(ValueError, match="agent_id"):
         await ledger.create_session(name="another", lanlan_name="Lan", kind="line", project="Shop", agent_id="nobody")
     assert [item.name for item in await ledger.members("Lan", "Shop")] == ["Shop/worker"]
+    # Nor of the leader a project is given.
+    with pytest.raises(ValueError, match="agent_id"):
+        await ledger.project_session("Lan", "Shop", agent_id=member.id)
+    assert await ledger.lead_session("Lan", "Shop") is None
+    leader, made = await ledger.project_session("Lan", "Shop", title="Keeper")
+    assert made and leader.agent_id == leader.id and (await ledger.agent_of(leader.id)).session_id == leader.id
 
 
 async def test_the_preset_of_a_session_its_task_agent_left_or_was_dismissed_from_is_not_changed(ledger):
