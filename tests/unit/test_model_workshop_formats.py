@@ -1788,18 +1788,26 @@ def test_vrm_weight_track_budget_counts_each_animated_primitive(tmp_path):
         validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_tracks=3))
 
 
-def test_vrm_weight_channels_count_all_descendants_even_without_morphs(tmp_path):
+@pytest.mark.parametrize("plain_mesh,skin_joint,visits", [(False, False, 8), (True, False, 8), (True, True, 10)])
+def test_vrm_weight_channels_count_all_descendants_even_without_morphs(tmp_path, plain_mesh, skin_joint, visits):
     def graph(data):
         vrm_animation_output(data, "weights", "SCALAR", 5126, False, 2, 1, "LINEAR")
         data["nodes"][0]["children"] = [len(data["nodes"]), len(data["nodes"]) + 1]
+        child = len(data["nodes"])
         data["nodes"].extend([{}, {}])
+        if plain_mesh:
+            data["nodes"][child]["mesh"] = len(data["meshes"])
+            data["meshes"].append({"primitives": [{"attributes": {"POSITION": 3}}]})
+        if skin_joint:
+            data["skins"][0]["joints"].append(child)
+            data["skins"][0].pop("inverseBindMatrices")
         data["animations"] *= 2
 
     raw = vrm_bytes(change=graph)
     path = make_native_bundle(tmp_path, kind="vrm", entry="Avatar.vrm", files={"Avatar.vrm": raw})
-    assert validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_track_visits=8)).model_format == "vrm"
+    assert validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_track_visits=visits)).model_format == "vrm"
     with pytest.raises(ModelFormatError, match="^model_accessor_budget_exceeded$"):
-        validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_track_visits=7))
+        validate_vrm_bundle(path, format_limits=FormatLimits(vrm_weight_track_visits=visits - 1))
 
 
 @pytest.mark.parametrize('options', [

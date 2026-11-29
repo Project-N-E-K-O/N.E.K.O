@@ -634,6 +634,21 @@ def _vrm_node_attachments(node: dict, meshes: list) -> int:
     return count
 
 
+def _vrm_animation_node_objects(node: dict, meshes: list, lights: list, is_bone: bool) -> int:
+    """Match GLTFLoader's shallow node, including any mesh group or light target."""
+    direct_objects = total_objects = int("camera" in node)
+    if "mesh" in node:
+        primitives = len(meshes[node["mesh"]]["primitives"])
+        direct_objects += 1
+        total_objects += primitives + int(primitives != 1)
+    light = node.get("extensions", {}).get("KHR_lights_punctual") or {}
+    if "light" in light:
+        direct_objects += 1
+        total_objects += 1 + int(lights[light["light"]]["type"] != "point")
+    # A sole attachment is the node itself, unless the loader creates a Bone.
+    return total_objects + int(is_bone or node.get("isBone") is True or direct_objects != 1)
+
+
 def _vrm_spring_init_work(node_order: list, parents: dict, joint_counts: list, group_hosts: list,
                           group_uses: Counter, legacy_attachments: list | None = None) -> int:
     """Count ancestor walks and joint visits in the bundled manager's initial sort."""
@@ -1329,10 +1344,11 @@ def _vrm(resources: _Resources) -> None:
     _require(morph_weights <= resources.limits.vrm_morph_weights, entry, "model_accessor_budget_exceeded")
     # GLTFLoader constructs a SkinnedMesh only for triangle primitives.
     skin_weight_work = 0
+    bone_nodes = set()
     for skin in skins:
         _require(isinstance(skin, dict) and isinstance(skin.get("joints"), list), entry)
         for joint in skin["joints"]:
-            _index(joint, nodes, entry)
+            bone_nodes.add(_index(joint, nodes, entry))
         if "inverseBindMatrices" in skin:
             matrix_index = _index(skin["inverseBindMatrices"], accessors, entry)
             matrices = accessors[matrix_index]
@@ -1385,7 +1401,8 @@ def _vrm(resources: _Resources) -> None:
                              entry, "unsupported_model_structure")
                     if descendant_morph or nodes[node].get("mesh") in meshes_with_rendered_morphs:
                         morph_subtrees.add(node)
-                    size = 1 + _vrm_node_attachments(nodes[node], meshes) + sum(subtree_sizes[child] for child in children)
+                    size = _vrm_animation_node_objects(nodes[node], meshes, lights, node in bone_nodes)
+                    size += sum(subtree_sizes[child] for child in children)
                     subtree_sizes[node] = size
                     weight_track_visits += size * weight_animation_nodes.get(node, 0)
                     _require(weight_track_visits <= resources.limits.vrm_weight_track_visits, entry,
