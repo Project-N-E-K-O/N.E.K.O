@@ -1132,6 +1132,34 @@ describe('authoring workbench backed by the server project list', () => {
     expect(tools.textContent).toContain(en.toolEnvironmentReady)
   }, 10_000)
 
+  it('does not count an overtaken poll failure toward the polling limit', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([listed])
+    api.getPluginProjectPublishStatus.mockResolvedValue(publishStatus())
+    let failPoll: (error: Error) => void = () => {}
+    const unavailable = new Error('temporarily unavailable')
+    api.getPluginToolchain
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'preparing' }))
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockRejectedValueOnce(unavailable)
+      .mockReturnValueOnce(new Promise<Toolchain>((_, reject) => { failPoll = reject })) // poll 5
+      .mockResolvedValueOnce(readyToolchain({ tool_environment: 'preparing' })) // Refresh
+      .mockResolvedValue(readyToolchain({ tool_environment: 'ready' }))
+    const container = await mount()
+    await openPublish(container)
+    const tools = page('toolchain')
+    await new Promise((resolve) => setTimeout(resolve, 10_300)) // four failed polls, the fifth pending
+    await click(en.publishRefresh)
+    await settle()
+    failPoll(unavailable) // overtaken by Refresh: not a fifth failure
+    await settle()
+    await new Promise((resolve) => setTimeout(resolve, 2_300))
+    await settle()
+    expect(tools.textContent).toContain(en.toolEnvironmentReady)
+  }, 20_000)
+
   it('polls the toolchain when it loads while the environment is preparing', async () => {
     api.route.query = { project: 'p1' }
     api.listPluginProjects.mockResolvedValue([listed])

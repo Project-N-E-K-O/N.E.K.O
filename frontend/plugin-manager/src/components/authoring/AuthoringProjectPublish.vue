@@ -357,8 +357,8 @@ const toolchainError = toolchainFailure.message
 let latestToolchainRead = 0
 /**
  * `applied`: this read set the state. `discarded`: a newer read was started
- * (or the panel closed), so this answer was dropped. `failed`: the previous
- * state is kept.
+ * (or the panel closed), so this answer or failure was dropped. `failed`: the
+ * latest read failed and the previous state is kept.
  */
 async function loadToolchain(): Promise<'applied' | 'discarded' | 'failed'> {
   toolchainFailure.clear()
@@ -370,7 +370,9 @@ async function loadToolchain(): Promise<'applied' | 'discarded' | 'failed'> {
     if (next.tool_environment === 'preparing') pollToolEnvironment()
     return 'applied'
   } catch (error) {
-    if (!disposed && read === latestToolchainRead) toolchainFailure.set(error)
+    // Like a stale answer: an overtaken failure says nothing about the state.
+    if (disposed || read !== latestToolchainRead) return 'discarded'
+    toolchainFailure.set(error)
     return 'failed'
   }
 }
