@@ -235,7 +235,7 @@ class OpeningMixin:
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_sessions as words
         from nekopower.host.ledger import SHELVED_KINDS
-        from utils.tokenize import truncate_to_tokens
+        from utils.tokenize import count_tokens, truncate_to_tokens
 
         if commission.parent_id is not None or commission.source == "ask" or session.kind not in SHELVED_KINDS:
             return ""
@@ -254,26 +254,45 @@ class OpeningMixin:
         def one_line(text: Any, most: int) -> str:
             return truncate_to_tokens(" ".join(str(text or "").split()), most)
 
-        # The name other sessions and the user address it by, which a new session has from
-        # its task agent; then what its card says of it.
-        lines = [words.AGENT_PAST_NAME.format(name=one_line(session.name, settings.AGENT_PAST_TITLE_MAX_TOKENS))]
-        lines += [
-            wording.format(**{name: " ".join(value.split())})
-            for name, wording, value in (
-                ("title", words.AGENT_PAST_TITLE, session.title),
-                ("duty", words.AGENT_PAST_DUTY, session.duty),
-                ("summary", words.AGENT_PAST_SUMMARY, session.summary),
+        def put_together() -> str:
+            # The name other sessions and the user address it by, which a new session has from
+            # its task agent.
+            name = words.AGENT_PAST_NAME.format(name=one_line(session.name, settings.AGENT_PAST_TITLE_MAX_TOKENS))
+            # The commissions it finished last, the latest first: that one whole, whatever it
+            # comes to, and the ones before it while they are within what is theirs of the cap.
+            # They are what it most needs to be told, and are not what a long card is cut at.
+            done: list[str] = []
+            used = 0
+            for item in jobs:
+                title = one_line(item.title, settings.AGENT_PAST_TITLE_MAX_TOKENS)
+                result = one_line(item.result_summary or item.status_reason, settings.AGENT_PAST_RESULT_MAX_TOKENS)
+                wording = words.AGENT_PAST_JOB if result else words.AGENT_PAST_JOB_BARE
+                line = wording.format(title=title, status=item.status, result=result)
+                cost = count_tokens(line)
+                if done and used + cost > settings.AGENT_PAST_JOBS_MAX_TOKENS:
+                    break
+                done.append(line)
+                used += cost
+            finished = "\n".join([words.AGENT_PAST_JOBS, *done])
+            # Then what its card says of it, in what is left of the cap: the line that is cut
+            # where a card is long is the last of them, what it has done so far.
+            card = "\n".join(
+                wording.format(**{field: " ".join(value.split())})
+                for field, wording, value in (
+                    ("title", words.AGENT_PAST_TITLE, session.title),
+                    ("duty", words.AGENT_PAST_DUTY, session.duty),
+                    ("summary", words.AGENT_PAST_SUMMARY, session.summary),
+                )
+                if value.strip()
             )
-            if value.strip()
-        ]
-        lines.append(words.AGENT_PAST_JOBS)
-        for item in jobs:
-            title = one_line(item.title, settings.AGENT_PAST_TITLE_MAX_TOKENS)
-            result = one_line(item.result_summary or item.status_reason, settings.AGENT_PAST_RESULT_MAX_TOKENS)
-            wording = words.AGENT_PAST_JOB if result else words.AGENT_PAST_JOB_BARE
-            lines.append(wording.format(title=title, status=item.status, result=result))
+            # (Two more for the lines the three are joined by.)
+            room = settings.AGENT_PAST_MAX_TOKENS - count_tokens(name) - count_tokens(finished) - 2
+            card = truncate_to_tokens(card, room) if card and room > 0 else ""
+            return "\n".join(part for part in (name, card, finished) if part)
+
+        # (Counting tokens takes a while: off the loop, as what a page is shortened for.)
+        body = await asyncio.to_thread(put_together)
         nonce = secrets.token_hex(8)
-        body = truncate_to_tokens("\n".join(lines), settings.AGENT_PAST_MAX_TOKENS)
         return words.frame(words.AGENT_PAST_NOTICE.format(nonce=nonce), body, nonce)
 
     async def _opening(

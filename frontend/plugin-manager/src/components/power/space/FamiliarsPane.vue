@@ -20,9 +20,11 @@
 
     <p v-if="members.length && !selected && !selectedId" class="muted">{{ t('power.space.familiars.pick') }}</p>
 
-    <!-- Those of it that take no work any more, to be recalled: under the ones that do. -->
+    <!-- Those of it that take no work any more, to be recalled: under the ones that do. Shown
+         with whatever board was read: something that was not taken (a sentence, a dismissal)
+         is said above, and takes nothing off the page. -->
     <LibraryPane
-      v-if="loaded && !error" :project="project" :selected-id="selectedId" :refresh="`${board?.revision}:${libraryTurn}`"
+      v-if="loaded && board" :project="project" :selected-id="selectedId" :refresh="`${board?.revision}:${libraryTurn}`"
       @select="emit('select', $event)" @recalled="crewChanged"
     />
 

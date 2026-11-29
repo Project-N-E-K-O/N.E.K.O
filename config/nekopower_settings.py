@@ -1123,9 +1123,15 @@ AGENT_PAST_TITLE_MAX_TOKENS = 24
 AGENT_PAST_RESULT_MAX_TOKENS = 60
 """Cap on how each of them ended, there."""
 
+AGENT_PAST_JOBS_MAX_TOKENS = 160
+"""How much of the cap below those commissions may take, the latest first: the
+latest is told whole whatever it comes to, and the ones before it while all of
+them are within this. The rest of the cap is its card's."""
+
 AGENT_PAST_MAX_TOKENS = 285
-"""Cap on all it is told there of itself: its card and those commissions, the
-latest first, so that what is cut off a long one is the oldest of them. The
+"""Cap on all it is told there of itself: its name, its card and those
+commissions. Where that is more, the commissions are kept (within what is
+theirs, above) and its card is cut, at the end of what it has done so far. The
 note they come with is the host's and is not counted in it; with that and the
 two marker lines it comes to about 400 tokens at most (measured: about 250 for a name, a
 card of ordinary length and three commissions)."""

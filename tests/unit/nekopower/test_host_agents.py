@@ -970,3 +970,44 @@ async def test_one_whose_preset_starts_from_nothing_it_noted_before_is_not_told_
     second = await _done(host, "look at the footer of the Shop site")
     assert second.session_id == recalled["session_id"]
     assert KNOWN not in _said(llm.requests[1])
+
+
+async def test_where_its_card_is_long_the_commissions_it_finished_are_what_is_kept_whole(ledger, monkeypatch):
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    monkeypatch.setattr("secrets.token_hex", lambda _bytes=8: "0123456789abcdef")
+    long = "word " * 400
+
+    async def told(name: str, jobs: list[tuple[str, str]]) -> list[str]:
+        # A card whose every line is as long as the ledger keeps one.
+        member = await _member(ledger, name, title="t " * 30, duty=long, summary=long)
+        for title, result in jobs:
+            ledger.clock.now += 10
+            done = await _job(ledger, member, title, status="working")
+            await ledger.transition(done.id, "done", result_summary=result)
+        now = await _job(ledger, member, "now", status="queued")
+        said = await _opens(ledger)._past_said(now, await ledger.get_session(member.id))
+        assert count_tokens(said) <= 383, count_tokens(said)
+        return [line.strip() for line in said.splitlines()]
+
+    # Three commissions of ordinary length: each of them whole, the latest first; its card is what is cut.
+    ordinary = [
+        ("fix the cart total", "The cart total now includes shipping; cart.js and its tests changed, all 14 tests pass."),
+        ("add coupon codes", "Coupons are applied before tax; coupons.js added, checkout page shows the discount line."),
+        ("round tax to cents", "Tax is rounded half up per line; three tests added."),
+    ]
+    lines = await told("Shop/long card", ordinary)
+    assert [line for line in lines if line.startswith("- ")] == [
+        f'- "{title}" (done): {result}' for title, result in reversed(ordinary)
+    ]
+    assert "Addressed as: Shop/long card" in lines and any(line.startswith("Takes: word") for line in lines)
+    summary = next(line for line in lines if line.startswith("So far: "))
+    assert 5 < len(summary.split()) < 160, summary
+    # Every commission as long as one gets as well: the latest is there whole all the same, and something of its card.
+    lines = await told("Shop/all long", [(f"{number} {long}", f"{number} {long}") for number in range(3)])
+    whole = '- "{}" (done): {}'.format(
+        truncate_to_tokens(" ".join(f"2 {long}".split()), settings.AGENT_PAST_TITLE_MAX_TOKENS),
+        truncate_to_tokens(" ".join(f"2 {long}".split()), settings.AGENT_PAST_RESULT_MAX_TOKENS),
+    )
+    assert [line for line in lines if line.startswith("- ")] == [whole]
+    assert any(line.startswith("Known as: t t") for line in lines) and any(line.startswith("Takes: word") for line in lines)

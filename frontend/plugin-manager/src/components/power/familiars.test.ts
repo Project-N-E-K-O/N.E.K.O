@@ -1042,4 +1042,27 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     await click(byTest('recall-confirm'))
     expect(recalled).toHaveBeenCalledWith('s7')
   })
+
+  it('keeps the library on the page when something done to a familiar was not taken', async () => {
+    api.getLibrary.mockResolvedValue({ familiars: [shelved()], total: 1 })
+    api.dismissFamiliar.mockRejectedValue(refusal('at_work', {}, 409))
+    await show([card(), member()])
+    expect(byTest('library-pane')).toBeTruthy()
+    await click(byTest('familiar-dismiss'))
+    await click(byTest('familiar-dismiss-confirm'))
+    expect(byTest('dismiss-error')).toBeTruthy()
+    // Why it was not is said; those that can be recalled are still there to be.
+    expect(byTest('library-pane')?.querySelector('[data-shelved="s7"]')).toBeTruthy()
+  })
+
+  it('still says what came of recalling the last one of the library, which is empty by then', async () => {
+    api.getLibrary.mockResolvedValueOnce({ familiars: [shelved()], total: 1 })
+    api.getLibrary.mockResolvedValue({ familiars: [], total: 0 })
+    api.recallFamiliar.mockResolvedValue({ session_id: 's99', agent_id: 's7', was: 's7', project: 'Blog', changed: true, anew: true })
+    const { container } = await mount(LibraryPane, { project: 'Ledger tool' })
+    await click(container.querySelector('[data-testid="library-recall"]'))
+    await click(byTest('recall-confirm'))
+    expect(container.querySelectorAll('[data-shelved]').length).toBe(0)
+    expect(byTest('library-said')?.textContent).toContain('Ledger tool/old')
+  })
 })

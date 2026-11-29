@@ -1,9 +1,10 @@
 <template>
-  <section v-if="error || shelved.length" class="library" data-testid="library-pane">
+  <!-- Also while only what came of a recall is left to say: the last one of them is gone from the list by then. -->
+  <section v-if="error || shelved.length || said" class="library" data-testid="library-pane">
     <h4>{{ t('power.space.library.title') }} <small v-if="total">{{ total }}</small></h4>
     <p class="muted">{{ t('power.space.library.hint') }}</p>
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="library-error" />
-    <ul class="rows">
+    <ul v-if="shelved.length" class="rows">
       <li v-for="item in shelved" :key="item.session_id" :data-shelved="item.session_id" :class="{ chosen: item.session_id === selectedId }">
         <button type="button" class="who" data-testid="library-open" @click="emit('select', item.session_id)">
           <strong>{{ item.name }}</strong>
