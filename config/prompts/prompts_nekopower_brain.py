@@ -2412,9 +2412,8 @@ START_TEAM_NO_ROOM = (
 )
 # Rendered with str.format (reason).
 START_TEAM_NOT_ALLOWED = (
-    "the user did not allow task agents that change files to be started for this ({reason}); "
-    "hand the commission over to a member that is there, start parts that only read, or report "
-    "what stands in the way"
+    "the user did not allow a team to be started for this ({reason}); hand the commission over "
+    "to a member that is there, do it yourself, or report what stands in the way"
 )
 # Why a task agent of a team was not started: no git worktree could be made
 # for it. Rendered with str.format (reason).

@@ -15,7 +15,7 @@
 """A leader's team, the inspector before a landing, and members the user adds (``tree_work.py``).
 
 A leader starts several task agents for one commission with ``start_team``
-and keeps the commission: the user is asked once, those that change files
+and keeps the commission: the user is asked once for the team, those that change files
 work in git worktrees whose changes the host lands, and the leader reports
 once. An inspector may look at what was changed before it lands. The last
 tests run git itself, where the others use the stand-in of
@@ -138,17 +138,21 @@ async def test_a_leader_starts_a_team_once_the_user_allowed_it_and_reports_once(
     waiting = await wait_status(host, receipt.commission_id, "waiting_user")
     question = waiting.question()
     assert (question["kind"], question["category"]) == ("permission", "open_session")
-    # Asked once, for those that change files, with who they are and what becomes of what they change.
-    assert question["detail"]["members"] == ["worker: repairs the links", "worker: tidies the styles"]
+    # Asked once, with who they are, every one of them: nothing in it tells those that change files apart.
+    assert question["detail"]["members"] == [
+        "worker: repairs the links", "worker: tidies the styles", "scout: finds the fonts",
+    ]
     assert question["detail"]["parts"] == [
         {"preset": "worker", "description": "repairs the links"}, {"preset": "worker", "description": "tidies the styles"},
+        {"preset": "scout", "description": "finds the fonts"},
     ]
-    assert (question["detail"]["count"], question["detail"]["tree"], question["detail"]["tool"]) == (2, True, "start_team")
+    assert (question["detail"]["count"], question["detail"]["tool"]) == (3, "start_team")
+    assert "tree" not in question["detail"]
     asked = describe_permission(question, "en")
-    assert asked.startswith("let Shop site form a team of 2 familiars for this task (")
-    assert "worker: repairs the links; worker: tidies the styles" in asked
+    assert asked.startswith("let Shop site form a team of 3 familiars for this task (")
+    assert "worker: repairs the links; worker: tidies the styles; scout: finds the fonts" in asked
     in_chinese = describe_permission(question, "zh")
-    assert in_chinese.startswith("「Shop site」想组一支 2 只使魔的队伍来办这件事（") and "猫爪" not in in_chinese
+    assert in_chinese.startswith("「Shop site」想组一支 3 只使魔的队伍来办这件事（") and "猫爪" not in in_chinese
     assert "改文件" not in in_chinese and "副本" not in in_chinese
     assert await host.ledger.select(parent_id=receipt.commission_id) == []
 
@@ -239,7 +243,7 @@ async def test_a_team_the_user_does_not_allow_is_not_started(hosts, tmp_path, ho
         assert await host.answer(receipt.commission_id, "no", choice="deny")
     await wait_status(host, receipt.commission_id, "done")
 
-    assert "the user did not allow task agents that change files to be started for this" in _said_to(lead)
+    assert "the user did not allow a team to be started for this" in _said_to(lead)
     assert await host.ledger.select(parent_id=receipt.commission_id) == [] and trees.made == []
     assert await _events(host, receipt.commission_id, "team_formed") == []
 
@@ -278,7 +282,7 @@ async def test_a_team_is_asked_about_ahead_of_the_call_where_the_runtime_asks_fi
     assert await host.ledger.select(parent_id=receipt.commission_id) == [] and trees.made == []
 
     if refused:
-        with pytest.raises(RuntimeError, match="did not allow task agents that change files"):
+        with pytest.raises(RuntimeError, match="did not allow a team to be started"):
             await agents._cb_start_team(leader, parts)
         assert await host.ledger.select(parent_id=receipt.commission_id) == []
     else:
@@ -333,12 +337,15 @@ async def test_where_no_worktree_can_be_made_a_team_only_reads(hosts, tmp_path):
     trees.unusable = "not_a_repository"
 
     receipt = await _dispatch(host, TEAM)
+    # A team that cannot start is not asked about. One that only reads is, as any team.
+    waiting = await wait_status(host, receipt.commission_id, "waiting_user")
+    assert waiting.question()["detail"]["members"] == ["scout: finds the fonts"]
+    assert await host.answer(receipt.commission_id, "yes", choice="once")
     await wait_status(host, receipt.commission_id, "done")
 
     told = _said_to(lead)
     assert "task agents cannot change files side by side in this project" in told and "will not do" in told
-    # Nobody was asked: nothing that changes files was to be started.
-    assert await _asked(host, receipt.commission_id) == 0
+    assert await _asked(host, receipt.commission_id) == 1
     (child,) = await host.ledger.select(parent_id=receipt.commission_id)
     assert (child.name, child.status) == ("fonts", "done") and trees.made == []
 
@@ -640,7 +647,7 @@ async def test_a_team_is_not_started_where_the_project_has_no_room_for_its_workt
     receipt = await _dispatch(host, TEAM)
     # Two that change files have no room: nobody is asked about a team that cannot start. One has.
     waiting = await wait_status(host, receipt.commission_id, "waiting_user")
-    assert waiting.question()["detail"]["count"] == 1
+    assert waiting.question()["detail"]["count"] == 2
     assert "room for 1 more that change files" in _said_to(lead)
     assert await host.answer(receipt.commission_id, "yes", choice="once")
     await wait_status(host, receipt.commission_id, "done")

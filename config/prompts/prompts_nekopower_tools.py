@@ -1232,7 +1232,7 @@ NEKOPOWER_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             'once. You keep the commission: wait for them with wait_agent, read what each hands '
             'back, and report to the user once. Each one that changes files works in a directory of '
             'its own, and the host merges its changes into the project when it is done; the user is '
-            'asked once before such a team starts. Only for work that is wide and splits cleanly: '
+            'asked once before a team starts. Only for work that is wide and splits cleanly: '
             'parts that share no files and need nothing from each other. For one piece of work use '
             'hand_over.'
         ),
@@ -1241,7 +1241,7 @@ NEKOPOWER_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             'properties': {
                 'parts': {
                     'type': 'array',
-                    'description': 'The parts, every one of them: whoever is asked to allow the team is shown those that change files.',
+                    'description': 'The parts, every one of them: whoever is asked to allow the team is shown them.',
                     'items': {
                         'type': 'object',
                         'properties': {

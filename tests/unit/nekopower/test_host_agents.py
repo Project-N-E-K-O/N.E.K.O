@@ -1145,7 +1145,7 @@ async def test_a_member_its_leader_made_as_one_that_reads_is_still_that_in_the_s
     await _age(host, reader.id, LIFETIME)
     recalled = await host.recall(reader.id)
     made = await host.ledger.get_session(recalled["session_id"])
-    # What it is asked about by, should it start with tools that change files (``_ask_about_member``).
+    # (A row of an earlier build: carried over as it is, and seated should it start with tools that change files.)
     assert recalled["anew"] and (made.kind, made.seat, made.parent_id) == ("line", "reads", leader.id)
 
 

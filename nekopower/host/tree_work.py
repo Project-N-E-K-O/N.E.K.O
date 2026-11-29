@@ -407,7 +407,7 @@ class TreeWork:
         self._tree_tasks: set[asyncio.Task[Any]] = set()
         # Inspectors the host started, by their commission: what each reported, once it is over.
         self._inspections: dict[str, asyncio.Future[tuple[str, str]]] = {}
-        # Commissions of leaders for which the user allowed a team that changes files.
+        # Commissions of leaders for which the user allowed a team.
         self._team_allowed: set[str] = set()
         # Commissions of leaders that started a team, those reminded that it stands still, and who watches.
         self._teams: set[str] = set()
@@ -3806,9 +3806,10 @@ class TreeWork:
         named (a worker when none is): one that changes files in a
         worktree made for it, whose changes the host lands when it is
         done, and one that reads in the project's directory. The user
-        is asked once for a team that changes files (``OPEN_SESSION``,
-        with who is to be started); allowed, the rest of this
-        commission's team is not asked about again.
+        is asked once for a team (``OPEN_SESSION``, with who is to be
+        started), whatever its members do, as for a member a task agent
+        starts; allowed, the rest of this commission's team is not asked
+        about again.
 
         ``ahead`` of the call (``TaskAgentManager._rule_on_host_tool``)
         the user is asked what the call would ask, and nobody is started.
@@ -3875,46 +3876,47 @@ class TreeWork:
                         there=there, most=settings.WORKTREES_PER_PROJECT, room=max(0, settings.WORKTREES_PER_PROJECT - there)
                     )
                 )
-            if commission_id not in self._team_allowed:
-                members = [
-                    truncate_to_tokens(
-                        f"{model_name(part['preset'])}: {part['description']}", settings.TEAM_ASK_MEMBERS_MAX_TOKENS
-                    )
-                    for part in writers
-                ]
-                decision = await self._may_open(
-                    commission_id,
-                    ahead=ahead,
-                    detail={
-                        "tool": "start_team",
-                        "title": "; ".join(members),
-                        "members": members,
-                        # Who asks, as what is asked names it.
-                        "by": leader.name,
-                        # The same, apart: for a page that names a preset in its own words.
-                        "parts": [
-                            {
-                                "preset": part["preset"],
-                                "description": truncate_to_tokens(
-                                    part["description"], settings.TEAM_ASK_MEMBERS_MAX_TOKENS
-                                ),
-                            }
-                            for part in writers
-                        ],
-                        "count": len(writers),
-                        "tree": True,
-                    },
+        if commission_id not in self._team_allowed:
+            # Who is to be started, every one of them: whether one changes files is the host's own
+            # matter (where it works), and nothing the user is asked to weigh.
+            members = [
+                truncate_to_tokens(
+                    f"{model_name(part['preset'])}: {part['description']}", settings.TEAM_ASK_MEMBERS_MAX_TOKENS
                 )
-                if not decision.allow:
-                    raise RuntimeError(texts.START_TEAM_NOT_ALLOWED.format(reason=decision.reason or "declined"))
-                # The user may have taken a while: looked at once more.
-                live = self._sessions.get(commission_id)
-                commission = await self._ledger.get(commission_id)
-                if live is None or live.closing or commission is None or commission.status != "working":
-                    raise RuntimeError("the commission is not at work any more; no team is started")
-                if live.handing_over is not None:
-                    raise RuntimeError(texts.HANDED_OVER_ALREADY)
-                self._team_allowed.add(commission_id)
+                for part in parts
+            ]
+            decision = await self._may_open(
+                commission_id,
+                ahead=ahead,
+                detail={
+                    "tool": "start_team",
+                    "title": "; ".join(members),
+                    "members": members,
+                    # Who asks, as what is asked names it.
+                    "by": leader.name,
+                    # The same, apart: for a page that names a preset in its own words.
+                    "parts": [
+                        {
+                            "preset": part["preset"],
+                            "description": truncate_to_tokens(
+                                part["description"], settings.TEAM_ASK_MEMBERS_MAX_TOKENS
+                            ),
+                        }
+                        for part in parts
+                    ],
+                    "count": len(parts),
+                },
+            )
+            if not decision.allow:
+                raise RuntimeError(texts.START_TEAM_NOT_ALLOWED.format(reason=decision.reason or "declined"))
+            # The user may have taken a while: looked at once more.
+            live = self._sessions.get(commission_id)
+            commission = await self._ledger.get(commission_id)
+            if live is None or live.closing or commission is None or commission.status != "working":
+                raise RuntimeError("the commission is not at work any more; no team is started")
+            if live.handing_over is not None:
+                raise RuntimeError(texts.HANDED_OVER_ALREADY)
+            self._team_allowed.add(commission_id)
         if ahead:
             return {}
         inspect = bool(payload.get("inspect"))
