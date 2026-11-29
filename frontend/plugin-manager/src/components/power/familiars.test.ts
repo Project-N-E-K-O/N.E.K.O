@@ -1156,6 +1156,8 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     const copy = (last: number) =>
       card({ id: 's5', name: 'copy', kind: 'fork', preset: 'general', leader: false, parent: 's2', title: '', last_active_at: last })
     const other = (tokens: number) => member({ id: 's3', name: 'Ledger tool/other', agent_id: 's3', usage: { requests: 1, tokens } })
+    const helper = (tokens: number) =>
+      card({ id: 's6', name: 'Look it up', kind: 'child', preset: 'scout', leader: false, parent: 's2', title: '', usage: { requests: 1, tokens } })
     const next = async (members: BoardCard[], revision: string) => {
       api.getProjectBoard.mockResolvedValue(boardOf(members, revision))
       await vi.advanceTimersByTimeAsync(2100)
@@ -1175,6 +1177,10 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     expect(api.getResume).toHaveBeenCalledTimes(4)
     // What another familiar does is nothing of its record.
     await next([card(), working(900), other(700)], 'r5')
+    expect(api.getResume).toHaveBeenCalledTimes(4)
+    // Nor what a familiar it started does, shown under it though that is: none of it is in its record.
+    await next([card(), working(900), other(700), helper(10)], 'r6')
+    await next([card(), working(900), other(700), helper(800)], 'r7')
     expect(api.getResume).toHaveBeenCalledTimes(4)
   })
 

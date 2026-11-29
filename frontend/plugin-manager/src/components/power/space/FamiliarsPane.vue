@@ -319,15 +319,18 @@ const lanlanName = computed(() => members.value.find(card => card.lanlan_name)?.
 const selected = computed(() => members.value.find(card => card.id === props.selectedId) ?? null)
 // What the record of the chosen one is read again by: what it has in hand, what it used and when
 // it was last in use (a commission that began and was over between two readings of the board
-// leaves it with nothing in hand, as it was before), and the same of those shown under it. A
-// commission of it carried on in a copy is its own, and changes the copy's card and not its.
+// leaves it with nothing in hand, as it was before), and the same of the copies of it shown
+// under it. A commission of it carried on in a copy is its own, and changes the copy's card and
+// not its. Not of the familiars it started, which are shown under it as well: what those do is
+// no part of its record, and one at work would have it read over and over.
 // Not by every change of the board: what another familiar does is nothing of this one's record.
 const resumeKey = computed(() => {
   const card = selected.value
   if (!card) return ''
   const of = (item: BoardCard) =>
     `${item.id}:${item.commission?.id}:${item.state}:${item.usage?.tokens ?? 0}:${item.last_active_at ?? ''}`
-  return [card.preset, of(card), ...members.value.filter(item => item.parent === card.id).map(of)].join('|')
+  const copies = members.value.filter(item => item.kind === 'fork' && item.parent === card.id)
+  return [card.preset, of(card), ...copies.map(of)].join('|')
 })
 // The one the address names is not on the board. Known only once the board was read, of the
 // project the address means: a board that could not be read, or another project's, holds nobody.
