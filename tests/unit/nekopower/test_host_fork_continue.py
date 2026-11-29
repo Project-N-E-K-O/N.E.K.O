@@ -2355,6 +2355,17 @@ async def test_a_commission_stuck_in_its_copy_is_not_taken_up_in_a_session_whose
     assert (kept.status, kept.session_id) == ("blocked", copy_id)
     assert not [event for event in await host.ledger.events(second.id) if event.type == "back_from_copy"]
     assert len(scripts[FILES].requests) == 1
+    # Nor while a commission filed in it a moment before it was dismissed is seen through there:
+    # the session takes that one, and nothing more.
+    seen, _created = await host.ledger.create(
+        lanlan_name="Lan", title="one more", dispatch_text="one more", user_text="one more", source="dispatch",
+        project="Budget app", session_id=first.session_id, lang="en",
+    )
+    await host.ledger.transition(seen.id, "working")
+    assert await host.ledger.session_alive(await host.ledger.get_session(first.session_id))
+    assert not await host.task_agents.tell(second.id, "look under data/")
+    assert (await host.ledger.get(second.id)).session_id == copy_id
+    await host.ledger.transition(seen.id, "done")
     # Recalled, it is taken up there as ever.
     await host.recall(first.session_id)
     assert await host.task_agents.tell(second.id, "look under data/")

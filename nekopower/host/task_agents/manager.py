@@ -4336,6 +4336,13 @@ class TaskAgentManager(
                     place = await self._ledger.get_session(place.forked_from)
                 if not await self._ledger.session_alive(place):
                     return False
+                agent = await self._ledger.agent_of(place.id) if place is not None else None
+                if agent is not None and (agent.session_id != place.id or agent.dismissed_at is not None):
+                    # Its task agent was dismissed, or works in another session by now, and what
+                    # keeps the session alive is a commission filed in it a moment before that,
+                    # which is seen through (``Ledger.session_alive``). Nothing more is taken up
+                    # in it.
+                    return False
             if still_wanted is not None and not still_wanted():
                 return False
             called_off = self._called_off(commission_id)
