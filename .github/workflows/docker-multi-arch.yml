@@ -158,7 +158,14 @@ jobs:
     # 仅在上游仓库运行：fork 上的 push / workflow_dispatch 用其 GITHUB_TOKEN 无法写入上游 GHCR namespace，会必然失败
     # 手动触发 (workflow_dispatch) 时跳过仓库检查，允许 fork 构建
     if: (github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
+    # Each platform builds on a native runner (arm64 on GitHub's free arm
+    # runner for public repos), so nothing runs under QEMU emulation. The
+    # matrix keeps the `platform` key: tag suffixes below are derived from it.
+    runs-on: ${{ matrix.runner }}
+    # Normal runs take 4-14 min; the cap leaves room for a cold build cache
+    # while stopping a hung build long before the 6 h default, which would
+    # otherwise hold the concurrency group and queue every later push.
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
@@ -166,7 +173,11 @@ jobs:
       skipped: ${{ steps.check-dockerfile.outputs.skipped }}
     strategy:
       matrix:
-        platform: [linux/amd64, linux/arm64]
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -175,7 +186,7 @@ jobs:
           filter: blob:none
 
       # Pre-fetch the embedding weights on the native runner and cache them by
-      # revision, so the (QEMU-emulated, throttle-prone) Docker build below never
+      # revision, so the (throttle-prone) Docker build below never
       # touches huggingface.co. Cache hit -> the downloader is a no-op; only a
       # cold cache (revision bump / 7-day eviction) actually downloads, natively,
       # once. The weights ride into the build via the context (Dockerfile 6b).
@@ -199,7 +210,7 @@ jobs:
       # so prepare them once on the native runner (same cache key scheme as
       # build-desktop*.yml); they ride into both platform builds via the build
       # context and the in-image step (Dockerfile 6c) verifies them offline
-      # instead of downloading under QEMU.
+      # instead of downloading inside the build.
       - name: Cache voice-turn model weights
         uses: actions/cache@v4
         with:
@@ -228,10 +239,6 @@ jobs:
             echo "skipped=true" >> $GITHUB_OUTPUT
             echo "⚠️ docker/Dockerfile not found, skipping standard build"
           fi
-
-      - name: Set up QEMU
-        if: steps.check-dockerfile.outputs.skipped != 'true'
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         if: steps.check-dockerfile.outputs.skipped != 'true'
@@ -330,13 +337,24 @@ jobs:
     needs: calculate-version
     # 手动触发 (workflow_dispatch) 时跳过仓库检查，允许 fork 构建
     if: (github.event_name == 'workflow_dispatch' || github.repository == 'Project-N-E-K-O/N.E.K.O') && (github.event_name != 'pull_request' || github.event.pull_request.head.repo.full_name == github.repository)
-    runs-on: ubuntu-latest
+    # Each platform builds on a native runner (arm64 on GitHub's free arm
+    # runner for public repos), so nothing runs under QEMU emulation. The
+    # matrix keeps the `platform` key: tag suffixes below are derived from it.
+    runs-on: ${{ matrix.runner }}
+    # Normal runs take 4-14 min; the cap leaves room for a cold build cache
+    # while stopping a hung build long before the 6 h default, which would
+    # otherwise hold the concurrency group and queue every later push.
+    timeout-minutes: 60
     permissions:
       contents: read
       packages: write
     strategy:
       matrix:
-        platform: [linux/amd64, linux/arm64]
+        include:
+          - platform: linux/amd64
+            runner: ubuntu-latest
+          - platform: linux/arm64
+            runner: ubuntu-24.04-arm
     steps:
       - name: Checkout code
         uses: actions/checkout@v4
@@ -345,7 +363,7 @@ jobs:
           filter: blob:none
 
       # Pre-fetch the embedding weights on the native runner and cache them by
-      # revision, so the (QEMU-emulated, throttle-prone) Docker build below never
+      # revision, so the (throttle-prone) Docker build below never
       # touches huggingface.co. Cache hit -> the downloader is a no-op; only a
       # cold cache (revision bump / 7-day eviction) actually downloads, natively,
       # once. The weights ride into the build via the context (Dockerfile.full
@@ -369,7 +387,7 @@ jobs:
       # so prepare them once on the native runner (same cache key scheme as
       # build-desktop*.yml); they ride into both platform builds via the build
       # context and the in-image step (Dockerfile.full 6c) verifies them offline
-      # instead of downloading under QEMU.
+      # instead of downloading inside the build.
       - name: Cache voice-turn model weights
         uses: actions/cache@v4
         with:
@@ -387,9 +405,6 @@ jobs:
 
       - name: Prepare verified CAM++ speaker model
         run: python3 scripts/prepare_speaker_model.py
-
-      - name: Set up QEMU
-        uses: docker/setup-qemu-action@v3
 
       - name: Set up Docker Buildx
         uses: docker/setup-buildx-action@v3

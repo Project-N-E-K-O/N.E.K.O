@@ -13,7 +13,11 @@
 # ============================================================================
 
 # --- Stage 1: Build frontend projects ---
-FROM node:24-slim AS frontend-builder
+# The output is static JS/CSS that is identical for every target platform, so
+# this stage runs on the build machine's platform: a cross-platform build
+# (e.g. linux/arm64 from an amd64 host) builds the frontend natively
+# instead of under QEMU emulation. Only the dist files are copied out below.
+FROM --platform=$BUILDPLATFORM node:24-slim AS frontend-builder
 ARG HTTP_PROXY
 ARG HTTPS_PROXY
 WORKDIR /src
