@@ -212,6 +212,11 @@ from ._numeric_v2_workflow_recovery import (
     _commit_program_delivery,
     _checkpoint_invitation,
 )
+from . import _numeric_v2_workflow_turn as _workflow_turn_mod
+
+# Populate runtime annotation namespace for self-facade result dataclass while
+# keeping submodule imports strictly acyclic for standalone module loading.
+_workflow_turn_mod.NumericV2TurnWorkflowResult = NumericV2TurnWorkflowResult  # type: ignore[attr-defined]
 
 
 async def execute_numeric_v2_turn(

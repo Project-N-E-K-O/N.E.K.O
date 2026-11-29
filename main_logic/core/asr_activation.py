@@ -46,7 +46,11 @@ if TYPE_CHECKING:
         VoiceSessionActivationFactory,
         VoiceSessionActivationRuntime,
     )
-    from main_logic.voice_input.interception import ActiveSessionInterceptionFactory, InterceptionInstallation
+    from main_logic.voice_input.interception import (
+        ActiveSessionInterceptionBridge,
+        ActiveSessionInterceptionFactory,
+        InterceptionInstallation,
+    )
     from .asr_runtime import _VoiceActivationHandoff
 
 

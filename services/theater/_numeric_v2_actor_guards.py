@@ -8,7 +8,6 @@ import re
 from typing import Mapping
 from utils.llm_client import HumanMessage
 from .numeric_v2_prompt_mark import theater_system_message
-from .numeric_v2_turn_control import optimized_turn_enabled
 from .llm_context import THEATER_BEHAVIOR_PERSONA_FIELDS, theater_persona_field
 from .numeric_v2_context import (
     SUGGESTION_EVIDENCE_RULE,
@@ -100,6 +99,7 @@ def _is_repeated_performance(
     previous: Mapping[str, Any],
 ) -> bool:
     """Block copied dialogue and globally similar previous-round paraphrases without mistaking catchphrases for entire repeated turns."""  # noqa: DOCSTRING_CJK
+    from . import numeric_v2_actor as _actor
 
     current_blocks = performance_content_blocks(performance)
     previous_blocks = performance_content_blocks(previous)
@@ -113,7 +113,7 @@ def _is_repeated_performance(
         for block in previous_blocks
             if block["type"] == "dialogue"
     }
-    if optimized_turn_enabled():
+    if _actor.optimized_turn_enabled():
         from .numeric_v2_repetition import repetition_overlap
         overlap = repetition_overlap(performance, previous)
         if overlap["current_chars"] >= 80 and overlap["overlap"] >= 0.8:

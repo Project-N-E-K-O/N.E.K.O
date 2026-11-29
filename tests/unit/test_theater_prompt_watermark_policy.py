@@ -168,7 +168,7 @@ def _unframed_messages(source, path="synthetic.py"):
                         parent.func.attr
                         if isinstance(parent.func, ast.Attribute)
                         and isinstance(parent.func.value, ast.Name)
-                        and parent.func.value.id in {"_ev", "_actor", "_wf"}
+                        and parent.func.value.id in {"_ev", "_actor", "_wf", "_gen"}
                         else ""
                     )
                 )
@@ -270,7 +270,13 @@ def test_model_boundary_guard_accepts_framed_data(source):
     assert not _unframed_messages(source)[0]
 
 
-@pytest.mark.parametrize("path", ["services/theater/numeric_v2_actor.py", "services/theater/numeric_v2_evaluator.py"])
+@pytest.mark.parametrize("path", [
+    "services/theater/numeric_v2_actor.py",
+    "services/theater/_numeric_v2_actor_prompts.py",
+    "services/theater/numeric_v2_evaluator.py",
+    "services/theater/_numeric_v2_evaluator_prompts.py",
+    "services/theater_workshop/sdk/generation/_numeric_v2_prompts.py",
+])
 @pytest.mark.parametrize("assignment", [
     "human_prefix = player_input",
     "human_prefix = '裸数据'",
@@ -296,10 +302,11 @@ def test_prefix_helper_is_checked_including_parameter_reassignment(changed):
     assert bool(_unframed_messages(source)[0]) is changed
 
 
-def test_logging_or_token_count_exemption_stops_at_nested_model_call():
-    direct_trace = "_ev.trace_event('diag', payload={'role': 'user', 'content': raw})"
-    direct_count = "_ev.count_tokens(json.dumps([{'role': 'user', 'content': raw}]))"
-    nested_model_call = "_ev.trace_event('diag', result=llm.ainvoke([{'role': 'user', 'content': raw}]))"
+@pytest.mark.parametrize("alias", ["_ev", "_actor", "_wf", "_gen"])
+def test_logging_or_token_count_exemption_stops_at_nested_model_call(alias):
+    direct_trace = f"{alias}.trace_event('diag', payload={{'role': 'user', 'content': raw}})"
+    direct_count = f"{alias}.count_tokens(json.dumps([{{'role': 'user', 'content': raw}}]))"
+    nested_model_call = f"{alias}.trace_event('diag', result=llm.ainvoke([{{'role': 'user', 'content': raw}}]))"
 
     assert not _unframed_messages(direct_trace)[0]
     assert not _unframed_messages(direct_count)[0]
