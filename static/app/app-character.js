@@ -2132,7 +2132,10 @@
             // newCatgirl，剩下的只是 unlockAchievement 等无关副作用 await。从这里开始 watchdog
             // 触发应识别为"已完成"跳过回滚（避免破坏成功状态）。
             switchHasCommitted = true;
-            if (isChatFollower && switchRevision) S._committedChatScopeRevision = switchRevision;
+            if (isChatFollower) {
+                S._committedChatScopeAttempt = myAttemptId;
+                if (switchRevision) S._committedChatScopeRevision = switchRevision;
+            }
             window.appChatAvatarState?.commitCharacterSwitch(myAttemptId, {
                 uid: catgirlConfig._reserved?.character_uid || '',
                 name: newCatgirl

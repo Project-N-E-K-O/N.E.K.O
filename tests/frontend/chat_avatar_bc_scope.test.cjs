@@ -25,6 +25,7 @@ function fixture(route, type, options = {}) {
     const received = [];
     const timers = new Map();
     let characterReads = 0;
+    let connectionWaits = 0;
     const effects = { clears: 0, reconnects: 0 };
     const window = {
         location: { pathname: route },
@@ -56,18 +57,27 @@ function fixture(route, type, options = {}) {
             commitCharacterSwitch(_id, info) { commits.push(info.name); },
             rollbackCharacterSwitch() {},
             initialize() {},
-            getDataUrl() { return ''; }
+            getDataUrl() { return ''; },
+            async refresh() {}
         }
     };
     const firstCharacterRead = options.beforeFirstCharacterRead;
     const ctx = vm.createContext({
         window,
-        document: { readyState: 'loading', body: { classList: { add() {} } }, getElementById: () => null, querySelectorAll: () => [], addEventListener() {} },
+        document: { readyState: 'loading', body: { classList: { add() {} } }, getElementById: id => options.dom?.[id] || null, querySelectorAll: () => [], addEventListener() {} },
         console: { log() {}, info() {}, warn() {}, error() {} },
         Event: class { constructor(type) { this.type = type; } },
         CustomEvent: class { constructor(type, {detail} = {}) { Object.assign(this, {type, detail}); } },
         WebSocket: { OPEN: 1, CLOSED: 3, CLOSING: 2 },
-        setTimeout(fn, delay) { if (delay === 100) queueMicrotask(fn); timers.set(fn, delay); return fn; },
+        setTimeout(fn, delay) {
+            if (delay === 100) {
+                const gate = options.beforeConnection?.(++connectionWaits);
+                if (gate) gate.then(fn);
+                else queueMicrotask(fn);
+            }
+            timers.set(fn, delay);
+            return fn;
+        },
         clearTimeout(fn) { timers.delete(fn); },
         clearInterval() {},
         cancelAnimationFrame() {},
@@ -616,6 +626,7 @@ for (const manualFirst of [false, true]) {
             const popup = follower.window.appChatAvatar.showPopup(null, { forceRefresh: true, showCard: false });
             await settleSwitch();
             if (manualFirst) {
+                assert.deepEqual(follower.pageConfigReads, [], 'only the queued committed receipt can start the named read');
                 firstAchievement.release();
                 await settleSwitch();
             }
@@ -631,6 +642,40 @@ for (const manualFirst of [false, true]) {
         });
     }
 }
+
+test('a stale refresh cannot change the next popup after a different role commits', async () => {
+    windows.length = 0; queue.length = 0;
+    const bRead = hold(), cRead = hold();
+    const status = {textContent:''}, refresh = {disabled:false,addEventListener(){}};
+    let captures = 0;
+    const follower = fixture('/chat_full', 'live2d', {
+        dom: {'chat-avatar-preview-status':status,chatAvatarPreviewRefreshButton:refresh},
+        readPageConfig: name => (name === 'B' ? bRead : cRead).promise,
+    });
+    Object.assign(follower.window, {
+        __NEKO_MULTI_WINDOW__:true,
+        avatarPortrait: {capture: async () => { captures++; return {dataUrl:portraitA,modelType:'live2d'}; }},
+    });
+    await switchFollower(follower, 'B', 'A', 11);
+    const retired = follower.window.appChatAvatar.showPopup(null, {forceRefresh:true});
+    await settleSwitch();
+    await switchFollower(follower, 'C', 'B', 12);
+    follower.window.appChatAvatar.cancelModelPreviewCapture();
+    const current = follower.window.appChatAvatar.showPopup(null, {forceRefresh:true});
+    await settleSwitch();
+    bRead.release();
+    await retired;
+    assert.equal(refresh.disabled, true);
+    assert.match(status.textContent, /正在刷新/);
+    assert.equal(captures, 0);
+    cRead.release();
+    await current;
+    await settleSwitch();
+    assert.equal(captures, 1);
+    assert.equal(refresh.disabled, false);
+    assert.match(status.textContent, /头像已更新/);
+    assert.deepEqual(committedRevisions(follower), [12]);
+});
 
 test('a timed-out manual waiter does not cancel the shared recovery lookup', async () => {
     windows.length = 0; queue.length = 0;
@@ -1146,3 +1191,141 @@ test('restoring a committed B only adopts its new avatar type after a newer swit
     assert.deepEqual(follower.received.filter(e => e.type === 'neko:avatar-scope-committed')
         .map(e => [e.detail.revision, e.detail.modelKey]), [[11,'live2d:/Shared.model3.json'], [12,'vrm:/B-new-type.vrm']]);
 });
+
+for (const route of ['/chat', '/chat_full']) {
+    test(route + ' does not let a manual preview claim an optimistic role', async () => {
+        windows.length = 0; queue.length = 0;
+        const firstB = hold(), pendingC = hold();
+        let bReads = 0, captures = 0;
+        const follower = fixture(route, 'live2d', {
+            beforeConnection: n => n === 2 ? pendingC.promise : undefined,
+            readPageConfig: name => name === 'B' && ++bReads === 1 ? firstB.promise : undefined,
+        });
+        follower.store.set('neko_avatar:B', JSON.stringify({
+            dataUrl: portraitA, modelType: 'live2d', cacheKey: 'live2d:/Shared.model3.json',
+        }));
+        const connect = follower.window.connectWebSocket;
+        follower.window.connectWebSocket = () => {
+            if (follower.window.lanlan_config.lanlan_name === 'C') throw Error('controlled connection failure');
+            connect();
+        };
+        Object.assign(follower.window, {
+            __NEKO_MULTI_WINDOW__: true,
+            avatarPortrait: {capture: async () => { captures++; return {dataUrl: wrong, modelType: 'live2d'}; }},
+        });
+        await queueSwitch(follower, 'B', 'A', 11);
+        await settleSwitch();
+        await queueSwitch(follower, 'C', 'B', 12);
+        await settleSwitch();
+        assert.equal(follower.window.lanlan_config.lanlan_name, 'C');
+        assert.equal(follower.window.appState.isSwitchingCatgirl, true);
+        const popup = follower.window.appChatAvatar.showPopup(null, {forceRefresh: true});
+        await settleSwitch();
+        const during = {reads: [...follower.pageConfigReads], scopes: committedRevisions(follower), captures};
+        firstB.release();
+        await settleSwitch();
+        pendingC.release();
+        await popup;
+        await settleSwitch();
+        assert.equal(follower.window.lanlan_config.lanlan_name, 'B');
+        assert.deepEqual(follower.commits, ['B']);
+        assert.deepEqual(during, {reads: ['B'], scopes: [], captures: 0});
+        assert.equal(follower.dataUrl(), portraitA);
+        assert.deepEqual(committedRevisions(follower), [11]);
+    });
+
+    test(route + ' restores a legacy role lookup without promoting the inherited page revision', async () => {
+        windows.length = 0; queue.length = 0;
+        const firstC = hold(), pendingD = hold();
+        let cReads = 0;
+        const cards = Object.fromEntries(['A','B','C','D'].map(n => [n, {model_type:'live2d',live2d:'/' + n + '.model3.json'}]));
+        const follower = fixture(route, 'live2d', {
+            cards,
+            onCharacterRead: async n => {
+                if (n === 3) { await pendingD.promise; throw Error('controlled D roster failure'); }
+            },
+            readPageConfig: name => name === 'C' && ++cReads === 1 ? firstC.promise : undefined,
+        });
+        follower.store.set('neko_avatar:C', JSON.stringify({
+            dataUrl: portraitA, modelType: 'live2d', cacheKey: 'live2d:/C.model3.json',
+        }));
+        await switchFollower(follower, 'B', 'A', 11);
+        await switchFollower(follower, 'C', 'B', 0);
+        await queueSwitch(follower, 'D', 'C', 12);
+        await settleSwitch();
+        firstC.release();
+        await settleSwitch();
+        pendingD.release();
+        await settleSwitch();
+        assert.equal(follower.window.lanlan_config.lanlan_name, 'C');
+        assert.equal(follower.window.lanlan_config.switch_revision, 11);
+        assert.equal(follower.window.appState._latestCatgirlSwitchRevision, 12);
+        assert.deepEqual(follower.commits, ['B','C']);
+        assert.equal(follower.dataUrl(), portraitA);
+        assert.equal(cReads, 2);
+        assert.deepEqual(committedRevisions(follower), [11], 'only B has a genuinely stamped receipt');
+    });
+
+    test(route + ' shares a legacy named lookup with the popup without publishing a stamped scope', async () => {
+        windows.length = 0; queue.length = 0;
+        const named = hold();
+        let captures = 0;
+        const cards = {
+            A: {model_type:'live2d',live2d:'/A.model3.json'},
+            B: {model_type:'live2d',live2d:'/B.model3.json'},
+        };
+        const follower = fixture(route, 'live2d', {cards, readPageConfig: () => named.promise});
+        Object.assign(follower.window, {
+            __NEKO_MULTI_WINDOW__: true,
+            avatarPortrait: {capture: async () => { captures++; return {dataUrl: portraitA, modelType:'live2d'}; }},
+        });
+        await switchFollower(follower, 'B', 'A', 0);
+        assert.equal(follower.window.lanlan_config.switch_revision, 10);
+        const popup = follower.window.appChatAvatar.showPopup(null, {forceRefresh:true});
+        await settleSwitch();
+        named.release();
+        await popup;
+        await settleSwitch();
+        assert.equal(captures, 1);
+        assert.equal(follower.dataUrl(), portraitA);
+        assert.equal(follower.window.appChatAvatar.getCurrentAvatarModelType(), 'live2d');
+        assert.deepEqual(follower.pageConfigReads, ['B']);
+        assert.deepEqual(follower.effects, {clears:1,reconnects:1});
+        assert.deepEqual(committedRevisions(follower), []);
+    });
+
+    test(route + ' leaves a stable popup state when a failed role switch invalidates manual refresh', async () => {
+        windows.length = 0; queue.length = 0;
+        const firstB = hold(), pendingC = hold();
+        const status = {textContent:''}, refresh = {disabled:false,addEventListener(){}};
+        let captures = 0;
+        const follower = fixture(route, 'live2d', {
+            dom: {'chat-avatar-preview-status':status,chatAvatarPreviewRefreshButton:refresh},
+            readPageConfig: name => name === 'B' ? firstB.promise : undefined,
+            onCharacterRead: async n => {
+                if (n === 2) { await pendingC.promise; throw Error('controlled C roster failure'); }
+            },
+        });
+        Object.assign(follower.window, {
+            __NEKO_MULTI_WINDOW__:true,
+            avatarPortrait: {capture: async () => { captures++; return {dataUrl:wrong,modelType:'live2d'}; }},
+        });
+        await switchFollower(follower, 'B', 'A', 11);
+        const popup = follower.window.appChatAvatar.showPopup(null, {forceRefresh:true});
+        await settleSwitch();
+        assert.match(status.textContent, /正在刷新/);
+        assert.equal(refresh.disabled, true);
+        await queueSwitch(follower, 'C', 'B', 0);
+        await settleSwitch();
+        pendingC.release();
+        await settleSwitch();
+        firstB.release();
+        await popup;
+        await settleSwitch();
+        assert.equal(follower.window.lanlan_config.lanlan_name, 'B');
+        assert.equal(captures, 0);
+        assert.equal(refresh.disabled, false);
+        assert.doesNotMatch(status.textContent, /正在刷新/);
+        assert.ok(status.textContent, 'end with actionable popup feedback');
+    });
+}

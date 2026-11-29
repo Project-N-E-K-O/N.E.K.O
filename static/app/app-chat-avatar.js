@@ -1453,23 +1453,59 @@
             setPreviewVisible(true, trigger);
         }
         setLoadingState(true);
-        setPreviewStatus(forceRefresh
+        const captureStatus = forceRefresh
             ? translateLabel('chat.avatarPreviewRefreshing', '正在刷新当前头像...')
-            : translateLabel('chat.avatarPreviewGenerating', '正在生成当前头像...'), { background: !showCard });
+            : translateLabel('chat.avatarPreviewGenerating', '正在生成当前头像...');
+        setPreviewStatus(captureStatus, { background: !showCard });
         setPreviewNote(translateLabel('chat.avatarPreviewCardNote', '将基于当前显示中的 Live2D / VRM / MMD 模型生成头像。'));
+
+        function settleStaleFollowerCapture() {
+            // Do not replace a newer popup action or owner portrait feedback.
+            if (!captureIdentity || token !== activeCaptureToken || modelPreviewStatus !== captureStatus) return;
+            const preview = modelPreviewForDisplay(true);
+            setPreviewImage(preview?.dataUrl || '');
+            setPreviewStatus(preview
+                ? translateLabel('chat.avatarPreviewReady', '头像已更新') + ' · ' + normalizeModelLabel(preview.modelType)
+                : translateLabel('chat.avatarPreviewCardStatus', '点击上方按钮生成当前模型头像'),
+                { background: !activeCaptureCardVisible });
+        }
 
         try {
             if (window.__NEKO_MULTI_WINDOW__ === true && captureIdentity && cacheKey.endsWith(':')) {
-                // A cold IPC window can already have a committed revision but still lack the model path.
+                // Join the committed lookup or seed it from a cold, idle page.
+                // Config may already name the optimistic target of a different switch.
+                const model = followerCommittedModel;
                 const bootstrapIdentity = captureIdentity;
                 const bootstrapAttempt = S._switchAttemptCounter;
                 const signal = window.AbortSignal?.timeout?.(5000);
-                await mod.onCharacterScopeCommitted(bootstrapIdentity.name, bootstrapIdentity.revision, true, signal);
+                if (S.isSwitchingCatgirl && (!model || model.attempt !== S._currentSwitchAttemptId)) {
+                    // A same-role receipt queued behind the actual commit may own the newer page stamp.
+                    // Wait for its authoritative scope instead of promoting it from the popup.
+                    const queued = S._pendingCatgirlSwitch;
+                    if (S._committedChatScopeAttempt !== S._currentSwitchAttemptId ||
+                        queued?.newCatgirl !== bootstrapIdentity.name || queued.switchRevision !== bootstrapIdentity.revision) {
+                        settleStaleFollowerCapture();
+                        return;
+                    }
+                    await waitForFollowerScope(bootstrapIdentity, signal);
+                } else {
+                    if (model && (model.name !== bootstrapIdentity.name ||
+                        model.pageRevision !== window.lanlan_config.switch_revision || model.type !== getCurrentModelType())) {
+                        settleStaleFollowerCapture();
+                        return;
+                    }
+                    await mod.onCharacterScopeCommitted(
+                        bootstrapIdentity.name, model?.revision ?? bootstrapIdentity.revision, true, signal
+                    );
+                }
                 cacheKey = getCurrentModelCacheKey();
                 captureIdentity = getFollowerPreviewIdentity(cacheKey);
                 if (token !== activeCaptureToken || captureRevision !== cardDropModelRevision ||
                     captureIdentity?.name !== bootstrapIdentity.name || captureIdentity.revision !== bootstrapIdentity.revision ||
-                    S._switchAttemptCounter !== bootstrapAttempt) return;
+                    S._switchAttemptCounter !== bootstrapAttempt) {
+                    settleStaleFollowerCapture();
+                    return;
+                }
                 if (!isCaptureRoleCurrent(captureIdentity)) {
                     throw new Error(translateLabel('chat.avatarPreviewUnavailable', '头像预览功能尚未就绪。'));
                 }
@@ -1915,6 +1951,24 @@
         });
     }
 
+    function waitForFollowerScope(identity, signal) {
+        if (signal?.aborted) return Promise.resolve();
+        return new Promise(resolve => {
+            const deadline = setTimeout(finish, 5000);
+            function finish() {
+                clearTimeout(deadline);
+                window.removeEventListener('neko:avatar-scope-committed', onScope);
+                signal?.removeEventListener('abort', finish);
+                resolve();
+            }
+            function onScope(event) {
+                if (event.detail.name === identity.name && event.detail.revision === identity.revision) finish();
+            }
+            window.addEventListener('neko:avatar-scope-committed', onScope);
+            signal?.addEventListener('abort', finish, { once: true });
+        });
+    }
+
     // Observe the character commit, not the early configuration/revision assignment.
     // The Pet and its follower can finish the same switch in either order.
     mod.onCharacterScopeCommitted = function (name, revision, refreshFollowerModel = false, signal,
@@ -1926,22 +1980,24 @@
                 followerCommittedModel.revision !== revision))) {
             // Chat has no renderer to update its bootstrap key. Resolve the same named
             // page configuration used at startup, without delaying the character commit.
-            const observedRevision = config.switch_revision;
-            if (revision && revision !== observedRevision) return;
+            const pageRevision = config.switch_revision;
+            if (revision && revision !== pageRevision) return;
             const previous = followerCommittedModel;
             const type = getCurrentModelType();
             const samePendingModel = previous?.name === name && previous.type === type && !previous.key;
             const attempt = S._switchAttemptCounter || 0;
-            if (samePendingModel && previous.revision === revision && previous.lookup) {
+            const sameReceipt = samePendingModel && previous.revision === revision && previous.pageRevision === pageRevision;
+            if (sameReceipt && previous.attempt === attempt && previous.lookup) {
                 if (onFollowerModelTypeChanged) previous.onTypeChange = onFollowerModelTypeChanged;
                 if (refreshFollowerTypeOnly) previous.typeOnlyAttempt = attempt;
                 return waitForFollowerModelLookup(previous.lookup, signal);
             }
             // A newer stamped receipt for the same role can supersede the request, not its recovery intent.
-            const carryIntent = samePendingModel && revision > 0 && revision >= previous.revision;
+            const carryIntent = sameReceipt || (samePendingModel && revision > 0 && revision >= previous.revision);
             const onTypeChange = onFollowerModelTypeChanged || (carryIntent ? previous.onTypeChange : undefined);
             const typeOnlyAttempt = refreshFollowerTypeOnly ? attempt : (carryIntent ? previous.typeOnlyAttempt : undefined);
-            const model = {name, revision, type, key: '', onTypeChange, typeOnlyAttempt};
+            // Legacy receipts have no ordering stamp even when the page inherited one.
+            const model = {name, revision, pageRevision, attempt, type, key: '', onTypeChange, typeOnlyAttempt};
             followerCommittedModel = model;
             const lookupSignal = window.AbortSignal?.timeout?.(5000);
             model.lookup = fetch('/api/config/page_config?lanlan_name=' + encodeURIComponent(name), {
@@ -1952,7 +2008,8 @@
                     const currentConfig = window.lanlan_config;
                     if (!data?.success || data.lanlan_name !== name || model !== followerCommittedModel ||
                         currentConfig?.lanlan_name !== name || getCurrentModelType() !== model.type ||
-                        currentConfig.switch_revision !== observedRevision) return;
+                        currentConfig.switch_revision !== model.pageRevision ||
+                        (S._switchAttemptCounter || 0) !== model.attempt) return;
                     const reportedType = String(data.model_type || '').toLowerCase();
                     const subType = String(data.live3d_sub_type || '').toLowerCase();
                     const hasValidType = ['live2d', 'vrm', 'mmd', 'pngtuber'].includes(reportedType)
@@ -2003,16 +2060,17 @@
 
     mod.resumeRestoredFollowerLookup = function () {
         const model = followerCommittedModel;
-        const {lanlan_name: name, switch_revision: revision} = window.lanlan_config || {};
-        const attempt = S._switchAttemptCounter;
+        const {lanlan_name: name, switch_revision: pageRevision} = window.lanlan_config || {};
+        const attempt = S._switchAttemptCounter || 0;
         const needsLookup = () => model && model === followerCommittedModel && !model.key &&
-            model.name === name && model.revision === revision && model.type === getCurrentModelType() &&
-            name === window.lanlan_config?.lanlan_name && revision === window.lanlan_config.switch_revision &&
-            S._switchAttemptCounter === attempt;
+            model.name === name && model.pageRevision === pageRevision && model.type === getCurrentModelType() &&
+            name === window.lanlan_config?.lanlan_name && pageRevision === window.lanlan_config.switch_revision &&
+            (S._switchAttemptCounter || 0) === attempt;
         if (!isCardDropIdentityFollowerWindow() || !needsLookup()) return;
         // Any prior full-recovery callback belongs to the switch attempt before this rollback.
         model.onTypeChange = undefined;
-        const refresh = () => mod.onCharacterScopeCommitted(name, revision, true, undefined, undefined, !!revision);
+        model.attempt = attempt;
+        const refresh = () => mod.onCharacterScopeCommitted(name, model.revision, true, undefined, undefined, !!model.revision);
         const pending = model.lookup;
         const lookup = refresh();
         // A response discarded just before the rollback can still be in its final microtask.
