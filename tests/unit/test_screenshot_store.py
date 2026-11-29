@@ -111,6 +111,26 @@ def test_existing_dirs_covers_fallback_when_preferred_is_unwritable(
     assert screenshot_store.existing_screenshot_dirs(manager) == [preferred, fallback]
 
 
+def test_existing_dirs_includes_retained_source(tmp_path: Path, monkeypatch) -> None:
+    monkeypatch.setattr(screenshot_store.Path, "home", classmethod(lambda cls: tmp_path))
+    monkeypatch.setattr(screenshot_store, "_app_name", lambda: "N.E.K.O")
+    manager = _ConfigManager(tmp_path / "new" / "live2d")
+    current = tmp_path / "new" / "Pictures"
+    current.mkdir(parents=True)
+    retained = tmp_path / "old"
+    (retained / "Pictures").mkdir(parents=True)
+
+    from utils.storage import migration as migration_module
+
+    monkeypatch.setattr(
+        migration_module,
+        "load_storage_migration",
+        lambda config_manager=None, **_kwargs: {"retained_source_root": str(retained)},
+    )
+
+    assert screenshot_store.existing_screenshot_dirs(manager) == [current, retained / "Pictures"]
+
+
 def test_save_prunes_expired_captures(tmp_path: Path) -> None:
     manager = _ConfigManager(tmp_path / "live2d")
     pictures = tmp_path / "Pictures"

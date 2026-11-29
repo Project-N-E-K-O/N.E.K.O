@@ -101,9 +101,43 @@ def resolve_screenshot_dir(config_manager: Any = None) -> Path:
     raise OSError(f"no writable screenshot directory: {last_error}")
 
 
+def _retained_screenshot_dirs(config_manager: Any = None) -> list[Path]:
+    """Screenshot folders left in a storage root retained by a migration."""
+    try:
+        from utils.storage.migration import load_storage_migration
+
+        checkpoint = load_storage_migration(config_manager)
+    except Exception:
+        return []
+    if not isinstance(checkpoint, dict):
+        return []
+    retained_root = str(checkpoint.get("retained_source_root") or "").strip()
+    if not retained_root:
+        return []
+    candidate = Path(retained_root).expanduser() / PICTURES_DIR_NAME
+    return [candidate] if candidate.is_dir() else []
+
+
 def existing_screenshot_dirs(config_manager: Any = None) -> list[Path]:
-    """Return every existing screenshot folder without creating one."""
-    return [candidate for candidate in _candidate_dirs(config_manager) if candidate.is_dir()]
+    """Return every existing screenshot folder without creating one.
+
+    Includes the folders of a storage root retained by a migration, so copies
+    left there still expire on schedule.
+    """
+    result: list[Path] = []
+    seen: set[Path] = set()
+    for candidate in (*_candidate_dirs(config_manager), *_retained_screenshot_dirs(config_manager)):
+        if not candidate.is_dir():
+            continue
+        try:
+            key = candidate.resolve()
+        except OSError:
+            key = candidate
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(candidate)
+    return result
 
 
 def purge_expired_screenshots(

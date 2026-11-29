@@ -1326,12 +1326,6 @@ async def on_startup():
             ),
             release_storage_startup_barrier=release_storage_startup_barrier,
         )
-        try:
-            from utils.screenshot_store import start_screenshot_janitor
-
-            start_screenshot_janitor(_config_manager)
-        except Exception as _e:
-            logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
         set_steamworks_initializer(ensure_steamworks_initialized)
         _register_legacy_vision_notice(role_state)
         try:
@@ -1396,6 +1390,14 @@ async def on_startup():
 
         await _ensure_main_server_runtime_initialized(reason="startup")
         _start_neko_servers_integration_workers()
+        # Start only after the storage gate: during selection or read-only
+        # maintenance the final root is not known yet.
+        try:
+            from utils.screenshot_store import start_screenshot_janitor
+
+            start_screenshot_janitor(_config_manager)
+        except Exception as _e:
+            logger.warning("[screenshot] cleanup janitor start failed: %s", _e)
         # Reuse the post-storage gate; no sync database or worker starts in the
         # selection-required path above. Shutdown cancels the owned bootstrap.
         from services.chat_sync.runtime import schedule_desktop_chat_sync_start

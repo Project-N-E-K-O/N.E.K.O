@@ -37,9 +37,11 @@ from fastapi import APIRouter, Request
 from fastapi.responses import JSONResponse
 from pydantic import BaseModel, ConfigDict, Field
 
-from main_routers.local_access import is_direct_loopback_request as _is_loopback_request
+from main_routers.local_access import (
+    is_direct_loopback_request as _is_loopback_request,
+    is_same_origin_browser_request as _is_same_origin_browser,
+)
 from main_routers.shared_state import get_config_manager
-from utils.instance_access import _same_origin
 from utils.logger_config import get_module_logger
 from utils.screenshot_store import MAX_DATA_URL_CHARS, save_data_url_image, start_screenshot_janitor
 
@@ -55,12 +57,19 @@ class SaveScreenshotRequest(BaseModel):
     data: str = Field(..., min_length=1, max_length=MAX_DATA_URL_CHARS)
 
 
+@router.get("/available")
+async def screenshot_available(request: Request):
+    """Whether this client can write screenshots to the server's local disk."""
+    available = bool(_is_loopback_request(request) and _is_same_origin_browser(request))
+    return {"available": available}
+
+
 @router.post("/save")
 async def save_screenshot(payload: SaveScreenshotRequest, request: Request):
     if not _is_loopback_request(request):
-        return JSONResponse({"success": False, "error": "loopback_only"}, status_code=403)
-    if not _same_origin(request):
-        return JSONResponse({"success": False, "error": "cross_origin"}, status_code=403)
+        return JSONResponse({"success": False, "error": "local_access_required"}, status_code=403)
+    if not _is_same_origin_browser(request):
+        return JSONResponse({"success": False, "error": "cross_origin_request_rejected"}, status_code=403)
 
     config_manager = get_config_manager()
     try:
