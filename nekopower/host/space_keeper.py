@@ -784,29 +784,74 @@ class SpaceKeeper:
         """Compute updated rules-reconciliation state without skipping truncated or concurrently edited entries."""
         if not after.rules_mark:
             return {}
-        if (
-            record.get("rules_mark") == after.rules_mark
-            and not record.get("rules_pending_mark")
-            and "rules_checked" not in record
-        ):
-            return {"rules_mark": after.rules_mark}
-        if after.rules_mark != look.rules_mark:
-            # Rules changed again while the model ran; keep prior mark so the next pass starts fresh.
-            return {"rules_mark": record["rules_mark"]} if record.get("rules_mark") else {}
-        if rules_truncated:
-            # Rules did not fit whole in the prompt: never mark the full rules file as checked.
-            fields: dict[str, Any] = {"rules_truncated_mark": look.rules_mark}
-            if record.get("rules_mark") and record.get("rules_mark") != look.rules_mark:
-                fields["rules_mark"] = record["rules_mark"]
-            return fields
         after_live = {
             entry.id
             for entry in after.entries
             if entry.id in after.made and entry.status != ENTRY_EXPIRED
         }
+        def _preserve_prior(*, exclude_mark: str | None = None) -> dict[str, Any]:
+            prev_mark = record.get("rules_mark")
+            prev_pending = record.get("rules_pending_mark")
+            if prev_pending and prev_pending != exclude_mark:
+                kept_checked = sorted(
+                    eid
+                    for eid in (record.get("rules_checked") or ())
+                    if isinstance(eid, str)
+                    and eid in after_live
+                    and eid not in written
+                    and after.said.get(eid) == before.get(eid)
+                )
+                preserved: dict[str, Any] = {
+                    "rules_pending_mark": prev_pending,
+                    "rules_checked": kept_checked,
+                }
+                if prev_mark and prev_mark != prev_pending and prev_mark != exclude_mark:
+                    preserved["rules_mark"] = prev_mark
+                return preserved
+            if prev_mark and prev_mark != exclude_mark:
+                if "rules_checked" in record:
+                    base_ids = {eid for eid in (record.get("rules_checked") or ()) if isinstance(eid, str)}
+                else:
+                    base_ids = set(before.keys())
+                kept_checked = sorted(
+                    eid
+                    for eid in base_ids
+                    if eid in after_live
+                    and eid not in written
+                    and after.said.get(eid) == before.get(eid)
+                )
+                return {"rules_mark": prev_mark, "rules_checked": kept_checked}
+            return {}
+
+        if after.rules_mark != look.rules_mark:
+            # Rules changed again while the model ran; preserve only entries whose
+            # content stayed unchanged since they were previously checked against the
+            # recorded mark so newly written/modified entries are never paired with an
+            # old rules_mark.
+            return _preserve_prior()
+        legacy_unchanged: set[str] = set()
+        if (
+            record.get("rules_mark") == after.rules_mark
+            and not record.get("rules_pending_mark")
+            and "rules_checked" not in record
+        ):
+            legacy_unchanged = {
+                eid
+                for eid in after_live
+                if eid not in written and eid in before and after.said.get(eid) == before.get(eid)
+            }
+            if after_live <= legacy_unchanged:
+                return {"rules_mark": after.rules_mark, "rules_checked": sorted(legacy_unchanged)}
+        if rules_truncated:
+            # Rules did not fit whole in the prompt: never mark the full rules file as
+            # checked, while preserving version-bound prior progress (including empty
+            # rules_checked) so reverting to an earlier rules mark re-checks modified entries.
+            fields = {"rules_truncated_mark": look.rules_mark}
+            fields.update(_preserve_prior(exclude_mark=look.rules_mark))
+            return fields
         prior_verified = {
             eid
-            for eid in prior_checked
+            for eid in (prior_checked | legacy_unchanged)
             if eid in after_live and after.said.get(eid) == before.get(eid)
         }
         shown_verified: set[str] = set()
@@ -894,6 +939,7 @@ class SpaceKeeper:
                     logger.warning("what earlier tidying left could not be finished (%s)", type(exc).__name__)
                 look = await self._layer_or_none(layer)
                 if look is None:
+                    failed.append(_layer_key(layer) or "_global")
                     continue
                 live = sorted(
                     entry.id for entry in look.entries if entry.id in look.made and entry.status != ENTRY_EXPIRED
@@ -2270,6 +2316,7 @@ class SpaceKeeper:
         marks = dict(look.marks)
         made = 0
         had_rejected = False
+        had_unapplied = False
         had_overflow = len(changes) > SPACE_CONSOLIDATE_MAX_OPERATIONS
         for change in changes[:SPACE_CONSOLIDATE_MAX_OPERATIONS]:
             named = _named(change, handles)
@@ -2282,6 +2329,7 @@ class SpaceKeeper:
                     look.project, named, marks, rules_mark=look.rules_mark
                 )
             except (SpaceError, OSError) as exc:
+                had_unapplied = True
                 logger.warning("a change tidying was asked for could not be made (%s)", type(exc).__name__)
                 # It may have been made in part (a file could not be written
                 # half way): the entries it names are news to the next round.
@@ -2291,21 +2339,28 @@ class SpaceKeeper:
                     target_id = named[field_name]
                     written[target_id] = None
                     marks.pop(target_id, None)
+                    whole_bodies.discard(target_id)
                 continue
             if outcome != "made":
+                had_unapplied = True
                 logger.info("tidying did not make a change (%s): %s", named["op"], outcome)
                 # Nothing was written: keep named entries unchecked for rule
-                # reconciliation so a rejected change retries on the next pass.
+                # reconciliation and bound retries via parse_failures.
                 for field_name in _CHANGES[named["op"]]:
                     if field_name == "by" and named.get("by_rules"):
                         continue
                     whole_bodies.discard(named[field_name])
                 continue
             made += 1
-            if named["op"] == "merge" and named["from"] not in whole_bodies:
-                # Target body now contains text from a source whose full body was
-                # not shown whole this pass; verify the merged body on a later pass.
-                whole_bodies.discard(named["into"])
+            if named["op"] == "merge":
+                if named["from"] not in whole_bodies or named["into"] not in whole_bodies:
+                    # Target body may contain text from an entry whose full body was
+                    # not shown whole this pass (including when _tidy_merge normalizes
+                    # direction); verify the surviving merged target on a later pass.
+                    whole_bodies.discard(named["from"])
+                    whole_bodies.discard(named["into"])
+                    for merged_id in now_marks:
+                        whole_bodies.discard(merged_id)
             written.update(now_marks)
             # The next change is checked against the entries as this one wrote them.
             for entry_id, mark in now_marks.items():
@@ -2323,7 +2378,14 @@ class SpaceKeeper:
             made,
             len(changes),
         )
-        return shown, written, complete and not had_rejected and not had_overflow, whole_bodies, truncated_bodies, rules_truncated
+        return (
+            shown,
+            written,
+            complete and not had_rejected and not had_overflow and not had_unapplied,
+            whole_bodies,
+            truncated_bodies,
+            rules_truncated,
+        )
 
     def _closed_long_ago(
         self, conn: sqlite3.Connection, after: float, after_id: str, until: float

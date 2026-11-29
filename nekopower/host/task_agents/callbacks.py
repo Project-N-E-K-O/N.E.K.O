@@ -824,8 +824,10 @@ class CallbacksMixin:
                     f"{PREFERENCE_INFERRED_THRESHOLD} sightings before active)"
                 )
             }
-        if commission.session_id and commission.session_id in self._unpersisted_tainted_sessions:
-            await self._persist_session_taint(commission.session_id, True)
+        if commission.session_id:
+            pending_gen = self._unpersisted_tainted_sessions.get(commission.session_id)
+            if pending_gen is not None:
+                await self._persist_session_taint(commission.session_id, True, gen=pending_gen)
         tainted = self._is_externally_tainted(commission)
         if not tainted:
             if await self._ledger.commission_is_space_tainted(commission.id):

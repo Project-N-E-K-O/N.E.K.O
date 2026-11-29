@@ -110,15 +110,20 @@ class TidyMixin:
                 files = sorted(item for item in directory.iterdir() if item.suffix == ".md" and item.is_file())
             except OSError:
                 files = []
-            usage = self._usage_for_layer(project)
-            entries: list[Entry] = []
-            made: set[str] = set()
-            marks: dict[str, str] = {}
-            said: dict[str, str] = {}
+            loaded: list[tuple[Path, str]] = []
+            raw_by_id: dict[str, str] = {}
             for path in files:
                 text = self._read_text(path)
                 if text is None:
                     continue
+                loaded.append((path, text))
+                raw_by_id[path.stem] = text
+            usage = self._usage_for_layer(project, raw_by_id=raw_by_id)
+            entries: list[Entry] = []
+            made: set[str] = set()
+            marks: dict[str, str] = {}
+            said: dict[str, str] = {}
+            for path, text in loaded:
                 document = _parse_document(text)
                 try:
                     modified = path.stat().st_mtime
@@ -127,13 +132,15 @@ class TidyMixin:
                 entry = self._entry_of(document, path.stem, project, modified, with_content=True)
                 stats = usage.get(path.stem)
                 if stats:
-                    from dataclasses import replace as _replace
+                    stored_id = stats.get("identity")
+                    if not stored_id or stored_id == self._entry_usage_tag(text):
+                        from dataclasses import replace as _replace
 
-                    entry = _replace(
-                        entry,
-                        reads=int(stats.get("reads") or 0),
-                        last_read_at=float(stats.get("last_read_at") or 0.0),
-                    )
+                        entry = _replace(
+                            entry,
+                            reads=int(stats.get("reads") or 0),
+                            last_read_at=float(stats.get("last_read_at") or 0.0),
+                        )
                 entries.append(entry)
                 marks[path.stem] = _text_mark(text)
                 said[path.stem] = _said_mark(document)

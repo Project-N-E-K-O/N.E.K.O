@@ -1953,27 +1953,36 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 # Pure forget with no replacement note: resolve concrete unique target IDs
                 # and file versions upfront so duplicate/cased title lookups never spill
                 # onto another entry or retire a concurrently recreated note.
-                def _resolve_forget_targets() -> list[tuple[str, str, str]]:
+                def _resolve_forget_targets() -> tuple[list[tuple[str, str, str]], list[str]]:
                     directory = self._paths().memory_dir(project)
                     layer_records = self._entries_with_raw(directory, project)
                     layer_entries = [entry for entry, _doc, _raw in layer_records]
                     by_id = {entry.id: (doc, raw) for entry, doc, raw in layer_records}
                     seen_ids: set[str] = set()
                     resolved_targets: list[tuple[str, str, str]] = []
+                    missing_targets: list[str] = []
                     for raw_target in lookups:
                         matched = self._match_supersede_target(layer_entries, raw_target)
-                        if matched is None or matched.id in seen_ids:
+                        if matched is None:
+                            missing_targets.append(raw_target)
+                            continue
+                        if matched.id in seen_ids:
                             continue
                         doc_cand, raw_cand = by_id[matched.id]
                         if _listed(doc_cand, "texts"):
                             seen_ids.add(matched.id)
                             resolved_targets.append((raw_target, matched.id, _text_mark(raw_cand)))
-                    return resolved_targets
+                        else:
+                            missing_targets.append(raw_target)
+                    return resolved_targets, missing_targets
 
-                resolved_forget = await self._read(_resolve_forget_targets)
+                resolved_forget, missing_forgets = await self._read(_resolve_forget_targets)
                 index_pending: list[str] = []
-                for _raw_target, target_id, expected_mark in resolved_forget:
+                capped_forgets: list[str] = []
+                failed_forgets: list[str] = []
+                for idx_f, (raw_target, target_id, expected_mark) in enumerate(resolved_forget):
                     if not self._reserve_supersede(counted, SPACE_SUPERSEDES_PER_COMMISSION):
+                        capped_forgets.extend(item[0] for item in resolved_forget[idx_f:])
                         break
                     expired_id: str | None = None
                     did_expire: list[bool] = []
@@ -1994,17 +2003,45 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                         expired_ids.append(expired_id)
                         if did_unindex and not did_unindex[0]:
                             index_pending.append(expired_id)
+                    else:
+                        failed_forgets.append(raw_target)
                 if not expired_ids:
+                    if capped_forgets and not missing_forgets and not failed_forgets:
+                        await self._note_unkept(commission, lesson, "supersede_cap")
+                        return (
+                            f"not kept: this commission has already superseded {SPACE_SUPERSEDES_PER_COMMISSION} "
+                            "notes, which is the most one commission may expire"
+                        )
+                    if capped_forgets:
+                        await self._note_unkept(commission, lesson, "supersede_cap")
+                        details_parts: list[str] = []
+                        if missing_forgets:
+                            details_parts.append(f"not found or not host-managed: {', '.join(missing_forgets)}")
+                        if failed_forgets:
+                            details_parts.append(f"could not expire: {', '.join(failed_forgets)}")
+                        details_parts.append(f"skipped due to supersede cap: {', '.join(capped_forgets)}")
+                        return f"not kept: no notes were forgotten ({'; '.join(details_parts)})"
                     await self._note_unkept(commission, lesson, "not_found")
-                    return f"not kept: no active host-made note matching {(lookups[0] if lookups else '')!r} was found to forget"
+                    if failed_forgets and not missing_forgets:
+                        return f"not kept: could not expire {', '.join(failed_forgets)} (changed concurrently or unreadable)"
+                    return f"not kept: no active host-made note matching {(missing_forgets[0] if missing_forgets else (lookups[0] if lookups else ''))!r} was found to forget"
                 where = "the space of every project" if project is None else f"project {project}"
                 names = ", ".join(f"{eid}.md" for eid in expired_ids)
                 if index_pending:
-                    return (
+                    reply = (
                         f"expired {names} in {where} (file marked expired and kept for audit; "
                         "index removal failed and will be cleaned up on next maintenance)"
                     )
-                return f"expired {names} in {where} (removed from index; file kept for audit)"
+                else:
+                    reply = f"expired {names} in {where} (removed from index; file kept for audit)"
+                extra_parts: list[str] = []
+                if missing_forgets:
+                    extra_parts.append(f" Not found or not host-managed (not expired): {', '.join(missing_forgets)}.")
+                if failed_forgets:
+                    extra_parts.append(f" Could not expire: {', '.join(failed_forgets)} (retry or check from console).")
+                if capped_forgets:
+                    extra_parts.append(f" Skipped due to per-commission supersede cap: {', '.join(capped_forgets)}.")
+                return reply + "".join(extra_parts)
             # Replacement note with supersedes: reserve supersede quota upfront
             # BEFORE saving the replacement so concurrent subagents cannot both
             # save contradictory replacements for the last remaining quota slot.
@@ -2907,7 +2944,8 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             records = self._entries_with_raw(self._scope(project, archive_year) / SpacePaths.MEMORY_DIR, project)
             if archive_year is not None:
                 return [entry for entry, _doc, _raw in records]
-            usage = self._usage_for_layer(project)
+            raw_by_id = {entry.id: raw for entry, _doc, raw in records}
+            usage = self._usage_for_layer(project, raw_by_id=raw_by_id)
             return [
                 self._with_usage(entry, usage, expected_tag=self._entry_usage_tag(raw))
                 for entry, _doc, raw in records
@@ -2931,7 +2969,9 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             entry = self._entry_of(document, path.stem, project, modified, with_content=True)
             if archive_year is not None:
                 return entry
-            return self._with_usage(entry, self._usage_for_layer(project), expected_tag=self._entry_usage_tag(raw))
+            return self._with_usage(
+                entry, self._usage_for_entry(project, path.stem, raw), expected_tag=self._entry_usage_tag(raw)
+            )
 
         return await self._read(work)
 
@@ -2946,12 +2986,23 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
             if text is None:
                 return None
             document = _parse_document(text)
+            if not _normal(document.body):
+                raise SpaceError("an entry needs a text")
+            expected_mark = _text_mark(text)
             today = _date(self._clock())
             title = document.get("name") or name
             description = document.get("description")
+            changed: list[str] = []
 
             def activate(raw: str) -> str:
+                changed[:] = []
+                if _text_mark(raw) != expected_mark:
+                    changed.append("changed")
+                    return raw
                 doc = _parse_document(raw)
+                if not _normal(doc.body):
+                    changed.append("blank")
+                    return raw
                 doc.set("status", ENTRY_ACTIVE)
                 doc.set("confidence", VERIFIED)
                 doc.set("updated", today)
@@ -2965,22 +3016,42 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
                 return _render_document(doc)
 
             target = f"{paths.MEMORY_DIR}/{name}.md"
+            index_path = paths.index(project)
+            had_index_line = self._index_line_in(self._read_text(index_path) or "", target) is not None
             # Write the index line before activating the entry file (matching
             # ``_set_standing``): if ``MEMORY.md`` is unwritable, the entry
             # keeps its original pending/expired/tainted metadata intact.
-            self._index_add(paths.index(project), _index_line(title, target, description), target)
+            self._index_add(index_path, _index_line(title, target, description), target)
             try:
                 self._edit_text(path, activate)
             except OSError:
-                now_text = self._read_text(path)
-                if now_text is None or _status_of(_parse_document(now_text)) != ENTRY_ACTIVE:
-                    with contextlib.suppress(OSError):
-                        self._index_remove(paths.index(project), target)
+                if not had_index_line:
+                    now_text = self._read_text(path)
+                    if now_text is None or _status_of(_parse_document(now_text)) != ENTRY_ACTIVE:
+                        with contextlib.suppress(OSError):
+                            self._index_remove(index_path, target)
                 raise
-            entry = self._entry_from(path, project, with_content=True)
-            if entry is None:
+            if changed:
+                if not had_index_line:
+                    with contextlib.suppress(OSError):
+                        self._index_remove(index_path, target)
+                if changed[0] == "blank":
+                    raise SpaceError("an entry needs a text")
+                raise SpaceError("this note changed while being confirmed; refresh and try again")
+            updated_raw = self._read_text(path)
+            if updated_raw is None:
                 return None
-            return self._with_usage(entry, self._usage_for_layer(project))
+            updated_doc = _parse_document(updated_raw)
+            try:
+                modified = path.stat().st_mtime
+            except OSError:
+                modified = self._clock()
+            entry = self._entry_of(updated_doc, path.stem, project, modified, with_content=True)
+            return self._with_usage(
+                entry,
+                self._usage_for_entry(project, path.stem, updated_raw),
+                expected_tag=self._entry_usage_tag(updated_raw),
+            )
 
         return await self._write(work)
 
@@ -3969,8 +4040,10 @@ class TaskAgentSpace(StorageMixin, ProjectsMixin, TidyMixin):
     ) -> tuple[str, dict[str, Any] | None]:
         """Return ``(brief_text, fingerprint)`` captured from the same consistent disk snapshot.
 
-        Raises ``OSError`` when an existing rules or index file cannot be read so
-        callers treat the brief as temporarily unavailable instead of empty.
+        Raises ``OSError`` when an existing rules file cannot be read so callers
+        treat the brief as temporarily unavailable instead of empty; when an
+        index file is temporarily unreadable, readable rules are still preserved
+        with ``fingerprint["index_mark"] = None`` so the index retries later.
         """
         if "brief" in self.__dict__ or type(self).brief is not TaskAgentSpace.brief:
             # A patched or overridden ``brief`` cannot share one atomic snapshot with

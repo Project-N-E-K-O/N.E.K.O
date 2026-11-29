@@ -255,8 +255,8 @@ class FileStateTracker:
 
     def __init__(self) -> None:
         self._files: dict[str, FileState] = {}
-        self._read_order: list[str] = []
-        self._display_paths: dict[str, Path] = {}
+        # Ordered mapping from canonical path key to display Path (oldest -> newest).
+        self._recent_reads: dict[str, Path] = {}
         self._image_reads: deque[tuple[str, str]] = deque(maxlen=self._IMAGE_WINDOW)
         self._lock = threading.Lock()
 
@@ -290,7 +290,7 @@ class FileStateTracker:
                     os.close(fd)
             return None
 
-    def record_read(
+    def _record_snapshot(
         self,
         path: Path,
         *,
@@ -298,6 +298,7 @@ class FileStateTracker:
         stat_result: os.stat_result | None = None,
         sha256: str | None = None,
         is_partial: bool = False,
+        track_read: bool = True,
     ) -> None:
         key = self._key(path)
         digest_hex = sha256 if sha256 is not None else (hashlib.sha256(raw).hexdigest() if raw is not None else None)
@@ -321,40 +322,51 @@ class FileStateTracker:
             if existing is not None and not existing.is_partial and existing.sha256 == state.sha256:
                 state = FileState(state.mtime_ns, state.size, state.sha256, is_partial=False)
             self._files[key] = state
-            self._display_paths[key] = path
-            if key in self._read_order:
-                self._read_order.remove(key)
-            self._read_order.append(key)
+            if track_read:
+                self._recent_reads.pop(key, None)
+                self._recent_reads[key] = path
+
+    def record_read(
+        self,
+        path: Path,
+        *,
+        raw: bytes | None = None,
+        stat_result: os.stat_result | None = None,
+        sha256: str | None = None,
+        is_partial: bool = False,
+    ) -> None:
+        self._record_snapshot(
+            path, raw=raw, stat_result=stat_result, sha256=sha256, is_partial=is_partial, track_read=True
+        )
 
     def record_restored_path(self, path: Path) -> None:
         """Record a file path read in an earlier run from transcript history without touching disk."""
         key = self._key(path)
         with self._lock:
-            self._display_paths.setdefault(key, path)
-            if key in self._read_order:
-                self._read_order.remove(key)
-            self._read_order.append(key)
+            display = self._recent_reads.pop(key, path)
+            self._recent_reads[key] = display
 
     def recent_reads(self, limit: int | None = None) -> list[Path]:
         """Return recently read file paths, newest first."""
         with self._lock:
-            ordered = list(reversed(self._read_order))
+            ordered = list(reversed(self._recent_reads.values()))
             if limit is not None:
                 ordered = ordered[:limit]
-            return [self._display_paths[key] for key in ordered if key in self._display_paths]
+            return ordered
 
     def record_write(
         self, path: Path, *, raw: bytes | None = None, stat_result: os.stat_result | None = None
     ) -> None:
-        self.record_read(path, raw=raw, stat_result=stat_result, is_partial=False)
+        """Update the snapshot after a write without adding unread generated files to read history."""
+        self._record_snapshot(path, raw=raw, stat_result=stat_result, is_partial=False, track_read=False)
 
     def record_edit(
         self, path: Path, *, raw: bytes | None = None, stat_result: os.stat_result | None = None
     ) -> None:
-        """Update the snapshot after a targeted edit while preserving prior read completeness."""
+        """Update the snapshot after a targeted edit while preserving prior read completeness and read history."""
         existing = self.get(path)
         preserve_partial = existing.is_partial if existing is not None else False
-        self.record_read(path, raw=raw, stat_result=stat_result, is_partial=preserve_partial)
+        self._record_snapshot(path, raw=raw, stat_result=stat_result, is_partial=preserve_partial, track_read=False)
 
     def get(self, path: Path) -> FileState | None:
         with self._lock:
@@ -365,9 +377,7 @@ class FileStateTracker:
         key = self._key(path)
         with self._lock:
             self._files.pop(key, None)
-            self._display_paths.pop(key, None)
-            if key in self._read_order:
-                self._read_order.remove(key)
+            self._recent_reads.pop(key, None)
 
     def mark_deleted(self, path: Path) -> None:
         """Record that a previously read path was deleted so a retry may only create it exclusively."""

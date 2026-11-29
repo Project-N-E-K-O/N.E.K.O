@@ -624,13 +624,12 @@ class OpeningMixin:
             raise
         except Exception:  # noqa: BLE001 - start without update notice on read failure
             return "", None
-        if not reused or kept.space_rules_mark is None:
+        if not reused:
             return "", curr
         from config.nekopower_settings import SPACE_UPDATES_NOTICE_MAX_TOKENS
         from config.prompts import prompts_nekopower_space as space_texts
         from utils.tokenize import truncate_to_tokens
 
-        notices: list[str] = []
         rules_mark = str(curr.get("rules_mark") or "")
         raw_index_mark = curr.get("index_mark")
         index_mark = str(raw_index_mark) if raw_index_mark is not None else None
@@ -659,25 +658,41 @@ class OpeningMixin:
             # Legacy single-hash mark or ambiguous change: list both checked paths.
             return ", ".join(dict.fromkeys([str(global_path), str(project_path)]))
 
-        if rules_mark != kept.space_rules_mark:
+        old_rules_mark = kept.space_rules_mark or ""
+        old_index_mark = kept.space_index_mark or ""
+        rules_notice = ""
+        index_notice = ""
+        if rules_mark != old_rules_mark:
             path_list = changed_paths(
-                kept.space_rules_mark,
+                old_rules_mark,
                 rules_mark,
                 space_paths.rules(None),
                 space_paths.rules(project_scope),
             )
-            notices.append(space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=path_list))
-        if not rules_only and index_mark is not None and index_mark != (kept.space_index_mark or ""):
+            rules_notice = space_texts.SPACE_RULES_UPDATED_NOTICE.format(paths=path_list)
+        if not rules_only and index_mark is not None and index_mark != old_index_mark:
             path_list = changed_paths(
-                kept.space_index_mark or "",
+                old_index_mark,
                 index_mark,
                 space_paths.index(None),
                 space_paths.index(project_scope),
             )
-            notices.append(space_texts.SPACE_UPDATES_NOTICE.format(paths=path_list))
-        if not notices:
+            index_notice = space_texts.SPACE_UPDATES_NOTICE.format(paths=path_list)
+        if not rules_notice and not index_notice:
             return "", curr
-        return truncate_to_tokens("\n\n".join(notices), SPACE_UPDATES_NOTICE_MAX_TOKENS), curr
+        delivered_fp = dict(curr)
+        if rules_notice and index_notice:
+            combined = f"{rules_notice}\n\n{index_notice}"
+            rendered = truncate_to_tokens(combined, SPACE_UPDATES_NOTICE_MAX_TOKENS)
+            if rendered != combined:
+                # Combined notice exceeded the token budget: deliver the rules
+                # notice intact and defer advancing index_mark until a later turn
+                # can deliver the index update whole.
+                delivered_fp.pop("index_mark", None)
+                rendered = truncate_to_tokens(rules_notice, SPACE_UPDATES_NOTICE_MAX_TOKENS)
+            return rendered, delivered_fp
+        single = rules_notice or index_notice
+        return truncate_to_tokens(single, SPACE_UPDATES_NOTICE_MAX_TOKENS), delivered_fp
 
     async def _space_prefetch(
         self,

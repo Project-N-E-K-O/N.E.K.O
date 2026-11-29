@@ -2465,7 +2465,14 @@ class NekoPowerHost:
 
         mark_handed_over = getattr(still_wanted, "mark_handed_over", None)
         report_launch_result = getattr(still_wanted, "report_launch_result", None)
+        handed_over = False
         prompt_sent = False
+
+        def on_handoff() -> None:
+            nonlocal handed_over
+            handed_over = True
+            if mark_handed_over is not None:
+                mark_handed_over()
 
         async def on_launch_result(started: bool, retryable: bool = False) -> None:
             nonlocal prompt_sent
@@ -2502,15 +2509,15 @@ class NekoPowerHost:
                 still_wanted=wanted,
                 queued_still_wanted=queued_wanted,
                 queued_still_ready=queued_ready,
-                on_handoff=mark_handed_over,
+                on_handoff=on_handoff,
                 on_launch_result=on_launch_result,
             )
         except asyncio.CancelledError:
-            if not getattr(still_wanted, "handed_over", False):
+            if not handed_over:
                 await asyncio.shield(_cancel_unstarted())
             raise
         except Exception:
-            if not getattr(still_wanted, "handed_over", False):
+            if not handed_over:
                 await _cancel_unstarted()
             raise
         if not submitted:

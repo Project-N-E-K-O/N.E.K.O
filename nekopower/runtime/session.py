@@ -1851,7 +1851,7 @@ class TaskAgentSession(SessionInbox):
                 raise
             except Exception:  # noqa: BLE001 - fall back to existing instructions
                 logger.warning("refreshing space brief after compaction failed", exc_info=True)
-                refreshed = {}
+                refreshed = {"workspace_brief_unavailable": True}
             if isinstance(refreshed.get("instructions"), str):
                 self.spec = self.spec.model_copy(
                     update={
@@ -1949,7 +1949,7 @@ class TaskAgentSession(SessionInbox):
             return
 
         # Skip files already read successfully inside the retained post-compaction tail.
-        retained_keys: set[str] = set()
+        raw_retained_paths: list[str] = []
         rows = self.transcript.rows()
         summary_idx = -1
         for idx, row in enumerate(rows):
@@ -1973,7 +1973,7 @@ class TaskAgentSession(SessionInbox):
                     continue
                 raw = tool_call.arguments.get("file_path") or tool_call.arguments.get("path")
                 if isinstance(raw, str) and raw.strip():
-                    retained_keys.add(os.path.normcase(os.path.realpath(resolve_path(self._workdir, raw))))
+                    raw_retained_paths.append(raw)
 
         workdir = self._workdir
         session_dir = self._session_dir
@@ -1986,6 +1986,9 @@ class TaskAgentSession(SessionInbox):
             return
 
         def plan_candidates() -> list[tuple[Path, str, tuple[int, int] | None]]:
+            retained_keys = {
+                os.path.normcase(os.path.realpath(resolve_path(workdir, raw))) for raw in raw_retained_paths
+            }
             space_paths: list[tuple[Path, str, tuple[int, int] | None]] = []
             other_paths: list[tuple[Path, str, tuple[int, int] | None]] = []
             for path in recent:
@@ -2059,7 +2062,8 @@ class TaskAgentSession(SessionInbox):
                 candidates = kept_candidates
             elif filter_supported:
                 return
-        ordered = candidates[:COMPACTION_REREAD_MAX_FILES]
+        max_attempts = max(COMPACTION_REREAD_MAX_FILES * 4, 20)
+        ordered = candidates[:max_attempts]
         if not ordered:
             return
 
@@ -2069,6 +2073,8 @@ class TaskAgentSession(SessionInbox):
             used = overhead
             max_read_bytes = 262_144
             for path, _category, expected_ident in ordered:
+                if len(blocks) >= COMPACTION_REREAD_MAX_FILES:
+                    break
                 if expected_ident is None:
                     if not path.exists():
                         line = space_texts.COMPACTION_REREAD_DELETED_LINE.format(path=path)

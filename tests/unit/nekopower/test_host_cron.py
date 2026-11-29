@@ -2389,11 +2389,16 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
         assert after_a_fail.last_commission_id == "cid-manual-B"
         assert after_a_fail.last_run_at == wall_r9[0] + 12.0
 
+        guard_seen = [False]
+        reached_raise = [False]
+
         async def retryable_then_boom(job: CronJob, missed: int, manual: bool, wanted: Any) -> str | None:
             del job, missed, manual
             if isinstance(wanted, _DispatchGuard):
+                guard_seen[0] = True
                 wanted.mark_handed_over()
                 await wanted.report_launch_result(False, None, retryable=True)
+            reached_raise[0] = True
             raise RuntimeError("unrelated _start_next DB error")
 
         sched_r9 = CronScheduler(
@@ -2408,6 +2413,8 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
             wall_r9[0] = due_r9 + 1.0
             mono_r9[0] += 31.0
             await sched_r9.tick()
+            assert guard_seen[0] is True
+            assert reached_raise[0] is True
             j_ret_after = await ledger_r9.cron_get(j_ret.id)
             assert j_ret_after is not None and j_ret_after.enabled is True and j_ret_after.next_run_at == due_r9
         finally:
@@ -2486,5 +2493,56 @@ async def test_round8_cron_launch_outcomes_manual_disable_and_deferred_resilienc
             is False
         )
         host_def.task_agents._closed = False
+
+        # 6. Schedule update that derives enabled=False past expires_at must NOT invalidate a
+        #    queued manual run_now(), while an explicit enabled=False still invalidates it (4730641910);
+        #    and manual dispatch cancellation after on_handoff must NOT cancel the running commission (service.py:2506).
+        now_r11 = float(host_def.cron._clock())
+        j_man = await host_def.cron.create_job(
+            name="ManualScheduleEdit",
+            schedule=str(now_r11 + 60.0),
+            prompt="manual check",
+            lanlan_name="Lan",
+            recurring=False,
+            expires_at=now_r11 + 120.0,
+        )
+        rev_before = host_def.ledger.cron_manual_disable_rev(j_man.id)
+        # Moving schedule past expires_at without passing enabled=False derives enabled=False
+        # for future automatic runs, without bumping the explicit manual-disable revision.
+        updated_sched = await host_def.cron.update_job(j_man.id, schedule=str(now_r11 + 300.0))
+        assert updated_sched is not None and updated_sched.enabled is False
+        assert host_def.ledger.cron_manual_queued_live(j_man.id, rev_before) is True
+        # Explicit enabled=False MUST still invalidate the queued manual run.
+        await host_def.cron.update_job(j_man.id, enabled=False)
+        assert host_def.ledger.cron_manual_queued_live(j_man.id, rev_before) is False
+
+        # Manual dispatch cancelled AFTER on_handoff must NOT call _cancel_unstarted().
+        handoff_ev = asyncio.Event()
+        orig_submit = host_def.task_agents.submit
+        created_cid: list[str] = []
+
+        async def submit_handoff_then_wait(commission: Any, **kwargs: Any) -> bool:
+            created_cid.append(commission.id)
+            on_handoff_cb = kwargs.get("on_handoff")
+            if on_handoff_cb is not None:
+                on_handoff_cb()
+            handoff_ev.set()
+            await asyncio.sleep(60.0)
+            return True
+
+        host_def.task_agents.submit = submit_handoff_then_wait  # type: ignore[method-assign]
+        try:
+            disp_task = asyncio.create_task(
+                host_def._dispatch_cron_job(j_man, 0, True, lambda: True)
+            )
+            await asyncio.wait_for(handoff_ev.wait(), timeout=5.0)
+            disp_task.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await disp_task
+        finally:
+            host_def.task_agents.submit = orig_submit  # type: ignore[method-assign]
+        assert created_cid
+        comm_after_cancel = await host_def.ledger.get(created_cid[0])
+        assert comm_after_cancel is not None and comm_after_cancel.status != "cancelled"
     finally:
         await host_def.shutdown()

@@ -176,18 +176,33 @@ Each of these five is offered when its callback is there.
 ``refresh_space_brief``  (no tool)
     Asked after in-turn compaction so the renewed system snapshot picks up
     the latest space rules and indexes and learns whether post-compaction
-    file re-reads are permitted. Payload: ``{}``. Result:
-    ``{"instructions"?: str, "workspace_brief_unavailable"?: bool,
-    "space_root"?: str, "reread_managed_allowed"?: bool,
-    "reread_workdir_allowed"?: bool, "reread_outside_allowed"?: bool}``.
-    ``reread_managed_allowed`` gates all compaction re-reads;
-    ``reread_workdir_allowed`` permits re-reading files inside the working
-    directory and ``space_root``; ``reread_outside_allowed`` permits
-    re-reading files outside both. When omitted, a managed host (offering
-    ``decide_permission`` or ``execution_action``) fails closed with all
-    three treated as ``False``; an unmanaged standalone host defaults
-    ``reread_managed_allowed`` and ``reread_workdir_allowed`` to ``True``
-    and ``reread_outside_allowed`` to ``False``.
+    file re-reads are permitted. Supports three request payloads:
+
+    - ``{}`` (refresh): Result is
+      ``{"instructions"?: str, "instructions_encoded"?: bool,
+      "workspace_brief_unavailable"?: bool, "ack_token"?: str,
+      "space_root"?: str, "reread_managed_allowed"?: bool,
+      "reread_workdir_allowed"?: bool, "reread_outside_allowed"?: bool,
+      "reread_filter_supported"?: bool}``. ``reread_managed_allowed`` gates
+      all compaction re-reads; ``reread_workdir_allowed`` permits re-reading
+      files inside the working directory and ``space_root``;
+      ``reread_outside_allowed`` permits re-reading files outside both. When
+      omitted, a managed host (offering ``decide_permission`` or
+      ``execution_action``) fails closed with all three treated as ``False``;
+      an unmanaged standalone host defaults ``reread_managed_allowed`` and
+      ``reread_workdir_allowed`` to ``True`` and ``reread_outside_allowed``
+      to ``False``. ``reread_filter_supported: true`` advertises that the
+      host implements per-path authorization via ``filter_reread_paths``.
+    - ``{"ack_token": str}`` (acknowledge): Sent only after the renewed
+      system snapshot containing the refreshed instructions has been written
+      to disk so the host advances delivered space marks only once persisted.
+    - ``{"filter_reread_paths": [str, ...]}`` (filter): Asked before reading
+      candidates when ``reread_filter_supported`` is true or the host is
+      managed. Result is ``{"allowed_paths": [str, ...],
+      "reread_managed_allowed"?: bool, "reread_workdir_allowed"?: bool,
+      "reread_outside_allowed"?: bool}``; if a host advertising
+      ``reread_filter_supported`` does not return ``allowed_paths``, the
+      runtime fails closed and skips re-reads.
 """
 
 from __future__ import annotations

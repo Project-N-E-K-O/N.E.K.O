@@ -825,6 +825,7 @@ class CronScheduler:
                 and not existing.enabled
                 and existing.claim_token is not None
             )
+            explicit_disable = ("enabled" in changes) and (not bool(changes["enabled"]))
             effective_jitter_change = "jitter_seconds" in changes and (recurring or existing.recurring)
             schedule_only_keys = any(k in changes for k in ("schedule", "recurring")) or effective_jitter_change
             enabled = True if (transient_claim_disable and schedule_only_keys) else bool(changes.get("enabled", existing.enabled))
@@ -878,6 +879,7 @@ class CronScheduler:
                     job_id,
                     preserve_claim=preserve_claim,
                     expected_revision=existing.revision,
+                    explicit_disable=explicit_disable,
                     **updates,
                 )
             except CronRevisionConflict:

@@ -585,7 +585,9 @@ class StorageMixin:
                 if not bucket:
                     data.pop(tomb_scope, None)
 
-    def _usage_for_layer(self, project: str | None) -> dict[str, dict[str, Any]]:
+    def _usage_for_layer(
+        self, project: str | None, *, raw_by_id: dict[str, str] | None = None
+    ) -> dict[str, dict[str, Any]]:
         """Return read-activity stats for one layer (global when ``project`` is None). Blocking."""
         tombstones = frozenset(self._usage_tombstone)
         raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
@@ -598,11 +600,27 @@ class StorageMixin:
                 continue
             expected_id = stats.get("identity")
             if expected_id:
-                raw_text = self._read_text(mem_dir / f"{eid}.md")
+                if raw_by_id is not None:
+                    raw_text = raw_by_id.get(eid)
+                else:
+                    raw_text = self._read_text(mem_dir / f"{eid}.md")
                 if raw_text is None or self._entry_usage_tag(raw_text) != expected_id:
                     continue
             filtered[eid] = stats
         return filtered
+
+    def _usage_for_entry(self, project: str | None, entry_id: str, raw_text: str) -> dict[str, dict[str, Any]]:
+        """Return validated read-activity stats for one already-read entry without scanning the layer. Blocking."""
+        if (project, entry_id) in self._usage_tombstone:
+            return {}
+        raw = self._usage_in(self._paths().usage_file()).get(self._usage_key(project), {})
+        stats = raw.get(entry_id)
+        if not stats:
+            return {}
+        expected_id = stats.get("identity")
+        if expected_id and self._entry_usage_tag(raw_text) != expected_id:
+            return {}
+        return {entry_id: stats}
 
     async def read_usage(self, project: str | None = None) -> dict[str, dict[str, Any]]:
         """Return read-activity stats for one layer without touching entry files."""

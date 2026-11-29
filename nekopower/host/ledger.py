@@ -347,7 +347,8 @@ CREATE TABLE IF NOT EXISTS sessions (
     space_rules_mark TEXT,
     space_index_mark TEXT,
     space_tainted INTEGER NOT NULL DEFAULT 0,
-    agent_id TEXT
+    agent_id TEXT,
+    forked_event_rowid INTEGER
 );
 CREATE UNIQUE INDEX IF NOT EXISTS sessions_by_name ON sessions (lanlan_name, name);
 CREATE INDEX IF NOT EXISTS sessions_by_project ON sessions (lanlan_name, project, kind);
@@ -760,6 +761,9 @@ class Session:
     # The task agent it is a session of (``Agent``), for the kinds that are one's own
     # (``AGENT_KINDS``); None for a task agent another one started, and for a copy.
     agent_id: str | None = None
+    # Exact ledger ``events.rowid`` watermark recorded when this fork session was
+    # created so pre-fork lineage taint checks do not rely on equal timestamps.
+    forked_event_rowid: int | None = None
 
     @property
     def tokens(self) -> int:
@@ -837,6 +841,7 @@ _ADDED_SESSION_COLUMNS: tuple[tuple[str, str], ...] = (
     ("space_index_mark", "TEXT"),
     ("space_tainted", "INTEGER NOT NULL DEFAULT 0"),
     ("agent_id", "TEXT"),
+    ("forked_event_rowid", "INTEGER"),
 )
 # The columns that say which model a session's task agent is sent to, other than whether it goes free.
 _MODEL_TEXT_COLUMNS: tuple[str, ...] = ("model_slot", "model_name", "model_ident", "model_fallback", "model_tier")
@@ -850,8 +855,8 @@ _CARD_COLUMNS: frozenset[str] = frozenset(CARD_FIELDS) | {f"{name}_by" for name 
 _SESSION_UPDATABLE: frozenset[str] = (
     frozenset(_SESSION_COLUMNS)
     - {
-        "id", "lanlan_name", "kind", "created_at", "forked_from", "forked_at", "context_tokens", "preset",
-        "preset_told", "model_was", "agent_id",
+        "id", "lanlan_name", "kind", "created_at", "forked_from", "forked_at", "forked_event_rowid",
+        "context_tokens", "preset", "preset_told", "model_was", "agent_id",
     }
     - frozenset(_USAGE_COLUMNS)
     - _CARD_COLUMNS
@@ -2525,9 +2530,13 @@ class Ledger:
         row["model_was"] = ""
         row["space_tainted"] = 0
         row["agent_id"] = None
+        row["forked_event_rowid"] = None
         row.update(values)
-        if not row.get("space_tainted") and row.get("forked_from"):
-            if self._session_is_tainted_conn(conn, str(row["forked_from"])):
+        if row.get("forked_from"):
+            if row.get("forked_event_rowid") is None:
+                max_ev = conn.execute("SELECT COALESCE(MAX(rowid), 0) FROM events").fetchone()
+                row["forked_event_rowid"] = int(max_ev[0]) if max_ev is not None else 0
+            if not row.get("space_tainted") and self._session_is_tainted_conn(conn, str(row["forked_from"])):
                 row["space_tainted"] = 1
         row["space_tainted"] = 1 if row.get("space_tainted") else 0
         if row["seat"] not in SEATS:
@@ -5816,6 +5825,32 @@ class Ledger:
                     return True
         return False
 
+    _EXECUTION_EVENT_TYPES: tuple[str, ...] = (
+        "opened",
+        "usage",
+        "text",
+        "thinking",
+        "tool_start",
+        "tool_end",
+        "tool_update",
+        "turn_end",
+        "report",
+        "ended",
+        "compacted",
+        "progress",
+        "steered",
+        "taken",
+        "tool_answered",
+        "answered",
+        "told",
+        "lesson",
+        "feedback",
+        "subagent_started",
+        "capability_denied",
+        "runtime_fallback",
+        "resumed",
+    )
+
     @classmethod
     def _session_is_tainted_conn(
         cls,
@@ -5824,41 +5859,43 @@ class Ledger:
         *,
         seen_sids: set[str] | None = None,
         max_event_ts: float | None = None,
+        max_event_rowid: int | None = None,
     ) -> bool:
         """Return whether ``session_id`` (or its pre-fork origin) is tainted in its current transcript generation."""
         visited = seen_sids if seen_sids is not None else set()
         cur_sid: str | None = session_id
         ts_bound = max_event_ts
+        rowid_bound = max_event_rowid
         for _ in range(16):
             if not cur_sid or cur_sid in visited:
                 break
             visited.add(cur_sid)
             srow = conn.execute(
-                "SELECT status, space_tainted, forked_from, created_at FROM sessions WHERE id = ?",
+                "SELECT status, space_tainted, forked_from, forked_event_rowid, created_at FROM sessions WHERE id = ?",
                 (cur_sid,),
             ).fetchone()
             if srow is None:
                 break
-            if ts_bound is None and srow["status"] == "cleared":
+            unbounded = rowid_bound is None and ts_bound is None
+            if unbounded and srow["status"] == "cleared":
                 return False
-            if ts_bound is None and srow["space_tainted"]:
+            if unbounded and srow["space_tainted"]:
                 return True
-            if ts_bound is None:
-                clean_rows = conn.execute(
-                    "SELECT e.rowid, e.payload FROM events e "
-                    "JOIN commissions c ON c.id = e.commission_id "
-                    "WHERE c.session_id = ? AND e.type = 'session_cleaned' "
-                    "ORDER BY e.rowid DESC",
-                    (cur_sid,),
-                ).fetchall()
-            else:
-                clean_rows = conn.execute(
-                    "SELECT e.rowid, e.payload FROM events e "
-                    "JOIN commissions c ON c.id = e.commission_id "
-                    "WHERE c.session_id = ? AND e.type = 'session_cleaned' AND e.ts <= ? "
-                    "ORDER BY e.rowid DESC",
-                    (cur_sid, ts_bound),
-                ).fetchall()
+            clean_clauses = ["c.session_id = ?", "e.type = 'session_cleaned'"]
+            clean_params: list[Any] = [cur_sid]
+            if rowid_bound is not None:
+                clean_clauses.append("e.rowid <= ?")
+                clean_params.append(rowid_bound)
+            if ts_bound is not None:
+                clean_clauses.append("e.ts <= ?")
+                clean_params.append(ts_bound)
+            clean_rows = conn.execute(
+                "SELECT e.rowid, e.payload FROM events e "
+                "JOIN commissions c ON c.id = e.commission_id "
+                f"WHERE {' AND '.join(clean_clauses)} "
+                "ORDER BY e.rowid DESC",
+                clean_params,
+            ).fetchall()
             last_clean_rowid: int | None = None
             for clean_row in clean_rows:
                 payload = _load(clean_row["payload"])
@@ -5871,6 +5908,9 @@ class Ledger:
             if last_clean_rowid is not None:
                 clauses.append("e.rowid > ?")
                 params.append(last_clean_rowid)
+            if rowid_bound is not None:
+                clauses.append("e.rowid <= ?")
+                params.append(rowid_bound)
             if ts_bound is not None:
                 clauses.append("e.ts <= ?")
                 params.append(ts_bound)
@@ -5889,9 +5929,13 @@ class Ledger:
             parent_sid = srow["forked_from"]
             if not parent_sid:
                 break
-            created_at = srow["created_at"]
-            if created_at is not None:
-                ts_bound = float(created_at) if ts_bound is None else min(ts_bound, float(created_at))
+            if srow["forked_event_rowid"] is not None:
+                fork_rowid = int(srow["forked_event_rowid"])
+                rowid_bound = fork_rowid if rowid_bound is None else min(rowid_bound, fork_rowid)
+            else:
+                created_at = srow["created_at"]
+                if created_at is not None:
+                    ts_bound = float(created_at) if ts_bound is None else min(ts_bound, float(created_at))
             cur_sid = str(parent_sid)
         return False
 
@@ -5977,16 +6021,29 @@ class Ledger:
             num_batches = len(batches)
             k = len(cid_cleans)
             active_gens: set[int] = {max(0, num_batches - k)}
+            exec_types = (*self._EXECUTION_EVENT_TYPES, "status")
+            exec_placeholders = ", ".join("?" for _ in exec_types)
             ev_rows = conn.execute(
-                "SELECT rowid, type, payload FROM events WHERE commission_id = ? "
-                "AND type NOT IN ('session_cleaned', 'queued', 'transition_refused')",
-                (cid,),
+                f"SELECT rowid, type, payload FROM events WHERE commission_id = ? "
+                f"AND type IN ({exec_placeholders})",
+                (cid, *exec_types),
             ).fetchall()
             ev_rowids: list[int] = []
             for erow in ev_rows:
-                if erow["type"] == "status":
+                ev_type = erow["type"]
+                if ev_type == "status":
                     sp = _load(erow["payload"])
-                    if isinstance(sp, dict) and (sp.get("to") or sp.get("status")) in ("queued", "cancelled"):
+                    if not isinstance(sp, dict):
+                        continue
+                    dest = sp.get("to") or sp.get("status")
+                    src = sp.get("from")
+                    if dest not in ("working", "waiting_user", "done", "blocked") and not (
+                        dest in ("failed", "stopped") and src in ("working", "waiting_user")
+                    ):
+                        continue
+                elif ev_type == "told":
+                    sp = _load(erow["payload"])
+                    if isinstance(sp, dict) and sp.get("queued") is True:
                         continue
                 ev_rowids.append(int(erow["rowid"]))
             for er in ev_rowids:
@@ -6024,13 +6081,18 @@ class Ledger:
                 if g_idx == 0:
                     # Generation 0 (before the session's first clear): check pre-fork lineage too.
                     srow = conn.execute(
-                        "SELECT forked_from, created_at FROM sessions WHERE id = ?",
+                        "SELECT forked_from, forked_event_rowid, created_at FROM sessions WHERE id = ?",
                         (sid_str,),
                     ).fetchone()
                     if srow is not None and srow["forked_from"]:
-                        fork_ts = float(srow["created_at"]) if srow["created_at"] is not None else None
+                        fork_rowid = int(srow["forked_event_rowid"]) if srow["forked_event_rowid"] is not None else None
+                        fork_ts = float(srow["created_at"]) if fork_rowid is None and srow["created_at"] is not None else None
                         if self._session_is_tainted_conn(
-                            conn, str(srow["forked_from"]), seen_sids=set(), max_event_ts=fork_ts
+                            conn,
+                            str(srow["forked_from"]),
+                            seen_sids=set(),
+                            max_event_ts=fork_ts,
+                            max_event_rowid=fork_rowid,
                         ):
                             return True
             return False
@@ -6436,6 +6498,7 @@ class Ledger:
         only_if_dispatching_status: bool = False,
         preserve_claim: bool = False,
         expected_revision: int | None = None,
+        explicit_disable: bool | None = None,
         **changes: Any,
     ) -> CronJob | None:
         """Update allowed fields on a cron job; return the updated job or None if missing.
@@ -6448,7 +6511,11 @@ class Ledger:
             raise ValueError(f"cron job fields that cannot be updated: {sorted(unknown)}")
 
         schedule_edit = bool(set(changes) & _CRON_SCHEDULE_FIELDS) and not preserve_claim
-        explicit_disable = ("enabled" in changes) and (not bool(changes["enabled"])) and (not preserve_claim)
+        is_explicit_disable = (
+            bool(explicit_disable)
+            if explicit_disable is not None
+            else (("enabled" in changes) and (not bool(changes["enabled"])) and (not preserve_claim))
+        )
 
         def work(conn: sqlite3.Connection) -> CronJob | None:
             if not conn.execute("SELECT 1 FROM cron_jobs WHERE id = ?", (job_id,)).fetchone():
@@ -6500,7 +6567,7 @@ class Ledger:
         return await self.run(
             work,
             written=lambda updated: self._note_cron_claim(
-                updated, bump_user_edit=schedule_edit, bump_manual_disable=explicit_disable
+                updated, bump_user_edit=schedule_edit, bump_manual_disable=is_explicit_disable
             ),
         )
 

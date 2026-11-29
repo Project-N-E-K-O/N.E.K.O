@@ -3096,7 +3096,13 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         await ledger.mark_session_cleared(s_qc.id)
         await ledger.update_session(s_qc.id, space_tainted=1)
         await ledger.append_event(c_qcan.id, "queued", {"ahead": 0})
-        await ledger.transition(c_qcan.id, "cancelled", reason="stopped before opening")
+        tr_cancel = await ledger.transition(c_qcan.id, "cancelled", reason="stopped before opening")
+        assert tr_cancel.applied is True
+        cancel_status_evs = [
+            e for e in await ledger.events(c_qcan.id)
+            if e.type == "status" and e.payload.get("to") == "cancelled"
+        ]
+        assert cancel_status_evs
         assert await ledger.commission_is_space_tainted(c_qcan.id) is False
 
         # 1d. >256 descendants with pre-checked extra_commission_ids still fails closed (4730562309).
@@ -3158,14 +3164,32 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         e_ov1, _ = await space_ov.file_entry(DEFAULT_PROJECT, title="Ov One", content="Body one yesterday.")
         e_ov2, _ = await space_ov.file_entry(DEFAULT_PROJECT, title="Ov Two", content="Body two yesterday.")
 
+        from config.nekopower_settings import SPACE_CONSOLIDATE_MAX_OPERATIONS
+
         class OverflowLLM:
             async def complete(self, _tier: str, _messages: list[dict[str, Any]]) -> str:
-                # Emit > SPACE_CONSOLIDATE_MAX_OPERATIONS valid ops (all no-op or valid).
-                ops = [{"op": "date", "entry": "n1", "old": "yesterday", "new": "2027-01-01"} for _ in range(15)]
+                # Emit SPACE_CONSOLIDATE_MAX_OPERATIONS + 1 valid ops so we can verify
+                # both cap enforcement and that the overflow op is never executed.
+                ops = [
+                    {"op": "date", "entry": "n1", "old": "yesterday", "new": "2027-01-01"}
+                    for _ in range(SPACE_CONSOLIDATE_MAX_OPERATIONS + 1)
+                ]
                 return json.dumps({"operations": ops})
 
-        keeper_ov = SpaceKeeper(ledger=ledger_k, space=space_ov, llm=OverflowLLM())
-        await keeper_ov.tidy_now(DEFAULT_PROJECT)
+        orig_ov_tidy = space_ov.tidy_entries
+        ov_calls: list[dict[str, Any]] = []
+
+        async def spy_ov_tidy(proj: Any, op: dict[str, Any], *args: Any, **kwargs: Any) -> Any:
+            ov_calls.append(dict(op))
+            return await orig_ov_tidy(proj, op, *args, **kwargs)
+
+        space_ov.tidy_entries = spy_ov_tidy  # type: ignore[method-assign]
+        try:
+            keeper_ov = SpaceKeeper(ledger=ledger_k, space=space_ov, llm=OverflowLLM())
+            await keeper_ov.tidy_now(DEFAULT_PROJECT)
+        finally:
+            space_ov.tidy_entries = orig_ov_tidy  # type: ignore[method-assign]
+        assert len(ov_calls) == SPACE_CONSOLIDATE_MAX_OPERATIONS
         rec_ov = ((await space_ov.read_state()).get("consolidated") or {}).get("_daily") or {}
         assert rec_ov.get("rules_mark") is None
         assert rec_ov.get("parse_failures") == 1
@@ -3297,8 +3321,10 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         async def spy_handle(event: dict[str, Any]) -> Any:
             res = await orig_handle(event)
             if event.get("type") == "tool_end" and event.get("tool_call_id") == "call-second":
-                # Let the spawned _record_space_read task finish before releasing call-first.
-                await asyncio.sleep(0.05)
+                # Deterministically await the scheduled _record_space_read task before releasing call-first.
+                pending_reads = list(host_m.task_agents._space_read_tasks)
+                if pending_reads:
+                    await asyncio.gather(*pending_reads)
                 reads_after_second.append(
                     (await host_m.space.read_usage(DEFAULT_PROJECT)).get(ent_m.id, {}).get("reads", 0)
                 )
@@ -3342,3 +3368,377 @@ async def test_round8_taint_generations_incomplete_rejected_and_usage_identity(t
         assert s_sh_after is not None and s_sh_after.space_tainted == 1
     finally:
         await host_m.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_round11_review_regressions(tmp_path: Path) -> None:
+    """Cover Round 11 review fixes across fork rowid bounds, duty_changed filtering, rules progress, merge swaps, confirm_entry races, taint generations, opening notices, and FileStateTracker."""
+    from unittest.mock import patch
+
+    from nekopower.host.ledger import Ledger
+    from nekopower.host.paths import SpacePaths
+    from nekopower.host.space import DEFAULT_PROJECT, SpaceError, TaskAgentSpace
+    from nekopower.host.space.models import Entry, Layer
+    from nekopower.host.space_keeper import SpaceKeeper
+    from nekopower.runtime.tools.base import FileStateTracker
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
+    from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
+
+    # 1. Equal-timestamp fork isolation via forked_event_rowid (4730603306)
+    #    + duty_changed allowlist isolation in commission_is_space_tainted (4730603309).
+    fixed_clock = [1000.0]
+    ledger = Ledger(tmp_path / "r11.db", clock=lambda: fixed_clock[0])
+    try:
+        c_p, _ = await ledger.create(
+            lanlan_name="Lan", title="parent", dispatch_text="p", source="dispatch", route="task_agent"
+        )
+        c_p, s_p = await ledger.give_session(c_p.id, kind="single", name="parent", duty="parent")
+        # Create a clean fork at the exact same timestamp BEFORE parent fetches external web content.
+        s_fork_clean = await ledger.create_session(
+            name="fork-clean", lanlan_name="Lan", kind="fork", project=DEFAULT_PROJECT, forked_from=s_p.id
+        )
+        assert s_fork_clean.forked_event_rowid is not None
+        assert s_fork_clean.space_tainted == 0
+        # Parent now ingests external content at the EXACT SAME timestamp (1000.0).
+        await ledger.append_event(c_p.id, "tool_start", {"tool_name": "web_fetch", "tool_call_id": "wf1"})
+        await ledger.append_event(c_p.id, "tool_end", {"tool_name": "web_fetch", "tool_call_id": "wf1", "is_error": False})
+        c_fc, _ = await ledger.create(
+            lanlan_name="Lan", title="fc", dispatch_text="fc", source="dispatch", route="task_agent", session_id=s_fork_clean.id
+        )
+        # Clean fork MUST remain clean despite identical timestamps!
+        assert await ledger.commission_is_space_tainted(c_fc.id) is False
+        # A second fork created AFTER the external fetch (still at timestamp 1000.0, even if space_tainted=0) MUST be tainted.
+        s_fork_dirty = await ledger.create_session(
+            name="fork-dirty", lanlan_name="Lan", kind="fork", project=DEFAULT_PROJECT, forked_from=s_p.id
+        )
+        assert s_fork_dirty.space_tainted == 1
+        await ledger.update_session(s_fork_dirty.id, space_tainted=0)
+        c_fd, _ = await ledger.create(
+            lanlan_name="Lan", title="fd", dispatch_text="fd", source="dispatch", route="task_agent", session_id=s_fork_dirty.id
+        )
+        assert await ledger.commission_is_space_tainted(c_fd.id) is True
+
+        # duty_changed (administrative event) written to a Gen-0 commission after clear MUST NOT pull it into Gen-1 taint.
+        c_g0, _ = await ledger.create(
+            lanlan_name="Lan", title="g0", dispatch_text="g0", source="dispatch", route="task_agent"
+        )
+        c_g0, s_g = await ledger.give_session(c_g0.id, kind="single", name="gen-s", duty="gen-s")
+        await ledger.append_event(c_g0.id, "status", {"from": "queued", "to": "working"})
+        await ledger.append_event(c_g0.id, "status", {"from": "working", "to": "done"})
+        await ledger.mark_session_cleared(s_g.id)
+        # Administrative duty_changed on c_g0 in Gen 1 + Gen 1 gets tainted.
+        await ledger.append_event(c_g0.id, "duty_changed", {"session": s_g.id, "from": "a", "to": "b", "by": "user"})
+        c_g1, _ = await ledger.create(
+            lanlan_name="Lan", title="g1", dispatch_text="g1", source="dispatch", route="task_agent", session_id=s_g.id
+        )
+        await ledger.transition(c_g1.id, "working")
+        await ledger.append_event(c_g1.id, "tool_start", {"tool_name": "web_fetch", "tool_call_id": "wf2"})
+        await ledger.append_event(c_g1.id, "tool_end", {"tool_name": "web_fetch", "tool_call_id": "wf2", "is_error": False})
+        assert await ledger.commission_is_space_tainted(c_g0.id) is False
+        # Whereas if c_g0 actually resumed execution in Gen 1, it MUST be tainted.
+        await ledger.append_event(c_g0.id, "status", {"from": "done", "to": "working"})
+        assert await ledger.commission_is_space_tainted(c_g0.id) is True
+    finally:
+        await ledger.close()
+
+    # 2. _rules_progress concurrent rules change (4730603317), merge direction swap (4730603322),
+    #    unapplied op parsed_ok=False (4730603325), and tidy_now failed_layers on unreadable layer.
+    e_a = Entry(
+        id="a",
+        project=DEFAULT_PROJECT,
+        title="A",
+        description="",
+        type="lesson",
+        created="2026-01-01",
+        updated="2026-01-02",
+        content="A2",
+        status="active",
+    )
+    e_b = Entry(
+        id="b",
+        project=DEFAULT_PROJECT,
+        title="B",
+        description="",
+        type="lesson",
+        created="2026-01-01",
+        updated="2026-01-01",
+        content="B1",
+        status="active",
+    )
+    look_l = Layer(DEFAULT_PROJECT, (e_a, e_b), frozenset({"a", "b"}), {"a": "m1", "b": "mb"}, {"a": "A1", "b": "B1"}, "rules2", "R2", {})
+    after_l = Layer(DEFAULT_PROJECT, (e_a, e_b), frozenset({"a", "b"}), {"a": "m2", "b": "mb"}, {"a": "A2", "b": "B1"}, "rules1", "R1", {})
+    prog = SpaceKeeper._rules_progress(
+        {"rules_mark": "R1"},
+        look_l,
+        after_l,
+        shown={"a", "b"},
+        prior_checked=set(),
+        before={"a": "A1", "b": "B1"},
+        written={"a": "m2"},
+    )
+    assert prog.get("rules_mark") == "R1"
+    assert prog.get("rules_checked") == ["b"]
+    assert "a" not in prog.get("rules_checked", [])
+
+    # rules_truncated preserves prior rules_mark AND explicit rules_checked (even when empty) (4730641919).
+    look_tr = Layer(DEFAULT_PROJECT, (e_a,), frozenset({"a"}), {"a": "m2"}, {"a": "A2"}, "oversized", "S", {})
+    prog_tr = SpaceKeeper._rules_progress(
+        {"rules_mark": "R1", "rules_checked": ["a"]},
+        look_tr,
+        look_tr,
+        shown={"a"},
+        prior_checked=set(),
+        before={"a": "A1"},
+        written={},
+        rules_truncated=True,
+    )
+    assert prog_tr.get("rules_truncated_mark") == "S"
+    assert prog_tr.get("rules_mark") == "R1"
+    assert prog_tr.get("rules_checked") == []
+
+    sp_k = SpacePaths(tmp_path / "r11_keeper")
+    ledger_k = Ledger(tmp_path / "r11_keeper.db")
+    space_k = TaskAgentSpace(lambda: sp_k, ledger=ledger_k)
+    try:
+        # Unapplied op returns parsed_ok=False; empty list returns parsed_ok=True.
+        e1, _ = await space_k.file_entry(DEFAULT_PROJECT, title="Keep Note", content="Static durable note.")
+        sp_k.rules(DEFAULT_PROJECT).parent.mkdir(parents=True, exist_ok=True)
+        sp_k.rules(DEFAULT_PROJECT).write_text("Always verify.\n", encoding="utf-8")
+
+        class _RefusedOpLLM:
+            async def complete(self, tier: str, messages: list[dict[str, str]]) -> str:
+                return '{"operations":[{"op": "date", "entry": "n1", "old": "nonexistent phrase", "new": "2027-01-01"}]}'
+
+        keeper_ref = SpaceKeeper(space=space_k, ledger=ledger_k, llm=_RefusedOpLLM())
+        layer_ref = await space_k.read_layer(DEFAULT_PROJECT)
+        res_ref = await keeper_ref._look_over(layer_ref, [e1.id], 100.0)
+        assert res_ref is not None
+        assert res_ref[2] is False  # parsed_ok is False on unapplied outcome
+
+        # Merge direction swap: pending target vs active source swaps inside _tidy_merge;
+        # if either entry was truncated, the surviving target must be discarded from whole_bodies.
+        e_act, _ = await space_k.file_entry(DEFAULT_PROJECT, title="Active One", content="Active body.")
+        c_pk, _ = await ledger_k.create(
+            lanlan_name="Lan", title="pk", dispatch_text="pk", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+        )
+        await space_k.submit(
+            c_pk, {"title": "Pending One", "content": "Pending body.", "category": "lesson", "confidence": "inferred"}
+        )
+        e_pend = next(e for e in await space_k.list_entries(DEFAULT_PROJECT) if e.title == "Pending One")
+        assert e_pend.status == "pending"
+        layer_m = await space_k.read_layer(DEFAULT_PROJECT)
+        orig_build = __import__(
+            "nekopower.host.space_keeper", fromlist=["_consolidate_messages_with_meta"]
+        )._consolidate_messages_with_meta
+        seen_handles: dict[str, str] = {}
+
+        def fake_build(look: Any, changed: Any, now: float) -> Any:
+            msgs, handles, shown, _whole, trunc, rtrunc = orig_build(look, changed, now)
+            seen_handles.update(handles)
+            # Pretend the pending entry was truncated (not in whole_bodies), active was whole.
+            return msgs, handles, shown, {e_act.id}, {e_pend.id}, rtrunc
+
+        class _SwapMergeLLM:
+            async def complete(self, tier: str, messages: list[dict[str, str]]) -> str:
+                inv = {eid: h for h, eid in seen_handles.items()}
+                return json.dumps({"operations": [{"op": "merge", "from": inv[e_act.id], "into": inv[e_pend.id]}]})
+
+        keeper_m = SpaceKeeper(space=space_k, ledger=ledger_k, llm=_SwapMergeLLM())
+        with patch("nekopower.host.space_keeper._consolidate_messages_with_meta", side_effect=fake_build):
+            res_m = await keeper_m._look_over(layer_m, [e_act.id, e_pend.id], 100.0)
+        assert res_m is not None
+        assert e_act.id not in res_m[3] and e_pend.id not in res_m[3]
+
+        # tidy_now reports unreadable layer in failed_layers.
+        async def bad_layer(_proj: Any) -> None:
+            return None
+
+        keeper_fail = SpaceKeeper(space=space_k, ledger=ledger_k, llm=_RefusedOpLLM())
+        keeper_fail._layer_or_none = bad_layer  # type: ignore[method-assign]
+        tidy_res = await keeper_fail.tidy_now(DEFAULT_PROJECT)
+        assert DEFAULT_PROJECT in (tidy_res.get("failed_layers") or [])
+    finally:
+        await ledger_k.close()
+
+    # 3. confirm_entry rejects blank body + concurrent edit race with index rollback (4730603327, 2950-2952),
+    #    brief_with_fingerprint propagates existing index OSError (3779-3790), forget reports missing/capped (1960).
+    sp_c = SpacePaths(tmp_path / "r11_space")
+    ledger_c = Ledger(tmp_path / "r11_space.db")
+    space_c = TaskAgentSpace(lambda: sp_c, ledger=ledger_c)
+    try:
+        c_pc, _ = await ledger_c.create(
+            lanlan_name="Lan", title="pc", dispatch_text="pc", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+        )
+        await space_c.submit(
+            c_pc, {"title": "Blank Pending", "content": "Initial.", "category": "lesson", "confidence": "inferred"}
+        )
+        blank_e = next(e for e in await space_c.list_entries(DEFAULT_PROJECT) if e.title == "Blank Pending")
+        await space_c.edit_entry(blank_e.id, DEFAULT_PROJECT, content="   \n  ")
+        with pytest.raises(SpaceError, match="needs a text"):
+            await space_c.confirm_entry(blank_e.id, DEFAULT_PROJECT)
+        idx_text = sp_c.index(DEFAULT_PROJECT).read_text(encoding="utf-8") if sp_c.index(DEFAULT_PROJECT).exists() else ""
+        assert blank_e.id not in idx_text
+
+        await space_c.submit(
+            c_pc, {"title": "Race Pending", "content": "Original body.", "category": "lesson", "confidence": "inferred"}
+        )
+        race_e = next(e for e in await space_c.list_entries(DEFAULT_PROJECT) if e.title == "Race Pending")
+        race_path = sp_c.memory_dir(DEFAULT_PROJECT) / f"{race_e.id}.md"
+        orig_edit = space_c._edit_text
+
+        def racing_edit(path: Path, fn: Any) -> Any:
+            if path == race_path:
+                raw_now = path.read_text(encoding="utf-8")
+                path.write_text(raw_now.replace("Original body.", "Injected concurrently!"), encoding="utf-8")
+            return orig_edit(path, fn)
+
+        space_c._edit_text = racing_edit  # type: ignore[method-assign]
+        try:
+            with pytest.raises(SpaceError, match="changed while being confirmed"):
+                await space_c.confirm_entry(race_e.id, DEFAULT_PROJECT)
+        finally:
+            space_c._edit_text = orig_edit  # type: ignore[method-assign]
+        idx_after = sp_c.index(DEFAULT_PROJECT).read_text(encoding="utf-8") if sp_c.index(DEFAULT_PROJECT).exists() else ""
+        assert race_e.id not in idx_after
+        still_pending = await space_c.read_entry(race_e.id, DEFAULT_PROJECT)
+        assert still_pending is not None and still_pending.status == "pending"
+
+        # brief_with_fingerprint preserves healthy rules with index_mark=None on unreadable MEMORY.md.
+        sp_c.rules(DEFAULT_PROJECT).parent.mkdir(parents=True, exist_ok=True)
+        sp_c.rules(DEFAULT_PROJECT).write_text("Project Rule Alpha.\n", encoding="utf-8")
+        idx_p = sp_c.index(DEFAULT_PROJECT)
+        idx_p.write_text("- [Note](memory/x.md)\n", encoding="utf-8")
+        orig_ttc = space_c._text_to_change
+
+        def fail_idx(p: Path) -> str:
+            if p == idx_p:
+                raise OSError("transient index lock")
+            return orig_ttc(p)
+
+        space_c._text_to_change = fail_idx  # type: ignore[method-assign]
+        try:
+            strict_brief, strict_fp = await space_c.brief_with_fingerprint(DEFAULT_PROJECT)
+            assert "Project Rule Alpha." in strict_brief
+            assert strict_fp is not None and strict_fp["index_mark"] is None
+            non_strict = await space_c.brief(DEFAULT_PROJECT)
+            assert "Project Rule Alpha." in non_strict
+        finally:
+            space_c._text_to_change = orig_ttc  # type: ignore[method-assign]
+
+        # forget reports both retired and missing targets instead of dropping missing ones.
+        f_ok, _ = await space_c.file_entry(DEFAULT_PROJECT, title="Forget Target One", content="Body one.")
+        c_fg, _ = await ledger_c.create(
+            lanlan_name="Lan", title="fg", dispatch_text="fg", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+        )
+        fg_reply = await space_c.submit(
+            c_fg,
+            {
+                "title": "Forget",
+                "content": "",
+                "category": "lesson",
+                "confidence": "verified",
+                "forget": True,
+                "supersedes": [f_ok.id, "nonexistent-note"],
+            },
+        )
+        assert fg_reply is not None and f_ok.id in fg_reply and "nonexistent-note" in fg_reply
+    finally:
+        await ledger_c.close()
+
+    # 4. FileStateTracker record_write/record_edit do NOT add unread files to recent_reads (324-327).
+    tracker = FileStateTracker()
+    f_read = tmp_path / "read_me.txt"
+    f_written = tmp_path / "generated.txt"
+    f_read.write_text("hello", encoding="utf-8")
+    f_written.write_text("gen", encoding="utf-8")
+    tracker.record_read(f_read)
+    tracker.record_write(f_written)
+    assert tracker.recent_reads() == [f_read]
+    assert tracker.get(f_written) is not None
+    tracker.record_edit(f_written)
+    assert tracker.recent_reads() == [f_read]
+
+    # 5. Generation-scoped _unpersisted_tainted_sessions (4730603332) +
+    #    reused session with space_rules_mark=None delivers rules notice & defers truncated index_mark (4730603336, 680).
+    host_r11 = make_host(
+        tmp_path / "r11_host",
+        None,
+        runtime_factory=scripted_runtime(
+            lambda _spec: ScriptedLLM([[call("report", {"status": "ready", "summary": "ok"}), finish("tool_calls")]])
+        ),
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+    )
+    try:
+        c_t, _ = await host_r11.ledger.create(
+            lanlan_name="Lan", title="tgen", dispatch_text="go", source="dispatch", route="task_agent"
+        )
+        c_t, s_t = await host_r11.ledger.give_session(c_t.id, kind="single", name="tgen", duty="tgen")
+        # Simulate failed taint write in gen 0.
+        host_r11.task_agents._unpersisted_tainted_sessions[s_t.id] = 0
+        host_r11.task_agents._tainted_sessions.add(s_t.id)
+        # Clear bumps generation -> stale gen-0 pending write is dropped and must NOT persist.
+        host_r11.task_agents._bump_session_taint_gen(s_t.id)
+        assert s_t.id not in host_r11.task_agents._unpersisted_tainted_sessions
+        await host_r11.task_agents._persist_session_taint(s_t.id, True, gen=0)
+        s_t_check = await host_r11.ledger.get_session(s_t.id)
+        assert s_t_check is not None and s_t_check.space_tainted == 0
+
+        # Reused session with space_rules_mark=None MUST deliver current rules notice.
+        rules_p = host_r11.paths.space().rules(DEFAULT_PROJECT)
+        rules_p.parent.mkdir(parents=True, exist_ok=True)
+        rules_p.write_text("Follow strict style.\n", encoding="utf-8")
+        c_op, _ = await host_r11.ledger.create(
+            lanlan_name="Lan", title="op", dispatch_text="op", source="dispatch", route="task_agent", project=DEFAULT_PROJECT
+        )
+        c_op, s_op = await host_r11.ledger.give_session(c_op.id, kind="single", name="op", duty="op")
+        assert s_op.space_rules_mark is None
+        notice_txt, notice_fp = await host_r11.task_agents._space_updates_notice(
+            c_op, s_op, rules_only=False, reused=True
+        )
+        assert notice_txt and str(rules_p) in notice_txt
+        assert notice_fp is not None and notice_fp.get("rules_mark")
+
+        # When combined rules+index notice overflows SPACE_UPDATES_NOTICE_MAX_TOKENS, omit index_mark.
+        await host_r11.space.file_entry(DEFAULT_PROJECT, title="Idx Note", content="Body.")
+        with patch("config.nekopower_settings.SPACE_UPDATES_NOTICE_MAX_TOKENS", 25):
+            trunc_txt, trunc_fp = await host_r11.task_agents._space_updates_notice(
+                c_op, s_op, rules_only=False, reused=True
+            )
+        assert trunc_txt and trunc_fp is not None
+        assert "index_mark" not in trunc_fp
+
+        # 6. _owe_what_is_left processes leftover taken/refusal staged taint before final shutdown flush (4730641923).
+        from nekopower.host.task_agents.types import _Session
+
+        c_left_ok, _ = await host_r11.ledger.create(
+            lanlan_name="Lan", title="left-ok", dispatch_text="ok", source="dispatch", route="task_agent"
+        )
+        c_left_ok, s_left_ok = await host_r11.ledger.give_session(c_left_ok.id, kind="single", name="left-ok", duty="left-ok")
+        c_left_ref, _ = await host_r11.ledger.create(
+            lanlan_name="Lan", title="left-ref", dispatch_text="ref", source="dispatch", route="task_agent"
+        )
+        c_left_ref, s_left_ref = await host_r11.ledger.give_session(c_left_ref.id, kind="single", name="left-ref", duty="left-ref")
+        sess_ok = _Session(commission_id=c_left_ok.id, session_id=s_left_ok.id, sent=1)
+        sess_ref = _Session(commission_id=c_left_ref.id, session_id=s_left_ref.id, sent=1, numbered={7: 1})
+        host_r11.task_agents._sessions[c_left_ok.id] = sess_ok
+        host_r11.task_agents._held_by[s_left_ok.id] = c_left_ok.id
+        host_r11.task_agents._pending_input_taint[c_left_ok.id] = {1: s_left_ok.id}
+        host_r11.task_agents._sessions[c_left_ref.id] = sess_ref
+        host_r11.task_agents._held_by[s_left_ref.id] = c_left_ref.id
+        host_r11.task_agents._pending_input_taint[c_left_ref.id] = {1: s_left_ref.id}
+        host_r11.task_agents._events.put_nowait({"type": "taken", "session_id": s_left_ok.id, "inputs": 1})
+        host_r11.task_agents._events.put_nowait(
+            {"type": "error", "session_id": s_left_ref.id, "command": "steer", "serial": 7}
+        )
+        host_r11.task_agents._closed = True
+        host_r11.task_agents._owe_what_is_left()
+        assert s_left_ok.id in host_r11.task_agents._unpersisted_tainted_sessions
+        assert s_left_ref.id not in host_r11.task_agents._unpersisted_tainted_sessions
+        await host_r11.task_agents.shutdown()
+        s_ok_after = await host_r11.ledger.get_session(s_left_ok.id)
+        s_ref_after = await host_r11.ledger.get_session(s_left_ref.id)
+        assert s_ok_after is not None and s_ok_after.space_tainted == 1
+        assert s_ref_after is not None and s_ref_after.space_tainted == 0
+    finally:
+        await host_r11.shutdown()

@@ -502,8 +502,12 @@ class TaskAgentManager(
         # Commissions and sessions that ingested external untrusted input (for space taint checks).
         self._tainted_commissions: set[str] = set()
         self._tainted_sessions: set[str] = set()
-        # Session IDs whose space_tainted=1 write failed and should be retried on next boundary.
-        self._unpersisted_tainted_sessions: set[str] = set()
+        # Per-session clear generation counter so stale taint retries from a
+        # pre-clear history never overwrite a freshly cleared session.
+        self._session_taint_gen: dict[str, int] = {}
+        # Session IDs mapped to the clear generation whose space_tainted=1 write
+        # failed and should be retried on the next boundary.
+        self._unpersisted_tainted_sessions: dict[str, int] = {}
         # Staged answer taint per commission indexed by sent input number; committed on ``taken``, dropped on refusal.
         self._pending_input_taint: dict[str, dict[int, str]] = {}
         # In-flight external tool calls per commission (taint is applied on non-error tool_end).
@@ -977,6 +981,14 @@ class TaskAgentManager(
             if matched_ext is not None and not event.get("is_error"):
                 self._mark_tainted(commission_id, spoken_of)
 
+    def _bump_session_taint_gen(self, session_id: str) -> int:
+        """Advance a session's clear generation and drop any stale pre-clear taint state."""
+        gen = self._session_taint_gen.get(session_id, 0) + 1
+        self._session_taint_gen[session_id] = gen
+        self._tainted_sessions.discard(session_id)
+        self._unpersisted_tainted_sessions.pop(session_id, None)
+        return gen
+
     def _mark_tainted(self, commission_id: str, session_id: str | None = None) -> None:
         """Record external-source taint on a commission and persist it onto its session."""
         self._tainted_commissions.add(commission_id)
@@ -986,19 +998,35 @@ class TaskAgentManager(
             if live is not None:
                 sid = live.session_id
         if sid:
+            gen = self._session_taint_gen.get(sid, 0)
             self._tainted_sessions.add(sid)
+            # Record before spawning so a task cancelled during shutdown before it
+            # enters ``except Exception`` is still flushed before the ledger closes.
+            self._unpersisted_tainted_sessions[sid] = gen
             if not self._closed:
-                self._spawn(self._persist_session_taint(sid, True))
-            else:
-                self._unpersisted_tainted_sessions.add(sid)
+                self._spawn(self._persist_session_taint(sid, True, gen=gen))
 
-    async def _persist_session_taint(self, session_id: str, tainted: bool) -> None:
+    async def _persist_session_taint(
+        self, session_id: str, tainted: bool, *, gen: int | None = None
+    ) -> None:
+        expected_gen = self._session_taint_gen.get(session_id, 0) if gen is None else gen
+        if tainted and self._session_taint_gen.get(session_id, 0) != expected_gen:
+            if self._unpersisted_tainted_sessions.get(session_id) == expected_gen:
+                self._unpersisted_tainted_sessions.pop(session_id, None)
+            return
         try:
             await self._ledger.update_session(session_id, space_tainted=1 if tainted else 0)
-            self._unpersisted_tainted_sessions.discard(session_id)
-        except Exception:  # noqa: BLE001 - best-effort persistence; in-memory set stays authoritative
             if tainted:
-                self._unpersisted_tainted_sessions.add(session_id)
+                if self._session_taint_gen.get(session_id, 0) != expected_gen:
+                    if session_id not in self._tainted_sessions:
+                        await self._ledger.update_session(session_id, space_tainted=0)
+                elif self._unpersisted_tainted_sessions.get(session_id) == expected_gen:
+                    self._unpersisted_tainted_sessions.pop(session_id, None)
+            elif self._unpersisted_tainted_sessions.get(session_id) == expected_gen:
+                self._unpersisted_tainted_sessions.pop(session_id, None)
+        except Exception:  # noqa: BLE001 - best-effort persistence; in-memory set stays authoritative
+            if tainted and self._session_taint_gen.get(session_id, 0) == expected_gen:
+                self._unpersisted_tainted_sessions[session_id] = expected_gen
             logger.warning("persisting session taint for %s failed", session_id, exc_info=True)
 
     def _on_runtime_event(self, event: dict[str, Any]) -> None:
@@ -1832,7 +1860,7 @@ class TaskAgentManager(
                     raise RuntimeError("no model is configured for task agents")
             session.cleared_before = kept.status == "cleared"
             if session.cleared_before:
-                self._tainted_sessions.discard(session.session_id)
+                self._bump_session_taint_gen(session.session_id)
                 if kept.space_tainted:
                     await self._ledger.update_session(session.session_id, space_tainted=0)
             elif kept.space_tainted:
@@ -2999,8 +3027,9 @@ class TaskAgentManager(
             self._gateway.revoke(commission_id)
         session_id = session.session_id if session is not None else self._session_of.get(commission_id)
         if session_id and not self._closed:
-            if session_id in self._unpersisted_tainted_sessions:
-                self._spawn(self._persist_session_taint(session_id, True))
+            pending_gen = self._unpersisted_tainted_sessions.get(session_id)
+            if pending_gen is not None:
+                self._spawn(self._persist_session_taint(session_id, True, gen=pending_gen))
             self._spawn(self._settle_hold(session_id))
 
     async def _settle_hold(self, session_id: str) -> None:
@@ -5620,10 +5649,6 @@ class TaskAgentManager(
         # of the notes it took no word), and what the last requests used,
         # which would be on no account.
         await self._caught_up(within=max(_task_agents_facade._SHUTDOWN_START_WAIT_SECONDS, TURNS_OWED_CLOSE_WAIT_SECONDS))
-        # Flush any session taint recorded while shutting down (or whose earlier
-        # write failed) before the ledger closes so restarts never lose taint.
-        for sid in list(self._unpersisted_tainted_sessions):
-            await self._persist_session_taint(sid, True)
         # Copies nobody waited for any more, of which no runtime said what
         # became of them before it stopped: they are on no record, and
         # nothing would ever come by them to remove them. No runtime
@@ -5650,8 +5675,14 @@ class TaskAgentManager(
             pump.cancel()
             await asyncio.gather(pump, return_exceptions=True)
         # Before the sessions are let go: what they took and nobody was
-        # told of is with them.
+        # told of is with them, including any remaining ``taken`` / refusal
+        # taint events still queued when the pump stopped.
         self._owe_what_is_left()
+        # Flush all unpersisted session taint (including writes cancelled on
+        # shutdown and inputs confirmed in ``_owe_what_is_left``) before the
+        # ledger closes so restarts never lose confirmed taint.
+        for sid, pending_gen in list(self._unpersisted_tainted_sessions.items()):
+            await self._persist_session_taint(sid, True, gen=pending_gen)
         for commission_id in list(self._sessions):
             self._discard(commission_id)
         # Receipts and file cleanup share a grace period. A stalled worker keeps
@@ -5715,11 +5746,23 @@ class TaskAgentManager(
                 # that what is said to be taken next is taken for the right
                 # one. What the refused text brought stays on record as on
                 # its way, which the next process puts right.
+                if event.get("command") in ("prompt", "steer", "follow_up") and session.sent > 0:
+                    serial = _number(event.get("serial"))
+                    refused_num = session.numbered.get(serial) if serial is not None else session.sent
+                    if refused_num is not None:
+                        self._withdraw_pending_space(session.commission_id, refused_num)
                 receipt = _refused_answer(session, event)
                 if receipt is not None:
                     self._settle_call_soon(receipt[0], "failed")
                 _refusal(session, event)
             elif event.get("type") == "taken" and number is not None:
+                staged_taint = self._pending_input_taint.get(session.commission_id)
+                if staged_taint:
+                    for num in [n for n in staged_taint if n <= number]:
+                        sid = staged_taint.pop(num)
+                        self._mark_tainted(session.commission_id, sid)
+                    if not staged_taint:
+                        self._pending_input_taint.pop(session.commission_id, None)
                 receipt = session.answer_receipts.pop(number, None)
                 if receipt is not None:
                     self._settle_call_soon(receipt[0], "completed")
