@@ -214,7 +214,7 @@ _ENGLISH_RE = re.compile(
     r"(?=$|[.,;:!?])"
     r"|act\s+(?:as|like)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
-    r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|be|seems|feels|makes|made|can|could|will|would|should)\b)[A-Za-z][A-Za-z0-9_'-]*(?:\s+[A-Za-z][A-Za-z0-9_'-]*){0,2}(?=$|[.,;:!?]))"
+    r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|seems|feels|makes|made|can|could|will|would|should)\b)[A-Za-z][A-Za-z0-9_'-]*(?:\s+[A-Za-z][A-Za-z0-9_'-]*){0,2}(?=$|[.,;:!?]))"
     r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
@@ -224,7 +224,7 @@ _ENGLISH_RE = re.compile(
 _ENGLISH_PRETENDING_CONTRAST_KEEP_RE = re.compile(
     rf"^[“\"']?\s*pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
-    rf"\s*,\s*(?:is|was|are|were)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!?])",
+    rf"\s*,\s*(?:is|was|are|were|makes|made|can|could|will|would|should|seems|feels|helps|means)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!?])",
     re.IGNORECASE,
 )
 
