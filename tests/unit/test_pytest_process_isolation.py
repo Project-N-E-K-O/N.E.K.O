@@ -116,6 +116,47 @@ def test_a_fresh_interpreter_inheriting_a_real_root_and_no_opt_out_is_isolated(t
     assert not inherited_root.exists()
 
 
+_MUTATION_REPLAY_PROBE = """
+import importlib.util, json, sys
+spec = importlib.util.spec_from_file_location("check_session_handoff_mutations", sys.argv[1])
+script = importlib.util.module_from_spec(spec)
+spec.loader.exec_module(script)
+
+import pytest
+pytest.main = lambda *args, **kwargs: pytest.ExitCode.OK  # the replay itself is not what is looked at
+script.run_mutant("runtime_fence")
+
+from tests import process_isolation
+print(json.dumps({
+    "product_modules_before": process_isolation.PRODUCT_MODULES_BEFORE_ISOLATION,
+    "core_loaded": "main_logic.core.tts_runtime" in sys.modules,
+}))
+"""
+
+
+def test_the_handoff_mutation_replay_isolates_before_it_imports_the_product(tmp_path):
+    # scripts/check_session_handoff_mutations.py imports main_logic.core in each
+    # child and only then calls pytest.main(), which is when conftest would
+    # isolate. Without a call of its own the loggers built by those imports sit
+    # in the real log directory (found there on 2026-11-30). The child gets a
+    # redirected environment here, so nothing real is written either way.
+    result = subprocess.run(
+        [sys.executable, "-c", _MUTATION_REPLAY_PROBE, str(_REPO_ROOT / "scripts" / "check_session_handoff_mutations.py")],
+        cwd=str(_REPO_ROOT),
+        env=process_isolation.child_process_env(tmp_path / "runtime"),
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        timeout=180,
+    )
+    assert result.returncode == 0, result.stderr
+    seen = json.loads(result.stdout.strip().splitlines()[-1])
+
+    assert seen["core_loaded"] is True
+    # None = it never isolated; a non-empty list = it isolated after importing.
+    assert seen["product_modules_before"] == []
+
+
 def test_a_log_directory_resolved_without_a_writer_is_under_the_test_root():
     # Whoever asks where logs are while no writer is attached (the plugin call
     # audit, the plugin log readers) gets the same redirect as the writer. The
