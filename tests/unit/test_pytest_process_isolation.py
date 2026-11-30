@@ -60,6 +60,7 @@ process_isolation.isolate_test_process()
 
 from utils.config_manager import ConfigManager
 from utils.logger_config import RobustLoggerConfig
+from utils.logging_layout import resolve_log_directory
 from utils.token_tracker import reporting
 from tests import real_root_isolation
 
@@ -71,6 +72,7 @@ print(json.dumps({
     "app_docs_dir": str(ConfigManager("N.E.K.O").app_docs_dir),
     "stand_in": str(real_root_isolation.isolated_app_data_root()),
     "log_documents": str(RobustLoggerConfig._get_documents_directory(None)),
+    "log_dir_without_writer": str(resolve_log_directory(log_subdir="plugin_call_audit")),
     "test_log_root": str(process_isolation.TEST_LOG_ROOT),
 }))
 """
@@ -105,7 +107,25 @@ def test_a_fresh_interpreter_inheriting_a_real_root_and_no_opt_out_is_isolated(t
     assert seen["anchor_env"] is None
     assert Path(seen["app_docs_dir"]).is_relative_to(Path(seen["stand_in"]))
     assert seen["log_documents"] == seen["test_log_root"]
+    assert Path(seen["log_dir_without_writer"]).is_relative_to(Path(seen["test_log_root"]))
     assert not inherited_root.exists()
+
+
+def test_a_log_directory_resolved_without_a_writer_is_under_the_test_root():
+    # Whoever asks where logs are while no writer is attached (the plugin call
+    # audit, the plugin log readers) gets the same redirect as the writer. The
+    # audit opens its files there, so the real Documents tree is written
+    # otherwise. (The root suite carries no selected-root variable, see
+    # tests/storage_root_env_guard.py, so the Documents fallback is what answers.)
+    from utils.logging_layout import resolve_log_directory
+
+    root = process_isolation.TEST_LOG_ROOT
+    assert root is not None
+    assert resolve_log_directory().is_relative_to(root)
+    assert resolve_log_directory(log_subdir="plugin_call_audit").is_relative_to(root)
+    # What it checks of its arguments is unchanged.
+    with pytest.raises(ValueError):
+        resolve_log_directory(log_subdir="../escape")
 
 
 _CHILD_PROBE = """

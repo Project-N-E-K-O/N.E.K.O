@@ -304,6 +304,10 @@ class TaskAgentManager(
         # already: counted before they were woken, so that one whose quota
         # is used up is left to rest instead of failing on the way up.
         self._prepaid_starts: set[str] = set()
+        # Sessions a start failed in, with how many did in a row and when (the
+        # loop's time) a commission is next filed for the notes that wait for
+        # it (``_start_failed``). Forgotten once the session takes a text.
+        self._starts_failed: dict[str, tuple[int, float]] = {}
         # Wake requests to be made pending again that the ledger could not be
         # written for yet, and the task that tries again.
         self._unreturned: set[int] = set()
@@ -4899,10 +4903,12 @@ class TaskAgentManager(
         from nekopower.host.task_brain import _texts
         from nekopower.runtime.model import model_failure_kind
 
+        commission = await self._ledger.get(commission_id)
+        if said == "start" and commission is not None and commission.session_id:
+            self._start_failed(commission.session_id)
         if said in ("start", "run") and detail and not free:
             said = model_failure_kind(detail) or said
         told, shown = reason, None
-        commission = await self._ledger.get(commission_id)
         if commission is not None and commission.parent_id is None:
             error = texts.TASK_AGENT_FAILED_ERROR.format(detail=detail) if detail else ""
             told = texts.TASK_AGENT_FAILED_NOTICE.format(why=texts.TASK_AGENT_FAILED_WHY[said]) + error
@@ -4918,6 +4924,38 @@ class TaskAgentManager(
             quiet=said in _QUIET_FAILURES,
             result_summary=self._summary(told),
         )
+
+    def _start_failed(self, session_id: str) -> None:
+        """Note that a start in a session failed: a commission is not filed at once for the notes that wait for it.
+
+        What a wake request brought to a commission that could not start
+        is pending again, for whatever its session is at next
+        (``_keep_unsent``), and with nothing under way there a commission
+        is filed for it (``_file_for_notes``). Whatever kept the first
+        from starting keeps that one from it too, as a rule: filed at
+        once, each would fail and have the next filed, with a request
+        counted against the quota and a report to her every time. So the
+        next is filed after a pause that doubles with every start that
+        fails in a row (from ``OUTBOX_RETRY_BASE_SECONDS`` up to
+        ``WAKE_FAILED_RETRY_MAX_SECONDS``, as for a handing over that
+        failed), until the session takes a text (``_on_taken``).
+        """
+        from config.nekopower_settings import OUTBOX_RETRY_BASE_SECONDS, WAKE_FAILED_RETRY_MAX_SECONDS
+
+        failures = self._starts_failed.get(session_id, (0, 0.0))[0] + 1
+        pause = min(OUTBOX_RETRY_BASE_SECONDS * (2 ** min(failures - 1, 30)), WAKE_FAILED_RETRY_MAX_SECONDS)
+        self._starts_failed[session_id] = (failures, asyncio.get_running_loop().time() + pause)
+        logger.warning(
+            "a start in session %s failed (%d in a row); a commission is filed for what waits for it in %.0f s at the earliest",
+            session_id, failures, pause,
+        )
+
+    def _wait_after_failed_starts(self, session_id: str) -> float:
+        """Return how long a commission is not yet filed for a session's notes after starts that failed in it; 0 when it may be."""
+        failed = self._starts_failed.get(session_id)
+        if failed is None:
+            return 0.0
+        return max(failed[1] - asyncio.get_running_loop().time(), 0.0)
 
     async def _end(
         self,

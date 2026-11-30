@@ -824,6 +824,139 @@ async def test_a_commission_filed_for_a_note_reports_with_her_next_turn_unless_i
     assert (report["delivery_mode"], report["text"]) == ("passive", "rebuilt at the other session's asking")
 
 
+async def _a_session_no_start_goes_through_in(
+    hosts: list[Any], tmp_path: Path, failing: list[bool], *, noted: Any = None, **kwargs: Any
+) -> tuple[Any, Any]:
+    """A host and a commission that is done in it, whose session takes no commission filed for a note while ``failing[0]``.
+
+    The sender is dispatched with "deploy the site" and writes one note
+    to that session. A start of what is filed for it fails as one does
+    that finds its directory not to be opened; ``noted`` is the script
+    of the commission filed for the note, where it gets to start.
+    """
+    scripts = {
+        _k("build the site"): ScriptedLLM([_report("ready", "built")]),
+        _k("deploy the site"): ScriptedLLM([lambda: _write(built.session_id, "The build is stale, rebuild it."), _report()]),
+        "The build is stale": noted or ScriptedLLM([_report("ready", "rebuilt")]),
+    }
+    host = _host(hosts, tmp_path, scripts_by_commission(scripts), **kwargs)
+    built = await wait_status(host, (await _dispatch(host, "build the site")).commission_id, "done")
+    await _let_go(host)
+    find = host.task_agents._tree_to_work_in
+
+    async def not_to_be_opened(commission: Any, kept: Any, home: str, changes: bool) -> Any:
+        if failing[0] and commission.source == "session":
+            raise RuntimeError("the directory this commission is worked on in cannot be opened just now")
+        return await find(commission, kept, home, changes)
+
+    host.task_agents._tree_to_work_in = not_to_be_opened
+    return host, built
+
+
+async def _looked_at_again(host: Any, times: int = 5) -> None:
+    """Have what waits looked at anew a few times, as whatever changes has it (``SessionWakes.kick``)."""
+    for _ in range(times):
+        host.wakes.kick()
+        await asyncio.sleep(0.05)
+
+
+async def test_a_commission_filed_for_a_note_that_cannot_start_is_not_filed_again_at_once(hosts, tmp_path, monkeypatch):
+    # (The pause after a start that failed is an hour here: the next is not filed within this test.)
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
+    counted: list[str] = []
+
+    async def meter(key: str) -> bool:
+        counted.append(key)
+        return True
+
+    host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [True], task_agent_meter=meter)
+    before = counted.count(built.session_id)
+
+    await _dispatch(host, "deploy the site")
+    await wait_until(lambda: _filed_for_notes(host), what="a commission being filed for the note")
+    [filed] = await _filed_for_notes(host)
+    await wait_status(host, filed.id, "failed")
+
+    async def waits_again() -> bool:
+        return bool(await _pending_ids(host, built.session_id))
+
+    # The note it could not take waits again, for whatever its session is at next.
+    await wait_until(waits_again, what="the note waiting again")
+    await _looked_at_again(host)
+    # Nothing is filed for it meanwhile: each would fail as the first did, with a request
+    # counted against the quota and a report to her every time.
+    assert [item.id for item in await _filed_for_notes(host)] == [filed.id]
+    assert counted.count(built.session_id) == before + 1
+    assert await waits_again()
+    assert host.task_agents._starts_failed[built.session_id][0] == 1
+
+
+async def test_a_note_whose_commission_could_not_start_has_one_filed_again_after_a_pause(hosts, tmp_path, monkeypatch):
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.05)
+    failing = [True]
+    host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, failing)
+
+    async def statuses() -> list[str]:
+        return sorted(item.status for item in await _filed_for_notes(host))
+
+    async def failed_twice() -> bool:
+        return (await statuses()).count("failed") >= 2
+
+    await _dispatch(host, "deploy the site")
+    await wait_until(failed_twice, what="a second commission being filed for the note, and failing")
+    assert host.task_agents._starts_failed[built.session_id][0] >= 2
+    failing[0] = False
+
+    async def one_done() -> bool:
+        return "done" in await statuses()
+
+    await wait_until(one_done, what="the note being taken by a commission that starts")
+    # One took the note, and every one before it failed as it started.
+    ended = await statuses()
+    assert ended == ["done", *["failed"] * (len(ended) - 1)]
+    await wait_until(lambda: _all_taken(host), what="the note being on record as taken")
+    # Its session starts again: what next waits for it is filed for without a pause.
+    assert built.session_id not in host.task_agents._starts_failed
+
+
+async def test_the_pause_after_starts_that_failed_doubles_up_to_its_longest(hosts, tmp_path, monkeypatch):
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 10.0)
+    monkeypatch.setattr("config.nekopower_settings.WAKE_FAILED_RETRY_MAX_SECONDS", 35.0)
+    host = _host(hosts, tmp_path, ScriptedLLM([]))
+    agents = host.task_agents
+    assert agents._wait_after_failed_starts("a session") == 0.0
+
+    waits = []
+    for _ in range(4):
+        agents._start_failed("a session")
+        waits.append(agents._wait_after_failed_starts("a session"))
+
+    assert waits == [pytest.approx(wait, abs=1.0) for wait in (10.0, 20.0, 35.0, 35.0)]
+    # Each session by itself.
+    assert agents._wait_after_failed_starts("another") == 0.0
+
+
+async def test_a_commission_filed_for_a_note_whose_run_fails_took_the_note_and_none_is_filed_again(
+    hosts, tmp_path, monkeypatch
+):
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.05)
+    down = ScriptedLLM([[RuntimeError("the provider is down")]] * 5)
+    host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [False], noted=down)
+
+    await _dispatch(host, "deploy the site")
+    await wait_until(lambda: _filed_for_notes(host), what="a commission being filed for the note")
+    [filed] = await _filed_for_notes(host)
+    await wait_status(host, filed.id, "failed")
+    await _let_go(host)
+    await _looked_at_again(host)
+
+    # It started, and its session took the note with the message that opened it: the note does
+    # not wait again, and a run that failed is no start that did.
+    assert [item.id for item in await _filed_for_notes(host)] == [filed.id]
+    assert await _pending_ids(host, built.session_id) == []
+    assert built.session_id not in host.task_agents._starts_failed
+
+
 async def test_a_note_reaches_a_session_at_work_before_its_next_step(hosts, tmp_path):
     release, wait = _gate()
     scripts = {

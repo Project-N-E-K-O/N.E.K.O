@@ -33,7 +33,13 @@ separate rootdirs, so neither sees the other's conftest). Each calls
   ``tests/storage_root_env_guard.py`` starts at session start, which is after
   conftest's own imports, so they are dropped here as well.
 - **Log directory.** Loggers are built at import time and default to the real
-  ``Documents/N.E.K.O/logs`` (and prune old files there).
+  ``Documents/N.E.K.O/logs`` (and prune old files there). The directory is
+  resolved in two places, and both are redirected: by the writer
+  (``RobustLoggerConfig``), and by ``utils.logging_layout.resolve_log_directory``
+  for whoever asks where logs are while no writer is attached. The second is
+  not read-only in effect: the plugin call audit opens its files in the
+  directory it is given (measured: a root-suite test that drives the plugin
+  server wrote ``logs/plugin_call_audit/call_audit.jsonl`` into the real tree).
 - **ConfigManager root resolution** (``tests/real_root_isolation.py``):
   module-level singletons default to ``migrate=True``.
 
@@ -119,6 +125,17 @@ def isolate_test_process() -> None:
     logger_config.RobustLoggerConfig._get_documents_directory = (
         lambda self, _root=TEST_LOG_ROOT: _root
     )
+
+    # The same override for the resolution that runs without a writer. Replaced
+    # as a whole rather than through ``documents_directory``: tests of that
+    # function call it directly and expect the platform's answer.
+    from utils import logging_layout
+
+    def _resolve_log_directory(*, app_name=None, log_subdir=None, _root=TEST_LOG_ROOT):
+        candidates = logging_layout.log_directory_candidates(app_name, documents=_root)
+        return logging_layout.select_log_directory(candidates) / logging_layout.log_subdirectory(log_subdir)
+
+    logging_layout.resolve_log_directory = _resolve_log_directory
 
     from utils.config_manager import ConfigManager
 
