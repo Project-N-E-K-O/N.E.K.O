@@ -824,3 +824,104 @@ def test_prepare_rejects_untracked_python_colliding_with_tracked_module(
         )
 
     assert f"demo/{colliding_rel}" in str(excinfo.value)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_prepare_rejects_untracked_init_even_when_excluded_by_include_rules(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py")
+    _write(plugins_root / "demo" / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(
+        plugins_root / "demo" / "pyproject.toml",
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n\n'
+        '[tool.neko.build]\ninclude = ["plugin.toml", "pyproject.toml", "runtime.py"]\n',
+    )
+    _write(plugins_root / "demo" / "runtime.py", "VALUE = 1\n")
+    _write(plugins_root / "demo" / "__init__.py", "SECRET = 'leak'\n")
+
+    subprocess.run(["git", "init"], cwd=project_root, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "launcher.py",
+            "plugin/plugins/__init__.py",
+            "plugin/plugins/demo/plugin.toml",
+            "plugin/plugins/demo/pyproject.toml",
+            "plugin/plugins/demo/runtime.py",
+        ],
+        cwd=project_root,
+        check=True,
+        capture_output=True,
+    )
+
+    with pytest.raises(ValueError, match="untracked Python source collides") as excinfo:
+        prepare_plugins(
+            project_root=project_root,
+            plugins_root=Path("plugin") / "plugins",
+            stage_dir=Path("build") / "stage",
+            source_launcher=Path("launcher.py"),
+            generated_launcher=Path("build") / "launcher_gen.py",
+        )
+
+    assert "demo/__init__.py" in str(excinfo.value)
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_prepare_build_rule_skipping_tracked_init_preserves_parent_package_import(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _clear_git_env(monkeypatch)
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py")
+    _write(plugins_root / "demo" / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(
+        plugins_root / "demo" / "pyproject.toml",
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n\n'
+        '[tool.neko.build]\ninclude = ["plugin.toml", "pyproject.toml", "runtime.py"]\n',
+    )
+    _write(plugins_root / "demo" / "__init__.py", "# package init\n")
+    _write(plugins_root / "demo" / "runtime.py", "VALUE = 1\n")
+    _write(plugins_root / "demo" / "tests" / "test_demo.py", "def test_ok(): pass\n")
+
+    subprocess.run(["git", "init"], cwd=project_root, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "launcher.py",
+            "plugin/plugins/__init__.py",
+            "plugin/plugins/demo/plugin.toml",
+            "plugin/plugins/demo/pyproject.toml",
+            "plugin/plugins/demo/__init__.py",
+            "plugin/plugins/demo/runtime.py",
+            "plugin/plugins/demo/tests/test_demo.py",
+        ],
+        cwd=project_root,
+        check=True,
+        capture_output=True,
+    )
+
+    result = prepare_plugins(
+        project_root=project_root,
+        plugins_root=Path("plugin") / "plugins",
+        stage_dir=Path("build") / "stage",
+        source_launcher=Path("launcher.py"),
+        generated_launcher=Path("build") / "launcher_gen.py",
+    )
+
+    staged_demo = result.stage_dir / "demo"
+    assert (staged_demo / "runtime.py").is_file()
+    assert not (staged_demo / "__init__.py").exists()
+    assert not (staged_demo / "tests" / "test_demo.py").exists()
+    assert "plugin.plugins.demo.tests.test_demo" in result.excluded_modules
+    assert "plugin.plugins.demo" not in result.excluded_modules
+    directive_lines = set(result.generated_launcher.read_text(encoding="utf-8").splitlines())
+    assert "# nuitka-project: --nofollow-import-to=plugin.plugins.demo" not in directive_lines

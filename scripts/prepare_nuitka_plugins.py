@@ -89,7 +89,7 @@ def _safe_clean_directory(path: Path, *, project_root: Path) -> None:
 def _module_name(plugin_dir_name: str, relative_path: Path, *, is_dir: bool) -> str | None:
     parts = ["plugin", "plugins", plugin_dir_name, *relative_path.parts]
     if not is_dir:
-        if relative_path.suffix != ".py":
+        if relative_path.suffix.lower() != ".py":
             return None
         parts[-1] = relative_path.stem
         if parts[-1] == "__init__":
@@ -188,7 +188,7 @@ def _find_untracked_python_sources(source_dir: Path, relative_dir: Path) -> list
                 found.append(child.relative_to(source_dir).as_posix() + "/")
         for file_name in sorted(file_names):
             child = current_path / file_name
-            if child.suffix.lower() in {".py", ".pyw"}:
+            if child.suffix.lower() == ".py":
                 found.append(child.relative_to(source_dir).as_posix())
     return found
 
@@ -223,17 +223,17 @@ def _copy_plugin_tree(
         for dir_name in sorted(dir_names):
             relative = relative_current / dir_name
             rel_posix = relative.as_posix()
-            if should_skip_path(relative, is_dir=True, rules=rules):
-                excluded_paths.append(rel_posix + "/")
-                module = _module_name(plugin_dir_name, relative, is_dir=True)
-                if module is not None:
-                    excluded_modules.add(module)
-                continue
             if tracked_dirs is not None and rel_posix not in tracked_dirs:
                 excluded_paths.append(rel_posix + "/")
                 module = _module_name(plugin_dir_name, relative, is_dir=True)
                 if module is not None:
                     untracked_module_entries.append((module, relative, True))
+                continue
+            if should_skip_path(relative, is_dir=True, rules=rules):
+                excluded_paths.append(rel_posix + "/")
+                module = _module_name(plugin_dir_name, relative, is_dir=True)
+                if module is not None:
+                    excluded_modules.add(module)
                 continue
             kept_dirs.append(dir_name)
             (destination_dir / relative).mkdir(parents=True, exist_ok=True)
@@ -243,20 +243,19 @@ def _copy_plugin_tree(
             relative = relative_current / file_name
             rel_posix = relative.as_posix()
             source_path = source_dir / relative
+            if tracked_rel_paths is not None and rel_posix not in tracked_rel_paths:
+                excluded_paths.append(rel_posix)
+                module = _module_name(plugin_dir_name, relative, is_dir=False)
+                if module is not None:
+                    untracked_module_entries.append((module, relative, False))
+                continue
             if should_skip_path(relative, is_dir=False, rules=rules):
                 excluded_paths.append(rel_posix)
                 module = _module_name(plugin_dir_name, relative, is_dir=False)
                 if module is not None:
                     excluded_modules.add(module)
                 continue
-            if tracked_rel_paths is not None:
-                if rel_posix not in tracked_rel_paths:
-                    excluded_paths.append(rel_posix)
-                    module = _module_name(plugin_dir_name, relative, is_dir=False)
-                    if module is not None:
-                        untracked_module_entries.append((module, relative, False))
-                    continue
-            elif _is_sensitive_non_git_file(relative):
+            if tracked_rel_paths is None and _is_sensitive_non_git_file(relative):
                 excluded_paths.append(rel_posix)
                 module = _module_name(plugin_dir_name, relative, is_dir=False)
                 if module is not None:
@@ -275,6 +274,7 @@ def _copy_plugin_tree(
         parts = module.split(".")
         for depth in range(1, len(parts) + 1):
             staged_protected_modules.add(".".join(parts[:depth]))
+    excluded_modules.difference_update(staged_protected_modules)
 
     colliding_untracked_py: list[str] = []
     for module, relative, is_dir in untracked_module_entries:
