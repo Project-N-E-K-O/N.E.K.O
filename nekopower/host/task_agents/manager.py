@@ -368,6 +368,11 @@ class TaskAgentManager(
         # up an idle one): what the runtime says of such a session goes to
         # whoever opened it, here, and to no commission.
         self._service: dict[str, asyncio.Queue[dict[str, Any]]] = {}
+        # Free-key classification for active service sessions:
+        # session_id -> (free_primary, free_fallback, usage_key).
+        self._service_free: dict[str, tuple[bool, bool, str]] = {}
+        # Prepaid summary request allowance paid by _charge() for active free service sessions.
+        self._service_prepaid: dict[str, int] = {}
         # Idle sessions that are to be summed up, each with the timer that
         # says when; those being summed up right now, each with its task.
         self._idle_timers: dict[str, asyncio.TimerHandle] = {}
@@ -3747,6 +3752,18 @@ class TaskAgentManager(
         service = self._service.get(spoken_of)
         if service is not None:
             # Of a session the host has open by itself: no commission's.
+            # Record service usage right on the event pump so ``_caught_up()``
+            # waits for token metering before any subsequent ``_cb_budget`` probe.
+            if kind == "usage":
+                svc_meta = getattr(self, "_service_free", {}).get(spoken_of)
+                if svc_meta is not None:
+                    svc_free, svc_fb_free, svc_usage_key = svc_meta
+                    is_fb = bool(event.get("fallback"))
+                    uses_free = svc_fb_free if is_fb else svc_free
+                    await self._record_service_usage(
+                        spoken_of, event, free=uses_free, usage_key=svc_usage_key
+                    )
+                    return
             service.put_nowait(event)
             return
         # A runtime speaks of sessions; what it says is about the commission

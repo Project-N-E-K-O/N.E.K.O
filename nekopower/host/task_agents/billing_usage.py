@@ -1318,6 +1318,31 @@ class BillingUsageMixin:
                     elif uses_free_fallback and not session.free and bool(getattr(session, "fallback_free", False)):
                         if await self._check_shared_free_quota_blocked(commission_id):
                             deny_fallback = True
+        else:
+            service_free_map = getattr(self, "_service_free", None)
+            service_meta = service_free_map.get(session_id) if isinstance(service_free_map, dict) else None
+            if commission_id is None and service_meta is not None and has_free_quota_tracking:
+                svc_free, svc_fb_free, svc_usage_key = service_meta
+                if svc_free or svc_fb_free:
+                    await self._caught_up()
+                    caught_up = True
+                    if isinstance(service_free_map, dict) and service_free_map.get(session_id) == service_meta:
+                        if svc_free:
+                            service_prepaid = getattr(self, "_service_prepaid", None)
+                            prepaid_left = (
+                                int(service_prepaid.get(session_id, 0))
+                                if isinstance(service_prepaid, dict)
+                                else 0
+                            )
+                            if prepaid_left > 0 and isinstance(service_prepaid, dict):
+                                service_prepaid[session_id] = prepaid_left - 1
+                            elif await self._check_shared_free_quota_blocked(svc_usage_key):
+                                return {"stop": True}
+                        elif svc_fb_free:
+                            if await self._check_shared_free_quota_blocked(svc_usage_key):
+                                deny_fallback = True
+                    else:
+                        return {"stop": True}
         if quota_only:
             if commission_id is not None and (
                 session is None or self._sessions.get(commission_id) is not session or session.closing

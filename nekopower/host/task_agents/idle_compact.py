@@ -455,6 +455,7 @@ class IdleCompactMixin:
         grant = f"session:{session_id}"
         marked = opened = compacted = staged = asked = cut_short = False
         free_compact = False
+        fallback_free_compact = False
         usage_key = session_id
         # Set when the timer brought this here a moment early: how long to wait still.
         too_early: float | None = None
@@ -554,12 +555,19 @@ class IdleCompactMixin:
             runtime = self._runtimes.builtin()
             if self._pump is None:
                 self._pump = asyncio.ensure_future(self._pump_events())
+            from nekopower.host.role_models import is_free_key
+
+            free_compact = bool(choice is not None and choice.free)
+            fallback_free_compact = (
+                is_free_key(model.fallback_model.api_key) if model.fallback_model is not None else False
+            )
+            usage_key = commission.id
+            service_free_map = getattr(self, "_service_free", None)
+            if isinstance(service_free_map, dict):
+                service_free_map[session_id] = (free_compact, fallback_free_compact, usage_key)
             self._service[session_id] = events
             opened = True
             await runtime.start(spec)
-
-            free_compact = bool(choice is not None and choice.free)
-            usage_key = commission.id
 
             async def summed_up() -> None:
                 nonlocal asked, compacted, staged
@@ -579,6 +587,10 @@ class IdleCompactMixin:
                         if not await self._charge(free_compact, commission.id):
                             # The daily quota is used up: the host makes no request of its own.
                             return
+                        if free_compact and getattr(self, "_meter", None) is not None:
+                            service_prepaid = getattr(self, "_service_prepaid", None)
+                            if isinstance(service_prepaid, dict):
+                                service_prepaid[session_id] = 1
                         if not self._is_switched_on():
                             # Switched off while the quota was looked at,
                             # which waits for something: nothing is asked
@@ -591,8 +603,9 @@ class IdleCompactMixin:
                         else:
                             await runtime.compact(session_id)
                     elif kind == "usage":
+                        uses_free = fallback_free_compact if event.get("fallback") else free_compact
                         await self._record_service_usage(
-                            session_id, event, free=free_compact, usage_key=usage_key
+                            session_id, event, free=uses_free, usage_key=usage_key
                         )
                     elif kind == "compacted":
                         # Written, whatever becomes of this from here on.
@@ -633,7 +646,7 @@ class IdleCompactMixin:
                     session_id, task, runtime=runtime, events=events, opened=opened, grant=grant,
                     marked=marked, compacted=compacted, staged=staged, too_early=too_early, stops=stops,
                     asked=asked, cut_short=cut_short, idle_for=after, model=model,
-                    free=free_compact, usage_key=usage_key,
+                    free=free_compact, fallback_free=fallback_free_compact, usage_key=usage_key,
                 )
             )
             self._idle_over[session_id] = over
@@ -680,8 +693,15 @@ class IdleCompactMixin:
     ) -> None:
         """Record one service-session usage event into ledger and (when free) daily token quota."""
         await self._note_usage(session_id, None, event)
-        if free and not await self._record_free_tokens(True, usage_key or session_id, event):
-            self._note_quota(False)
+        if free:
+            ledger = getattr(self, "_ledger", None)
+            clock = getattr(ledger, "_clock", None)
+            checked_at: float | None = clock() if callable(clock) else None
+            if not await self._record_free_tokens(True, usage_key or session_id, event):
+                if checked_at is not None:
+                    self._note_quota(False, now=checked_at)
+                else:
+                    self._note_quota(False)
 
     async def _idle_compact_over(
         self,
@@ -702,6 +722,7 @@ class IdleCompactMixin:
         idle_for: float | None = None,
         model: str | None = None,
         free: bool = False,
+        fallback_free: bool = False,
         usage_key: str | None = None,
     ) -> None:
         """Give a session back after the host had it to sum it up (``_idle_compact``).
@@ -716,7 +737,13 @@ class IdleCompactMixin:
             if service_staged is not None:
                 service_staged.discard(session_id)
             if await self._end_service(
-                session_id, runtime, events, opened, free=free, usage_key=usage_key
+                session_id,
+                runtime,
+                events,
+                opened,
+                free=free,
+                fallback_free=fallback_free,
+                usage_key=usage_key,
             ):
                 # Said while the session was being closed.
                 compacted = True
@@ -761,6 +788,7 @@ class IdleCompactMixin:
         opened: bool,
         *,
         free: bool = False,
+        fallback_free: bool = False,
         usage_key: str | None = None,
     ) -> bool:
         """Close a session the host opened by itself and wait until the runtime says it is gone.
@@ -781,8 +809,9 @@ class IdleCompactMixin:
                     event = await events.get()
                     kind = event.get("type")
                     if kind == "usage":
+                        uses_free = fallback_free if event.get("fallback") else free
                         await self._record_service_usage(
-                            session_id, event, free=free, usage_key=usage_key
+                            session_id, event, free=uses_free, usage_key=usage_key
                         )
                     elif kind == "compacted":
                         if event.get("staged"):
@@ -836,6 +865,12 @@ class IdleCompactMixin:
         finally:
             if self._service.get(session_id) is events:
                 del self._service[session_id]
+                service_free_map = getattr(self, "_service_free", None)
+                if isinstance(service_free_map, dict):
+                    service_free_map.pop(session_id, None)
+                service_prepaid = getattr(self, "_service_prepaid", None)
+                if isinstance(service_prepaid, dict):
+                    service_prepaid.pop(session_id, None)
         return summed_up
 
     # -- pre-compaction before switching to a smaller-window model ----------
@@ -948,6 +983,7 @@ class IdleCompactMixin:
         runtime: Any = None
         opened = compacted = asked = cancelled_in_flight = False
         free_compact = bool(prev_choice.free)
+        fallback_free_compact = False
         usage_key = commission.id
         try:
             gateway_spec = None
@@ -977,6 +1013,14 @@ class IdleCompactMixin:
             runtime = self._runtimes.builtin()
             if self._pump is None:
                 self._pump = asyncio.ensure_future(self._pump_events())
+            from nekopower.host.role_models import is_free_key
+
+            fallback_free_compact = (
+                is_free_key(prev_model.fallback_model.api_key) if prev_model.fallback_model is not None else False
+            )
+            service_free_map = getattr(self, "_service_free", None)
+            if isinstance(service_free_map, dict):
+                service_free_map[session_id] = (free_compact, fallback_free_compact, usage_key)
             self._service[session_id] = events
             opened = True
             await runtime.start(spec)
@@ -991,13 +1035,18 @@ class IdleCompactMixin:
                             return
                         if not await self._charge(free_compact, commission.id):
                             return
+                        if free_compact and getattr(self, "_meter", None) is not None:
+                            service_prepaid = getattr(self, "_service_prepaid", None)
+                            if isinstance(service_prepaid, dict):
+                                service_prepaid[session_id] = 1
                         if not self._is_switched_on() or (still_active is not None and not still_active()):
                             return
                         asked = True
                         await runtime.compact(session_id)
                     elif kind == "usage":
+                        uses_free = fallback_free_compact if event.get("fallback") else free_compact
                         await self._record_service_usage(
-                            session_id, event, free=free_compact, usage_key=usage_key
+                            session_id, event, free=uses_free, usage_key=usage_key
                         )
                     elif kind == "compacted":
                         compacted = True
@@ -1023,7 +1072,13 @@ class IdleCompactMixin:
                     me = asyncio.current_task()
                     try:
                         if await self._end_service(
-                            session_id, runtime, events, opened, free=free_compact, usage_key=usage_key
+                            session_id,
+                            runtime,
+                            events,
+                            opened,
+                            free=free_compact,
+                            fallback_free=fallback_free_compact,
+                            usage_key=usage_key,
                         ):
                             compacted = True
                     finally:

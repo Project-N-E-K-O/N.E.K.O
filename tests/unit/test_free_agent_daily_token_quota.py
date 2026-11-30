@@ -3109,6 +3109,7 @@ async def test_prepaid_main_request_skips_optional_summary_when_quota_denied_but
     from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, finish as stop, make_spec, say, usage
 
     summary_verdict: dict[str, Any] = {"deny_summary": True}
+    required_summary_verdict: dict[str, Any] | None = {"stop": True}
     budget_calls: list[dict[str, Any]] = []
 
     class _PrepaidBridge:
@@ -3117,6 +3118,8 @@ async def test_prepaid_main_request_skips_optional_summary_when_quota_denied_but
         async def call(self, _session_id: str, op: str, payload: dict[str, Any]) -> Any:
             assert op == "budget"
             budget_calls.append(dict(payload))
+            if payload.get("summary_required"):
+                return None if required_summary_verdict is None else dict(required_summary_verdict)
             if payload.get("summary"):
                 return dict(summary_verdict)
             return None
@@ -3133,8 +3136,12 @@ async def test_prepaid_main_request_skips_optional_summary_when_quota_denied_but
     spec = make_spec(rt_dir, model=free_cfg)
     llm = ScriptedLLM(
         [
-            # Only the prepaid main request should consume from llm; denied summaries must never hit upstream.
+            # 1) Prepaid main turn after optional summary skip.
             [say("Prepaid main turn succeeded."), usage(prompt=56_000, completion=30), stop()],
+            # 2) Mandatory summary after midnight quota recovery (sub-case 5).
+            [say("## Goal\nCompacted after recovery."), usage(prompt=20_000, completion=80), stop()],
+            # 3) Main turn succeeding after recovered mandatory summary (sub-case 5).
+            [say("Main turn succeeded after recovered summary."), usage(prompt=18_000, completion=25), stop()],
         ]
     )
 
@@ -3150,8 +3157,13 @@ async def test_prepaid_main_request_skips_optional_summary_when_quota_denied_but
         async def fake_size() -> int:
             return current_size["tokens"]
 
-        async def fake_fit(*_a: Any, **_kw: Any) -> None:
-            await session._summarize([UserMessage(content="soft compaction chunk")], max_tokens=256)
+        async def fake_fit(*_a: Any, summary_required: bool = False, **_kw: Any) -> None:
+            await session._summarize(
+                [UserMessage(content="soft compaction chunk")],
+                max_tokens=256,
+                summary_required=summary_required,
+            )
+            current_size["tokens"] = 18_000
 
         session._size = fake_size  # type: ignore[method-assign]
         session._fit = fake_fit  # type: ignore[method-assign]
@@ -3175,8 +3187,8 @@ async def test_prepaid_main_request_skips_optional_summary_when_quota_denied_but
         assert budget_calls == [{"quota_only": True, "summary": True}]
         assert len(llm.requests) == 1
 
-        # 3) Hard window overflow (62_000 > 59_904): deny_summary cannot fit without compacting ->
-        #    notifies host with summary_required=True so host fails commission with quota_run before aborting.
+        # 3) Hard window overflow (62_000 > 59_904) while still exhausted: retries _fit with
+        #    summary_required=True so host fails commission with quota_run and returns stop.
         budget_calls.clear()
         current_size["tokens"] = 62_000
         mark = len(recorder.events)
@@ -3201,6 +3213,26 @@ async def test_prepaid_main_request_skips_optional_summary_when_quota_denied_but
         assert ended3["reason"] == "aborted"
         assert len(llm.requests) == 1
         assert budget_calls == [{}, {"quota_only": True, "summary": True}]
+
+        # 5) Hard window overflow where optional summary gets deny_summary, then quota recovers before
+        #    the escalated summary_required=True retry (host returns None): mandatory summary runs,
+        #    compacts, and the prepaid main turn succeeds instead of discarding the verdict and aborting.
+        budget_calls.clear()
+        current_size["tokens"] = 62_000
+        summary_verdict.clear()
+        summary_verdict["deny_summary"] = True
+        required_summary_verdict = None
+        mark = len(recorder.events)
+        session.prompt("Hard overflow with midnight recovery")
+        ended4 = await recorder.wait_ended(start=mark)
+        assert ended4["reason"] == "completed"
+        assert len(llm.requests) == 3
+        assert budget_calls == [
+            {},
+            {"quota_only": True, "summary": True},
+            {"quota_only": True, "summary": True, "summary_required": True},
+            {"quota_only": True},
+        ]
     finally:
         await session.close()
 
@@ -3410,3 +3442,259 @@ async def test_ask_ephemeral_guards_caught_up_close_midnight_recovery_and_meter_
         host.task_agents._closed = False
         host.task_agents._caught_up = orig_caught_up  # type: ignore[method-assign]
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_service_session_enforces_shared_free_quota_in_cb_budget_and_event_pump(tmp_path):
+    """Service sessions (idle compaction / model-switch pre-compaction) must record usage directly on
+    the event pump (so _caught_up sees settled tokens) and enforce shared free quota in _cb_budget:
+    honoring 1 prepaid summary from _charge(), stopping subsequent free retries when exhausted,
+    denying free fallback on BYOK service sessions, stopping if torn down mid-_caught_up, and
+    cleaning up _service_free/_service_prepaid on _end_service."""
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    quota_state = {"input": 0, "output": 0, "limit_input": 2_000_000, "limit_output": 1_000_000}
+    token_meter_calls: list[tuple[str, int, int]] = []
+    quota_check_calls: list[str] = []
+
+    async def fake_token_meter(usage_key: str, input_tokens: int, output_tokens: int) -> bool:
+        token_meter_calls.append((usage_key, input_tokens, output_tokens))
+        quota_state["input"] += input_tokens
+        quota_state["output"] += output_tokens
+        return (
+            quota_state["input"] < quota_state["limit_input"]
+            and quota_state["output"] < quota_state["limit_output"]
+        )
+
+    async def fake_quota_check(usage_key: str) -> bool:
+        quota_check_calls.append(usage_key)
+        return (
+            quota_state["input"] < quota_state["limit_input"]
+            and quota_state["output"] < quota_state["limit_output"]
+        )
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_token_meter=fake_token_meter,
+        task_agent_quota_check=fake_quota_check,
+    )
+    mgr = host.task_agents
+    if mgr._pump is None:
+        mgr._pump = asyncio.ensure_future(mgr._pump_events())
+    try:
+        # 1) Free-primary service session with 1 prepaid summary from _charge().
+        sid_free = "svc-free-1"
+        events_free: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        mgr._service[sid_free] = events_free
+        mgr._service_free[sid_free] = (True, False, "comm-svc-free")
+        mgr._service_prepaid[sid_free] = 1
+
+        # 1st summary consumes prepaid allowance even if request/token quota is tight.
+        verdict1 = await mgr._cb_budget(sid_free, {"quota_only": True, "summary": True})
+        assert verdict1 is None
+        assert mgr._service_prepaid[sid_free] == 0
+        assert quota_check_calls == []
+
+        # Pump receives 1st summary's usage event that exhausts daily input tokens.
+        await mgr._events.put(
+            {
+                "type": "usage",
+                "session_id": sid_free,
+                "summary": True,
+                "input": 2_000_000,
+                "output": 500,
+                "cache_read": 0,
+                "cache_write": 0,
+            }
+        )
+        # 2nd summary calls _cb_budget -> awaits _caught_up() so pump records usage first,
+        # then blocks with {"stop": True}.
+        verdict2 = await mgr._cb_budget(sid_free, {"quota_only": True, "summary": True})
+        assert verdict2 == {"stop": True}
+        assert token_meter_calls == [("comm-svc-free", 2_000_000, 500)]
+        assert events_free.empty()
+        assert mgr._quota_out is True
+
+        # 2) BYOK-primary + free-fallback service session: allows primary, denies free fallback,
+        #    meters ONLY fallback usage (fallback=True) and ignores primary BYOK usage (fallback=False).
+        sid_fb = "svc-byok-fb"
+        events_fb: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        mgr._service[sid_fb] = events_fb
+        mgr._service_free[sid_fb] = (False, True, "comm-svc-fb")
+        verdict_fb = await mgr._cb_budget(sid_fb, {"quota_only": True, "summary": True})
+        assert verdict_fb == {"deny_fallback": True}
+
+        await mgr._events.put(
+            {
+                "type": "usage",
+                "session_id": sid_fb,
+                "summary": True,
+                "fallback": False,
+                "input": 10_000,
+                "output": 200,
+                "cache_read": 0,
+                "cache_write": 0,
+            }
+        )
+        await mgr._events.put(
+            {
+                "type": "usage",
+                "session_id": sid_fb,
+                "summary": True,
+                "fallback": True,
+                "input": 1_200,
+                "output": 80,
+                "cache_read": 0,
+                "cache_write": 0,
+            }
+        )
+        await mgr._caught_up()
+        assert token_meter_calls == [
+            ("comm-svc-free", 2_000_000, 500),
+            ("comm-svc-fb", 1_200, 80),
+        ]
+        assert events_fb.empty()
+
+        # 3) Service session torn down while awaiting _caught_up() stops immediately.
+        sid_closing = "svc-closing"
+        mgr._service[sid_closing] = asyncio.Queue()
+        mgr._service_free[sid_closing] = (True, False, "comm-svc-closing")
+        orig_cu = mgr._caught_up
+
+        async def close_during_cu() -> None:
+            mgr._service_free.pop(sid_closing, None)
+
+        mgr._caught_up = close_during_cu  # type: ignore[method-assign]
+        try:
+            assert await mgr._cb_budget(sid_closing, {"quota_only": True, "summary": True}) == {"stop": True}
+        finally:
+            mgr._caught_up = orig_cu  # type: ignore[method-assign]
+            mgr._service.pop(sid_closing, None)
+
+        # 4) _end_service cleans up _service, _service_free, and _service_prepaid.
+        class _ClosingRuntime:
+            async def close(self, sid: str) -> None:
+                events_free.put_nowait({"type": "ended", "session_id": sid, "reason": "closed"})
+
+        await mgr._end_service(sid_free, _ClosingRuntime(), events_free, True, free=True, usage_key="comm-svc-free")
+        assert sid_free not in mgr._service
+        assert sid_free not in mgr._service_free
+        assert sid_free not in mgr._service_prepaid
+        mgr._service.pop(sid_fb, None)
+        mgr._service_free.pop(sid_fb, None)
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_pending_monitor_notices_deferred_when_optional_summary_denied_and_would_overflow_hard_window(tmp_path):
+    """When optional summary is denied (prepaid main request) and pending admitted monitor notices
+    would push the conversation past the hard context window, runtime defers those monitor notices
+    so the prepaid main request succeeds; when they fit inside the hard window, it delivers them."""
+    from nekopower.runtime.loop.messages import CustomMessage, UserMessage
+    from nekopower.runtime.model import LLMClientProvider
+    from nekopower.runtime.protocol import ModelConfig
+    from nekopower.runtime.session import TaskAgentSession
+    from nekopower.runtime.tools.monitor import PendingMonitorNotice
+    from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, finish as stop, make_spec, say, usage
+
+    class _MonitorDeferBridge:
+        capabilities = frozenset({"budget", "execution_action"})
+
+        async def call(self, _session_id: str, op: str, payload: dict[str, Any]) -> Any:
+            if op == "budget":
+                if payload.get("summary_required"):
+                    return {"stop": True}
+                if payload.get("summary"):
+                    return {"deny_summary": True}
+                return None
+            if op == "execution_action":
+                return {"allow": True}
+            return None
+
+    free_cfg = ModelConfig(
+        model="free-agent-model",
+        base_url="http://free.test/v1",
+        api_key="free-access",
+        context_window=64_000,
+        max_output_tokens=4_096,
+    )
+    rt_dir = tmp_path / "rt_monitor_defer"
+    rt_dir.mkdir(parents=True, exist_ok=True)
+    spec = make_spec(rt_dir, model=free_cfg)
+    llm = ScriptedLLM(
+        [
+            [say("Turn 1 succeeded with monitor deferred."), usage(prompt=56_000, completion=20), stop()],
+            [say("Turn 2 succeeded with small monitor delivered."), usage(prompt=56_100, completion=20), stop()],
+        ]
+    )
+
+    async def factory() -> ScriptedLLM:
+        return llm
+
+    provider = LLMClientProvider(spec.model, client_factory=factory)
+    recorder = Recorder()
+    session = await TaskAgentSession.open(spec, _MonitorDeferBridge(), recorder, model=provider)
+    try:
+        # Base conversation (56_000) fits hard window (64_000 - 4_096 = 59_904).
+        async def fake_size() -> int:
+            return 56_000
+
+        async def fake_fit(*_a: Any, summary_required: bool = False, **_kw: Any) -> None:
+            await session._summarize(
+                [UserMessage(content="monitor overflow compaction chunk")],
+                max_tokens=256,
+                summary_required=summary_required,
+            )
+
+        session._size = fake_size  # type: ignore[method-assign]
+        session._fit = fake_fit  # type: ignore[method-assign]
+
+        # A) Large pending monitor notice (> 4_000 tokens: 56_000 + monitor_tokens > 59_904) -> deferred!
+        large_notice = PendingMonitorNotice(
+            handle=CustomMessage(custom_type="notice:pending_monitor", content="Monitor mon-big update.", display=False),
+            monitor_id="mon-big",
+            origin="receipt-mon-big",
+            text="monitor output " + (" ".join(f"line_{i}_payload_entry" for i in range(1_200))),
+            admitted=True,
+        )
+        session.monitors.pending_notices.append(large_notice)
+        assert session._pending_monitor_notice_tokens() > 4_000
+
+        session.prompt("Prepaid turn with large monitor notice")
+        ended1 = await recorder.wait_ended()
+        assert ended1["reason"] == "completed"
+        assert len(llm.requests) == 1
+        assert large_notice in session.monitors.pending_notices
+        delivered_monitors_1 = [
+            m for m in session.harness.message_list if isinstance(m, CustomMessage) and m.custom_type == "notice:monitor"
+        ]
+        assert delivered_monitors_1 == []
+
+        # B) Small pending monitor notice (~30 tokens: 56_000 + ~30 <= 59_904) -> delivered normally!
+        session.monitors.pending_notices.clear()
+        small_notice = PendingMonitorNotice(
+            handle=CustomMessage(custom_type="notice:pending_monitor", content="Monitor mon-small update.", display=False),
+            monitor_id="mon-small",
+            origin="receipt-mon-small",
+            text="monitor mon-small output: build passed",
+            admitted=True,
+        )
+        session.monitors.pending_notices.append(small_notice)
+        assert 0 < session._pending_monitor_notice_tokens() < 500
+
+        mark = len(recorder.events)
+        session.prompt("Prepaid turn with small monitor notice")
+        ended2 = await recorder.wait_ended(start=mark)
+        assert ended2["reason"] == "completed"
+        assert len(llm.requests) == 2
+        assert small_notice not in session.monitors.pending_notices
+        delivered_monitors_2 = [
+            m for m in session.harness.message_list if isinstance(m, CustomMessage) and m.custom_type == "notice:monitor"
+        ]
+        assert len(delivered_monitors_2) == 1
+        assert "build passed" in str(delivered_monitors_2[0].content)
+    finally:
+        await session.close()
