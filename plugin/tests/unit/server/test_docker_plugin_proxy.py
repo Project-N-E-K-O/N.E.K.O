@@ -36,8 +36,8 @@ def test_official_proxy_routes_preserve_chain_except_token_bootstrap(variant):
     branch = official_server_block(variant)
     locations = re.findall(r"location([^\n]*)\{(.*?)\n    \}", branch, re.DOTALL)
     proxy_locations = [(route.strip(), block) for route, block in locations if "proxy_pass" in block]
-    assert len(proxy_locations) == 7
-    assert "= /api/jukebox/import" in {route for route, _ in proxy_locations}
+    assert len(proxy_locations) == 8
+    assert {"= /api/jukebox/import", "= /api/jukebox/pack-folder"} <= {route for route, _ in proxy_locations}
     # Key on the route itself: only the token bootstrap overwrites the chain.
     for route, block in proxy_locations:
         if route == "= /security/csrf-token":

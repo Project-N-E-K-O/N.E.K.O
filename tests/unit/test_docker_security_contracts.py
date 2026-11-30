@@ -312,10 +312,11 @@ def test_nginx_rendered_server_enforces_bounded_bodies_and_streaming_proxy(varia
     assert "client_max_body_size 2g;" in rendered
     assert "proxy_request_buffering off;" in rendered
 
-    jukebox_import = _extract_location_block(rendered, "location = /api/jukebox/import")
-    assert "client_max_body_size 11g;" in jukebox_import
-    assert "proxy_pass http://127.0.0.1:" in jukebox_import
-    assert "proxy_http_version 1.1;" in jukebox_import
+    for jukebox_route in ("location = /api/jukebox/import", "location = /api/jukebox/pack-folder"):
+        jukebox_block = _extract_location_block(rendered, jukebox_route)
+        assert "client_max_body_size 11g;" in jukebox_block
+        assert "proxy_pass http://127.0.0.1:" in jukebox_block
+        assert "proxy_http_version 1.1;" in jukebox_block
 
     csrf_block = _extract_location_block(rendered, "location = /security/csrf-token")
     assert "client_max_body_size 64k;" in csrf_block
