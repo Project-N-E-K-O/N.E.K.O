@@ -1,0 +1,110 @@
+# -*- coding: utf-8 -*-
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Deterministic guard for hypothetical and role-play fact candidates.
+
+The extraction prompt asks the model to ignore made-up content, but a model
+can still turn "假设我讨厌咖啡" or "角色扮演里我是猫" into a normal fact.
+Facts feed reflections and the persona, so a leaked hypothetical is not just
+noise: it becomes a durable claim about the user or the character.
+
+This module is the last write-side line of defence. It only rejects an
+**explicit, sentence-initial** hypothetical or role-play frame. A conditional
+tail ("... if ...") is deliberately left alone: it can encode a real
+constraint, and the prompt owns that semantic judgment.
+"""
+from __future__ import annotations
+
+import re
+
+__all__ = ["is_hypothetical_statement"]
+
+# Sentence-initial framing, optionally preceded by the subject and a reporting
+# verb the extractor commonly uses ("用户说如果……").  The guard stays
+# conservative: it never scans the middle of a sentence, where "如果" may be a
+# real condition attached to an asserted fact.
+_CJK_SUBJECT = r"(?:用户|主人|玩家|对方|发言人|master|user|他|她)"
+_CJK_REPORTING = r"(?:说|表示|提到|称|问|认为|觉得)"
+
+_CJK_HYPOTHESIS_RE = re.compile(
+    rf"^(?:{_CJK_SUBJECT})?(?:{_CJK_REPORTING})?[“\"'「『]?"
+    r"(?:"
+    r"假设(?!检验|测试)"
+    r"|假如|假使|如果|要是|倘若|若(?!干)"
+    r"|就当|假装"
+    r"|设想|想象(?!力)|幻想(?!乡|鄉|郷)|梦到"
+    r")"
+)
+
+_CJK_ROLEPLAY_RE = re.compile(
+    rf"^(?:{_CJK_SUBJECT})?(?:{_CJK_REPORTING})?[“\"'「『]?"
+    r"(?:"
+    r"角色扮演(?!游戏|作品|小说|社群|爱好|愛好)"
+    r"|剧本(?:中|里|中的|里的)"
+    r"|故事(?:中|里)"
+    r"|开玩笑(?:说|地)?"
+    r")"
+)
+
+# English framing.  "roleplay as" / "in character" are role-play cues;
+# bare "roleplay" is not rejected because it can be a genuine genre preference.
+_ENGLISH_RE = re.compile(
+    r"^(?:(?:the|a)\s+)?(?:user|master|speaker|i|he|she|they)?\s*"
+    r"(?:(?:said|says|mentioned|asked|thought)\s+)?"
+    r"(?:"
+    r"if|suppose|supposing|pretend|pretending"
+    r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being)\b"
+    r"|imagining\b"
+    r"|hypothetical|what\s+if"
+    r"|in\s+character|roleplay\s+as|role-play\s+as"
+    r"|jokingly|as\s+a\s+joke"
+    r")\b",
+    re.IGNORECASE,
+)
+
+# Other supported locales: only unambiguous sentence-initial cues.  Unlike the
+# CJK/English patterns above these are intentionally coarse, because the guard
+# must not require a full parser for every language to be useful.
+_OTHER_LOCALE_RE = re.compile(
+    r"^(?:"
+    r"もし|仮に|仮定(?!法)|想像(?!力)|妄想|ロールプレイ"
+    r"|만약|가정(?!법|적)|만일|상상(?!력)|역할극|롤플레이"
+    r"|если|предположим|допустим|представь|вообрази|ролев"
+    r"|supongamos|imagina|hipotétic|juego\s+de\s+rol"
+    r"|suponha|hipotétic|role-play"
+    r")",
+    re.IGNORECASE,
+)
+
+
+def is_hypothetical_statement(text: str) -> bool:
+    """Return True when ``text`` opens with an explicit hypothetical frame.
+
+    The check is intentionally conservative.  It only looks at the start of
+    the fact (after optional quotes) and leaves a conditional clause in the
+    middle of the sentence untouched.  That keeps real constraints such as
+    "用户对花生过敏，如果在外吃饭需要提醒" from being discarded.
+    """
+    if not isinstance(text, str):
+        return False
+    candidate = text.strip().lstrip(" \t\r\n，。；;,!?！？…—-“”\"'「」『』")
+    if not candidate:
+        return False
+    return bool(
+        _CJK_HYPOTHESIS_RE.match(candidate)
+        or _CJK_ROLEPLAY_RE.match(candidate)
+        or _ENGLISH_RE.match(candidate)
+        or _OTHER_LOCALE_RE.match(candidate)
+    )

@@ -23,6 +23,7 @@ from datetime import datetime
 from pathlib import Path
 from config import MEMORY_SCHEMA_VERSION_CURRENT
 from memory.temporal import compute_event_timestamps, normalize_event_when
+from memory.fact_guard import is_hypothetical_statement
 from memory import cold_store
 from memory.timeindex import FACT_NEAR_DUP_ARBITRATE_OVERLAP
 from memory.scopes import MemorySubject, coerce_subject, entry_matches_subject
@@ -658,6 +659,17 @@ class WritePipelineMixin:
                     continue
                 text = fact.get('text', '').strip()
                 if not text:
+                    continue
+                # Hypothesis isolation: a model can turn a hypothetical or
+                # role-play line into a plain fact.  Skip it before hashing so
+                # it cannot enter facts.json, FTS, reflections or the persona.
+                # The check is sentence-initial and conservative; a real
+                # conditional tail stays a fact (see memory/fact_guard.py).
+                if is_hypothetical_statement(text):
+                    _facts_facade.logger.debug(
+                        f"[FactStore] {lanlan_name}: skipped hypothetical fact "
+                        f"text={text[:48]!r}"
+                    )
                     continue
                 try:
                     importance = int(fact.get('importance', 5))
