@@ -95,6 +95,10 @@ class AgentTool:
     # The loop now runs adjacent "parallel" calls together, so running in
     # parallel is opt-in and only read-only tools declare it.
     execution_mode: ToolExecutionMode = "sequential"
+    # Local change: opt-in flag for strictly pure read-only tools that the loop
+    # may pre-dispatch during streaming as soon as ``ToolCallEndEvent`` arrives,
+    # gated by ``can_pre_dispatch`` and closed at the first non-eligible call.
+    stream_pre_dispatch: bool = False
     render_call: ToolCallRenderer | None = None
     render_result: ToolResultRenderer | None = None
 

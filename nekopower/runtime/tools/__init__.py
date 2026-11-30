@@ -39,6 +39,8 @@ from nekopower.runtime.tools.base import ToolContext
 
 # Tools the loop may run side by side when the model asks for several at once.
 PARALLEL_TOOLS: frozenset[str] = frozenset({"read", "glob", "grep", "read_image", "web_fetch", "web_search"})
+# Strictly pure, side-effect-free local read-only tools eligible for streaming pre-dispatch.
+STREAM_PRE_DISPATCH_TOOLS: frozenset[str] = frozenset({"read", "glob", "grep", "read_image"})
 
 
 def tool_schemas() -> dict[str, dict[str, Any]]:
@@ -88,4 +90,5 @@ def build_tools(ctx: ToolContext, *, disabled: Iterable[str] = ()) -> list[Agent
     for tool in offered:
         expected = "parallel" if tool.name in PARALLEL_TOOLS else "sequential"
         assert tool.execution_mode == expected, tool.name
+        assert tool.stream_pre_dispatch == (tool.name in STREAM_PRE_DISPATCH_TOOLS), tool.name
     return sorted(offered, key=lambda tool: tool.name)

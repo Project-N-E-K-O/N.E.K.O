@@ -56,6 +56,8 @@ per-session ``seq`` that increases by one:
   without pictures (once per session at most); or it refused a request as
   too long and stated a context window smaller than the one the session
   was started with, which the session is managed for from then on.
+* ``model_fallback`` - the session fell back once to its configured secondary
+  model after primary pre-output retries exhausted on 429/529/5xx.
 * ``compacted``   - the conversation was summed up. The session's system
   prompt and tool definitions were put together anew after it.
 * ``taken``       - one of the texts the session was given (``prompt``,
@@ -147,6 +149,18 @@ class ModelConfig(_Strict):
     # between the provider default registered in config.providers and none.
     extra_body: dict[str, Any] | None = None
     auto_extra_body: bool = True
+    # Opt-in single-hop fallback model used after primary pre-output retries
+    # exhaust on 429/529/5xx (LOOP-13). Default OFF (None).
+    fallback_model: ModelConfig | None = Field(default=None, exclude_if=lambda value: value is None)
+
+    @model_validator(mode="after")
+    def _forbid_nested_fallback(self) -> "ModelConfig":
+        if self.fallback_model is not None and self.fallback_model.fallback_model is not None:
+            raise ValueError("fallback_model cannot chain to another fallback_model")
+        return self
+
+
+ModelConfig.model_rebuild()
 
 
 class GoalSpec(_Strict):
@@ -532,6 +546,21 @@ class ModelCapabilityEvent(_SessionEvent):
         return self
 
 
+class ModelFallbackEvent(_SessionEvent):
+    """The session switched once to its configured fallback model for this request."""
+
+    type: Literal["model_fallback"] = "model_fallback"
+    from_model: str
+    to_model: str
+    reason: str = ""
+    status_code: int | None = None
+    window_shrunk: bool = False
+    from_context_window: int | None = None
+    to_context_window: int | None = None
+    compacted: bool = False
+    adjusted_max_tokens: int | None = None
+
+
 class CompactedEvent(_SessionEvent):
     """The conversation was summed up; the session goes on from the summary."""
 
@@ -661,6 +690,7 @@ SessionEvent = Union[
     UsageEvent,
     EphemeralAnswerEvent,
     ModelCapabilityEvent,
+    ModelFallbackEvent,
     CompactedEvent,
     TakenEvent,
     ForkedEvent,
@@ -679,6 +709,7 @@ RuntimeEvent = Annotated[
         UsageEvent,
         EphemeralAnswerEvent,
         ModelCapabilityEvent,
+        ModelFallbackEvent,
         CompactedEvent,
         TakenEvent,
         ForkedEvent,

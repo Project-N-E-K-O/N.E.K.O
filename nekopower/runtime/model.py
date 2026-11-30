@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
@@ -945,6 +946,90 @@ def classify_model_error(exc: BaseException | str, status_code: int | None = Non
     return "unknown"
 
 
+@dataclass(frozen=True, slots=True)
+class ModelFallbackInfo:
+    """Structured metadata emitted when a request falls back to ``fallback_model``."""
+
+    from_model: str
+    to_model: str
+    reason: str
+    status_code: int | None
+    from_context_window: int
+    to_context_window: int
+    window_shrunk: bool
+    estimated_tokens: int | None = None
+    compacted: bool = False
+    adjusted_max_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FallbackPreparation:
+    """Adjusted request payload prepared before a single-hop availability fallback."""
+
+    messages: Sequence[AgentMessage]
+    system: str
+    tools: Sequence[AgentTool]
+    max_tokens: int | None = None
+    estimated_tokens: int | None = None
+    compacted: bool = False
+    abort_reason: str | None = None
+
+
+FallbackPreparer = Callable[
+    [ModelConfig, str, int | None],
+    Awaitable[FallbackPreparation],
+]
+
+_FALLBACK_SERVER_STATUSES = frozenset({500, 502, 503, 504})
+_FALLBACK_SERVER_5XX_RE = re.compile(
+    r"\b(?:500|502|503|504|529|overloaded(?:_error)?|service[_\s-]?unavailable|"
+    r"bad[_\s-]?gateway|gateway[_\s-]?timeout|internal[_\s-]?server[_\s-]?error)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_status_code(exc: BaseException) -> int | None:
+    raw_code = getattr(exc, "status_code", None)
+    if isinstance(raw_code, int) and not isinstance(raw_code, bool):
+        return raw_code
+    response = getattr(exc, "response", None)
+    resp_code = getattr(response, "status_code", None)
+    if isinstance(resp_code, int) and not isinstance(resp_code, bool):
+        return resp_code
+    return None
+
+
+def _fallback_eligibility(exc: BaseException) -> tuple[bool, str, int | None]:
+    """Return ``(eligible, reason, status_code)`` for single-hop availability fallback.
+
+    Only HTTP 429 (``rate_limit``, excluding billing/quota exhaustion),
+    529 (``overloaded``), and 500/502/503/504 (``server_error``) qualify.
+    """
+    code = _extract_status_code(exc)
+    kind = classify_model_error(exc, status_code=code)
+    if kind in ("auth", "billing", "invalid_request", "context_overflow"):
+        return False, kind, code
+    if _is_overloaded_529(exc):
+        return True, "overloaded", code if code is not None else 529
+    if code == 429 or kind == "rate_limit":
+        return True, "rate_limit", code
+    if code in _FALLBACK_SERVER_STATUSES:
+        return True, "server_error", code
+    if code is None and kind == "server_error" and _FALLBACK_SERVER_5XX_RE.search(str(exc)):
+        return True, "server_error", code
+    return False, kind, code
+
+
+def _estimate_wire_tokens(wire: list[dict[str, Any]], wire_tools: list[dict[str, Any]] | None) -> int:
+    """Estimate token size of an already-built wire payload (called off the event loop)."""
+    from utils.tokenize import count_tokens
+
+    total = count_tokens(json.dumps(wire, ensure_ascii=False))
+    if wire_tools:
+        total += count_tokens(json.dumps(wire_tools, ensure_ascii=False))
+    return total
+
+
 class _ThinkTagSplitter:
     """Routes a leading ``<think>...</think>`` span of the text stream to thinking.
 
@@ -1017,6 +1102,8 @@ class _ResponseBuilder:
         self._splitter = _ThinkTagSplitter()
         self._open: str | None = None
         self._tool_slots: dict[int, dict[str, Any]] = {}
+        self._emitted_tool_indices: dict[int, int] = {}
+        self._next_tool_position = 0
 
     # -- text and thinking ----------------------------------------------------
 
@@ -1087,10 +1174,58 @@ class _ResponseBuilder:
         finish = getattr(chunk, "finish_reason", None)
         if finish:
             self.finish_reason = str(finish)
+            if self.finish_reason != "length" and self._tool_slots:
+                for idx in sorted(self._tool_slots):
+                    events.extend(self._emit_complete_tool_slot(idx))
         usage = getattr(chunk, "usage_metadata", None)
         if isinstance(usage, dict) and usage:
             self.partial.usage = usage_from_metadata(usage)
         return events
+
+    def _emit_complete_tool_slot(self, index: int) -> list[AssistantMessageEvent]:
+        """Finalize and emit ``ToolCallEndEvent`` for one complete tool slot during streaming."""
+        if index in self._emitted_tool_indices:
+            return []
+        slot = self._tool_slots.get(index)
+        if slot is None or not slot["name"]:
+            return []
+        raw = slot["arguments"]
+        try:
+            parsed = json.loads(raw) if raw.strip() else {}
+        except ValueError:
+            return []
+        if not isinstance(parsed, dict):
+            return []
+        extra = slot["extra_content"]
+        position = self._next_tool_position
+        self._next_tool_position += 1
+        call = ToolCall(
+            id=slot["id"] or f"call_{position}",
+            name=slot["name"],
+            arguments=parsed,
+            thought_signature=json.dumps(extra, ensure_ascii=False) if extra else None,
+        )
+        content_index = len(self.partial.content)
+        self.partial.content.append(call)
+        self._emitted_tool_indices[index] = content_index
+        return [
+            ToolCallEndEvent(
+                content_index=content_index,
+                tool_call=call,
+                partial=self.partial,
+            )
+        ]
+
+    def discard_tool_calls(self) -> list[str]:
+        """Drop all tracked tool slots and any early-emitted tool blocks on partial-text salvage."""
+        names = [str(slot["name"]) for slot in self._tool_slots.values() if slot.get("name")]
+        if self._emitted_tool_indices:
+            self.partial.content = [
+                block for block in self.partial.content if not isinstance(block, ToolCall)
+            ]
+            self._emitted_tool_indices.clear()
+        self._tool_slots.clear()
+        return names
 
     def _tool_fragment(self, fragment: dict[str, Any]) -> list[AssistantMessageEvent]:
         index = int(fragment.get("index", 0) or 0)
@@ -1098,7 +1233,10 @@ class _ResponseBuilder:
         events: list[AssistantMessageEvent] = []
         if slot is None:
             events.extend(self._close_open_block())
-            slot = {"id": "", "name": "", "arguments": "", "extra_content": None}
+            for prev_index in sorted(self._tool_slots):
+                if prev_index < index:
+                    events.extend(self._emit_complete_tool_slot(prev_index))
+            slot = {"id": "", "name": "", "arguments": "", "extra_content": None, "dirty": False}
             self._tool_slots[index] = slot
             self.emitted_output = True
             events.append(
@@ -1106,12 +1244,18 @@ class _ResponseBuilder:
             )
         if fragment.get("id"):
             slot["id"] = str(fragment["id"])
+            if index in self._emitted_tool_indices:
+                slot["dirty"] = True
         function = fragment.get("function") or {}
         if function.get("name"):
             slot["name"] = str(function["name"])
+            if index in self._emitted_tool_indices:
+                slot["dirty"] = True
         arguments = function.get("arguments")
         if arguments:
             slot["arguments"] += str(arguments)
+            if index in self._emitted_tool_indices:
+                slot["dirty"] = True
             events.append(
                 ToolCallDeltaEvent(
                     content_index=len(self.partial.content),
@@ -1122,6 +1266,8 @@ class _ResponseBuilder:
         extra = fragment.get("extra_content")
         if isinstance(extra, dict) and extra:
             slot["extra_content"] = _merge(slot["extra_content"], extra)
+            if index in self._emitted_tool_indices:
+                slot["dirty"] = True
         return events
 
     def has_complete_tool_calls(self) -> bool:
@@ -1275,8 +1421,28 @@ class _ResponseBuilder:
         events.extend(self._append("text", visible))
         events.extend(self._close_open_block())
         truncated = self.finish_reason == "length"
-        for position, index in enumerate(sorted(self._tool_slots)):
+        for index in sorted(self._tool_slots):
             slot = self._tool_slots[index]
+            if index in self._emitted_tool_indices:
+                if slot.get("dirty"):
+                    content_idx = self._emitted_tool_indices[index]
+                    raw = slot["arguments"]
+                    try:
+                        parsed = json.loads(raw) if raw.strip() else {}
+                    except ValueError:
+                        parsed = None
+                    if not isinstance(parsed, dict):
+                        parsed = {INVALID_ARGUMENTS_KEY: raw}
+                    extra = slot["extra_content"]
+                    prev = self.partial.content[content_idx]
+                    prev_id = prev.id if isinstance(prev, ToolCall) else f"call_{index}"
+                    self.partial.content[content_idx] = ToolCall(
+                        id=slot["id"] or prev_id,
+                        name=slot["name"],
+                        arguments=parsed,
+                        thought_signature=json.dumps(extra, ensure_ascii=False) if extra else None,
+                    )
+                continue
             if not slot["name"]:
                 # A fragment without a name is a streaming glitch; sending it back
                 # would make the provider reject the whole history.
@@ -1296,6 +1462,8 @@ class _ResponseBuilder:
                     continue
                 parsed = {INVALID_ARGUMENTS_KEY: raw}
             extra = slot["extra_content"]
+            position = self._next_tool_position
+            self._next_tool_position += 1
             call = ToolCall(
                 id=slot["id"] or f"call_{position}",
                 name=slot["name"],
@@ -1380,15 +1548,25 @@ class LLMClientProvider:
         config: ModelConfig,
         *,
         client_factory: ClientFactory | None = None,
+        fallback_client_factory: ClientFactory | None = None,
         on_images_refused: Callable[[str, bool], None] | None = None,
+        on_model_fallback: Callable[[ModelFallbackInfo], None] | None = None,
+        prepare_fallback: FallbackPreparer | None = None,
     ) -> None:
         self._config = config
         self._client_factory = client_factory
+        self._fallback_client_factory = fallback_client_factory
         self._client: Any = None
+        self._fallback_client: Any = None
         self._client_lock = asyncio.Lock()
         self._draining_clients: dict[asyncio.Task[None], Any] = {}
         self._supports_images = bool(config.supports_images)
+        self._fallback_supports_images = (
+            bool(config.fallback_model.supports_images) if config.fallback_model is not None else False
+        )
         self.on_images_refused = on_images_refused
+        self.on_model_fallback = on_model_fallback
+        self.prepare_fallback = prepare_fallback
         # Pictures the provider would not take, by ``_image_key``.
         self._withheld: set[str] = set()
         self._picture_refusals = 0
@@ -1397,6 +1575,7 @@ class LLMClientProvider:
         self.last_dropped_truncated_tools: tuple[str, ...] = ()
         self.last_dropped_unnamed_tool_calls = False
         self.last_error_kind: ErrorKind | None = None
+        self.last_fallback_info: ModelFallbackInfo | None = None
 
     @property
     def config(self) -> ModelConfig:
@@ -1417,20 +1596,41 @@ class LLMClientProvider:
         except Exception:  # noqa: BLE001 - remembering it is best effort
             logger.debug("reporting that the model takes no pictures failed", exc_info=True)
 
+    def _notify_model_fallback(self, info: ModelFallbackInfo) -> None:
+        callback = self.on_model_fallback
+        if callback is None:
+            return
+        try:
+            callback(info)
+        except Exception:  # noqa: BLE001 - fallback notification is best effort
+            logger.debug("reporting model fallback failed", exc_info=True)
+
     async def _get_client(self) -> Any:
         async with self._client_lock:
             if self._client is None:
                 if self._client_factory is not None:
                     self._client = await self._client_factory()
                 else:
-                    self._client = await self._create_client()
+                    self._client = await self._create_client(self._config)
             return self._client
 
-    async def _create_client(self) -> Any:
+    async def _get_fallback_client(self) -> Any:
+        fallback = self._config.fallback_model
+        if fallback is None:
+            raise RuntimeError("fallback_model is not configured")
+        async with self._client_lock:
+            if self._fallback_client is None:
+                if self._fallback_client_factory is not None:
+                    self._fallback_client = await self._fallback_client_factory()
+                else:
+                    self._fallback_client = await self._create_client(fallback)
+            return self._fallback_client
+
+    async def _create_client(self, target: ModelConfig | None = None) -> Any:
         from utils.http.pool_utils import DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS
         from utils.llm_client import create_chat_llm_async
 
-        config = self._config
+        config = target if target is not None else self._config
         extra: dict[str, Any] = {}
         if config.extra_body is not None:
             extra["extra_body"] = config.extra_body
@@ -1459,6 +1659,7 @@ class LLMClientProvider:
 
     async def aclose(self) -> None:
         client, self._client = self._client, None
+        fb_client, self._fallback_client = self._fallback_client, None
         draining = list(self._draining_clients.items())
         self._draining_clients.clear()
         for task, _old in draining:
@@ -1470,6 +1671,8 @@ class LLMClientProvider:
             await self._close_one_client(old_client)
         if client is not None:
             await self._close_one_client(client)
+        if fb_client is not None:
+            await self._close_one_client(fb_client)
 
     async def reset_client(self, *, grace_seconds: float = 10.0) -> None:
         """Detach the cached HTTP client so the next request opens fresh sockets.
@@ -1480,22 +1683,26 @@ class LLMClientProvider:
         """
         async with self._client_lock:
             client, self._client = self._client, None
-        if client is None:
+            fb_client, self._fallback_client = self._fallback_client, None
+        detached = [c for c in (client, fb_client) if c is not None]
+        if not detached:
             return
         if grace_seconds <= 0.0:
-            await self._close_one_client(client)
+            for item in detached:
+                await self._close_one_client(item)
             return
 
-        async def _drain_and_close() -> None:
-            try:
-                await asyncio.sleep(grace_seconds)
-                await self._close_one_client(client)
-            except asyncio.CancelledError:
-                return
+        for item in detached:
+            async def _drain_and_close(target_client: Any = item) -> None:
+                try:
+                    await asyncio.sleep(grace_seconds)
+                    await self._close_one_client(target_client)
+                except asyncio.CancelledError:
+                    return
 
-        task = asyncio.create_task(_drain_and_close())
-        self._draining_clients[task] = client
-        task.add_done_callback(lambda t: self._draining_clients.pop(t, None))
+            task = asyncio.create_task(_drain_and_close())
+            self._draining_clients[task] = item
+            task.add_done_callback(lambda t: self._draining_clients.pop(t, None))
 
     def stream_response(
         self,
@@ -1524,6 +1731,7 @@ class LLMClientProvider:
         skip_cache_write: bool = False,
         strip_images: bool = False,
         tool_choice: str | None = None,
+        use_fallback: bool = False,
     ) -> AssistantMessage:
         """Run one request to completion and return the assistant message.
 
@@ -1543,6 +1751,7 @@ class LLMClientProvider:
                 skip_cache_write=skip_cache_write,
                 strip_images=strip_images,
                 tool_choice=tool_choice,
+                use_fallback=use_fallback,
             )
         ) as events:
             async for event in events:
@@ -1568,17 +1777,28 @@ class LLMClientProvider:
         skip_cache_write: bool = False,
         strip_images: bool = False,
         tool_choice: str | None = None,
+        use_fallback: bool = False,
     ) -> AsyncIterator[AssistantMessageEvent]:
         from config.nekopower_settings import (
+            TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO,
             TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS,
             TASK_AGENT_STREAM_MAX_RETRIES,
         )
 
         config = self._config
+        used_fallback = bool(use_fallback and config.fallback_model is not None)
+        active_config = config.fallback_model if used_fallback and config.fallback_model is not None else config
+        active_model = active_config.model if used_fallback else model
+        active_system = system
+        active_messages = messages
+        active_tools = tools
+        active_max_tokens = max_tokens
         self.last_dropped_truncated_tools = ()
         self.last_dropped_unnamed_tool_calls = False
         self.last_error_kind = None
-        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
+        if not use_fallback:
+            self.last_fallback_info = None
+        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
         yield AssistantStartEvent(partial=builder.partial)
         iterator: Any = None
         pending: asyncio.Future[Any] | None = None
@@ -1598,34 +1818,37 @@ class LLMClientProvider:
                     logger.debug("closing the model stream failed", exc_info=True)
 
         try:
-            client = await self._get_client()
-            anthropic = (
-                getattr(client, "wire_dialect", None) == "anthropic"
-                or type(client).__name__ == "ChatAnthropic"
-            )
-            part_cap = min(WIRE_TEXT_PART_MAX_TOKENS, max(1_000, config.context_window // 2))
-            wire_tools = to_wire_tools(tools) or None
-            overrides: dict[str, Any] = {"tools": wire_tools}
-            if tool_choice and wire_tools:
-                overrides["tool_choice"] = tool_choice
-            if max_tokens is not None:
-                overrides["max_completion_tokens"] = max_tokens
-            if skip_cache_write:
-                overrides["skip_cache_write"] = True
+            client = await (self._get_fallback_client() if used_fallback else self._get_client())
             stream_retries = 0
             max_stream_retries = max(0, int(TASK_AGENT_STREAM_MAX_RETRIES))
             idle_timeout = float(TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS)
-            first_chunk_timeout = (
-                max(idle_timeout, float(config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
-            )
             loop = asyncio.get_running_loop()
             while True:
-                effective_supports_images = self._supports_images and not strip_images
+                anthropic = (
+                    getattr(client, "wire_dialect", None) == "anthropic"
+                    or type(client).__name__ == "ChatAnthropic"
+                )
+                part_cap = min(WIRE_TEXT_PART_MAX_TOKENS, max(1_000, active_config.context_window // 2))
+                wire_tools = to_wire_tools(active_tools) or None
+                overrides: dict[str, Any] = {"tools": wire_tools}
+                if tool_choice and wire_tools:
+                    overrides["tool_choice"] = tool_choice
+                if active_max_tokens is not None:
+                    overrides["max_completion_tokens"] = active_max_tokens
+                if skip_cache_write:
+                    overrides["skip_cache_write"] = True
+                first_chunk_timeout = (
+                    max(idle_timeout, float(active_config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
+                )
+                effective_supports_images = (
+                    (self._fallback_supports_images if used_fallback else self._supports_images)
+                    and not strip_images
+                )
                 # The pictures this request carries, oldest first, as far as they are sent at all.
                 carried_ordered = (
                     [
                         key
-                        for key in await asyncio.to_thread(_ordered_image_keys, list(messages))
+                        for key in await asyncio.to_thread(_ordered_image_keys, list(active_messages))
                         if key not in self._withheld
                     ]
                     if effective_supports_images
@@ -1642,8 +1865,8 @@ class LLMClientProvider:
                 )
                 wire = await asyncio.to_thread(
                     to_wire_messages,
-                    system,
-                    list(messages),
+                    active_system,
+                    list(active_messages),
                     anthropic=anthropic,
                     supports_images=effective_supports_images,
                     part_max_tokens=part_cap,
@@ -1696,7 +1919,11 @@ class LLMClientProvider:
                             # The model takes no pictures. Sent once more without
                             # them, and without them from here on.
                             logger.warning("the model takes no pictures; sending the request without them: %s", exc)
-                            self._images_refused(str(exc), about_model=True)
+                            if used_fallback:
+                                # Never attribute the fallback model's refusal to the primary model.
+                                self._fallback_supports_images = False
+                            else:
+                                self._images_refused(str(exc), about_model=True)
                         elif len(carried_ordered) > 1:
                             # Multi-image refusal (often 413 / per-request image payload cap):
                             # strip the oldest image(s) first while keeping the latest screenshot,
@@ -1715,11 +1942,12 @@ class LLMClientProvider:
                             # it; it is not sent again, later ones are.
                             logger.warning("the provider refused the pictures of a request; sending it without them: %s", exc)
                             self._withheld |= carried
-                            self._picture_refusals += 1
-                            if self._picture_refusals >= PICTURE_REFUSALS_BEFORE_GOING_WITHOUT:
-                                self._images_refused(str(exc), about_model=False)
+                            if not used_fallback:
+                                self._picture_refusals += 1
+                                if self._picture_refusals >= PICTURE_REFUSALS_BEFORE_GOING_WITHOUT:
+                                    self._images_refused(str(exc), about_model=False)
                         await _close_stream()
-                        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
+                        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                         continue
 
                     # Streaming endpoint returned HTTP 404 before any output: try
@@ -1731,7 +1959,7 @@ class LLMClientProvider:
                     ):
                         logger.warning("streaming endpoint returned 404; falling back once to non-streaming call")
                         await _close_stream()
-                        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
+                        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                         if signal is not None and signal.is_cancelled():
                             raise _Aborted
                         pending = asyncio.ensure_future(client.ainvoke_raw(wire, **overrides))
@@ -1773,13 +2001,125 @@ class LLMClientProvider:
                             delay,
                         )
                         await _close_stream()
-                        if self._client_factory is None and (
+                        active_factory = self._fallback_client_factory if used_fallback else self._client_factory
+                        if active_factory is None and (
                             isinstance(exc, _StreamIdleTimeoutError) or _is_transient_stream_drop(exc)
                         ):
                             await self.reset_client()
-                            client = await self._get_client()
-                        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
+                            client = await (self._get_fallback_client() if used_fallback else self._get_client())
+                        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                         await _sleep_cancellable(delay, signal)
+                        continue
+
+                    # LOOP-13: single-hop availability fallback after primary pre-output retries
+                    # exhaust on HTTP 429 (rate_limit), 529 (overloaded), or 500/502/503/504.
+                    fb_eligible, fb_reason, fb_status = (
+                        _fallback_eligibility(exc)
+                        if (not used_fallback and not builder.emitted_output and config.fallback_model is not None)
+                        else (False, "", None)
+                    )
+                    if fb_eligible and config.fallback_model is not None:
+                        from nekopower.runtime.context import output_allowance
+
+                        fb = config.fallback_model
+                        window_shrunk = fb.context_window < config.context_window
+                        precompact_limit = int(fb.context_window * TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO)
+                        await _close_stream()
+                        if signal is not None and signal.is_cancelled():
+                            raise _Aborted
+                        fb_compacted = False
+                        fb_estimated: int | None = None
+                        fb_max_tokens: int | None = active_max_tokens
+                        if self.prepare_fallback is not None:
+                            prepared = await self.prepare_fallback(fb, fb_reason, fb_status)
+                            if prepared.abort_reason:
+                                info = ModelFallbackInfo(
+                                    from_model=model,
+                                    to_model=fb.model,
+                                    reason=fb_reason,
+                                    status_code=fb_status,
+                                    from_context_window=config.context_window,
+                                    to_context_window=fb.context_window,
+                                    window_shrunk=window_shrunk,
+                                    estimated_tokens=prepared.estimated_tokens,
+                                    compacted=prepared.compacted,
+                                    adjusted_max_tokens=None,
+                                )
+                                self.last_fallback_info = info
+                                self._notify_model_fallback(info)
+                                raise ContextOverflowError(prepared.abort_reason) from exc
+                            active_messages = prepared.messages
+                            active_system = prepared.system
+                            active_tools = prepared.tools
+                            fb_max_tokens = prepared.max_tokens
+                            fb_estimated = prepared.estimated_tokens
+                            fb_compacted = prepared.compacted
+                        elif window_shrunk:
+                            fb_estimated = await asyncio.to_thread(_estimate_wire_tokens, wire, wire_tools)
+                            fb_allowance = output_allowance(fb.context_window, fb.max_output_tokens)
+                            fb_max_tokens = (
+                                min(fb_max_tokens, fb_allowance)
+                                if fb_max_tokens is not None
+                                else fb_allowance
+                            )
+                            if fb_estimated > precompact_limit:
+                                room = fb.context_window - fb_estimated - 256
+                                if room < 256:
+                                    info = ModelFallbackInfo(
+                                        from_model=model,
+                                        to_model=fb.model,
+                                        reason=fb_reason,
+                                        status_code=fb_status,
+                                        from_context_window=config.context_window,
+                                        to_context_window=fb.context_window,
+                                        window_shrunk=True,
+                                        estimated_tokens=fb_estimated,
+                                        compacted=False,
+                                        adjusted_max_tokens=None,
+                                    )
+                                    self.last_fallback_info = info
+                                    self._notify_model_fallback(info)
+                                    raise ContextOverflowError(
+                                        f"fallback model {fb.model} context window ({fb.context_window}) "
+                                        f"is too small for the current request (~{fb_estimated} tokens)"
+                                    ) from exc
+                                fb_max_tokens = min(fb_max_tokens, room)
+                        elif fb_max_tokens is not None:
+                            fb_max_tokens = min(fb_max_tokens, fb.max_output_tokens)
+                        elif fb.max_output_tokens < config.max_output_tokens:
+                            fb_max_tokens = fb.max_output_tokens
+
+                        used_fallback = True
+                        active_config = fb
+                        active_model = fb.model
+                        active_max_tokens = fb_max_tokens
+                        stream_retries = 0
+                        client = await self._get_fallback_client()
+                        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
+                        info = ModelFallbackInfo(
+                            from_model=model,
+                            to_model=fb.model,
+                            reason=fb_reason,
+                            status_code=fb_status,
+                            from_context_window=config.context_window,
+                            to_context_window=fb.context_window,
+                            window_shrunk=window_shrunk,
+                            estimated_tokens=fb_estimated,
+                            compacted=fb_compacted,
+                            adjusted_max_tokens=fb_max_tokens,
+                        )
+                        self.last_fallback_info = info
+                        logger.warning(
+                            "model availability fallback: %s -> %s (reason=%s, status=%s, window_shrunk=%s, compacted=%s, max_tokens=%s)",
+                            info.from_model,
+                            info.to_model,
+                            info.reason,
+                            info.status_code,
+                            info.window_shrunk,
+                            info.compacted,
+                            info.adjusted_max_tokens,
+                        )
+                        self._notify_model_fallback(info)
                         continue
 
                     # 5-state mid-stream recovery on transient drop or stall.
@@ -1801,12 +2141,8 @@ class LLMClientProvider:
                         if builder.has_salvageable_text() or builder.emitted_text:
                             # Discard any incomplete tool call slots that trailed already-streamed
                             # visible text so we neither execute partial tools nor re-emit duplicate text.
-                            dropped_tools = False
-                            for slot in builder._tool_slots.values():
-                                dropped_tools = True
-                                if slot.get("name"):
-                                    builder.dropped_truncated_tools.append(str(slot["name"]))
-                            builder._tool_slots.clear()
+                            dropped_tools = bool(builder._tool_slots)
+                            builder.dropped_truncated_tools.extend(builder.discard_tool_calls())
                             if builder.finish_reason is None or dropped_tools:
                                 logger.warning(
                                     "stream dropped after partial visible text; salvaging as length cutoff: %s", exc
@@ -1829,7 +2165,7 @@ class LLMClientProvider:
                                 max_stream_retries,
                                 delay,
                             )
-                            builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
+                            builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                             await _sleep_cancellable(delay, signal)
                             continue
                     raise
@@ -1841,6 +2177,9 @@ class LLMClientProvider:
         except _Aborted:
             yield builder.fail("aborted", "Operation aborted")
         except asyncio.CancelledError:
+            raise
+        except ContextOverflowError:
+            self.last_error_kind = "context_overflow"
             raise
         except Exception as exc:  # noqa: BLE001 - reported to the loop as a failed response
             kind = classify_model_error(exc)

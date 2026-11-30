@@ -1,0 +1,1823 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit tests for LOOP-13 (opt-in model fallback slot) and CODEX-11 (streaming read-only tool pre-dispatch)."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import os
+from collections.abc import AsyncIterator, Mapping
+from pathlib import Path
+from typing import Any
+
+import pytest
+from pydantic import ValidationError
+
+from config import nekopower_settings
+from nekopower.host import role_models
+from nekopower.host.role_models import PluginModelSlots, RoleModels, RoleModelStore, configured_fallback_model_slot
+from nekopower.host.task_agents.manager import TaskAgentManager
+from nekopower.runtime import protocol
+from nekopower.runtime.host import HostCallbacks, NoHost
+from nekopower.runtime.loop.events import (
+    MessageEndEvent,
+    ToolExecutionEndEvent,
+    ToolExecutionStartEvent,
+    ToolExecutionUpdateEvent,
+)
+from nekopower.runtime.loop.harness import SimpleCancellationToken
+from nekopower.runtime.loop.loop import MAX_PARALLEL_TOOL_CALLS, run_agent_loop
+from nekopower.runtime.loop.messages import (
+    AgentMessage,
+    AssistantMessage,
+    ImageContent,
+    ToolCall,
+    ToolResultMessage,
+    UserMessage,
+)
+from nekopower.runtime.loop.provider_events import (
+    AssistantDoneEvent,
+    AssistantErrorEvent,
+    AssistantMessageEvent,
+    AssistantStartEvent,
+    TextDeltaEvent,
+    ToolCallEndEvent,
+)
+from nekopower.runtime.loop.tools import AgentTool, AgentToolResult
+from nekopower.runtime.loop.types import JSONValue
+from nekopower.runtime.model import (
+    ContextOverflowError,
+    LLMClientProvider,
+    ModelFallbackInfo,
+    _ResponseBuilder,
+)
+from nekopower.runtime.protocol import (
+    ModelConfig,
+    ModelFallbackEvent,
+    StartCommand,
+    TaskAgentSpec,
+    dump,
+    parse_command,
+    parse_event,
+)
+from nekopower.runtime.session import TaskAgentSession
+from nekopower.runtime.tools import STREAM_PRE_DISPATCH_TOOLS, build_tools
+from nekopower.runtime.tools.base import INVALID_ARGUMENTS_KEY, SpillStore, ToolContext
+from nekopower.runtime.tools.jobs import JobRegistry
+from nekopower.runtime.tools.plan import PlanState
+from nekopower.runtime.tools.todo import TodoState
+from plugin.server.domain.model_config import ModelSlot, PluginModelsConfig
+from plugin.server.infrastructure.model_config_store import CONFIG_FILENAME
+from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, call, finish, make_spec, open_session, say, usage
+from tests.unit.nekopower.loop_event_helpers import assistant_done, assistant_error, assistant_start, tool_call_end
+from utils.file_utils import atomic_write_json
+from utils.llm_client.messages import LLMStreamChunk
+
+
+class _HttpError(Exception):
+    def __init__(self, status_code: int, message: str = "upstream failure") -> None:
+        super().__init__(message)
+        self.status_code = status_code
+
+
+class _FakeConfigManager:
+    def __init__(self, root: Path, tiers: dict[str, dict[str, Any]]) -> None:
+        self.config_dir = root / "config"
+        self.tiers = tiers
+
+    def get_runtime_config_path(self, filename: str) -> Path:
+        return self.config_dir / filename
+
+    def save_json_config(self, filename: str, data: Any) -> None:
+        raise AssertionError("tests must not write slot config")
+
+    def get_model_api_config(self, model_type: str) -> dict[str, Any]:
+        return dict(self.tiers.get(model_type, {}))
+
+
+def _write_slots(manager: _FakeConfigManager, slots: dict[str, ModelSlot]) -> None:
+    manager.config_dir.mkdir(parents=True, exist_ok=True)
+    document = PluginModelsConfig(slots=slots).model_dump(mode="json")
+    atomic_write_json(manager.get_runtime_config_path(CONFIG_FILENAME), document)
+
+
+# ---------------------------------------------------------------------------
+# Part 1 (LOOP-13): Protocol, Config, Host Wiring
+# ---------------------------------------------------------------------------
+
+
+def test_model_config_fallback_default_off_redaction_and_roundtrip(tmp_path: Path) -> None:
+    primary_only = ModelConfig(model="primary-model", api_key="sk-primary-secret")
+    assert primary_only.fallback_model is None
+    assert "fallback_model" not in primary_only.model_dump(mode="json")
+
+    fallback = ModelConfig(
+        model="fallback-model",
+        base_url="http://fallback.test/v1",
+        api_key="sk-fallback-secret",
+        context_window=32_000,
+        max_output_tokens=4_096,
+    )
+    paired = ModelConfig(
+        model="primary-model",
+        base_url="http://primary.test/v1",
+        api_key="sk-primary-secret",
+        context_window=128_000,
+        fallback_model=fallback,
+    )
+    rendered = repr(paired)
+    assert "sk-primary-secret" not in rendered
+    assert "sk-fallback-secret" not in rendered
+
+    with pytest.raises(ValidationError, match="cannot chain"):
+        ModelConfig(
+            model="grandparent",
+            fallback_model=ModelConfig(
+                model="parent",
+                fallback_model=ModelConfig(model="child"),
+            ),
+        )
+
+    cmd = StartCommand(
+        spec=TaskAgentSpec(
+            session_id="s-fallback",
+            workdir=str(tmp_path),
+            session_dir=str(tmp_path / "sess"),
+            model=paired,
+        )
+    )
+    parsed_cmd = parse_command(dump(cmd))
+    assert isinstance(parsed_cmd, StartCommand)
+    assert parsed_cmd.spec.model.fallback_model is not None
+    assert parsed_cmd.spec.model.fallback_model.model == "fallback-model"
+    assert parsed_cmd.spec.model.fallback_model.context_window == 32_000
+
+    evt = ModelFallbackEvent(
+        session_id="s-fallback",
+        seq=5,
+        from_model="primary-model",
+        to_model="fallback-model",
+        reason="server_error",
+        status_code=503,
+        window_shrunk=True,
+        from_context_window=128_000,
+        to_context_window=32_000,
+        compacted=True,
+        adjusted_max_tokens=4_096,
+    )
+    wire_evt = dump(evt)
+    assert "api_key" not in wire_evt
+    assert "base_url" not in wire_evt
+    parsed_evt = parse_event(wire_evt)
+    assert isinstance(parsed_evt, ModelFallbackEvent)
+    assert parsed_evt.from_model == "primary-model"
+    assert parsed_evt.to_model == "fallback-model"
+    assert parsed_evt.status_code == 503
+    assert parsed_evt.window_shrunk is True
+    assert parsed_evt.compacted is True
+    assert parsed_evt.adjusted_max_tokens == 4_096
+
+
+async def test_host_fallback_model_slot_default_off_and_resolution(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    assert nekopower_settings.TASK_AGENT_FALLBACK_MODEL_SLOT == ""
+    monkeypatch.delenv("NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT", raising=False)
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_FALLBACK_MODEL_SLOT", "")
+    assert configured_fallback_model_slot() == ""
+
+    backup_slot_id = "slot_" + "b" * 32
+    same_slot_id = "slot_" + "a" * 32
+    cm = _FakeConfigManager(
+        tmp_path,
+        {
+            "agent": {
+                "model": "primary-model",
+                "base_url": "http://primary.test/v1",
+                "api_key": "sk-primary",
+                "provider_type": "openai_compatible",
+            },
+            "memory": {
+                "model": "memory-backup-model",
+                "base_url": "http://memory.test/v1",
+                "api_key": "sk-memory-backup",
+                "provider_type": "openai_compatible",
+                "context_window": 64_000,
+            },
+        },
+    )
+    _write_slots(
+        cm,
+        {
+            same_slot_id: ModelSlot(
+                name="Primary follow",
+                source="host_follow",
+                host_api="agent",
+                capabilities=["text", "tool_calling"],
+            ),
+            backup_slot_id: ModelSlot(
+                name="Dedicated fallback",
+                protocol="openai_chat",
+                base_url="http://backup.test/v1",
+                model="backup-model",
+                api_key="sk-backup-slot",
+                capabilities=["text", "tool_calling", "image_input"],
+            ),
+        },
+    )
+
+    async def _agent_cfg() -> dict[str, Any]:
+        return dict(cm.tiers["agent"])
+
+    async def _default_of(_preset: str, _project: str | None) -> str:
+        return role_models.AGENT
+
+    roles = RoleModels(
+        store=RoleModelStore(tmp_path / "roles.json"),
+        slots=PluginModelSlots(cm),
+        agent_config=_agent_cfg,
+        default_of=_default_of,
+    )
+    primary = dict(cm.tiers["agent"])
+
+    # Default OFF: returns None.
+    assert await roles.resolve_fallback(primary=primary) is None
+
+    # Same (base_url, model) as primary: suppressed to avoid redundant hop.
+    assert await roles.resolve_fallback(same_slot_id, primary=primary) is None
+    assert await roles.resolve_fallback("agent", primary=primary) is None
+
+    # Distinct slot_* target resolves cleanly.
+    fb_slot = await roles.resolve_fallback(backup_slot_id, primary=primary)
+    assert fb_slot is not None
+    assert fb_slot["model"] == "backup-model"
+    assert fb_slot["base_url"] == "http://backup.test/v1"
+    assert fb_slot.get("supports_images") is not False
+
+    # Distinct host tier ("memory") resolves cleanly via env override.
+    monkeypatch.setenv("NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT", "memory")
+    assert configured_fallback_model_slot() == "memory"
+    fb_tier = await roles.resolve_fallback(primary=primary)
+    assert fb_tier is not None
+    assert fb_tier["model"] == "memory-backup-model"
+    assert fb_tier["base_url"] == "http://memory.test/v1"
+
+    # Unknown/missing slot fails open and returns None without breaking primary.
+    assert await roles.resolve_fallback("slot_" + "f" * 32, primary=primary) is None
+    assert await roles.resolve_fallback("nonexistent_tier", primary=primary) is None
+
+
+async def test_manager_model_of_wires_fallback_only_when_enabled_and_distinct(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    cm = _FakeConfigManager(
+        tmp_path,
+        {
+            "agent": {
+                "model": "primary-model",
+                "base_url": "http://primary.test/v1",
+                "api_key": "sk-primary",
+                "provider_type": "openai_compatible",
+            },
+            "memory": {
+                "model": "fallback-memory-model",
+                "base_url": "http://memory.test/v1",
+                "api_key": "sk-memory-secret",
+                "provider_type": "openai_compatible",
+            },
+        },
+    )
+    _write_slots(cm, {})
+
+    async def _agent_cfg() -> dict[str, Any]:
+        return dict(cm.tiers["agent"])
+
+    async def _default_of(_preset: str, _project: str | None) -> str:
+        return role_models.AGENT
+
+    manager = TaskAgentManager.__new__(TaskAgentManager)
+    manager.role_models = RoleModels(
+        store=RoleModelStore(tmp_path / "roles.json"),
+        slots=PluginModelSlots(cm),
+        agent_config=_agent_cfg,
+        default_of=_default_of,
+    )
+
+    async def _sees_images(_cfg: dict[str, Any]) -> bool:
+        return False
+
+    async def _context_window(_cfg: dict[str, Any]) -> int:
+        return 64_000
+
+    async def _compact_at(_cfg: dict[str, Any]) -> int | None:
+        return None
+
+    manager._sees_images = _sees_images  # type: ignore[method-assign]
+    manager._context_window = _context_window  # type: ignore[method-assign]
+    manager._compact_at = _compact_at  # type: ignore[method-assign]
+
+    primary_cfg = dict(cm.tiers["agent"])
+
+    # Disabled by default.
+    monkeypatch.delenv("NEKO_TASK_AGENT_FALLBACK_MODEL_SLOT", raising=False)
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_FALLBACK_MODEL_SLOT", "")
+    model_off = await manager._model_of(primary_cfg)
+    assert model_off.model == "primary-model"
+    assert model_off.fallback_model is None
+
+    # Opt-in enabled to distinct host tier.
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_FALLBACK_MODEL_SLOT", "memory")
+    model_on = await manager._model_of(primary_cfg)
+    assert model_on.fallback_model is not None
+    assert model_on.fallback_model.model == "fallback-memory-model"
+    assert model_on.fallback_model.base_url == "http://memory.test/v1"
+
+    # Explicit opt-out (used by idle compaction / model-switch precompaction).
+    model_pinned = await manager._model_of(primary_cfg, resolve_fallback=False)
+    assert model_pinned.fallback_model is None
+
+    # Same target as primary produces fallback_model=None.
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_FALLBACK_MODEL_SLOT", "agent")
+    model_same = await manager._model_of(primary_cfg)
+    assert model_same.fallback_model is None
+
+
+# ---------------------------------------------------------------------------
+# Part 1 (LOOP-13): Runtime Fallback Execution & Window Shrink Guard
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("status_code", "message", "expected_reason", "primary_attempts"),
+    [
+        (429, "Rate limit exceeded, retry after 2s", "rate_limit", 1),
+        (529, "Service overloaded", "overloaded", 3),  # 1 initial + 2 stream retries
+        (500, "Internal Server Error", "server_error", 1),
+        (502, "Bad Gateway", "server_error", 1),
+        (503, "Service Unavailable", "server_error", 1),
+        (504, "Gateway Timeout", "server_error", 1),
+    ],
+)
+async def test_runtime_fallback_triggers_on_429_529_5xx_only_after_retries(
+    monkeypatch: pytest.MonkeyPatch,
+    status_code: int,
+    message: str,
+    expected_reason: str,
+    primary_attempts: int,
+) -> None:
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 2)
+
+    async def _fast_sleep(_delay: float, _signal: Any) -> None:
+        return None
+
+    monkeypatch.setattr("nekopower.runtime.model._sleep_cancellable", _fast_sleep)
+
+    primary_llm = ScriptedLLM([[_HttpError(status_code, message)] for _ in range(primary_attempts)])
+    fallback_llm = ScriptedLLM([[say("recovered via fallback"), finish()]])
+    fallback_infos: list[ModelFallbackInfo] = []
+
+    cfg = ModelConfig(
+        model="primary-model",
+        base_url="http://primary.test/v1",
+        api_key="sk-primary-secret",
+        fallback_model=ModelConfig(
+            model="fallback-model",
+            base_url="http://fallback.test/v1",
+            api_key="sk-fallback-secret",
+        ),
+    )
+
+    async def primary_factory() -> ScriptedLLM:
+        return primary_llm
+
+    async def fallback_factory() -> ScriptedLLM:
+        return fallback_llm
+
+    provider = LLMClientProvider(
+        cfg,
+        client_factory=primary_factory,
+        fallback_client_factory=fallback_factory,
+        on_model_fallback=fallback_infos.append,
+    )
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="primary-model",
+            system="SYSTEM",
+            messages=[UserMessage(content="hello")],
+            tools=[],
+        )
+    ]
+
+    done = [ev for ev in events if isinstance(ev, AssistantDoneEvent)]
+    assert len(done) == 1
+    assert done[0].message.text == "recovered via fallback"
+    assert done[0].message.model == "fallback-model"
+    assert len(primary_llm.requests) == primary_attempts
+    assert len(fallback_llm.requests) == 1
+    assert len(fallback_infos) == 1
+    info = fallback_infos[0]
+    assert info.from_model == "primary-model"
+    assert info.to_model == "fallback-model"
+    assert info.reason == expected_reason
+    assert info.status_code == status_code
+    assert info.window_shrunk is False
+    assert "sk-fallback-secret" not in repr(info)
+    assert "sk-primary-secret" not in repr(info)
+
+
+async def test_runtime_fallback_zero_calls_when_unset_or_primary_succeeds() -> None:
+    primary_llm = ScriptedLLM([[say("primary ok"), finish()]])
+    fallback_called = False
+
+    async def primary_factory() -> ScriptedLLM:
+        return primary_llm
+
+    async def fallback_factory() -> ScriptedLLM:
+        nonlocal fallback_called
+        fallback_called = True
+        return ScriptedLLM([])
+
+    cfg = ModelConfig(
+        model="primary-model",
+        fallback_model=ModelConfig(model="fallback-model", base_url="http://fb.test/v1"),
+    )
+    provider = LLMClientProvider(
+        cfg,
+        client_factory=primary_factory,
+        fallback_client_factory=fallback_factory,
+    )
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="primary-model",
+            system="SYSTEM",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+        )
+    ]
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "primary ok" for ev in events)
+    assert fallback_called is False
+    assert provider.last_fallback_info is None
+
+    # Without fallback_model configured, a 503 fails without any fallback hop.
+    failing_primary = ScriptedLLM([[_HttpError(503, "Service Unavailable")]])
+
+    async def failing_factory() -> ScriptedLLM:
+        return failing_primary
+
+    provider_no_fb = LLMClientProvider(ModelConfig(model="primary-model"), client_factory=failing_factory)
+    err_events = [
+        ev
+        async for ev in provider_no_fb.stream_response(
+            model="primary-model",
+            system="SYSTEM",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+        )
+    ]
+    assert any(isinstance(ev, AssistantErrorEvent) for ev in err_events)
+    assert len(failing_primary.requests) == 1
+
+
+@pytest.mark.parametrize(
+    ("exc", "raises_cls"),
+    [
+        (_HttpError(401, "Invalid API key"), None),
+        (_HttpError(403, "PermissionDeniedError"), None),
+        (_HttpError(402, "Payment required"), None),
+        (_HttpError(429, "You exceeded your current quota (insufficient_quota)"), None),
+        (_HttpError(400, "maximum context length is 8192 tokens"), ContextOverflowError),
+        (_HttpError(404, "Not found"), None),
+    ],
+)
+async def test_runtime_fallback_never_triggers_on_ineligible_errors(
+    exc: Exception, raises_cls: type[Exception] | None
+) -> None:
+    primary_llm = ScriptedLLM([[exc]])
+    fallback_llm = ScriptedLLM([[say("should never run"), finish()]])
+
+    async def primary_factory() -> ScriptedLLM:
+        return primary_llm
+
+    async def fallback_factory() -> ScriptedLLM:
+        return fallback_llm
+
+    provider = LLMClientProvider(
+        ModelConfig(
+            model="primary-model",
+            fallback_model=ModelConfig(model="fallback-model", base_url="http://fb.test/v1"),
+        ),
+        client_factory=primary_factory,
+        fallback_client_factory=fallback_factory,
+    )
+    if raises_cls is not None:
+        with pytest.raises(raises_cls):
+            _ = [
+                ev
+                async for ev in provider.stream_response(
+                    model="primary-model",
+                    system="SYSTEM",
+                    messages=[UserMessage(content="hi")],
+                    tools=[],
+                )
+            ]
+    else:
+        events = [
+            ev
+            async for ev in provider.stream_response(
+                model="primary-model",
+                system="SYSTEM",
+                messages=[UserMessage(content="hi")],
+                tools=[],
+            )
+        ]
+        assert any(isinstance(ev, AssistantErrorEvent) for ev in events)
+    assert len(fallback_llm.requests) == 0
+    assert provider.last_fallback_info is None
+
+
+async def test_runtime_fallback_never_triggers_after_output_and_is_single_hop() -> None:
+    # Case 1: Mid-stream error after visible output MUST NOT fall back.
+    primary_after_out = ScriptedLLM([[say("partial "), _HttpError(503, "dropped")]])
+    fallback_after_out = ScriptedLLM([[say("nope"), finish()]])
+
+    async def p1() -> ScriptedLLM:
+        return primary_after_out
+
+    async def f1() -> ScriptedLLM:
+        return fallback_after_out
+
+    provider1 = LLMClientProvider(
+        ModelConfig(
+            model="primary-model",
+            fallback_model=ModelConfig(model="fallback-model", base_url="http://fb.test/v1"),
+        ),
+        client_factory=p1,
+        fallback_client_factory=f1,
+    )
+    events1 = [
+        ev
+        async for ev in provider1.stream_response(
+            model="primary-model",
+            system="SYSTEM",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+        )
+    ]
+    assert any(isinstance(ev, AssistantErrorEvent) for ev in events1)
+    assert len(fallback_after_out.requests) == 0
+
+    # Case 2: Fallback also returns 503 -> single-hop only, no infinite loop!
+    primary_503 = ScriptedLLM([[_HttpError(503, "primary down")]])
+    fallback_503 = ScriptedLLM([[_HttpError(503, "fallback down")]])
+
+    async def p2() -> ScriptedLLM:
+        return primary_503
+
+    async def f2() -> ScriptedLLM:
+        return fallback_503
+
+    provider2 = LLMClientProvider(
+        ModelConfig(
+            model="primary-model",
+            fallback_model=ModelConfig(model="fallback-model", base_url="http://fb.test/v1"),
+        ),
+        client_factory=p2,
+        fallback_client_factory=f2,
+    )
+    events2 = [
+        ev
+        async for ev in provider2.stream_response(
+            model="primary-model",
+            system="SYSTEM",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+        )
+    ]
+    assert any(isinstance(ev, AssistantErrorEvent) for ev in events2)
+    assert len(primary_503.requests) == 1
+    assert len(fallback_503.requests) == 1
+
+
+async def test_runtime_fallback_window_shrink_guard_standalone() -> None:
+    # 1. Tight smaller window: safely clamps max_completion_tokens and succeeds.
+    primary_tight = ScriptedLLM([[_HttpError(503, "unavailable")]])
+    fallback_tight = ScriptedLLM([[say("ok in smaller window"), finish()]])
+    infos_tight: list[ModelFallbackInfo] = []
+
+    async def p_tight() -> ScriptedLLM:
+        return primary_tight
+
+    async def f_tight() -> ScriptedLLM:
+        return fallback_tight
+
+    # ~3200 tokens of text exceeds 4096 * 0.70 (2867) while leaving ~640 tokens of room.
+    medium_text = ("alpha beta gamma delta epsilon " * 520).strip()
+    provider_tight = LLMClientProvider(
+        ModelConfig(
+            model="big-primary",
+            context_window=64_000,
+            max_output_tokens=8_192,
+            fallback_model=ModelConfig(
+                model="small-fallback",
+                base_url="http://fb.test/v1",
+                context_window=4_096,
+                max_output_tokens=4_096,
+            ),
+        ),
+        client_factory=p_tight,
+        fallback_client_factory=f_tight,
+        on_model_fallback=infos_tight.append,
+    )
+    events = [
+        ev
+        async for ev in provider_tight.stream_response(
+            model="big-primary",
+            system="SYSTEM",
+            messages=[UserMessage(content=medium_text)],
+            tools=[],
+        )
+    ]
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "ok in smaller window" for ev in events)
+    assert len(fallback_tight.requests) == 1
+    sent_max = fallback_tight.overrides[0].get("max_completion_tokens")
+    assert sent_max is not None and 256 <= sent_max <= 1024
+    assert len(infos_tight) == 1 and infos_tight[0].window_shrunk is True
+    assert infos_tight[0].adjusted_max_tokens == sent_max
+
+    # 2. Severely oversized prompt for smaller fallback window: refuses cleanly without calling fallback.
+    primary_huge = ScriptedLLM([[_HttpError(503, "unavailable")]])
+    fallback_huge = ScriptedLLM([[say("must not be called"), finish()]])
+    infos_huge: list[ModelFallbackInfo] = []
+
+    async def p_huge() -> ScriptedLLM:
+        return primary_huge
+
+    async def f_huge() -> ScriptedLLM:
+        return fallback_huge
+
+    huge_text = ("lorem ipsum dolor sit amet consectetur adipiscing elit " * 1_500).strip()
+    provider_huge = LLMClientProvider(
+        ModelConfig(
+            model="big-primary",
+            context_window=128_000,
+            fallback_model=ModelConfig(
+                model="tiny-fallback",
+                base_url="http://fb.test/v1",
+                context_window=4_096,
+                max_output_tokens=1_024,
+            ),
+        ),
+        client_factory=p_huge,
+        fallback_client_factory=f_huge,
+        on_model_fallback=infos_huge.append,
+    )
+    with pytest.raises(ContextOverflowError, match="tiny-fallback"):
+        _ = [
+            ev
+            async for ev in provider_huge.stream_response(
+                model="big-primary",
+                system="SYSTEM",
+                messages=[UserMessage(content=huge_text)],
+                tools=[],
+            )
+        ]
+    assert len(fallback_huge.requests) == 0
+    assert len(infos_huge) == 1
+    assert infos_huge[0].window_shrunk is True
+    assert infos_huge[0].adjusted_max_tokens is None
+
+
+async def test_session_fallback_compacts_smaller_window_emits_event_and_protects_primary(
+    tmp_path: Path,
+) -> None:
+    # Seed a session with a 64k primary and 12k fallback; build enough history to exceed 12k * 0.70 (8400).
+    primary_cfg = ModelConfig(
+        model="big-primary",
+        base_url="http://primary.test/v1",
+        api_key="sk-primary-secret-111",
+        context_window=64_000,
+        max_output_tokens=8_192,
+        fallback_model=ModelConfig(
+            model="small-fallback",
+            base_url="http://fallback.test/v1",
+            api_key="sk-fallback-secret-999",
+            context_window=12_000,
+            max_output_tokens=2_048,
+        ),
+    )
+    spec = make_spec(tmp_path, model=primary_cfg)
+    big_chunk = ("word " * 1_600).strip()
+    # Two completed turns build > 9,000 tokens of history (under primary 64k, above fallback 12k * 0.70).
+    primary_llm = ScriptedLLM(
+        [
+            [say(big_chunk), finish(), usage(5_500, 1_600)],
+            [say(big_chunk), finish(), usage(8_000, 1_600)],
+            [_HttpError(503, "Service Unavailable")],
+        ]
+    )
+    # Fallback handles the compaction summary (use_fallback=True) AND the actual fallback reply.
+    fallback_llm = ScriptedLLM(
+        [
+            [say("<summary>Earlier turns discussed words.</summary>"), finish()],
+            [say("Fallback answered safely."), finish()],
+        ]
+    )
+    recorder = Recorder()
+
+    async def p_factory() -> ScriptedLLM:
+        return primary_llm
+
+    async def f_factory() -> ScriptedLLM:
+        return fallback_llm
+
+    provider = LLMClientProvider(
+        spec.model,
+        client_factory=p_factory,
+        fallback_client_factory=f_factory,
+    )
+    session = await TaskAgentSession.open(spec, NoHost(), recorder, model=provider)
+    try:
+        session.prompt("First prompt: " + big_chunk)
+        ended1 = await recorder.wait_ended()
+        assert ended1["reason"] == "completed"
+
+        mark2 = len(recorder.events)
+        session.prompt("Second prompt: " + big_chunk)
+        ended2 = await recorder.wait_ended(start=mark2)
+        assert ended2["reason"] == "completed"
+
+        mark3 = len(recorder.events)
+        session.prompt("Third prompt: brief question")
+        ended3 = await recorder.wait_ended(start=mark3)
+        assert ended3["reason"] == "completed"
+        assert ended3["text"] == "Fallback answered safely."
+
+        fb_events = recorder.of("model_fallback")
+        assert len(fb_events) == 1
+        fb_ev = fb_events[0]
+        assert fb_ev["from_model"] == "big-primary"
+        assert fb_ev["to_model"] == "small-fallback"
+        assert fb_ev["reason"] == "server_error"
+        assert fb_ev["status_code"] == 503
+        assert fb_ev["window_shrunk"] is True
+        assert fb_ev["compacted"] is True
+        assert fb_ev["adjusted_max_tokens"] is not None
+        assert fb_ev["adjusted_max_tokens"] <= 2_048
+
+        # No secret leaked anywhere in emitted events.
+        serialized = json.dumps(recorder.events)
+        assert "sk-primary-secret-111" not in serialized
+        assert "sk-fallback-secret-999" not in serialized
+
+        # Primary was NOT called for fallback compaction; fallback handled summary + answer.
+        assert len(primary_llm.requests) == 3
+        assert len(fallback_llm.requests) == 2
+        # Final fallback request carries the ephemeral window-shrink notice.
+        final_user_texts = [
+            m.get("content", "")
+            for m in fallback_llm.requests[-1]
+            if m.get("role") == "user" and isinstance(m.get("content"), str)
+        ]
+        assert any("small-fallback" in text and "12,000" in text for text in final_user_texts)
+
+        # Primary's learned window was NEVER shrunk and no ModelCapabilityEvent was emitted.
+        assert session._window == 64_000
+        assert recorder.of("model_capability") == []
+    finally:
+        await session.close()
+
+
+async def test_session_fallback_overflow_does_not_learn_primary_window_or_loop(tmp_path: Path) -> None:
+    # (a) Pre-flight window guard refuses cleanly when fixed prompt exceeds tiny fallback window.
+    tiny_cfg = ModelConfig(
+        model="big-primary",
+        base_url="http://primary.test/v1",
+        api_key="sk-primary",
+        context_window=64_000,
+        fallback_model=ModelConfig(
+            model="tiny-fallback",
+            base_url="http://fallback.test/v1",
+            api_key="sk-fallback",
+            context_window=4_096,
+            max_output_tokens=1_024,
+        ),
+    )
+    spec_a = make_spec(tmp_path, session_id="s-preflight", model=tiny_cfg)
+    primary_a = ScriptedLLM([[_HttpError(503, "Service Unavailable")]])
+    fallback_a = ScriptedLLM([[say("must not be called"), finish()]])
+    rec_a = Recorder()
+
+    async def pa() -> ScriptedLLM:
+        return primary_a
+
+    async def fa() -> ScriptedLLM:
+        return fallback_a
+
+    session_a = await TaskAgentSession.open(
+        spec_a,
+        NoHost(),
+        rec_a,
+        model=LLMClientProvider(spec_a.model, client_factory=pa, fallback_client_factory=fa),
+    )
+    try:
+        session_a.prompt("hello")
+        ended_a = await rec_a.wait_ended()
+        assert ended_a["reason"] == "error"
+        assert len(primary_a.requests) == 1
+        assert len(fallback_a.requests) == 0
+        assert session_a._window == 64_000
+        assert rec_a.of("model_capability") == []
+    finally:
+        await session_a.close()
+
+    # (b) Provider-reported ContextOverflowError on fallback never mutates primary window or loops.
+    mid_cfg = ModelConfig(
+        model="big-primary",
+        base_url="http://primary.test/v1",
+        api_key="sk-primary",
+        context_window=64_000,
+        fallback_model=ModelConfig(
+            model="mid-fallback",
+            base_url="http://fallback.test/v1",
+            api_key="sk-fallback",
+            context_window=16_000,
+            max_output_tokens=2_048,
+        ),
+    )
+    spec_b = make_spec(tmp_path, session_id="s-provider-overflow", model=mid_cfg)
+    primary_b = ScriptedLLM([[_HttpError(503, "Service Unavailable")]])
+    fallback_b = ScriptedLLM([[_HttpError(400, "maximum context length is 8192 tokens")]])
+    rec_b = Recorder()
+
+    async def pb() -> ScriptedLLM:
+        return primary_b
+
+    async def fb() -> ScriptedLLM:
+        return fallback_b
+
+    session_b = await TaskAgentSession.open(
+        spec_b,
+        NoHost(),
+        rec_b,
+        model=LLMClientProvider(spec_b.model, client_factory=pb, fallback_client_factory=fb),
+    )
+    try:
+        session_b.prompt("hello")
+        ended_b = await rec_b.wait_ended()
+        assert ended_b["reason"] == "error"
+        assert len(primary_b.requests) == 1
+        assert len(fallback_b.requests) == 1
+        assert session_b._window == 64_000
+        assert rec_b.of("model_capability") == []
+    finally:
+        await session_b.close()
+
+
+async def test_fallback_image_refusal_does_not_disable_primary_vision() -> None:
+    primary_llm = ScriptedLLM([[_HttpError(503, "unavailable")]])
+    fallback_llm = ScriptedLLM(
+        [
+            [_HttpError(400, "This model does not support image inputs")],
+            [say("fallback text only ok"), finish()],
+        ]
+    )
+    refused_calls: list[tuple[str, bool]] = []
+
+    async def p_factory() -> ScriptedLLM:
+        return primary_llm
+
+    async def f_factory() -> ScriptedLLM:
+        return fallback_llm
+
+    provider = LLMClientProvider(
+        ModelConfig(
+            model="vision-primary",
+            supports_images=True,
+            fallback_model=ModelConfig(
+                model="text-only-fallback",
+                base_url="http://fb.test/v1",
+                supports_images=True,
+            ),
+        ),
+        client_factory=p_factory,
+        fallback_client_factory=f_factory,
+        on_images_refused=lambda said, about: refused_calls.append((said, about)),
+    )
+    msg = UserMessage(content=[ImageContent(data="AAAA", mime_type="image/png")])
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="vision-primary",
+            system="SYSTEM",
+            messages=[msg],
+            tools=[],
+        )
+    ]
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "fallback text only ok" for ev in events)
+    assert provider.supports_images is True
+    assert refused_calls == []
+
+
+# ---------------------------------------------------------------------------
+# Part 2 (CODEX-11): Streaming Pre-Dispatch for Pure Read-Only Tools
+# ---------------------------------------------------------------------------
+
+
+def test_stream_pre_dispatch_flag_default_and_builtin_allowlist(tmp_path: Path) -> None:
+    async def noop(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        return AgentToolResult(content="ok")
+
+    default_tool = AgentTool(
+        name="custom", label="custom", description="", parameters={"type": "object"}, execute_fn=noop
+    )
+    assert default_tool.stream_pre_dispatch is False
+
+    async def _noop_cb(_s: str, _p: dict[str, Any]) -> dict[str, Any]:
+        return {}
+
+    ctx = ToolContext(
+        session_id="s1",
+        workdir=tmp_path,
+        spill=SpillStore(tmp_path / "outputs"),
+        host=HostCallbacks(
+            ask_user=_noop_cb,
+            web_search=_noop_cb,
+            subagent_start=_noop_cb,
+            subagent_list=_noop_cb,
+            subagent_send=_noop_cb,
+            subagent_interrupt=_noop_cb,
+        ),
+        limits=protocol.RuntimeLimits(),
+        supports_images=True,
+        platform="linux",
+        inbox=None,  # type: ignore[arg-type]
+        jobs=JobRegistry(lambda _j: None),
+        todos=TodoState(),
+        goals=None,  # type: ignore[arg-type]
+        emit_report=lambda _p: None,
+        top_level=False,
+        session_dir=tmp_path / "sess",
+        plan=PlanState(tmp_path / "sess" / "plan.md"),
+    )
+    tools = build_tools(ctx)
+    by_name = {tool.name: tool for tool in tools}
+    pre_dispatch_enabled = {name for name, tool in by_name.items() if tool.stream_pre_dispatch}
+    assert pre_dispatch_enabled == {"read", "glob", "grep", "read_image"}
+    assert pre_dispatch_enabled == STREAM_PRE_DISPATCH_TOOLS
+    for forbidden in ("write", "edit", "bash", "web_fetch", "web_search", "todo_write", "subagent"):
+        assert forbidden in by_name
+        assert by_name[forbidden].stream_pre_dispatch is False
+
+
+def test_response_builder_emits_tool_call_end_during_streaming_on_next_slot() -> None:
+    builder = _ResponseBuilder("fake-model", "openai-compatible")
+    ev1 = builder.feed(call("read", {"file_path": "a.txt"}, "c1", index=0))
+    # First tool hasn't been closed yet while only slot 0 arrived without finish_reason.
+    assert not any(isinstance(e, ToolCallEndEvent) for e in ev1)
+
+    # Opening slot 1 immediately closes slot 0 and emits ToolCallEndEvent for c1 mid-stream!
+    ev2 = builder.feed(call("read", {"file_path": "b.txt"}, "c2", index=1))
+    ends2 = [e for e in ev2 if isinstance(e, ToolCallEndEvent)]
+    assert len(ends2) == 1
+    assert ends2[0].tool_call.id == "c1"
+    assert ends2[0].tool_call.arguments == {"file_path": "a.txt"}
+
+    # Non-length finish_reason closes remaining slot 1 before finish().
+    ev3 = builder.feed(finish("tool_calls"))
+    ends3 = [e for e in ev3 if isinstance(e, ToolCallEndEvent)]
+    assert len(ends3) == 1
+    assert ends3[0].tool_call.id == "c2"
+
+    # finish() does not duplicate already-emitted ToolCallEndEvent entries.
+    final_events = builder.finish()
+    assert not any(isinstance(e, ToolCallEndEvent) for e in final_events)
+    done = [e for e in final_events if isinstance(e, AssistantDoneEvent)][0]
+    assert [tc.id for tc in done.message.tool_calls] == ["c1", "c2"]
+
+
+class _GatedStreamProvider:
+    """Async provider whose scripted stream steps can include awaitable gates."""
+
+    def __init__(self, turns: list[list[Any]]) -> None:
+        self._turns = list(turns)
+
+    async def stream_response(
+        self,
+        *,
+        model: str,
+        system: str,
+        messages: list[AgentMessage],
+        tools: list[AgentTool],
+        signal: Any = None,
+        session_id: str | None = None,
+    ) -> AsyncIterator[AssistantMessageEvent]:
+        del model, system, messages, tools, signal, session_id
+        steps = self._turns.pop(0) if self._turns else [assistant_start(), assistant_done(AssistantMessage(content="done"))]
+        for step in steps:
+            if callable(step):
+                await step()
+            else:
+                yield step
+
+
+def _pre_tool(name: str, execute_fn: Any, *, parallel: bool = True, stream_pre_dispatch: bool = True) -> AgentTool:
+    return AgentTool(
+        name=name,
+        label=name,
+        description=f"Run {name}.",
+        parameters={"type": "object"},
+        execute_fn=execute_fn,
+        execution_mode="parallel" if parallel else "sequential",
+        stream_pre_dispatch=stream_pre_dispatch,
+    )
+
+
+async def test_loop_pre_dispatches_read_only_tools_during_streaming_and_preserves_order() -> None:
+    c1 = ToolCall(id="c1", name="read", arguments={"file_path": "slow.txt"})
+    c2 = ToolCall(id="c2", name="read", arguments={"file_path": "fast.txt"})
+    c1_started_during_stream = asyncio.Event()
+    c2_finished_during_stream = asyncio.Event()
+    release_c1 = asyncio.Event()
+    done_emitted = False
+    after_order: list[tuple[str, bool]] = []
+
+    async def read_fn(
+        tool_call_id: str,
+        arguments: Mapping[str, JSONValue],
+        signal: Any = None,
+        on_update: Any = None,
+    ) -> AgentToolResult:
+        del arguments, signal
+        on_update(AgentToolResult(content=f"progress:{tool_call_id}"))
+        if tool_call_id == "c1":
+            assert done_emitted is False
+            c1_started_during_stream.set()
+            await asyncio.wait_for(release_c1.wait(), 5)
+            return AgentToolResult(content="result-c1")
+        # c2 finishes BEFORE c1 and BEFORE AssistantDoneEvent!
+        assert done_emitted is False
+        c2_finished_during_stream.set()
+        return AgentToolResult(content="result-c2")
+
+    async def gate_wait_c1_and_c2() -> None:
+        # Both c1 (started) and c2 (finished!) MUST run while the stream is still paused before AssistantDoneEvent.
+        await asyncio.wait_for(c1_started_during_stream.wait(), 5)
+        await asyncio.wait_for(c2_finished_during_stream.wait(), 5)
+
+    async def mark_done() -> None:
+        nonlocal done_emitted
+        done_emitted = True
+        release_c1.set()
+
+    async def after_hook(call: ToolCall, result: AgentToolResult, is_error: bool) -> tuple[AgentToolResult, bool]:
+        # after_tool_call MUST ONLY run after AssistantDoneEvent, and in exact original call order.
+        assert done_emitted is True
+        after_order.append((call.id, is_error))
+        return result, is_error
+
+    provider = _GatedStreamProvider(
+        [
+            [
+                assistant_start(),
+                tool_call_end(c1),
+                tool_call_end(c2),
+                gate_wait_c1_and_c2,
+                mark_done,
+                assistant_done(AssistantMessage(content=[c1, c2])),
+            ],
+            [assistant_start(), assistant_done(AssistantMessage(content="All done"))],
+        ]
+    )
+    started_ids: set[str] = set()
+    messages: list[AgentMessage] = []
+    events = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider,  # type: ignore[arg-type]
+            model="fake",
+            system="",
+            messages=messages,
+            tools=[_pre_tool("read", read_fn)],
+            prompts=[UserMessage(content="go")],
+            after_tool_call=after_hook,
+            started_tool_call_ids=started_ids,
+            can_pre_dispatch=lambda _c: True,
+        )
+    ]
+
+    assert started_ids == {"c1", "c2"}
+    assert after_order == [("c1", False), ("c2", False)]
+
+    # ToolExecutionStart/Update/End and ToolResultMessage must emit in exact original call order [c1, c2].
+    trace: list[str] = []
+    for ev in events:
+        if isinstance(ev, ToolExecutionStartEvent):
+            trace.append(f"start:{ev.tool_call_id}")
+        elif isinstance(ev, ToolExecutionUpdateEvent):
+            trace.append(f"update:{ev.tool_call_id}:{ev.partial_result.text}")
+        elif isinstance(ev, ToolExecutionEndEvent):
+            trace.append(f"end:{ev.tool_call_id}:{ev.result.text}")
+        elif isinstance(ev, MessageEndEvent) and isinstance(ev.message, ToolResultMessage):
+            trace.append(f"msg:{ev.message.tool_call_id}")
+    assert trace == [
+        "start:c1",
+        "update:c1:progress:c1",
+        "end:c1:result-c1",
+        "msg:c1",
+        "start:c2",
+        "update:c2:progress:c2",
+        "end:c2:result-c2",
+        "msg:c2",
+    ]
+
+
+async def test_loop_pre_dispatch_closes_barrier_on_non_eligible_call() -> None:
+    # 1. Mutating write closes barrier so subsequent read cannot overtake write.
+    r1 = ToolCall(id="r1", name="read", arguments={"file_path": "a.txt"})
+    w1 = ToolCall(id="w1", name="write", arguments={"file_path": "a.txt", "content": "new"})
+    r2 = ToolCall(id="r2", name="read", arguments={"file_path": "a.txt"})
+    r1_started = asyncio.Event()
+    log: list[str] = []
+
+    async def read_fn(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        log.append(f"read:{tool_call_id}")
+        if tool_call_id == "r1":
+            r1_started.set()
+        return AgentToolResult(content=tool_call_id)
+
+    async def write_fn(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        log.append(f"write:{tool_call_id}")
+        return AgentToolResult(content=tool_call_id)
+
+    async def check_barrier_mid_stream() -> None:
+        await asyncio.wait_for(r1_started.wait(), 5)
+        await asyncio.sleep(0.02)
+        # r1 pre-dispatched, but neither w1 nor r2 may have started yet!
+        assert log == ["read:r1"]
+
+    provider1 = _GatedStreamProvider(
+        [
+            [
+                assistant_start(),
+                tool_call_end(r1),
+                tool_call_end(w1),
+                tool_call_end(r2),
+                check_barrier_mid_stream,
+                assistant_done(AssistantMessage(content=[r1, w1, r2])),
+            ],
+            [assistant_start(), assistant_done(AssistantMessage(content="done"))],
+        ]
+    )
+    _ = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider1,  # type: ignore[arg-type]
+            model="fake",
+            system="",
+            messages=[],
+            tools=[
+                _pre_tool("read", read_fn, parallel=True, stream_pre_dispatch=True),
+                _pre_tool("write", write_fn, parallel=False, stream_pre_dispatch=False),
+            ],
+            prompts=[UserMessage(content="go")],
+            can_pre_dispatch=lambda c: c.name == "read",
+        )
+    ]
+    assert log == ["read:r1", "write:w1", "read:r2"]
+
+    # 2. can_pre_dispatch returning False (e.g. outside-workdir read) closes barrier for subsequent reads.
+    ok1 = ToolCall(id="ok1", name="read", arguments={"file_path": "in.txt"})
+    outside = ToolCall(id="out", name="read", arguments={"file_path": "/etc/passwd"})
+    ok2 = ToolCall(id="ok2", name="read", arguments={"file_path": "in2.txt"})
+    ok1_started = asyncio.Event()
+    seen_during_stream: list[str] = []
+
+    async def read_fn2(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        seen_during_stream.append(tool_call_id)
+        if tool_call_id == "ok1":
+            ok1_started.set()
+        return AgentToolResult(content=tool_call_id)
+
+    async def check_predicate_barrier() -> None:
+        await asyncio.wait_for(ok1_started.wait(), 5)
+        await asyncio.sleep(0.02)
+        assert seen_during_stream == ["ok1"]
+
+    provider2 = _GatedStreamProvider(
+        [
+            [
+                assistant_start(),
+                tool_call_end(ok1),
+                tool_call_end(outside),
+                tool_call_end(ok2),
+                check_predicate_barrier,
+                assistant_done(AssistantMessage(content=[ok1, outside, ok2])),
+            ],
+            [assistant_start(), assistant_done(AssistantMessage(content="done"))],
+        ]
+    )
+    _ = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider2,  # type: ignore[arg-type]
+            model="fake",
+            system="",
+            messages=[],
+            tools=[_pre_tool("read", read_fn2)],
+            prompts=[UserMessage(content="go")],
+            can_pre_dispatch=lambda c: not str(c.arguments.get("file_path", "")).startswith("/"),
+        )
+    ]
+    assert set(seen_during_stream) == {"ok1", "out", "ok2"}
+
+
+async def test_loop_pre_dispatch_enforces_shared_max_parallel_semaphore() -> None:
+    active = 0
+    peak = 0
+
+    async def read_fn(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        nonlocal active, peak
+        active += 1
+        peak = max(peak, active)
+        await asyncio.sleep(0.02)
+        active -= 1
+        return AgentToolResult(content=tool_call_id)
+
+    calls = [ToolCall(id=f"c{i}", name="read", arguments={"i": i}) for i in range(15)]
+    provider = _GatedStreamProvider(
+        [
+            [
+                assistant_start(),
+                *(tool_call_end(c) for c in calls),
+                assistant_done(AssistantMessage(content=list(calls))),
+            ],
+            [assistant_start(), assistant_done(AssistantMessage(content="done"))],
+        ]
+    )
+    messages: list[AgentMessage] = []
+    _ = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider,  # type: ignore[arg-type]
+            model="fake",
+            system="",
+            messages=messages,
+            tools=[_pre_tool("read", read_fn)],
+            prompts=[UserMessage(content="go")],
+            can_pre_dispatch=lambda _c: True,
+        )
+    ]
+    assert peak == MAX_PARALLEL_TOOL_CALLS
+    result_ids = [m.tool_call_id for m in messages if isinstance(m, ToolResultMessage)]
+    assert result_ids == [c.id for c in calls]
+
+
+async def test_loop_pre_dispatch_cancels_inflight_tasks_on_stream_error_abort_and_close() -> None:
+    # (a) Stream errors with AssistantErrorEvent before AssistantDoneEvent.
+    started_a = asyncio.Event()
+    cancelled_a = asyncio.Event()
+    after_called = False
+
+    async def hang_a(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        started_a.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled_a.set()
+            raise
+        return AgentToolResult(content="never")
+
+    async def after_a(call: ToolCall, result: AgentToolResult, is_error: bool) -> tuple[AgentToolResult, bool]:
+        nonlocal after_called
+        after_called = True
+        return result, is_error
+
+    c1 = ToolCall(id="c1", name="read", arguments={"file_path": "a.txt"})
+    provider_err = _GatedStreamProvider(
+        [
+            [
+                assistant_start(),
+                tool_call_end(c1),
+                lambda: asyncio.wait_for(started_a.wait(), 5),
+                assistant_error("boom"),
+            ]
+        ]
+    )
+    started_ids_a: set[str] = set()
+    events_a = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider_err,  # type: ignore[arg-type]
+            model="fake",
+            system="",
+            messages=[],
+            tools=[_pre_tool("read", hang_a)],
+            prompts=[UserMessage(content="go")],
+            after_tool_call=after_a,
+            started_tool_call_ids=started_ids_a,
+            can_pre_dispatch=lambda _c: True,
+        )
+    ]
+    await asyncio.wait_for(cancelled_a.wait(), 5)
+    assert after_called is False
+    assert started_ids_a == set()
+    assert not any(isinstance(ev, (ToolExecutionStartEvent, ToolExecutionEndEvent)) for ev in events_a)
+
+    # (b) Stream aborts via cancellation token before AssistantDoneEvent.
+    started_b = asyncio.Event()
+    cancelled_b = asyncio.Event()
+    token = SimpleCancellationToken()
+
+    async def hang_b(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        started_b.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled_b.set()
+            raise
+        return AgentToolResult(content="never")
+
+    async def trigger_abort() -> None:
+        await asyncio.wait_for(started_b.wait(), 5)
+        token.cancel()
+
+    provider_abort = _GatedStreamProvider(
+        [
+            [
+                assistant_start(),
+                tool_call_end(c1),
+                trigger_abort,
+                AssistantErrorEvent(
+                    reason="aborted",
+                    error=AssistantMessage(content=[], stop_reason="aborted", error_message="aborted"),
+                ),
+            ]
+        ]
+    )
+    _ = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider_abort,  # type: ignore[arg-type]
+            model="fake",
+            system="",
+            messages=[],
+            tools=[_pre_tool("read", hang_b)],
+            prompts=[UserMessage(content="go")],
+            signal=token,
+            can_pre_dispatch=lambda _c: True,
+        )
+    ]
+    await asyncio.wait_for(cancelled_b.wait(), 5)
+
+    # (c) Consumer closes the async generator mid-stream before AssistantDoneEvent.
+    started_c = asyncio.Event()
+    cancelled_c = asyncio.Event()
+
+    async def hang_c(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        started_c.set()
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            cancelled_c.set()
+            raise
+        return AgentToolResult(content="never")
+
+    provider_close = _GatedStreamProvider(
+        [
+            [
+                assistant_start(),
+                tool_call_end(c1),
+                lambda: asyncio.Event().wait(),
+            ]
+        ]
+    )
+    stream = run_agent_loop(
+        provider=provider_close,  # type: ignore[arg-type]
+        model="fake",
+        system="",
+        messages=[],
+        tools=[_pre_tool("read", hang_c)],
+        prompts=[UserMessage(content="go")],
+        can_pre_dispatch=lambda _c: True,
+    )
+    async for ev in stream:
+        if getattr(ev, "assistant_message_event", None) is not None and isinstance(
+            ev.assistant_message_event, ToolCallEndEvent
+        ):
+            await asyncio.wait_for(started_c.wait(), 5)
+            break
+    await stream.aclose()
+    await asyncio.wait_for(cancelled_c.wait(), 5)
+
+
+async def test_loop_pre_dispatch_respects_before_tool_call_blocking_fail_closed_and_errors() -> None:
+    # 1. before_tool_call returning blocked=True prevents tool execution and sets is_error=True.
+    executed = False
+
+    async def read_fn(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        nonlocal executed
+        executed = True
+        return AgentToolResult(content="should not run")
+
+    async def block_hook(call: ToolCall) -> tuple[bool, str | None]:
+        return True, f"denied:{call.id}"
+
+    c1 = ToolCall(id="c1", name="read", arguments={"file_path": "a.txt"})
+    provider = _GatedStreamProvider(
+        [
+            [assistant_start(), tool_call_end(c1), assistant_done(AssistantMessage(content=[c1]))],
+            [assistant_start(), assistant_done(AssistantMessage(content="done"))],
+        ]
+    )
+    started_ids: set[str] = set()
+    messages: list[AgentMessage] = []
+    _ = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider,  # type: ignore[arg-type]
+            model="fake",
+            system="",
+            messages=messages,
+            tools=[_pre_tool("read", read_fn)],
+            prompts=[UserMessage(content="go")],
+            before_tool_call=block_hook,
+            started_tool_call_ids=started_ids,
+            can_pre_dispatch=lambda _c: True,
+        )
+    ]
+    assert executed is False
+    assert started_ids == set()
+    tool_msgs = [m for m in messages if isinstance(m, ToolResultMessage)]
+    assert len(tool_msgs) == 1
+    assert tool_msgs[0].is_error is True
+    assert "denied:c1" in tool_msgs[0].text
+
+    # 2. If before_tool_call is present and can_pre_dispatch is None -> fail closed (no pre-dispatch).
+    ran_before_done = False
+    done_flag = False
+
+    async def read_fn2(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        nonlocal ran_before_done
+        if not done_flag:
+            ran_before_done = True
+        return AgentToolResult(content="ok")
+
+    async def allow_hook(_call: ToolCall) -> tuple[bool, str | None]:
+        return False, None
+
+    async def set_done() -> None:
+        nonlocal done_flag
+        await asyncio.sleep(0.02)
+        done_flag = True
+
+    provider2 = _GatedStreamProvider(
+        [
+            [assistant_start(), tool_call_end(c1), set_done, assistant_done(AssistantMessage(content=[c1]))],
+            [assistant_start(), assistant_done(AssistantMessage(content="done"))],
+        ]
+    )
+    _ = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider2,  # type: ignore[arg-type]
+            model="fake",
+            system="",
+            messages=[],
+            tools=[_pre_tool("read", read_fn2)],
+            prompts=[UserMessage(content="go")],
+            before_tool_call=allow_hook,
+            can_pre_dispatch=None,
+        )
+    ]
+    assert ran_before_done is False
+
+    # 3. Failing before_tool_call in a pre-dispatched sibling propagates and cancels other tasks cleanly.
+    sibling_cancelled = asyncio.Event()
+
+    async def hang_sibling(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        try:
+            await asyncio.Event().wait()
+        except asyncio.CancelledError:
+            sibling_cancelled.set()
+            raise
+        return AgentToolResult(content="never")
+
+    async def exploding_hook(call: ToolCall) -> tuple[bool, str | None]:
+        if call.id == "bad":
+            await asyncio.sleep(0.01)
+            raise RuntimeError("pre-dispatch hook exploded")
+        return False, None
+
+    ok_call = ToolCall(id="ok", name="read", arguments={"file_path": "a.txt"})
+    bad_call = ToolCall(id="bad", name="read", arguments={"file_path": "b.txt"})
+    provider3 = _GatedStreamProvider(
+        [
+            [
+                assistant_start(),
+                tool_call_end(ok_call),
+                tool_call_end(bad_call),
+                assistant_done(AssistantMessage(content=[ok_call, bad_call])),
+            ]
+        ]
+    )
+    with pytest.raises(RuntimeError, match="pre-dispatch hook exploded"):
+        _ = [
+            ev
+            async for ev in run_agent_loop(
+                provider=provider3,  # type: ignore[arg-type]
+                model="fake",
+                system="",
+                messages=[],
+                tools=[_pre_tool("read", hang_sibling)],
+                prompts=[UserMessage(content="go")],
+                before_tool_call=exploding_hook,
+                can_pre_dispatch=lambda _c: True,
+            )
+        ]
+    await asyncio.wait_for(sibling_cancelled.wait(), 5)
+
+
+async def test_session_can_pre_dispatch_pure_zero_io_predicate(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = make_spec(tmp_path, model=ModelConfig(model="fake-model", supports_images=True))
+    session, _events = await open_session(spec, ScriptedLLM([]))
+    try:
+        # Prove zero filesystem syscalls inside _can_pre_dispatch!
+        def _forbid_io(*_args: Any, **_kwargs: Any) -> Any:
+            raise AssertionError("filesystem IO is forbidden inside _can_pre_dispatch")
+
+        with monkeypatch.context() as mp:
+            mp.setattr(os.path, "realpath", _forbid_io)
+            mp.setattr(os, "stat", _forbid_io)
+            mp.setattr(Path, "exists", _forbid_io)
+
+            # Allowed: read, glob, grep, read_image strictly inside workdir or spill outputs, and plan.md.
+            assert session._can_pre_dispatch(ToolCall(id="1", name="read", arguments={"file_path": "src/app.py"})) is True
+            assert session._can_pre_dispatch(ToolCall(id="2", name="read", arguments={"path": "notes.txt"})) is True
+            assert session._can_pre_dispatch(ToolCall(id="3", name="glob", arguments={"pattern": "*.py"})) is True
+            assert session._can_pre_dispatch(ToolCall(id="4", name="grep", arguments={"pattern": "def ", "path": "src"})) is True
+            assert session._can_pre_dispatch(ToolCall(id="5", name="read_image", arguments={"file_path": "img.png"})) is True
+            spill_file = str(Path(spec.session_dir) / "outputs" / "dump.txt")
+            assert session._can_pre_dispatch(ToolCall(id="6", name="read", arguments={"file_path": spill_file})) is True
+            assert session._can_pre_dispatch(ToolCall(id="7", name="read", arguments={"file_path": str(session.plan.plan_path)})) is True
+
+            # Rejected: outside workdir, traversal, home expansion, UNC/device, NUL, sensitive paths, invalid args, non-read tools.
+            outside = str(tmp_path.parent / "secret.txt")
+            assert session._can_pre_dispatch(ToolCall(id="r1", name="read", arguments={"file_path": outside})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r2", name="read", arguments={"file_path": "../escape.txt"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r3", name="read", arguments={"file_path": "~/.ssh/id_rsa"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r4", name="read", arguments={"file_path": "\\\\server\\share\\x"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r5", name="read", arguments={"file_path": "//server/share/x"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r6", name="read", arguments={"file_path": "a\x00b"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r7", name="read", arguments={"file_path": ".git/config"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r8", name="read", arguments={"file_path": ".env"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r9", name="read", arguments={"file_path": "sub/.env.local"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r10", name="read", arguments={"file_path": ".ssh/config"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r11", name="read", arguments={INVALID_ARGUMENTS_KEY: "{"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r12", name="glob", arguments={"pattern": ""})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r13", name="write", arguments={"file_path": "a.txt", "content": "x"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r14", name="edit", arguments={"file_path": "a.txt"})) is False
+            assert session._can_pre_dispatch(ToolCall(id="r15", name="web_fetch", arguments={"url": "https://example.com"})) is False
+    finally:
+        await session.close()
+
+    # When host has decide_permission (or execution_action), non-plan reads return False so
+    # streaming pre-dispatch can NEVER trigger a spurious permission dialog or audit entry.
+    async def _never_prompt(_sid: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        raise AssertionError("permission prompt must never fire during streaming pre-dispatch")
+
+    spec_host = make_spec(tmp_path, session_id="s-host")
+    session_host, _ = await open_session(
+        spec_host,
+        ScriptedLLM([]),
+        host=HostCallbacks(decide_permission=_never_prompt),
+    )
+    try:
+        assert session_host._can_pre_dispatch(ToolCall(id="h1", name="read", arguments={"file_path": "src/app.py"})) is False
+        # Session's own plan.md bypasses decide_permission and stays eligible.
+        assert session_host._can_pre_dispatch(ToolCall(id="h2", name="read", arguments={"file_path": str(session_host.plan.plan_path)})) is True
+    finally:
+        await session_host.close()
+
+    spec_exec = make_spec(tmp_path, session_id="s-exec")
+    session_exec, _ = await open_session(
+        spec_exec,
+        ScriptedLLM([]),
+        host=HostCallbacks(execution_action=_never_prompt),
+    )
+    try:
+        assert session_exec._can_pre_dispatch(ToolCall(id="e1", name="read", arguments={"file_path": "src/app.py"})) is False
+        assert session_exec._can_pre_dispatch(ToolCall(id="e2", name="glob", arguments={"pattern": "*.py"})) is False
+        assert session_exec._can_pre_dispatch(ToolCall(id="e3", name="read", arguments={"file_path": str(session_exec.plan.plan_path)})) is True
+    finally:
+        await session_exec.close()
+
+
+async def test_session_e2e_streaming_pre_dispatch_overlap(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    spec = make_spec(tmp_path)
+    (Path(spec.workdir) / "first.txt").write_text("alpha\n", encoding="utf-8")
+    (Path(spec.workdir) / "second.txt").write_text("beta\n", encoding="utf-8")
+
+    first_read_started = asyncio.Event()
+    stream_finished = False
+    from nekopower.runtime.tools import fs as fs_module
+
+    orig_read_file = fs_module.read_file
+
+    def _spied_read_file(path: Path, **kwargs: Any) -> str:
+        if path.name == "first.txt":
+            assert stream_finished is False
+            first_read_started.set()
+        return orig_read_file(path, **kwargs)
+
+    monkeypatch.setattr(fs_module, "read_file", _spied_read_file)
+
+    async def wait_for_first_read_during_stream() -> None:
+        nonlocal stream_finished
+        # Proves first.txt started reading on disk BEFORE the stream finished!
+        await asyncio.wait_for(first_read_started.wait(), 5)
+        stream_finished = True
+
+    llm = ScriptedLLM(
+        [
+            [
+                call("read", {"file_path": "first.txt"}, "c1", index=0),
+                call("read", {"file_path": "second.txt"}, "c2", index=1),
+                wait_for_first_read_during_stream,
+                finish("tool_calls"),
+            ],
+            [say("Read both files."), finish()],
+        ]
+    )
+    session, events = await open_session(spec, llm)
+    try:
+        session.prompt("Read first.txt and second.txt")
+        ended = await events.wait_ended()
+        assert ended["reason"] == "completed"
+        assert ended["text"] == "Read both files."
+        assert first_read_started.is_set()
+        tool_starts = [e["tool_call_id"] for e in events.of("tool_start")]
+        tool_ends = [e["tool_call_id"] for e in events.of("tool_end")]
+        assert tool_starts == ["c1", "c2"]
+        assert tool_ends == ["c1", "c2"]
+    finally:
+        await session.close()
+
+
+async def test_loop_pre_dispatch_mixed_parallel_batch_and_reconcile_mismatch() -> None:
+    # 1. Mixed parallel batch: [read_1 (pre-dispatched), fetch_1 (parallel, not stream_pre_dispatch), read_2 (barrier closed)].
+    r1 = ToolCall(id="r1", name="read", arguments={"file_path": "a.txt"})
+    f1 = ToolCall(id="f1", name="web_fetch", arguments={"url": "https://example.com"})
+    r2 = ToolCall(id="r2", name="read", arguments={"file_path": "b.txt"})
+    r1_started = asyncio.Event()
+    started_mid_stream: list[str] = []
+    done_sent = False
+
+    async def read_fn(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        if not done_sent:
+            started_mid_stream.append(tool_call_id)
+        if tool_call_id == "r1":
+            r1_started.set()
+        return AgentToolResult(content=f"out:{tool_call_id}")
+
+    async def fetch_fn(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        assert done_sent is True
+        return AgentToolResult(content=f"out:{tool_call_id}")
+
+    async def check_mid() -> None:
+        nonlocal done_sent
+        await asyncio.wait_for(r1_started.wait(), 5)
+        await asyncio.sleep(0.02)
+        assert started_mid_stream == ["r1"]
+        done_sent = True
+
+    provider = _GatedStreamProvider(
+        [
+            [
+                assistant_start(),
+                tool_call_end(r1),
+                tool_call_end(f1),
+                tool_call_end(r2),
+                check_mid,
+                assistant_done(AssistantMessage(content=[r1, f1, r2])),
+            ],
+            [assistant_start(), assistant_done(AssistantMessage(content="ok"))],
+        ]
+    )
+    events = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider,  # type: ignore[arg-type]
+            model="fake",
+            system="",
+            messages=[],
+            tools=[
+                _pre_tool("read", read_fn, parallel=True, stream_pre_dispatch=True),
+                _pre_tool("web_fetch", fetch_fn, parallel=True, stream_pre_dispatch=False),
+            ],
+            prompts=[UserMessage(content="go")],
+            can_pre_dispatch=lambda c: c.name == "read",
+        )
+    ]
+    starts = [e.tool_call_id for e in events if isinstance(e, ToolExecutionStartEvent)]
+    ends = [e.tool_call_id for e in events if isinstance(e, ToolExecutionEndEvent)]
+    msg_ids = [
+        e.message.tool_call_id
+        for e in events
+        if isinstance(e, MessageEndEvent) and isinstance(e.message, ToolResultMessage)
+    ]
+    assert starts == ["r1", "f1", "r2"]
+    assert ends == ["r1", "f1", "r2"]
+    assert msg_ids == ["r1", "f1", "r2"]
+
+    # 2. If finalized ToolCall arguments differ from the streamed ToolCallEndEvent,
+    # reconcile cancels the stale task and re-executes with the final arguments.
+    stale_call = ToolCall(id="x1", name="read", arguments={"file_path": "stale.txt"})
+    final_call = ToolCall(id="x1", name="read", arguments={"file_path": "final.txt"})
+    stale_cancelled = asyncio.Event()
+    stale_started = asyncio.Event()
+    seen_paths: list[str] = []
+
+    async def reconcile_read(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        path = str(arguments["file_path"])
+        seen_paths.append(path)
+        if path == "stale.txt":
+            stale_started.set()
+            try:
+                await asyncio.Event().wait()
+            except asyncio.CancelledError:
+                stale_cancelled.set()
+                raise
+        return AgentToolResult(content=f"read:{path}")
+
+    provider2 = _GatedStreamProvider(
+        [
+            [
+                assistant_start(),
+                tool_call_end(stale_call),
+                lambda: asyncio.wait_for(stale_started.wait(), 5),
+                assistant_done(AssistantMessage(content=[final_call])),
+            ],
+            [assistant_start(), assistant_done(AssistantMessage(content="done"))],
+        ]
+    )
+    msgs2: list[AgentMessage] = []
+    _ = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider2,  # type: ignore[arg-type]
+            model="fake",
+            system="",
+            messages=msgs2,
+            tools=[_pre_tool("read", reconcile_read)],
+            prompts=[UserMessage(content="go")],
+            can_pre_dispatch=lambda _c: True,
+        )
+    ]
+    await asyncio.wait_for(stale_cancelled.wait(), 5)
+    assert seen_paths == ["stale.txt", "final.txt"]
+    tool_msgs = [m for m in msgs2 if isinstance(m, ToolResultMessage)]
+    assert len(tool_msgs) == 1 and tool_msgs[0].text == "read:final.txt"
+
+
+async def test_manager_on_model_fallback_logs_without_leaking_credentials(
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    manager = TaskAgentManager.__new__(TaskAgentManager)
+    fake_session = type("FakeSess", (), {"session_id": "sess-fb-1"})()
+    event = {
+        "type": "model_fallback",
+        "session_id": "sess-fb-1",
+        "from_model": "primary-x",
+        "to_model": "fallback-y",
+        "reason": "rate_limit",
+        "status_code": 429,
+        "window_shrunk": True,
+        "from_context_window": 128_000,
+        "to_context_window": 32_000,
+        "compacted": True,
+        "adjusted_max_tokens": 4_096,
+        "api_key": "sk-must-never-appear-in-logs",
+    }
+    with caplog.at_level("WARNING"):
+        await manager._on_model_fallback(fake_session, event)
+    assert any("from primary-x to fallback-y" in rec.message for rec in caplog.records)
+    assert all("sk-must-never-appear-in-logs" not in rec.message for rec in caplog.records)

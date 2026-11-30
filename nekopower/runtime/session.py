@@ -46,7 +46,7 @@ import re
 import stat
 import sys
 import time
-from collections.abc import AsyncIterator, Callable, Sequence
+from collections.abc import AsyncIterator, Callable, Mapping, Sequence
 from contextlib import AsyncExitStack
 from datetime import datetime
 from pathlib import Path
@@ -120,7 +120,9 @@ from nekopower.runtime.model import (
     WIRE_TEXT_PART_MAX_TOKENS,
     ContextOverflowError,
     ErrorKind,
+    FallbackPreparation,
     LLMClientProvider,
+    ModelFallbackInfo,
     ModelRequestError,
     RequestRefusedError,
     classify_model_error,
@@ -151,6 +153,7 @@ from nekopower.runtime.snapshot import (
 )
 from nekopower.runtime.tools import build_tools
 from nekopower.runtime.tools.base import (
+    INVALID_ARGUMENTS_KEY,
     FileStateTracker,
     SessionInbox,
     SpillStore,
@@ -201,6 +204,39 @@ _REPLY_LANGUAGE_RE = re.compile(
 )
 
 EventSink = protocol.EventSink
+
+# Sensitive path segments rejected by the pure lexical pre-dispatch guard.
+_PRE_DISPATCH_SENSITIVE_SEGMENTS = frozenset({".git", ".ssh", ".aws", ".gnupg"})
+
+
+def _lexically_inside(target: Path, root: Path) -> bool:
+    """Return whether ``target`` lies inside ``root`` by pure lexical path normalization (zero disk IO)."""
+    target_key = os.path.normcase(os.path.normpath(str(target)))
+    root_key = os.path.normcase(os.path.normpath(str(root)))
+    if target_key == root_key:
+        return True
+    try:
+        return os.path.commonpath([root_key, target_key]) == root_key
+    except ValueError:
+        return False
+
+
+def _has_sensitive_relative_segment(target: Path, root: Path) -> bool:
+    """Return whether the path below ``root`` enters a sensitive credential/VCS directory or ``.env`` file."""
+    target_key = os.path.normcase(os.path.normpath(str(target)))
+    root_key = os.path.normcase(os.path.normpath(str(root)))
+    if target_key == root_key:
+        return False
+    try:
+        rel = os.path.relpath(target_key, root_key)
+    except ValueError:
+        return True
+    parts = [part.lower() for part in Path(rel).parts if part not in ("", ".")]
+    if any(part in _PRE_DISPATCH_SENSITIVE_SEGMENTS for part in parts):
+        return True
+    if parts and (parts[-1] == ".env" or parts[-1].startswith(".env.")):
+        return True
+    return False
 
 
 def _is_pure_timer_wake_text(text: str) -> bool:
@@ -598,6 +634,12 @@ class TaskAgentSession(SessionInbox):
             # The provider may turn out to take no pictures; the host is told
             # so it can remember that for the sessions it starts later.
             self._model.on_images_refused = self._images_refused
+            self._model.on_model_fallback = self._on_model_fallback
+            self._model.prepare_fallback = self._prepare_model_fallback
+        self._summarize_with_fallback = False
+        self._readable_roots: tuple[Path, ...] = ()
+        self._withheld_tools: frozenset[str] = frozenset()
+        self._tool_by_name: dict[str, AgentTool] = {}
         self._platform = platform if platform is not None else sys.platform
         self._clock = clock if clock is not None else (lambda: datetime.now().astimezone())
         self._seq = 0
@@ -967,6 +1009,10 @@ class TaskAgentSession(SessionInbox):
         # tool that is not among these.
         there = {tool.name for tool in executors}
         self._tools = [*executors, *(tool for tool in self._wire_tools if tool.name not in there)]
+        self._readable_roots = tuple(readable)
+        self._tool_by_name = {tool.name: tool for tool in self._tools}
+        withheld_tools = (frozenset(spec.disabled_tools) | {tool.name for tool in self._tools}) - there
+        self._withheld_tools = withheld_tools
 
         raw_before_tool_call = make_permission_hook(
             workdir=workdir,
@@ -981,7 +1027,7 @@ class TaskAgentSession(SessionInbox):
             # Those the session was opened without, and any other
             # the model is told of that is not there now. (Never
             # one that is there after all.)
-            withheld=(frozenset(spec.disabled_tools) | {tool.name for tool in self._tools}) - there,
+            withheld=withheld_tools,
             managed=self._managed_tools,
             plan_state=self.plan,
             gateway_tools=gateway_tool_names,
@@ -1006,6 +1052,7 @@ class TaskAgentSession(SessionInbox):
                 before_tool_call=_before_tool_call,
                 after_tool_call=self._after_tool_call,
                 finish_turn=self._finish_turn,
+                can_pre_dispatch=self._can_pre_dispatch,
             ),
             messages=state.messages if state is not None else (),
         )
@@ -1259,6 +1306,193 @@ class TaskAgentSession(SessionInbox):
                 session_id=self.session_id, supports_images=False, reason=str(said)[:300], lasting=bool(about_model)
             )
         )
+
+    def _on_model_fallback(self, info: ModelFallbackInfo) -> None:
+        """Emit a structured fallback event without leaking credentials."""
+        self._emit(
+            protocol.ModelFallbackEvent(
+                session_id=self.session_id,
+                from_model=info.from_model,
+                to_model=info.to_model,
+                reason=info.reason,
+                status_code=info.status_code,
+                window_shrunk=info.window_shrunk,
+                from_context_window=info.from_context_window,
+                to_context_window=info.to_context_window,
+                compacted=info.compacted,
+                adjusted_max_tokens=info.adjusted_max_tokens,
+            )
+        )
+
+    async def _prepare_model_fallback(
+        self,
+        fallback: protocol.ModelConfig,
+        reason: str,
+        status_code: int | None,
+    ) -> FallbackPreparation:
+        """Prepare context and output allowance before a single-hop availability fallback.
+
+        When the fallback model has a smaller context window than the primary
+        model and the current conversation exceeds the pre-compaction ratio of
+        the fallback window, compact or prune safely using the fallback model
+        for summarization without mutating the primary model's learned window.
+        """
+        from config.nekopower_settings import TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO
+
+        del reason, status_code
+        primary = self.spec.model
+        window_shrunk = fallback.context_window < primary.context_window
+        precompact_limit = int(fallback.context_window * TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO)
+        sent = await self._size()
+        compacted = False
+
+        if fallback.context_window < max(self._window, primary.context_window) and sent > precompact_limit:
+            saved = (self._window, self._max_output, self.context.policy)
+            compactions_before = self._compactions
+            fb_allowance = output_allowance(fallback.context_window, fallback.max_output_tokens)
+            target_ratio = min(self.context.policy.threshold_ratio, TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO)
+            self._window = fallback.context_window
+            self._max_output = fb_allowance
+            self.context.policy = dataclasses.replace(
+                self.context.policy,
+                window=fallback.context_window,
+                max_output=fb_allowance,
+                threshold_ratio=target_ratio,
+            )
+            self._summarize_with_fallback = True
+            try:
+                await self._fit(force=False, or_drop=True)
+                if self._compaction_due:
+                    await self._after_compaction()
+                sent = await self._size()
+                if sent > precompact_limit:
+                    await self._fit(force=True, or_drop=True)
+                    if self._compaction_due:
+                        await self._after_compaction()
+                    sent = await self._size()
+                compacted = self._compactions > compactions_before
+            finally:
+                self._summarize_with_fallback = False
+                self._window, self._max_output, self.context.policy = saved
+                self.context.invalidate()
+
+        fb_allowance = output_allowance(fallback.context_window, fallback.max_output_tokens)
+        room = fallback.context_window - sent - 256
+        if room < 256:
+            return FallbackPreparation(
+                messages=(),
+                system=self._system,
+                tools=self._wire_tools,
+                max_tokens=None,
+                estimated_tokens=sent,
+                compacted=compacted,
+                abort_reason=(
+                    f"fallback model {fallback.model} context window ({fallback.context_window}) "
+                    f"is too small for the current request (~{sent} tokens)"
+                ),
+            )
+        adjusted_max_tokens = min(fb_allowance, room)
+        prepared_messages = _provider_context(self.harness.message_list)
+        if window_shrunk:
+            notice = wrap_system_reminder(
+                texts.model_fallback_window_notice(
+                    primary.model,
+                    fallback.model,
+                    primary.context_window,
+                    fallback.context_window,
+                    compacted=compacted,
+                )
+            )
+            prepared_messages = [
+                *prepared_messages,
+                CustomMessage(custom_type="notice:model_fallback", content=notice, display=False),
+            ]
+        return FallbackPreparation(
+            messages=prepared_messages,
+            system=self._system,
+            tools=self._wire_tools,
+            max_tokens=adjusted_max_tokens,
+            estimated_tokens=sent,
+            compacted=compacted,
+        )
+
+    def _can_pre_dispatch(self, call: ToolCall) -> bool:
+        """Pure, zero-IO, zero-prompt predicate for streaming read-only tool pre-dispatch.
+
+        Returns True only when the call targets a strictly read-only built-in
+        tool declared ``stream_pre_dispatch=True`` and is guaranteed to be
+        auto-allowed without prompting the user or invoking host audit callbacks.
+        """
+        tool = self._tool_by_name.get(call.name)
+        if (
+            tool is None
+            or tool.execution_mode != "parallel"
+            or not tool.stream_pre_dispatch
+            or call.name in self._withheld_tools
+        ):
+            return False
+        args = call.arguments
+        if not isinstance(args, Mapping) or INVALID_ARGUMENTS_KEY in args:
+            return False
+
+        raw_path: str | None
+        if call.name in {"read", "read_image"}:
+            raw = args.get("file_path")
+            if raw is None:
+                raw = args.get("path")
+            if not isinstance(raw, str) or not raw.strip():
+                return False
+            raw_path = raw.strip()
+        elif call.name in {"glob", "grep"}:
+            pattern = args.get("pattern")
+            if not isinstance(pattern, str) or not pattern.strip():
+                return False
+            raw = args.get("path")
+            if raw is None or (isinstance(raw, str) and not raw.strip()):
+                raw_path = None
+            elif isinstance(raw, str):
+                raw_path = raw.strip()
+            else:
+                return False
+        else:
+            return False
+
+        if raw_path is None:
+            candidate = self._workdir
+        else:
+            if (
+                "\x00" in raw_path
+                or raw_path == "~"
+                or raw_path.startswith(("~/", "~\\"))
+                or raw_path.startswith(("\\\\", "//"))
+            ):
+                return False
+            joined = raw_path if os.path.isabs(raw_path) else os.path.join(str(self._workdir), raw_path)
+            candidate = Path(os.path.normpath(joined))
+
+        # Reading the session's own plan.md bypasses both decide_permission and execution_action.
+        if call.name == "read" and self.plan is not None:
+            cand_key = os.path.normcase(os.path.normpath(str(candidate)))
+            plan_key = os.path.normcase(os.path.normpath(str(self.plan.plan_path)))
+            if cand_key == plan_key:
+                return True
+
+        # Never pre-dispatch when a host permission/execution callback could prompt or write audit state.
+        if call.name in self._managed_tools or "decide_permission" in self._host.capabilities:
+            return False
+
+        matched_root: Path | None = None
+        for root in (self._workdir, *self._readable_roots):
+            if _lexically_inside(candidate, root):
+                matched_root = root
+                break
+        if matched_root is None:
+            return False
+        if _has_sensitive_relative_segment(candidate, matched_root):
+            return False
+        if self._tool_context is not None and candidate in self._tool_context.spill.protected:
+            return False
+        return True
 
     def _emit_report(self, payload: dict[str, Any]) -> None:
         self._emit(protocol.ReportEvent(session_id=self.session_id, **payload))
@@ -1705,12 +1939,14 @@ class TaskAgentSession(SessionInbox):
                     # raising then.)
                     return
                 except RequestRefusedError as exc:
-                    if retried or sent <= TASK_AGENT_UNSURE_REFUSAL_TOKENS:
-                        # Not long enough to be about length, or refused again
-                        # after it was made shorter: reported as it came.
+                    fallback_info = getattr(self._model, "last_fallback_info", None)
+                    if fallback_info is not None or retried or sent <= TASK_AGENT_UNSURE_REFUSAL_TOKENS:
+                        # Not long enough to be about length, refused on fallback, or
+                        # refused again after it was made shorter: reported as it came.
                         logger.warning("model request failed: %s", exc)
                         self._last_error_kind = exc.error_kind or classify_model_error(exc)
-                        failure = AssistantMessage(model=model, stop_reason="error", error_message=str(exc))
+                        err_model = fallback_info.to_model if fallback_info is not None else model
+                        failure = AssistantMessage(model=err_model, stop_reason="error", error_message=str(exc))
                         yield AssistantErrorEvent(reason="error", error=failure, error_kind=self._last_error_kind)
                         return
                     retried = True
@@ -1725,6 +1961,19 @@ class TaskAgentSession(SessionInbox):
                         before = managed
                     await self._fit(force=True)
                 except ContextOverflowError as exc:
+                    fallback_info = getattr(self._model, "last_fallback_info", None)
+                    if fallback_info is not None:
+                        # Never attribute a fallback model's smaller window to the primary model
+                        # or loop back into primary retries after a fallback window overflow.
+                        back()
+                        self._last_error_kind = "context_overflow"
+                        failure = AssistantMessage(
+                            model=fallback_info.to_model,
+                            stop_reason="error",
+                            error_message=str(exc),
+                        )
+                        yield AssistantErrorEvent(reason="error", error=failure, error_kind="context_overflow")
+                        return
                     # Before compacting or shrinking the session window, check
                     # whether the provider only rejected input + max_tokens > limit.
                     combined = parse_combined_overflow(str(exc)) if not clamped_output and not retried else None
@@ -2658,7 +2907,7 @@ class TaskAgentSession(SessionInbox):
             if sent < TASK_AGENT_INFERRED_WINDOW_MIN_TOKENS:
                 return
             stated = sent
-        if self._assume_window(stated):
+        if self._assume_window(stated) and not self._summarize_with_fallback:
             self._tell_window(self._window, said)
 
     def _assume_window(self, tokens: int) -> bool:
@@ -2712,6 +2961,7 @@ class TaskAgentSession(SessionInbox):
                 signal=signal,
                 skip_cache_write=True,
                 strip_images=True,
+                **({"use_fallback": True} if self._summarize_with_fallback else {}),
             )
         except (ModelRequestError, RequestRefusedError, ContextOverflowError):
             if signal is not None and signal.is_cancelled():
