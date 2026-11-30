@@ -37,23 +37,28 @@ __all__ = ["is_hypothetical_statement"]
 # real condition attached to an asserted fact.
 _CJK_SUBJECT = r"(?:用户|主人|玩家|对方|发言人|master|user|他|她)"
 _CJK_REPORTING = r"(?:说|表示|提到|称|问|认为|觉得)"
+_CJK_PREFIX = (
+    rf"^(?:{_CJK_SUBJECT})?\s*(?:{_CJK_REPORTING})?\s*[：:]?\s*[“\"'「『]?"
+)
 
 _CJK_HYPOTHESIS_RE = re.compile(
-    rf"^(?:{_CJK_SUBJECT})?(?:{_CJK_REPORTING})?[“\"'「『]?"
+    rf"{_CJK_PREFIX}"
     r"(?:"
     r"假设(?!检验|测试)"
     r"|假如|假使|如果|要是|倘若|若(?!干)"
     r"|就当|假装"
-    r"|设想|想象(?!力)|幻想(?!乡|鄉|郷)|梦到"
+    r"|设想|想象(?!力|小说|小說|作品|文学|文學)"
+    r"|幻想(?!乡|鄉|郷|小说|小說|作品|文学|文學)"
+    r"|梦到"
     r")"
 )
 
 _CJK_ROLEPLAY_RE = re.compile(
-    rf"^(?:{_CJK_SUBJECT})?(?:{_CJK_REPORTING})?[“\"'「『]?"
+    rf"{_CJK_PREFIX}"
     r"(?:"
-    r"角色扮演(?!游戏|作品|小说|社群|爱好|愛好)"
-    r"|剧本(?:中|里|中的|里的)"
-    r"|故事(?:中|里)"
+    r"角色扮演(?:[：:]|中|里|裡|中的|里的|裡的)"
+    r"|剧本(?:中|里|裡|中的|里的|裡的)"
+    r"|故事(?:中|里|裡)"
     r"|开玩笑(?:说|地)?"
     r")"
 )
@@ -62,7 +67,7 @@ _CJK_ROLEPLAY_RE = re.compile(
 # bare "roleplay" is not rejected because it can be a genuine genre preference.
 _ENGLISH_RE = re.compile(
     r"^(?:(?:the|a)\s+)?(?:user|master|speaker|i|he|she|they)?\s*"
-    r"(?:(?:said|says|mentioned|asked|thought)\s+)?"
+    r"(?:(?:said|says|mentioned|asked|thought)\s*[：:]?\s*[“\"']?\s*)?"
     r"(?:"
     r"if|suppose|supposing|pretend|pretending"
     r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being)\b"
@@ -76,14 +81,19 @@ _ENGLISH_RE = re.compile(
 
 # Other supported locales: only unambiguous sentence-initial cues.  Unlike the
 # CJK/English patterns above these are intentionally coarse, because the guard
-# must not require a full parser for every language to be useful.
+# must not require a full parser for every language to be useful.  Role-play
+# words need an explicit frame ("role-play: ..." / "role-play as ..."), not a
+# bare genre name such as "role-play is my favorite genre".
 _OTHER_LOCALE_RE = re.compile(
     r"^(?:"
-    r"もし|仮に|仮定(?!法)|想像(?!力)|妄想|ロールプレイ"
-    r"|만약|가정(?!법|적)|만일|상상(?!력)|역할극|롤플레이"
-    r"|если|предположим|допустим|представь|вообрази|ролев"
-    r"|supongamos|imagina|hipotétic|juego\s+de\s+rol"
-    r"|suponha|hipotétic|role-play"
+    r"もし|仮に|仮定(?!法)|想像(?!力|小説|作品|文学)|妄想"
+    r"|ロールプレイ(?:[：:]|で|の中|として|中)"
+    r"|만약|가정(?!법|적)|만일|상상(?!력|소설|작품)"
+    r"|역할극(?:[：:]|에서|중|으로)"
+    r"|если|предположим|допустим|представь|вообрази"
+    r"|supongamos|imagina|hipotétic"
+    r"|juego\s+de\s+rol(?:[：:]|en\s+el\s+que|donde)"
+    r"|suponha|hipotétic"
     r")",
     re.IGNORECASE,
 )
@@ -100,7 +110,7 @@ def is_hypothetical_statement(text: str) -> bool:
     """
     if not isinstance(text, str):
         return False
-    candidate = text.strip().lstrip(" \t\r\n，。；;,!?！？…—-“”\"'「」『』")
+    candidate = text.strip().lstrip(" \t\r\n，。；;：:,!?！？…—-“”\"'「」『』")
     if not candidate:
         return False
     return bool(

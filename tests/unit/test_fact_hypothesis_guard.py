@@ -12,6 +12,7 @@ The design contract is deliberately narrow:
 """
 from __future__ import annotations
 
+import logging
 from unittest.mock import AsyncMock, MagicMock, patch
 
 import pytest
@@ -27,18 +28,25 @@ from memory.fact_guard import is_hypothetical_statement
         "假如主人讨厌下雨",
         "如果明天有空，用户会去图书馆",
         "用户说如果考试不及格就重考",
+        "用户说：“假设我喜欢猫”",
+        "用户说：“角色扮演：我现在是一只猫”",
         "就当我已经毕业了",
         "假装我们认识很多年",
         "角色扮演：我现在是一只猫",
+        "角色扮演中，我是主人",
         "剧本里主人是我哥哥",
         "故事中用户会飞",
         "开玩笑说用户是外星人",
         "If I were a cat, I would sleep all day.",
         "User said suppose she likes coffee.",
+        'User said "suppose she likes coffee."',
         "What if the master is a wizard?",
         "In character, the neko is a knight.",
         "Roleplay as a pirate captain.",
         "Предположим, я люблю кофе.",
+        "Juego de rol: ahora soy un gato.",
+        "ロールプレイで私は猫",
+        "역할극에서 나는 고양이",
     ],
 )
 def test_explicit_hypothetical_or_roleplay_is_rejected(text):
@@ -54,9 +62,14 @@ def test_explicit_hypothetical_or_roleplay_is_rejected(text):
         "假设检验是统计学方法",
         "用户喜欢角色扮演游戏",
         "用户是《剧本杀》玩家",
+        "角色扮演是用户最喜欢的类型",
+        "幻想小说是用户喜欢的类型",
         "Imagine Dragons 是用户喜欢的乐队",
         "幻想乡是用户喜欢的游戏场景",
         "Roleplay is the user's favorite genre.",
+        "Juego de rol es mi género favorito.",
+        "ロールプレイはユーザーの好きなジャンル",
+        "역할극은 사용자가 가장 좋아하는 장르",
         "用户说明天要去跑步",
     ],
 )
@@ -103,3 +116,55 @@ async def test_apersist_only_hypotheticals_returns_empty():
         )
 
     assert created == []
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_source_accepted_excludes_hypothetical_before_pinned_admission():
+    """Pinned admission reads ``source_accepted``, not the persisted facts."""
+    fs = _make_fact_store()
+    fs.asave_facts = AsyncMock(return_value=None)
+
+    hypothetical = {
+        "text": "假设我喜欢猫",
+        "importance": 8,
+        "entity": "master",
+        "pin": True,
+    }
+    asserted = {"text": "用户喜欢猫", "importance": 8, "entity": "master"}
+    accepted: list[dict] = []
+
+    with patch.object(fs, "aload_facts", AsyncMock(return_value=[])):
+        created = await fs._apersist_new_facts(
+            "悠怡", [hypothetical, asserted], source_accepted=accepted
+        )
+
+    assert [fact["text"] for fact in created] == ["用户喜欢猫"]
+    assert accepted == [asserted]
+
+    pinned_store = MagicMock()
+    pinned_store.aadmit_extracted = AsyncMock()
+    fs._pinned_fact_store = pinned_store
+    await fs._aadmit_pinned_candidates("悠怡", accepted)
+
+    admitted = pinned_store.aadmit_extracted.await_args.args[1]
+    assert [candidate["text"] for candidate in admitted] == ["用户喜欢猫"]
+
+
+@pytest.mark.unit
+@pytest.mark.asyncio
+async def test_rejection_debug_log_does_not_include_fact_text(caplog):
+    fs = _make_fact_store()
+    fs.asave_facts = AsyncMock(return_value=None)
+
+    secret = "假设我的验证码是123456"
+    with caplog.at_level(logging.DEBUG):
+        with patch.object(fs, "aload_facts", AsyncMock(return_value=[])):
+            created = await fs._apersist_new_facts(
+                "悠怡",
+                [{"text": secret, "importance": 7, "entity": "master"}],
+            )
+
+    assert created == []
+    assert "123456" not in caplog.text
+    assert secret not in caplog.text

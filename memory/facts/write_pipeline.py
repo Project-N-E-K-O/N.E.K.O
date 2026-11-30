@@ -368,9 +368,10 @@ class WritePipelineMixin:
         provenance this call reconciled, so callers can distinguish their own
         write from a concurrent provenance change.
 
-        ``source_accepted`` receives the candidates that passed source and
-        retirement checks, before dedup folds any of them into existing rows,
-        so the pinned section never admits a candidate persistence rejected.
+        ``source_accepted`` receives the candidates that passed source,
+        retirement, and hypothetical-frame checks, before dedup folds any of
+        them into existing rows, so the pinned section never admits a candidate
+        persistence rejected.
 
         ``effect_keys`` (keyed scoped_history only) is aligned index-for-index
         with ``extracted``. A non-empty entry is stamped onto the created row
@@ -451,7 +452,14 @@ class WritePipelineMixin:
             extracted = accepted
             effect_keys = accepted_effects
         if source_accepted is not None:
-            source_accepted.extend(candidate for candidate in extracted if isinstance(candidate, dict))
+            # Pinned admission reads this list, not facts.json.  A rejected
+            # hypothetical must not reach it just because its source checks
+            # passed; otherwise it can still be rendered in the pinned block.
+            source_accepted.extend(
+                candidate for candidate in extracted
+                if isinstance(candidate, dict)
+                and not is_hypothetical_statement(candidate.get('text'))
+            )
 
         new_facts: list[dict] = []
         # Stage-2 candidates (new fact, existing fact, text overlap). Only collect into caller's
@@ -668,7 +676,7 @@ class WritePipelineMixin:
                 if is_hypothetical_statement(text):
                     _facts_facade.logger.debug(
                         f"[FactStore] {lanlan_name}: skipped hypothetical fact "
-                        f"text={text[:48]!r}"
+                        f"len={len(text)}"
                     )
                     continue
                 try:
