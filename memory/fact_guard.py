@@ -183,6 +183,16 @@ _CJK_TITLE_PREFERENCE_RE = re.compile(
     r"(?=$|[。；;！？!?、\s”\"」』'])(?![”\"'」』]\s*[，,])(?![。；;！？!?]\s*[”\"'」』]\s*[，,])"
     r"(?![”\"'」』]\s*[^，。；;！？!?、\s])(?![。；;！？!?]\s*[”\"'」』]\s*[^，。；;！？!?、\s])"
 )
+# The same title-shaped preference, but the closing quote is followed by a
+# comma or more text.  That is a truncated title/conditional, not a complete
+# work preference; reject it even though the cue word can also be a title.
+_CJK_TITLE_QUOTE_CONTINUATION_RE = re.compile(
+    rf"{_CJK_PREFIX}(?:假如|如果|要是|倘若|若)"
+    r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后)"
+    r"[^，。；;,!?！？\n]{1,40}?"
+    rf"{_CJK_PREFERENCE_TAIL}"
+    r"(?:[。；;！？!?]\s*)?[”\"'」』]\s*(?:[，,]|[^，。；;！？!?、\s])"
+)
 
 # English framing.  A plain "if" is kept for third-person habits; only
 # first/second-person "If I/you/we..." is a quoted hypothetical.  "pretend"
@@ -269,6 +279,8 @@ def is_hypothetical_statement(text: str) -> bool:
         return False
     if _CJK_TITLE_PREFERENCE_RE.match(candidate):
         return False
+    if _CJK_TITLE_QUOTE_CONTINUATION_RE.match(candidate):
+        return True
     if _CJK_FAKE_KEEP_RE.match(candidate):
         return False
     if _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
