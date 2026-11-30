@@ -19,6 +19,8 @@ covered in tests/unit/test_pytest_process_isolation.py; these check that this
 conftest wires it in, and early enough.
 """
 
+import os
+
 import pytest
 
 from tests import process_isolation, real_data_write_guard, real_root_isolation, storage_root_env_guard
@@ -86,7 +88,6 @@ def test_the_real_data_write_guard_judges_every_test(request):
 
 
 def test_a_write_under_a_real_data_root_is_refused_here_too():
-    import os
     import uuid
 
     core = real_data_write_guard.core
@@ -98,6 +99,34 @@ def test_a_write_under_a_real_data_root_is_refused_here_too():
             open(target, "w", encoding="utf-8")
     # Taken back out and checked; left in place they would fail this test.
     assert [record["event"] for record in core.take_recorded()] == ["open"] * len(core.roots())
+
+
+@pytest.mark.skipif(not hasattr(os, "fork"), reason="fork exists on POSIX only")
+def test_a_write_refused_in_a_forked_child_reaches_this_process():
+    # Plugin processes can be forked from the test process. A fork inherits the
+    # guard's state; its refusals must still arrive here to fail the test.
+    import uuid
+
+    core = real_data_write_guard.core
+    target = os.path.join(core.roots()[0], f"real-data-write-guard-probe-{uuid.uuid4().hex}", "probe.txt")
+    child = os.fork()
+    if child == 0:
+        code = 2
+        try:
+            try:
+                open(target, "w", encoding="utf-8")
+            except PermissionError:
+                code = 0
+            except BaseException:  # noqa: BLE001 - whatever it is, the parent reads the exit code
+                code = 1
+        finally:
+            os._exit(code)
+    _, status = os.waitpid(child, 0)
+
+    assert os.waitstatus_to_exitcode(status) == 0
+    records = core.take_recorded()
+    assert [(record["pid"], record["in_test_process"]) for record in records] == [(child, False)]
+    assert records[0]["path"] == core.normalize(target)
 
 
 def test_plugin_pytest_ini_does_not_hardcode_relative_basetemp():

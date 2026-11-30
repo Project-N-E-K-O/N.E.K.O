@@ -211,6 +211,25 @@ _WRITES = {
     "sqlite3.connect": lambda root, out: sqlite3.connect(root / "memory" / "facts.db"),
     "sqlite3.connect new": lambda root, out: sqlite3.connect(str(root / "new.db")),
     "sqlite3.connect uri": lambda root, out: sqlite3.connect((root / "memory" / "facts.db").as_uri(), uri=True),
+    # What SQLite opens for writing whatever the rest of the URI looks like.
+    "sqlite3.connect uri, read-only in the fragment": lambda root, out: sqlite3.connect(
+        (root / "new.db").as_uri() + "?mode=rwc#mode=ro", uri=True
+    ),
+    "sqlite3.connect uri, read-only only in the fragment": lambda root, out: sqlite3.connect(
+        (root / "new.db").as_uri() + "?cache=private#&mode=ro", uri=True
+    ),
+    "sqlite3.connect uri, read-only in another parameter": lambda root, out: sqlite3.connect(
+        (root / "new.db").as_uri() + "?mode=rwc&xmode=ro", uri=True
+    ),
+    "sqlite3.connect uri, read-only only in another parameter": lambda root, out: sqlite3.connect(
+        (root / "new.db").as_uri() + "?xmode=ro", uri=True
+    ),
+    "sqlite3.connect uri, two modes": lambda root, out: sqlite3.connect(
+        (root / "new.db").as_uri() + "?mode=ro&mode=rwc", uri=True
+    ),
+    "sqlite3.connect uri, immutable only": lambda root, out: sqlite3.connect(
+        (root / "new.db").as_uri() + "?immutable=1", uri=True
+    ),
     "bytes path": lambda root, out: open(os.fsencode(root / "new.txt"), "w"),
     "relative path": lambda root, out: _from_inside(root, lambda: open("new.txt", "w")),
     "upward path": lambda root, out: open(root / "memory" / ".." / "new.txt", "w"),
@@ -266,11 +285,14 @@ def test_reading_under_a_guarded_root_is_not_refused(stand_in_root):
     assert (stand_in_root / "memory").is_dir()
     os.stat(stand_in_root / "characters.json")
     shutil.copyfile(stand_in_root / "characters.json", stand_in_root.parent / "copy.json")
-    database = sqlite3.connect((stand_in_root / "memory" / "facts.db").as_uri() + "?mode=ro", uri=True)
-    try:
-        assert database.execute("select count(*) from facts").fetchone() == (0,)
-    finally:
-        database.close()
+    for parameters in ("?mode=ro", "?cache=private&mode=ro", "?mode=ro#fragment"):
+        database = sqlite3.connect((stand_in_root / "memory" / "facts.db").as_uri() + parameters, uri=True)
+        try:
+            assert database.execute("select count(*) from facts").fetchone() == (0,)
+        finally:
+            database.close()
+    sqlite3.connect((stand_in_root / "new.db").as_uri() + "?mode=memory", uri=True).close()
+    assert not (stand_in_root / "new.db").exists()
 
     assert core.take_recorded() == []
 
@@ -392,6 +414,20 @@ def test_a_write_refused_outside_any_test_is_judged_with_the_next_phase(stand_in
         _run_phase("setup", lambda: None)
 
     assert "不在任何测试里" in str(failure.value)
+
+
+def test_a_process_forked_from_the_test_process_reports_through_the_directory(stand_in_root, monkeypatch):
+    # A fork inherits this module's state, "I am the pytest process" included,
+    # and what it appends to the in-memory list stays in its own copy. Seen
+    # from the hook, a fork is: same state, another pid.
+    with monkeypatch.context() as forked:
+        forked.setattr(core, "_pytest_pid", os.getpid() + 1)
+        _swallowed_write(stand_in_root / "forked.txt")()
+
+    assert core._recorded == []
+    record = _one_record()  # read back from the report directory
+    assert record["path"] == core.normalize(stand_in_root / "forked.txt")
+    assert record["in_test_process"] is False
 
 
 # --------------------------------------------------------------------------- children

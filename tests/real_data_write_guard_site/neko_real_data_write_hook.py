@@ -62,6 +62,7 @@ _roots: tuple = ()
 _root_prefixes: tuple = ()
 _hook_added = False
 _in_pytest = False
+_pytest_pid = None
 _recorded: list = []
 _report_dir = None
 _parent_report_dir = None
@@ -226,6 +227,26 @@ def _open_targets(args):
     return (path,)
 
 
+def _sqlite_query_opens_no_file_for_writing(query: str) -> bool:
+    """Whether the parameters of a file URI say read-only or in-memory, and nothing else.
+
+    Whole parameters, not substrings ("xmode=ro" is another parameter). Every
+    "mode" given has to say so: which of several SQLite follows is not
+    something to guess here. "immutable=1" alone is not enough, the default
+    flags still create a missing file.
+    """
+    modes = []
+    for parameter in query.split("&"):
+        if "%" in parameter:
+            from urllib.parse import unquote
+
+            parameter = unquote(parameter)
+        name, _, value = parameter.partition("=")
+        if name == "mode":
+            modes.append(value)
+    return bool(modes) and all(mode in ("ro", "memory") for mode in modes)
+
+
 def _sqlite_targets(args):
     database = args[0]
     if isinstance(database, bytes):
@@ -235,10 +256,10 @@ def _sqlite_targets(args):
     if not database or database == ":memory:":
         return ()
     if database.startswith("file:"):
-        path, _, query = database[5:].partition("?")
-        if "mode=ro" in query or "mode=memory" in query or "immutable=1" in query:
+        # The fragment goes first, as SQLite drops it: "?mode=rwc#mode=ro" opens for writing.
+        path, _, query = database[5:].partition("#")[0].partition("?")
+        if _sqlite_query_opens_no_file_for_writing(query):
             return ()
-        path = path.partition("#")[0]
         if path.startswith("//"):
             path = path[2:]
             path = path[path.find("/"):] if "/" in path else ""
@@ -337,13 +358,20 @@ def _describe(event: str, hit: str) -> dict:
         "argv": [str(part) for part in sys.argv[:4]],
         "thread": threading.current_thread().name,
         "test": os.environ.get("PYTEST_CURRENT_TEST"),
-        "in_test_process": _in_pytest,
+        "in_test_process": _records_in_memory(),
         "stack": "".join(traceback.format_list(frames[-24:])),
     }
 
 
+def _records_in_memory() -> bool:
+    # Not in a process forked from the pytest process: it inherits this
+    # module's state, and a list it appends to is its own copy. It reports
+    # through the directory instead, which it inherited as well.
+    return _in_pytest and os.getpid() == _pytest_pid
+
+
 def _keep(record: dict) -> None:
-    if _in_pytest:
+    if _records_in_memory():
         _recorded.append(record)
     elif _report_dir:
         write_report(_report_dir, record)
@@ -443,7 +471,7 @@ def install_in_pytest() -> None:
     of a test run (an xdist worker, or a pytest a test started), and the
     environment it sees may have been rewritten for it.
     """
-    global _in_pytest, _report_dir, _parent_report_dir, _dropped_roots
+    global _in_pytest, _pytest_pid, _report_dir, _parent_report_dir, _dropped_roots
     if _in_pytest:
         return
     import atexit
@@ -459,7 +487,13 @@ def install_in_pytest() -> None:
 
     _parent_report_dir = os.environ.get(REPORT_DIR_ENV) or None
     _report_dir = tempfile.mkdtemp(prefix="neko_test_real_data_writes_")
-    atexit.register(shutil.rmtree, _report_dir, ignore_errors=True)
+    _pytest_pid = os.getpid()
+
+    def discard_reports(directory=_report_dir, owner=_pytest_pid):
+        if os.getpid() == owner:  # a forked child that exits normally runs this too
+            shutil.rmtree(directory, ignore_errors=True)
+
+    atexit.register(discard_reports)
 
     os.environ[ROOTS_ENV] = os.pathsep.join(guarded)
     os.environ[REPORT_DIR_ENV] = _report_dir
