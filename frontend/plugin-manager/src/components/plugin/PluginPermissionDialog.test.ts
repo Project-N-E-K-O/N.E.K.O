@@ -19,13 +19,20 @@ vi.mock('@/i18n', () => ({
   i18n: { global: { t: (key: string) => key } },
   localeLoadState: { pending: null },
 }))
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({
-    t: (key: string, params?: Record<string, unknown>) =>
-      params ? `${key} ${JSON.stringify(params)}` : key,
-    te: knownWord,
-  }),
-}))
+/** The UI language, a ref as in vue-i18n: tests change it as a language commit would. */
+const uiLocale = vi.hoisted(() => ({ ref: null as unknown as import('vue').Ref<string> }))
+vi.mock('vue-i18n', async () => {
+  const { ref } = await import('vue')
+  uiLocale.ref = ref('zh-CN')
+  return {
+    useI18n: () => ({
+      t: (key: string, params?: Record<string, unknown>) =>
+        params ? `${key} ${JSON.stringify(params)}` : key,
+      te: knownWord,
+      locale: uiLocale.ref,
+    }),
+  }
+})
 
 const NET = 'system.network:connect'
 const ENV = 'system.env:read'
@@ -107,11 +114,91 @@ const q = (root: HTMLElement, test: string) => root.querySelector(`[data-test="$
 
 beforeEach(() => {
   vi.clearAllMocks()
+  if (uiLocale.ref) uiLocale.ref.value = 'zh-CN'
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: () => {} }) as never)
 })
 afterEach(() => {
   for (const app of apps.splice(0)) app.unmount()
   document.body.innerHTML = ''
+})
+
+describe('the UI language', () => {
+  const said = (text: string) => {
+    const p = firstPanel()
+    return { ...p, rows: p.rows.map((r) => (r.permission === NET ? { ...r, declared: ask({ level: 'require', reason: text }) } : r)) }
+  }
+  const deferred = () => {
+    const answers: Array<(value: PermissionPanel) => void> = []
+    api.getPermissionPanel.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+    return answers
+  }
+
+  it('reads the panel again when the language commits, dropping an answer in an older language', async () => {
+    const answers = deferred()
+    const { root } = await mount({ panel: said('default language'), request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    uiLocale.ref.value = 'ja'
+    await flush()
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+
+    answers[1]!(said('ja reason'))
+    await flush()
+    answers[0]!(said('ru reason'))
+    await flush()
+    const shown = q(root, `dialog-item-${NET}`)!.textContent!
+    expect(shown).toContain('ja reason')
+    expect(shown).not.toContain('ru reason')
+  })
+
+  it('drops a language read that arrives after the tab showed another source', async () => {
+    const answers = deferred()
+    const p = said('default language')
+    const { root, props } = await mount({ panel: p, request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    props.panel = { ...said('tab, new source'), grants_reset: { at: null, reason: 'source_changed' } }
+    await flush()
+    answers[0]!(said('ru reason, old source'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('tab, new source')
+    expect(q(root, 'dialog-reset')).not.toBeNull()
+  })
+
+  it('reads again at the next save when a language read failed', async () => {
+    const p = said('default language')
+    api.getPermissionPanel.mockRejectedValueOnce(new Error('down'))
+    const { root } = await mount({ panel: p, request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    api.getPermissionPanel.mockResolvedValueOnce(said('ru reason'))
+    api.decidePermission.mockResolvedValueOnce(p)
+    q(root, `dialog-refuse-${ENV}`)!.click()
+    await flush()
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ru reason')
+  })
+
+  it('drops a language read that a save overtakes, and reads again after the save', async () => {
+    const answers = deferred()
+    const p = said('default language')
+    const { root } = await mount({ panel: p, request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    api.decidePermission.mockResolvedValueOnce({
+      ...said('ru reason'),
+      rows: said('ru reason').rows.map((r) => (r.permission === NET ? { ...r, state: 'granted' as const } : r)),
+    })
+    q(root, `dialog-allow-${NET}`)!.click()
+    await flush()
+    // The read sent before the save predates it: its undecided row is not shown.
+    answers[0]!(said('ru reason, before the save'))
+    await flush()
+    expect(q(root, `dialog-allow-${NET}`)!.dataset.type).toBe('primary')
+    expect(q(root, `dialog-item-${NET}`)!.textContent).not.toContain('before the save')
+    // The language changed with a read outstanding: it is read once more after the save.
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('dialog ① before the first start', () => {

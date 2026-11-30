@@ -372,7 +372,7 @@ import {
 } from '@/utils/permissionTab'
 
 const props = defineProps<{ pluginId: string }>()
-const { t } = useI18n()
+const { t, locale } = useI18n()
 const store = usePluginStore()
 const stopAction = usePluginStopAction()
 const startDialog = usePermissionStartDialog()
@@ -518,6 +518,9 @@ watch(
     if (saved?.pluginId === props.pluginId) void load()
   },
 )
+// Declared reasons come in the UI language: read again when it changes,
+// including when the saved language commits after the first load.
+watch(locale, () => void load())
 // Lets the detail page (and tests) read the tab again.
 defineExpose({ load })
 onBeforeUnmount(() => {

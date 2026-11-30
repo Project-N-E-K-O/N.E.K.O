@@ -64,13 +64,20 @@ vi.mock('@/i18n', () => ({
   i18n: { global: { t: (key: string) => key } },
   localeLoadState: { pending: null },
 }))
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({
-    t: (key: string, params?: Record<string, unknown>) =>
-      params ? `${key} ${JSON.stringify(params)}` : key,
-    te: knownWord,
-  }),
-}))
+/** The UI language, a ref as in vue-i18n: tests change it as a language commit would. */
+const uiLocale = vi.hoisted(() => ({ ref: null as unknown as import('vue').Ref<string> }))
+vi.mock('vue-i18n', async () => {
+  const { ref } = await import('vue')
+  uiLocale.ref = ref('zh-CN')
+  return {
+    useI18n: () => ({
+      t: (key: string, params?: Record<string, unknown>) =>
+        params ? `${key} ${JSON.stringify(params)}` : key,
+      te: knownWord,
+      locale: uiLocale.ref,
+    }),
+  }
+})
 
 /** Noon of a local calendar day, so the date reads the same in every time zone. */
 const localDay = (year: number, month: number, day: number) => new Date(year, month - 1, day, 12).toISOString()
@@ -156,6 +163,7 @@ function failure(status: number, code: string) {
 
 beforeEach(() => {
   vi.clearAllMocks()
+  if (uiLocale.ref) uiLocale.ref.value = 'zh-CN'
   dialogStub.props.length = 0
   scanApi.getPluginScan.mockResolvedValue({ plugin_id: 'demo', version: '1.0.0', analysis: { status: 'completed', capabilities: [], evidence: [], warnings: [] } })
   scanApi.rescanPlugin.mockResolvedValue(null)
@@ -416,6 +424,28 @@ describe('PluginPermissions tab', () => {
       await flush()
       expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
     })
+  })
+
+  it('reads the panel again when the UI language commits, dropping the answer in the old language', async () => {
+    // Startup: the first read goes out in the default language, before the saved one commits.
+    serve(panel())
+    const answers: Array<(value: PermissionPanel) => void> = []
+    api.getPermissionPanel.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+    const root = await mount()
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(1)
+
+    uiLocale.ref.value = 'ru'
+    await flush()
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+
+    const reason = (text: string) => panel({ rows: [row({ declared: { level: 'ask', reason: text, background: false, background_reason: null, hosts: [] } })] })
+    answers[1]!(reason('new language'))
+    await flush()
+    answers[0]!(reason('old language'))
+    await flush()
+    const shown = q(root, `row-${NET}`)!.textContent!
+    expect(shown).toContain('new language')
+    expect(shown).not.toContain('old language')
   })
 
   it('reads the tab again when the dialog before a start saved something', async () => {
