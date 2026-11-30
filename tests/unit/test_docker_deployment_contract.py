@@ -378,6 +378,9 @@ def test_entrypoint_hands_the_tool_registration_credential_to_main_and_agent_onl
     assert "NEKO_TOOL_REGISTRATION_TOKEN_FILE=\"$TOOL_REGISTRATION_TOKEN_DIR/main\"" in launch_command("app.main_server")
     assert "NEKO_TOOL_REGISTRATION_TOKEN_FILE=\"$TOOL_REGISTRATION_TOKEN_DIR/agent\"" in launch_command("app.agent_server")
     assert "NEKO_TOOL_REGISTRATION_TOKEN" not in launch_command("app.memory_server")
+    # The plugin host starts only after main_server consumed its file.
+    assert 'while [ -e "$TOOL_REGISTRATION_TOKEN_DIR/main" ]' in start_block
+    assert 'rm -f "$TOOL_REGISTRATION_TOKEN_DIR/main"' in start_block
     assert "export NEKO_TOOL_REGISTRATION_TOKEN" not in script
     for line in script.splitlines():
         if "echo" in line:

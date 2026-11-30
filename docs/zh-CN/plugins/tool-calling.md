@@ -108,6 +108,14 @@ HTTP 调用；main_server 的 dispatch 也走同一套 IPC trigger 管线（与
 
 ## 注册接口
 
+::: warning 仅限插件服务
+`POST /api/tools/register`、`/unregister`、`/clear`、`/release-host`
+只接受插件服务发来的请求：插件服务在 `X-Neko-Tool-Registration-Token`
+请求头里带上本次启动的凭据。其他调用方（包括插件进程和其他本机进程）
+一律收到 HTTP `403`。插件用 `@llm_tool` 或 `self.register_llm_tool(...)`
+注册工具。`GET /api/tools` 不需要凭据。
+:::
+
 ::: warning 不供插件代码使用
 插件进程不能直接调用 `main_server`（或 localhost 上任何 N.E.K.O 服务），也不能
 自己起 HTTP server 接收回调：端口和地址随安装和开发实例而不同，这些端点是内部
@@ -236,6 +244,11 @@ main_server 在 LLM 触发工具调用时会向 `callback_url` 发 `POST`：
 HTTP 注册的外部集成才需要自己起 server 接收。
 
 ## 完整生命周期 pattern（原始 HTTP，外部集成）
+
+::: warning 仅限插件服务
+本例中的注册和注销调用必须带插件服务的凭据才能成功（见[注册接口](#注册接口)）；
+插件服务以外的进程会收到 HTTP `403`。要给模型提供工具，请做成插件并使用 `@llm_tool`。
+:::
 
 这个 pattern 适用于运行在插件进程之外的集成。重试循环是这个示例自己实现的：`@llm_tool`
 为插件提供注册、回调路由和清理，但只注册一次，不会重试。

@@ -175,12 +175,7 @@ def test_handoff_moves_the_credential_once(monkeypatch):
     assert credential.current() == "launcher-credential"
 
 
-def test_environment_value_is_taken_and_removed(monkeypatch, tmp_path):
-    monkeypatch.setenv(credential.ENV_TOKEN, "env-credential")
-    monkeypatch.delenv(credential.ENV_TOKEN_FILE, raising=False)
-    assert credential._load_initial_token() == "env-credential"
-    assert credential.ENV_TOKEN not in os.environ
-
+def test_file_value_is_taken_and_the_file_and_variable_removed(monkeypatch, tmp_path):
     token_file = tmp_path / "token"
     token_file.write_text("file-credential\n", encoding="utf-8")
     monkeypatch.setenv(credential.ENV_TOKEN_FILE, str(token_file))
@@ -189,8 +184,13 @@ def test_environment_value_is_taken_and_removed(monkeypatch, tmp_path):
     assert not token_file.exists()
 
 
+def test_value_in_the_environment_is_not_accepted(monkeypatch):
+    monkeypatch.delenv(credential.ENV_TOKEN_FILE, raising=False)
+    monkeypatch.setenv("NEKO_TOOL_REGISTRATION_TOKEN", "env-credential")
+    assert credential._load_initial_token() != "env-credential"
+
+
 def test_without_any_input_a_random_value_is_generated(monkeypatch):
-    monkeypatch.delenv(credential.ENV_TOKEN, raising=False)
     monkeypatch.delenv(credential.ENV_TOKEN_FILE, raising=False)
     first = credential._load_initial_token()
     second = credential._load_initial_token()
@@ -248,3 +248,47 @@ def test_launcher_hands_the_credential_only_to_main_and_agent(monkeypatch, modul
         assert server["process"].kwargs["tool_registration_handoff"] == []
     else:
         assert handed == [None]
+
+
+@pytest.mark.parametrize("package", ["app/agent_server/__init__.py", "app/main_server/__init__.py"])
+def test_server_package_loads_the_credential_before_its_other_imports(package):
+    """The credential file is consumed before the server can start any child."""
+    import ast
+    from pathlib import Path
+
+    tree = ast.parse((Path(__file__).resolve().parents[2] / package).read_text(encoding="utf-8"))
+    imports = [
+        node for node in tree.body
+        if isinstance(node, (ast.Import, ast.ImportFrom))
+        and not (isinstance(node, ast.ImportFrom) and node.module == "__future__")
+    ]
+    first_project_import = next(
+        node for node in imports
+        if isinstance(node, ast.ImportFrom) and (node.level or node.module.split(".")[0] in {
+            "app", "config", "main_logic", "main_routers", "plugin", "utils",
+        })
+    )
+    assert isinstance(first_project_import, ast.ImportFrom)
+    assert first_project_import.module == "utils"
+    assert [alias.name for alias in first_project_import.names] == ["tool_registration_credential"]
+
+
+class _StopAfterInstall(BaseException):
+    pass
+
+
+@pytest.mark.parametrize("runner", ["run_main_server", "run_agent_server"])
+def test_launcher_server_entry_installs_the_handed_credential(monkeypatch, runner):
+    from launcher_core import runtime as launcher
+
+    def _stop():
+        raise _StopAfterInstall
+
+    monkeypatch.setattr(credential, "_token", "")
+    monkeypatch.setattr(launcher, "_apply_child_process_signal_policy", lambda: None)
+    monkeypatch.setattr(launcher, "_reload_runtime_config_from_env", _stop)
+    handoff = ["launcher-credential"]
+    with pytest.raises(_StopAfterInstall):
+        getattr(launcher, runner)(object(), tool_registration_handoff=handoff)
+    assert credential.current() == "launcher-credential"
+    assert handoff == []

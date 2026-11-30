@@ -175,6 +175,10 @@ def require_plugin_server_credential(request: Request) -> None:
     if not tool_registration_credential.verify(
         request.headers.get(tool_registration_credential.HEADER)
     ):
+        logger.warning(
+            "Refused %s: the request did not carry the plugin server credential",
+            request.url.path,
+        )
         raise HTTPException(
             status_code=403,
             detail={"error_code": "tool_registration_forbidden",

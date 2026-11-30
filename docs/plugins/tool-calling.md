@@ -129,6 +129,15 @@ same IPC trigger machinery used by regular `@plugin_entry`s.
 
 ## Registration Endpoints
 
+::: warning Plugin server only
+`POST /api/tools/register`, `/unregister`, `/clear` and `/release-host`
+accept only requests from the plugin server, which sends its per-launch
+credential in the `X-Neko-Tool-Registration-Token` header. Every other
+caller, including plugin processes and other local processes, receives
+HTTP `403`. Plugins register tools with `@llm_tool` or
+`self.register_llm_tool(...)`. `GET /api/tools` needs no credential.
+:::
+
 ::: warning Not for plugin code
 A plugin process must not call `main_server` (or any other N.E.K.O
 server on localhost) directly, and must not start its own HTTP server to
@@ -279,6 +288,13 @@ integration that registers over raw HTTP needs its own server to receive
 it.
 
 ## Full Lifecycle Pattern (raw HTTP, external integrations)
+
+::: warning Plugin server only
+The register and unregister calls in this pattern succeed only with the
+plugin server's credential (see [Registration Endpoints](#registration-endpoints));
+a process outside the plugin server receives HTTP `403`. To give the model
+a tool, ship it as a plugin and use `@llm_tool`.
+:::
 
 This pattern is for an integration that runs outside a plugin process.
 The retry loop is part of this example: `@llm_tool` gives plugins

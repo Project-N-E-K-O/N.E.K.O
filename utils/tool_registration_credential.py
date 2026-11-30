@@ -14,14 +14,16 @@ How each launch mode shares one value between main_server and agent_server:
   server process as a ``multiprocessing`` argument
   (``child_handoff`` / ``install_from_handoff``), never through the
   environment.
-* Separate ``python -m`` launches (Docker): ``NEKO_TOOL_REGISTRATION_TOKEN_FILE``
-  names a file that holds the value. It is read and deleted on import.
-  ``NEKO_TOOL_REGISTRATION_TOKEN`` may carry the value directly instead.
+* Separate ``python -m`` launches (Docker, manual): ``NEKO_TOOL_REGISTRATION_TOKEN_FILE``
+  names a file that holds the value; each process gets its own file. It is
+  read and deleted on import. The value itself is never accepted from the
+  environment: a process's initial environment stays readable to its
+  children and to other processes of the same user.
 
-Both variables are removed from ``os.environ`` on import, so processes started
-afterwards (plugin processes in particular) do not inherit them. A forked
-child starts with an empty value (``os.register_at_fork``); the launcher
-installs the value again in the server processes it starts.
+The file variable is removed from ``os.environ`` on import, so processes
+started afterwards (plugin processes in particular) do not inherit it. A
+forked child starts with an empty value (``os.register_at_fork``); the
+launcher installs the value again in the server processes it starts.
 """
 
 from __future__ import annotations
@@ -31,7 +33,6 @@ import secrets
 import threading
 
 HEADER = "X-Neko-Tool-Registration-Token"
-ENV_TOKEN = "NEKO_TOOL_REGISTRATION_TOKEN"
 ENV_TOKEN_FILE = "NEKO_TOOL_REGISTRATION_TOKEN_FILE"
 
 _lock = threading.Lock()
@@ -52,10 +53,9 @@ def _read_token_file(path: str) -> str:
 
 
 def _load_initial_token() -> str:
-    direct = os.environ.pop(ENV_TOKEN, "").strip()
     path = os.environ.pop(ENV_TOKEN_FILE, "").strip()
     from_file = _read_token_file(path) if path else ""
-    return from_file or direct or secrets.token_urlsafe(32)
+    return from_file or secrets.token_urlsafe(32)
 
 
 _token = _load_initial_token()
@@ -111,7 +111,6 @@ if hasattr(os, "register_at_fork"):
 
 
 __all__ = [
-    "ENV_TOKEN",
     "ENV_TOKEN_FILE",
     "HEADER",
     "child_handoff",
