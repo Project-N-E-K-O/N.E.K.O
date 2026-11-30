@@ -3754,3 +3754,56 @@ for(const moved of [false,true])test(`background position drag preserves tracked
  f.advance(900);await adapter.finish(moved);
  assert.equal(m.layeredAnimationStart,start);assert.equal(m._trackedPlayback,body);assert.equal(m.layeredStateIndex,2);
 });
+
+for(const phase of ['preparing-success','preparing-failure','retry'])for(const durationMs of [0,10000])test(`optional review: retiring superseded emotion preserves visible identity and home (${phase}, ${durationMs})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';
+ m.layeredMetadata.reviewed_actions.groups.happy=[4];m.layeredMetadata.reviewed_actions.groups.angry=[3];
+ m.setEmotion('happy',{durationMs});await flushReviewed();assert.equal(m.currentEmotion,'happy');
+ const body=m._trackedPlayback,start=m.layeredAnimationStart,deadline=m._reviewedReturnDeadline;
+ const prepare=m.prepareReviewedEntry;let finish,reject;
+ m.prepareReviewedEntry=index=>index===3?(phase==='retry'?Promise.reject(Error('retry emotion decode')):new Promise((resolve,fail)=>{finish=resolve;reject=fail;})):prepare.call(m,index);
+ f.advance(150);m.playLayeredAnimation(4,{force:true,emotion:'angry',returnToDefaultAfterMs:0});await flushReviewed();
+ assert.ok(phase==='retry'?m._reviewedRetry?.options.emotion:m._reviewedPreparingEmotion);
+ f.advance(160);m.playLayeredAnimation(6);assert.equal(m._reviewedQueued.index,5);
+ f.advance(170);m.setSpeaking(true);await flushReviewed();
+ assert.equal(m.currentEmotion,'happy');assert.equal(m.activeLayeredEmotionIndex,4);
+ assert.equal(m.layeredSlotHomeIndex,4);assert.equal(m._reviewedSlotHomePolicy.deadline,deadline);
+ assert.equal(m._reviewedSlotHomePolicy.holdLast,durationMs===0);
+ assert.equal(m._reviewedPreparing,false);assert.equal(m._reviewedRetry,null);assert.equal(m.pendingEmotion,null);
+ assert.equal(m._reviewedQueued.index,5);assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,start);
+ if(finish){if(phase==='preparing-failure')reject(Error('obsolete decode'));else finish([{image:{}}]);await flushReviewed();}
+ assert.equal(m.currentEmotion,'happy');assert.equal(m._reviewedQueued.index,5);
+ m.setSpeaking(false);await flushReviewed();
+ const end=start+body.data.duration_ms+1;body.lastIndex=body.data.frames.length-1;f.advance(end);m.reviewedPlaybackTick(end);await flushReviewed();
+ assert.equal(m.layeredStateIndex,5);assert.notEqual(m.currentEmotion,'angry');
+});
+
+const hiddenPauseSchedules=[
+ ['pause-hide-show-resume',[[2000,'pauseRendering'],[3000,'hide'],[4000,'show'],[4500,'resumeRendering']],0],
+ ['pause-hide-resume-show',[[2000,'pauseRendering'],[3000,'hide'],[4000,'resumeRendering'],[4500,'show']],500],
+ ['hide-pause-resume-show',[[2000,'hide'],[3000,'pauseRendering'],[4000,'resumeRendering'],[4500,'show']],1500],
+ ['hide-pause-show-resume',[[2000,'hide'],[3000,'pauseRendering'],[4000,'show'],[4500,'resumeRendering']],1000],
+ ['repeated-hidden-pauses',[[2000,'hide'],[2500,'pauseRendering'],[2600,'pauseRendering'],[3000,'resumeRendering'],[3500,'pauseRendering'],[4000,'resumeRendering'],[4500,'show']],1500],
+];
+for(const [name,schedule,hiddenMs] of hiddenPauseSchedules)for(const speech of [false,true])test(`optional review: only unpaused hidden time extends emotion deadlines (${name}, speech=${speech})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.tracked_animations[2].playback='loop';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setEmotion('happy');await flushReviewed();const deadline=m._reviewedReturnDeadline;
+ if(speech){f.advance(1000);m.setSpeaking(true);await flushReviewed();assert.equal(m._reviewedSlotHomePolicy.deadline,deadline);}
+ for(const [at,method] of schedule){f.advance(at);m[method]();await flushReviewed();}
+ assert.equal(speech?m._reviewedSlotHomePolicy.deadline:m._reviewedReturnDeadline,deadline+hiddenMs);
+ if(speech){m.setSpeaking(false);await flushReviewed();}
+ assert.equal(m.layeredStateIndex,2);assert.equal(m.currentEmotion,'happy');assert.equal(m._reviewedReturnDeadline,deadline+hiddenMs);
+ f.advance(deadline+hiddenMs+1);m.reviewedPlaybackTick(deadline+hiddenMs+1);await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);
+});
+
+test('optional review: paused then hidden emotion expires during speech without an extension',async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.tracked_animations[2].playback='loop';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setEmotion('happy');await flushReviewed();
+ f.advance(1000);m.setSpeaking(true);await flushReviewed();f.advance(2000);m.pauseRendering();f.advance(3000);m.hide();
+ f.advance(7000);m.show();f.advance(8000);m.resumeRendering();await flushReviewed();
+ m.setSpeaking(false);await flushReviewed();
+ assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);
+});

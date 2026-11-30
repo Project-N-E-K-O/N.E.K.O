@@ -448,8 +448,19 @@
             this._reviewedBodyFrozenAt = null;
         }
 
+        settleReviewedHiddenTime() {
+            const hiddenAt = this._reviewedHiddenAt;
+            this._reviewedHiddenAt = null;
+            if (hiddenAt == null || !this.hasReviewedActions()) return;
+            const hiddenMs = Math.max(0, performance.now() - hiddenAt);
+            if (this._reviewedReturnDeadline != null) this._reviewedReturnDeadline += hiddenMs;
+            if (this._reviewedSlotHomePolicy?.metadata === this.layeredMetadata && this._reviewedSlotHomePolicy.deadline != null) this._reviewedSlotHomePolicy.deadline += hiddenMs;
+        }
+
         pauseRendering() {
             this.freezeReviewedBodyClock();
+            // Extend deadlines only for hidden time before rendering was paused.
+            this.settleReviewedHiddenTime();
             this._renderingPaused = true;
             const queued = this.hasReviewedActions() ? this._reviewedQueued : null;
             const recovery = this.hasReviewedActions() ? this._reviewedRecovery : null;
@@ -488,6 +499,7 @@
         resumeRendering() {
             if (!this._renderingPaused) return;
             this._renderingPaused = false;
+            if (this._reviewedHidden && this.hasReviewedActions()) this._reviewedHiddenAt = performance.now();
             this.thawReviewedBodyClock();
             const container = this.container || document.getElementById(this.containerId);
             if (!container || container.style.display === 'none' ||
@@ -5504,8 +5516,11 @@
                     this.setEmotion(request.options.emotion, request.options.emotionOptions
                         ?? { durationMs: request.options.returnToDefaultAfterMs });
                 } else if (active?.metadata === this.layeredMetadata && active.options?.emotion && request !== active) {
-                    // A newer independent action must also retire the old emotion decode.
-                    this.clearEmotion({ render: false });
+                    // Retire the superseded decode without clearing the visible emotion or home policy.
+                    this._reviewedRequest = (this._reviewedRequest || 0) + 1;
+                    this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
+                    this._reviewedPreparingRequest = null; this._reviewedPreparingDrag = null;
+                    this._reviewedRetry = null;
                 }
             }
             if (target === this.layeredStateIndex && !repeatClick) {
@@ -6313,13 +6328,7 @@
         }
 
         show() {
-            const preserveReviewed = this.hasReviewedActions() && this._reviewedHiddenAt != null;
-            if (preserveReviewed) {
-                const hiddenMs = performance.now() - this._reviewedHiddenAt;
-                if (this._reviewedReturnDeadline != null) this._reviewedReturnDeadline += hiddenMs;
-                if (this._reviewedSlotHomePolicy?.metadata === this.layeredMetadata && this._reviewedSlotHomePolicy.deadline != null) this._reviewedSlotHomePolicy.deadline += hiddenMs;
-            }
-            this._reviewedHiddenAt = null;
+            this.settleReviewedHiddenTime();
             this._reviewedHidden = false;
             this.thawReviewedBodyClock();
             this.ensureContainer();
@@ -6351,7 +6360,7 @@
 
         hide() {
             this.freezeReviewedBodyClock();
-            if (!this._reviewedHidden && this.hasReviewedActions()) this._reviewedHiddenAt = performance.now();
+            if (!this._reviewedHidden && !this._renderingPaused && this.hasReviewedActions()) this._reviewedHiddenAt = performance.now();
             this._reviewedHidden = true;
             const recovery = this.hasReviewedActions() ? this._reviewedRecovery : null;
             this.cancelReviewedRequests();
