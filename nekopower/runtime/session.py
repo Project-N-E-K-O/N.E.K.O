@@ -1329,13 +1329,17 @@ class TaskAgentSession(SessionInbox):
         fallback: protocol.ModelConfig,
         reason: str,
         status_code: int | None,
+        request_max_tokens: int | None = None,
     ) -> FallbackPreparation:
-        """Prepare context and output allowance before a single-hop availability fallback.
+        """Prepare context and output allowance before a main-turn availability fallback.
 
-        When the fallback model has a smaller context window than the primary
-        model and the current conversation exceeds the pre-compaction ratio of
-        the fallback window, compact or prune safely using the fallback model
-        for summarization without mutating the primary model's learned window.
+        Invoked only for primary harness conversation turns (never for
+        standalone ``_run_ephemeral`` or ``_summarize`` requests). When the
+        fallback model has a smaller context window than the primary model and
+        the current conversation exceeds the pre-compaction ratio of the
+        fallback window, compact or prune safely using the fallback model for
+        summarization without mutating the primary model's learned window, while
+        preserving any tighter request-specific ``max_tokens`` clamp.
         """
         from config.nekopower_settings import TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO
 
@@ -1392,6 +1396,8 @@ class TaskAgentSession(SessionInbox):
                 ),
             )
         adjusted_max_tokens = min(fb_allowance, room)
+        if request_max_tokens is not None:
+            adjusted_max_tokens = min(adjusted_max_tokens, request_max_tokens)
         prepared_messages = _provider_context(self.harness.message_list)
         if window_shrunk:
             notice = wrap_system_reminder(
@@ -1908,6 +1914,7 @@ class TaskAgentSession(SessionInbox):
                         tools=self._wire_tools,
                         signal=signal,
                         **({"max_tokens": effective_max_output} if less else {}),
+                        **({"allow_session_compact": True} if isinstance(self._model, LLMClientProvider) else {}),
                     ):
                         if isinstance(event, AssistantStartEvent):
                             held = event
@@ -1940,7 +1947,7 @@ class TaskAgentSession(SessionInbox):
                     return
                 except RequestRefusedError as exc:
                     fallback_info = getattr(self._model, "last_fallback_info", None)
-                    if fallback_info is not None or retried or sent <= TASK_AGENT_UNSURE_REFUSAL_TOKENS:
+                    if exc.from_fallback or fallback_info is not None or retried or sent <= TASK_AGENT_UNSURE_REFUSAL_TOKENS:
                         # Not long enough to be about length, refused on fallback, or
                         # refused again after it was made shorter: reported as it came.
                         logger.warning("model request failed: %s", exc)
@@ -1962,13 +1969,14 @@ class TaskAgentSession(SessionInbox):
                     await self._fit(force=True)
                 except ContextOverflowError as exc:
                     fallback_info = getattr(self._model, "last_fallback_info", None)
-                    if fallback_info is not None:
+                    if exc.from_fallback or fallback_info is not None:
                         # Never attribute a fallback model's smaller window to the primary model
                         # or loop back into primary retries after a fallback window overflow.
                         back()
                         self._last_error_kind = "context_overflow"
+                        err_model = fallback_info.to_model if fallback_info is not None else model
                         failure = AssistantMessage(
-                            model=fallback_info.to_model,
+                            model=err_model,
                             stop_reason="error",
                             error_message=str(exc),
                         )
@@ -2963,13 +2971,17 @@ class TaskAgentSession(SessionInbox):
                 strip_images=True,
                 **({"use_fallback": True} if self._summarize_with_fallback else {}),
             )
-        except (ModelRequestError, RequestRefusedError, ContextOverflowError):
+        except (ModelRequestError, RequestRefusedError, ContextOverflowError) as exc:
             if signal is not None and signal.is_cancelled():
                 # An abort must not be mistaken for a failed summary, which would
                 # drop the older part of the conversation. (A request that is
                 # refused outright, or as too long, raises from the stream
                 # itself: looked at here like any other failure.)
                 raise asyncio.CancelledError from None
+            if isinstance(exc, ContextOverflowError) and exc.from_fallback:
+                # Never let a fallback summary overflow trigger on_summary_overflow
+                # and overwrite the primary model's learned context window.
+                raise ModelRequestError(str(exc)) from exc
             raise
         self._tell_summary_usage(reply.usage)
         if reply.stop_reason == "toolUse":

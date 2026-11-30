@@ -145,6 +145,10 @@ _STATED_WINDOW_RANGE = (1_024, 10_000_000)
 class ContextOverflowError(Exception):
     """The provider refused the request because the input exceeds its window."""
 
+    def __init__(self, message: str, *, from_fallback: bool = False) -> None:
+        super().__init__(message)
+        self.from_fallback: bool = from_fallback
+
 
 class RequestRefusedError(Exception):
     """The provider refused the request outright, in words that say nothing recognized about its length.
@@ -154,9 +158,16 @@ class RequestRefusedError(Exception):
     is for the session to judge, which knows how long it was.
     """
 
-    def __init__(self, message: str, *, error_kind: ErrorKind | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_kind: ErrorKind | None = None,
+        from_fallback: bool = False,
+    ) -> None:
         super().__init__(message)
         self.error_kind: ErrorKind | None = error_kind
+        self.from_fallback: bool = from_fallback
 
 
 class ModelRequestError(Exception):
@@ -976,7 +987,7 @@ class FallbackPreparation:
 
 
 FallbackPreparer = Callable[
-    [ModelConfig, str, int | None],
+    [ModelConfig, str, int | None, int | None],
     Awaitable[FallbackPreparation],
 ]
 
@@ -1103,6 +1114,7 @@ class _ResponseBuilder:
         self._open: str | None = None
         self._tool_slots: dict[int, dict[str, Any]] = {}
         self._emitted_tool_indices: dict[int, int] = {}
+        self._next_emit_index = 0
         self._next_tool_position = 0
 
     # -- text and thinking ----------------------------------------------------
@@ -1175,14 +1187,37 @@ class _ResponseBuilder:
         if finish:
             self.finish_reason = str(finish)
             if self.finish_reason != "length" and self._tool_slots:
-                for idx in sorted(self._tool_slots):
-                    events.extend(self._emit_complete_tool_slot(idx))
+                events.extend(self._emit_ready_tool_prefix())
         usage = getattr(chunk, "usage_metadata", None)
         if isinstance(usage, dict) and usage:
             self.partial.usage = usage_from_metadata(usage)
         return events
 
-    def _emit_complete_tool_slot(self, index: int) -> list[AssistantMessageEvent]:
+    def _emit_ready_tool_prefix(self, *, before_index: int | None = None) -> list[AssistantMessageEvent]:
+        """Emit a contiguous prefix of complete tool slots in strict ascending slot-index order.
+
+        Stops immediately at the lowest un-emitted expected slot index that is
+        missing or incomplete so interleaved fragments can never reorder tool
+        calls or let a later read overtake an earlier mutating call.
+        """
+        events: list[AssistantMessageEvent] = []
+        allow_empty_args = before_index is None
+        while True:
+            idx = self._next_emit_index
+            if before_index is not None and idx >= before_index:
+                break
+            if idx not in self._tool_slots:
+                break
+            emitted = self._emit_complete_tool_slot(idx, allow_empty_args=allow_empty_args)
+            if not emitted:
+                break
+            self._next_emit_index += 1
+            events.extend(emitted)
+        return events
+
+    def _emit_complete_tool_slot(
+        self, index: int, *, allow_empty_args: bool = False
+    ) -> list[AssistantMessageEvent]:
         """Finalize and emit ``ToolCallEndEvent`` for one complete tool slot during streaming."""
         if index in self._emitted_tool_indices:
             return []
@@ -1190,10 +1225,15 @@ class _ResponseBuilder:
         if slot is None or not slot["name"]:
             return []
         raw = slot["arguments"]
-        try:
-            parsed = json.loads(raw) if raw.strip() else {}
-        except ValueError:
-            return []
+        if not raw.strip():
+            if not allow_empty_args:
+                return []
+            parsed: Any = {}
+        else:
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return []
         if not isinstance(parsed, dict):
             return []
         extra = slot["extra_content"]
@@ -1224,6 +1264,7 @@ class _ResponseBuilder:
                 block for block in self.partial.content if not isinstance(block, ToolCall)
             ]
             self._emitted_tool_indices.clear()
+        self._next_emit_index = 0
         self._tool_slots.clear()
         return names
 
@@ -1233,9 +1274,7 @@ class _ResponseBuilder:
         events: list[AssistantMessageEvent] = []
         if slot is None:
             events.extend(self._close_open_block())
-            for prev_index in sorted(self._tool_slots):
-                if prev_index < index:
-                    events.extend(self._emit_complete_tool_slot(prev_index))
+            events.extend(self._emit_ready_tool_prefix(before_index=index))
             slot = {"id": "", "name": "", "arguments": "", "extra_content": None, "dirty": False}
             self._tool_slots[index] = slot
             self.emitted_output = True
@@ -1567,8 +1606,10 @@ class LLMClientProvider:
         self.on_images_refused = on_images_refused
         self.on_model_fallback = on_model_fallback
         self.prepare_fallback = prepare_fallback
-        # Pictures the provider would not take, by ``_image_key``.
+        # Pictures each model would not take, by ``_image_key``. Kept separate
+        # so a fallback model's refusal never hides images from the primary.
         self._withheld: set[str] = set()
+        self._fallback_withheld: set[str] = set()
         self._picture_refusals = 0
         # Per-request diagnostics inspected by ``TaskAgentSession._finish_turn``
         # for targeted cutoff and malformed-tool-call nudges.
@@ -1714,11 +1755,21 @@ class LLMClientProvider:
         signal: CancellationToken | None = None,
         session_id: str | None = None,
         max_tokens: int | None = None,
+        allow_session_compact: bool = False,
     ) -> AsyncIterator[AssistantMessageEvent]:
         # ``max_tokens``: the output to ask for, when that is less than the
         # model is configured for (a session in a small window).
         del session_id
-        return self._stream(model, system, messages, tools, signal, max_tokens)
+        return self._stream(
+            model,
+            system,
+            messages,
+            tools,
+            signal,
+            max_tokens,
+            allow_session_compact=allow_session_compact,
+            track_fallback_state=True,
+        )
 
     async def complete(
         self,
@@ -1752,6 +1803,8 @@ class LLMClientProvider:
                 strip_images=strip_images,
                 tool_choice=tool_choice,
                 use_fallback=use_fallback,
+                allow_session_compact=False,
+                track_fallback_state=False,
             )
         ) as events:
             async for event in events:
@@ -1778,9 +1831,10 @@ class LLMClientProvider:
         strip_images: bool = False,
         tool_choice: str | None = None,
         use_fallback: bool = False,
+        allow_session_compact: bool = False,
+        track_fallback_state: bool = False,
     ) -> AsyncIterator[AssistantMessageEvent]:
         from config.nekopower_settings import (
-            TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO,
             TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS,
             TASK_AGENT_STREAM_MAX_RETRIES,
         )
@@ -1796,7 +1850,7 @@ class LLMClientProvider:
         self.last_dropped_truncated_tools = ()
         self.last_dropped_unnamed_tool_calls = False
         self.last_error_kind = None
-        if not use_fallback:
+        if track_fallback_state and not use_fallback:
             self.last_fallback_info = None
         builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
         yield AssistantStartEvent(partial=builder.partial)
@@ -1844,12 +1898,13 @@ class LLMClientProvider:
                     (self._fallback_supports_images if used_fallback else self._supports_images)
                     and not strip_images
                 )
+                active_withheld = self._fallback_withheld if used_fallback else self._withheld
                 # The pictures this request carries, oldest first, as far as they are sent at all.
                 carried_ordered = (
                     [
                         key
                         for key in await asyncio.to_thread(_ordered_image_keys, list(active_messages))
-                        if key not in self._withheld
+                        if key not in active_withheld
                     ]
                     if effective_supports_images
                     else []
@@ -1870,7 +1925,7 @@ class LLMClientProvider:
                     anthropic=anthropic,
                     supports_images=effective_supports_images,
                     part_max_tokens=part_cap,
-                    withheld=frozenset(self._withheld),
+                    withheld=frozenset(active_withheld),
                     merge_consecutive_users=merge_users,
                 )
                 if signal is not None and signal.is_cancelled():
@@ -1936,12 +1991,12 @@ class LLMClientProvider:
                                 drop_count,
                                 exc,
                             )
-                            self._withheld.update(dropped)
+                            active_withheld.update(dropped)
                         else:
                             # It would not take this single image. Sent once more without
                             # it; it is not sent again, later ones are.
                             logger.warning("the provider refused the pictures of a request; sending it without them: %s", exc)
-                            self._withheld |= carried
+                            active_withheld |= carried
                             if not used_fallback:
                                 self._picture_refusals += 1
                                 if self._picture_refusals >= PICTURE_REFUSALS_BEFORE_GOING_WITHOUT:
@@ -2023,15 +2078,14 @@ class LLMClientProvider:
 
                         fb = config.fallback_model
                         window_shrunk = fb.context_window < config.context_window
-                        precompact_limit = int(fb.context_window * TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO)
                         await _close_stream()
                         if signal is not None and signal.is_cancelled():
                             raise _Aborted
                         fb_compacted = False
                         fb_estimated: int | None = None
                         fb_max_tokens: int | None = active_max_tokens
-                        if self.prepare_fallback is not None:
-                            prepared = await self.prepare_fallback(fb, fb_reason, fb_status)
+                        if allow_session_compact and self.prepare_fallback is not None:
+                            prepared = await self.prepare_fallback(fb, fb_reason, fb_status, active_max_tokens)
                             if prepared.abort_reason:
                                 info = ModelFallbackInfo(
                                     from_model=model,
@@ -2045,9 +2099,10 @@ class LLMClientProvider:
                                     compacted=prepared.compacted,
                                     adjusted_max_tokens=None,
                                 )
-                                self.last_fallback_info = info
+                                if track_fallback_state:
+                                    self.last_fallback_info = info
                                 self._notify_model_fallback(info)
-                                raise ContextOverflowError(prepared.abort_reason) from exc
+                                raise ContextOverflowError(prepared.abort_reason, from_fallback=True) from exc
                             active_messages = prepared.messages
                             active_system = prepared.system
                             active_tools = prepared.tools
@@ -2062,28 +2117,29 @@ class LLMClientProvider:
                                 if fb_max_tokens is not None
                                 else fb_allowance
                             )
-                            if fb_estimated > precompact_limit:
-                                room = fb.context_window - fb_estimated - 256
-                                if room < 256:
-                                    info = ModelFallbackInfo(
-                                        from_model=model,
-                                        to_model=fb.model,
-                                        reason=fb_reason,
-                                        status_code=fb_status,
-                                        from_context_window=config.context_window,
-                                        to_context_window=fb.context_window,
-                                        window_shrunk=True,
-                                        estimated_tokens=fb_estimated,
-                                        compacted=False,
-                                        adjusted_max_tokens=None,
-                                    )
+                            room = fb.context_window - fb_estimated - 256
+                            if room < 256:
+                                info = ModelFallbackInfo(
+                                    from_model=model,
+                                    to_model=fb.model,
+                                    reason=fb_reason,
+                                    status_code=fb_status,
+                                    from_context_window=config.context_window,
+                                    to_context_window=fb.context_window,
+                                    window_shrunk=True,
+                                    estimated_tokens=fb_estimated,
+                                    compacted=False,
+                                    adjusted_max_tokens=None,
+                                )
+                                if track_fallback_state:
                                     self.last_fallback_info = info
-                                    self._notify_model_fallback(info)
-                                    raise ContextOverflowError(
-                                        f"fallback model {fb.model} context window ({fb.context_window}) "
-                                        f"is too small for the current request (~{fb_estimated} tokens)"
-                                    ) from exc
-                                fb_max_tokens = min(fb_max_tokens, room)
+                                self._notify_model_fallback(info)
+                                raise ContextOverflowError(
+                                    f"fallback model {fb.model} context window ({fb.context_window}) "
+                                    f"is too small for the current request (~{fb_estimated} tokens)",
+                                    from_fallback=True,
+                                ) from exc
+                            fb_max_tokens = min(fb_max_tokens, room)
                         elif fb_max_tokens is not None:
                             fb_max_tokens = min(fb_max_tokens, fb.max_output_tokens)
                         elif fb.max_output_tokens < config.max_output_tokens:
@@ -2108,7 +2164,8 @@ class LLMClientProvider:
                             compacted=fb_compacted,
                             adjusted_max_tokens=fb_max_tokens,
                         )
-                        self.last_fallback_info = info
+                        if track_fallback_state:
+                            self.last_fallback_info = info
                         logger.warning(
                             "model availability fallback: %s -> %s (reason=%s, status=%s, window_shrunk=%s, compacted=%s, max_tokens=%s)",
                             info.from_model,
@@ -2186,10 +2243,12 @@ class LLMClientProvider:
             self.last_error_kind = kind
             if not builder.emitted_output and is_context_overflow(exc):
                 self.last_error_kind = "context_overflow"
-                raise ContextOverflowError(str(exc)) from exc
+                raise ContextOverflowError(str(exc), from_fallback=used_fallback) from exc
             if not builder.emitted_output and getattr(exc, "status_code", None) in OVERFLOW_STATUSES:
                 # Told as it would be reported, for whoever does report it.
-                raise RequestRefusedError(f"{type(exc).__name__}: {exc}", error_kind=kind) from exc
+                raise RequestRefusedError(
+                    f"{type(exc).__name__}: {exc}", error_kind=kind, from_fallback=used_fallback
+                ) from exc
             logger.warning("model request failed (%s): %s", kind, exc)
             yield builder.fail("error", f"{type(exc).__name__}: {exc}", error_kind=kind)
         finally:
