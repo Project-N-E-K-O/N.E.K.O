@@ -580,6 +580,8 @@ def _resolve_event_source(event: dict) -> tuple[str, str]:
             kind = "cu"
         elif channel in ("browser_use", "browser"):
             kind = "browser"
+        elif channel == "task_agent":
+            kind = "task_agent"
         elif channel.startswith("plugin:"):
             kind = "plugin"
             if not name:
@@ -587,6 +589,70 @@ def _resolve_event_source(event: dict) -> tuple[str, str]:
         else:
             kind = "system"
     return kind, name
+
+
+async def _register_task_agent_media_chat_blocks(event: dict, mgr: Any) -> bool:
+    """Validate task-agent report media artifacts, register them in-memory, and emit chat_blocks.
+
+    Returns True only when at least one validated image block was emitted to a
+    connected chat WebSocket, so callers attach ``output_hint`` solely when
+    inline rendering actually succeeded.
+    """
+    raw_items = event.get("media_artifacts")
+    if not isinstance(raw_items, list) or not raw_items or not hasattr(mgr, "render_chat_blocks"):
+        return False
+
+    from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT
+    from main_routers.agent_media_router import get_agent_media_store
+    from nekopower.host.media_artifacts import aread_validated_media_artifact
+
+    store = get_agent_media_store()
+    blocks: list[dict[str, Any]] = []
+    for entry in raw_items[:TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT]:
+        try:
+            loaded = await aread_validated_media_artifact(entry)
+        except Exception as exc:
+            logger.warning("[EventBus] task-agent media re-validation failed: %s", exc)
+            continue
+        if loaded is None:
+            continue
+        data, artifact = loaded
+        try:
+            artifact_id = store.put(data, mime=artifact.mime, filename=artifact.filename)
+        except ValueError as exc:
+            logger.warning("[EventBus] task-agent media registration rejected: %s", exc)
+            continue
+        blocks.append(
+            {
+                "type": "image",
+                "url": f"/api/agent/media/{artifact_id}",
+                "alt": artifact.alt,
+                "width": artifact.width,
+                "height": artifact.height,
+            }
+        )
+
+    if not blocks:
+        return False
+
+    visible_source, visible_source_name = _resolve_event_source(event)
+    task_id = str(event.get("task_id") or "").strip()
+    request_id = f"task-media:{task_id}" if task_id else None
+    try:
+        return bool(
+            await mgr.render_chat_blocks(
+                blocks,
+                request_id=request_id,
+                source=visible_source,
+                source_name=visible_source_name or None,
+            )
+        )
+    except Exception as exc:
+        logger.warning(
+            "[EventBus] task-agent media render_chat_blocks failed; continuing delivery: %s",
+            exc,
+        )
+        return False
 
 
 def _resolve_callback_origin(event_type: str, event: dict, channel: str) -> str:
@@ -1502,6 +1568,18 @@ async def _handle_agent_event(event: dict):
                             e,
                         )
 
+            rendered_task_media = False
+            if (
+                event_type == "task_result"
+                and str(event.get("channel") or "") == "task_agent"
+                and isinstance(event.get("media_artifacts"), list)
+                and event.get("media_artifacts")
+                and (event.get("delivery_mode") or "proactive").strip() != "silent"
+                and (event.get("ai_behavior") or "").strip() != "blind"
+                and not (isinstance(visibility, list) and len(visibility) == 0)
+            ):
+                rendered_task_media = await _register_task_agent_media_chat_blocks(event, mgr)
+
             if text or deferred_callback_images:
                 if event.get("direct_reply"):
                     detail_text = (event.get("detail") or text).strip()
@@ -1633,6 +1711,10 @@ async def _handle_agent_event(event: dict):
                     "context_type": event_metadata.get("context_type") or "",
                     CALLBACK_EXPIRES_AT_KEY: expires_at_monotonic,
                 }
+                if rendered_task_media:
+                    raw_output_hint = str(event.get("output_hint") or "").strip()
+                    if raw_output_hint:
+                        callback["output_hint"] = raw_output_hint
                 if delivery_mode != "silent":
                     if delivery_mode == "passive":
                         # Passive cues keep the direct enqueue-only path:

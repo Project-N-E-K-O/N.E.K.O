@@ -1,0 +1,749 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Unit and integration tests for task-agent media artifacts, serving, and image-gen contract."""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import io
+import os
+import shutil
+from pathlib import Path
+from typing import Any
+
+import pytest
+from fastapi import FastAPI
+from fastapi.testclient import TestClient
+from PIL import Image
+
+from main_logic.core.callback_render import (
+    _build_callback_instruction,
+    _format_voice_swap_item,
+)
+from main_routers import agent_media_router
+from nekopower.host.ledger import Commission, Ledger
+from nekopower.host.media_artifacts import (
+    MEDIA_ARTIFACTS_OUTPUT_HINT,
+    acollect_media_artifacts,
+    aread_validated_media_artifact,
+    build_image_gen_result,
+    collect_media_artifacts,
+    extract_markdown_local_image_links,
+    is_path_within_approved_roots,
+    read_validated_media_artifact,
+    sniff_image_mime,
+    validate_image_gen_request,
+    validate_image_gen_result,
+)
+from nekopower.host.paths import HostPaths
+from nekopower.host.reports import CHANNEL_TASK_AGENT, Reporter
+from nekopower.host.task_agents.manager import TaskAgentManager
+from nekopower.runtime.prompt import build_system_prompt
+from nekopower.runtime.tools import tool_schemas
+from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolCallInfo, ToolContext
+from nekopower.runtime.tools.host_tools import build_host_tools
+
+
+REPO_ROOT = Path(__file__).resolve().parents[3]
+
+
+def _make_image_bytes(fmt: str = "PNG", size: tuple[int, int] = (24, 16), color: tuple[int, int, int] = (40, 120, 220)) -> bytes:
+    """Create a small valid raster image in memory."""
+    buf = io.BytesIO()
+    mode = "RGB" if fmt == "JPEG" else "RGBA"
+    fill = color if mode == "RGB" else (*color, 255)
+    img = Image.new(mode, size, fill)
+    img.save(buf, format=fmt)
+    return buf.getvalue()
+
+
+def _make_animated_gif(frames: int = 5, size: tuple[int, int] = (8, 8)) -> bytes:
+    """Create an animated GIF with ``frames`` frames."""
+    buf = io.BytesIO()
+    imgs = [Image.new("RGB", size, (i * 20 % 255, 80, 140)) for i in range(frames)]
+    imgs[0].save(buf, format="GIF", save_all=True, append_images=imgs[1:], duration=40, loop=0)
+    return buf.getvalue()
+
+
+# ---------------------------------------------------------------------------
+# Security containment & binary validation
+# ---------------------------------------------------------------------------
+
+
+def test_sniff_image_mime_accepts_only_raster_magic_bytes() -> None:
+    """Only PNG, JPEG, WebP, and GIF magic headers are recognized."""
+    assert sniff_image_mime(_make_image_bytes("PNG")) == "image/png"
+    assert sniff_image_mime(_make_image_bytes("JPEG")) == "image/jpeg"
+    assert sniff_image_mime(_make_image_bytes("WEBP")) == "image/webp"
+    assert sniff_image_mime(_make_image_bytes("GIF")) == "image/gif"
+    assert sniff_image_mime(b"<svg xmlns='http://www.w3.org/2000/svg'></svg>") is None
+    assert sniff_image_mime(b"<html><body>not an image</body></html>") is None
+    assert sniff_image_mime(b"plain text file content") is None
+    assert sniff_image_mime(b"short") is None
+
+
+def test_containment_accepts_approved_roots_and_rejects_escapes(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """Containment allows files strictly inside outputs/workdir and blocks escapes."""
+    outputs_dir = tmp_path / "session" / "outputs"
+    work_dir = tmp_path / "session" / "work"
+    outside_dir = tmp_path / "outside"
+    outputs_dir.mkdir(parents=True)
+    work_dir.mkdir(parents=True)
+    outside_dir.mkdir(parents=True)
+
+    valid_out = outputs_dir / "chart.png"
+    valid_work = work_dir / "poster.webp"
+    outside_img = outside_dir / "secret.png"
+    valid_out.write_bytes(_make_image_bytes("PNG", (32, 24)))
+    valid_work.write_bytes(_make_image_bytes("WEBP", (40, 20)))
+    outside_img.write_bytes(_make_image_bytes("PNG", (16, 16)))
+
+    roots = [outputs_dir, work_dir]
+
+    # Relative path via outputs/ prefix and direct workdir filename both resolve cleanly.
+    assert is_path_within_approved_roots("outputs/chart.png", roots) == valid_out.resolve()
+    assert is_path_within_approved_roots("poster.webp", roots) == valid_work.resolve()
+    assert is_path_within_approved_roots(valid_out, roots) == valid_out.resolve()
+
+    # Escapes, traversal, directories, ADS, NUL, and filesystem roots are rejected.
+    assert is_path_within_approved_roots(outside_img, roots) is None
+    assert is_path_within_approved_roots("../outside/secret.png", roots) is None
+    assert is_path_within_approved_roots("../../outside/secret.png", roots) is None
+    assert is_path_within_approved_roots(outputs_dir, roots) is None
+    assert is_path_within_approved_roots("chart.png:hidden_stream", roots) is None
+    assert is_path_within_approved_roots("chart.png\x00.png", roots) is None
+    assert is_path_within_approved_roots(str(Path(tmp_path.anchor)), [Path(tmp_path.anchor)]) is None
+    assert is_path_within_approved_roots(outside_img, [Path(tmp_path.anchor)]) is None
+
+    # Symlink escape: test real symlink when OS allows it, plus deterministic resolve simulation.
+    escaped_link = work_dir / "escape.png"
+    try:
+        escaped_link.symlink_to(outside_img)
+    except OSError:
+        real_resolve = Path.resolve
+
+        def _fake_resolve(self: Path, strict: bool = False) -> Path:
+            if self.name == "escape.png":
+                return outside_img.resolve(strict=True)
+            return real_resolve(self, strict=strict)
+
+        monkeypatch.setattr(Path, "resolve", _fake_resolve)
+        assert is_path_within_approved_roots(work_dir / "escape.png", roots) is None
+    else:
+        assert is_path_within_approved_roots(escaped_link, roots) is None
+
+
+def test_collect_media_artifacts_validates_binary_caps_dedup_and_markdown(tmp_path: Path) -> None:
+    """Collector enforces magic-byte/Pillow verification, byte/count caps, dedup, and safe markdown links."""
+    work_dir = tmp_path / "work"
+    outputs_dir = tmp_path / "outputs"
+    outside_dir = tmp_path / "outside"
+    work_dir.mkdir()
+    outputs_dir.mkdir()
+    outside_dir.mkdir()
+
+    img_a = outputs_dir / "a.png"
+    img_b = work_dir / "b.jpg"
+    img_c = work_dir / "c.webp"
+    img_d = work_dir / "d.gif"
+    img_e = work_dir / "e.png"
+    img_dup = work_dir / "dup_of_a.png"
+    fake_svg = work_dir / "fake.png"
+    corrupt_png = work_dir / "corrupt.png"
+    outside_img = outside_dir / "leak.png"
+
+    png_a = _make_image_bytes("PNG", (20, 10), (10, 20, 30))
+    img_a.write_bytes(png_a)
+    img_dup.write_bytes(png_a)  # Identical content to a.png -> deduplicated by sha256.
+    img_b.write_bytes(_make_image_bytes("JPEG", (22, 12), (200, 100, 50)))
+    img_c.write_bytes(_make_image_bytes("WEBP", (24, 14), (50, 200, 100)))
+    img_d.write_bytes(_make_image_bytes("GIF", (26, 16), (120, 80, 200)))
+    img_e.write_bytes(_make_image_bytes("PNG", (28, 18), (90, 90, 90)))
+    fake_svg.write_bytes(b"<svg xmlns='http://www.w3.org/2000/svg'><script>alert(1)</script></svg>")
+    corrupt_png.write_bytes(b"\x89PNG\r\n\x1a\n" + b"\x00" * 32)
+    outside_img.write_bytes(_make_image_bytes("PNG", (16, 16)))
+
+    md_text = (
+        f"Here is the chart ![Sales Chart](outputs/a.png), "
+        f"an external link ![Ext](https://example.com/x.png), "
+        f"a data URI ![Inline](data:image/png;base64,AAAA), "
+        f"an escape ![Leak]({outside_img.as_posix()}), "
+        f"and ![Photo](b.jpg)."
+    )
+    extracted = extract_markdown_local_image_links(md_text)
+    assert [item[0] for item in extracted] == ["outputs/a.png", outside_img.as_posix(), "b.jpg"]
+
+    collected = collect_media_artifacts(
+        explicit_paths=[
+            {"path": "outputs/a.png", "alt": "Primary chart"},
+            "dup_of_a.png",
+            "fake.png",
+            "corrupt.png",
+            str(outside_img),
+            "c.webp",
+            "d.gif",
+            "e.png",
+        ],
+        text=md_text,
+        allowed_roots=[outputs_dir, work_dir],
+        max_count=4,
+    )
+
+    assert len(collected.artifacts) == 4
+    assert [a.filename for a in collected.artifacts] == ["a.png", "c.webp", "d.gif", "e.png"]
+    assert collected.artifacts[0].alt == "Primary chart"
+    assert collected.artifacts[0].mime == "image/png"
+    assert collected.artifacts[0].width == 20 and collected.artifacts[0].height == 10
+    assert collected.artifacts[0].sha256 == hashlib.sha256(png_a).hexdigest()
+    assert collected.output_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
+
+    rejected_reasons = dict(collected.rejected)
+    assert rejected_reasons["fake.png"] == "unsupported_mime"
+    assert rejected_reasons["corrupt.png"] == "corrupt_image"
+    assert rejected_reasons[str(outside_img)] == "outside_approved_roots"
+    assert rejected_reasons["b.jpg"] == "max_count_exceeded"
+
+
+def test_collect_rejects_oversized_pixel_bomb_and_excess_animation_frames(tmp_path: Path) -> None:
+    """Size cap, pixel-area cap, and animation frame cap reject unsafe files."""
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+
+    normal = work_dir / "normal.png"
+    normal.write_bytes(_make_image_bytes("PNG", (64, 64)))
+    gif = work_dir / "anim.gif"
+    gif.write_bytes(_make_animated_gif(frames=6))
+
+    too_big = collect_media_artifacts(
+        explicit_paths=["normal.png"],
+        allowed_roots=[work_dir],
+        max_bytes=64,
+    )
+    assert too_big.artifacts == ()
+    assert too_big.rejected == (("normal.png", "too_large"),)
+
+    too_many_pixels = collect_media_artifacts(
+        explicit_paths=["normal.png"],
+        allowed_roots=[work_dir],
+        max_pixels=100,
+    )
+    assert too_many_pixels.artifacts == ()
+    assert too_many_pixels.rejected == (("normal.png", "dimensions_exceeded"),)
+
+    too_many_frames = collect_media_artifacts(
+        explicit_paths=["anim.gif"],
+        allowed_roots=[work_dir],
+        max_animation_frames=3,
+    )
+    assert too_many_frames.artifacts == ()
+    assert too_many_frames.rejected == (("anim.gif", "too_many_frames"),)
+
+
+@pytest.mark.asyncio
+async def test_async_collect_and_toctou_sha256_verification(tmp_path: Path) -> None:
+    """Async collector runs off-thread and receiver re-validation blocks TOCTOU swaps."""
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    img = work_dir / "chart.png"
+    original = _make_image_bytes("PNG", (30, 20), (10, 150, 200))
+    img.write_bytes(original)
+
+    collected = await acollect_media_artifacts(
+        explicit_paths=["chart.png"],
+        allowed_roots=[work_dir],
+    )
+    assert len(collected.artifacts) == 1
+    entry = collected.to_payload_list()[0]
+
+    loaded = await aread_validated_media_artifact(entry, allowed_roots=[work_dir])
+    assert loaded is not None
+    raw_bytes, artifact = loaded
+    assert raw_bytes == original
+    assert artifact.mime == "image/png"
+
+    # Tamper with file bytes on disk (TOCTOU swap) -> sha256 check rejects it.
+    img.write_bytes(_make_image_bytes("PNG", (30, 20), (255, 0, 0)))
+    assert read_validated_media_artifact(entry, allowed_roots=[work_dir]) is None
+
+
+# ---------------------------------------------------------------------------
+# Standard Image-Gen / Image-Edit Plugin Contract
+# ---------------------------------------------------------------------------
+
+
+def test_image_gen_plugin_contract_validation(tmp_path: Path) -> None:
+    """Contract validator enforces mode, mutual exclusivity, max 5 refs, containment, and result shape."""
+    work_dir = tmp_path / "work"
+    outside_dir = tmp_path / "outside"
+    work_dir.mkdir()
+    outside_dir.mkdir()
+
+    ref_paths: list[str] = []
+    for idx in range(6):
+        p = work_dir / f"ref_{idx}.png"
+        p.write_bytes(_make_image_bytes("PNG", (16, 16), (idx * 30, 100, 180)))
+        ref_paths.append(str(p))
+
+    outside_ref = outside_dir / "secret.png"
+    outside_ref.write_bytes(_make_image_bytes("PNG"))
+
+    # Valid generate (no refs) and edit (up to 5 refs or num_last_images_to_include).
+    gen_req = validate_image_gen_request({"mode": "generate", "prompt": "a cozy watercolor cat"})
+    assert gen_req.mode == "generate" and gen_req.background == "auto"
+
+    edit_refs = validate_image_gen_request(
+        {"mode": "edit", "prompt": "add soft sunset lighting", "referenced_image_paths": ref_paths[:5]},
+        allowed_roots=[work_dir],
+    )
+    assert len(edit_refs.referenced_image_paths) == 5
+
+    edit_last = validate_image_gen_request(
+        {"mode": "edit", "prompt": "make background transparent", "num_last_images_to_include": 2, "background": "transparent"},
+    )
+    assert edit_last.num_last_images_to_include == 2 and edit_last.background == "transparent"
+
+    # Mutually exclusive selectors rejected.
+    with pytest.raises(ValueError, match="mutually exclusive"):
+        validate_image_gen_request(
+            {
+                "mode": "edit",
+                "prompt": "recolor",
+                "referenced_image_paths": [ref_paths[0]],
+                "num_last_images_to_include": 1,
+            }
+        )
+
+    # Max 5 reference images enforced for both selectors.
+    with pytest.raises(ValueError, match="at most 5"):
+        validate_image_gen_request(
+            {"mode": "edit", "prompt": "merge", "referenced_image_paths": ref_paths},
+            allowed_roots=[work_dir],
+        )
+    with pytest.raises(ValueError, match="between 1 and 5"):
+        validate_image_gen_request({"mode": "edit", "prompt": "edit", "num_last_images_to_include": 6})
+    with pytest.raises(ValueError, match="integer"):
+        validate_image_gen_request({"mode": "edit", "prompt": "edit", "num_last_images_to_include": True})
+
+    # Edit without any reference selector rejected.
+    with pytest.raises(ValueError, match="mode='edit' requires"):
+        validate_image_gen_request({"mode": "edit", "prompt": "remove hat"})
+
+    # Outside reference path rejected when allowed_roots provided.
+    with pytest.raises(ValueError, match="escapes approved roots"):
+        validate_image_gen_request(
+            {"mode": "edit", "prompt": "edit", "referenced_image_paths": [str(outside_ref)]},
+            allowed_roots=[work_dir],
+        )
+
+    # Output result verification and builder.
+    built = build_image_gen_result(ref_paths[0], allowed_roots=[work_dir], alt="Generated cat")
+    assert built.output_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
+    assert built.mime == "image/png" and built.width == 16 and built.height == 16
+    assert built.to_dict()["output_hint"] == MEDIA_ARTIFACTS_OUTPUT_HINT
+
+    res = validate_image_gen_result({"output_path": "outputs/out.png"})
+    assert res.output_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
+
+
+# ---------------------------------------------------------------------------
+# Read-Only Agent Media Store & Route
+# ---------------------------------------------------------------------------
+
+
+def test_agent_media_store_and_route_lru_ttl_and_headers(monkeypatch: pytest.MonkeyPatch) -> None:
+    """GET /api/agent/media/{artifact_id} serves stored bytes with safe headers and enforces LRU/TTL."""
+    now = [100.0]
+    png_a = _make_image_bytes("PNG", (16, 16), (1, 2, 3))
+    png_b = _make_image_bytes("PNG", (16, 16), (4, 5, 6))
+    store = agent_media_router.AgentMediaStore(
+        max_bytes=len(png_a) + len(png_b),
+        max_item_bytes=len(png_a) + len(png_b),
+        ttl_seconds=60.0,
+        clock=lambda: now[0],
+    )
+    monkeypatch.setattr(agent_media_router, "get_agent_media_store", lambda: store)
+
+    with pytest.raises(ValueError, match="unsupported media mime"):
+        store.put(b"<svg/>", mime="image/svg+xml")
+
+    id_a = store.put(png_a, mime="image/png", filename="a.png")
+    id_b = store.put(png_b, mime="image/png", filename="b.png")
+
+    app = FastAPI()
+    app.include_router(agent_media_router.router)
+    client = TestClient(app)
+
+    resp_a = client.get(f"/api/agent/media/{id_a}")
+    assert resp_a.status_code == 200
+    assert resp_a.content == png_a
+    assert resp_a.headers["content-type"] == "image/png"
+    assert resp_a.headers["x-content-type-options"] == "nosniff"
+    assert "private" in resp_a.headers["cache-control"]
+
+    # Accessing id_a refreshed its LRU position; inserting png_c evicts id_b first.
+    png_c = _make_image_bytes("PNG", (16, 16), (7, 8, 9))
+    id_c = store.put(png_c, mime="image/png", filename="c.png")
+    assert client.get(f"/api/agent/media/{id_b}").status_code == 404
+    assert client.get(f"/api/agent/media/{id_a}").status_code == 200
+    assert client.get(f"/api/agent/media/{id_c}").status_code == 200
+
+    # Invalid IDs and expired entries return 404.
+    assert client.get("/api/agent/media/short").status_code == 404
+    assert client.get("/api/agent/media/bad$id$chars$12345").status_code == 404
+    now[0] += 120.0
+    assert client.get(f"/api/agent/media/{id_c}").status_code == 404
+
+
+# ---------------------------------------------------------------------------
+# End-to-End Loop: report tool -> host outbox -> character_runtime -> callback_render
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_report_tool_forwards_artifacts_only_when_provided(tmp_path: Path) -> None:
+    """Built-in report tool passes optional artifacts to host and ReportEvent."""
+    captured_host: list[dict[str, Any]] = []
+    captured_reports: list[dict[str, Any]] = []
+
+    class _FakeHost:
+        capabilities = frozenset({"report"})
+
+        async def call(self, session_id: str, name: str, payload: dict[str, Any]) -> dict[str, Any]:
+            captured_host.append({"session_id": session_id, "name": name, "payload": payload})
+            return {"ok": True}
+
+    ctx = ToolContext(
+        session_id="s-1",
+        workdir=tmp_path,
+        spill=SpillStore(tmp_path / "outputs"),
+        host=_FakeHost(),  # type: ignore[arg-type]
+        limits=None,  # type: ignore[arg-type]
+        supports_images=True,
+        platform="win32",
+        inbox=SessionInbox(),
+        jobs=None,  # type: ignore[arg-type]
+        todos=None,  # type: ignore[arg-type]
+        goals=None,  # type: ignore[arg-type]
+        emit_report=captured_reports.append,
+        top_level=True,
+    )
+    tools = {t.name: t for t in build_host_tools(ctx, tool_schemas())}
+    report_tool = tools["report"]
+    assert "artifacts" in report_tool.parameters["properties"]
+
+    await report_tool.execute("c1", {"status": "ready", "summary": "Text only"}, None, None)
+    assert "artifacts" not in captured_reports[-1]
+
+    await report_tool.execute(
+        "c2",
+        {"status": "ready", "summary": "Chart ready", "artifacts": ["outputs/chart.png", "  "]},
+        None,
+        None,
+    )
+    assert captured_reports[-1]["artifacts"] == ["outputs/chart.png"]
+    assert captured_host[-1]["payload"]["artifacts"] == ["outputs/chart.png"]
+
+
+@pytest.mark.asyncio
+async def test_end_to_end_task_agent_media_loop_and_callback_hint(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    """End-to-end: TaskAgentManager._end -> outbox -> character_runtime -> AgentMediaStore + chat_blocks -> callback_render."""
+    host_root = tmp_path / "nekopower"
+    paths = HostPaths(host_root)
+    ledger = Ledger(paths.ledger_db())
+    await ledger.open()
+    try:
+        reporter = Reporter(ledger)
+        work_dir = tmp_path / "work"
+        session_dir = tmp_path / "session"
+        outputs_dir = session_dir / "outputs"
+        outside_dir = tmp_path / "outside"
+        work_dir.mkdir()
+        outputs_dir.mkdir(parents=True)
+        outside_dir.mkdir()
+
+        good_img = outputs_dir / "result.png"
+        good_bytes = _make_image_bytes("PNG", (48, 32), (30, 144, 255))
+        good_img.write_bytes(good_bytes)
+        bad_outside = outside_dir / "leak.png"
+        bad_outside.write_bytes(_make_image_bytes("PNG", (16, 16)))
+
+        commission, _created = await ledger.create(
+            lanlan_name="Neko",
+            title="Render chart",
+            dispatch_text="make a chart",
+            source="dispatch",
+            route="task_agent",
+            workdir=str(work_dir),
+            session_dir=str(session_dir),
+        )
+        await ledger.transition(commission.id, "working", reason="started")
+
+        # Exercise TaskAgentManager._end directly on real Ledger + Reporter.
+        manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._ledger = ledger
+        manager._reporter = reporter
+        manager._paths = paths
+        manager._tainted_commissions = set()
+        manager._tainted_sessions = set()
+        manager._looked = lambda fn: fn()
+
+        ended = await manager._end(
+            commission.id,
+            "done",
+            reason="the task agent reported ready",
+            text="Chart finished.",
+            report_artifacts=["outputs/result.png", str(bad_outside)],
+            result_summary="Chart finished.",
+        )
+        assert ended is True
+
+        outbox_rows = await ledger.outbox_pending()
+        assert len(outbox_rows) == 1
+        outbox_payload = outbox_rows[0].payload
+        assert outbox_payload["channel"] == CHANNEL_TASK_AGENT
+        assert len(outbox_payload["media_artifacts"]) == 1
+        assert outbox_payload["media_artifacts"][0]["filename"] == "result.png"
+        assert outbox_payload["output_hint"] == MEDIA_ARTIFACTS_OUTPUT_HINT
+
+        # Feed the exact outbox task_result event through character_runtime._handle_agent_event.
+        from app.main_server import character_runtime
+
+        test_store = agent_media_router.AgentMediaStore()
+        monkeypatch.setattr(agent_media_router, "get_agent_media_store", lambda: test_store)
+
+        class _FakeMgr:
+            lanlan_name = "Neko"
+            master_name = "Master"
+            websocket = None
+
+            def __init__(self, render_succeeds: bool) -> None:
+                self.render_succeeds = render_succeeds
+                self.rendered_calls: list[dict[str, Any]] = []
+                self.proactive_callbacks: list[dict[str, Any]] = []
+
+            async def render_chat_blocks(
+                self,
+                blocks: list[dict[str, Any]],
+                *,
+                request_id: str | None = None,
+                source: str = "plugin",
+                source_name: str | None = None,
+            ) -> bool:
+                self.rendered_calls.append(
+                    {
+                        "blocks": blocks,
+                        "request_id": request_id,
+                        "source": source,
+                        "source_name": source_name,
+                    }
+                )
+                return self.render_succeeds
+
+            def submit_proactive_callback(self, cb: dict[str, Any], **kwargs: Any) -> None:
+                self.proactive_callbacks.append(cb)
+
+        event = {"event_type": "task_result", **outbox_payload}
+
+        # Case 1: Connected WS -> inline chat_blocks emitted + output_hint attached to callback.
+        mgr_ok = _FakeMgr(render_succeeds=True)
+        monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr_ok if name == "Neko" else None)
+        await character_runtime._handle_agent_event(event)
+
+        assert len(mgr_ok.rendered_calls) == 1
+        call = mgr_ok.rendered_calls[0]
+        assert call["request_id"] == f"task-media:{commission.id}"
+        assert call["source"] == "task_agent"
+        assert call["source_name"] == "Render chart"
+        assert len(call["blocks"]) == 1
+        block = call["blocks"][0]
+        assert block["type"] == "image"
+        assert block["url"].startswith("/api/agent/media/")
+        assert block["width"] == 48 and block["height"] == 32
+
+        # Serve the minted URL through agent_media_router to verify exact bytes.
+        artifact_id = block["url"].rsplit("/", 1)[-1]
+        record = test_store.get(artifact_id)
+        assert record is not None and record.data == good_bytes and record.mime == "image/png"
+
+        assert len(mgr_ok.proactive_callbacks) == 1
+        cb = mgr_ok.proactive_callbacks[0]
+        assert cb["output_hint"] == MEDIA_ARTIFACTS_OUTPUT_HINT
+
+        rendered_prompt = _build_callback_instruction(
+            [cb], lang="en", lanlan_name="Neko", master_name="Master"
+        )
+        assert MEDIA_ARTIFACTS_OUTPUT_HINT in rendered_prompt
+        voice_line = _format_voice_swap_item(cb, "en", lanlan_name="Neko", master_name="Master")
+        assert MEDIA_ARTIFACTS_OUTPUT_HINT in voice_line
+
+        # Case 2: Disconnected WS (render_chat_blocks -> False) -> output_hint MUST NOT be attached.
+        mgr_offline = _FakeMgr(render_succeeds=False)
+        monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr_offline if name == "Neko" else None)
+        await character_runtime._handle_agent_event(event)
+        assert len(mgr_offline.proactive_callbacks) == 1
+        assert "output_hint" not in mgr_offline.proactive_callbacks[0]
+
+        # Case 3: Non-task_agent channel (user_plugin) cannot inject local media_artifacts.
+        mgr_plugin = _FakeMgr(render_succeeds=True)
+        monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr_plugin if name == "Neko" else None)
+        forged_plugin_event = {**event, "channel": "user_plugin"}
+        await character_runtime._handle_agent_event(forged_plugin_event)
+        assert mgr_plugin.rendered_calls == []
+        assert "output_hint" not in mgr_plugin.proactive_callbacks[0]
+    finally:
+        await ledger.close()
+
+
+# ---------------------------------------------------------------------------
+# Visual self-check prompt guidance
+# ---------------------------------------------------------------------------
+
+
+def test_visual_self_check_prompt_guidance_is_conditional_and_concise() -> None:
+    """Guidance appears only when read_image is offered and trims report tail when report is absent."""
+    with_both = build_system_prompt(
+        tool_names=["read", "read_image", "report"],
+        workdir="/tmp/work",
+        platform="linux",
+    )
+    assert "inspect it once with read_image before reporting" in with_both
+    assert "via report `artifacts`" in with_both
+
+    without_report = build_system_prompt(
+        tool_names=["read", "read_image"],
+        workdir="/tmp/work",
+        platform="linux",
+    )
+    assert "inspect it once with read_image before reporting" in without_report
+    assert "via report `artifacts`" not in without_report
+
+    text_only = build_system_prompt(
+        tool_names=["read", "report"],
+        workdir="/tmp/work",
+        platform="linux",
+    )
+    assert "read_image" not in text_only
+
+
+# ---------------------------------------------------------------------------
+# Frontend multi-window & deduplication contract (Node VM)
+# ---------------------------------------------------------------------------
+
+
+def test_chat_adapter_multi_window_and_task_media_deduplication() -> None:
+    """Verify real appendReactChatBlocks on web, Electron Pet, Electron /chat, and /chat_full."""
+    from tests.node_harness import run_node_script
+
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("node not found")
+
+    adapter_path = REPO_ROOT / "static" / "app" / "app-chat-adapter.js"
+    script = f"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+
+const source = fs.readFileSync({str(adapter_path)!r}, 'utf8');
+function sourceBetween(startMarker, endMarker) {{
+    const s = source.indexOf(startMarker);
+    assert.notEqual(s, -1, 'missing ' + startMarker);
+    const e = source.indexOf(endMarker, s + startMarker.length);
+    assert.notEqual(e, -1, 'missing ' + endMarker);
+    return source.slice(s, e);
+}}
+
+function makeEnv(opts) {{
+    const appended = [];
+    const host = opts.mountHost === false ? null : {{
+        getState() {{ return {{ messages: appended.slice() }}; }},
+        appendMessage(msg) {{ appended.push(msg); return true; }},
+    }};
+    const win = {{
+        __NEKO_MULTI_WINDOW__: opts.multiWindow === true,
+        location: {{ pathname: opts.pathname || '/' }},
+    }};
+    const ctx = vm.createContext({{
+        window: win,
+        console: {{ warn() {{}}, log() {{}} }},
+        Date,
+        Object,
+        Array,
+        String,
+        host,
+    }});
+    const code = [
+        'var _reactMessageSeq = 0;',
+        'var _pendingHostMessages = [];',
+        'function getHost() {{ return host; }}',
+        'function getCurrentTimeString() {{ return "10:00:00"; }}',
+        'function nextReactMessageId(p) {{ _reactMessageSeq += 1; return (p || "msg") + "-" + _reactMessageSeq; }}',
+        'function appendReactHtmlCard() {{ return false; }}',
+        'function _tryFlushPendingHostMessages() {{}}',
+        'function _queuePendingHostMessage(m) {{ _pendingHostMessages.push(m); }}',
+        'function appendHostMessageSafely(h, m) {{ return h.appendMessage(m); }}',
+        sourceBetween('var STRUCTURED_BLOCK_TYPES', 'function createVirtualBubbleRef'),
+        sourceBetween('function appendReactChatBlocks(', 'function topicHintMessageId('),
+    ].join('\\n');
+    vm.runInContext(code, ctx);
+    return {{ ctx, appended }};
+}}
+
+const taskPayload = {{
+    request_id: 'task-media:comm-42',
+    metadata: {{ source: 'task_agent', source_name: 'Chart task' }},
+    blocks: [{{ type: 'image', url: '/api/agent/media/artifact_token_123456', alt: 'Chart', width: 640, height: 360 }}],
+}};
+
+// 1. Electron Pet window ('/') MUST skip chat_blocks so nothing duplicates off-screen.
+const pet = makeEnv({{ multiWindow: true, pathname: '/' }});
+pet.ctx.payload = taskPayload;
+assert.equal(vm.runInContext('appendReactChatBlocks(payload)', pet.ctx), false);
+assert.equal(pet.appended.length, 0);
+
+// 2. Electron /chat (compact) and /chat_full (full) render once and deduplicate retries.
+for (const pathname of ['/chat', '/chat_full']) {{
+    const env = makeEnv({{ multiWindow: true, pathname }});
+    env.ctx.payload = taskPayload;
+    assert.equal(vm.runInContext('appendReactChatBlocks(payload)', env.ctx), true);
+    assert.equal(vm.runInContext('appendReactChatBlocks(payload)', env.ctx), true);
+    assert.equal(env.appended.length, 1, pathname + ' must deduplicate repeat task-media push');
+    assert.equal(env.appended[0].role, 'system');
+    assert.equal(env.appended[0].id, 'task-media-task-media:comm-42');
+    assert.equal(env.appended[0].blocks[0].url, '/api/agent/media/artifact_token_123456');
+}}
+
+// 3. Single-window web ('/') renders task-media once and deduplicates even while queued before host mounts.
+const webPending = makeEnv({{ multiWindow: false, pathname: '/', mountHost: false }});
+webPending.ctx.payload = taskPayload;
+assert.equal(vm.runInContext('appendReactChatBlocks(payload)', webPending.ctx), true);
+assert.equal(vm.runInContext('appendReactChatBlocks(payload)', webPending.ctx), true);
+assert.equal(vm.runInContext('_pendingHostMessages.length', webPending.ctx), 1);
+
+// 4. Ordinary plugin chat_blocks keep unique message IDs on repeated identical request_id.
+const webPlugin = makeEnv({{ multiWindow: false, pathname: '/' }});
+webPlugin.ctx.pluginPayload = {{
+    request_id: 'same-req',
+    metadata: {{ source: 'plugin', source_name: 'Selfie' }},
+    blocks: [{{ type: 'image', url: '/media/selfie-1' }}],
+}};
+assert.equal(vm.runInContext('appendReactChatBlocks(pluginPayload)', webPlugin.ctx), true);
+assert.equal(vm.runInContext('appendReactChatBlocks(pluginPayload)', webPlugin.ctx), true);
+assert.equal(webPlugin.appended.length, 2);
+assert.notEqual(webPlugin.appended[0].id, webPlugin.appended[1].id);
+"""
+    result = run_node_script(node_path, script, cwd=REPO_ROOT, capture_output=True, check=False)
+    assert result.returncode == 0, result.stderr or result.stdout

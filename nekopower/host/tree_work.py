@@ -54,7 +54,7 @@ import shutil
 import stat
 import time
 from pathlib import Path
-from collections.abc import AsyncIterator, Iterator
+from collections.abc import AsyncIterator, Iterator, Sequence
 from typing import Any, Literal
 
 from nekopower.host.ledger import (
@@ -149,6 +149,7 @@ class _Done:
     sent: int
     # Set once the run that said so is over: nothing of it is under way in the worktree.
     run_over: asyncio.Event = dataclasses.field(default_factory=asyncio.Event)
+    artifacts: tuple[str, ...] = ()
 
 
 @dataclasses.dataclass
@@ -1469,7 +1470,14 @@ class TreeWork:
     # -- landing ----------------------------------------------------------
 
     async def _lands_first(
-        self, session: Any, *, text: str, reason: str, delivery: Any = None, run_over: bool = False
+        self,
+        session: Any,
+        *,
+        text: str,
+        reason: str,
+        delivery: Any = None,
+        run_over: bool = False,
+        artifacts: Sequence[str] = (),
     ) -> bool:
         """Have what a commission changed in its worktree landed before it is put down as done; False when it works in none.
 
@@ -1481,7 +1489,13 @@ class TreeWork:
         commission_id = session.commission_id
         if commission_id not in self._tree_of or self._closed:
             return False
-        done = _Done(text=text, reason=reason, delivery=delivery, sent=session.sent)
+        done = _Done(
+            text=text,
+            reason=reason,
+            delivery=delivery,
+            sent=session.sent,
+            artifacts=tuple(artifacts or ()),
+        )
         if run_over:
             done.run_over.set()
         self._replace_done(commission_id, done)
@@ -1981,6 +1995,7 @@ class TreeWork:
                         commission_id, "done", reason=done.reason, text=text,
                         shown="\n\n".join(part for part in (done.text, shown) if part) if shown else None,
                         suggested_delivery=done.delivery, result_summary=self._summary(text),
+                        report_artifacts=done.artifacts,
                         unless=lambda: self._stale(commission_id, done),
                     )
                 except BaseException:
@@ -2287,6 +2302,7 @@ class TreeWork:
                 shown="\n\n".join(part for part in (done.text, shown) if part),
                 suggested_delivery=done.delivery,
                 result_summary=self._summary(said),
+                report_artifacts=done.artifacts,
             )
         await self._wrap_up_in_tree(commission.id)
         return state

@@ -4089,9 +4089,19 @@ class TaskAgentManager(
                 found = "".join(session.findings).strip()
                 await self._hand_back_or_later(session, said=f"{found}\n{text}".strip() if found else text)
             return
+        raw_artifacts = event.get("artifacts")
+        report_artifacts = (
+            [str(item).strip() for item in raw_artifacts if isinstance(item, str) and item.strip()]
+            if isinstance(raw_artifacts, list)
+            else []
+        )
         await self._takes_its_question_back(session, status)
         if target == "done" and await self._lands_first(
-            session, text=text, reason=f"the task agent reported {status}", delivery=event.get("delivery")
+            session,
+            text=text,
+            reason=f"the task agent reported {status}",
+            delivery=event.get("delivery"),
+            artifacts=report_artifacts,
         ):
             # Worked on in a git worktree: what it changed is landed in its
             # project's directory first, and the commission is done then.
@@ -4103,6 +4113,7 @@ class TaskAgentManager(
             text=text,
             suggested_delivery=event.get("delivery"),
             result_summary=self._summary(text),
+            report_artifacts=report_artifacts,
         )
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
@@ -4919,6 +4930,51 @@ class TaskAgentManager(
             result_summary=self._summary(told),
         )
 
+    async def _collect_report_media_artifacts(
+        self,
+        commission: Commission,
+        *,
+        text: str,
+        explicit_paths: Sequence[str] = (),
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Collect validated local image artifacts for a finished commission report."""
+        explicit = [str(item).strip() for item in explicit_paths if isinstance(item, str) and item.strip()]
+        if not explicit and "![" not in (text or ""):
+            return [], ""
+        from pathlib import Path
+
+        from nekopower.host.media_artifacts import acollect_media_artifacts
+
+        roots: list[Path] = []
+        if commission.session_dir:
+            roots.append(Path(commission.session_dir) / "outputs")
+        if commission.workdir:
+            roots.append(Path(commission.workdir))
+        if commission.session_id:
+            kept_session = await self._ledger.get_session(commission.session_id)
+            if kept_session is not None:
+                if kept_session.session_dir:
+                    roots.append(Path(kept_session.session_dir) / "outputs")
+                if kept_session.workdir:
+                    roots.append(Path(kept_session.workdir))
+
+        def _host_fallback_roots() -> list[Path]:
+            extra: list[Path] = []
+            try:
+                extra.append(self._paths.session_dir(commission.id, commission.project) / "outputs")
+                extra.append(self._paths.work_dir(commission.id, commission.project))
+            except ValueError:
+                pass
+            return extra
+
+        roots.extend(await asyncio.to_thread(_host_fallback_roots))
+        collected = await acollect_media_artifacts(
+            explicit_paths=explicit,
+            text=text,
+            allowed_roots=roots,
+        )
+        return collected.to_payload_list(), collected.output_hint
+
     async def _end(
         self,
         commission_id: str,
@@ -4929,6 +4985,7 @@ class TaskAgentManager(
         shown: str | None = None,
         quiet: bool = False,
         suggested_delivery: Any = None,
+        report_artifacts: Sequence[str] = (),
         unless: Callable[[], bool] | None = None,
         hold: bool = False,
         **values: Any,
@@ -4978,6 +5035,16 @@ class TaskAgentManager(
             )
             if quiet and delivery != "silent":
                 delivery = "passive"
+            media_artifacts: list[dict[str, Any]] = []
+            output_hint = ""
+            if not quiet and delivery != "silent":
+                media_artifacts, output_hint = await self._collect_report_media_artifacts(
+                    commission,
+                    text=text,
+                    explicit_paths=report_artifacts,
+                )
+                if unless is not None and unless():
+                    return False
             report = self._reporter.task_result_report(
                 commission,
                 channel=CHANNEL_TASK_AGENT,
@@ -4991,6 +5058,8 @@ class TaskAgentManager(
                 source_name=commission.title,
                 delivery_mode=delivery,
                 visibility=[] if quiet else None,
+                media_artifacts=media_artifacts or None,
+                output_hint=output_hint,
             )
         # Capture external taint before transition notifies _on_commission_change
         # (which clears the child's own commission-level taint entry on done/cancelled).
