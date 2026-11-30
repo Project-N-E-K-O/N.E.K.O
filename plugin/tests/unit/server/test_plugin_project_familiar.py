@@ -448,6 +448,25 @@ async def test_an_unusable_familiar_project_is_refused(tmp_path, familiar):
 
 
 @pytest.mark.asyncio
+async def test_every_entry_point_drops_whitespace_around_the_familiar_project(tmp_path):
+    padded = {"familiar_project": "  weather ", "familiar_workdir": f" {tmp_path / 'weather'}  "}
+    record = store.add_record(scaffold(tmp_path / "a", "set_tool"))
+    (tmp_path / "b").mkdir()
+    async with make_client() as http:
+        await http.put(f"/plugin-projects/{record.project_id}/familiar-project", json=padded)
+        created = await http.post(
+            "/plugin-projects/create", json=_create_body(tmp_path / "b", "created_tool", **padded)
+        )
+        registered = await http.post(
+            "/plugin-projects/register",
+            json={"source_dir": str(scaffold(tmp_path / "c", "registered_tool")), **padded},
+        )
+    assert (created.status_code, registered.status_code) == (201, 201), (created.text, registered.text)
+    saved = [(r.familiar_project, r.familiar_workdir) for r in store.list_records()]
+    assert saved == [("weather", tmp_path / "weather")] * 3
+
+
+@pytest.mark.asyncio
 async def test_familiar_project_can_be_set_and_cleared_without_touching_the_state(plugin_dev, tmp_path):
     source = scaffold(plugin_dev / "weather", "weather_tool")
     record = store.add_record(source, in_development=True)

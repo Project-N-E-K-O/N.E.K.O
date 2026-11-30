@@ -3331,10 +3331,19 @@ async def test_request_path_rejects_the_tool_while_in_development(
     }))
 
     refused = await handle_llm_tool_register(_rpc_ctx(), dict(_REGISTER_REQUEST))
-    assert (refused["ok"], refused["error"]) == (False, "rejected")
+    assert (refused["ok"], refused["error"]) == (False, "in_development")
     assert "in development" in refused["message"]
     assert server.posts == []
     assert not registry.has_plugin_tool(PLUGIN_ID, "tool_a")
+
+    # The SDK takes the refusal as nothing stored: no cleanup unregister.
+    plugin, _ = _make_plugin()
+    host = _FakeHost(reply=refused)
+    _install_host(plugin, host)
+    result = await plugin.register_llm_tool_async(**_register_kwargs())
+    assert (result["ok"], result["error"], result["cleanup"]) == (False, "in_development", None)
+    assert len(host.calls) == 1
+    assert plugin.list_llm_tools() == []
 
     development_project(False)
     accepted = await handle_llm_tool_register(_rpc_ctx(), dict(_REGISTER_REQUEST))

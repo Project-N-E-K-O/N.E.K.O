@@ -162,8 +162,13 @@ def validate_familiar(name: str | None, workdir: str | None) -> Familiar | None:
     """Check a familiar project given as a name and its directory; both or neither.
 
     The rules are the store's (``check_familiar``), so what is written can be
-    read back; a refusal is a 400 ``INVALID_FAMILIAR_PROJECT``.
+    read back; a refusal is a 400 ``INVALID_FAMILIAR_PROJECT``. Surrounding
+    whitespace is dropped first, the same through every entry point.
     """
+    if isinstance(name, str):
+        name = name.strip()
+    if isinstance(workdir, str):
+        workdir = workdir.strip()
     try:
         return store.check_familiar(name, workdir)
     except ValueError as exc:

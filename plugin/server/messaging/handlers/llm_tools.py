@@ -85,13 +85,12 @@ async def handle_llm_tool_register(ctx: RpcContext, request: dict[str, object]) 
     from plugin.server.application.plugins.project_sources import plugin_in_development
 
     if await asyncio.to_thread(plugin_in_development, ctx.from_plugin):
-        # Same rule as the notification path (``plugin/core/communication.py``):
-        # nothing is sent, so the SDK's cleanup of a ``rejected`` register is
-        # a removal of nothing.
+        # Same rule as the notification path (``plugin/core/communication.py``).
+        # Nothing is sent, so the code is not one the SDK cleans up after.
         return _register_result(
             {},
             ok=False,
-            error="rejected",
+            error="in_development",
             message="the plugin is in development: its tools are not offered to the main dialogue",
         )
     httpx = await ensure_httpx()

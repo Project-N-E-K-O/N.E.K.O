@@ -324,8 +324,15 @@ def get_plugin_dev_directory() -> Path:
     """Return ``<data root>/plugin_dev/``, where familiars write plugins.
 
     Shared by the plugin server and nekopower. A familiar project's plugins go
-    below ``plugin_dev/<familiar project>/``. Not moved by a storage-location
-    migration (see ``utils/storage/migration.py``); nothing is created here.
+    below ``plugin_dev/<familiar project>/``. Nothing is created here.
+
+    Always the *current* data root's. A storage-location migration does not
+    move it (see ``utils/storage/migration.py``): the old root's
+    ``plugin_dev`` stays where it was, its projects keep their workbench
+    records (by absolute path) and follow them, and new familiar plugins go
+    below the new root. A project at the old root whose record is gone is no
+    longer recognised as a ``plugin_dev`` one, so it does not get the
+    in-development default a missing record gets below this directory.
     """
     return Path(get_config_manager(migrate=False).app_docs_dir) / PLUGIN_DEV_DIRECTORY_NAME
 
