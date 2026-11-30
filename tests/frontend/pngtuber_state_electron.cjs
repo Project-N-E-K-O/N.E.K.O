@@ -50,7 +50,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 44 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 50 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -220,9 +220,40 @@ app.whenReady().then(async () => {
             }
             results.push({sharedIdleEmotionHome:policy,identityCorrect:true});m.dispose();
         }
+        for(const newer of ['none','emotion','action']){
+            m=await create('/fixture');m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.angry=[${b}];
+            const track=m.layeredMetadata.tracked_animations[${talking}],scale=2000/track.duration_ms;
+            track.playback='once';track.duration_ms=2000;for(const frame of track.frames){frame.time_ms=Math.round(frame.time_ms*scale);frame.duration_ms=Math.round(frame.duration_ms*scale);}
+            m.playLayeredAnimation(${talking}+1,{force:true,returnToDefaultAfterMs:500});await wait(()=>m.layeredStateIndex===${talking});
+            const body=m._trackedPlayback,clock=m.layeredAnimationStart,prepare=m.prepareReviewedEntry.bind(m);let release,first=true;
+            const gate=new Promise(resolve=>release=resolve);m.prepareReviewedEntry=async index=>{const entries=await prepare(index);if(index===${a}&&first){first=false;await gate;}return entries;};
+            m.setEmotion('happy',{durationMs:0});await wait(()=>m._reviewedPreparingRequest?.options?.emotion==='happy');
+            if(newer==='emotion')m.setEmotion('angry',{durationMs:0});if(newer==='action')m.playLayeredAnimation(${b}+1,{returnToDefaultAfterMs:0});
+            m.setSpeaking(true);const pending=m.pendingEmotion;
+            check(newer==='action'?!pending:pending?.name===(newer==='emotion'?'angry':'happy'),'same-track speech selected an obsolete emotion');
+            check(!m._reviewedPreparing,'superseded emotion decode is still active');release();await new Promise(resolve=>setTimeout(resolve,30));
+            check(m.pendingEmotion===pending,'late decode replaced the accepted emotion');check(m._trackedPlayback===body&&m.layeredAnimationStart===clock,'same-track arbitration restarted the body');
+            check(body.reviewedSlot?.kind==='talking'&&m._reviewedReturnDeadline===null,'same-track speech lost its ownership or policy');
+            m.setSpeaking(false);await wait(()=>newer==='action'?m.layeredStateIndex===${b}:m.currentEmotion===(newer==='emotion'?'angry':'happy'));
+            check(m.currentEmotion!=='happy'||newer==='none','superseded happy emotion replayed');results.push({sameTrackPendingEmotion:newer,latestRequestRetained:true,clockPreserved:true});m.dispose();
+        }
+        for(const policy of ['idle','persistent','expired']){
+            m=await create('/fixture');m.config.state_priority='talking';const initial=m.layeredStateIndex;
+            if(policy!=='idle'){m.setEmotion('happy',{durationMs:policy==='persistent'?0:500});await wait(()=>m.layeredStateIndex===${a});}
+            const home=m.layeredStateIndex,deadline=m._reviewedReturnDeadline;m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking});
+            const body=m._trackedPlayback,clock=m.layeredAnimationStart,prepare=m.prepareReviewedEntry.bind(m);let release,first=true;
+            const gate=new Promise(resolve=>release=resolve);m.prepareReviewedEntry=async index=>{const entries=await prepare(index);if(index===home&&first){first=false;await gate;}return entries;};
+            m.setSpeaking(false);await wait(()=>m._reviewedPreparingRequest?.options?.source==='slot-home');m.setSpeaking(true);release();await new Promise(resolve=>setTimeout(resolve,30));
+            check(m.layeredStateIndex===${talking}&&m._trackedPlayback===body&&m.layeredAnimationStart===clock,'home decode displaced restarted speech');
+            check(m.layeredSlotHomeIndex===home,'restarted speech overwrote the pending home');
+            if(policy==='expired')await wait(()=>performance.now()>deadline+30);
+            m.setSpeaking(false);await wait(()=>m.layeredStateIndex===(policy==='persistent'?home:initial)&&!m.hasPendingReviewedAction());
+            check(m.currentEmotion===(policy==='persistent'?'happy':null),'home restoration kept the wrong emotion identity');
+            results.push({backToBackSpeechHome:policy,clockAndHomePreserved:true});m.dispose();
+        }
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 44);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 50);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();

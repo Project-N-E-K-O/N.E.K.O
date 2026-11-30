@@ -1675,6 +1675,7 @@
             this._reviewedPreparingDrag = options.source === 'reviewed-drag' ? { gesture: options.dragGesture, index } : null;
             const inputAt = options.leisureInputAt ?? (this.reviewedActivity()?.inputAt || 0);
             const ownerIsCurrent = () => (!options.reviewedSlot || this.layeredSlotStack().at(-1) === options.reviewedSlot)
+                && (options.source !== 'slot-home' || !this.layeredSlotStack().length)
                 && (options.source !== 'reviewed-drag' || this.reviewedDragEligible(options))
                 && (!visitOnly || options.visitPermit === this._reviewedVisitPermit)
                 && (options.source !== 'reviewed-leisure' || (this.reviewedLeisureEligible() && (this.reviewedActivity()?.inputAt || 0) === inputAt));
@@ -1684,6 +1685,7 @@
                     this._reviewedPreparing = false; this._reviewedPreparingSlot = null; this._reviewedPreparingEmotion = null;
                     this._reviewedPreparingRequest = null;
                     this._reviewedPreparingDrag = null;
+                    if (options.source === 'slot-home' && this._reviewedQueued === options.reviewedQueueEntry) this._reviewedQueued = null;
                     this.flushReviewedSlotSync();
                     return;
                 }
@@ -1746,6 +1748,7 @@
                 this._reviewedPreparingRequest = null;
                 this._reviewedPreparingDrag = null;
                 if (this._renderingPaused || this._reviewedHidden || !ownerIsCurrent()) {
+                    if (options.source === 'slot-home' && this._reviewedQueued === options.reviewedQueueEntry) this._reviewedQueued = null;
                     this.flushReviewedSlotSync();
                     return;
                 }
@@ -5469,6 +5472,14 @@
             return Boolean(this._reviewedQueued || this._reviewedPreparing || this._reviewedRetry);
         }
 
+        reviewedPendingRequest() {
+            let active = this._reviewedPreparing ? this._reviewedPreparingRequest : this._reviewedRetry;
+            if (active?.metadata !== this.layeredMetadata) active = null;
+            const queued = this._reviewedQueued?.metadata === this.layeredMetadata ? this._reviewedQueued : null;
+            // A captured queue is older than its preparation; a replacement is newer.
+            return queued && queued !== active?.options?.reviewedQueueEntry ? queued : active;
+        }
+
         applyLayeredSlotStack({ restartClick = false } = {}) {
             if (!this.isLayeredActive()) return false;
             const stack = this.layeredSlotStack();
@@ -5485,6 +5496,18 @@
             const repeatClick = restartClick && this.hasReviewedActions() && top?.kind === 'click'
                 && (target === this.layeredStateIndex || this._trackedPlayback?.reviewedSlot?.kind === 'click');
             if (!Number.isFinite(target)) return false;
+            if (top?.kind === 'talking' && this.emotionBlockedBySpeech()
+                && !this._renderingPaused && !this._reviewedHidden) {
+                const active = this._reviewedPreparing ? this._reviewedPreparingRequest : this._reviewedRetry;
+                const request = this.reviewedPendingRequest();
+                if (request?.options?.emotion) {
+                    this.setEmotion(request.options.emotion, request.options.emotionOptions
+                        ?? { durationMs: request.options.returnToDefaultAfterMs });
+                } else if (active?.metadata === this.layeredMetadata && active.options?.emotion && request !== active) {
+                    // A newer independent action must also retire the old emotion decode.
+                    this.clearEmotion({ render: false });
+                }
+            }
             if (target === this.layeredStateIndex && !repeatClick) {
                 if (top?.kind === 'talking' && this.hasReviewedActions()
                     && this._trackedPlayback?.data === this.layeredMetadata.tracked_animations[target]) {
@@ -5515,18 +5538,6 @@
                 this._reviewedSlotNeedsSync = this.layeredMetadata;
                 return false;
             }
-            if (top?.kind === 'talking' && this.emotionBlockedBySpeech()) {
-                let active = this._reviewedPreparing ? this._reviewedPreparingRequest : this._reviewedRetry;
-                if (active?.metadata !== this.layeredMetadata) active = null;
-                const queued = this._reviewedQueued?.metadata === this.layeredMetadata ? this._reviewedQueued : null;
-                // A queue created after preparation owns the newer handoff; a queue
-                // captured by that preparation is older and will be superseded.
-                const request = queued && queued !== active?.options?.reviewedQueueEntry ? queued : active;
-                if (request?.options?.emotion) {
-                    this.setEmotion(request.options.emotion, request.options.emotionOptions
-                        ?? { durationMs: request.options.returnToDefaultAfterMs });
-                }
-            }
             return this.setLayeredStateIndex(target, {
                 source: top ? `slot:${top.kind}` : 'slot-home',
                 reviewedSlot: top,
@@ -5543,7 +5554,9 @@
             const stack = this.layeredSlotStack();
             const hadSlots = stack.length > 0;
             if (kind === 'talking' && this.hasReviewedActions()) this.clearLayeredTransientSlot('click', { apply: false });
-            if (!stack.length && !hadSlots) {
+            // A pending return still owns the original home, not the visible outgoing clip.
+            const returningHome = this.hasReviewedActions() && this.reviewedPendingRequest()?.options?.source === 'slot-home';
+            if (!stack.length && !hadSlots && !returningHome) {
                 this.layeredSlotHomeIndex = this.layeredStateIndex;
                 if (this.hasReviewedActions()) this._reviewedSlotHomePolicy = { metadata: this.layeredMetadata, index: this.layeredStateIndex, deadline: this._reviewedReturnDeadline, holdLast: this._reviewedHoldLast };
             }

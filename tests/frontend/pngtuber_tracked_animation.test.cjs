@@ -3578,6 +3578,7 @@ for(const scenario of [
  if(scenario.speech!=='none')m.setSpeaking(true);
  if(scenario.speech==='ended')m.setSpeaking(false);
  delayed=false;finish([{image:{name:'decoded happy'}}]);await flushReviewed();
+ if(scenario.speech==='ended'){f.advance(300);await flushReviewed();}
  if(scenario.speech==='active'){
   assert.equal(m.layeredStateIndex,4);assert.equal(m.currentEmotion,null);
   assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,start);assert.equal(body.reviewedSlot.kind,'talking');
@@ -3657,6 +3658,71 @@ for(const order of ['queued-new-emotion','queued-new-action','preparing-new-emot
   const end=m.layeredAnimationStart+m._trackedPlayback.data.duration_ms+1;m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(end);m.reviewedPlaybackTick(end);await flushReviewed();
  }
  if(order==='queued-new-action')assert.notEqual(m.currentEmotion,'happy');else assert.equal(m.currentEmotion,order==='queued-new-emotion'?'angry':'happy');
+});
+
+async function sameTrackEmotionPhase(t,phase,newer,emotionOptions={durationMs:350}){
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.reviewed_actions.groups.angry=[3];
+ m.playLayeredAnimation(5,{force:true,returnToDefaultAfterMs:phase==='queued'?1500:500});await flushReviewed();
+ const body=m._trackedPlayback,start=m.layeredAnimationStart,prepare=m.prepareReviewedEntry;let finish,reject,first=true;
+ m.prepareReviewedEntry=index=>{
+  if(phase!=='queued'&&index===2&&first){first=false;if(phase==='retry')return Promise.reject(Error('transient same-track emotion failure'));return new Promise((resolve,fail)=>{finish=resolve;reject=fail;});}
+  return prepare.call(m,index);
+ };
+ m.setEmotion('happy',emotionOptions);assert.equal(m._reviewedQueued.options.emotion,'happy');
+ if(phase!=='queued'){f.advance(start+500);await flushReviewed();assert.ok(phase==='retry'?m._reviewedRetry?.options.emotion:m._reviewedPreparing);}
+ f.advance(start+600);
+ if(newer==='emotion')m.setEmotion('angry',emotionOptions);
+ if(newer==='action')m.playLayeredAnimation(4);
+ f.advance(start+700);m.setSpeaking(true);await flushReviewed();
+ return {...f,m,body,start,finish:async(fail=false)=>{if(finish){if(fail)reject(Error('obsolete emotion decode failed'));else finish([{image:{}}]);await flushReviewed();}}};
+}
+for(const phase of ['preparing','queued','retry'])for(const newer of ['none','emotion'])for(const durationMs of [undefined,0,350])test(`same-track speech selects current accepted emotion (${phase}, ${newer}, ${durationMs})`,async t=>{
+ const f=await sameTrackEmotionPhase(t,phase,newer,durationMs===undefined?{}:{durationMs}),m=f.m;
+ assert.equal(m.pendingEmotion?.name,newer==='emotion'?'angry':'happy');assert.equal(m.pendingEmotion.options.durationMs,durationMs);
+ assert.equal(m._reviewedPreparing,false);assert.equal(m._reviewedRetry,null);assert.equal(m._reviewedQueued,null);
+ await f.finish();
+ assert.equal(m.pendingEmotion?.name,newer==='emotion'?'angry':'happy');
+ assert.equal(m._trackedPlayback,f.body);assert.equal(m.layeredAnimationStart,f.start);assert.equal(m._trackedPlayback.reviewedSlot.kind,'talking');assert.equal(m._reviewedReturnDeadline,null);assert.equal(m.layeredStateReturnTimer,null);
+ m.setSpeaking(false);f.advance(1000);await flushReviewed();
+ if(m._reviewedQueued?.options.emotion){const end=m.layeredAnimationStart+m._trackedPlayback.data.duration_ms+1;m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(end);m.reviewedPlaybackTick(end);await flushReviewed();}
+ assert.equal(m.currentEmotion,newer==='emotion'?'angry':'happy');assert.equal(m.pendingEmotion,null);
+ assert.equal(m._reviewedReturnDeadline,durationMs>0?m.layeredAnimationStart+durationMs:null);assert.equal(m._reviewedHoldLast,durationMs===0);
+});
+for(const phase of ['preparing','retry'])test(`same-track speech retires an emotion replaced by independent work (${phase})`,async t=>{
+ const f=await sameTrackEmotionPhase(t,phase,'action'),m=f.m;
+ assert.equal(m.pendingEmotion,null);assert.equal(m._reviewedQueued.index,3);assert.equal(m._reviewedQueued.options.emotion,undefined);
+ await f.finish();assert.equal(m.pendingEmotion,null);assert.equal(m._reviewedQueued.index,3);assert.equal(m._trackedPlayback,f.body);assert.equal(m.layeredAnimationStart,f.start);
+ m.setSpeaking(false);f.advance(1000);await flushReviewed();
+ m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;const end=f.start+f.body.data.duration_ms+1;f.advance(end);m.reviewedPlaybackTick(end);await flushReviewed();
+ assert.equal(m.layeredStateIndex,3);assert.notEqual(m.currentEmotion,'happy');
+});
+for(const after of ['voice-ended','clear','model','action'])for(const fail of [false,true])test(`same-track speech ignores obsolete decode after ${after} (failure=${fail})`,async t=>{
+ const f=await sameTrackEmotionPhase(t,'preparing','emotion'),m=f.m;
+ if(after==='voice-ended'){m.setSpeaking(false);f.advance(1000);await flushReviewed();}
+ if(after==='clear')m.clearEmotion({render:false});
+ if(after==='model'){m.layeredMetadata=JSON.parse(JSON.stringify(m.layeredMetadata));m.initializeTrackedPlayback(m.layeredMetadata,'/replacement.json');}
+ if(after==='action'){m.clearEmotion({render:false});m.playLayeredAnimation(6,{force:true});await flushReviewed();}
+ const body=m._trackedPlayback,start=m.layeredAnimationStart,pending=m.pendingEmotion,queued=m._reviewedQueued,emotion=m.currentEmotion,request=m._reviewedRequest;
+ await f.finish(fail);assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,start);assert.equal(m.pendingEmotion,pending);assert.equal(m._reviewedQueued,queued);assert.equal(m.currentEmotion,emotion);assert.equal(m._reviewedRequest,request);
+});
+
+for(const phase of ['preparing','queued','retry','preparing-failure','queued-failure'])for(const policy of ['idle','persistent','remaining','expired'])test(`back-to-back speech preserves a pending home (${phase}, ${policy})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.happy=[2];
+ const queued=phase.startsWith('queued');m.layeredMetadata.tracked_animations[2].playback='loop';m.layeredMetadata.tracked_animations[4].playback=queued?'once':'loop';
+ if(policy!=='idle'){m.setEmotion('happy',{durationMs:policy==='persistent'?0:policy==='expired'?350:10000});await flushReviewed();}
+ const home=m.layeredStateIndex,deadline=m._reviewedReturnDeadline;f.advance(150);m.setSpeaking(true);await flushReviewed();
+ const body=m._trackedPlayback,start=m.layeredAnimationStart,prepare=m.prepareReviewedEntry;let finish,reject,first=true;
+ m.prepareReviewedEntry=index=>{if(index===home&&first){first=false;if(phase.startsWith('preparing'))return new Promise((resolve,fail)=>{finish=resolve;reject=fail;});if(phase==='retry'||phase==='queued-failure')return Promise.reject(Error('controlled home retry'));}return prepare.call(m,index);};
+ f.advance(200);m.setSpeaking(false);await flushReviewed();const pendingHome=queued?m._reviewedQueued:phase==='retry'?m._reviewedRetry:m._reviewedPreparingRequest;assert.equal(pendingHome.options.source,'slot-home');
+ f.advance(250);m.setSpeaking(true);await flushReviewed();
+ assert.equal(m.layeredSlotHomeIndex,home);if(policy!=='idle')assert.equal(m._reviewedSlotHomePolicy.deadline,deadline);
+ if(finish){if(phase==='preparing-failure')reject(Error('obsolete home decode failed'));else finish([{image:{}}]);await flushReviewed();}
+ const at=queued?start+body.data.duration_ms+1:700;f.advance(at);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(at);await flushReviewed();
+ assert.equal(m.layeredStateIndex,4);assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,start);assert.equal(m._reviewedReturnDeadline,null);assert.equal(m._reviewedQueued,null);
+ m.setSpeaking(false);f.advance(at+200);await flushReviewed();
+ assert.equal(m.layeredStateIndex,policy==='idle'||policy==='expired'?0:2);
+ assert.equal(m.currentEmotion,policy==='idle'||policy==='expired'?null:'happy');
+ if(policy==='persistent'||policy==='remaining'){assert.equal(m._reviewedReturnDeadline,deadline);assert.equal(m._reviewedHoldLast,policy==='persistent');}
 });
 
 for(const cancel of ['none','clear-before','replace-before','model-before','clear-after','model-after'])test(`different-track speech preserves only current pending emotion (${cancel})`,async t=>{
