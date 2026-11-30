@@ -184,6 +184,20 @@ class PluginModelSlots:
             # with the file; the code is all that is kept.
             raise SlotUnavailable(exc.code) from None
 
+    async def resolve_with_fallback(self, slot_id: str) -> Any:
+        from plugin.server.infrastructure.model_slot_resolver import ModelSlotUnavailable, resolve_model_slot
+
+        try:
+            return await asyncio.to_thread(
+                resolve_model_slot,
+                slot_id,
+                require=REQUIRED_CAPABILITIES,
+                config_manager=self._config_manager,
+                follow_fallback=True,
+            )
+        except ModelSlotUnavailable as exc:
+            raise SlotUnavailable(exc.code) from None
+
     async def tier(self, host_api: str) -> dict[str, Any] | None:
         from plugin.server.domain.model_config import HOST_API_MODEL_TYPES
 
@@ -316,14 +330,16 @@ class RoleModelStore:
         source = self._path_source
         return Path(source() if callable(source) else source)
 
-    def _read(self, *, strict: bool = False, path: Path | None = None) -> dict[str, str]:
-        """Return the settings in the file. One that cannot be read is read as none, or raises with ``strict``."""
+    def _read_doc(
+        self, *, strict: bool = False, path: Path | None = None
+    ) -> tuple[dict[str, str], dict[str, dict[str, str]]]:
+        """Return ``(roles, project_roles)`` in the file. Unreadable returns empty dicts, or raises with ``strict``."""
         import json
 
         try:
             raw = json.loads((path or self._path()).read_text(encoding="utf-8"))
         except FileNotFoundError:
-            return {}
+            return {}, {}
         except (OSError, ValueError) as exc:
             if strict:
                 # About to be written: what is in the file is not known, and
@@ -331,58 +347,113 @@ class RoleModelStore:
                 raise OSError("the preset model settings cannot be read; nothing is written") from exc
             # Read as nothing set: every preset goes by its default meanwhile.
             logger.warning("the preset model settings cannot be read (%s); the defaults are used", type(exc).__name__)
-            return {}
+            return {}, {}
         roles = raw.get("roles") if isinstance(raw, dict) else None
         if not isinstance(roles, dict):
             if strict:
                 # Not settings as this build writes them: not written over either.
                 raise OSError("the preset model settings are not as they are written; nothing is written")
-            return {}
-        return {
+            return {}, {}
+        clean_roles = {
             str(name): value
             for name, value in roles.items()
             if isinstance(value, str) and (value == INHERIT or value.startswith(_SLOT_PREFIX))
         }
+        raw_projects = raw.get("project_roles")
+        clean_projects: dict[str, dict[str, str]] = {}
+        if isinstance(raw_projects, dict):
+            for proj_name, proj_map in raw_projects.items():
+                if not isinstance(proj_name, str) or not proj_name.strip() or not isinstance(proj_map, dict):
+                    continue
+                filtered = {
+                    str(name): value
+                    for name, value in proj_map.items()
+                    if isinstance(value, str) and (value == INHERIT or value.startswith(_SLOT_PREFIX))
+                }
+                if filtered:
+                    clean_projects[proj_name] = filtered
+        elif raw_projects is not None and strict:
+            raise OSError("the project preset model settings are not as they are written; nothing is written")
+        return clean_roles, clean_projects
 
-    def _write(self, roles: dict[str, str], path: Path | None = None) -> None:
+    def _read(self, *, strict: bool = False, path: Path | None = None) -> dict[str, str]:
+        """Return the global settings in the file."""
+        roles, _projects = self._read_doc(strict=strict, path=path)
+        return roles
+
+    def _write(
+        self,
+        roles: dict[str, str],
+        path: Path | None = None,
+        project_roles: dict[str, dict[str, str]] | None = None,
+    ) -> None:
         from utils.file_utils import atomic_write_json
 
         path = path or self._path()
         path.parent.mkdir(parents=True, exist_ok=True)
-        atomic_write_json(path, {"version": _FILE_VERSION, "roles": roles})
+        payload: dict[str, Any] = {"version": _FILE_VERSION, "roles": roles}
+        if project_roles:
+            payload["project_roles"] = project_roles
+        atomic_write_json(path, payload)
 
     async def all(self) -> dict[str, str]:
-        """Return every setting there is, by preset."""
+        """Return every global setting there is, by preset."""
         return await asyncio.to_thread(self._read)
 
-    async def get(self, preset: str) -> str | None:
-        """Return a preset's setting: a slot's id, ``inherit``, or None for its default."""
-        return (await self.all()).get(preset)
+    async def project_overrides(self, project: str) -> dict[str, str]:
+        """Return the per-project preset overrides for ``project``."""
+        _roles, projects = await asyncio.to_thread(self._read_doc)
+        return dict(projects.get(project, {}))
 
-    async def put(self, preset: str, value: str | None) -> None:
-        """Write a preset's setting; None goes back to its default.
+    async def snapshot(self, project: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
+        """Read global settings and ``project`` overrides from a single consistent file snapshot."""
+        roles, projects = await asyncio.to_thread(self._read_doc)
+        return roles, (dict(projects.get(project, {})) if project else {})
+
+    async def get(self, preset: str, *, project: str | None = None) -> str | None:
+        """Return a preset's setting: project override first when ``project`` is given, else global, else None."""
+        roles, projects = await asyncio.to_thread(self._read_doc)
+        if project:
+            override = projects.get(project, {}).get(preset)
+            if override is not None:
+                return override
+        return roles.get(preset)
+
+    async def put(self, preset: str, value: str | None, *, project: str | None = None) -> None:
+        """Write a preset's setting (global, or scoped to ``project``); None clears it.
 
         Raises ``OSError`` when the file is there and cannot be read: the
         other settings in it would be lost. Done to the end once begun, the
         caller cancelled or not: the write in its thread cannot be stopped,
         and the next one must not begin before it is over.
         """
-        writing = asyncio.ensure_future(self._put(preset, value))
+        writing = asyncio.ensure_future(self._put(preset, value, project=project))
         # Told of where whoever asked gave up before it was over.
         writing.add_done_callback(_note_a_write_that_failed)
         await asyncio.shield(writing)
 
-    async def _put(self, preset: str, value: str | None) -> None:
+    async def _put(self, preset: str, value: str | None, *, project: str | None = None) -> None:
         async with self._lock:
             # One file from the read to the write: what is read where the
             # data used to be is not written where it is now.
             path = self._path()
-            roles = await asyncio.to_thread(lambda: self._read(strict=True, path=path))
-            if value is None:
-                roles.pop(preset, None)
+            roles, project_roles = await asyncio.to_thread(lambda: self._read_doc(strict=True, path=path))
+            if project:
+                scoped = dict(project_roles.get(project, {}))
+                if value is None:
+                    scoped.pop(preset, None)
+                else:
+                    scoped[preset] = value
+                if scoped:
+                    project_roles[project] = scoped
+                else:
+                    project_roles.pop(project, None)
             else:
-                roles[preset] = value
-            await asyncio.to_thread(self._write, roles, path)
+                if value is None:
+                    roles.pop(preset, None)
+                else:
+                    roles[preset] = value
+            await asyncio.to_thread(self._write, roles, path, project_roles)
 
 
 class RoleModels:
@@ -412,16 +483,27 @@ class RoleModels:
         """Return the task agent model of the main app itself, the slot that follows it aside."""
         return _choice("", True, await self._agent_config(), fallback)
 
-    async def slot(self, slot_id: str) -> Choice:
+    async def slot(self, slot_id: str, *, follow_fallback: bool = False) -> Choice:
         """Return a slot's model as it resolves now; raises ``SlotUnavailable``.
 
         A slot that does not declare that it takes pictures is opened as one
         that does not; one that does is taken at its word only as far as the
         host has not learned otherwise (``ModelCapabilityStore``).
+        When ``follow_fallback`` is True, an unavailable slot follows its
+        configured ``fallback_slot_id`` chain.
         """
+        import math
+
         if self.slots is None:
             raise SlotUnavailable(MODEL_CONFIG_UNREADABLE)
-        resolved = await self.slots.resolve(slot_id)
+        try:
+            resolved = await self.slots.resolve(slot_id)
+        except SlotUnavailable:
+            resolver = getattr(self.slots, "resolve_with_fallback", None) if follow_fallback else None
+            if not callable(resolver):
+                raise
+            resolved = await resolver(slot_id)
+        effective_slot_id = str(getattr(resolved, "slot_id", None) or slot_id)
         tier = str(resolved.host_api) if resolved.source == "host_follow" else ""
         if tier:
             if resolved.host_api == AGENT_TIER:
@@ -451,9 +533,21 @@ class RoleModels:
         if tier and tier != AGENT_TIER and not _http_address(config):
             # The tier's address may have changed since the slot was resolved.
             raise SlotUnavailable(HOST_API_UNSUPPORTED)
+        timeout_raw = getattr(resolved, "timeout_seconds", None)
+        if (
+            not isinstance(timeout_raw, bool)
+            and isinstance(timeout_raw, (int, float))
+            and math.isfinite(float(timeout_raw))
+            and float(timeout_raw) > 0
+        ):
+            timeout_val = float(timeout_raw)
+            # Both manual and host-follow slots inherit ModelConfig's 180s task-agent
+            # default unless customized away from ModelSlot's 60s plugin-gateway default.
+            if timeout_val != 60.0:
+                config = {**config, "request_timeout_seconds": timeout_val}
         if IMAGE_INPUT not in tuple(resolved.capabilities):
             config = {**config, "supports_images": False}
-        return _choice(slot_id, agent, config, tier=tier)
+        return _choice(effective_slot_id, agent, config, tier=tier)
 
     async def agent_slot(self) -> str | None:
         """Return the slot that follows the task agent model of the main app, None when there is none; raises ``SlotUnavailable``."""
@@ -566,10 +660,10 @@ class RoleModels:
         elif settings is not None:
             setting = settings.get(preset)
         else:
-            setting = await self.store.get(preset)
+            setting = await self.store.get(preset, project=project)
         if setting is not None and setting != INHERIT:
             try:
-                return await self.slot(setting)
+                return await self.slot(setting, follow_fallback=True)
             except SlotUnavailable as exc:
                 logger.info("the model slot set for preset %s cannot be used (%s); its default is", preset, exc.code)
                 fallback = exc.code

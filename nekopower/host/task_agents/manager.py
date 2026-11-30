@@ -339,6 +339,9 @@ class TaskAgentManager(
         # ``nekopower.host.wakes.SessionWakes``, or None: told when there is
         # something new to hand over, or when what was held may go now.
         self._waker: Any = None
+        # ``nekopower.host.cron.CronScheduler``, or None: backs the on-demand ``cron`` tool.
+        self._cron: Any = None
+        self._cron_rulings: dict[str, tuple[dict[str, Any], PermissionDecision, float]] = {}
         # What she and the user said just before a commission was handed
         # over (``conversation.Turn``), kept from then until its session is
         # opened: a commission may wait for its place, and what is said
@@ -758,6 +761,7 @@ class TaskAgentManager(
             session_send=self._session_action("message_session", self._cb_session_send),
             wake_schedule=self._session_action("schedule_wake", self._cb_wake_schedule),
             session_ask=self._session_action("ask_session", self._cb_session_ask),
+            session_cron=self._session_action("cron", self._cb_session_cron),
             hand_over=self._cb_hand_over,
             staff=self._cb_staff,
             start_team=self._cb_start_team,
@@ -926,6 +930,10 @@ class TaskAgentManager(
     def set_waker(self, waker: Any) -> None:
         """Set what is told that something waits to be handed to a session (``wakes.SessionWakes``)."""
         self._waker = waker
+
+    def set_cron(self, cron: Any) -> None:
+        """Set the built-in CronScheduler backing the on-demand ``cron`` tool."""
+        self._cron = cron
 
     def set_deferred_queue_notifier(self, notify: Callable[[], None] | None) -> None:
         """Set a callback invoked when a queued commission is deferred or awaits retryable cancel."""
@@ -3244,6 +3252,7 @@ class TaskAgentManager(
         self._drop_search_ruling(commission_id)
         self._open_rulings.pop(commission_id, None)
         self._staff_rulings.pop(commission_id, None)
+        getattr(self, "_cron_rulings", {}).pop(commission_id, None)
         self._pending_space_fp.pop(commission_id, None)
         self._pending_prefetched.pop(commission_id, None)
         self._pending_compaction_fp.pop(commission_id, None)
@@ -6593,10 +6602,10 @@ class TaskAgentManager(
                 max_output=output_allowance(window, resolved_max_output),
                 threshold_ratio=compact_ratio(window, resolved_compact_at),
             )
-            compact_buffer = max(0, policy.window - policy.threshold)
             used = system_tokens + tools_tokens + messages_tokens
             free_before_compact = max(0, policy.threshold - used)
             free_hard = max(0, policy.window - used)
+            compact_buffer = min(max(0, policy.window - policy.threshold), free_hard)
             return {
                 "system": system_tokens,
                 "tools": tools_tokens,

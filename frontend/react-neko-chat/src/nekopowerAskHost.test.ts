@@ -1249,4 +1249,176 @@ describe('the cards of the chat window', () => {
     // c2 asks nothing any more and is not shown; c3 still asks, and is.
     expect(messages.map(message => message.id)).toEqual(['nekopower-ask-c1-q2', 'nekopower-ask-c3-q6']);
   });
+
+  it('shows full plan_text by default inside HUD ask cards and blocks approval when collapsed', () => {
+    const planAsk = {
+      kind: 'questions',
+      id: 'q-plan-hud',
+      plan_approval: true,
+      plan_path: 'plans/hud.md',
+      plan_summary: 'Go ahead?',
+      plan_text: 'Step 1: verify\nStep 2: land',
+      questions: [{ id: '0', question: 'Go ahead?\n\nStep 1: verify\nStep 2: land', options: ['Approve', 'Cancel'] }],
+    };
+    const box = asks.render({ taskId: 'c-plan', question: planAsk });
+    document.body.append(box);
+    expect(box.querySelector('.task-ask-plan-path')?.textContent).toBe('plans/hud.md');
+    const pre = box.querySelector('.task-ask-plan') as HTMLElement;
+    const approveBtn = box.querySelector('[data-option="Approve"]') as HTMLButtonElement;
+    expect(pre.style.display).toBe('block');
+    expect(pre.textContent).toContain('Step 1: verify');
+    expect(approveBtn.disabled).toBe(false);
+    press(box.querySelector('[data-ask-plan="toggle"]'));
+    expect(pre.style.display).toBe('none');
+    expect(approveBtn.disabled).toBe(true);
+    press(box.querySelector('[data-ask-plan="toggle"]'));
+    expect(pre.style.display).toBe('block');
+    expect(approveBtn.disabled).toBe(false);
+
+    // Missing plan_text on plan_approval disables approve and text input while keeping revise answerable.
+    const emptyBox = asks.render({
+      taskId: 'c-plan-empty',
+      question: {
+        kind: 'questions',
+        id: 'q-plan-empty-hud',
+        plan_approval: true,
+        plan_path: 'plans/empty.md',
+        plan_text: '',
+        questions: [{
+          id: '0',
+          question: 'Empty plan?',
+          options: [
+            { label: 'Approve', description: 'Proceed', role: 'approve' },
+            { label: 'Revise', description: 'Change plan', role: 'revise' },
+          ],
+        }],
+      },
+    });
+    document.body.append(emptyBox);
+    expect((emptyBox.querySelector('[data-option="Approve"]') as HTMLButtonElement).disabled).toBe(true);
+    expect((emptyBox.querySelector('.task-ask-input') as HTMLInputElement).disabled).toBe(true);
+    expect((emptyBox.querySelector('[data-option="Revise"]') as HTMLButtonElement).disabled).toBe(false);
+  });
+
+  it('requires full cron_schedule payload to stay open in HUD before offering once approval', () => {
+    const cronAsk = {
+      kind: 'permission',
+      id: 'q-cron-hud',
+      category: 'cron_schedule',
+      options: ['once', 'deny'],
+      line: 'Manage scheduled tasks: create "Daily" ...',
+      line_cut: true,
+      detail: {
+        tool: 'cron',
+        title: 'create "Daily"',
+        command: 'action: create\nname: Daily\nprompt: Hidden HUD payload',
+      },
+    };
+    const box = asks.render({ taskId: 'c-cron', question: cronAsk });
+    document.body.append(box);
+    const wholePre = box.querySelector('.task-ask-whole') as HTMLElement;
+    const onceBtn = box.querySelector('[data-choice="once"]') as HTMLElement;
+    const denyBtn = box.querySelector('[data-choice="deny"]') as HTMLElement;
+    expect(wholePre.style.display).toBe('block');
+    expect(wholePre.textContent).toContain('Hidden HUD payload');
+    expect(onceBtn.style.display).toBe('');
+    press(box.querySelector('[data-ask-whole="toggle"]'));
+    expect(wholePre.style.display).toBe('none');
+    expect(onceBtn.style.display).toBe('none');
+    expect(denyBtn.style.display).toBe('');
+    press(box.querySelector('[data-ask-whole="toggle"]'));
+    expect(wholePre.style.display).toBe('block');
+    expect(onceBtn.style.display).toBe('');
+
+    // Fail-closed when detail.command is absent.
+    const missingBox = asks.render({
+      taskId: 'c-cron-missing',
+      question: { ...cronAsk, id: 'q-cron-missing', detail: { tool: 'cron', title: 'create' } },
+    });
+    document.body.append(missingBox);
+    expect((missingBox.querySelector('[data-choice="once"]') as HTMLElement).style.display).toBe('none');
+    expect((missingBox.querySelector('[data-choice="deny"]') as HTMLElement).style.display).toBe('');
+  });
+
+  it('rehydrates restored ask cards across window handoffs without dropping clicks or duplicating', async () => {
+    vi.useFakeTimers();
+    const w = window as unknown as Record<string, { getState?: () => unknown; restoreWebAskHistory?: (name: string) => boolean }>;
+    w.reactChatWindowHost.getState = () => ({ messages });
+    // Simulate Electron restoreChatHistory restoring one answered card, one pending card, and one orphaned sending card.
+    messages = [
+      {
+        id: 'nekopower-ask-c-done-q-done',
+        blocks: [{ type: 'nekopower_ask', taskId: 'c-done', questionId: 'q-done', title: 'done', question: confirmation, state: 'answered', answer: '是，照做' }],
+      },
+      {
+        id: 'nekopower-ask-c1-q1',
+        blocks: [{ type: 'nekopower_ask', taskId: 'c1', questionId: 'q1', title: 'build', question: permission, state: 'pending', noNote: false }],
+      },
+      {
+        id: 'nekopower-ask-c-send-q2',
+        blocks: [{ type: 'nekopower_ask', taskId: 'c-send', questionId: 'q2', title: 'sending', question: confirmation, state: 'sending', noNote: false }],
+      },
+    ];
+    reply = url => (url === '/api/agent/questions'
+      ? {
+        status: 200,
+        body: {
+          questions: [
+            { task_id: 'c1', title: 'build', route: 'task_agent', lanlan_name: 'Lan', question: permission },
+            { task_id: 'c-send', title: 'sending', route: 'task_agent', lanlan_name: 'Lan', question: confirmation },
+          ],
+        },
+      }
+      : { status: 200, body: { success: true } });
+
+    window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', { detail: { historyRestore: true } }));
+    await vi.advanceTimersByTimeAsync(0);
+    // Sync adopted c1 instead of appending a duplicate card.
+    expect(messages.filter(m => m.id === 'nekopower-ask-c1-q1').length).toBe(1);
+    // Late stale frame for the restored answered card is ignored.
+    asks.receive(frame({ ...confirmation, id: 'q-done' }, { task_id: 'c-done' }));
+    expect(messages.filter(m => m.id === 'nekopower-ask-c-done-q-done').length).toBe(1);
+    // Clicking the restored pending card submits its answer immediately.
+    answerFromChat({ taskId: 'c1', questionId: 'q1', choice: 'once' });
+    await vi.advanceTimersByTimeAsync(0);
+    expect(calls.some(call => call.url === '/api/agent/commissions/c1/answer' && call.body?.choice === 'once')).toBe(true);
+    expect(messages.find(m => m.id === 'nekopower-ask-c1-q1')?.blocks[0].state).toBe('answered');
+    // Orphaned restored sending card reconciles back to pending once recheck confirms it still waits.
+    await vi.advanceTimersByTimeAsync(asks.RECHECK_MS);
+    expect(messages.find(m => m.id === 'nekopower-ask-c-send-q2')?.blocks[0].state).toBe('pending');
+  });
+
+  it('invokes Web restoreWebAskHistory during sync without recursive re-entry', async () => {
+    const w = window as unknown as Record<string, { getState?: () => unknown; restoreWebAskHistory?: (name: string) => boolean }>;
+    w.reactChatWindowHost.getState = () => ({ messages });
+    let restoredCalls = 0;
+    w.reactChatWindowHost.restoreWebAskHistory = (name: string) => {
+      restoredCalls += 1;
+      expect(name).toBe('Lan');
+      // Simulate restoreChatHistory emitting messages-replaced synchronously inside restoreWebAskHistory.
+      window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', { detail: { historyRestore: true } }));
+      return true;
+    };
+    reply = () => ({ status: 200, body: { questions: [] } });
+    await asks.sync();
+    expect(restoredCalls).toBe(1);
+    expect(calls.filter(call => call.url === '/api/agent/questions').length).toBe(1);
+  });
+
+  it('clears stale open entry when historyRestore replaces a pending card with an answered one', async () => {
+    const w = window as unknown as Record<string, { getState?: () => unknown }>;
+    w.reactChatWindowHost.getState = () => ({ messages });
+    asks.receive(frame(permission));
+    expect(block().state).toBe('pending');
+    // History restoration replaces the same card with an answered terminal block while server no longer lists it.
+    messages = [{
+      id: 'nekopower-ask-c1-q1',
+      blocks: [{ type: 'nekopower_ask', taskId: 'c1', questionId: 'q1', title: 'build the site', question: permission, state: 'answered', answer: '只这一次' }],
+    }];
+    reply = () => ({ status: 200, body: { questions: [] } });
+    window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', { detail: { historyRestore: true } }));
+    await flush();
+    expect(messages[0].blocks[0].state).toBe('answered');
+    expect(messages[0].blocks[0].answer).toBe('只这一次');
+  });
 });

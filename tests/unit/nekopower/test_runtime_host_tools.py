@@ -822,15 +822,15 @@ async def test_each_session_tool_is_there_with_its_callback_and_withheld_when_di
         disabled_tools=["schedule_wake", "goal"],
     )
 
-    # The line of the group names all five; the session is told which of them it is without.
+    # The line of the group names all six; the session is told which of them it is without.
     told = _offered(llm)["more_tools"]["description"]
     sessions_line = next(line for line in told.split("\n") if line.startswith("- sessions:"))
-    assert sessions_line.endswith(" Not for this session: read_session, message_session, schedule_wake.")
+    assert sessions_line.endswith(" Not for this session: read_session, message_session, schedule_wake, cron.")
     # A whole group is withheld by its name.
     assert "\n- goal: " not in told
     ends = {end["tool_call_id"]: end for end in events.of("tool_end")}
     assert "\nlist_sessions: " in ends["c1"]["text"] and "\nask_session: " in ends["c1"]["text"]
-    assert not any(f"\n{name}: " in ends["c1"]["text"] for name in ("read_session", "message_session", "schedule_wake"))
+    assert not any(f"\n{name}: " in ends["c1"]["text"] for name in ("read_session", "message_session", "schedule_wake", "cron"))
     # Withheld by its own name, a tool is not carried out through more_tools either.
     assert ends["c2"]["is_error"] and "schedule_wake is not available right now" in ends["c2"]["text"] and woken == []
     assert ends["c3"]["is_error"] and "read_session is not available right now" in ends["c3"]["text"]
