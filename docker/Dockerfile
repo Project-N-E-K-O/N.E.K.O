@@ -244,6 +244,9 @@ RUN chown -R neko:neko /app
 # 10. Set remaining environment variables
 ENV PATH="/usr/local/bin:/usr/bin:/usr/local/sbin:/usr/sbin:$PATH"
 ENV PYTHONPATH="/app:$PYTHONPATH"
+# Keep container `uv run` commands (for example `python -m utils.instance_access`)
+# on the frozen `--no-dev` production `.venv` rather than re-syncing dev deps.
+ENV UV_NO_SYNC=1
 
 # 11. Copy entrypoint script
 COPY docker/entrypoint.sh /entrypoint.sh

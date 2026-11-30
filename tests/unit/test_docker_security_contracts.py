@@ -60,6 +60,23 @@ def test_production_docker_builds_and_entrypoint_omit_dev_dependencies() -> None
     for rel in ("docker/Dockerfile", "docker/Dockerfile.full"):
         text = (ROOT / rel).read_text(encoding="utf-8")
         assert "uv sync --frozen --no-dev" in text, f"{rel} must pass --no-dev to uv sync"
+        assert "ENV UV_NO_SYNC=1" in text, f"{rel} must default runtime `uv run` to --no-sync"
+        assert text.index("uv sync --frozen --no-dev") < text.index("ENV UV_NO_SYNC=1")
+
+    for doc_rel in (
+        "docker/README_Docker.md",
+        "docs/deployment/docker.md",
+        "docs/zh-CN/deployment/docker.md",
+        "docs/ja/deployment/docker.md",
+        "docs/design/security/community-remote-access.md",
+    ):
+        doc_text = (ROOT / doc_rel).read_text(encoding="utf-8")
+        assert "docker compose exec --user neko -w /app neko-main uv run --no-sync python -m utils.instance_access" in doc_text, (
+            f"{doc_rel} must invoke utils.instance_access with --no-sync in production containers"
+        )
+        assert "neko-main uv run python -m utils.instance_access" not in doc_text, (
+            f"{doc_rel} must not invoke plain `uv run` inside --no-dev containers"
+        )
 
     entrypoint = ENTRYPOINT.read_text(encoding="utf-8")
     setup_deps_block = entrypoint.split("setup_dependencies()", 1)[1].split("\n}\n", 1)[0]

@@ -347,6 +347,9 @@ RUN command -v chromium && dpkg-query -W chromium
 # 11. Set remaining environment variables
 ENV PATH="/root/.cargo/bin:/usr/bin:/usr/local/bin:$PATH"
 ENV PYTHONPATH="/app:$PYTHONPATH"
+# Keep container `uv run` commands (for example `python -m utils.instance_access`)
+# on the frozen `--no-dev` production `.venv` rather than re-syncing dev deps.
+ENV UV_NO_SYNC=1
 
 # 11. 复制 entrypoint 脚本
 COPY docker/entrypoint.sh /entrypoint.sh
