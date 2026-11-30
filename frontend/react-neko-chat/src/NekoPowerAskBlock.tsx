@@ -120,9 +120,17 @@ export function askView(question: Record<string, unknown>) {
       ? [text(detail.command) || text(detail.path) || text(question.key) || text(detail.title) || text(detail.tool), text(detail.content_to)]
         .filter(Boolean).join('\n')
       : text(detail.command) || text(detail.path);
+  const questionKey = text(question.question_key);
+  const rawQuestionParams = question.question_params && typeof question.question_params === 'object'
+    ? question.question_params as Record<string, unknown>
+    : null;
+  const questionParams = rawQuestionParams
+    ? Object.fromEntries(Object.entries(rawQuestionParams).map(([k, v]) => [k, String(v ?? '')]))
+    : undefined;
+  const questionText = questionKey ? i18n(questionKey, text(question.question), questionParams) : text(question.question);
   const line = shape === 'permission'
     ? said.line || whole || text(detail.title) || text(detail.tool) || text(question.category)
-    : [text(question.question), text(question.details)].filter(Boolean).join(' ');
+    : [questionText, text(question.details)].filter(Boolean).join(' ');
   return {
     shape,
     line,
@@ -251,13 +259,15 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
       ? i18n('agent.ask.replyPlaceholder', 'Type your answer…')
       : i18n('agent.ask.addPlaceholder', 'Type an answer, or add a sentence and pick above');
 
+  const titleKey = text((block.question as Record<string, unknown>)?.title_key);
+  const resolvedTitle = titleKey ? i18n(titleKey, block.title || '') : (block.title || '');
   return (
     <section className={`message-block nekopower-ask nekopower-ask-${presentation} nekopower-ask-${block.state}`}
       data-nekopower-ask={block.taskId} data-question-id={block.questionId} data-shape={view.shape} data-compact-no-drag="true"
       aria-label={i18n('agent.ask.title', 'NekoPower · waiting for you')}>
       <header className="nekopower-ask-head">
         <strong>🐾 {i18n('agent.ask.title', 'NekoPower · waiting for you')}</strong>
-        {block.title ? <span>{block.title}</span> : null}
+        {resolvedTitle ? <span>{resolvedTitle}</span> : null}
       </header>
 
       {/* Its questions each on a line, with what they offer where they offer something; else one line. */}

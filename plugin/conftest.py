@@ -54,6 +54,17 @@ _FAKE_CLOCK = _load("_neko_fake_clock", "tests/fake_clock.py")
 # pytest discovers hooks by name in conftest's namespace; this is live code, and deleting it disables the guard.
 pytest_runtest_call = _GUARD.pytest_runtest_call
 
+# Real-data write guard (tests/real_data_write_guard.py), armed here as well: the
+# plugin/plugins/<name>/tests trees get no log or root redirect at all, so the guard is the
+# only thing between them and this machine's real N.E.K.O directories. Loaded off its path
+# like the clock guard; its state lives in one module shared with tests/conftest.py.
+_REAL_DATA_WRITE_GUARD = _load("_neko_real_data_write_guard", "tests/real_data_write_guard.py")
+_REAL_DATA_WRITE_GUARD.install()
+
+
+def pytest_configure(config):
+    _REAL_DATA_WRITE_GUARD.register(config)
+
 
 @_pytest.fixture
 def patch_module_clock():

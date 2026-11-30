@@ -8,6 +8,8 @@ export interface StartDialogRequest {
   pending: PendingPermissions
   request: DialogRequest
   pluginName: string
+  /** The UI language the panel was read in. */
+  panelLocale?: string
 }
 
 interface Active extends StartDialogRequest {

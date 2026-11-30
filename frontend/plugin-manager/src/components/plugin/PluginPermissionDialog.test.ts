@@ -19,13 +19,20 @@ vi.mock('@/i18n', () => ({
   i18n: { global: { t: (key: string) => key } },
   localeLoadState: { pending: null },
 }))
-vi.mock('vue-i18n', () => ({
-  useI18n: () => ({
-    t: (key: string, params?: Record<string, unknown>) =>
-      params ? `${key} ${JSON.stringify(params)}` : key,
-    te: knownWord,
-  }),
-}))
+/** The UI language, a ref as in vue-i18n: tests change it as a language commit would. */
+const uiLocale = vi.hoisted(() => ({ ref: null as unknown as import('vue').Ref<string> }))
+vi.mock('vue-i18n', async () => {
+  const { ref } = await import('vue')
+  uiLocale.ref = ref('zh-CN')
+  return {
+    useI18n: () => ({
+      t: (key: string, params?: Record<string, unknown>) =>
+        params ? `${key} ${JSON.stringify(params)}` : key,
+      te: knownWord,
+      locale: uiLocale.ref,
+    }),
+  }
+})
 
 const NET = 'system.network:connect'
 const ENV = 'system.env:read'
@@ -59,6 +66,7 @@ async function mount(props: {
   pending?: PendingPermissions | null
   start?: boolean
   catalog?: PermissionCatalog | null
+  panelLocale?: string
 }): Promise<Mounted> {
   const root = document.createElement('div')
   document.body.append(root)
@@ -107,11 +115,171 @@ const q = (root: HTMLElement, test: string) => root.querySelector(`[data-test="$
 
 beforeEach(() => {
   vi.clearAllMocks()
+  // clearAllMocks keeps implementations: a never-answering read would leak into later tests.
+  api.getPermissionPanel.mockReset()
+  if (uiLocale.ref) uiLocale.ref.value = 'zh-CN'
   vi.spyOn(ElMessage, 'error').mockImplementation(() => ({ close: () => {} }) as never)
 })
 afterEach(() => {
   for (const app of apps.splice(0)) app.unmount()
   document.body.innerHTML = ''
+})
+
+describe('the UI language', () => {
+  const said = (text: string) => {
+    const p = firstPanel()
+    return { ...p, rows: p.rows.map((r) => (r.permission === NET ? { ...r, declared: ask({ level: 'require', reason: text }) } : r)) }
+  }
+  const deferred = () => {
+    const answers: Array<(value: PermissionPanel) => void> = []
+    api.getPermissionPanel.mockImplementation(() => new Promise((resolve) => answers.push(resolve)))
+    return answers
+  }
+
+  it('reads the panel again when the language commits, dropping an answer in an older language', async () => {
+    const answers = deferred()
+    const { root } = await mount({ panel: said('default language'), request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    uiLocale.ref.value = 'ja'
+    await flush()
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+
+    answers[1]!(said('ja reason'))
+    await flush()
+    answers[0]!(said('ru reason'))
+    await flush()
+    const shown = q(root, `dialog-item-${NET}`)!.textContent!
+    expect(shown).toContain('ja reason')
+    expect(shown).not.toContain('ru reason')
+  })
+
+  it('drops a language read that arrives after the tab showed another source', async () => {
+    const answers = deferred()
+    const p = said('default language')
+    const { root, props } = await mount({ panel: p, request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    props.panel = { ...said('tab, new source'), grants_reset: { at: null, reason: 'source_changed' } }
+    await flush()
+    answers[0]!(said('ru reason, old source'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('tab, new source')
+    expect(q(root, 'dialog-reset')).not.toBeNull()
+  })
+
+  it('drops a language read that a newer panel from the tab overtakes, and reads again', async () => {
+    const answers = deferred()
+    const { root, props } = await mount({ panel: said('default language'), request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    props.panel = said('tab, after the scan')
+    await flush()
+    // The read sent before the tab's panel answers last: it is older and dropped.
+    answers[0]!(said('ru reason, during the scan'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('tab, after the scan')
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+    answers[1]!(said('ru reason, after the scan'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ru reason, after the scan')
+  })
+
+  it('drops a language read that answers during a save, and reads again after the save', async () => {
+    const answers = deferred()
+    const p = said('default language')
+    const { root } = await mount({ panel: p, request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    let finish: (value: PermissionPanel) => void = () => {}
+    api.decidePermission.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    q(root, `dialog-refuse-${ENV}`)!.click()
+    await flush()
+    // The read answers with another source while the save of the old one runs: not shown yet.
+    answers[0]!({ ...said('ru reason, new source'), grants_reset: { at: null, reason: 'source_changed' } })
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).not.toContain('new source')
+    finish(said('saved, old source'))
+    await flush()
+    // The save's answer does not end the reading: the panel is read once more after it.
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+    answers[1]!({ ...said('ru reason, new source'), grants_reset: { at: null, reason: 'source_changed' } })
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ru reason, new source')
+    expect(q(root, 'dialog-reset')).not.toBeNull()
+  })
+
+  it('reads the panel on opening when it was read in another language, and only then', async () => {
+    const answers = deferred()
+    uiLocale.ref.value = 'ja'
+    const same = await mount({ panel: said('ja reason, read before'), request: { kind: 'first', items: [NET, ENV] }, start: true, panelLocale: 'ja' })
+    expect(api.getPermissionPanel).not.toHaveBeenCalled()
+    expect(q(same.root, `dialog-item-${NET}`)!.textContent).toContain('ja reason, read before')
+    const { root } = await mount({ panel: said('zh-CN reason'), request: { kind: 'first', items: [NET, ENV] }, start: true, panelLocale: 'zh-CN' })
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(1)
+    answers[0]!(said('ja reason'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ja reason')
+  })
+
+  it('reads again at the next save when a language read failed', async () => {
+    const p = said('default language')
+    api.getPermissionPanel.mockRejectedValueOnce(new Error('down'))
+    const { root } = await mount({ panel: p, request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    api.getPermissionPanel.mockResolvedValueOnce(said('ru reason'))
+    api.decidePermission.mockResolvedValueOnce(p)
+    q(root, `dialog-refuse-${ENV}`)!.click()
+    await flush()
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ru reason')
+  })
+
+  it('drops an older-language read when the language changes again during a save', async () => {
+    const answers = deferred()
+    const p = said('default language')
+    const { root } = await mount({ panel: p, request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    let finish: (value: PermissionPanel) => void = () => {}
+    api.decidePermission.mockImplementationOnce(() => new Promise((resolve) => { finish = resolve }))
+    q(root, `dialog-refuse-${ENV}`)!.click()
+    await flush()
+    uiLocale.ref.value = 'ja'
+    await flush()
+    // The ru read answers during the save: it is dropped and does not cancel the read after it.
+    answers[0]!(said('ru reason'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).not.toContain('ru reason')
+    finish(said('ru reason, saved'))
+    await flush()
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+    answers[1]!(said('ja reason'))
+    await flush()
+    expect(q(root, `dialog-item-${NET}`)!.textContent).toContain('ja reason')
+  })
+
+  it('drops a language read that a save overtakes, and reads again after the save', async () => {
+    const answers = deferred()
+    const p = said('default language')
+    const { root } = await mount({ panel: p, request: { kind: 'first', items: [NET, ENV] }, start: true })
+    uiLocale.ref.value = 'ru'
+    await flush()
+    api.decidePermission.mockResolvedValueOnce({
+      ...said('ru reason'),
+      rows: said('ru reason').rows.map((r) => (r.permission === NET ? { ...r, state: 'granted' as const } : r)),
+    })
+    q(root, `dialog-allow-${NET}`)!.click()
+    await flush()
+    // The read sent before the save predates it: its undecided row is not shown.
+    answers[0]!(said('ru reason, before the save'))
+    await flush()
+    expect(q(root, `dialog-allow-${NET}`)!.dataset.type).toBe('primary')
+    expect(q(root, `dialog-item-${NET}`)!.textContent).not.toContain('before the save')
+    // The language changed with a read outstanding: it is read once more after the save.
+    expect(api.getPermissionPanel).toHaveBeenCalledTimes(2)
+  })
 })
 
 describe('dialog ① before the first start', () => {
@@ -375,6 +543,55 @@ describe('dialog ③ for items still to decide', () => {
     expect(q(root, 'dialog-later')).toBeNull()
     expect(q(root, 'dialog-skip')!.textContent).toContain('pluginConsent.dialogs.upgrade.notStart')
     expect((q(root, 'dialog-start') as HTMLButtonElement).disabled).toBe(false)
+  })
+})
+
+describe('before a start, for a plugin that declares nothing', () => {
+  const scannedPanel = () =>
+    panel({
+      rows: [
+        row({ permission: ENV, tier: 'high', state: 'undecided', condition: null, declared: null, reconcile: 'undeclared' }),
+        row({ permission: 'system.fs:read', tier: 'medium', state: 'undecided', condition: null, declared: null, reconcile: 'undeclared' }),
+      ],
+    })
+
+  it('lists only the high-risk items it was asked about, each marked as found by the scan', async () => {
+    const { root } = await mount({ panel: scannedPanel(), request: { kind: 'inferred', items: [ENV] }, start: true })
+    expect(q(root, 'title')!.textContent).toContain('pluginConsent.dialogs.first.title')
+    expect(q(root, 'dialog-intro')!.textContent).toContain('pluginConsent.dialogs.inferred.intro')
+    expect([...root.querySelectorAll('[data-test^="dialog-tier-"]')].map((el) => el.getAttribute('data-test'))).toEqual([
+      'dialog-tier-high',
+    ])
+    expect(q(q(root, `dialog-item-${ENV}`)!, 'undeclared')!.textContent).toContain('pluginConsent.dialogs.undeclared')
+    expect(q(root, `dialog-item-${ENV}`)!.textContent).toContain('pluginConsent.tab.undeclaredWarning')
+    expect(q(root, 'dialog-item-system.fs:read')).toBeNull()
+    expect(q(root, 'dialog-later')).toBeNull()
+    expect(q(root, 'dialog-unchanged')).toBeNull()
+  })
+
+  it('says why earlier decisions are gone after a source change', async () => {
+    const p = { ...scannedPanel(), grants_reset: { at: '2026-11-20T10:00:00Z', reason: 'source_changed' } }
+    const { root } = await mount({ panel: p, request: { kind: 'inferred', items: [ENV] }, start: true })
+    expect(q(root, 'dialog-reset')!.textContent).toContain('pluginConsent.tab.notices.grantsReset')
+  })
+
+  it('always lets the user start, or not, and saves each answer', async () => {
+    const { root, closed } = await mount({ panel: scannedPanel(), request: { kind: 'inferred', items: [ENV] }, start: true })
+    expect(q(root, 'dialog-skip')!.textContent).toContain('pluginConsent.dialogs.first.notStart')
+    const start = q(root, 'dialog-start') as HTMLButtonElement
+    expect(start.disabled).toBe(false)
+    expect(start.textContent).toContain('pluginConsent.dialogs.startUndecided {"n":1}')
+    const decided = scannedPanel()
+    decided.rows[0] = { ...decided.rows[0], state: 'denied' }
+    api.decidePermission.mockResolvedValue(decided)
+    q(root, `dialog-refuse-${ENV}`)!.click()
+    await flush()
+    expect(api.decidePermission).toHaveBeenCalledWith('demo', ENV, 'denied', 'in_use')
+    expect(start.textContent).toContain('pluginConsent.dialogs.start')
+    expect(start.textContent).not.toContain('startUndecided')
+    start.click()
+    await flush()
+    expect(closed).toEqual([{ start: true, changed: true }])
   })
 })
 

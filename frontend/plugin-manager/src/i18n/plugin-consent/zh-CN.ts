@@ -41,9 +41,7 @@ const messages: PluginConsentMessages = {
     retry: "重试",
     stop: "停止插件",
     declaredHeader: "插件声明的",
-    declaredHint: "插件自己在 plugin.toml 里写的，开关在这边",
     scannedHeader: "静态扫描发现的",
-    collapsedByDefault: "默认收起",
     expandAll: "全部展开",
     collapseAll: "全部收起",
     tiers: {
@@ -52,10 +50,10 @@ const messages: PluginConsentMessages = {
       low: "低风险",
     },
     tierCount: "{n} 项",
-    tierAlways: "始终展开",
     tierFolded: "{names} 等 {n} 项",
     listSeparator: "、",
     safe: "它还可以使用自己的设置、存储空间和数据目录，这些不需要你授权。",
+    noPermission: "这个插件不需要额外权限。",
     level: {
       require: "必须",
       ask: "可选",
@@ -71,7 +69,8 @@ const messages: PluginConsentMessages = {
     notDeclared: "插件没有声明",
     manifestUnavailableCell: "声明暂时读不到",
     undeclaredWarning: "插件没说明为什么要用",
-    scanSummary: "扫到 · {files} 个文件 {sites} 处",
+    scanSummary: "{files} 个文件 {sites} 处",
+    foundByScan: "扫描发现",
     scanPossible: "（可能用到）",
     scanNone: "扫描没发现（可能藏在看不透的代码里）",
     scanPending: "扫描还在进行",
@@ -114,7 +113,6 @@ const messages: PluginConsentMessages = {
       grantsResetPending: "插件的来源变了，之前的决定会在它从新来源启动后清空。",
     },
     blindSpots: {
-      none: "没有扫描看不透的文件",
       title: "{n} 个文件扫描看不透",
       subtitle: "按文件汇总，这些地方用了什么权限扫描判断不了",
       types: {
@@ -127,11 +125,11 @@ const messages: PluginConsentMessages = {
     },
     developer: {
       title: "开发者详情",
-      subtitle: "默认折叠",
       name: "界面名称",
       id: "权限 id",
       declaration: "声明",
       state: "状态",
+      scan: "扫描",
       scanFound: "—（扫描发现）",
       manifestNone: "这些是扫描推断的，插件没有自己声明",
       analyzer: "分析器 {version}",
@@ -162,6 +160,9 @@ const messages: PluginConsentMessages = {
       intro: "它需要下面这些权限，请逐项决定。之后随时可以在「权限」页改。",
       later: "等它用到时，会在「待你处理」里请你决定：{names}",
       notStart: "不启动",
+    },
+    inferred: {
+      intro: "这个插件没有可用的权限声明。扫描推测它会用到下面这些高危险权限，请逐项决定。之后随时可以在「权限」页改。",
     },
     upgrade: {
       title: "「{name}」还有权限没决定",
@@ -222,6 +223,7 @@ const messages: PluginConsentMessages = {
       empty: "还没有记录",
       emptySince: "自 {date} 起没有记录",
       emptyFiltered: "没有本会拦下的记录",
+      times: "至少 {n} 次",
       footer: "记录不保存任何内容原文",
       origin: {
         chat_tool: "AI 回复你时调用了它",

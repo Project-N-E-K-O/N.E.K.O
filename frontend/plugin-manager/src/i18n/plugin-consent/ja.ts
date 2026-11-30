@@ -41,9 +41,7 @@ const messages: PluginConsentMessages = {
     retry: "再試行",
     stop: "プラグインを停止",
     declaredHeader: "プラグインの宣言",
-    declaredHint: "プラグインが plugin.toml に書いた内容。スイッチはこちら側",
     scannedHeader: "静的スキャンで見つかったもの",
-    collapsedByDefault: "既定で折りたたみ",
     expandAll: "すべて展開",
     collapseAll: "すべて折りたたむ",
     tiers: {
@@ -52,10 +50,10 @@ const messages: PluginConsentMessages = {
       low: "低リスク",
     },
     tierCount: "{n} 件",
-    tierAlways: "常に展開",
     tierFolded: "{names} など {n} 件",
     listSeparator: "、",
     safe: "自分の設定、ストレージ、データフォルダーも使えます。これらにあなたの許可は不要です。",
+    noPermission: "このプラグインに追加の権限は必要ありません。",
     level: {
       require: "必須",
       ask: "任意",
@@ -71,7 +69,8 @@ const messages: PluginConsentMessages = {
     notDeclared: "プラグインは宣言していません",
     manifestUnavailableCell: "宣言を今は読み込めません",
     undeclaredWarning: "プラグインは使う理由を説明していません",
-    scanSummary: "検出 · {files} ファイル {sites} 箇所",
+    scanSummary: "{files} ファイル {sites} 箇所",
+    foundByScan: "スキャンで検出",
     scanPossible: "（使う可能性）",
     scanNone: "スキャンでは見つかりません（見通せないコードの中にあるかもしれません）",
     scanPending: "スキャン実行中",
@@ -114,7 +113,6 @@ const messages: PluginConsentMessages = {
       grantsResetPending: "プラグインの入手元が変わりました。新しい入手元から起動したときに以前の決定は消去されます。",
     },
     blindSpots: {
-      none: "スキャンで見通せないファイルはありません",
       title: "スキャンで見通せないファイル {n} 件",
       subtitle: "ファイルごとの集計。ここで何の権限を使うかはスキャンでは判断できません",
       types: {
@@ -127,11 +125,11 @@ const messages: PluginConsentMessages = {
     },
     developer: {
       title: "開発者向け詳細",
-      subtitle: "既定で折りたたみ",
       name: "表示名",
       id: "権限 id",
       declaration: "宣言",
       state: "状態",
+      scan: "スキャン",
       scanFound: "—（スキャンで検出）",
       manifestNone: "これらはスキャンからの推定で、プラグイン自身の宣言はありません",
       analyzer: "アナライザー {version}",
@@ -162,6 +160,9 @@ const messages: PluginConsentMessages = {
       intro: "以下の権限が必要です。項目ごとに決めてください。あとから「権限」タブでいつでも変更できます。",
       later: "使われたときに「対応待ち」で決めてもらいます：{names}",
       notStart: "起動しない",
+    },
+    inferred: {
+      intro: "このプラグインには有効な権限の宣言がありません。スキャンの推測では、以下の高リスクの権限を使います。項目ごとに決めてください。あとから「権限」タブでいつでも変更できます。",
     },
     upgrade: {
       title: "「{name}」にまだ決めていない権限があります",
@@ -222,6 +223,7 @@ const messages: PluginConsentMessages = {
       empty: "まだ記録はありません",
       emptySince: "{date} 以降の記録はありません",
       emptyFiltered: "本来ならブロックされる記録はありません",
+      times: "少なくとも {n} 回",
       footer: "記録には内容そのものは一切保存されません",
       origin: {
         chat_tool: "AI があなたに返信するときに呼び出し",

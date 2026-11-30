@@ -92,5 +92,6 @@
 ## 其他
 
 - conftest 里从 `tests/clock_guard.py`、`tests/storage_root_env_guard.py` 导入的 `pytest_runtest_*`、`pytest_sessionstart` 是 pytest 按名字发现的钩子，没有显式调用点。不要当成未使用的导入删掉。
+- conftest 按名字取钩子，同名的后一个会顶掉前一个。再加一个要挂 `pytest_runtest_*` 的守卫时，做成插件对象在 `pytest_configure` 里注册（`tests/teardown_watchdog.py`、`tests/real_data_write_guard.py` 都是这样）。
 - 结构守卫要扫全仓 Python 源码时用 `tests/repo_ast_cache.py` 的 `parse_source_file()`，一个进程里每个文件只解析一次。返回的语法树是共享的，只读；要往节点上写东西的守卫必须自己另外解析一份。
 - 往既有测试文件里加用例之前，先把那个文件的夹具和辅助函数区读一遍，不要手搓一个客户端。作者把判据写进夹具的 docstring，通常正是因为那个坑绊过人。

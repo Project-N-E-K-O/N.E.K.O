@@ -4,10 +4,16 @@ import { PREVIEW_ORIGIN, stubCorePluginManagerApis } from './plugin-manager-test
 type Options = {
   analysisStatus?: string
   running?: boolean
-  permissions?: Record<string, { declared: string | null; findings: Array<{ file: string; line: number }> }>
+  permissions?: Record<
+    string,
+    { declared: string | null; findings: Array<{ file: string; line: number }>; tier?: string }
+  >
   blindSpots?: Array<{ type: string; file: string | null; line: number | null }>
-  /** The pending list's entry for the plugin: never decided, or more after an update. */
-  waiting?: 'to_confirm' | 'upgraded' | null
+  /**
+   * The pending list's entry for the plugin: never decided, more after an
+   * update, or high-risk items found for a plugin that declares nothing.
+   */
+  waiting?: 'to_confirm' | 'upgraded' | 'inferred_high' | null
   /** The pending list cannot be read. */
   pendingFails?: boolean
   /** An earlier plugin-wide denial. */
@@ -107,7 +113,7 @@ async function fixture(page: Page, options: Options = {}) {
   const rows = () =>
     Object.entries(permissions).map(([permission, item]) => ({
       permission,
-      tier: 'high',
+      tier: item.tier ?? 'high',
       reconcile: item.declared ? (item.findings.length ? 'matched' : 'unscanned') : 'undeclared',
       declared: item.declared
         ? { level: item.declared, reason: 'to fetch the weather', background: false, background_reason: null, hosts: [] }
@@ -172,26 +178,40 @@ async function fixture(page: Page, options: Options = {}) {
       developer: { findings: {}, blind_spots: [], not_analyzed: [], manifest_permissions: null },
     }
   }
-  await page.route('**/plugin-permissions/plugins/consent_demo/panel', (route) =>
+  // Matched by path: the request carries ?locale=, which a glob would not match.
+  await page.route((url) => url.pathname.endsWith('/plugin-permissions/plugins/consent_demo/panel'), (route) =>
     route.fulfill({ json: panel() })
   )
   await page.route('**/plugin-permissions/plugins/consent_demo/permissions/*', async (route) => {
     const request = route.request()
     const permission = decodeURIComponent(new URL(request.url()).pathname.split('/').pop()!)
-    const body = request.postDataJSON() as { state: 'granted' | 'denied'; condition: string }
-    states[permission] = body.state
-    calls.decided.push([permission, body.state, body.condition])
+    if (request.method() === 'DELETE') {
+      // Back to undecided.
+      delete states[permission]
+      calls.decided.push([permission, 'undecided', ''])
+    } else {
+      const body = request.postDataJSON() as { state: 'granted' | 'denied'; condition: string }
+      states[permission] = body.state
+      calls.decided.push([permission, body.state, body.condition])
+    }
     await route.fulfill({ json: panel() })
   })
   await page.route('**/plugin-permissions/pending', async (route) => {
     if (options.pendingFails) return route.fulfill({ status: 500, json: { detail: 'down' } })
-    const items = rows().filter((row) => row.state === 'undecided').map((row) => row.permission)
+    const undecided = rows().filter((row) => row.state === 'undecided')
+    const items = undecided
+      .filter((row) => options.waiting !== 'inferred_high' || row.tier === 'high')
+      .map((row) => row.permission)
     const entry = options.waiting && items.length ? [{ plugin_id: 'consent_demo', items }] : []
     await route.fulfill({
       json: {
         to_confirm: options.waiting === 'to_confirm' ? entry : [],
         upgraded: options.waiting === 'upgraded' ? entry : [],
-        inferred: [],
+        inferred_high: options.waiting === 'inferred_high' ? entry : [],
+        inferred:
+          options.waiting === 'inferred_high'
+            ? undecided.map((row) => ({ plugin_id: 'consent_demo', permission: row.permission }))
+            : [],
         first_use: [],
         incomplete: [],
       },
@@ -216,6 +236,9 @@ const startButton = (page: Page) =>
 
 const NET = 'system.network:connect'
 const ENV = 'system.env:read'
+const SPAWN = 'system.process:spawn'
+const FS_WRITE = 'system.fs:write'
+const FS_READ = 'system.fs:read'
 const WAITING = {
   [NET]: { declared: 'require', findings: [{ file: 'main.py', line: 12 }] },
   [ENV]: { declared: null, findings: [{ file: 'main.py', line: 20 }] },
@@ -225,7 +248,10 @@ test('a plugin with nothing waiting starts without a dialog', async ({ page }) =
   const calls = await fixture(page)
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo?tab=permissions`)
   const permissions = page.locator('.perm-tab')
-  await expect(permissions).toContainText('No files the scan cannot see into')
+  // Nothing to decide: one sentence instead of empty tiers and an empty table.
+  await expect(permissions.locator('[data-test="no-permission"]')).toHaveText('This plugin needs no extra permissions.')
+  await expect(permissions.locator('[data-test="summary"]')).toHaveCount(0)
+  await expect(permissions.locator('.perm-head')).toHaveCount(0)
   await expect(permissions.getByRole('button', { name: 'Decide item by item' })).toHaveCount(0)
   await startButton(page).click()
   await expect.poll(() => calls.started).toBe(1)
@@ -280,6 +306,49 @@ test('before the first start: answers are saved one by one and Start is always t
   await start.click()
   await expect(dialog).toBeHidden()
   await expect.poll(() => calls.started).toBe(1)
+})
+
+test('a plugin that declares nothing is asked about the high-risk items the scan found', async ({
+  page,
+}, testInfo) => {
+  const calls = await fixture(page, {
+    permissions: {
+      [SPAWN]: { declared: null, findings: [{ file: 'main.py', line: 8 }] },
+      [FS_WRITE]: { declared: null, findings: [{ file: 'main.py', line: 14 }] },
+      [FS_READ]: { declared: null, findings: [{ file: 'main.py', line: 20 }], tier: 'medium' },
+    },
+    waiting: 'inferred_high',
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
+  await startButton(page).click()
+  const dialog = page.getByRole('dialog', { name: 'Before starting “Conversation reminder”' })
+  await expect(dialog).toBeVisible()
+  await expect(dialog).toContainText('This plugin has no usable permission declaration.')
+  await expect(dialog.locator(`[data-test="dialog-item-${SPAWN}"]`)).toContainText('Not declared, found by the scan')
+  await expect(dialog.locator(`[data-test="dialog-item-${FS_WRITE}"]`)).toContainText('Not declared, found by the scan')
+  await expect(dialog.locator(`[data-test="dialog-item-${FS_READ}"]`)).toHaveCount(0)
+  await expect(page.locator('.el-overlay').last()).toHaveCSS('opacity', '1')
+  await page.screenshot({ path: testInfo.outputPath('undeclared-start-dialog.png'), fullPage: true })
+  await dialog.locator(`[data-test="dialog-refuse-${SPAWN}"]`).click()
+  await expect.poll(() => calls.decided).toEqual([[SPAWN, 'denied', 'in_use']])
+  const start = dialog.getByRole('button', { name: 'Start (1 not decided yet)' })
+  await expect(start).toBeEnabled()
+  await start.click()
+  await expect(dialog).toBeHidden()
+  await expect.poll(() => calls.started).toBe(1)
+})
+
+test('a plugin that declares nothing, with only medium and low items found, starts without a dialog', async ({
+  page,
+}) => {
+  const calls = await fixture(page, {
+    permissions: { [FS_READ]: { declared: null, findings: [{ file: 'main.py', line: 20 }], tier: 'medium' } },
+    waiting: 'inferred_high',
+  })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo`)
+  await startButton(page).click()
+  await expect.poll(() => calls.started).toBe(1)
+  await expect(page.locator('[data-test="permission-dialog"]')).toHaveCount(0)
 })
 
 test('"Don\'t start" sends no start', async ({ page }) => {
@@ -337,4 +406,56 @@ test('an earlier plugin-wide denial can be withdrawn on the Permissions tab', as
   await line.getByRole('button', { name: 'Withdraw decision' }).click()
   await expect.poll(() => calls.revoked).toBe(1)
   await expect(line).toHaveCount(0)
+})
+
+test('allowing, refusing and undoing on the permission tab moves nothing on the page', async ({ page }) => {
+  const PUSH = 'plugin_sdk.main_agent.messages:push'
+  const calls = await fixture(page, {
+    permissions: {
+      [NET]: { declared: 'ask', findings: [{ file: 'main.py', line: 12 }] },
+      [ENV]: { declared: null, findings: [{ file: 'main.py', line: 20 }] },
+      [PUSH]: { declared: null, findings: [{ file: 'main.py', line: 30 }] },
+    },
+    // "Decide item by item" shows while items wait and goes away once all are decided.
+    waiting: 'to_confirm',
+  })
+  await page.setViewportSize({ width: 1280, height: 900 })
+  await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo?tab=permissions`)
+  const tab = page.locator('.perm-tab')
+  await expect(tab.locator(`[data-test="row-${NET}"]`)).toBeVisible()
+  // Every row and what comes after the table: none of them may move.
+  const watched = [
+    `[data-test="summary"]`,
+    `[data-test="row-${NET}"]`,
+    `[data-test="row-${ENV}"]`,
+    `[data-test="row-${PUSH}"]`,
+    `[data-test="developer"]`,
+  ]
+  const boxes = () =>
+    Promise.all(watched.map(async (selector) => {
+      const box = await tab.locator(selector).boundingBox()
+      return box && { y: Math.round(box.y), height: Math.round(box.height) }
+    }))
+  const before = await boxes()
+  expect(before.every(Boolean)).toBe(true)
+
+  const step = async (action: () => Promise<void>, decided: number) => {
+    await action()
+    await expect.poll(() => calls.decided.length).toBe(decided)
+    // The saved answer is shown (buttons unlocked again) before measuring.
+    await expect(tab.locator(`[data-test="row-${ENV}"] button`).first()).toBeEnabled()
+    expect(await boxes()).toEqual(before)
+  }
+  await step(() => tab.locator(`[data-test="switch-${NET}"]`).click(), 1)
+  await expect(tab.locator(`[data-test="condition-select-${NET}"]`)).toBeEnabled()
+  await step(() => tab.locator(`[data-test="switch-${NET}"]`).click(), 2)
+  await expect(tab.locator(`[data-test="condition-select-${NET}"]`)).toBeDisabled()
+  await step(() => tab.locator(`[data-test="allow-${ENV}"]`).click(), 3)
+  await step(() => tab.locator(`[data-test="refuse-${ENV}"]`).click(), 4)
+  await expect(tab.locator('[data-test="decide-items"]')).toBeVisible()
+  await step(() => tab.locator(`[data-test="allow-${PUSH}"]`).click(), 5)
+  await expect(tab.locator(`[data-test="undecide-${PUSH}"]`)).toBeEnabled()
+  await expect(tab.locator('[data-test="decide-items"]')).toHaveCount(0)
+  await step(() => tab.locator(`[data-test="undecide-${PUSH}"]`).click(), 6)
+  await expect(tab.locator(`[data-test="undecide-off-${PUSH}"]`)).toBeDisabled()
 })

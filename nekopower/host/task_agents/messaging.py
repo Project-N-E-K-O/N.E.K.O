@@ -70,22 +70,6 @@ from .types import (
 from nekopower.host import task_agents as _task_agents_facade
 
 
-# What ends a line besides the ASCII control characters, to ``str.splitlines`` and to a reader: DEL, NEL,
-# the line separator and the paragraph separator.
-_LINE_ENDS = frozenset((0x7F, 0x85, 0x2028, 0x2029))
-
-
-def _said_in_one_line(path: str) -> bool:
-    """Whether a path can be said to a task agent in the host's own words: nothing in it ends a line.
-
-    A directory's name is whatever made it, and may hold a line break
-    (a control character where the file system takes one, a Unicode
-    line separator anywhere): said outside a frame, what follows the
-    break would read as a line of the host's own.
-    """
-    return not any(ord(char) < 32 or ord(char) in _LINE_ENDS for char in path)
-
-
 class MessagingMixin:
     """Cross-session messaging, resting, and wake-scheduling methods."""
 
@@ -1205,7 +1189,7 @@ class MessagingMixin:
                     raise
                 except Exception:  # noqa: BLE001 - the results are told all the same, without where its files are
                     logger.warning("finding where session %s worked failed; its results are told without it", target.id, exc_info=True)
-            if where and _said_in_one_line(where):
+            if where and _task_agents_facade._said_in_one_line(where):
                 # In the host's own words, after the frame: what came of a commission names
                 # its files without saying where they lie.
                 text += "\n" + words.RECORD_RESULTS_WHERE.format(workdir=where)

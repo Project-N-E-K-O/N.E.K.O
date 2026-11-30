@@ -7,6 +7,7 @@ import PrivacyOverview from './PrivacyOverview.vue'
 import type { PrivacyGroupDetail, PrivacyOverview as Overview } from '@/api/pluginPermissions'
 import { detail, ENV, item, MEMORY, NET, overview, plugin, PUSH, SPAWN } from '@/utils/privacyPage.fixtures'
 import { panel, row } from '@/utils/permissionTab.fixtures'
+import { allPluginConsentMessages } from '@/i18n/plugin-consent/testing'
 
 const api = vi.hoisted(() => ({
   getPrivacyOverview: vi.fn(),
@@ -257,7 +258,9 @@ describe('PrivacyOverview: detail', () => {
     serve(overview(), { memory })
     const root = await mount()
     const line = (id: string) => q(root, `plugin-${id}-${MEMORY}`)!
-    expect(q(root, 'condition-note')).not.toBeNull()
+    // "Self-reported" is a developer detail of the permission tab, not a line here.
+    expect(q(root, 'condition-note')).toBeNull()
+    expect(root.textContent).not.toContain('pluginConsent.tab.condition.selfReported')
     expect(line('weather').querySelector('[data-test="condition"]')!.textContent).toContain('pluginConsent.tab.condition.in_use')
     expect(line('weather').querySelector('[data-test="usage"]')!.textContent).toContain('pluginConsent.tab.lastUse')
     expect(line('weather').querySelector('[data-test="usage"]')!.textContent).toContain('pluginConsent.privacy.detail.week {"n":12}')
@@ -398,6 +401,18 @@ describe('PrivacyOverview: switch', () => {
     expect(q(root, 'group-memory')).not.toBeNull()
   })
 
+  it('tags a last use that would have been blocked instead of colouring the line', async () => {
+    const memory = detail({
+      plugins: [plugin({ items: [item({ last_used: { at: '2026-11-28T06:00:00Z', origin_kind: null, outcome: 'would_block' } })] })],
+    })
+    serve(overview(), { memory })
+    const root = await mount()
+    const line = q(root, `plugin-weather-${MEMORY}`)!
+    expect(line.querySelector('[data-test="usage"]')!.textContent).not.toContain('pluginConsent.tab.wouldBlock')
+    expect(line.querySelector('[data-test="usage-would-block"]')!.classList).toContain('perm-tag')
+    expect(root.querySelector('.privacy-would-block')).toBeNull()
+  })
+
   it('shows the reason a change failed', async () => {
     serve(overview(), { memory: detail() })
     const headers = new AxiosHeaders({ 'X-Error-Code': 'PLUGIN_OPERATION_BUSY' })
@@ -425,12 +440,84 @@ describe('PrivacyOverview: recent records', () => {
     expect(uses).toHaveLength(3)
     expect(uses[0]!.textContent).toContain('"plugin":"Weather"')
     expect(uses[0]!.textContent).toContain('pluginConsent.privacy.recent.origin.chat_tool')
-    expect(uses[0]!.classList.contains('privacy-would-block')).toBe(false)
+    expect(uses[0]!.querySelector('[data-test="recent-would-block"]')).toBeNull()
     // Diary is not in this group's plugins: named from the plugin list. Unknown origins are left out.
     expect(uses[1]!.textContent).toContain('"plugin":"Diary"')
     expect(uses[1]!.textContent).not.toContain('origin.mystery')
-    expect(uses[2]!.textContent).toContain('pluginConsent.tab.wouldBlock')
-    expect(uses[2]!.classList.contains('privacy-would-block')).toBe(true)
+    // A small tag only: the line keeps the plain colour.
+    const tag = uses[2]!.querySelector('[data-test="recent-would-block"]')!
+    expect(tag.classList).toContain('perm-tag')
+    expect(tag.textContent).toContain('pluginConsent.tab.wouldBlock')
+    expect(root.querySelector('.privacy-would-block')).toBeNull()
+  })
+
+  /** A use every minute, newest first. */
+  const minutes = (plugin: string, from: string, n: number, outcome: 'allowed' | 'would_block' = 'allowed') =>
+    Array.from({ length: n }, (_, i) => ({
+      at: new Date(Date.parse(from) - i * 60000).toISOString(),
+      plugin_id: plugin,
+      permission: MEMORY,
+      outcome,
+      origin_kind: 'plugin_self',
+      target: null,
+    }))
+
+  it('merges uses of one plugin and permission in a row into one line with the span and count', async () => {
+    serve(overview(), { memory: detail({ recent: minutes('weather', '2026-11-28T06:30:00Z', 26) }) })
+    const root = await mount()
+    const uses = qa(root, 'recent-use')
+    expect(uses).toHaveLength(1)
+    expect(uses[0]!.dataset.count).toBe('26')
+    expect(uses[0]!.textContent).toContain('pluginConsent.privacy.recent.times {"n":26}')
+    expect(uses[0]!.textContent).toContain('pluginConsent.privacy.recent.origin.plugin_self')
+    expect(uses[0]!.querySelector('[data-test="recent-time"]')!.textContent).toContain('–')
+  })
+
+  it('words the merged count as a lower bound in every language', () => {
+    // A record can stand for several uses, so the count of records is only a floor.
+    const floor: Record<string, string> = {
+      'zh-CN': '至少', 'zh-TW': '至少', 'en-US': 'at least', ja: '少なくとも',
+      ko: '최소', ru: 'не менее', es: 'al menos', pt: 'pelo menos',
+    }
+    for (const [locale, messages] of Object.entries(allPluginConsentMessages)) {
+      const text = messages.privacy.recent.times
+      expect(text, locale).toContain('{n}')
+      expect(text, locale).toContain(floor[locale])
+    }
+  })
+
+  it('starts a new line when another plugin comes in between', async () => {
+    const list = [
+      ...minutes('weather', '2026-11-28T06:30:00Z', 3),
+      ...minutes('diary', '2026-11-28T06:20:00Z', 1),
+      ...minutes('weather', '2026-11-28T06:10:00Z', 2),
+    ]
+    serve(overview(), { memory: detail({ recent: list }) })
+    const root = await mount()
+    expect(qa(root, 'recent-use').map((use) => use.dataset.count)).toEqual(['3', '1', '2'])
+    // One use reads as before: no count, one time.
+    const single = qa(root, 'recent-use')[1]!
+    expect(single.textContent).not.toContain('recent.times')
+    expect(single.querySelector('[data-test="recent-time"]')!.textContent).not.toContain('–')
+  })
+
+  it('merges what is left after "only would be blocked"', async () => {
+    const list = [
+      ...minutes('weather', '2026-11-28T06:30:00Z', 2, 'would_block'),
+      ...minutes('weather', '2026-11-28T06:20:00Z', 1),
+      ...minutes('weather', '2026-11-28T06:10:00Z', 3, 'would_block'),
+    ]
+    serve(overview(), { memory: detail({ recent: list }) })
+    const root = await mount()
+    // Allowed and would-be-blocked uses are not merged with each other.
+    expect(qa(root, 'recent-use').map((use) => use.dataset.count)).toEqual(['2', '1', '3'])
+    const filter = q(root, 'only-would-block') as HTMLInputElement
+    filter.checked = true
+    filter.dispatchEvent(new Event('change'))
+    await flush()
+    const uses = qa(root, 'recent-use')
+    expect(uses.map((use) => use.dataset.count)).toEqual(['5'])
+    expect(uses[0]!.querySelector('[data-test="recent-would-block"]')).not.toBeNull()
   })
 
   it('filters to the ones that would be blocked', async () => {

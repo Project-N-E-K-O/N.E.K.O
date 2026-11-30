@@ -893,7 +893,7 @@ async def test_a_commission_filed_for_a_note_that_cannot_start_is_not_filed_agai
     # She and the user are told that the note is tried again by itself, and how that is stopped.
     told, shown = await _failure_told(host, filed.id)
     assert brain.TASK_AGENT_FAILED_NOTE_AGAIN in told
-    assert shown.startswith(brain.TASK_AGENT_FAILED_TEXTS["en"]["start"] + brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] + " Error: ")
+    assert shown.startswith(brain.TASK_AGENT_FAILED_FALLBACK_EN["start"] + brain.TASK_AGENT_FAILED_FALLBACK_EN["again"] + " Error: ")
 
 
 async def test_a_failed_start_is_written_though_it_cannot_be_read_whether_its_note_was_taken(hosts, tmp_path, monkeypatch):
@@ -917,7 +917,7 @@ async def test_a_failed_start_is_written_though_it_cannot_be_read_whether_its_no
     await wait_status(host, filed.id, "failed")
     await _let_go(host)
     told, shown = await _failure_told(host, filed.id)
-    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] not in shown
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_FALLBACK_EN["again"] not in shown
     assert host.task_agents._starts_failed[built.session_id][0] == 1
 
 
@@ -954,8 +954,8 @@ async def test_a_commission_filed_for_a_note_that_took_it_and_cannot_start_later
 
     # Nothing waits to be tried again, and nothing says so.
     told, shown = await _failure_told(host, filed.id)
-    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] not in shown
-    assert shown.startswith(brain.TASK_AGENT_FAILED_TEXTS["en"]["start"] + " Error: ")
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_FALLBACK_EN["again"] not in shown
+    assert shown.startswith(brain.TASK_AGENT_FAILED_FALLBACK_EN["start"] + " Error: ")
     assert [item.id for item in await _filed_for_notes(host)] == [filed.id]
 
 
@@ -1054,9 +1054,9 @@ async def test_a_start_under_way_when_everything_was_stopped_is_not_noted_when_i
     await wait_status(host, later.id, "failed")
     # Nothing says of the first that a note is tried again (a stop drops it); of the second it is said.
     told, shown = await _failure_told(host, stopped[0])
-    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] not in shown
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_FALLBACK_EN["again"] not in shown
     told, shown = await _failure_told(host, later.id)
-    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] in shown
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN in told and brain.TASK_AGENT_FAILED_FALLBACK_EN["again"] in shown
 
 
 @pytest.mark.parametrize("stopped_meanwhile", [True, False])
@@ -1622,7 +1622,7 @@ async def test_sessions_are_listed_with_whose_they_are_and_where_they_stand(host
     await host.abort(watching.commission_id)
 
 
-async def test_what_a_session_left_is_read_framed_and_a_stretch_at_a_time(hosts, tmp_path):
+async def test_what_a_session_left_is_read_framed_and_a_stretch_at_a_time(hosts, tmp_path, monkeypatch):
     scripts = {
         _k("add a chart"): ScriptedLLM(
             [[call("glob", {"pattern": "*.csv"}), finish("tool_calls")], _report("ready", "chart added to charts/sales.svg")]
@@ -1684,14 +1684,11 @@ async def test_what_a_session_left_is_read_framed_and_a_stretch_at_a_time(hosts,
     assert "(no commission was worked on in it)" in empty and "The files it worked on" not in empty
 
     # A directory whose name cannot be said in one line is not said outside the frame.
-    from nekopower.host.task_agents import messaging
+    from nekopower.host import task_agents
 
-    said = messaging._said_in_one_line
-    messaging._said_in_one_line = lambda _path: False
-    try:
+    with monkeypatch.context() as mp:
+        mp.setattr(task_agents, "_said_in_one_line", lambda _path: False)
         unsaid = (await read(fence.session_id, {"session": chart.session_id[:8], "what": "results"}))["text"]
-    finally:
-        messaging._said_in_one_line = said
     assert "Outcome: chart added to charts/sales.svg" in unsaid and "The files it worked on" not in unsaid
 
     found = (await read(fence.session_id, {"session": name, "what": "search", "query": "chart budget"}))["text"]
@@ -1708,7 +1705,7 @@ async def test_what_a_session_left_is_read_framed_and_a_stretch_at_a_time(hosts,
 
 
 def test_a_path_with_a_line_break_in_it_is_not_said_in_the_hosts_own_words():
-    from nekopower.host.task_agents.messaging import _said_in_one_line
+    from nekopower.host.task_agents import _said_in_one_line
 
     assert _said_in_one_line(r"C:@Users@someone@N.E.K.O@sessions@d2e94cf5@work".replace("@", chr(92)))
     assert _said_in_one_line("/home/someone/.neko/sessions/d2e94cf5/work")
