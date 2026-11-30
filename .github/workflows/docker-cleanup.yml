@@ -4,8 +4,8 @@ name: Docker Image Cleanup
 # 长期堆积。保留：浮动别名（latest, ci-standard 等）+ release 版本 + 最近 N 个版本。
 #
 # 触发方式：
-#   - Daily at 03:00 UTC. It used to run weekly, but a week's worth is ~30k
-#     serial DELETE calls at ~2/s (5-6 h); daily runs handle ~1/7 of that.
+#   - Daily at 03:00 UTC. It used to run weekly, but a week's worth was ~31k
+#     serial DELETE calls taking ~5.5 h (~1.6/s); daily runs handle ~1/7 of that.
 #   - 也可通过 Actions 页面手动 dispatch，调整 min_versions_to_keep
 
 on:

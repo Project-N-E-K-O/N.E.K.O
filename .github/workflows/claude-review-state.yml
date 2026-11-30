@@ -43,7 +43,18 @@ jobs:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-        run: gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review
+        # Same retry as require-codex's revert: nothing else swaps the label
+        # back if this fails, so the PR would stay converged on an unreviewed head.
+        # Worst case 3 x (30 s + 5 s) = 105 s, within the 5 min job limit.
+        run: |
+          for _ in 1 2 3; do
+            if timeout 30 gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Could not swap claude-converged back to claude-review after 3 attempts."
+          exit 1
 
   require-codex:
     if: >-
