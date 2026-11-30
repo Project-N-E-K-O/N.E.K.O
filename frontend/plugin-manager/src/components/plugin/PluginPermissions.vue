@@ -41,17 +41,6 @@
         </el-button>
       </header>
 
-      <!-- Nothing to decide: no summary, but a running plugin can still be stopped here. -->
-      <div v-else-if="running" class="perm-run" data-test="run-controls">
-        <el-button
-          :loading="stopAction.isStopping(pluginId)"
-          data-test="stop-plugin"
-          @click="stopAction.stop(pluginId)"
-        >
-          {{ t('pluginConsent.tab.stop') }}
-        </el-button>
-      </div>
-
       <p v-for="notice in notices" :key="notice.key" class="perm-notice" :data-test="notice.key">
         {{ notice.text }}
         <el-button
@@ -873,10 +862,16 @@ const RowFacts = defineComponent({
                   ),
                 ),
               ),
+              // Said once the item is allowed; until then it keeps its place unseen,
+              // so greyed rows do not all repeat it and allowing moves nothing.
               lock
                 ? h(
                     'span',
-                    { class: 'perm-muted', 'data-test': `condition-lock-${row.permission}` },
+                    {
+                      class: ['perm-muted', { 'perm-hidden': !editable }],
+                      'aria-hidden': editable ? undefined : 'true',
+                      'data-test': `condition-lock-${row.permission}`,
+                    },
                     t(`pluginConsent.tab.condition.lock.${lock}`),
                   )
                 : null,
@@ -947,10 +942,6 @@ const RowFacts = defineComponent({
 }
 .perm-summary__decide + .perm-summary__stop {
   margin-left: 0;
-}
-.perm-run {
-  display: flex;
-  justify-content: flex-end;
 }
 .perm-notice {
   margin: 0;

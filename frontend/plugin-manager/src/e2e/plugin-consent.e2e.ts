@@ -356,6 +356,8 @@ test('allowing, refusing and undoing on the permission tab moves nothing on the 
       [ENV]: { declared: null, findings: [{ file: 'main.py', line: 20 }] },
       [PUSH]: { declared: null, findings: [{ file: 'main.py', line: 30 }] },
     },
+    // "Decide item by item" shows while items wait and goes away once all are decided.
+    waiting: 'to_confirm',
   })
   await page.setViewportSize({ width: 1280, height: 900 })
   await page.goto(`${PREVIEW_ORIGIN}/ui/plugins/consent_demo?tab=permissions`)
@@ -390,8 +392,10 @@ test('allowing, refusing and undoing on the permission tab moves nothing on the 
   await expect(tab.locator(`[data-test="condition-select-${NET}"]`)).toBeDisabled()
   await step(() => tab.locator(`[data-test="allow-${ENV}"]`).click(), 3)
   await step(() => tab.locator(`[data-test="refuse-${ENV}"]`).click(), 4)
+  await expect(tab.locator('[data-test="decide-items"]')).toBeVisible()
   await step(() => tab.locator(`[data-test="allow-${PUSH}"]`).click(), 5)
   await expect(tab.locator(`[data-test="undecide-${PUSH}"]`)).toBeEnabled()
+  await expect(tab.locator('[data-test="decide-items"]')).toHaveCount(0)
   await step(() => tab.locator(`[data-test="undecide-${PUSH}"]`).click(), 6)
   await expect(tab.locator(`[data-test="undecide-off-${PUSH}"]`)).toBeDisabled()
 })

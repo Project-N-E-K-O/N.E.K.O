@@ -1181,17 +1181,11 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(q(root, 'blind-spots')!.textContent).toContain('a.py')
   })
 
-  it('keeps "Stop plugin" for a running plugin that needs no permission', async () => {
+  it('leaves the run controls to the page header for a plugin that needs no permission', async () => {
     serve(panel({ rows: [], counts: noneCounts, tiers: [] }))
     const root = await mount()
     expect(q(root, 'summary')).toBeNull()
-    vi.spyOn(ElMessageBox, 'confirm').mockResolvedValueOnce('confirm' as never)
-    vi.spyOn(ElMessage, 'success').mockImplementation(() => ({ close: () => {} }) as never)
-    q(root, 'stop-plugin')!.click()
-    await flush()
-    expect(pluginStore.stop).toHaveBeenCalled()
-    pluginStore.status = 'stopped'
-    expect(q(await mount(), 'run-controls')).toBeNull()
+    expect(q(root, 'stop-plugin')).toBeNull()
   })
 
   it('does not say "needs no permission" while the scan is still running', async () => {
@@ -1209,6 +1203,19 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     const off = q(root, `condition-off-${NET}`)!
     expect(off.classList).toContain('is-off')
     expect((q(root, `condition-select-${NET}`) as HTMLSelectElement).disabled).toBe(true)
+  })
+
+  it('says why "any time" is locked only once the item is allowed, keeping its place before', async () => {
+    serve(panel({ rows: [row({ state: 'undecided', condition: null, anytime_allowed: false })] }))
+    api.decidePermission.mockResolvedValue(panel({ rows: [row({ anytime_allowed: false })] }))
+    const root = await mount()
+    const lock = () => q(root, `condition-lock-${NET}`)!
+    expect(lock().classList).toContain('perm-hidden')
+    expect(lock().getAttribute('aria-hidden')).toBe('true')
+    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    await flush()
+    expect(lock().classList).not.toContain('perm-hidden')
+    expect(lock().getAttribute('aria-hidden')).toBeNull()
   })
 
   it('keeps every element of a declared row in place when it is allowed, refused and allowed again', async () => {
