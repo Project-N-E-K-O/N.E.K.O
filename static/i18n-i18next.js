@@ -850,7 +850,10 @@
                                 if (i18next.hasResourceBundle(lang, 'translation')) {
                                     finalizeInit();
                                 } else {
-                                    console.error('[i18n] 翻译资源加载失败，使用回退函数');
+                                    // 只是 100ms 内还没到：先用回退函数，资源到了 loadedHandler
+                                    // 会照常 finalizeInit。慢机器上常见，不算错误，所以用 warn；
+                                    // 真正加载失败时上面的 'Initialization failed' 仍报 error。
+                                    console.warn('[i18n] 翻译资源 100ms 内未就绪，先使用回退函数');
                                     exportFallbackFunctions();
                                 }
                             }, 100);
