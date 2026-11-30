@@ -62,7 +62,7 @@ _CJK_ROLE_NOUN = (
 )
 _CJK_BARE_ROLE = (
     rf"是(?:一[只个名位条头]|"
-    rf"[我你他她它](?:(?:家)?(?:的)?{_CJK_ROLE_NOUN}(?=$|[^\u4e00-\u9fff])|(?=$|[^\u4e00-\u9fff]))|"
+    rf"[我你他她它](?:(?:家)?(?:的)?{_CJK_ROLE_NOUN}(?:(?:的)?{_CJK_ROLE_NOUN})?(?=$|[^\u4e00-\u9fff])|(?=$|[^\u4e00-\u9fff]))|"
     rf"{_CJK_ROLE_NOUN}(?:(?:的)?{_CJK_ROLE_NOUN})?(?=$|[^\u4e00-\u9fff]))"
 )
 _CJK_HYPOTHESIS_RE = re.compile(
