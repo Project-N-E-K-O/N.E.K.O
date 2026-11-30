@@ -7,7 +7,7 @@
     const HOVER_EXIT_MS = 100;
     let message = null;
     let readKey = '';
-    let ignoreInitialHistory = false;
+    let restoredReplyKeys = null;
     let published = null;
     let handle;
     let panel;
@@ -196,8 +196,11 @@
     window.addEventListener('react-chat-window:closed', closePreview);
     window.addEventListener('react-chat-window:minimized-message-preview-read', event => markRead(event.detail?.key));
     window.addEventListener('react-chat-window:messages-replaced', event => {
-        ignoreInitialHistory = event.detail?.historyRestore === true && !message;
+        restoredReplyKeys = event.detail?.historyRestore === true && !message
+            ? new Set(event.detail.restoredReplyKeys)
+            : null;
     });
+    window.addEventListener('react-chat-window:messages-cleared', () => { restoredReplyKeys = null; });
     window.addEventListener('localechange', () => I.syncMinimizedChatMessage());
     window.addEventListener('neko-theme-changed', () => I.syncMinimizedChatMessage());
 
@@ -253,9 +256,9 @@
 
     I.handleMinimizedChatMessageChange = function (next) {
         message = next;
-        if (ignoreInitialHistory) {
-            readKey = message?.key || '';
-            ignoreInitialHistory = false;
+        if (message && restoredReplyKeys) {
+            if (restoredReplyKeys.has(message.key)) readKey = message.key;
+            restoredReplyKeys = null;
         }
         I.syncMinimizedChatMessage();
         if (!message) {

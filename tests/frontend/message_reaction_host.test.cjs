@@ -11,9 +11,10 @@ const adapterSources = ['app-chat-text-utils.js', 'app-chat-adapter.js']
   .map(file => fs.readFileSync(path.join(base, '..', file), 'utf8'));
 const flush = () => new Promise(resolve => setImmediate(resolve));
 
-function fixture({ withAdapter = false } = {}) {
+function fixture({ withAdapter = false, withPreview = false } = {}) {
   const calls = [];
   const events = [];
+  const listeners = new Map();
   const timers = new Map();
   let timerId = 0;
   const I = {
@@ -25,13 +26,21 @@ function fixture({ withAdapter = false } = {}) {
   const window = {
     __appReactChatWindowParts: I,
     appState: { lanlan_name: 'Neko' },
-    addEventListener() {},
-    dispatchEvent(event) { events.push(event); return true; },
+    addEventListener(type, listener) {
+      if (!listeners.has(type)) listeners.set(type, []);
+      listeners.get(type).push(listener);
+    },
+    dispatchEvent(event) {
+      events.push(event);
+      for (const listener of listeners.get(event.type) || []) listener(event);
+      return true;
+    },
     _lastSubmittedRequestId: 'test-request',
     nekoLocalMutationSecurity: { async getMutationHeaders() { return { 'X-CSRF-Token': 'test-csrf' }; } },
   };
   const ctx = vm.createContext({
-    window, console, Date, AbortController, document: { addEventListener() {} },
+    window, console, Date, AbortController,
+    document: { addEventListener() {}, documentElement: { dataset: {} } },
     CustomEvent: class { constructor(type, options = {}) { this.type = type; this.detail = options.detail; } },
     setTimeout(fn) { const id = ++timerId; timers.set(id, fn); return id; },
     clearTimeout(id) { timers.delete(id); },
@@ -50,6 +59,18 @@ function fixture({ withAdapter = false } = {}) {
     window._nekoAssistantTurnId = 'turn-1';
     for (const source of adapterSources) vm.runInContext(source, ctx);
   }
+  if (withPreview) {
+    const shell = { classList: { contains: () => false }, toggleAttribute() {} };
+    Object.assign(I, {
+      minimized: true,
+      getShell: () => shell,
+      getHeader: () => null,
+      getI18nText: (_, fallback) => fallback,
+      isElectronChatWindow: () => true,
+      dispatchHostEvent: (type, detail) => events.push({ type, detail }),
+    });
+    vm.runInContext(fs.readFileSync(path.join(base, 'minimized-message-preview.js'), 'utf8'), ctx);
+  }
   return { I, window, calls, events, expire() { for (const fn of [...timers.values()]) fn(); } };
 }
 
@@ -62,6 +83,32 @@ test('host replacement distinguishes an empty reset from an ordinary snapshot', 
   assert.equal(events.at(-1).detail.conversationReset, true);
   I.clearMessages();
   assert.equal(events.at(-1).type, 'react-chat-window:messages-cleared');
+});
+
+test('a history restore without a preview leaves the next live reply unread', () => {
+  for (const messages of [[], [message()], [message('hidden', { role: 'assistant', turnId: 'old-turn' })]]) {
+    const { I, events } = fixture({ withPreview: true });
+    I.handleMinimizedChatMessageChange(null);
+    I.restoreChatHistory({ updatedAt: 50, messages });
+    // React does not report null again when the restored history has no visible reply.
+    I.handleMinimizedChatMessageChange({ key: 'turn:new-turn', text: 'New reply' });
+    assert.equal(events.at(-1).detail.message.unread, true);
+  }
+});
+
+test('history restore only marks replies from the snapshot read', () => {
+  const snapshot = { updatedAt: 50, messages: [message('saved-reply', { role: 'assistant', createdAt: 20, sortKey: 20 })] };
+  const restored = fixture({ withPreview: true });
+  restored.I.restoreChatHistory(snapshot);
+  restored.I.handleMinimizedChatMessageChange({ key: 'message:saved-reply', text: 'Saved reply' });
+  assert.equal(restored.events.at(-1).detail.message.unread, false);
+
+  const withLiveReply = fixture({ withPreview: true });
+  withLiveReply.I.appendMessage(message('live-reply', { role: 'assistant', turnId: 'live-turn', createdAt: 60, sortKey: 60 }));
+  withLiveReply.I.restoreChatHistory(snapshot);
+  assert.deepEqual(Array.from(withLiveReply.I.state.messages, row => row.id), ['saved-reply', 'live-reply']);
+  withLiveReply.I.handleMinimizedChatMessageChange({ key: 'turn:live-turn', text: 'Live reply' });
+  assert.equal(withLiveReply.events.at(-1).detail.message.unread, true);
 });
 
 test('desktop history restore keeps the destination streaming bubble and newer local messages', () => {

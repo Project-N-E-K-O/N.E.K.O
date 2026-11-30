@@ -1032,6 +1032,13 @@ def test_mobile_web_compact_surface_respects_width_bounds_and_position_vars():
     assert "overflow: visible;" in mobile_compact_overflow_block
 
 
+def test_minimized_preview_css_is_in_the_shared_react_chat_asset_version():
+    from main_routers.pages_router import _REACT_CHAT_ASSET_VERSION_PATHS
+
+    stylesheet = Path(__file__).resolve().parents[2] / "static/css/minimized-chat-message.css"
+    assert stylesheet in _REACT_CHAT_ASSET_VERSION_PATHS
+
+
 def test_compact_position_restores_legacy_top_and_current_bottom():
     node_path = shutil.which("node")
     if not node_path:

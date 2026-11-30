@@ -1951,8 +1951,10 @@
         return hadVisibleState;
     }
 
-    function replaceMessages(messages, historyRestore, keepClearedScreen) {
+    function replaceMessages(messages, restoredMessageCount, keepClearedScreen) {
         cancelMessageReactions();
+        var historyRestore = restoredMessageCount !== null;
+        var restoredReplyKeys = historyRestore ? [] : undefined;
         // Compute fallback start past any explicit sortKey in incoming batch
         var maxIncomingSortKey = Array.isArray(messages)
             ? messages.reduce(function (max, message) {
@@ -1963,8 +1965,12 @@
             : -1;
         var nextSortKey = Math.max(I._sortKeySeq, maxIncomingSortKey + 1);
         var normalized = Array.isArray(messages)
-            ? messages.map(function (message) {
-                return I.normalizeMessage(message, nextSortKey++);
+            ? messages.map(function (message, index) {
+                var row = I.normalizeMessage(message, nextSortKey++);
+                if (historyRestore && index < restoredMessageCount && row?.role === 'assistant') {
+                    restoredReplyKeys.push(row.turnId ? 'turn:' + row.turnId : 'message:' + row.id);
+                }
+                return row;
             }).filter(Boolean)
             : [];
         I.state.messages = I.sortMessages(normalized);
@@ -1983,7 +1989,8 @@
             detail: {
                 conversationReset: I.state.messages.length === 0,
                 keepClearedScreen: keepClearedScreen === true,
-                historyRestore: historyRestore === true,
+                historyRestore: historyRestore,
+                restoredReplyKeys: restoredReplyKeys,
                 streamingTurnIds: historyRestore ? I.state.messages.filter(function (message) {
                     return message.role === 'assistant' && message.status === 'streaming' && message.turnId;
                 }).map(function (message) { return message.turnId; }) : undefined
@@ -1994,7 +2001,7 @@
     }
 
     I.setMessages = function setMessages(messages, options) {
-        return replaceMessages(messages, false, !!(options && options.keepClearedScreen));
+        return replaceMessages(messages, null, !!(options && options.keepClearedScreen));
     };
 
     function mergeChatHistoryReplyBlocks(savedBlocks, liveBlocks, pendingMusicCommand) {
@@ -2076,7 +2083,7 @@
             var liveReply = message.role === 'assistant' && message.status === 'streaming' && liveById.has(message.id);
             return message.createdAt > snapshot.updatedAt || (isHandoff && message.createdAt >= snapshot.handoffStartedAt)
                 || (liveReply && (isHandoff || snapshot.messages.length > 0));
-        })), true);
+        })), messages.length);
     };
 
     I.setComposerHidden = function setComposerHidden(hidden) {
