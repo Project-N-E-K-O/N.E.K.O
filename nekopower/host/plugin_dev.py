@@ -78,6 +78,8 @@ DEPENDENCY_WAIT_SECONDS = 40.0
 DEPENDENCY_POLL_SECONDS = 1.0
 # How many of a plugin's undecided permissions the question about starting it names.
 PERMISSIONS_TOLD = 8
+# How long the question about starting waits to read them; past it, it is asked without them.
+PERMISSIONS_READ_SECONDS = 5.0
 # How long a call waits for a precheck before it says to call again; within what dsh gives a call.
 CHECK_WAIT_SECONDS = 40.0
 # The precheck runs the Market CI gates (``NEKO_PLUGIN_PRECHECK_BUDGET``, 600 s).
@@ -85,7 +87,6 @@ _PRECHECK_TIMEOUT_SECONDS = 660.0
 _TIMEOUT_SECONDS = 60.0
 # What of a precheck report or a run's result a model is given.
 _REPORT_MAX_TOKENS = 1500
-_PACKAGES_SHOWN = 40
 
 
 def plugin_dev_root() -> Path:
@@ -192,7 +193,7 @@ class Workbench:
     async def reload(self, plugin_id: str) -> Any:
         return await self._request("POST", f"/plugin/{plugin_id}/reload")
 
-    async def undecided_permissions(self, plugin_id: str) -> list[dict[str, Any]]:
+    async def undecided_permissions(self, plugin_id: str, *, timeout: float = _TIMEOUT_SECONDS) -> list[dict[str, Any]]:
         """The plugin's permissions the user has not decided, as the plugin manager's start dialog lists them.
 
         From ``GET /plugin-permissions/pending`` (what is to confirm, asked
@@ -201,7 +202,7 @@ class Workbench:
         (``GET /plugin-permissions/plugins/{id}/panel``). Read only:
         nothing is decided here.
         """
-        pending = await self._request("GET", "/plugin-permissions/pending")
+        pending = await self._request("GET", "/plugin-permissions/pending", timeout=timeout)
         wanted: list[str] = []
         if isinstance(pending, dict):
             for group in ("to_confirm", "upgraded"):
@@ -214,7 +215,7 @@ class Workbench:
         wanted = list(dict.fromkeys(wanted))
         if not wanted:
             return []
-        panel = await self._request("GET", f"/plugin-permissions/plugins/{plugin_id}/panel")
+        panel = await self._request("GET", f"/plugin-permissions/plugins/{plugin_id}/panel", timeout=timeout)
         rows = {
             str(row.get("permission")): row
             for row in (panel.get("rows") if isinstance(panel, dict) else None) or []
@@ -279,10 +280,10 @@ def _cut(text: str, max_tokens: int = _REPORT_MAX_TOKENS) -> str:
 
 
 def _packages_line(plan: dict[str, Any]) -> str:
+    # Every package the lock installs: what the user allows is the whole lock. (A long line is cut in
+    # the card's one line, and shown whole before it is allowed, as a long command is.)
     packages = [item for item in plan.get("packages") or [] if isinstance(item, dict)]
-    shown = [f"{item.get('name')} {item.get('version') or ''}".strip() for item in packages[:_PACKAGES_SHOWN]]
-    if len(packages) > _PACKAGES_SHOWN:
-        shown.append(f"+{len(packages) - _PACKAGES_SHOWN}")
+    shown = [f"{item.get('name')} {item.get('version') or ''}".strip() for item in packages]
     return ", ".join(shown) or "(none)"
 
 
@@ -433,15 +434,17 @@ class PluginDesk:
         apart from the project's folder.
         """
         if ahead:
+            earlier = {id(item) for item in self._rulings.get(commission.id, [])}
             try:
                 await self._ask_ahead(commission, tool, arguments, project)
             except WorkbenchError:
                 # The call says what the workbench says.
                 pass
             finally:
-                # Each answer holds from the end of the whole look ahead, not from when it was
-                # given: planning the packages after the first may take a while.
-                self._renew(commission.id)
+                # Each answer this look ahead gave holds from its end, not from when it was given:
+                # planning the packages after the first may take a while. Earlier ones keep their
+                # own time, and those over by now are let go.
+                self._renew(commission.id, earlier)
             return ""
         # What was answered ahead and still holds as this call begins holds for the whole call
         # (it may plan the packages again before it installs them). What the call uses is taken
@@ -568,6 +571,11 @@ class PluginDesk:
         if record is None:
             raise RuntimeError(f"the workbench has no plugin {plugin_id!r}")
         if bound_to(record, project):
+            if record.get("binding") != "valid":
+                raise RuntimeError(
+                    f"the plugin {plugin_id!r} is bound to this project, but the binding is broken: its folder is "
+                    "not this project's folder or one directly in it. Nothing is changed by itself; tell the user."
+                )
             return f"The plugin {plugin_id} is this project's already."
         if record.get("familiar_project"):
             raise RuntimeError(f"the plugin {plugin_id!r} belongs to another project; it is not taken from there")
@@ -692,11 +700,22 @@ class PluginDesk:
             _Ruling(key, decision, self._now() + GATEWAY_CLEARED_CALL_SECONDS, holds)
         )
 
-    def _renew(self, commission_id: str) -> None:
+    def _renew(self, commission_id: str, earlier: set[int]) -> None:
         from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
 
+        now = self._now()
+        kept = []
         for ruling in self._rulings.get(commission_id, []):
-            ruling.until = self._now() + GATEWAY_CLEARED_CALL_SECONDS
+            if id(ruling) not in earlier:
+                ruling.until = now + GATEWAY_CLEARED_CALL_SECONDS
+            elif ruling.until <= now:
+                self._permissions.release_grant(ruling.decision.grant_id)
+                continue
+            kept.append(ruling)
+        if kept:
+            self._rulings[commission_id] = kept
+        else:
+            self._rulings.pop(commission_id, None)
 
     def forget(self, commission_id: str) -> None:
         """Drop what was asked ahead for a commission that is over, and the checks it did not take up."""
@@ -756,8 +775,13 @@ class PluginDesk:
         asked as it was.
         """
         try:
-            undecided = await self.workbench.undecided_permissions(plugin_id)
-        except WorkbenchError:
+            # Both reads within a few seconds, well inside what dsh gives a call: the question
+            # is not held up by a plugin server that is slow to say.
+            undecided = await asyncio.wait_for(
+                self.workbench.undecided_permissions(plugin_id, timeout=PERMISSIONS_READ_SECONDS),
+                timeout=PERMISSIONS_READ_SECONDS,
+            )
+        except (WorkbenchError, TimeoutError):
             return {}
         if not undecided:
             return {}

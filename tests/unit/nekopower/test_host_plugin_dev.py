@@ -111,7 +111,7 @@ class FakeWorkbench:
         self.calls.append(("stop", plugin_id))
         return {}
 
-    async def undecided_permissions(self, plugin_id: str) -> list[dict[str, Any]]:
+    async def undecided_permissions(self, plugin_id: str, **_: Any) -> list[dict[str, Any]]:
         return list(getattr(self, "undecided", {}).get(plugin_id, []))
 
     async def dependencies(self, plugin_id: str, **_: Any) -> dict[str, Any]:
@@ -946,7 +946,7 @@ async def test_many_permissions_are_cut_with_how_many_more_and_a_read_that_fails
     asked = setup.asker.asked[-1].detail
     assert len(asked["permissions"]) == plugin_dev.PERMISSIONS_TOLD and asked["permissions_more"] == 3
 
-    async def unreadable(plugin_id: str) -> list[dict[str, Any]]:
+    async def unreadable(plugin_id: str, **_: Any) -> list[dict[str, Any]]:
         raise WorkbenchError("down", code="unreachable")
 
     setup.bench.undecided_permissions = unreadable  # type: ignore[method-assign]
@@ -1003,3 +1003,106 @@ async def test_a_try_the_settings_or_the_user_refuse_is_not_called(setup, monkey
     with pytest.raises(RuntimeError, match=DENIED_BY_USER):
         await _do(setup, "plugin_try", plugin_id="weather_now", entry="today")
     assert ran == []
+
+
+# -- review round 5 --------------------------------------------------------------------------
+
+
+async def test_a_new_look_ahead_does_not_give_an_earlier_answer_that_is_over_new_time_and_lets_its_approval_go(setup):
+    now = [0.0]
+    setup.desk._clock = lambda: now[0]
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.add("other_one", setup.mine / "other_one", "Weather")
+    commission = _commission()
+    await setup.desk.carry_out(commission, "plugin_run", {"plugin_id": "weather_now"}, project="Weather", workdir=str(setup.mine), ahead=True)
+    now[0] += 100.0  # the first answer is over
+    await setup.desk.carry_out(commission, "plugin_run", {"plugin_id": "other_one"}, project="Weather", workdir=str(setup.mine), ahead=True)
+    # Only the new one is kept; the one over was let go with its approval.
+    assert [item.key for item in setup.desk._rulings[commission.id]] == [("run", "plugin_run", "other_one")]
+    assert len(setup.gate._loans) == 1
+    # Its call asks again.
+    await setup.desk.carry_out(commission, "plugin_run", {"plugin_id": "weather_now"}, project="Weather", workdir=str(setup.mine))
+    assert len(setup.asker.asked) == 3
+
+
+async def test_reading_the_permissions_to_tell_is_given_a_few_seconds_and_the_question_goes_on_without_them(setup, monkeypatch):
+    import asyncio
+
+    from nekopower.host import plugin_dev
+
+    monkeypatch.setattr(plugin_dev, "PERMISSIONS_READ_SECONDS", 0.05)
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+
+    async def slow(plugin_id: str, **_: Any) -> list[dict[str, Any]]:
+        await asyncio.sleep(5)
+        return [{"id": "x", "declared": True, "reason": "r"}]
+
+    setup.bench.undecided_permissions = slow  # type: ignore[method-assign]
+    await asyncio.wait_for(_do(setup, "plugin_run", plugin_id="weather_now"), timeout=2)
+    assert "permissions" not in setup.asker.asked[-1].detail
+
+
+async def test_every_locked_package_is_named_in_the_question(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    planned = setup.bench.install_dependencies
+
+    async def many(plugin_id: str, confirm_lock_sha256: str | None = None) -> dict[str, Any]:
+        answer = await planned(plugin_id, confirm_lock_sha256)
+        if confirm_lock_sha256 is None:
+            answer["packages"] = [{"name": f"pkg{index}", "version": "1.0", "size": 1} for index in range(60)]
+        return answer
+
+    setup.bench.install_dependencies = many  # type: ignore[method-assign]
+    await _do(setup, "plugin_run", plugin_id="weather_now")
+    title = setup.asker.asked[1].detail["title"]
+    assert "pkg0 1.0" in title and "pkg59 1.0" in title and "+" not in title
+
+
+async def test_adopting_a_plugin_whose_binding_to_this_project_is_broken_says_so(setup, tmp_path):
+    setup.bench.add("deep", setup.mine / "sub" / "deep", "Weather")
+    with pytest.raises(RuntimeError, match="binding is broken"):
+        await _do(setup, "plugin_adopt", plugin_id="deep")
+
+
+async def test_in_a_live_host_two_runs_asked_ahead_in_dsh_take_their_own_answers_in_turn(hosts, tmp_path):
+    """Through the host's own entry points dsh uses: ``_rule_on_host_tool`` ahead, ``_cb_plugins`` for the call."""
+    import asyncio
+
+    from tests.unit.nekopower.test_host_staff import _file, _report, _two_members
+
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, stays, _gone = await _two_members(hosts, tmp_path, {"the cart": __import__(
+        "tests.unit.nekopower.fakes", fromlist=["ScriptedLLM"]).ScriptedLLM([[wait, *_report("done")]])})
+    folder = Path((await host.space.get_project("Shop site")).workdir)
+    bench = FakeWorkbench({"Shop site": folder})
+    bench.add("shop_tool", folder / "shop_tool", "Shop site")
+    host.task_agents.plugin_desk.workbench = bench
+    commission = await _file(host, stays, "fix the cart")
+    await wait_status(host, commission.id, "working")
+    agents = host.task_agents
+    call = {"tool": "more_tools", "arguments": {"tool": "plugin_run", "arguments": {"plugin_id": "shop_tool"}}}
+
+    async def ahead(choice: str) -> None:
+        ruling = asyncio.ensure_future(agents._rule_on_host_tool(commission.id, call))
+        await wait_status(host, commission.id, "waiting_user")
+        assert await host.answer(commission.id, "yes" if choice == "once" else "no", choice=choice)
+        await ruling
+        await wait_status(host, commission.id, "working")
+
+    await ahead("once")
+    await ahead("deny")
+    payload = {"tool": "plugin_run", "arguments": {"plugin_id": "shop_tool"}}
+    said = await agents._cb_plugins(stays, payload)
+    assert "is running" in said["message"]
+    with pytest.raises(RuntimeError, match="declined"):
+        await agents._cb_plugins(stays, payload)
+    # Asked twice, ahead only; one reload.
+    assert [call for call in bench.calls if call[0] == "reload"] == [("reload", "shop_tool")]
+    release.set()
+    await wait_status(host, commission.id, "done")
+    await let_go(host)
