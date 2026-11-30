@@ -3178,7 +3178,7 @@ class TaskAgentManager(
         self._drop_search_ruling(commission_id)
         self._open_rulings.pop(commission_id, None)
         self._staff_rulings.pop(commission_id, None)
-        self._cron_rulings.pop(commission_id, None)
+        getattr(self, "_cron_rulings", {}).pop(commission_id, None)
         self._pending_space_fp.pop(commission_id, None)
         self._pending_prefetched.pop(commission_id, None)
         self._pending_compaction_fp.pop(commission_id, None)

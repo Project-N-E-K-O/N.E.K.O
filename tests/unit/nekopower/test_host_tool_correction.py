@@ -797,10 +797,10 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
     # preset says of the role) and the tool definitions, on Windows, with every tool the host
     # carries out and a model that reads pictures; without what the host says of the project
     # and the task agents' space, which is the same on both sides of a change here.
-    # Measured (before the tools needed only now and then were reached through more_tools):
-    # lead 10184 (12387), general 10311 (12529), worker 10404 (12622), scout 7244 (9471),
-    # planner 7258 (9485), inspector 8485 (10712); started by another: worker 9332 (10741),
-    # scout 7104 (8513).
+    # Measured with media artifact guidance + on-demand cron in more_tools (before: before more_tools):
+    # lead 10286 (12387), general 10413 (12529), worker 10506 (12622), scout 7346 (9471),
+    # planner 7360 (9485), inspector 8587 (10712); started by another: worker 9377 (10741),
+    # scout 7149 (8513).
     heads = {"lead": _head(set(made["boss"].withheld()), made["boss"].body, top_level=True)}
     for name in ("general", "worker", "scout", "planner", "inspector"):
         heads[name] = _head(set(made[name].withheld()) | not_a_leader, made[name].body, top_level=True)
@@ -810,8 +810,8 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
             set(under.withheld()) | not_a_leader | set(_CHILD_DISABLED_TOOLS), under.body, top_level=False
         )
     most = {
-        "lead": 10210, "general": 10340, "worker": 10430, "scout": 7265, "planner": 7280, "inspector": 8510,
-        "child worker": 9360, "child scout": 7125,
+        "lead": 10315, "general": 10440, "worker": 10535, "scout": 7370, "planner": 7385, "inspector": 8615,
+        "child worker": 9405, "child scout": 7175,
     }
     assert {name: total for name, (total, _each) in heads.items() if total > most[name]} == {}
 

@@ -2839,6 +2839,7 @@ async def test_the_browser_settings_start_as_the_defaults_with_the_browsers_foun
             "attached": False,
             "mode": None,
             "pages": 0,
+            "pending_close": False,
         },
         "fallback_available": False,
     }
@@ -2864,6 +2865,7 @@ async def test_changing_the_browser_settings_saves_them_and_closes_the_browser_t
             "attached": False,
             "mode": None,
             "pages": 0,
+            "pending_close": False,
         },
         "fallback_available": False,
     }

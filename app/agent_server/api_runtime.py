@@ -1326,7 +1326,7 @@ async def set_browser_settings(payload: Dict[str, Any]):
         raise HTTPException(400, str(exc))
     # A browser named in the settings may be one the search does not find,
     # or the one it found may have been set aside: looked for afresh.
-    from .capabilities import _browser_availability, _forget_browser_search, _headless_browser_availability
+    from .capabilities import _browser_tracks_availability, _forget_browser_search
 
     _forget_browser_search()
     if executable_changed:
@@ -1341,10 +1341,11 @@ async def set_browser_settings(payload: Dict[str, Any]):
     # Whether there is a browser to drive may just have changed: said at
     # once. Left as it was (no browser found, from before one was named
     # here), the tools would stay refused until something asked again.
-    # In a worker thread: it reads the configuration from the disk.
+    # In a worker thread: it reads the configuration from the disk once for both tracks.
     started = _capability_ticket_now()
-    browser_ready, browser_reason = await asyncio.to_thread(_browser_availability)
-    headless_ready, headless_reason = await asyncio.to_thread(_headless_browser_availability)
+    (browser_ready, browser_reason), (headless_ready, headless_reason) = await asyncio.to_thread(
+        _browser_tracks_availability
+    )
     _set_capability("browser_use", browser_ready, browser_reason, started=started)
     _set_capability("headless_browser", headless_ready, headless_reason, started=started)
     _bump_state_revision()

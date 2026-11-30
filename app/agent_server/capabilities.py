@@ -190,6 +190,18 @@ def _headless_browser_availability() -> Tuple[bool, str]:
     return _headless_browser_dependency_status()
 
 
+def _browser_tracks_availability() -> Tuple[Tuple[bool, str], Tuple[bool, str]]:
+    """Return ``(everyday, headless)`` browser availability with one agent-model config read.
+
+    Blocking (reads configuration and checks browser binaries): call it in a worker thread.
+    """
+    model_ready, model_reason = _agent_model_set_up()
+    if not model_ready:
+        not_ready = (False, model_reason)
+        return not_ready, not_ready
+    return _browser_dependency_status(), _headless_browser_dependency_status()
+
+
 async def _refresh_tool_capabilities() -> None:
     """Say anew whether the keyboard-and-mouse and the browser tools can be used.
 
