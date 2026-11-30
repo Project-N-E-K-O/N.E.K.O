@@ -415,8 +415,8 @@ class _WavSmartTurnAudioEvidenceRecorder:
                     if broken:
                         continue
                     try:
-                        if self._target_root.exists():
-                            with _root_budget_lock(self._target_root):
+                        with _root_budget_lock(self._target_root):
+                            if self._target_root.exists():
                                 _prune_expired_runs(
                                     self._target_root,
                                     exclude=self._run_dir,
@@ -429,44 +429,44 @@ class _WavSmartTurnAudioEvidenceRecorder:
                                 ):
                                     pending_index_compact = True
                                 _retry_pending_index_compact()
-                        turn_bytes = (
-                            _WAV_HEADER_BYTES
-                            + len(command.pcm16)
-                            + len((command.index_line + "\n").encode("utf-8"))
-                        )
-                        if turn_bytes > self._max_total_bytes:
-                            if self._target_root.exists() and not _enforce_total_bytes_budget(
+                            turn_bytes = (
+                                _WAV_HEADER_BYTES
+                                + len(command.pcm16)
+                                + len((command.index_line + "\n").encode("utf-8"))
+                            )
+                            if turn_bytes > self._max_total_bytes:
+                                if self._target_root.exists() and not _enforce_total_bytes_budget(
+                                    self._target_root,
+                                    current_run_dir=self._run_dir,
+                                    current_wav_path=None,
+                                    max_total_bytes=self._max_total_bytes,
+                                    started_wall_time=self._started_wall_time,
+                                    on_before_index_rewrite=_close_index_stream,
+                                ):
+                                    pending_index_compact = True
+                                continue
+                            _ensure_private_dir(self._target_root)
+                            _ensure_private_dir(self._run_dir)
+                            _write_pcm16_wav(command.wav_path, command.pcm16)
+                            index_path = self._run_dir / "index.jsonl"
+                            if index_stream is not None and not _stream_matches_path(
+                                index_stream, index_path
+                            ):
+                                _close_index_stream()
+                            if index_stream is None:
+                                index_stream = _open_private_append_text(index_path)
+                            index_stream.write(command.index_line)
+                            index_stream.write("\n")
+                            index_stream.flush()
+                            if not _enforce_total_bytes_budget(
                                 self._target_root,
                                 current_run_dir=self._run_dir,
-                                current_wav_path=None,
+                                current_wav_path=command.wav_path,
                                 max_total_bytes=self._max_total_bytes,
                                 started_wall_time=self._started_wall_time,
                                 on_before_index_rewrite=_close_index_stream,
                             ):
                                 pending_index_compact = True
-                            continue
-                        _ensure_private_dir(self._target_root)
-                        _ensure_private_dir(self._run_dir)
-                        _write_pcm16_wav(command.wav_path, command.pcm16)
-                        index_path = self._run_dir / "index.jsonl"
-                        if index_stream is not None and not _stream_matches_path(
-                            index_stream, index_path
-                        ):
-                            _close_index_stream()
-                        if index_stream is None:
-                            index_stream = _open_private_append_text(index_path)
-                        index_stream.write(command.index_line)
-                        index_stream.write("\n")
-                        index_stream.flush()
-                        if not _enforce_total_bytes_budget(
-                            self._target_root,
-                            current_run_dir=self._run_dir,
-                            current_wav_path=command.wav_path,
-                            max_total_bytes=self._max_total_bytes,
-                            started_wall_time=self._started_wall_time,
-                            on_before_index_rewrite=_close_index_stream,
-                        ):
-                            pending_index_compact = True
                     except Exception:
                         broken = True
                         _close_index_stream()
@@ -742,6 +742,22 @@ def _write_private_text_atomic(path: Path, text: str) -> None:
         raise
 
 
+def _read_index_lines(index_path: Path) -> list[str]:
+    raw_bytes = index_path.read_bytes()
+    if not raw_bytes:
+        return []
+    chunks = raw_bytes.split(b"\n")
+    if raw_bytes.endswith(b"\n"):
+        chunks.pop()
+    lines: list[str] = []
+    for chunk in chunks:
+        try:
+            lines.append(chunk.rstrip(b"\r").decode("utf-8"))
+        except UnicodeDecodeError:
+            continue
+    return lines
+
+
 def _parse_index_entries(
     raw_lines: list[str],
     *,
@@ -779,7 +795,7 @@ def _compact_index_file(
     if not index_path.exists():
         return True
     try:
-        raw_lines = index_path.read_text(encoding="utf-8").splitlines()
+        raw_lines = _read_index_lines(index_path)
     except OSError:
         return False
 
@@ -932,7 +948,7 @@ def _enforce_total_bytes_budget(
         index_read_failed = False
         if index_exists:
             try:
-                raw_lines = index_path.read_text(encoding="utf-8").splitlines()
+                raw_lines = _read_index_lines(index_path)
             except OSError:
                 index_read_failed = True
 

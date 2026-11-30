@@ -283,7 +283,11 @@ def _redact_extra_mapping(
             else:
                 redacted[key] = value
         else:
-            redacted[key] = _redact_format_arg_value(value, _memo)
+            redacted[key] = (
+                _redact_format_arg_value(value, _memo)
+                if _args_may_contain_sensitive(value)
+                else value
+            )
     return redacted
 
 

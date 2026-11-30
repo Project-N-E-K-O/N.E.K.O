@@ -1576,12 +1576,87 @@ def test_plugin_logging_redacts_sensitive_fields_added_by_host_handler_filter(is
         host_logger.propagate = old_propagate
 
 
+def test_plugin_logging_preserves_non_sensitive_extra_container_types(isolated_log_dir):
+    from collections import OrderedDict, namedtuple
+    import io
+    from types import MappingProxyType
+
+    Point = namedtuple("Point", ["x", "y"])
+
+    class TaggedList(list):
+        pass
+
+    host_logger = logging.getLogger("N.E.K.O.Plugin.round12_extra_type_contract")
+    saved = (
+        list(host_logger.handlers),
+        list(host_logger.filters),
+        host_logger.level,
+        host_logger.propagate,
+    )
+    records_seen: list[logging.LogRecord] = []
+    rendered_lines: list[str] = []
+
+    class CaptureHandler(logging.Handler):
+        def emit(self, record):
+            records_seen.append(record)
+            rendered_lines.append(self.format(record))
+
+    capture = CaptureHandler()
+    capture.setFormatter(logging.Formatter("%(point)s | %(cfg)s | %(ordered)s | %(tags)s | %(nested)s"))
+    buf = io.StringIO()
+    stream_handler = logging.StreamHandler(buf)
+    stream_handler.setFormatter(capture.formatter)
+
+    host_logger.handlers = [capture, stream_handler]
+    host_logger.setLevel(logging.INFO)
+    host_logger.propagate = False
+    try:
+        adapter = plogging.get_logger("round12_extra_type_contract")
+        point = Point(3, 4)
+        cfg = MappingProxyType({"k": "v"})
+        ordered = OrderedDict([("a", 1), ("b", 2)])
+        tags = TaggedList(["alpha", "beta"])
+        nested_secret = MappingProxyType({"api_key": "sk-nested-extra"})
+
+        adapter.info(
+            "types intact",
+            extra={
+                "point": point,
+                "cfg": cfg,
+                "ordered": ordered,
+                "tags": tags,
+                "nested": nested_secret,
+            },
+        )
+
+        rec = records_seen[-1]
+        assert rec.point is point and isinstance(rec.point, Point)
+        assert rec.cfg is cfg and isinstance(rec.cfg, MappingProxyType)
+        assert rec.ordered is ordered and isinstance(rec.ordered, OrderedDict)
+        assert rec.tags is tags and isinstance(rec.tags, TaggedList)
+        assert rec.nested["api_key"] == "***REDACTED***"
+        assert "sk-nested-extra" not in buf.getvalue()
+        assert "Point(x=3, y=4)" in rendered_lines[-1]
+    finally:
+        stream_handler.close()
+        capture.close()
+        old_handlers, old_filters, old_level, old_propagate = saved
+        host_logger.handlers = old_handlers
+        host_logger.filters = old_filters
+        host_logger.setLevel(old_level)
+        host_logger.propagate = old_propagate
+
+
 def test_plugin_logging_redacts_child_logger_own_handler_before_first_emit(isolated_log_dir):
     import io
 
     base_logger = logging.getLogger("N.E.K.O.Plugin_child_own_handler_r11")
     child_prop = logging.getLogger("N.E.K.O.Plugin_child_own_handler_r11.sub.prop")
     child_noprop = logging.getLogger("N.E.K.O.Plugin_child_own_handler_r11.sub.noprop")
+    late_prop_name = "N.E.K.O.Plugin_child_own_handler_r11.late_only.prop"
+    late_noprop_name = "N.E.K.O.Plugin_child_own_handler_r11.late_only.noprop"
+    assert late_prop_name not in logging.Logger.manager.loggerDict
+    assert late_noprop_name not in logging.Logger.manager.loggerDict
 
     saved_state = {
         lg: (list(lg.handlers), list(lg.filters), lg.level, lg.propagate)
@@ -1596,8 +1671,39 @@ def test_plugin_logging_redacts_child_logger_own_handler_before_first_emit(isola
     noprop_handler = logging.StreamHandler(noprop_buf)
     noprop_handler.setFormatter(logging.Formatter("%(accessToken)s | %(message)s"))
 
+    late_prop_buf = io.StringIO()
+    late_prop_handler = logging.StreamHandler(late_prop_buf)
+    late_prop_handler.setFormatter(logging.Formatter("%(accessToken)s | %(message)s"))
+
+    late_noprop_buf = io.StringIO()
+    late_noprop_handler = logging.StreamHandler(late_noprop_buf)
+    late_noprop_handler.setFormatter(logging.Formatter("%(accessToken)s | %(message)s"))
+
     try:
         plogging.setup_plugin_logging("Plugin_child_own_handler_r11", own_root=False)
+
+        late_prop = logging.getLogger(late_prop_name)
+        late_noprop = logging.getLogger(late_noprop_name)
+        saved_state[late_prop] = (
+            list(late_prop.handlers),
+            list(late_prop.filters),
+            late_prop.level,
+            late_prop.propagate,
+        )
+        saved_state[late_noprop] = (
+            list(late_noprop.handlers),
+            list(late_noprop.filters),
+            late_noprop.level,
+            late_noprop.propagate,
+        )
+        late_prop.handlers = [late_prop_handler]
+        late_prop.setLevel(logging.INFO)
+        late_prop.propagate = True
+
+        late_noprop.handlers = [late_noprop_handler]
+        late_noprop.setLevel(logging.INFO)
+        late_noprop.propagate = False
+
         child_prop.handlers = [prop_handler]
         child_prop.setLevel(logging.INFO)
         child_prop.propagate = True
@@ -1606,8 +1712,18 @@ def test_plugin_logging_redacts_child_logger_own_handler_before_first_emit(isola
         child_noprop.setLevel(logging.INFO)
         child_noprop.propagate = False
 
+        late_prop.info("hello late prop", extra={"accessToken": "tok-late-prop-secret"})
+        late_noprop.info("hello late noprop", extra={"accessToken": "tok-late-noprop-secret"})
         child_prop.info("hello prop", extra={"accessToken": "tok-prop-child-secret"})
         child_noprop.info("hello noprop", extra={"accessToken": "tok-noprop-child-secret"})
+
+        late_prop_out = late_prop_buf.getvalue()
+        assert "tok-late-prop-secret" not in late_prop_out
+        assert "***REDACTED*** | hello late prop" in late_prop_out
+
+        late_noprop_out = late_noprop_buf.getvalue()
+        assert "tok-late-noprop-secret" not in late_noprop_out
+        assert "***REDACTED*** | hello late noprop" in late_noprop_out
 
         prop_out = prop_buf.getvalue()
         assert "tok-prop-child-secret" not in prop_out
@@ -1618,11 +1734,15 @@ def test_plugin_logging_redacts_child_logger_own_handler_before_first_emit(isola
         assert "***REDACTED*** | hello noprop" in noprop_out
 
         file_text = _read(isolated_log_dir / "plugin", "Plugin_child_own_handler_r11")
+        assert "tok-late-prop-secret" not in file_text
         assert "tok-prop-child-secret" not in file_text
+        assert "hello late prop" in file_text
         assert "hello prop" in file_text
     finally:
         prop_handler.close()
         noprop_handler.close()
+        late_prop_handler.close()
+        late_noprop_handler.close()
         for lg, (handlers, filters, level, propagate) in saved_state.items():
             saved_set = set(handlers)
             for attached in list(lg.handlers):
