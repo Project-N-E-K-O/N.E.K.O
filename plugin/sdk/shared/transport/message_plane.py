@@ -551,28 +551,34 @@ class MessagePlaneRpcClient:
     async def batch_request(self, requests: list[JsonObject], *, timeout: float = 5.0) -> list[JsonObject | None]:
         if not requests:
             return []
-        loop = asyncio.get_running_loop()
-        shared_deadline = loop.time() + max(0.0, float(timeout))
         use_direct = (
             "request" not in getattr(self, "__dict__", {})
             and type(self).request is MessagePlaneRpcClient.request
         )
+        if not use_direct:
+            # Preserve sequential ordering and exception boundaries for custom request() overrides.
+            results: list[JsonObject | None] = []
+            for item in requests:
+                op = str(item.get("op", ""))
+                args = item.get("args", {})
+                args_obj = args if isinstance(args, dict) else {}
+                results.append(await self.request(op=op, args=args_obj, timeout=timeout))
+            return results
+        loop = asyncio.get_running_loop()
+        shared_deadline = loop.time() + max(0.0, float(timeout))
         tasks = []
         for item in requests:
             op = str(item.get("op", ""))
             args = item.get("args", {})
             args_obj = args if isinstance(args, dict) else {}
-            if use_direct:
-                tasks.append(
-                    self._request_until(
-                        op=op,
-                        args=args_obj,
-                        timeout=timeout,
-                        deadline=shared_deadline,
-                    )
+            tasks.append(
+                self._request_until(
+                    op=op,
+                    args=args_obj,
+                    timeout=timeout,
+                    deadline=shared_deadline,
                 )
-            else:
-                tasks.append(self.request(op=op, args=args_obj, timeout=timeout))
+            )
         return list(await asyncio.gather(*tasks))
 
 

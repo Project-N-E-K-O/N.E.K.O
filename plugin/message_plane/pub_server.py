@@ -2,8 +2,8 @@ from __future__ import annotations
 
 import base64
 import json
-import queue
 import threading
+from collections import deque
 from dataclasses import dataclass
 from typing import Any, Dict, Optional
 
@@ -37,9 +37,10 @@ class MessagePlanePubServer:
 
     def __post_init__(self) -> None:
         self._ctx = zmq.Context.instance()
-        qsize = max(1, int(self.max_queue_size))
-        self._queue: queue.Queue[Optional[tuple[bytes, bytes]]] = queue.Queue(maxsize=qsize)
+        self._max_queue_size = max(1, int(self.max_queue_size))
+        self._queue: deque[Optional[tuple[bytes, bytes]]] = deque()
         self._state_lock = threading.Lock()
+        self._not_empty = threading.Condition(self._state_lock)
         self._closed = False
         self._sock: Optional[zmq.Socket] = None
         self._thread: Optional[threading.Thread] = None
@@ -56,7 +57,10 @@ class MessagePlanePubServer:
                 self._sock = sock
                 ready.set()
                 while True:
-                    item = self._queue.get()
+                    with self._not_empty:
+                        while not self._queue:
+                            self._not_empty.wait()
+                        item = self._queue.popleft()
                     if item is None:
                         break
                     topic_bytes, body_bytes = item
@@ -82,33 +86,35 @@ class MessagePlanePubServer:
         )
         self._thread.start()
         if not ready.wait(timeout=5.0):
-            with self._state_lock:
+            with self._not_empty:
                 self._closed = True
                 self._enqueue_stop_sentinel_locked()
             self._thread.join(timeout=1.0)
             raise RuntimeError(f"Timed out binding pub server: {self.endpoint}")
         if bind_errors:
-            with self._state_lock:
+            with self._not_empty:
                 self._closed = True
                 self._enqueue_stop_sentinel_locked()
             self._thread.join(timeout=1.0)
             raise bind_errors[0]
         logger.info("pub server bound: {}", self.endpoint)
 
+    def _enqueue_locked(self, item: Optional[tuple[bytes, bytes]]) -> bool:
+        max_size = max(1, int(getattr(self, "_max_queue_size", self.max_queue_size)))
+        dropped = False
+        while len(self._queue) >= max_size:
+            self._queue.popleft()
+            dropped = True
+        self._queue.append(item)
+        self._not_empty.notify()
+        return dropped
+
     def _enqueue_stop_sentinel_locked(self) -> None:
-        while True:
-            try:
-                self._queue.put_nowait(None)
-                return
-            except queue.Full:
-                try:
-                    self._queue.get_nowait()
-                except queue.Empty:
-                    continue
+        self._enqueue_locked(None)
 
     def publish(self, topic: str, event: Dict[str, Any]) -> None:
         """Enqueue an encoded topic/payload pair for the dedicated PUB thread."""
-        with self._state_lock:
+        with self._not_empty:
             if self._closed or self._sock is None:
                 raise RuntimeError("Socket is not bound")
         t = str(topic).encode("utf-8")
@@ -117,26 +123,16 @@ class MessagePlanePubServer:
         except Exception as exc:
             logger.debug("pub server publish failed (topic={}): {}", topic, exc)
             return
-        with self._state_lock:
+        with self._not_empty:
             if self._closed or self._sock is None:
                 raise RuntimeError("Socket is not bound")
-            dropped = False
-            while True:
-                try:
-                    self._queue.put_nowait((t, body))
-                    break
-                except queue.Full:
-                    try:
-                        self._queue.get_nowait()
-                        dropped = True
-                    except queue.Empty:
-                        continue
-            if dropped:
-                logger.warning("pub server queue full; dropped oldest queued event")
+            dropped = self._enqueue_locked((t, body))
+        if dropped:
+            logger.warning("pub server queue full; dropped oldest queued event")
 
     def close(self) -> None:
         """Stop the dedicated PUB thread and close the bound socket."""
-        with self._state_lock:
+        with self._not_empty:
             if self._closed:
                 return
             self._closed = True

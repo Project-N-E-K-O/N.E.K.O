@@ -112,6 +112,7 @@ class MessagePlaneRpcServer:
         self._executor: Optional[concurrent.futures.ThreadPoolExecutor] = None
         self._closed = False
         self._running = False
+        self._stop_requested = False
 
     def _resolve_store(self, args: Dict[str, Any]) -> Optional[TopicStore]:
         store = args.get("store")
@@ -133,6 +134,9 @@ class MessagePlaneRpcServer:
             except Exception:
                 pass
 
+    def _rate_monotonic(self) -> float:
+        return time.monotonic()
+
     def _check_rate_limit(self, caller_id: str) -> bool:
         lock = getattr(self, "_rate_lock", None)
         windows = getattr(self, "_rate_windows", None)
@@ -140,7 +144,7 @@ class MessagePlaneRpcServer:
             return True
         limit = max(1, int(getattr(self, "_max_rps", MESSAGE_PLANE_RPC_MAX_RPS)))
         with lock:
-            now = time.monotonic()
+            now = self._rate_monotonic()
             cutoff = now - 1.0
             dq = windows.get(caller_id)
             if dq is None:
@@ -158,6 +162,7 @@ class MessagePlaneRpcServer:
             return True
 
     def close(self) -> None:
+        self._stop_requested = True
         self._closed = True
         self._running = False
         lock = getattr(self, "_wakeup_lock", None)
@@ -477,6 +482,9 @@ class MessagePlaneRpcServer:
                 logger.warning("failed to send response")
 
     def serve_forever(self) -> None:
+        if getattr(self, "_stop_requested", False) or getattr(self, "_closed", False):
+            self._running = False
+            return
         self._running = True
         poller = zmq.Poller()
         poller.register(self._sock, zmq.POLLIN)
@@ -490,7 +498,7 @@ class MessagePlaneRpcServer:
             thread_name_prefix="mp-rpc-worker",
         )
         self._executor = executor
-        in_flight: set[concurrent.futures.Future[Any]] = set()
+        in_flight: Dict[concurrent.futures.Future[Any], Tuple[list[bytes], str, str]] = {}
         logger.info("rpc server bound: {}", self.endpoint)
 
         def _dispatch(
@@ -509,15 +517,15 @@ class MessagePlaneRpcServer:
             self._signal_wakeup()
 
         try:
-            while self._running:
+            while self._running and not getattr(self, "_stop_requested", False):
                 if in_flight:
-                    in_flight = {fut for fut in in_flight if not fut.done()}
+                    in_flight = {fut: meta for fut, meta in in_flight.items() if not fut.done()}
                 try:
                     events = dict(poller.poll(timeout=250))
                 except (KeyboardInterrupt, SystemExit):
                     raise
                 except Exception:
-                    if not self._running:
+                    if not self._running or getattr(self, "_stop_requested", False):
                         break
                     continue
                 if wakeup_recv is not None and wakeup_recv in events:
@@ -527,7 +535,7 @@ class MessagePlaneRpcServer:
                     if recvd is None:
                         continue
                     envelope, req, enc = recvd
-                    if not self._running:
+                    if not self._running or getattr(self, "_stop_requested", False):
                         break
                     # Authenticate and enforce per-plugin rate limits before allocating shared worker capacity.
                     try:
@@ -559,7 +567,7 @@ class MessagePlaneRpcServer:
                             logger.warning("failed to send response")
                         continue
                     if len(in_flight) >= max_in_flight:
-                        in_flight = {fut for fut in in_flight if not fut.done()}
+                        in_flight = {fut: meta for fut, meta in in_flight.items() if not fut.done()}
                     if len(in_flight) >= max_in_flight:
                         try:
                             self._send(
@@ -571,12 +579,22 @@ class MessagePlaneRpcServer:
                             logger.warning("failed to send response")
                         continue
                     fut = executor.submit(_dispatch, envelope, req, admitted, enc)
-                    in_flight.add(fut)
+                    in_flight[fut] = (envelope, req_id, enc)
         finally:
             self._executor = None
             executor.shutdown(wait=True, cancel_futures=True)
+            for fut, (envelope, req_id, enc) in in_flight.items():
+                if fut.cancelled():
+                    self._resp_queue.put(
+                        (
+                            envelope,
+                            err_response(req_id, "server stopping", code="STOPPING"),
+                            enc,
+                        )
+                    )
             self._drain_wakeup_and_send()
 
     def stop(self) -> None:
+        self._stop_requested = True
         self._running = False
         self._signal_wakeup()

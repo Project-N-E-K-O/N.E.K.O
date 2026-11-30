@@ -182,6 +182,7 @@ class _RpcShutdownState:
     lock: threading.Lock = field(default_factory=threading.Lock)
     exited: bool = False
     defer_pub_close: bool = False
+    done_event: threading.Event = field(default_factory=threading.Event)
 
 
 class PythonMessagePlaneRunner(MessagePlaneRunner):
@@ -213,6 +214,24 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         self._pub = None
         self._stores = None
         self._rpc_shutdown_state: _RpcShutdownState | None = None
+        self._draining_rpc_thread: threading.Thread | None = None
+        self._draining_shutdown_state: _RpcShutdownState | None = None
+
+    def is_shutting_down(self) -> bool:
+        state = getattr(self, "_draining_shutdown_state", None)
+        if state is not None:
+            if not state.done_event.is_set():
+                return True
+            self._draining_shutdown_state = None
+            self._draining_rpc_thread = None
+            return False
+        thread = getattr(self, "_draining_rpc_thread", None)
+        if thread is not None:
+            if thread.is_alive():
+                return True
+            self._draining_rpc_thread = None
+            return False
+        return False
 
     def get_conversation_message(self, message_id: str) -> dict[str, Any] | None:
         stores = self._stores
@@ -301,6 +320,9 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                     pub_srv.close()
             except Exception:
                 pass
+        else:
+            self._draining_rpc_thread = rpc_thread
+            self._draining_shutdown_state = rpc_shutdown_state
 
         self._rpc = None
         self._ingest = None
@@ -316,6 +338,10 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
     def _start_embedded(self) -> MessagePlaneEndpoints:
         if self._thread is not None and self._thread.is_alive():
             return self._endpoints
+        if self.is_shutting_down():
+            raise RuntimeError(
+                "message_plane previous instance is still shutting down; retry start after it exits"
+            )
         rpc_srv = None
         ingest_srv = None
         pub_srv = None
@@ -361,19 +387,23 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
                     rpc_srv.serve_forever()
                 finally:
                     try:
-                        rpc_srv.close()
-                    except Exception:
-                        pass
-                    if rpc_shutdown_state is not None:
-                        should_close_pub = False
-                        with rpc_shutdown_state.lock:
-                            rpc_shutdown_state.exited = True
-                            should_close_pub = rpc_shutdown_state.defer_pub_close
-                        if should_close_pub and rpc_shutdown_state.pub_srv is not None:
-                            try:
-                                rpc_shutdown_state.pub_srv.close()
-                            except Exception:
-                                pass
+                        try:
+                            rpc_srv.close()
+                        except Exception:
+                            pass
+                        if rpc_shutdown_state is not None:
+                            should_close_pub = False
+                            with rpc_shutdown_state.lock:
+                                rpc_shutdown_state.exited = True
+                                should_close_pub = rpc_shutdown_state.defer_pub_close
+                            if should_close_pub and rpc_shutdown_state.pub_srv is not None:
+                                try:
+                                    rpc_shutdown_state.pub_srv.close()
+                                except Exception:
+                                    pass
+                    finally:
+                        if rpc_shutdown_state is not None:
+                            rpc_shutdown_state.done_event.set()
 
             t = threading.Thread(target=_run_rpc, daemon=True, name="message-plane-rpc")
             t.start()
@@ -421,6 +451,16 @@ class PythonMessagePlaneRunner(MessagePlaneRunner):
         ingest_thread = self._ingest_thread
         rpc_thread = self._thread
         rpc_shutdown_state = getattr(self, "_rpc_shutdown_state", None)
+
+        if (
+            rpc_srv is None
+            and ingest_srv is None
+            and pub_srv is None
+            and ingest_thread is None
+            and rpc_thread is None
+            and rpc_shutdown_state is None
+        ):
+            return
 
         self._rpc = None
         self._ingest = None

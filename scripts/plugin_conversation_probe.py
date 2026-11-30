@@ -18,6 +18,7 @@ Queries the message-plane ``conversations`` store directly — the same records 
 plugin reads via ``await ctx.bus.conversations.get(since_ts=...)`` — so nothing
 has to be installed to check what a plugin gets and whether the timestamps hold::
 
+    export NEKO_MESSAGE_PLANE_ZMQ_RPC_ENDPOINT=tcp://127.0.0.1:38865
     export NEKO_MESSAGE_PLANE_RPC_TOKEN=...
     uv run python scripts/plugin_conversation_probe.py              # live query
     uv run python scripts/plugin_conversation_probe.py --follow     # live tail
@@ -32,7 +33,9 @@ For unauthenticated standalone verification without a host token, use
 ``--self-test``.
 
 Endpoint resolution: ``--rpc`` > ``NEKO_MESSAGE_PLANE_ZMQ_RPC_ENDPOINT`` >
-``tcp://127.0.0.1:38865``; when that is dead it scans 38860-38890 and says so.
+``tcp://127.0.0.1:38865``. Credentials are transmitted only to an endpoint
+explicitly configured via ``--rpc`` or ``NEKO_MESSAGE_PLANE_ZMQ_RPC_ENDPOINT``,
+never to the unconfirmed default fallback or scanned candidate ports.
 """
 
 from __future__ import annotations
@@ -80,13 +83,19 @@ def _query(
     return sock.recv_json()
 
 
-def _pick_endpoint(explicit: str | None) -> str:
+def _pick_endpoint(explicit: str | None) -> tuple[str, bool]:
     if explicit:
-        return explicit
+        return explicit, True
     env = (os.getenv("NEKO_MESSAGE_PLANE_ZMQ_RPC_ENDPOINT") or "").strip()
     if env:
-        return env
-    return _DEFAULT_RPC
+        return env, True
+    return _DEFAULT_RPC, False
+
+
+def _close_sock(sock: object) -> None:
+    close_fn = getattr(sock, "close", None)
+    if callable(close_fn):
+        close_fn(linger=0)
 
 
 def _connect(endpoint: str) -> zmq.Socket:
@@ -193,14 +202,29 @@ def main() -> int:
 
     auth_token = (args.token or os.getenv("NEKO_MESSAGE_PLANE_RPC_TOKEN") or "").strip() or None
     ctx = zmq.Context.instance()
-    endpoint = _pick_endpoint(args.rpc)
-    sock = _connect(endpoint)
+    endpoint, is_explicit = _pick_endpoint(args.rpc)
+    if auth_token is not None and not is_explicit:
+        print(
+            "[probe] 未通过 --rpc 或 NEKO_MESSAGE_PLANE_ZMQ_RPC_ENDPOINT 明确指定端点，"
+            f"为防止向未确认的默认地址 {endpoint} 泄露凭据，不会自动发送认证令牌。"
+        )
+        found = _scan_endpoints(ctx)
+        if not found:
+            print("[probe] 38860-38890 里也没有活的插件服务器 —— 先启动宿主，或显式传入 --rpc。")
+            return 2
+        print(
+            f"[probe] 扫描到候选端点: {found}。\n"
+            f"[probe] 确认可信后请显式使用 --rpc {found} 或设置 NEKO_MESSAGE_PLANE_ZMQ_RPC_ENDPOINT={found} 重新运行。"
+        )
+        return 2
+    sock: object | None = _connect(endpoint)
     try:
         try:
             resp = _query(sock, "ping", {}, "ping-1", timeout_ms=1500, auth_token=auth_token)
         except Exception as exc:
             print(f"[probe] {endpoint} 连不上（{exc}）")
-            sock.close(linger=0)
+            _close_sock(sock)
+            sock = None
             found = _scan_endpoints(ctx)
             if not found:
                 print("[probe] 38860-38890 里也没有活的插件服务器 —— 先启动宿主。")
@@ -294,7 +318,8 @@ def main() -> int:
         )
         return 0
     finally:
-        sock.close(linger=0)
+        if sock is not None:
+            _close_sock(sock)
 
 
 def _self_test() -> int:
