@@ -43,7 +43,13 @@ from main_routers.local_access import (
 )
 from main_routers.shared_state import get_config_manager
 from utils.logger_config import get_module_logger
-from utils.screenshot_store import MAX_DATA_URL_CHARS, save_data_url_image, start_screenshot_janitor
+from utils.screenshot_store import (
+    MAX_DATA_URL_CHARS,
+    is_local_save_enabled,
+    save_data_url_image,
+    set_local_save_enabled,
+    start_screenshot_janitor,
+)
 
 router = APIRouter(prefix="/api/screenshot", tags=["screenshot"])
 logger = get_module_logger(__name__, "Main")
@@ -57,11 +63,36 @@ class SaveScreenshotRequest(BaseModel):
     data: str = Field(..., min_length=1, max_length=MAX_DATA_URL_CHARS)
 
 
+class ScreenshotSettingsRequest(BaseModel):
+    """The local-save toggle."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    enabled: bool
+
+
 @router.get("/available")
 async def screenshot_available(request: Request):
     """Whether this client can write screenshots to the server's local disk."""
     available = bool(_is_loopback_request(request) and _is_same_origin_browser(request))
-    return {"available": available}
+    return {"available": available, "enabled": is_local_save_enabled()}
+
+
+@router.get("/settings")
+async def get_screenshot_settings(request: Request):
+    if not _is_loopback_request(request):
+        return JSONResponse({"success": False, "error": "local_access_required"}, status_code=403)
+    return {"success": True, "enabled": is_local_save_enabled()}
+
+
+@router.post("/settings")
+async def update_screenshot_settings(payload: ScreenshotSettingsRequest, request: Request):
+    if not _is_loopback_request(request):
+        return JSONResponse({"success": False, "error": "local_access_required"}, status_code=403)
+    if not _is_same_origin_browser(request):
+        return JSONResponse({"success": False, "error": "cross_origin_request_rejected"}, status_code=403)
+    await asyncio.to_thread(set_local_save_enabled, payload.enabled)
+    return {"success": True, "enabled": payload.enabled}
 
 
 @router.post("/save")
@@ -70,6 +101,8 @@ async def save_screenshot(payload: SaveScreenshotRequest, request: Request):
         return JSONResponse({"success": False, "error": "local_access_required"}, status_code=403)
     if not _is_same_origin_browser(request):
         return JSONResponse({"success": False, "error": "cross_origin_request_rejected"}, status_code=403)
+    if not is_local_save_enabled():
+        return JSONResponse({"success": False, "error": "disabled"}, status_code=403)
 
     config_manager = get_config_manager()
     try:

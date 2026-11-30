@@ -1546,6 +1546,8 @@
         },
         "disableTts": "Disable TTS",
         "disableTtsHint": "When enabled, no text-to-speech service will be called",
+        "screenshotSaveEnabled": "Save screenshots locally",
+        "screenshotSaveHint": "When enabled, captures are saved to the Pictures folder; captures older than 7 days are cleaned while the app runs",
         "keyBookTitle": "API Key Book",
         "keyBookDescription": "Manage all your API Keys in one place. When you switch the Voice Model Provider or the General Model Provider, the Key is read from here automatically, and Keys you type in those two fields are saved back here.",
         "keyBookKeyPlaceholder": "Enter API Key",

@@ -1546,6 +1546,8 @@
         },
         "disableTts": "禁用TTS",
         "disableTtsHint": "開啟後不會調用任何語音合成服務",
+        "screenshotSaveEnabled": "儲存截圖到本機",
+        "screenshotSaveHint": "開啟後，截圖會儲存到 Pictures 目錄；7 天前的截圖會在應用程式執行時清理",
         "keyBookTitle": "API 管理簿",
         "keyBookDescription": "統一管理所有 API Key。語音模型供應商和通用模型供應商切換服務商時，會自動從這裡讀取 Key；在這兩處輸入的 Key 也會自動回寫到這裡。",
         "keyBookKeyPlaceholder": "請輸入API Key",

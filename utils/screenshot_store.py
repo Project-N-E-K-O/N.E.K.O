@@ -37,6 +37,8 @@ logger = logging.getLogger(__name__)
 
 SCREENSHOT_PREFIX = "neko_screenshot_"
 PICTURES_DIR_NAME = "Pictures"
+SETTINGS_FILENAME = "screenshot_config.json"
+DEFAULT_SAVE_ENABLED = False
 DEFAULT_RETENTION_DAYS = 7
 MAX_IMAGE_BYTES = 20 * 1024 * 1024
 # Base64 expands by 4/3; the extra bytes cover the data-URL header, the JSON
@@ -162,6 +164,26 @@ def purge_expired_screenshots(
         except OSError:
             logger.warning("failed to remove expired screenshot %s", entry, exc_info=True)
     return removed
+
+
+def is_local_save_enabled() -> bool:
+    """Whether captures should be written to the local Pictures folder."""
+    try:
+        from utils.config_manager import load_json_config
+
+        payload = load_json_config(SETTINGS_FILENAME, {"enabled": DEFAULT_SAVE_ENABLED})
+    except Exception:
+        return DEFAULT_SAVE_ENABLED
+    if not isinstance(payload, dict):
+        return DEFAULT_SAVE_ENABLED
+    return bool(payload.get("enabled", DEFAULT_SAVE_ENABLED))
+
+
+def set_local_save_enabled(enabled: bool) -> None:
+    """Persist the local-save toggle."""
+    from utils.config_manager import save_json_config
+
+    save_json_config(SETTINGS_FILENAME, {"enabled": bool(enabled)})
 
 
 def save_data_url_image(

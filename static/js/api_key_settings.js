@@ -3382,6 +3382,17 @@ async function loadCurrentApiKey() {
                 document.getElementById('disableTts').checked = data.disableTts;
             }
 
+            // 加载本地截图保存开关
+            try {
+                const screenshotSettingsResp = await fetch('/api/screenshot/settings', { cache: 'no-store' });
+                const screenshotSettings = await screenshotSettingsResp.json();
+                if (typeof screenshotSettings.enabled === 'boolean' && document.getElementById('screenshotSaveEnabled')) {
+                    document.getElementById('screenshotSaveEnabled').checked = screenshotSettings.enabled;
+                }
+            } catch (screenshotSettingsError) {
+                console.warn('load screenshot settings failed:', screenshotSettingsError);
+            }
+
         } else {
             showCurrentApiKey(window.t ? window.t('api.getCurrentApiKeyFailed') : '获取当前API Key失败', '', false);
         }
@@ -4266,6 +4277,19 @@ async function save_button_down(e) {
     const disableTtsEl = document.getElementById('disableTts');
     if (disableTtsEl) {
         payload.disableTts = disableTtsEl.checked;
+    }
+
+    const screenshotSaveEl = document.getElementById('screenshotSaveEnabled');
+    if (screenshotSaveEl) {
+        try {
+            await fetch('/api/screenshot/settings', {
+                method: 'POST',
+                headers: { 'Content-Type': 'application/json' },
+                body: JSON.stringify({ enabled: screenshotSaveEl.checked })
+            });
+        } catch (screenshotSaveError) {
+            console.warn('save screenshot settings failed:', screenshotSaveError);
+        }
     }
 
     // 检查是否已有API Key，如果有则显示警告

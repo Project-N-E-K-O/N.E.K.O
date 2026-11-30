@@ -131,6 +131,45 @@ def test_existing_dirs_includes_retained_source(tmp_path: Path, monkeypatch) -> 
     assert screenshot_store.existing_screenshot_dirs(manager) == [current, retained / "Pictures"]
 
 
+def test_local_save_setting_defaults_off(monkeypatch) -> None:
+    from utils import config_manager as config_module
+
+    monkeypatch.setattr(
+        config_module,
+        "load_json_config",
+        lambda filename, default=None: default,
+    )
+
+    assert screenshot_store.is_local_save_enabled() is False
+
+
+def test_local_save_setting_reads_saved_value(monkeypatch) -> None:
+    from utils import config_manager as config_module
+
+    monkeypatch.setattr(
+        config_module,
+        "load_json_config",
+        lambda filename, default=None: {"enabled": True},
+    )
+
+    assert screenshot_store.is_local_save_enabled() is True
+
+
+def test_set_local_save_enabled_persists(monkeypatch) -> None:
+    from utils import config_manager as config_module
+
+    saved: dict = {}
+    monkeypatch.setattr(
+        config_module,
+        "save_json_config",
+        lambda filename, data: saved.update(data),
+    )
+
+    screenshot_store.set_local_save_enabled(True)
+
+    assert saved == {"enabled": True}
+
+
 def test_save_prunes_expired_captures(tmp_path: Path) -> None:
     manager = _ConfigManager(tmp_path / "live2d")
     pictures = tmp_path / "Pictures"

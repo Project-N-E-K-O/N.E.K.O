@@ -798,11 +798,14 @@
                     return response.json().catch(function () { return null; });
                 })
                 .then(function (parsed) {
-                    screenshotSaveAvailable = !!(parsed && parsed.available);
-                    return screenshotSaveAvailable;
+                    var usable = !!(parsed && parsed.available && parsed.enabled);
+                    // Keep only the positive result; re-probe after the user
+                    // enables the setting instead of caching "off" forever.
+                    screenshotSaveAvailable = usable ? true : null;
+                    return usable;
                 })
                 .catch(function () {
-                    screenshotSaveAvailable = false;
+                    screenshotSaveAvailable = null;
                     return false;
                 })
             : Promise.resolve(screenshotSaveAvailable);
@@ -826,9 +829,9 @@
                     var reason = (parsed && (parsed.error || parsed.detail)) || ('HTTP ' + response.status);
                     if (response.status === 403) {
                         // The probe passed but the write was rejected (for
-                        // example a proxy rewrote the peer): stop probing and
-                        // uploading for the rest of this page.
-                        screenshotSaveAvailable = false;
+                        // example the setting was turned off or a proxy
+                        // rewrote the peer): re-probe on the next capture.
+                        screenshotSaveAvailable = null;
                         return { status: 'unavailable', reason: reason };
                     }
                     console.warn('[screenshot] local save failed', reason);

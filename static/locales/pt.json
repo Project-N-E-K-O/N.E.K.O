@@ -1546,6 +1546,8 @@
         },
         "disableTts": "Desativar TTS",
         "disableTtsHint": "Quando ativado, nenhum serviço de conversão de texto em fala será chamado",
+        "screenshotSaveEnabled": "Salvar capturas localmente",
+        "screenshotSaveHint": "Quando ativado, as capturas são salvas na pasta Pictures; as com mais de 7 dias são limpas com o app aberto",
         "keyBookTitle": "Livro de chaves de API",
         "keyBookDescription": "Gerencie todas as suas chave de APIs em um só lugar. Ao trocar de serviço no Provedor de modelo de voz ou no Provedor de modelo geral, a chave é lida automaticamente daqui, e as chaves inseridas nesses dois campos também são salvas aqui automaticamente.",
         "keyBookKeyPlaceholder": "Insira a chave da API",

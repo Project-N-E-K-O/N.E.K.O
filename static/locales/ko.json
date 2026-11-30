@@ -1546,6 +1546,8 @@
         },
         "disableTts": "TTS 비활성화",
         "disableTtsHint": "활성화하면 음성 합성 서비스를 호출하지 않습니다",
+        "screenshotSaveEnabled": "스크린샷을 로컬에 저장",
+        "screenshotSaveHint": "활성화하면 스크린샷이 Pictures 폴더에 저장되고, 7일 지난 항목은 앱 실행 중 정리됩니다",
         "keyBookTitle": "API 관리 대장",
         "keyBookDescription": "모든 API 키를 한 곳에서 관리합니다. 음성 모델 제공업체나 범용 모델 제공업체에서 서비스를 전환하면 여기서 키를 자동으로 불러오고, 이 두 곳에 입력한 키도 여기에 자동으로 저장됩니다.",
         "keyBookKeyPlaceholder": "API 키를 입력하세요",
