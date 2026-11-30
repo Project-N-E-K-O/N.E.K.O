@@ -1713,3 +1713,140 @@ assert.notEqual(webPlugin.appended[0].id, webPlugin.appended[1].id);
 """
     result = run_node_script(node_path, script, cwd=REPO_ROOT, capture_output=True, check=False)
     assert result.returncode == 0, result.stderr or result.stdout
+
+
+@pytest.mark.asyncio
+async def test_character_runtime_media_revalidation_timeout_delivers_text_promptly(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Main-server media revalidation enforces the shared timeout budget and still delivers text."""
+    from app.main_server import character_runtime
+    from config import nekopower_settings as np_settings
+    from nekopower.host import media_artifacts as media_mod
+
+    test_store = agent_media_router.AgentMediaStore()
+    monkeypatch.setattr(agent_media_router, "get_agent_media_store", lambda: test_store)
+    monkeypatch.setattr(np_settings, "TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS", 0.05)
+
+    good_img = tmp_path / "fast.png"
+    good_bytes = _make_image_bytes("PNG", (24, 24), (20, 180, 90))
+    good_img.write_bytes(good_bytes)
+    good_sha = hashlib.sha256(good_bytes).hexdigest()
+
+    class _FakeMgr:
+        lanlan_name = "Neko"
+        master_name = "Master"
+        websocket = None
+
+        def __init__(self) -> None:
+            self.rendered_calls: list[dict[str, Any]] = []
+            self.proactive_callbacks: list[dict[str, Any]] = []
+
+        async def render_chat_blocks(
+            self,
+            blocks: list[dict[str, Any]],
+            *,
+            request_id: str | None = None,
+            source: str = "plugin",
+            source_name: str | None = None,
+        ) -> bool:
+            self.rendered_calls.append(
+                {
+                    "blocks": blocks,
+                    "request_id": request_id,
+                    "source": source,
+                    "source_name": source_name,
+                }
+            )
+            return True
+
+        def submit_proactive_callback(self, cb: dict[str, Any], **kwargs: Any) -> None:
+            self.proactive_callbacks.append(cb)
+
+    # 1. All artifacts hang: text callback still arrives promptly without output_hint.
+    async def _always_hang(entry: dict[str, Any], **kwargs: Any) -> Any:
+        await asyncio.sleep(5.0)
+        return None
+
+    monkeypatch.setattr(media_mod, "aread_validated_media_artifact", _always_hang)
+    mgr_hang = _FakeMgr()
+    monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr_hang if name == "Neko" else None)
+
+    hang_event = {
+        "event_type": "task_result",
+        "channel": CHANNEL_TASK_AGENT,
+        "lanlan_name": "Neko",
+        "task_id": "comm-timeout-1",
+        "report_id": "rep-timeout-1",
+        "source_name": "Hung media",
+        "delivery_mode": "proactive",
+        "text": "Text report delivered despite stalled disk.",
+        "summary": "Text report delivered despite stalled disk.",
+        "detail": "Text report delivered despite stalled disk.",
+        "output_hint": MEDIA_ARTIFACTS_OUTPUT_HINT,
+        "media_artifacts": [
+            {"path": str(tmp_path / "hung-1.png"), "filename": "hung-1.png", "sha256": "a" * 64},
+            {"path": str(tmp_path / "hung-2.png"), "filename": "hung-2.png", "sha256": "b" * 64},
+        ],
+    }
+
+    started = asyncio.get_running_loop().time()
+    await character_runtime._handle_agent_event(hang_event)
+    elapsed = asyncio.get_running_loop().time() - started
+
+    assert elapsed < 1.5
+    assert mgr_hang.rendered_calls == []
+    assert len(mgr_hang.proactive_callbacks) == 1
+    assert "output_hint" not in mgr_hang.proactive_callbacks[0]
+    assert "stalled disk" in mgr_hang.proactive_callbacks[0]["summary"]
+
+    # 2. First artifact validates quickly, second hangs: first image renders and text delivers within budget.
+    orig_read = read_validated_media_artifact
+
+    async def _first_ok_second_hang(entry: dict[str, Any], **kwargs: Any) -> Any:
+        if entry.get("filename") == "fast.png":
+            return orig_read(entry)
+        await asyncio.sleep(5.0)
+        return None
+
+    monkeypatch.setattr(media_mod, "aread_validated_media_artifact", _first_ok_second_hang)
+    mgr_partial = _FakeMgr()
+    monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr_partial if name == "Neko" else None)
+
+    partial_event = {
+        **hang_event,
+        "task_id": "comm-timeout-2",
+        "report_id": "rep-timeout-2",
+        "media_artifacts": [
+            {
+                "path": str(good_img),
+                "filename": "fast.png",
+                "mime": "image/png",
+                "alt": "Fast chart",
+                "sha256": good_sha,
+                "width": 24,
+                "height": 24,
+            },
+            {"path": str(tmp_path / "hung-2.png"), "filename": "hung-2.png", "sha256": "b" * 64},
+        ],
+    }
+
+    started_partial = asyncio.get_running_loop().time()
+    await character_runtime._handle_agent_event(partial_event)
+    elapsed_partial = asyncio.get_running_loop().time() - started_partial
+
+    assert elapsed_partial < 1.5
+    assert len(mgr_partial.rendered_calls) == 1
+    assert len(mgr_partial.rendered_calls[0]["blocks"]) == 1
+    assert mgr_partial.rendered_calls[0]["blocks"][0]["alt"] == "Fast chart"
+    assert len(mgr_partial.proactive_callbacks) == 1
+    assert mgr_partial.proactive_callbacks[0]["output_hint"] == MEDIA_ARTIFACTS_OUTPUT_HINT
+
+    # 3. Task cancellation propagates rather than being swallowed as a validation error.
+    async def _raise_cancelled(entry: dict[str, Any], **kwargs: Any) -> Any:
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(media_mod, "aread_validated_media_artifact", _raise_cancelled)
+    with pytest.raises(asyncio.CancelledError):
+        await character_runtime._register_task_agent_media_chat_blocks(partial_event, mgr_partial)
+

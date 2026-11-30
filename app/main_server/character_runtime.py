@@ -602,16 +602,44 @@ async def _register_task_agent_media_chat_blocks(event: dict, mgr: Any) -> bool:
     if not isinstance(raw_items, list) or not raw_items or not hasattr(mgr, "render_chat_blocks"):
         return False
 
-    from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT
+    from config.nekopower_settings import (
+        TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
+        TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT,
+    )
     from main_routers.agent_media_router import get_agent_media_store
     from nekopower.host.media_artifacts import aread_validated_media_artifact
 
     store = get_agent_media_store()
     blocks: list[dict[str, Any]] = []
     validated_digests: list[str] = []
+    timeout_s = max(0.0, float(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS))
+    deadline = time.monotonic() + timeout_s
     for entry in raw_items[:TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT]:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            logger.warning(
+                "[EventBus] task-agent media re-validation budget (%.1fs) exhausted; "
+                "continuing delivery with %d validated image(s): task_id=%s",
+                timeout_s,
+                len(blocks),
+                event.get("task_id") or "",
+            )
+            break
         try:
-            loaded = await aread_validated_media_artifact(entry)
+            loaded = await asyncio.wait_for(
+                aread_validated_media_artifact(entry),
+                timeout=remaining,
+            )
+        except asyncio.TimeoutError:
+            logger.warning(
+                "[EventBus] task-agent media re-validation timed out after %.1fs; "
+                "continuing delivery with %d validated image(s): task_id=%s filename=%s",
+                timeout_s,
+                len(blocks),
+                event.get("task_id") or "",
+                entry.get("filename") if isinstance(entry, dict) else "",
+            )
+            break
         except Exception as exc:
             logger.warning("[EventBus] task-agent media re-validation failed: %s", exc)
             continue
