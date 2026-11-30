@@ -12,6 +12,28 @@ from scripts import unpack_builtin_pngtuber
 PROJECT_ROOT = Path(__file__).resolve().parents[2]
 
 
+@pytest.mark.parametrize("winerror", [5, 32, 33, None])
+def test_directory_replacement_has_bounded_permission_retries(tmp_path, monkeypatch, winerror):
+    from services.pngtuber import packages
+    source = tmp_path / "source"
+    source.mkdir()
+    target = tmp_path / "target"
+    attempts = []
+
+    def denied(path, destination):
+        attempts.append(path)
+        error = PermissionError("permanent permission denial")
+        if winerror is not None:
+            error.winerror = winerror
+        raise error
+
+    monkeypatch.setattr(Path, "rename", denied)
+    with pytest.raises(PermissionError, match="permanent"):
+        packages._rename_installed_directory(source, target, timeout=0.02 if winerror is None else 0)
+    assert attempts == [source]
+    assert source.is_dir() and not target.exists()
+
+
 def _write_valid_pack(packs_root: Path, folder: str = "yui-test") -> dict:
     packs_root.mkdir(parents=True, exist_ok=True)
     members = {

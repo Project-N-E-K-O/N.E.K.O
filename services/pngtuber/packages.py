@@ -309,7 +309,7 @@ def _unpack_model(
     ):
         raise ValueError("invalid built-in PNGTuber folder")
     folder_name = folder_path.name
-    compatibility_pngs = re.fullmatch(r"yui-chibi(?:-[0-9a-f]{16})?", folder_name) is not None
+    compatibility_pngs = re.fullmatch(r"yui-chibi(?:-[0-9a-f]{16})?", folder_name, re.IGNORECASE) is not None
 
     parts = _archive_parts(model)
     expected_hash = parts[0]["archive_sha256"] if model.get("archives") is None else model["archive_sha256"].lower()
@@ -322,7 +322,7 @@ def _unpack_model(
         if target_dir.exists():
             _cleanup_backup(backup_dir)
         else:
-            backup_dir.rename(target_dir)
+            _rename_installed_directory(backup_dir, target_dir)
     marker = target_dir / READY_MARKER
     existing_files = (
         sum(
@@ -397,12 +397,12 @@ def _unpack_model(
         _validate_package(temp_dir)
         (temp_dir / READY_MARKER).write_text(expected_hash, encoding="utf-8")
         if target_dir.exists():
-            target_dir.rename(backup_dir)
+            _rename_installed_directory(target_dir, backup_dir)
         try:
-            temp_dir.rename(target_dir)
+            _rename_installed_directory(temp_dir, target_dir)
         except Exception:
             if backup_dir.exists() and not target_dir.exists():
-                backup_dir.rename(target_dir)
+                _rename_installed_directory(backup_dir, target_dir)
             raise
         if backup_dir.exists():
             _cleanup_backup(backup_dir)
@@ -411,6 +411,22 @@ def _unpack_model(
     finally:
         if temp_dir.exists():
             shutil.rmtree(temp_dir, ignore_errors=True)
+
+
+def _rename_installed_directory(source: Path, target: Path, *, timeout: float = 1.0) -> None:
+    """Allow transient Windows reader handles to close before directory replacement."""
+    deadline = time.monotonic() + timeout
+    delay = 0.01
+    while True:
+        try:
+            source.rename(target)
+            return
+        except PermissionError as error:
+            remaining = deadline - time.monotonic()
+            if getattr(error, "winerror", None) not in {5, 32, 33} or remaining <= 0:
+                raise
+            time.sleep(min(delay, remaining))
+            delay = min(delay * 2, 0.1)
 
 
 def _cleanup_backup(path: Path):

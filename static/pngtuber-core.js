@@ -1658,6 +1658,12 @@
                     this.activeLayeredEmotionIndex = null;
                     this.cancelReviewedRequests();
                     this.applyReviewedPlaybackOptions(options, true);
+                    if (this.isSpeaking) {
+                        const home = this.layeredSlotHomeIndex;
+                        this.syncLayeredSpeechSlot();
+                        this.layeredSlotHomeIndex = home;
+                        this._reviewedSlotHomePolicy = null;
+                    }
                     return true;
                 }
                 index = this.reviewedChooseIdle();
@@ -1673,7 +1679,7 @@
                 if (options.leisureInputAt !== inputAt || !this.reviewedLeisureEligible()) return false;
             }
             if (options.source === 'reviewed-drag') {
-                options = { ...options, dragGesture: options.dragGesture || (this._dragState?.moved ? this._dragState : this._touchZoomState) };
+                options = { reviewedSupersededEmotion: this.pendingEmotion, ...options, dragGesture: options.dragGesture || (this._dragState?.moved ? this._dragState : this._touchZoomState) };
                 if (!this.reviewedDragEligible(options)) return false;
             }
             const current = this._trackedPlayback;
@@ -1776,6 +1782,13 @@
                 });
                 // A state-event listener may have accepted a newer direct request synchronously.
                 if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
+                if (idleIndices.includes(index) && !restoresEmotion && this.isSpeaking && !this.hasPendingReviewedAction()) {
+                    const home = this.layeredSlotHomeIndex;
+                    this.syncLayeredSpeechSlot();
+                    this.layeredSlotHomeIndex = home;
+                    this._reviewedSlotHomePolicy = null;
+                    if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
+                }
                 this._reviewedIdleSince = null;
                 this._reviewedPreserveIdleSince = null;
                 this._reviewedIdleCycle = 0;
@@ -1996,6 +2009,10 @@
             if (!this.hasReviewedActions() || this._reviewedPreparing || this._renderingPaused || this._reviewedHidden) return;
             const playback = this._trackedPlayback;
             if (!playback) return;
+            // Settle an emotion stranded by a replaced request only after transient work releases ownership.
+            if (!this.isSpeaking && !this.returnIdleTimer && this.pendingEmotion?.metadata === this.layeredMetadata
+                && !this.hasPendingReviewedAction() && !this.layeredSlotStack().length && !this._dragState && !this._touchZoomState
+                && this.flushPendingEmotion()) return;
             if (this._reviewedRecovery && timestamp >= this._reviewedRecovery.at && !this._reviewedRetry) {
                 if (this._reviewedQueued) { this.finishReviewedAction(); return; }
                 if (this.reviewedIdleChoices(true).length) {
@@ -5461,7 +5478,7 @@
             // An accepted independent action owns the handoff until commit or terminal failure.
             const request = this.hasReviewedActions() ? this.reviewedPendingRequest() : null;
             if (request?.options?.reviewedSupersededEmotion === pending && !request.options.emotion
-                && !/^slot(:|-)/.test(String(request.options.source || ''))) return false;
+                && request.options.source !== 'slot-home') return false;
             this.pendingEmotion = null;
             if (pending.metadata ? pending.metadata !== this.layeredMetadata : pending.name !== this.currentEmotion) return false;
             // 从 setEmotion 走回去：平铺/分层各自的落地与定时器只有一份实现

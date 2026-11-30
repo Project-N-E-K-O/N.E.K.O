@@ -24,6 +24,35 @@ def test_installed_probe_does_not_decode_or_walk_animation_frames(tmp_path, monk
     assert manager.status("test")["installed"]
 
 
+@pytest.mark.parametrize("winerror", [5, 32, 33])
+def test_repair_retries_windows_marker_handle_collision(tmp_path, monkeypatch, winerror):
+    manager, row, _, _ = make_manager(tmp_path)
+    manager.start("test")
+    assert wait(manager)["installed"]
+    target = manager.output_root / manager.installation_folder(row)
+    original_image = (target / "idle.png").read_bytes()
+    (target / "idle.png").write_bytes(b"")
+    rename = Path.rename
+    attempts = []
+
+    def occupied_marker(path, destination):
+        if path == target:
+            attempts.append(path)
+            if len(attempts) <= 2:
+                error = PermissionError("status reader still holds the marker")
+                error.winerror = winerror
+                raise error
+        return rename(path, destination)
+
+    monkeypatch.setattr(Path, "rename", occupied_marker)
+    manager.start("test")
+    result = wait(manager)
+    assert result["installed"], result
+    assert result["state"] == "complete"
+    assert len(attempts) == 3
+    assert (target / "idle.png").read_bytes() == original_image
+
+
 def test_cache_accepts_symlinked_ancestor_but_rejects_cache_redirect(tmp_path):
     real = tmp_path / "real"
     real.mkdir()

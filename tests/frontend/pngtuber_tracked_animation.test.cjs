@@ -3340,7 +3340,7 @@ for(const scenario of ['ordinary','held','paused','speaking','empty'])test(`clea
  if(scenario!=='empty')assert.equal(m._reviewedQueued,queued);
  f.advance(3000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(3000);await flushReviewed();
  assert.equal(m.layeredStateIndex,scenario==='empty'?0:4);assert.equal(m.currentEmotion,null);
- if(scenario!=='empty'){f.advance(6000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(6000);await flushReviewed();assert.equal(m.layeredStateIndex,0);}
+ if(scenario!=='empty'){f.advance(6000);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(6000);await flushReviewed();assert.equal(m.layeredStateIndex,scenario==='speaking'?3:0);}
 });
 
 test('queued click returns to idle after clearing its saved emotion home',async t=>{
@@ -3464,7 +3464,7 @@ for(const ending of ['ordinary-idle','expired','decode-expired'])test(`home iden
  if(ending==='ordinary-idle')m.requestReviewedState(0,{force:true,returnToIdle:true});
  else {f.advance(ending==='expired'?1200:400);m.setSpeaking(false);}
  if(ending==='decode-expired'){assert.equal(m._reviewedPreparing,true);f.advance(1200);release([{image:{}}]);}
- await flushReviewed();assert.equal(m.layeredStateIndex,0);assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);
+ await flushReviewed();assert.equal(m.layeredStateIndex,ending==='ordinary-idle'?4:0);assert.equal(m.currentEmotion,null);assert.equal(m.activeLayeredEmotionIndex,null);
 });
 test('current review: explicit persistent emotion can commit onto a shared idle index',async t=>{
  const f=closureFixture(t),m=f.m;m.layeredMetadata.reviewed_actions.groups.happy=[0];m.config.state_priority='emotion';
@@ -3991,4 +3991,72 @@ for(const speaking of [false,true])test(`review nine: real leisure admission che
  assert.equal(m.layeredStateIndex,speaking?0:5);
  if(speaking){assert.equal(m._trackedPlayback,body);assert.equal(events.length,0);}
  else assert.equal(events.filter(event=>event.type==='pngtuber-layered-state-changed').length,1);
+});
+
+
+for(const replacement of ['click','api'])test(`review five: pending emotion settles after replacement (${replacement})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.happy=[2];
+ for(const index of [3,4,5])m.layeredMetadata.tracked_animations[index].playback='loop';
+ m.layeredMetadata.state_catalog[3].name='click';
+ m.setSpeaking(true);await flushReviewed();f.advance(150);m.setEmotion('happy',{durationMs:0});const pending=m.pendingEmotion;
+ const prepare=m.prepareReviewedEntry;let finish;
+ m.prepareReviewedEntry=index=>index===5?new Promise(resolve=>finish=resolve):prepare.call(m,index);
+ f.advance(200);m.playLayeredAnimation(6);f.advance(250);m.setSpeaking(false);f.advance(450);await flushReviewed();assert.equal(m.pendingEmotion,pending);
+ f.advance(500);if(replacement==='click')m.handleClick(avatarClickEvent());else m.playLayeredAnimation(4);await flushReviewed();
+ finish([{image:{}}]);await flushReviewed();
+ if(replacement==='click'){
+  const at=m.layeredAnimationStart+m._trackedPlayback.data.duration_ms+1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();
+ }
+ m.reviewedPlaybackTick(4000);await flushReviewed();
+ const retained=m.pendingEmotion===pending;
+ m.setSpeaking(true);await flushReviewed();m.setSpeaking(false);f.advance(5000);await flushReviewed();
+ assert.equal(retained,false,'an older pending emotion must not remain stranded after its owning request is replaced and the replacement ends');
+});
+
+for(const queuedKind of ['click','api'])test(`review five: terminal failure preserves newer queued ${queuedKind}`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.state_catalog[3].name='click';
+ m.layeredMetadata.tracked_animations[4].playback='once';m.layeredMetadata.tracked_animations[3].playback='loop';
+ m.setSpeaking(true);await flushReviewed();f.advance(150);m.setEmotion('happy',{durationMs:0});
+ const prepare=m.prepareReviewedEntry;let reject;m.prepareReviewedEntry=index=>index===5?new Promise((_,fail)=>reject=fail):prepare.call(m,index);
+ f.advance(200);m.playLayeredAnimation(6,{force:true});f.advance(250);m.setSpeaking(false);f.advance(450);await flushReviewed();
+ if(queuedKind==='click')m.handleClick(avatarClickEvent());else m.playLayeredAnimation(4);
+ const queued=m._reviewedQueued;assert.equal(queued.index,3);
+ for(let attempt=0;attempt<3;attempt++){
+  reject(Error('controlled independent entry failure'));await flushReviewed();
+  if(attempt<2){const at=m._reviewedRetry.at;f.advance(at);m.reviewedPlaybackTick(at);}
+ }
+ assert.equal(m._reviewedQueued,queued,'terminal failure must not replace a newer accepted queued action with an older emotion');
+ const at=m._reviewedRetry.at;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();
+ assert.equal(m.layeredStateIndex,3,'the protected queued action must actually commit');
+ if(queuedKind==='click')assert.equal(m._trackedPlayback.reviewedSlot.kind,'click');
+});
+
+
+for(const outcome of ['committed','cancelled'])test(`review five: drag replacement settles pending emotion (${outcome})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.happy=[2];
+ m.layeredMetadata.tracked_animations[4].playback='loop';m.setSpeaking(true);await flushReviewed();m.setEmotion('happy',{durationMs:0});
+ const prepare=m.prepareReviewedEntry;let finishApi,finishDrag;
+ m.prepareReviewedEntry=index=>index===3?new Promise(resolve=>finishApi=resolve):index===5&&outcome==='cancelled'?new Promise(resolve=>finishDrag=resolve):prepare.call(m,index);
+ m.playLayeredAnimation(4);m.setSpeaking(false);f.advance(400);await flushReviewed();assert.equal(m.pendingEmotion.name,'happy');
+ const gesture=m._dragState={moved:true};m.showDragImage();await flushReviewed();
+ if(outcome==='committed'){assert.equal(m.layeredStateIndex,5);assert.equal(m.pendingEmotion,null);}
+ m.releaseReviewedDrag(gesture);m._dragState=null;await flushReviewed();m.reviewedPlaybackTick(500);await flushReviewed();
+ if(finishDrag)finishDrag([{image:{}}]);finishApi([{image:{}}]);await flushReviewed();
+ assert.equal(m.pendingEmotion,null);assert.notEqual(m.layeredStateIndex,3,'the replaced API decode must remain stale');
+});
+
+for(const mode of ['natural-once','deadline-once','deadline-loop','shared-idle-deadline','queued-control'])test(`review five: emotion expiry restores ongoing speech (${mode})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';
+ m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.layeredMetadata.tracked_animations[2].playback=mode==='deadline-loop'?'loop':'once';
+ m.layeredMetadata.tracked_animations[5].playback='loop';
+ const shared=mode==='shared-idle-deadline',emotionIndex=shared?0:2,deadline=mode.includes('deadline');
+ m.layeredMetadata.reviewed_actions.groups.happy=[emotionIndex];
+ m.setEmotion('happy',deadline?{durationMs:500}:{});await flushReviewed();
+ m.setSpeaking(true);await flushReviewed();
+ assert.equal(m.isSpeaking,true);assert.equal(m.layeredStateIndex,emotionIndex);
+ if(mode==='queued-control')m.playLayeredAnimation(6);
+ const at=m.layeredAnimationStart+(deadline?501:2001);
+ m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();
+ assert.equal(m.layeredStateIndex,mode==='queued-control'?5:4);
 });

@@ -782,11 +782,15 @@ def test_review_valid_compatibility_png_bytes_are_not_reencoded(tmp_path):
 @pytest.mark.parametrize("relative", ["idle.png", "assets/idle-first.png"])
 @pytest.mark.parametrize("damage", ["missing-same-count", "truncated", "jpeg"])
 @pytest.mark.parametrize("versioned", [False, True])
-def test_review_ready_installation_repairs_compatibility_png(tmp_path, relative, damage, versioned):
+@pytest.mark.parametrize("spelling", ["lower", "upper", "mixed"])
+def test_review_ready_installation_repairs_compatibility_png(tmp_path, relative, damage, versioned, spelling):
     src, dest = source(tmp_path), packs(tmp_path)
     entry = pack.build(src, dest)
     if versioned:
         entry = {**entry, "folder": "yui-chibi-" + entry["archive_sha256"][:16]}
+    if spelling != "lower":
+        entry = {**entry, "folder": entry["folder"].upper() if spelling == "upper" else entry["folder"].replace("yui-chibi", "Yui-Chibi")}
+        (dest / "manifest.json").write_text(json.dumps({"version": 1, "models": [entry]}), encoding="utf-8")
     install = unpack.unpack_private_model if versioned else unpack.unpack_model
     target = install(entry, dest, tmp_path / "runtime")
     expected = (target / relative).read_bytes()
