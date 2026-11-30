@@ -847,8 +847,8 @@ def test_a_group_is_read_whole_within_what_was_measured_and_the_hosts_notes_are_
 
     # What comes into the conversation once, when a group is asked for. Measured: sessions
     # 1098, agents 396, goal 438, staff 1409 (1350 before `plugin` of its tool project),
-    # plugins 763.
-    most = {"sessions": 1110, "agents": 402, "goal": 445, "staff": 1420, "plugins": 775}
+    # plugins 779.
+    most = {"sessions": 1110, "agents": 402, "goal": 445, "staff": 1420, "plugins": 790}
     assert {name: read(name) for name in ON_DEMAND_GROUPS if read(name) > most[name]} == {}
     # What the host says with a commission, each once. Measured: a report refused 76; the
     # sessions that may bear on it 94 and at most two lines of 120 together; what a member

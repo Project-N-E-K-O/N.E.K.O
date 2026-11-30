@@ -1365,8 +1365,9 @@ ON_DEMAND_GROUPS: dict[str, dict[str, Any]] = {
             'folder. Only the plugins of your own project are changed, run or tried from here. Write '
             'its code with your file tools, after reading the AGENTS.md and the neko-plugin skill in '
             'its folder; then plugin_check, plugin_run (the user is asked), plugin_try. While its '
-            'development mode is on, the task brain and the main conversation do not use it. A task '
-            'agent of no project makes one first: the staff tool project, with plugin.'
+            'development mode is on, the task brain and the main conversation do not use it. Declare the '
+            'permissions it uses in its plugin.toml, each with its reason. A task agent of no project '
+            'makes one first: the staff tool project, with plugin.'
         ),
         'tools': {
             'plugin_list': {
