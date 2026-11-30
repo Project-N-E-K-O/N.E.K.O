@@ -17,9 +17,10 @@
        nts-tokens.css when no palette is active. */
     --neko-window-control-color: var(--nts-topbar-text, var(--nts-chrome-ink));
     --neko-window-control-group-background: var(--nts-topbar-bg, var(--nts-chrome-surface));
-    --neko-window-control-group-border: var(--nts-chrome-border);
-    --neko-window-control-hover-background: var(--nts-chrome-surface-2);
-    --neko-window-control-active-background: var(--nts-accent-soft);
+    /* Tint the current surface so state changes keep the palette's foreground readable. */
+    --neko-window-control-group-border: color-mix(in srgb, var(--neko-window-control-color) 16%, transparent);
+    --neko-window-control-hover-background: color-mix(in srgb, var(--neko-window-control-color) 12%, transparent);
+    --neko-window-control-active-background: color-mix(in srgb, var(--neko-window-control-color) 20%, transparent);
     --neko-window-control-close-color: var(--neko-window-control-color);
     display: flex;
     align-items: center;
@@ -34,6 +35,12 @@
     -webkit-backdrop-filter: blur(10px);
     flex-shrink: 0;
     -webkit-app-region: no-drag;
+}
+
+/* Detached export previews have a dark title bar in both app themes. */
+.neko-window-controls.chat-export-child-window-controls {
+    --neko-window-control-color: #fff;
+    --neko-window-control-group-background: rgba(255, 255, 255, 0.1);
 }
 
 .neko-window-actions .neko-window-controls {
