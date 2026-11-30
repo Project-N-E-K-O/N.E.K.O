@@ -118,38 +118,6 @@ _LOG_LINE_RE = re.compile(
 )
 
 
-def _strip_fenced_code_blocks(text: str) -> tuple[str, bool]:
-    """Strip CommonMark fenced code blocks, matching closing fence char and length >= opener."""
-    lines = text.splitlines()
-    kept: list[str] = []
-    had_fence = False
-    fence_char = ""
-    fence_len = 0
-    for line in lines:
-        if not fence_char:
-            m = _FENCE_OPEN_RE.match(line)
-            if m:
-                marker, info = m.group(1), m.group(2)
-                # Backtick fence info strings cannot contain backticks (CommonMark).
-                if marker[0] == "`" and "`" in info:
-                    kept.append(line)
-                    continue
-                had_fence = True
-                fence_char = marker[0]
-                fence_len = len(marker)
-                continue
-            kept.append(line)
-        else:
-            stripped = line.lstrip(" \t")
-            indent = len(line) - len(stripped)
-            if indent <= 3 and stripped.startswith(fence_char * fence_len):
-                rest = stripped.lstrip(fence_char)
-                if not rest.strip(" \t"):
-                    fence_char = ""
-                    fence_len = 0
-    return "\n".join(kept).strip(), had_fence
-
-
 def _unwrap_fenced_blocks_for_spoken(text: str) -> str:
     """Unwrap CommonMark fenced blocks for spoken prompts, preserving concise content.
 
@@ -238,13 +206,10 @@ def _unwrap_fenced_blocks_for_spoken(text: str) -> str:
 
 
 def _is_technical_log_detail(raw_detail: str, simplified_detail: str) -> bool:
-    """Return True when ``raw_detail`` is unmistakably a raw technical log, traceback, or code-only dump."""
+    """Return True when ``raw_detail`` is unmistakably a raw technical log or traceback."""
     if not raw_detail:
         return False
     if _TECH_LOG_CUE_RE.search(raw_detail):
-        return True
-    stripped, had_fence = _strip_fenced_code_blocks(raw_detail)
-    if had_fence and not stripped:
         return True
     log_lines = sum(1 for ln in simplified_detail.splitlines() if _LOG_LINE_RE.match(ln.strip()))
     if log_lines >= 2:

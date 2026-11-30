@@ -795,6 +795,22 @@ def test_spoken_delivery_handles_nested_fences_and_preserves_substantive_detail(
     assert "已完成天气查询" in voice_rendered
     assert "明天北京有雨，最低气温五度" in voice_rendered
 
+    # Entirely fenced concise substantive detail must also be preserved in spoken mode.
+    fenced_weather_cb = {
+        "origin": "task_result",
+        "status": "completed",
+        "source_kind": "agent",
+        "source_name": "task_agent",
+        "summary": "Weather checked",
+        "detail": "```\nTomorrow Beijing: rain, 5 to 12 degrees.\n```",
+    }
+    fenced_voice = _build_callback_instruction(
+        [fenced_weather_cb], lang="en", lanlan_name="Lan", master_name="Master", passive=False, spoken=True
+    )
+    assert "Weather checked" in fenced_voice
+    assert "Tomorrow Beijing: rain, 5 to 12 degrees." in fenced_voice
+    assert "```" not in fenced_voice
+
     # Summary already containing detail is not duplicated.
     redundant_cb = {
         **weather_cb,
