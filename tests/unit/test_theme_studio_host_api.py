@@ -422,6 +422,43 @@ def test_stamp_update_skips_when_schedule_cannot_be_read(tmp_path, monkeypatch):
 
 
 @pytest.mark.unit
+@pytest.mark.parametrize("failure", ["unreadable", "malformed", "not-an-object"])
+async def test_save_schedule_preserves_weekend_table_when_prior_config_cannot_be_read(tmp_path, monkeypatch, failure):
+    studio = ts_service.ThemeStudioService(data_dir=tmp_path / "data")
+    studio._ensure_dirs()
+    path = studio.data_dir / "schedule.json"
+    original = {
+        "enabled": False,
+        "zones": {"day": "amber-dusk"},
+        "weekend_zones": {"night": "deleted-weekend-theme", "day": "amber-dusk-material"},
+    }
+    documents = {"unreadable": json.dumps(original), "malformed": "{", "not-an-object": "[]"}
+    path.write_text(documents[failure], encoding="utf-8")
+    before = path.read_bytes()
+    real_read_text = type(path).read_text
+
+    def read_text(target, *args, **kwargs):
+        if target == path:
+            raise PermissionError("in use")
+        return real_read_text(target, *args, **kwargs)
+
+    with monkeypatch.context() as patch:
+        if failure == "unreadable":
+            patch.setattr(type(path), "read_text", read_text)
+        result = await studio.save_schedule(enabled=False, zones={"night": "amber-dusk"})
+    assert not result.ok
+    assert path.read_bytes() == before
+
+    path.write_text(json.dumps(original), encoding="utf-8")
+    result = await studio.save_schedule(enabled=False, zones={"night": "amber-dusk"})
+    assert result.ok, result.error
+    saved = json.loads(path.read_bytes())
+    assert saved["zones"]["night"] == "amber-dusk"
+    assert saved["weekend_zones"]["day"] == "amber-dusk-material"
+    assert saved["weekend_zones"]["night"] == "deleted-weekend-theme"
+
+
+@pytest.mark.unit
 def test_stale_tick_does_not_apply_a_theme_the_schedule_no_longer_wants(tmp_path, monkeypatch):
     import json
     from datetime import datetime
@@ -461,6 +498,38 @@ def test_night_zone_occurrence_belongs_to_the_day_it_started():
     tuesday_early = ts_service._zone_occurrence_date(datetime(2026, 11, 24, 1, 0), "night")
     assert monday_late == tuesday_early == "2026-11-23"
     assert ts_service._zone_occurrence_date(datetime(2026, 11, 24, 8, 0), "morning") == "2026-11-24"
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("start_day", [27, 29])  # Friday and Sunday.
+@pytest.mark.parametrize("weekend_theme", ["", "amber-dusk-material"])
+def test_night_schedule_at_weekend_midnight(tmp_path, start_day, weekend_theme):
+    from datetime import datetime
+
+    studio = ts_service.ThemeStudioService(data_dir=tmp_path / "data")
+    studio._ensure_dirs()
+    (studio.data_dir / "schedule.json").write_text(
+        json.dumps({
+            "enabled": True,
+            "zones": {"night": "amber-dusk"},
+            "weekend_zones": {"night": weekend_theme},
+        }),
+        encoding="utf-8",
+    )
+    studio._now = lambda: datetime(2026, 11, start_day, 23, 59)
+    first = studio._schedule_tick()
+    assert first["action"] == "applied"
+    studio._apply_and_store(vars_in={"--nts-accent": "#ff00aa"})
+    before = studio.theme_path.read_bytes()
+
+    studio._now = lambda: datetime(2026, 11, start_day + 1, 0, 1)
+    after_midnight = studio._schedule_tick()
+    if weekend_theme:
+        assert after_midnight["action"] == "applied"
+        assert after_midnight["theme_id"] != first["theme_id"]
+    else:
+        assert after_midnight["action"] == "unchanged"
+        assert studio.theme_path.read_bytes() == before
 
 
 @pytest.mark.unit

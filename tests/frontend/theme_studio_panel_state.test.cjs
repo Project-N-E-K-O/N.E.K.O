@@ -331,6 +331,7 @@ function createStudioHarness(initialMaterials, options = {}) {
   return {
     window: windowObj,
     revertMode: context.revertMode,
+    initQuickPresets: context.initQuickPresets,
     document,
     materialsRoot,
     themeNameInput,
@@ -561,6 +562,81 @@ test('applyTheme omits unchanged enabled flag and includes it only when toggled'
   assert.equal(Object.prototype.hasOwnProperty.call(applyCalls[1], 'enabled'), true);
   assert.equal(applyCalls[1].enabled, true);
   assert.equal(diskPalette.enabled, true);
+});
+
+async function checkQuickPresetDuringApply(rejectedKey) {
+  const harness = createStudioHarness(makeBaseMaterials(22, {}));
+  mountPanelDomStubs(harness);
+  const panel = harness.window.__ntsPanel;
+  const low = harness.createNode('button');
+  const high = harness.createNode('button');
+  low.id = 'btn-glow-low';
+  high.id = 'btn-glow-high';
+  harness.initQuickPresets();
+
+  const keys = ['--nts-ambient-glow', '--nts-glass-dispersion', '--nts-glass-caustic', '--nts-panel-glow-pulse'];
+  const lowVars = Object.fromEntries(keys.map((key) => [key, '0.15']));
+  const highVars = Object.fromEntries(keys.map((key) => [key, '0.85']));
+  const disk = { name: 'Saved', enabled: true, vars: { ...lowVars }, dark_vars: {} };
+  panel.state.palette = structuredClone(disk);
+  panel.renderMeta({ discard: true });
+
+  let finishWrite;
+  const firstWrite = new Promise((resolve) => { finishWrite = resolve; });
+  const submissions = [];
+  harness.setFetchHandler(async (url, opts) => {
+    let result = {};
+    if (String(url).endsWith('/run/apply_theme')) {
+      const { vars } = JSON.parse(opts.body);
+      submissions.push(vars);
+      const accepted = { ...vars };
+      const rejected = [];
+      if (submissions.length === 1) {
+        await firstWrite;
+        if (rejectedKey) {
+          delete accepted[rejectedKey];
+          rejected.push('Rejected ' + rejectedKey);
+        }
+      }
+      Object.assign(disk.vars, accepted);
+      result = { rejected };
+    } else if (String(url).endsWith('/run/get_theme')) {
+      result = structuredClone(disk);
+    }
+    return { ok: true, status: 200, async json() { return { ok: true, result }; } };
+  });
+
+  high.click();
+  const applying = panel.applyTheme();
+  try {
+    assert.deepEqual(submissions, [highVars]);
+    assert.equal(panel.state.busy, true);
+    low.click();
+  } finally {
+    finishWrite();
+  }
+  await applying;
+
+  const savedAfterFirstWrite = { ...highVars };
+  const pendingAfterFirstWrite = { ...lowVars };
+  if (rejectedKey) {
+    savedAfterFirstWrite[rejectedKey] = lowVars[rejectedKey];
+    delete pendingAfterFirstWrite[rejectedKey];
+  }
+  assert.deepEqual(disk.vars, savedAfterFirstWrite);
+  assert.deepEqual({ ...panel.state.edited.light }, pendingAfterFirstWrite);
+  await panel.applyTheme();
+  assert.deepEqual(submissions, [highVars, pendingAfterFirstWrite]);
+  assert.deepEqual(disk.vars, lowVars);
+  assert.deepEqual(Object.keys(panel.state.edited.light), []);
+}
+
+test('Apply keeps a quick preset changed back to its original value while the write is pending', async () => {
+  await checkQuickPresetDuringApply(null);
+});
+
+test('a superseded rejection does not restore the submitted value over a newer quick preset', async () => {
+  await checkQuickPresetDuringApply('--nts-glass-caustic');
 });
 
 test('preset delete, rename, and duplicate callbacks reconcile untouched custom_presets against server baseline', async () => {

@@ -3241,8 +3241,7 @@ class ThemeStudioService(NekoPluginBase):
         last_theme = raw.get("last_theme")
         if isinstance(last_theme, str) and RE_THEME_ID.match(last_theme.strip()):
             schedule["last_theme"] = last_theme.strip()
-        # Across a day-kind boundary (Sunday 23:59 -> Monday 00:01) the zone name may be the same (both night),
-        # but the two sides use different tables, so "what was last switched to" must be recorded with the day kind.
+        # Record the calendar day kind so the tick can compare the tables selected on either side of midnight.
         last_day_kind = raw.get("last_day_kind")
         if isinstance(last_day_kind, str) and last_day_kind in SCHEDULE_DAY_KINDS:
             schedule["last_day_kind"] = last_day_kind
@@ -3270,7 +3269,7 @@ class ThemeStudioService(NekoPluginBase):
             stamps must keep them, otherwise a single write-back permanently
             wipes the user's configuration.
         :param strict: for read-modify-write paths. An existing file that cannot
-            be read or parsed raises instead of returning the disabled defaults,
+            be read as a JSON object raises instead of returning the disabled defaults,
             which would otherwise be written back over the real configuration.
             A missing file still yields the defaults.
         """
@@ -3291,6 +3290,8 @@ class ThemeStudioService(NekoPluginBase):
                 raise
             self._log("warning", f"schedule.json 不是合法 JSON（{exc}），按未启用处理")
             return self._schedule_defaults()
+        if strict and not isinstance(raw, dict):
+            raise ValueError(_msg("theme.schedule.notObject"))
         schedule, errors = self._normalize_schedule(
             raw, strict=False, dropped=dropped, drop_missing=drop_missing
         )
@@ -3338,16 +3339,18 @@ class ThemeStudioService(NekoPluginBase):
 
     # -- "switch theme by time of day" execution ---------------------------
 
-    def _schedule_zone_map(self, schedule: dict[str, Any], day_kind: str) -> dict[str, Any]:
-        """Pick the zone table for a day kind; an all-empty weekend table means "same as weekdays"."""
-        zones = schedule.get("zones")
-        if not isinstance(zones, dict):
-            zones = {}
+    @staticmethod
+    def _schedule_zone_field(schedule: dict[str, Any], day_kind: str) -> str:
+        """Select the weekday table when the weekend table is empty."""
         if day_kind == "weekend":
             weekend = schedule.get("weekend_zones")
             if isinstance(weekend, dict) and any(str(value or "").strip() for value in weekend.values()):
-                return weekend
-        return zones
+                return "weekend_zones"
+        return "zones"
+
+    def _schedule_zone_map(self, schedule: dict[str, Any], day_kind: str) -> dict[str, Any]:
+        table = schedule.get(self._schedule_zone_field(schedule, day_kind))
+        return table if isinstance(table, dict) else {}
 
     def _now(self) -> datetime:
         """Current time. Unit tests override this to pin the zone -- otherwise a
@@ -3356,16 +3359,16 @@ class ThemeStudioService(NekoPluginBase):
         """
         return datetime.now()
 
-    @staticmethod
     def _schedule_same_stamp(
-        schedule: dict[str, Any], zone: str, theme_id: str, day_kind: str, occurrence: str
+        self, schedule: dict[str, Any], zone: str, theme_id: str, day_kind: str, occurrence: str
     ) -> bool:
-        """Return whether schedule already records this slot/theme occurrence."""
+        """Match the selected table within an occurrence, even if the calendar day kind changed."""
         return (
             schedule.get("last_zone") == zone
             and schedule.get("last_theme") == theme_id
-            and schedule.get("last_day_kind", "weekday") == day_kind
             and schedule.get("last_date", occurrence) == occurrence
+            and self._schedule_zone_field(schedule, schedule.get("last_day_kind", "weekday"))
+            == self._schedule_zone_field(schedule, day_kind)
         )
 
     def _schedule_tick(self, *, force: bool = False) -> dict[str, Any]:
@@ -4563,14 +4566,6 @@ class ThemeStudioService(NekoPluginBase):
         }
         if weekend_zones is not None:
             raw["weekend_zones"] = weekend_zones if isinstance(weekend_zones, dict) else {}
-        else:
-            # Field absent = "keep the saved weekend table". Old panels (or windows never refreshed since opening)
-            # do not send it when saving, and writing an empty table would wipe the user's configured weekend table.
-            try:
-                keep = self._read_schedule().get("weekend_zones")
-            except Exception:  # noqa: BLE001
-                keep = None
-            raw["weekend_zones"] = keep if isinstance(keep, dict) else {}
         schedule, errors = self._normalize_schedule(raw, strict=True)
         if errors:
             return Err(
@@ -4578,6 +4573,10 @@ class ThemeStudioService(NekoPluginBase):
             )
         try:
             with _WRITE_LOCK:
+                if weekend_zones is None:
+                    # Older panels omit the weekend table. Preserve it under the same lock as
+                    # the save, including references that can recover if a theme is restored.
+                    schedule["weekend_zones"] = self._read_schedule(drop_missing=False, strict=True)["weekend_zones"]
                 self._save_schedule_unlocked(schedule)
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(_msg("library.schedule.saveFailed", error=exc)))

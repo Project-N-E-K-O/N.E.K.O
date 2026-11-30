@@ -1175,6 +1175,7 @@ var state = {
   filter: '',               // filter text from the search box (compared in lower case)
   onlyDirty: false,         // "changes only": hide unchanged rows
   busy: false,
+  submittedVars: null,     // Palette values sent by the Apply awaiting write or readback.
   modalMode: 'import',
   modalReturnFocus: null,
   // Saved baseline for name / enabled: written by renderMeta, used by applyTheme to detect
@@ -1246,6 +1247,10 @@ function submitValue(key) {
   if (Object.prototype.hasOwnProperty.call(editedMap(), key)) return editedMap()[key];
   if (Object.prototype.hasOwnProperty.call(clearedMap(), key)) return '';
   return undefined;
+}
+
+function inFlightValue(key) {
+  return state.submittedVars ? state.submittedVars[state.mode][key] : undefined;
 }
 
 /* ---------------------------------------------------------------- Readability check (v0.4.9)
@@ -1906,7 +1911,8 @@ function markEdited(key, value) {
   // "changed" after retyping it, and Apply would write the same value again (version +1,
   // making users think something broke). Drop the rollback cache too so a later disk change
   // followed by invalid input cannot resurrect the old server value as a new edit.
-  if (serverValue(key) === value) {
+  // If Apply is writing this key, the displayed server value may be about to change.
+  if (serverValue(key) === value && inFlightValue(key) === undefined) {
     delete editedMap()[key];
     delete rowValidCache()[key];
     return;
@@ -1927,15 +1933,12 @@ function markCleared(key) {
 }
 
 /**
- * "Clear" means "delete this entry from theme.json". If the server has no such entry,
- * clearing degrades to "discard the local edit" instead of recording an empty-string
- * submission (otherwise clicking Clear on a clean row would invent a change, and applying
- * it would bump the version without any visible difference).
+ * "Clear" means "delete this entry from theme.json". If the key is absent and
+ * no Apply is writing a value for it, clearing just discards the local edit.
  * @returns {boolean} true = a deletion will actually be submitted
  */
 function clearRow(key) {
-  var hasServer = serverValue(key) !== null;
-  if (!hasServer) {
+  if (serverValue(key) === null && !inFlightValue(key)) {
     delete editedMap()[key];
     delete clearedMap()[key];
     delete rowValidCache()[key];
@@ -4205,30 +4208,6 @@ function rejectedKeysOf(rejected) {
   return keys;
 }
 
-/**
- * Put rejected submitted values back into the edit state. The backend rejects
- * entries individually and the valid part is already on disk, so we must not
- * clear the whole change set, or the user would have to retype the rejected
- * value from memory.
- * @returns {number} number of restored entries
- */
-function restoreRejected(rejected, sentLight, sentDark) {
-  var keys = rejectedKeysOf(rejected);
-  var restored = 0;
-  function restoreBag(sent, edited, cleared) {
-    Object.keys(sent).forEach(function (k) {
-      if (!keys[k]) return;
-      if (sent[k] === '') cleared[k] = true;
-      else edited[k] = sent[k];
-      restored += 1;
-    });
-  }
-  restoreBag(sentLight, state.edited.light, state.cleared.light);
-  restoreBag(sentDark, state.edited.dark, state.cleared.dark);
-  if (restored) { syncAll(); applyFilters(); }
-  return restored;
-}
-
 /** Snapshot of the material center's current edit values (dirty or not); null when not mounted. */
 function materialsSnapshot() {
   var api = window.NekoMaterials;
@@ -4271,36 +4250,32 @@ function resetMaterialsLocal() {
   }
 }
 
-/** Copy of the palette drafts (edited values and cleared keys) per mode. */
-function snapshotDrafts() {
-  return {
-    edited: { light: Object.assign({}, state.edited.light), dark: Object.assign({}, state.edited.dark) },
-    cleared: { light: Object.assign({}, state.cleared.light), dark: Object.assign({}, state.cleared.dark) }
-  };
-}
-
 /**
- * Remove the drafts that were submitted by a save, keeping edits made while the
- * save was in flight (a different value for the same key, or a new key).
- * Returns the number of drafts left.
+ * Drop accepted submissions and compare remaining drafts against readback.
+ * Keep rejected drafts unless superseded or already saved. A failed readback
+ * leaves all drafts pending.
+ * Returns the number of rejected submitted values still pending.
  */
-function dropSubmittedDrafts(snapshot) {
-  var left = 0;
+function reconcileSubmittedDrafts(submitted, rejected, palette) {
+  var rejectedKeys = rejectedKeysOf(rejected);
+  var pendingRejected = 0;
   ['light', 'dark'].forEach(function (mode) {
-    var edited = state.edited[mode];
-    var cleared = state.cleared[mode];
-    Object.keys(snapshot.edited[mode]).forEach(function (key) {
-      if (Object.prototype.hasOwnProperty.call(edited, key) && edited[key] === snapshot.edited[mode][key]) {
-        delete edited[key];
+    var drafts = collect(mode);
+    var saved = (palette && (mode === 'dark' ? palette.dark_vars : palette.vars)) || {};
+    Object.keys(drafts).forEach(function (key) {
+      var value = drafts[key];
+      var sent = value === submitted[mode][key];
+      var savedValue = Object.prototype.hasOwnProperty.call(saved, key) ? saved[key] : '';
+      if (palette && (value === savedValue || (sent && !rejectedKeys[key]))) {
+        delete state.edited[mode][key];
+        delete state.cleared[mode][key];
+      } else if (sent && rejectedKeys[key]) {
+        pendingRejected += 1;
       }
     });
-    Object.keys(snapshot.cleared[mode]).forEach(function (key) {
-      if (Object.prototype.hasOwnProperty.call(cleared, key)) delete cleared[key];
-    });
-    left += Object.keys(edited).length + Object.keys(cleared).length;
   });
-  syncRowValidCacheFromEdited();
-  return left;
+  if (palette) syncRowValidCacheFromEdited();
+  return pendingRejected;
 }
 
 async function applyTheme() {
@@ -4384,9 +4359,8 @@ async function applyTheme() {
   // Material snapshot at submit time: material controls stay editable during save /
   // readback, and later edits must remain in the panel.
   var materialsAtSubmit = materialsSnapshot();
-  // Same for palette drafts: presets, variants and row paste stay usable while the
-  // save is in flight, so only the drafts that were actually submitted are cleared.
-  var draftsAtSubmit = snapshotDrafts();
+  // Presets, variants and row paste stay usable while the save is in flight.
+  state.submittedVars = { light: lightVars, dark: darkVars };
   try {
     var result = await callPlugin('apply_theme', args);
     var rejected = result && result.rejected;
@@ -4396,11 +4370,9 @@ async function applyTheme() {
     var reloadOpts = { silent: true, materialsSubmitted: materialsAtSubmit };
     if (nameChanged) reloadOpts.nameSubmitted = name;
     var reloaded = await reloadPalette(reloadOpts);
+    var pendingRejected = reconcileSubmittedDrafts(state.submittedVars, rejected, reloaded);
     if (reloaded) {
-      // Only a successful readback means "panel = disk"; only then clear dirty and
-      // invalid state -- for the submitted drafts. Edits made during the save remain.
-      var leftover = dropSubmittedDrafts(draftsAtSubmit);
-      if (!leftover) markAllRowsValid();
+      if (!dirtyCount()) markAllRowsValid();
       // The syncAll() inside reloadPalette ran before the dirty state was cleared: the
       // yellow "changed" rows, the group header's "N changed" and the dump footnote are
       // all stale. Without refreshing here the user thinks the save failed, and clicking
@@ -4423,8 +4395,6 @@ async function applyTheme() {
       if (nameChanged) state.metaName = name || DEFAULT_THEME_NAME;
       if (enabledChanged) state.metaEnabled = enabled;
     }
-    // Rejected entries stay in the panel for in-place fixing (the valid part is already on disk).
-    var restored = rejected && rejected.length ? restoreRejected(rejected, lightVars, darkVars) : 0;
     // Only describe changes that actually happened, so "0 entries" or a renamed theme is never misreported.
     var parts = [];
     if (nLight) parts.push(tsT('actions.apply.partLight', '亮色 {{count}} 项', { count: nLight }));
@@ -4438,19 +4408,24 @@ async function applyTheme() {
     var readbackNote = reloaded ? '' :
       '\n' + tsT('actions.apply.readbackFailedNote', '已写入，但回读失败，面板仍标记为「未同步」（改动标记已保留），请点「重新读取」。');
     if (rejected && rejected.length) {
-      showNotice('warn', tsT('actions.apply.partialNotice',
-        '已应用（{{counts}}），但后端拒绝了 {{rejected}} 条，已把它们的原值放回面板便于就地修正：\n',
-        { counts: counts, rejected: rejected.length }) + rejected.join('\n') + readbackNote);
-      showToast(restored
+      var allRejectionsPending = pendingRejected === rejected.length;
+      var partialToast = tsT('actions.apply.partialToast', '已应用（{{count}} 条被拒绝）', { count: rejected.length });
+      var partialNotice = allRejectionsPending
+        ? tsT('actions.apply.partialNotice',
+          '已应用（{{counts}}），但后端拒绝了 {{rejected}} 条，已把它们的原值放回面板便于就地修正：\n',
+          { counts: counts, rejected: rejected.length })
+        : partialToast + '\n';
+      showNotice('warn', partialNotice + rejected.join('\n') + readbackNote);
+      showToast(allRejectionsPending
         ? tsT('actions.apply.partialToastRestored', '已应用（{{count}} 条被拒绝，已回填）', { count: rejected.length })
-        : tsT('actions.apply.partialToast', '已应用（{{count}} 条被拒绝）', { count: rejected.length }));
+        : partialToast);
     } else {
       showNotice(reloaded ? 'ok' : 'warn', tsT('actions.apply.doneNotice', '已应用并写入 theme.json：{{counts}}', { counts: counts }) +
         modeHint(nLight, nDark) + readbackNote);
       showToast(tsT('actions.apply.doneShort', '已应用 {{counts}}', { counts: counts }), 'ok');
     }
     setStatus(tsT('actions.apply.doneShort', '已应用 {{counts}}', { counts: counts }) +
-      (restored ? tsT('actions.apply.statusPendingFix', '（{{count}} 条待修正）', { count: restored }) : '') +
+      (pendingRejected ? tsT('actions.apply.statusPendingFix', '（{{count}} 条待修正）', { count: pendingRejected }) : '') +
       (reloaded ? '' : tsT('actions.readbackFailedSuffix', '（回读失败）')),
       reloaded ? 'ok' : 'warn');
     verifyAppliedShortly();
@@ -4459,6 +4434,7 @@ async function applyTheme() {
     showToast(tsT('actions.apply.failed', '应用失败'), 'error');
     setStatus(tsT('actions.apply.failed', '应用失败'), 'error');
   } finally {
+    state.submittedVars = null;
     setBusy(false);
   }
 }
