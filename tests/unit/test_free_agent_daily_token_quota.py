@@ -1080,8 +1080,19 @@ def test_cross_process_file_lock_serializes_concurrent_quota_updates(tmp_path):
 
     worker_code = """
 import sys
+from datetime import date
 from pathlib import Path
+import utils.config_manager.quota as quota_mod
 from utils.config_manager import ConfigManager
+
+fixed_today = date(2026, 11, 30)
+
+class _FixedDate(date):
+    @classmethod
+    def today(cls):
+        return fixed_today
+
+quota_mod.date = _FixedDate
 
 cfg_dir = Path(sys.argv[1])
 iters = int(sys.argv[2])
@@ -1096,17 +1107,18 @@ for i in range(iters):
     cm.record_free_daily_tokens(input_tokens=1000, output_tokens=200, source=f"proc:{i}")
 """
     iters = 20
-    procs = [
-        subprocess.Popen(
-            [sys.executable, "-c", worker_code, str(tmp_path), str(iters)],
-            cwd=str(REPO_ROOT),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.PIPE,
-            text=True,
-        )
-        for _ in range(2)
-    ]
+    procs: list[subprocess.Popen[str]] = []
     try:
+        for _ in range(2):
+            procs.append(
+                subprocess.Popen(
+                    [sys.executable, "-c", worker_code, str(tmp_path), str(iters)],
+                    cwd=str(REPO_ROOT),
+                    stdout=subprocess.PIPE,
+                    stderr=subprocess.PIPE,
+                    text=True,
+                )
+            )
         for proc in procs:
             out, err = proc.communicate(timeout=30)
             assert proc.returncode == 0, f"worker failed (rc={proc.returncode}): stdout={out!r} stderr={err!r}"
@@ -1121,6 +1133,7 @@ for i in range(iters):
                     proc.communicate()
 
     saved = json.loads((tmp_path / "agent_quota.json").read_text(encoding="utf-8"))
+    assert saved["date"] == "2026-11-30"
     assert saved["used"] == 2 * iters
     assert saved["input_tokens"] == 2 * iters * 1_000
     assert saved["output_tokens"] == 2 * iters * 200
@@ -1315,5 +1328,288 @@ async def test_on_usage_fallback_uses_fallback_free_flag_for_both_request_and_to
         )
         assert req_calls == ["comm-paid-free-fb"]
         assert tok_calls == [("comm-paid-free-fb", 700, 120), ("comm-paid-free-fb", 300, 40)]
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_byok_primary_with_free_fallback_denies_fallback_when_quota_exhausted_and_recovers(tmp_path):
+    """BYOK primary + free fallback must receive deny_fallback=True without killing the primary, then recover."""
+    from nekopower.host.task_agents.types import _Session
+    from nekopower.runtime import protocol
+    from nekopower.runtime.session import TaskAgentSession
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    quota_ok = {"value": False}
+
+    async def quota_check(_cid: str) -> bool:
+        return quota_ok["value"]
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_quota_check=quota_check,
+    )
+    failed_ids: list[str] = []
+    closed_sids: list[str] = []
+
+    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        failed_ids.append(cid)
+
+    async def spy_close(sess: Any) -> None:
+        closed_sids.append(sess.session_id)
+
+    host.task_agents._fail = spy_fail
+    host.task_agents._close_session = spy_close
+    try:
+        sess = _Session(
+            commission_id="comm-byok-fb",
+            session_id="sess-byok-fb",
+            free=False,
+            fallback_free=True,
+        )
+        host.task_agents._sessions["comm-byok-fb"] = sess
+        host.task_agents._held_by["sess-byok-fb"] = "comm-byok-fb"
+
+        # 1) Quota exhausted -> host denies fallback without failing/closing the BYOK primary session.
+        verdict1 = await host.task_agents._cb_budget("sess-byok-fb", {})
+        assert verdict1 == {"deny_fallback": True}
+        assert failed_ids == []
+        assert closed_sids == []
+
+        # Also merges deny_fallback=True when another verdict (such as graceful wind-up notice) is returned.
+        host.task_agents._graceful_wind_up["comm-byok-fb"] = (2, 0)
+        sess.wind_up_notice_num = -1
+        verdict_merged = await host.task_agents._cb_budget("sess-byok-fb", {})
+        assert isinstance(verdict_merged, dict)
+        assert verdict_merged.get("deny_fallback") is True
+        assert isinstance(verdict_merged.get("notice"), str) and verdict_merged["notice"]
+        host.task_agents._graceful_wind_up.pop("comm-byok-fb", None)
+
+        # 2) Runtime side: _budget_spent latches _fallback_quota_blocked and _allow/_prepare block fallback cleanly.
+        primary_cfg = protocol.ModelConfig(
+            model="paid-primary",
+            base_url="https://paid.example/v1",
+            api_key="sk-paid",
+            context_window=64_000,
+            max_output_tokens=4_096,
+        )
+        fallback_cfg = protocol.ModelConfig(
+            model="free-agent-model",
+            base_url="https://free.example/v1",
+            api_key="free-access",
+            context_window=64_000,
+            max_output_tokens=4_096,
+        )
+        spec = protocol.TaskAgentSpec(
+            session_id="sess-byok-fb",
+            workdir=str(tmp_path),
+            session_dir=str(tmp_path / "sess"),
+            model=protocol.ModelConfig(
+                model=primary_cfg.model,
+                base_url=primary_cfg.base_url,
+                api_key=primary_cfg.api_key,
+                context_window=primary_cfg.context_window,
+                max_output_tokens=primary_cfg.max_output_tokens,
+                fallback_model=fallback_cfg,
+            ),
+        )
+        budget_replies: list[dict[str, Any]] = [verdict1, {}]
+
+        class _FakeHostBridge:
+            capabilities = frozenset({"budget"})
+
+            async def call(self, _sid: str, method: str, _payload: dict[str, Any]) -> dict[str, Any]:
+                assert method == "budget"
+                return budget_replies.pop(0)
+
+        rt_session = TaskAgentSession(
+            spec,
+            _FakeHostBridge(),
+            lambda _ev: None,
+        )
+        rt_session._pending_taken_flush = False
+        rt_session._has_managed_context = lambda: False
+
+        assert await rt_session._budget_spent(None) is False
+        assert rt_session._fallback_quota_blocked is True
+        assert rt_session._allow_model_fallback(fallback_cfg) is False
+        prep = await rt_session._prepare_model_fallback(fallback_cfg, "server_error", 503)
+        assert prep.abort_reason is not None
+        assert "free agent daily quota exceeded" in prep.abort_reason
+        assert "managed content" not in prep.abort_reason
+
+        # 3) Quota recovers (e.g. next day) -> host clears deny_fallback and runtime re-enables fallback.
+        quota_ok["value"] = True
+        host.task_agents._quota_asked_again_at = 0.0
+        verdict2 = await host.task_agents._cb_budget("sess-byok-fb", {})
+        assert verdict2 is None
+        assert await rt_session._budget_spent(None) is False
+        assert rt_session._fallback_quota_blocked is False
+        assert rt_session._allow_model_fallback(fallback_cfg) is True
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cb_budget_returns_stop_even_when_close_session_raises_on_quota_exhaustion(tmp_path):
+    """If _close_session raises a non-cancel exception during free quota stop, _cb_budget still returns stop=True."""
+    from nekopower.host.task_agents.types import _Session
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    async def quota_check(_cid: str) -> bool:
+        return False
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_quota_check=quota_check,
+    )
+    failed_ids: list[str] = []
+
+    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        failed_ids.append(cid)
+
+    async def failing_close(_sess: Any) -> None:
+        raise RuntimeError("close session transport error")
+
+    host.task_agents._fail = spy_fail
+    host.task_agents._close_session = failing_close
+    try:
+        sess = _Session(commission_id="comm-close-err", session_id="sess-close-err", free=True)
+        host.task_agents._sessions["comm-close-err"] = sess
+        host.task_agents._held_by["sess-close-err"] = "comm-close-err"
+
+        verdict = await host.task_agents._cb_budget("sess-close-err", {})
+        assert verdict == {"stop": True}
+        assert failed_ids == ["comm-close-err"]
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cb_budget_blocks_exhausted_free_session_before_graceful_wind_up_notice(tmp_path):
+    """An exhausted free session must stop before graceful wind-up can grant an inline notice turn."""
+    from config.prompts.prompts_nekopower import SUBAGENT_GRACEFUL_WIND_UP_NOTICE
+    from nekopower.host.task_agents.types import _Session
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    quota_ok = {"value": False}
+
+    async def quota_check(_cid: str) -> bool:
+        return quota_ok["value"]
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_quota_check=quota_check,
+    )
+    failed_ids: list[str] = []
+
+    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        failed_ids.append(cid)
+
+    async def spy_close(_sess: Any) -> None:
+        return None
+
+    host.task_agents._fail = spy_fail
+    host.task_agents._close_session = spy_close
+    try:
+        # 1) Exhausted free session with wind_up_notice_num == -1 is stopped immediately (no notice turn).
+        sess_blocked = _Session(
+            commission_id="comm-wu-blocked",
+            session_id="sess-wu-blocked",
+            free=True,
+            wind_up_notice_num=-1,
+        )
+        host.task_agents._sessions["comm-wu-blocked"] = sess_blocked
+        host.task_agents._held_by["sess-wu-blocked"] = "comm-wu-blocked"
+        host.task_agents._graceful_wind_up["comm-wu-blocked"] = (2, 0)
+
+        verdict_blocked = await host.task_agents._cb_budget("sess-wu-blocked", {})
+        assert verdict_blocked == {"stop": True}
+        assert failed_ids == ["comm-wu-blocked"]
+
+        # 2) Non-exhausted free session preserves the inline wind-up notice flow unchanged.
+        quota_ok["value"] = True
+        host.task_agents._quota_out = False
+        host.task_agents._quota_asked_again_at = 0.0
+        sess_ok = _Session(
+            commission_id="comm-wu-ok",
+            session_id="sess-wu-ok",
+            free=True,
+            wind_up_notice_num=-1,
+        )
+        host.task_agents._sessions["comm-wu-ok"] = sess_ok
+        host.task_agents._held_by["sess-wu-ok"] = "comm-wu-ok"
+        host.task_agents._graceful_wind_up["comm-wu-ok"] = (2, 0)
+
+        verdict_ok = await host.task_agents._cb_budget("sess-wu-ok", {})
+        assert verdict_ok == {"notice": SUBAGENT_GRACEFUL_WIND_UP_NOTICE}
+        assert host.task_agents._graceful_wind_up["comm-wu-ok"] == (1, 0)
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cb_budget_midnight_crossing_quota_check_uses_pre_check_timestamp(tmp_path):
+    """A quota_check started just before local midnight and returning after midnight must not lock out the new day."""
+    from datetime import datetime
+    from nekopower.host.task_agents.types import _Session, _until_tomorrow
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    day1_before_midnight = datetime(2026, 11, 30, 23, 59, 59).timestamp()
+    day2_just_after_midnight = day1_before_midnight + 2.0
+    expected_day2_retry = day1_before_midnight + _until_tomorrow(day1_before_midnight)
+    wrong_day3_retry = day2_just_after_midnight + _until_tomorrow(day2_just_after_midnight)
+    assert wrong_day3_retry - expected_day2_retry >= 86_000.0
+
+    clock_state = {"now": day1_before_midnight}
+    probe_results = [False, True]
+    probe_calls: list[str] = []
+
+    async def crossing_quota_check(cid: str) -> bool:
+        probe_calls.append(cid)
+        result = probe_results.pop(0)
+        # Advance clock across local midnight while the first check is in flight.
+        if len(probe_calls) == 1:
+            clock_state["now"] = day2_just_after_midnight
+        return result
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_quota_check=crossing_quota_check,
+    )
+    host.ledger._clock = lambda: clock_state["now"]
+    try:
+        sess = _Session(
+            commission_id="comm-midnight",
+            session_id="sess-midnight",
+            free=False,
+            fallback_free=True,
+        )
+        host.task_agents._sessions["comm-midnight"] = sess
+        host.task_agents._held_by["sess-midnight"] = "comm-midnight"
+
+        verdict1 = await host.task_agents._cb_budget("sess-midnight", {})
+        assert verdict1 == {"deny_fallback": True}
+        assert host.task_agents._quota_out is True
+        # Lockout deadline must be pinned to Day 2 retry (computed from pre-check timestamp),
+        # NOT Day 3 (~24h later) from the post-midnight timestamp.
+        assert host.task_agents._quota_asked_again_at == pytest.approx(expected_day2_retry)
+        assert host.task_agents._quota_asked_again_at < wrong_day3_retry - 43_200.0
+
+        # Once past the brief Day 2 midnight grace window (still early on Day 2), _cb_budget
+        # re-probes instead of staying locked out for the entire new day.
+        clock_state["now"] = expected_day2_retry + 1.0
+        verdict2 = await host.task_agents._cb_budget("sess-midnight", {})
+        assert verdict2 is None
+        assert probe_calls == ["comm-midnight", "comm-midnight"]
+        assert host.task_agents._quota_out is False
     finally:
         await host.shutdown()

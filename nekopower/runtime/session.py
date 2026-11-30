@@ -642,6 +642,7 @@ class TaskAgentSession(SessionInbox):
             self._model.prepare_fallback = self._prepare_model_fallback
             self._model.allow_fallback = self._allow_model_fallback
         self._summarize_with_fallback = False
+        self._fallback_quota_blocked: bool = False
         self._persisted_managed_context = False
         self._managed_context_recorded = False
         self._managed_context_flushed = False
@@ -1397,15 +1398,22 @@ class TaskAgentSession(SessionInbox):
 
         del reason, status_code
         if not self._allow_model_fallback(fallback):
+            if getattr(self, "_fallback_quota_blocked", False):
+                abort_reason = (
+                    f"fallback model {fallback.model} blocked: "
+                    "free agent daily quota exceeded"
+                )
+            else:
+                abort_reason = (
+                    f"fallback model {fallback.model} blocked: "
+                    "session holds managed content authorized only for the primary model recipient"
+                )
             return FallbackPreparation(
                 messages=(),
                 system=self._system,
                 tools=self._wire_tools,
                 max_tokens=None,
-                abort_reason=(
-                    f"fallback model {fallback.model} blocked: "
-                    "session holds managed content authorized only for the primary model recipient"
-                ),
+                abort_reason=abort_reason,
             )
         from nekopower.runtime.model import is_same_model_target
 
@@ -2287,8 +2295,9 @@ class TaskAgentSession(SessionInbox):
             # and nothing more is said to its session. The request that
             # follows says so itself.
             return False
-        notice = verdict.get("notice")
-        stop = bool(verdict.get("stop"))
+        self._fallback_quota_blocked = bool(isinstance(verdict, dict) and verdict.get("deny_fallback"))
+        notice = verdict.get("notice") if isinstance(verdict, dict) else None
+        stop = bool(verdict.get("stop")) if isinstance(verdict, dict) else False
         if isinstance(notice, str) and notice.strip():
             self._pending_budget_resumed = False
             message = CustomMessage(custom_type="notice:usage", content=notice, display=False)
@@ -3543,13 +3552,16 @@ class TaskAgentSession(SessionInbox):
         )
 
     def _allow_model_fallback(self, fallback: protocol.ModelConfig) -> bool:
-        """Fail closed before switching model recipients when managed content is present.
+        """Fail closed before switching model recipients when blocked by free quota or managed content.
 
         Host ``execution_action`` / ``managed_delivery`` grants bind content
         disclosure to the primary model recipient ``(base_url, model)``. Once
         managed content is in context, switching to a different model recipient
-        without re-authorization is refused.
+        without re-authorization is refused. Free-tier fallback slots are also
+        blocked whenever the host reports daily free agent quota exhaustion.
         """
+        if getattr(self, "_fallback_quota_blocked", False):
+            return False
         from nekopower.runtime.model import is_same_model_target
 
         if is_same_model_target(self.spec.model, fallback):
