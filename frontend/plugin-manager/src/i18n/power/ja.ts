@@ -626,6 +626,8 @@ const messages: PowerMessages = {
       sideAsk: 'ちょっと聞く',
       sideAskHint: 'ツールを使わず会話履歴にも残さず、現在の状況を軽く質問します。',
       sideAnswerLabel: '簡易回答（履歴には保存されません）',
+      sideAskFailed: '簡易質問への回答を取得できませんでした。もう一度お試しください。',
+      sideAskFailedDetail: '簡易質問に失敗しました：{detail}',
     },
     rules: {
       hint: '書くのはあなただけです。使い魔は作業を始めるときに読みます。使い魔もホストも書き換えません。',

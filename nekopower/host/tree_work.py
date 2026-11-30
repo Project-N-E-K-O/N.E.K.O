@@ -2400,13 +2400,38 @@ class TreeWork:
 
     async def trees_view(self, *, project: str | None = None, lanlan_name: str | None = None) -> list[dict[str, Any]]:
         """Return the worktrees on record as a page shows them, the oldest first; each with what its commission and session are called."""
+        rows = await self._ledger.trees(project=project, lanlan_name=lanlan_name, states=_SHOWN_STATES)
+        known_kinds: dict[str, str] = {}
+        unresolved: dict[str, str] = {}
+        for row in rows:
+            handle = self._tree_handles.get(row.id)
+            if handle is not None:
+                known_kinds[row.id] = handle.kind
+            elif row.path:
+                unresolved[row.id] = row.path
+
+        if unresolved:
+            from nekopower.host import _copy_trees
+
+            def _classify() -> dict[str, str]:
+                found: dict[str, str] = {}
+                for tid, raw_path in unresolved.items():
+                    try:
+                        found[tid] = "copy" if _copy_trees.read_copy_meta(Path(raw_path)) is not None else "git"
+                    except OSError:
+                        found[tid] = "git"
+                return found
+
+            known_kinds.update(await asyncio.to_thread(_classify))
+
         shown: list[dict[str, Any]] = []
-        for row in await self._ledger.trees(project=project, lanlan_name=lanlan_name, states=_SHOWN_STATES):
+        for row in rows:
             commission = await self._ledger.get(row.commission_id) if row.commission_id else None
             session = await self._ledger.get_session(row.session_id) if row.session_id else None
             shown.append(
                 {
                     **row.to_json(),
+                    "kind": known_kinds.get(row.id, "git"),
                     "title": commission.title if commission is not None else "",
                     "session_name": session.name if session is not None else "",
                 }

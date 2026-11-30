@@ -626,6 +626,8 @@ const messages: PowerMessages = {
       sideAsk: 'Pregunta rápida',
       sideAskHint: 'Haz una pregunta rápida sin herramientas ni registro en la conversación.',
       sideAnswerLabel: 'Respuesta rápida (no se guarda en el historial)',
+      sideAskFailed: 'No se recibió respuesta para esta consulta rápida. Inténtalo de nuevo.',
+      sideAskFailedDetail: 'La consulta rápida falló: {detail}',
     },
     rules: {
       hint: 'Solo las escribes tú. Los familiares las leen al empezar a trabajar; ni ellos ni el anfitrión las cambian.',

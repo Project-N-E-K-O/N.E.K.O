@@ -38,7 +38,7 @@ from plugin.server.infrastructure.model_slot_resolver import (
     ModelSlotUnavailable,
     resolve_model_slot,
 )
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     fake_model,
@@ -748,3 +748,109 @@ async def test_fallback_browser_retains_unclosed_state_until_close_succeeds() ->
     await session.close()
     assert attempts == 2
     assert session.holds_a_browser is False
+
+
+async def test_fallback_auth_headers_and_provider_close_pending_state(monkeypatch: pytest.MonkeyPatch) -> None:
+    monkeypatch.delenv(browser_fallback.URL_ENV, raising=False)
+    monkeypatch.delenv(browser_fallback.TOKEN_ENV, raising=False)
+    assert browser_fallback.fallback_auth_headers() == {}
+
+    monkeypatch.setenv(browser_fallback.URL_ENV, "http://127.0.0.1:43210")
+    monkeypatch.setenv(browser_fallback.TOKEN_ENV, "tok-cdp-auth")
+    assert browser_fallback.fallback_auth_headers() == {"Authorization": "Bearer tok-cdp-auth"}
+
+    class _StubBrowser:
+        def __init__(self) -> None:
+            self.unclosed = True
+            self.open = True
+
+        def status(self) -> dict[str, Any]:
+            return {"open": self.open, "connected": self.open, "owned": True, "attached": False, "mode": "fallback", "pages": 1 if self.open else 0}
+
+        def no_longer_wanted(self) -> None:
+            pass
+
+        async def aclose(self, *, keep_window: bool = False) -> None:
+            self.open = False
+
+        def holds_a_browser(self) -> bool:
+            return self.unclosed
+
+    stub = _StubBrowser()
+    provider = BuiltinToolProvider(state=lambda _g: (True, ""), browser=stub)  # type: ignore[arg-type]
+    res = await provider.close_visible_browser()
+    assert res["closed"] is False
+    assert res["pending_close"] is True
+    assert res["was_open"] is True
+
+
+async def test_board_and_trees_view_report_copy_kind_for_non_git_copies(tmp_path: Path) -> None:
+    from nekopower.host import _copy_trees
+    from nekopower.host.board import card_of
+
+    host = make_host(tmp_path, None)
+    try:
+        copy_dir = tmp_path / "copy-tree"
+        copy_dir.mkdir(parents=True)
+        meta_dir = copy_dir.parent / _copy_trees.COPY_META_DIR / copy_dir.name
+        meta_dir.mkdir(parents=True)
+        (meta_dir / "meta.json").write_text('{"kind": "copy"}', encoding="utf-8")
+
+        git_dir = tmp_path / "git-tree"
+        git_dir.mkdir(parents=True)
+
+        await host.ledger.add_tree(
+            id="copy-tree",
+            project="Demo",
+            project_dir=str(tmp_path),
+            repo_root=str(tmp_path),
+            path=str(copy_dir),
+            workdir=str(copy_dir),
+            token="tok-copy",
+            state="held",
+        )
+        await host.ledger.add_tree(
+            id="git-tree",
+            project="Demo",
+            project_dir=str(tmp_path),
+            repo_root=str(tmp_path),
+            path=str(git_dir),
+            workdir=str(git_dir),
+            token="tok-git",
+            state="held",
+        )
+
+        listed = await host.worktrees(project="Demo")
+        by_id = {item["id"]: item for item in listed}
+        assert by_id["copy-tree"]["kind"] == "copy"
+        assert by_id["git-tree"]["kind"] == "git"
+
+        # Verify card_of propagates tree_kind cleanly.
+        sess = await host.ledger.create_session(kind="line", lanlan_name="L", project="Demo", workdir=str(tmp_path), runtime="builtin", preset="general")
+        row = await host.ledger.get_tree("copy-tree")
+        card = card_of(sess, None, (), None, None, tree=row, tree_kind="copy")
+        assert card["tree"]["kind"] == "copy"
+    finally:
+        await host.shutdown()
+
+
+async def test_context_breakdown_clamps_compact_buffer_when_used_exceeds_threshold() -> None:
+    from nekopower.runtime.context import ContextManager, ContextPolicy
+
+    async def _noop_summarize(_msgs: Any, _prev: str) -> Any:
+        return "", None
+
+    policy = ContextPolicy(window=10_000, max_output=1_000, threshold_ratio=0.8)
+    cm = ContextManager(
+        policy=policy,
+        spill=lambda _text, _name: "",
+        summarize=_noop_summarize,
+        new_entry_id=lambda: "e1",
+        fixed_tokens=9_000,
+    )
+    # 9000 used exceeds threshold (8000), leaving only 1000 before hard limit (10000).
+    result = await cm.context_breakdown([], system_tokens=9_000, tools_tokens=0, space_brief_tokens=0)
+    assert result["free"] == 0
+    assert result["free_hard"] == 1_000
+    assert result["compact_buffer"] == 1_000
+    assert result["system"] + result["tools"] + result["space_brief"] + result["messages"] + result["compact_buffer"] + result["free"] <= result["hard_limit"]

@@ -51,6 +51,7 @@ from dataclasses import dataclass, field
 from typing import Any
 from urllib.parse import urlsplit
 
+from nekopower.builtin.browser import fallback as browser_fallback
 from nekopower.builtin.browser import launcher
 from nekopower.builtin.browser.cdp import SESSION_GONE_CODE, CdpClosed, CdpConnection, CdpError, CdpTimeout
 from nekopower.builtin.browser.keys import KeyDefinition, UnknownKey, modifier_mask, parse_key, typed_text
@@ -796,10 +797,22 @@ class BrowserSession:
                 if candidate_browser.pipe is not None:
                     connection = await CdpConnection.connect_pipe(candidate_browser.pipe)
                 else:
-                    connection = await CdpConnection.connect(
-                        candidate_browser.endpoint,
-                        open_timeout=ATTACH_CONNECT_TIMEOUT_SECONDS if attach else 10.0,
+                    auth_headers = (
+                        browser_fallback.fallback_auth_headers()
+                        if self._using_fallback
+                        else {}
                     )
+                    if auth_headers:
+                        connection = await CdpConnection.connect(
+                            candidate_browser.endpoint,
+                            open_timeout=ATTACH_CONNECT_TIMEOUT_SECONDS if attach else 10.0,
+                            additional_headers=auth_headers,
+                        )
+                    else:
+                        connection = await CdpConnection.connect(
+                            candidate_browser.endpoint,
+                            open_timeout=ATTACH_CONNECT_TIMEOUT_SECONDS if attach else 10.0,
+                        )
                 browser = candidate_browser
                 break
             except asyncio.CancelledError:

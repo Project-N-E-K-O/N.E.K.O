@@ -36,6 +36,11 @@ const api = vi.hoisted(() => ({
   closeVisibleBrowser: vi.fn(),
   getRoleModels: vi.fn(),
   setRoleModel: vi.fn(),
+  getColonyLayout: vi.fn(),
+  saveColonyLayout: vi.fn(),
+  getBoard: vi.fn(),
+  getWaits: vi.fn(),
+  listAllActivities: vi.fn(),
   consoleErrorCode: vi.fn(() => null),
 }))
 
@@ -44,6 +49,8 @@ vi.mock('@/api/console', () => api)
 import AskBox from './AskBox.vue'
 import BuiltinTab from './BuiltinTab.vue'
 import ColonyFigure from './colony/ColonyFigure.vue'
+import ColonyTerritory from './colony/ColonyTerritory.vue'
+import FamiliarColony from './colony/FamiliarColony.vue'
 import CronTab from './CronTab.vue'
 import RoleModelsTab from './RoleModelsTab.vue'
 import NotesPane from './space/NotesPane.vue'
@@ -280,5 +287,179 @@ describe('NekoPower console gaps UI', () => {
     const note = root.querySelector('[data-testid="tree-note"]')?.textContent ?? ''
     expect(note).toContain('push rejected by remote')
     expect(note).toContain('pending')
+  })
+
+  it('ColonyFigure falls back to general for unknown avatar keys', async () => {
+    const root = mountComp(ColonyFigure, { avatar: 'mystery-role', look: 'idle', leader: false })
+    await flush()
+    expect(root.querySelector('svg.cat-svg')).toBeTruthy()
+    expect(root.querySelector('[data-avatar="general"]')).toBeTruthy()
+  })
+
+  it('UsagePane updates usage without blocking on slow context breakdown and clamps compact buffer', async () => {
+    let resolveContext!: (val: unknown) => void
+    api.getSessionUsage.mockResolvedValue({
+      session: { tokens: 9500, requests: 3, input_tokens: 8000, output_tokens: 1500, context_tokens: 9000 },
+      commission: null,
+      window: { window: 10000, compact_at: 8000 },
+    })
+    api.getSessionContext.mockImplementation(() => new Promise(resolve => { resolveContext = resolve }))
+
+    const root = mountComp(UsagePane, { sessionId: 'sess-decoupled' })
+    await flush()
+    // Usage renders immediately even while context breakdown is still pending.
+    expect(root.textContent).toContain('90%')
+    expect(root.querySelector('[data-testid="context-breakdown"]')).toBeNull()
+
+    // When context resolves with used > threshold, compact_buffer segment is clamped so total <= 100%.
+    resolveContext({
+      context: {
+        system: 5000, tools: 1000, space_brief: 500, messages: 2500,
+        compact_buffer: 2000, free: 0, free_hard: 1000, total_used: 9000,
+        compaction_window: 8000, hard_limit: 10000, estimated: false,
+      },
+    })
+    await flush()
+    const segs = Array.from(root.querySelectorAll('.ctx-seg')) as HTMLElement[]
+    const sumPct = segs.reduce((acc, el) => acc + parseFloat(el.style.width || '0'), 0)
+    expect(sumPct).toBeLessThanOrEqual(100.01)
+  })
+
+  it('FamiliarColony blocks PUT when initial GET fails, merges pre-load edits, flushes on unmount, and retries failed save on online', async () => {
+    const { createMemoryHistory, createRouter } = await import('vue-router')
+    const router = createRouter({
+      history: createMemoryHistory(),
+      routes: [{ path: '/:pathMatch(.*)*', component: { template: '<div />' } }],
+    })
+    await router.push('/')
+    await router.isReady()
+
+    const mountColony = () => {
+      host = document.createElement('div')
+      document.body.appendChild(host)
+      mounted = createApp(FamiliarColony)
+      mounted.use(ElementPlus).use(i18n).use(router).mount(host)
+      return host
+    }
+
+    vi.useFakeTimers()
+    try {
+      const boardFixture = {
+        projects: [{
+          name: 'Demo', description: '', description_by: '', workdir: '/tmp', archived: false, done_today: 0,
+          members: [{
+            id: 's1', name: 'Momo', kind: 'line', preset: 'general', avatar: 'general', label: '', description: '',
+            title: '', title_by: '', duty: '', duty_by: '', summary: '', summary_by: '', doing: '', state: 'idle',
+            leader: false, parent: null, team: null, model: null, model_fallback: null, model_set: null,
+            usage: { requests: 0, tokens: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+            context_tokens: 0, last_active_at: 0, tree: null, commission: null,
+          }],
+        }],
+        loose: [],
+        revision: 'r1',
+      }
+      api.getBoard.mockResolvedValue(boardFixture)
+      api.getWaits.mockResolvedValue({ waits: [] })
+      api.listAllActivities.mockResolvedValue({ entries: [] })
+
+      // 1. Initial GET fails -> local drag must NOT overwrite server with PUT.
+      api.getColonyLayout.mockRejectedValueOnce(new Error('offline'))
+      api.saveColonyLayout.mockResolvedValue({ success: true, positions: {} })
+      const root1 = mountColony()
+      await flush()
+      const fig1 = root1.querySelector('[data-cat="s1"]') as HTMLElement
+      expect(fig1).toBeTruthy()
+      fig1.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      await vi.advanceTimersByTimeAsync(500)
+      await flush()
+      expect(api.saveColonyLayout).not.toHaveBeenCalled()
+      mounted?.unmount()
+      host?.remove()
+      mounted = null
+      host = null
+
+      // 2. Pre-load edit merges with server positions, save failure marks dirty & retries on online, and unmount flushes.
+      let resolveLayout!: (v: unknown) => void
+      api.getColonyLayout.mockImplementationOnce(() => new Promise(resolve => { resolveLayout = resolve }))
+      api.saveColonyLayout
+        .mockRejectedValueOnce({ response: { status: 409, data: { detail: { code: 'layout_not_saved' } } } })
+        .mockResolvedValue({ success: true, positions: {} })
+      const root2 = mountColony()
+      await flush()
+      const fig2 = root2.querySelector('[data-cat="s1"]') as HTMLElement
+      expect(fig2).toBeTruthy()
+      fig2.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+      await flush()
+      // Server returns another member's saved spot alongside s1; pre-load edit on s1 must win while keeping s2.
+      resolveLayout({ positions: { s1: { x: 10, y: 10 }, s2: { x: 80, y: 70 } } })
+      await flush()
+      await vi.advanceTimersByTimeAsync(450)
+      await flush()
+      expect(api.saveColonyLayout).toHaveBeenCalledTimes(1)
+      const firstPayload = api.saveColonyLayout.mock.calls[0][0]
+      expect(firstPayload.s2).toEqual({ x: 80, y: 70 })
+      expect(firstPayload.s1).not.toEqual({ x: 10, y: 10 })
+
+      // Triggering online retries the dirty layout save.
+      window.dispatchEvent(new Event('online'))
+      await vi.advanceTimersByTimeAsync(450)
+      await flush()
+      expect(api.saveColonyLayout).toHaveBeenCalledTimes(2)
+    } finally {
+      vi.useRealTimers()
+    }
+  })
+
+  it('ColonyTerritory merges untouched members host positions even while another member is held', async () => {
+    const territory = {
+      key: 'Demo',
+      name: 'Demo',
+      members: [
+        { id: 'a', name: 'A', avatar: 'general', look: 'idle', leader: false, doing: '', state: 'idle' },
+        { id: 'b', name: 'B', avatar: 'worker', look: 'idle', leader: false, doing: '', state: 'idle' },
+      ],
+    }
+    const emissions: Array<{ spots: Record<string, { x: number; y: number }>; present: string[] }> = []
+    const hostPositions = { value: {} as Record<string, { x: number; y: number }> }
+    host = document.createElement('div')
+    document.body.appendChild(host)
+    const { reactive } = await import('vue')
+    const reactiveHost = reactive(hostPositions)
+    mounted = createApp({
+      components: { ColonyTerritory },
+      setup() {
+        return {
+          territory,
+          hostPositions: reactiveHost,
+          onLayoutChanged: (_k: string, spots: Record<string, { x: number; y: number }>, present: string[]) => {
+            emissions.push({ spots, present })
+          },
+        }
+      },
+      template: '<ColonyTerritory :territory="territory" :host-positions="hostPositions.value" @layout-changed="onLayoutChanged" />',
+    })
+    mounted.use(ElementPlus).use(i18n).mount(host)
+    await flush()
+
+    // Start holding member 'a' (pointerdown), then hostPositions arrives with 'b' saved.
+    const catA = host.querySelector('[data-cat="a"]') as HTMLElement
+    const catB = host.querySelector('[data-cat="b"]') as HTMLElement
+    expect(catA).toBeTruthy()
+    expect(catB).toBeTruthy()
+    const down = new MouseEvent('pointerdown', { bubbles: true, clientX: 50, clientY: 50, button: 0 })
+    Object.defineProperty(down, 'pointerId', { value: 1 })
+    catA.dispatchEvent(down)
+    await flush()
+
+    reactiveHost.value = { a: { x: 0.2, y: 0.2 }, b: { x: 0.75, y: 0.65 } }
+    await flush()
+
+    // Nudge 'a' via keyboard; 'b' must keep its merged host position {0.75, 0.65}.
+    catA.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
+    await flush()
+    expect(emissions.length).toBeGreaterThan(0)
+    const last = emissions[emissions.length - 1]
+    expect(last.spots.b.x).toBeCloseTo(0.75, 2)
+    expect(last.spots.b.y).toBeCloseTo(0.65, 2)
   })
 })

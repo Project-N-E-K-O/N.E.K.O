@@ -16,15 +16,16 @@
 
 When no local Chrome/Edge/Brave/Chromium binary is installed, the Electron
 desktop shell can launch an isolated Electron subprocess with a dedicated
-``--user-data-dir`` and CDP debugging port on ``127.0.0.1`` and expose a
-loopback control endpoint via ``NEKO_ELECTRON_FALLBACK_BROWSER_URL`` and
+``--user-data-dir`` and ``--remote-debugging-pipe``, bridging CDP over an
+authenticated loopback WebSocket endpoint exposed via
+``NEKO_ELECTRON_FALLBACK_BROWSER_URL`` and
 ``NEKO_ELECTRON_FALLBACK_BROWSER_TOKEN``.
 
 Security invariants:
 - Only loopback HTTP origins (``127.0.0.1``, ``localhost``, ``::1``) are
   accepted for the control URL, with no userinfo, query, or fragment.
 - Returned CDP WebSocket URLs are also restricted to loopback ``ws://``
-  endpoints.
+  endpoints and authenticated with the same Bearer token.
 - All HTTP requests disable environment proxies (``trust_env=False``).
 """
 
@@ -100,6 +101,14 @@ def fallback_control_port() -> int | None:
     if cfg is None:
         return None
     return urlsplit(cfg[0]).port
+
+
+def fallback_auth_headers() -> dict[str, str]:
+    """Return Authorization headers for the authenticated fallback CDP WebSocket endpoint, or {}."""
+    cfg = _validated_control_base()
+    if cfg is None:
+        return {}
+    return {"Authorization": f"Bearer {cfg[1]}"}
 
 
 async def ensure_fallback_endpoint() -> str | None:

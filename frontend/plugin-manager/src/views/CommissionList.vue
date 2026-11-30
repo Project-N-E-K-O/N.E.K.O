@@ -307,6 +307,16 @@ async function redirect(item: CommissionRow) {
   const sent = await act('redirect', () => redirectCommission(item.id, text), t('power.space.familiars.redirected'))
   if (sent && draft === mine) sentence.value = ''
 }
+const describeSideAskError: typeof describeConsoleError = (failure, translate, exists) => {
+  const marked = failure as { __ephemeralFailed?: boolean; detail?: string } | null
+  if (marked && marked.__ephemeralFailed) {
+    return marked.detail
+      ? translate('power.space.familiars.sideAskFailedDetail', { detail: marked.detail })
+      : translate('power.space.familiars.sideAskFailed')
+  }
+  return describeConsoleError(failure, translate, exists)
+}
+
 async function askSide(item: CommissionRow) {
   const text = sentence.value.trim()
   if (!text || busy.value) return
@@ -314,8 +324,13 @@ async function askSide(item: CommissionRow) {
   let replyText = ''
   const ok = await act('ephemeral', async () => {
     const res = await askEphemeralCommission(item.id, text)
-    replyText = String(res.answer ?? res.text ?? '').trim()
-  })
+    const errDetail = typeof res.error === 'string' ? res.error.trim() : ''
+    const trimmed = String(res.answer ?? res.text ?? '').trim()
+    if (errDetail || res.cancelled || !trimmed) {
+      throw { __ephemeralFailed: true, detail: errDetail }
+    }
+    replyText = trimmed
+  }, '', describeSideAskError)
   if (ok && replyText) {
     sideAnswer.value = { commissionId: item.id, text: replyText }
     if (draft === mine) sentence.value = ''

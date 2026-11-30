@@ -740,6 +740,7 @@ class CallbacksMixin:
                     try:
                         await self._cb_session_cron(commission.session_id, cron_args, ahead=True)
                     except RuntimeError:
+                        # Not one that is put to the user (refused, or invalid cron request): the call itself is answered with why.
                         pass
         if payload.get("tool") == "web_search":
             commission = await self._ledger.get(session_id)

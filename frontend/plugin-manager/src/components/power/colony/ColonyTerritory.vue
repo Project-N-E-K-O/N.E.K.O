@@ -341,7 +341,10 @@ function cancel(event?: PointerEvent) {
   }
   letGo()
 }
+let deferredHeldHostPos: { id: string; spot: Spot } | null = null
+
 function letGo() {
+  const releasedId = held.value
   if (moved) {
     emit('holding', false)
     // The click that ends a drag comes before this; where none comes, the next one is not taken for it.
@@ -350,6 +353,12 @@ function letGo() {
   held.value = ''
   start = null
   pointer = null
+  if (deferredHeldHostPos && deferredHeldHostPos.id === releasedId && !userEditedIds.has(releasedId)) {
+    placed[releasedId] = deferredHeldHostPos.spot
+    const present = props.territory.members.map(member => member.id)
+    keepSpots(props.territory.key, { ...placed }, present)
+  }
+  deferredHeldHostPos = null
 }
 function clicked(id: string, event: MouseEvent) {
   // The click that ends a drag opens nothing.
@@ -417,16 +426,22 @@ watch(() => props.territory.key, key => {
   applySaved(key)
 }, { immediate: true })
 watch(() => props.hostPositions, host => {
-  if (!host || held.value) return
+  if (!host) return
   const present = props.territory.members.map(member => member.id)
   let changed = false
   for (const [id, spot] of Object.entries(host)) {
-    if (!userEditedIds.has(id) && spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
-      placed[id] = intoTerritory(spot)
-      changed = true
+    if (!spot || !Number.isFinite(spot.x) || !Number.isFinite(spot.y)) continue
+    if (userEditedIds.has(id)) continue
+    const clamped = intoTerritory(spot)
+    if (held.value === id) {
+      // Protect the currently dragged familiar while still merging all untouched members right away.
+      deferredHeldHostPos = { id, spot: clamped }
+      continue
     }
+    placed[id] = clamped
+    changed = true
   }
-  if (changed) keepSpots(props.territory.key, { ...placed }, present)
+  if (changed && !held.value) keepSpots(props.territory.key, { ...placed }, present)
 })
 watch(() => props.tidy, () => {
   for (const member of props.territory.members) userEditedIds.add(member.id)

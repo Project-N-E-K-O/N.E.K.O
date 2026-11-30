@@ -6312,10 +6312,10 @@ class TaskAgentManager(
                 max_output=output_allowance(window, resolved_max_output),
                 threshold_ratio=compact_ratio(window, resolved_compact_at),
             )
-            compact_buffer = max(0, policy.window - policy.threshold)
             used = system_tokens + tools_tokens + messages_tokens
             free_before_compact = max(0, policy.threshold - used)
             free_hard = max(0, policy.window - used)
+            compact_buffer = min(max(0, policy.window - policy.threshold), free_hard)
             return {
                 "system": system_tokens,
                 "tools": tools_tokens,

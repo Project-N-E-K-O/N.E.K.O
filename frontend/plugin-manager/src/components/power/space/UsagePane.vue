@@ -87,12 +87,14 @@ const parts = computed(() => {
   const ctx = breakdown.value
   if (!ctx || !ctx.hard_limit) return []
   const total = Math.max(1, ctx.hard_limit)
+  const used = Math.max(0, ctx.system + ctx.tools + ctx.space_brief + ctx.messages)
+  const clampedBuffer = Math.min(Math.max(0, ctx.compact_buffer), Math.max(0, total - used))
   const raw = [
     { key: 'system', tokens: ctx.system },
     { key: 'tools', tokens: ctx.tools },
     { key: 'space_brief', tokens: ctx.space_brief },
     { key: 'messages', tokens: ctx.messages },
-    { key: 'compact_buffer', tokens: ctx.compact_buffer },
+    { key: 'compact_buffer', tokens: clampedBuffer },
     { key: 'free', tokens: ctx.free },
   ] as const
   return raw.map(item => ({ ...item, pct: Math.max(0, Math.min(100, (item.tokens / total) * 100)) }))
@@ -109,14 +111,14 @@ async function loadContextSafe(sessionId: string) {
 
 async function load() {
   const mine = ++turn
+  // Load context breakdown independently so slow context diagnostics never block usage numbers.
+  void loadContextSafe(props.sessionId).then((ctxRes) => {
+    if (mine === turn) breakdown.value = ctxRes?.context ?? null
+  })
   try {
-    const [answer, ctxRes] = await Promise.all([
-      getSessionUsage(props.sessionId),
-      loadContextSafe(props.sessionId),
-    ])
+    const answer = await getSessionUsage(props.sessionId)
     if (mine !== turn) return
     usage.value = answer
-    breakdown.value = ctxRes?.context ?? null
     error.value = ''
   } catch (failure) {
     if (mine !== turn) return

@@ -633,6 +633,8 @@ const messages = {
       sideAsk: 'Quick ask',
       sideAskHint: 'Ask a fast zero-tool side question without adding to its task transcript.',
       sideAnswerLabel: 'Side answer (not saved to transcript)',
+      sideAskFailed: 'No answer came back for this side question. Please try again.',
+      sideAskFailedDetail: 'Side question failed: {detail}',
     },
     rules: {
       hint: 'Only you write these. Familiars read them when they start; neither they nor the host change them.',

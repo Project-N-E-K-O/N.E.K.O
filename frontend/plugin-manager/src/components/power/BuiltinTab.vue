@@ -285,12 +285,17 @@ async function closeBrowser() {
   browserNote.value = ''
   try {
     const res = await closeVisibleBrowser()
-    error.value = ''
-    browserNote.value = res.detached
-      ? t('power.runtime.builtin.browserDetachedDone')
-      : res.closed
-        ? t('power.runtime.builtin.browserClosedDone')
-        : t('power.runtime.builtin.browserIdle')
+    if (res.pending_close) {
+      error.value = t('power.errors.generic')
+      browserNote.value = ''
+    } else {
+      error.value = ''
+      browserNote.value = res.detached
+        ? t('power.runtime.builtin.browserDetachedDone')
+        : res.closed
+          ? t('power.runtime.builtin.browserClosedDone')
+          : t('power.runtime.builtin.browserIdle')
+    }
     browser.value = await getBrowser()
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)

@@ -496,9 +496,11 @@ class BuiltinToolProvider:
         attached = bool(before.get("attached"))
         self.browser_no_longer_wanted(track=BUILTIN_GROUP_BROWSER)
         await self.close_browser(keep_window=False, track=BUILTIN_GROUP_BROWSER)
+        still_unclosed = self.browser_unclosed(track=BUILTIN_GROUP_BROWSER)
         return {
-            "closed": bool(was_open and not attached),
-            "detached": bool(was_open and attached),
+            "closed": bool(was_open and not attached and not still_unclosed),
+            "detached": bool(was_open and attached and not still_unclosed),
+            "pending_close": still_unclosed,
             "was_open": was_open,
             "status": self.browser_status(),
         }

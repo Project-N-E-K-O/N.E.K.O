@@ -230,7 +230,7 @@ export const setDeviceSwitch = (key: ConsoleSwitch, value: boolean) =>
 export const getBrowser = () => get<BrowserView>('/console/browser')
 export const setBrowser = (settings: Partial<BrowserSettings>) => send<BrowserView>('post', '/console/browser', settings)
 export const closeVisibleBrowser = () =>
-  send<{ success: boolean; closed: boolean; detached: boolean; status?: BrowserStatus }>('post', '/console/browser/close')
+  send<{ success: boolean; closed: boolean; detached: boolean; pending_close?: boolean; status?: BrowserStatus }>('post', '/console/browser/close')
 
 // -- the familiars at a glance --------------------------------------------------
 
@@ -334,8 +334,8 @@ export interface BoardTree {
   path: string
   /** The project's directory within it. */
   workdir: string
-  /** `worktree` for git worktrees, `copy` for non-git isolated directory copies. */
-  kind?: 'worktree' | 'copy' | (string & {})
+  /** `git` for git worktrees, `copy` for non-git isolated directory copies. */
+  kind?: 'git' | 'worktree' | 'copy' | (string & {})
   state: TreeState
   /** How many times what clashed went back to the familiar to merge. */
   rounds: number
@@ -622,6 +622,9 @@ export interface EphemeralAnswer {
   answer?: string
   text?: string
   model?: string
+  needs_disk?: boolean
+  cancelled?: boolean
+  error?: string | null
 }
 const EPHEMERAL_TIMEOUT_MS = 72_000
 const LAND_TIMEOUT_MS = 95_000

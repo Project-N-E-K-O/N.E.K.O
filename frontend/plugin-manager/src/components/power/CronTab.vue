@@ -89,8 +89,11 @@
       v-model="editing"
       :title="t(form.id ? 'power.cron.editTitle' : 'power.cron.createTitle')"
       width="560px"
+      :close-on-click-modal="busy !== 'save'"
+      :close-on-press-escape="busy !== 'save'"
+      :show-close="busy !== 'save'"
     >
-      <el-form label-position="top" @submit.prevent>
+      <el-form label-position="top" :disabled="busy === 'save'" @submit.prevent>
         <el-form-item :label="t('power.cron.name')">
           <el-input v-model="form.name" maxlength="120" data-testid="cron-form-name" />
         </el-form-item>
@@ -110,6 +113,7 @@
               type="button"
               class="preset-chip"
               :class="{ active: form.schedule.trim() === preset.expr }"
+              :disabled="busy === 'save'"
               @click="form.schedule = preset.expr"
             >
               {{ t(`power.cron.presets.${preset.key}`) }}
@@ -236,23 +240,30 @@ function formatTime(epoch: number | null | undefined): string {
   }
 }
 
+let loadGeneration = 0
+
 async function load() {
+  const gen = ++loadGeneration
   loading.value = true
   try {
     const [jobRes, projRes] = await Promise.all([
       listCronJobs(),
       listProjects().catch(() => ({ projects: [] })),
     ])
+    if (gen !== loadGeneration) return
     jobs.value = jobRes.jobs ?? []
     projects.value = (projRes.projects ?? [])
       .filter(p => p.status !== 'archived')
       .map(p => p.name)
     error.value = ''
   } catch (failure) {
+    if (gen !== loadGeneration) return
     error.value = describeConsoleError(failure, t, te)
   } finally {
-    loaded.value = true
-    loading.value = false
+    if (gen === loadGeneration) {
+      loaded.value = true
+      loading.value = false
+    }
   }
 }
 

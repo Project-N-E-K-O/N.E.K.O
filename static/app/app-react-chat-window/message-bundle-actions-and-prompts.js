@@ -2547,6 +2547,10 @@
         // session_id 是 uuid 实际撞概率几乎 0，对偶清理更干净）。codex P2 指出。
         I.state.choicePrompt = null;
         I.state._launchedMiniGameSessionIds = Object.create(null);
+        // 角色切换或清空聊天后允许再次按角色从 sessionStorage 恢复 Web 端已终态的使魔询问卡片。
+        Object.keys(restoredWebAskChars).forEach(function (key) {
+            delete restoredWebAskChars[key];
+        });
         I.renderWindow();
     }
 

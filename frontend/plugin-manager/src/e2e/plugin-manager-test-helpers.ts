@@ -176,6 +176,9 @@ export async function stubCorePluginManagerApis(page: Page) {
   await page.route('**/console/board*', (route) =>
     route.fulfill({ json: { success: true, revision: 'e2e', projects: [], loose: [] } })
   )
+  await page.route('**/console/colony/layout*', (route) =>
+    route.fulfill({ json: { success: true, positions: {} } })
+  )
   // What happened among them: nothing yet.
   await page.route('**/console/timeline*', (route) =>
     route.fulfill({ json: { success: true, entries: [], next: 'e0.m0', more: false, latest: 'e0.m0' } })

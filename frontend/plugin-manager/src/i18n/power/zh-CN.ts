@@ -626,6 +626,8 @@ const messages: PowerMessages = {
       sideAsk: '侧问一句',
       sideAskHint: '不调用工具、不写入对话记录，快速问一句当前进展。',
       sideAnswerLabel: '侧问回复（不记入对话记录）',
+      sideAskFailed: '这次侧问没有拿到回复，请稍后再试。',
+      sideAskFailedDetail: '侧问未成功：{detail}',
     },
     rules: {
       hint: '只有你写。使魔开工时会读；使魔和宿主都不改它。',

@@ -529,6 +529,16 @@ async function redirect() {
   }
 }
 
+const describeSideAskError: typeof describeConsoleError = (failure, translate, exists) => {
+  const marked = failure as { __ephemeralFailed?: boolean; detail?: string } | null
+  if (marked && marked.__ephemeralFailed) {
+    return marked.detail
+      ? translate('power.space.familiars.sideAskFailedDetail', { detail: marked.detail })
+      : translate('power.space.familiars.sideAskFailed')
+  }
+  return describeConsoleError(failure, translate, exists)
+}
+
 async function askSide() {
   const commission = selected.value?.commission
   const text = sentence.value.trim()
@@ -537,8 +547,13 @@ async function askSide() {
   let replyText = ''
   const ok = await act('ephemeral', async () => {
     const res = await askEphemeralCommission(commission.id, text)
-    replyText = String(res.answer ?? res.text ?? '').trim()
-  })
+    const errDetail = typeof res.error === 'string' ? res.error.trim() : ''
+    const trimmed = String(res.answer ?? res.text ?? '').trim()
+    if (errDetail || res.cancelled || !trimmed) {
+      throw { __ephemeralFailed: true, detail: errDetail }
+    }
+    replyText = trimmed
+  }, '', describeSideAskError)
   if (ok && replyText) {
     sideAnswer.value = { commissionId: commission.id, text: replyText }
     if (sentenceVersion === mine) sentence.value = ''

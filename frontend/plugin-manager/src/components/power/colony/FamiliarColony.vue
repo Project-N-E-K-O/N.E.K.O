@@ -364,11 +364,13 @@ async function part() {
   await load()
 }
 
+let mounted = true
 const hostLayoutLoaded = ref(false)
+const hostLayoutDirty = ref(false)
 // Tracks user edits (Spot = moved, null = cleared by tidy) made before initial GET resolves.
 const pendingHostEdits = new Map<string, Spot | null>()
 
-function flushHostLayoutSave() {
+function flushHostLayoutSave(options: { silent?: boolean } = {}) {
   if (layoutSaveTimer) {
     clearTimeout(layoutSaveTimer)
     layoutSaveTimer = null
@@ -380,7 +382,12 @@ function flushHostLayoutSave() {
     for (const [id, spot] of Object.entries(hostPositions.value)) {
       payload[id] = { x: Math.round(spot.x * 10000) / 100, y: Math.round(spot.y * 10000) / 100 }
     }
-    void saveColonyLayout(payload).catch(() => {})
+    hostLayoutDirty.value = false
+    void saveColonyLayout(payload).catch((failure) => {
+      if (!mounted) return
+      hostLayoutDirty.value = true
+      if (!options.silent) actionError.value = describe(failure)
+    })
   } catch {
     // Ignore when layout API is unavailable.
   }
@@ -393,10 +400,17 @@ function scheduleHostLayoutSave() {
   } catch {
     return
   }
+  hostLayoutDirty.value = true
   if (layoutSaveTimer) clearTimeout(layoutSaveTimer)
   layoutSaveTimer = setTimeout(() => {
     flushHostLayoutSave()
   }, 400)
+}
+
+function onOnline() {
+  if (hostLayoutLoaded.value && hostLayoutDirty.value) {
+    scheduleHostLayoutSave()
+  }
 }
 
 async function loadHostLayout() {
@@ -443,12 +457,21 @@ function onLayoutChanged(_territory: string, spots: Record<string, Spot>, presen
 }
 
 onMounted(() => {
-  ticking = setInterval(() => { clock.value = Date.now() / 1000 }, 5000)
+  mounted = true
+  ticking = setInterval(() => {
+    clock.value = Date.now() / 1000
+    if (hostLayoutLoaded.value && hostLayoutDirty.value && !layoutSaveTimer) {
+      flushHostLayoutSave({ silent: true })
+    }
+  }, 5000)
+  window.addEventListener('online', onOnline)
   void loadHostLayout()
 })
 onBeforeUnmount(() => {
+  mounted = false
+  window.removeEventListener('online', onOnline)
   if (ticking) clearInterval(ticking)
-  if (layoutSaveTimer) flushHostLayoutSave()
+  if (layoutSaveTimer || hostLayoutDirty.value) flushHostLayoutSave({ silent: true })
   stopPlaying()
 })
 defineExpose({ load })

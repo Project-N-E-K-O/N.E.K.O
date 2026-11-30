@@ -626,6 +626,8 @@ const messages: PowerMessages = {
       sideAsk: '짧게 묻기',
       sideAskHint: '도구를 쓰지 않고 대화 기록에도 남기지 않으며 진행 상황을 빠르게 묻습니다.',
       sideAnswerLabel: '간단 답변 (기록에 저장되지 않음)',
+      sideAskFailed: '간단 질문에 대한 답변을 받지 못했습니다. 다시 시도해 주세요.',
+      sideAskFailedDetail: '간단 질문 실패: {detail}',
     },
     rules: {
       hint: '직접 작성하는 내용이에요. 사역마는 일을 시작할 때 읽으며, 사역마도 호스트도 고치지 않아요.',
