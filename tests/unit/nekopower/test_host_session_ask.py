@@ -32,7 +32,7 @@ import pytest
 from config.prompts import prompts_nekopower_sessions as words
 from nekopower.host import call_audit
 from nekopower.host.task_agents import ForkRefused
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, usage
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, more, say, usage
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     fake_model,
@@ -98,7 +98,7 @@ async def _dispatch(host: Any, text: str) -> Any:
 
 
 def _rests(note: str = "look at the upload again") -> list[Any]:
-    return [call("schedule_wake", {"delay_seconds": 3600, "note": note}), finish("tool_calls")]
+    return [more("schedule_wake", {"delay_seconds": 3600, "note": note}), finish("tool_calls")]
 
 
 def _photos() -> ScriptedLLM:
@@ -130,7 +130,7 @@ async def test_a_session_is_asked_a_question_that_a_copy_of_it_answers_and_it_is
         PHOTOS: _photos(),
         BUILD: ScriptedLLM(
             [
-                [call("ask_session", {"session": "photos", "question": QUESTION}), finish("tool_calls")],
+                [more("ask_session", {"session": "photos", "question": QUESTION}), finish("tool_calls")],
                 [say("Asked; waiting for the answer."), finish()],
                 [call("report", {"status": "ready", "summary": "the folders are 2019 to 2021"}), finish("tool_calls")],
             ]
@@ -220,8 +220,8 @@ async def test_the_copy_that_answers_has_nothing_that_writes_or_reaches_other_se
             [
                 [
                     call("write", {"file_path": "notes.txt", "content": "x"}, "call-w"),
-                    call("message_session", {"to": "photos", "message": "hi"}, "call-m", index=1),
-                    call("ask_session", {"session": "photos", "question": "again?"}, "call-a", index=2),
+                    more("message_session", {"to": "photos", "message": "hi"}, "call-m", index=1),
+                    more("ask_session", {"session": "photos", "question": "again?"}, "call-a", index=2),
                     finish("tool_calls"),
                 ],
                 [say("I can only read."), finish()],
@@ -230,7 +230,7 @@ async def test_the_copy_that_answers_has_nothing_that_writes_or_reaches_other_se
         PHOTOS: _photos(),
         BUILD: ScriptedLLM(
             [
-                [call("ask_session", {"session": "photos", "question": QUESTION}), finish("tool_calls")],
+                [more("ask_session", {"session": "photos", "question": QUESTION}), finish("tool_calls")],
                 [say("Waiting."), finish()],
                 [call("report", {"status": "ready", "summary": "asked"}), finish("tool_calls")],
             ]
@@ -253,6 +253,8 @@ async def test_the_copy_that_answers_has_nothing_that_writes_or_reaches_other_se
     [child] = await host.ledger.select(parent_id=asker)
     [spec] = [item for item in specs if item.session_id == child.session_id]
     assert {"write", "edit", "subagent", "message_session", "schedule_wake", "ask_session"} <= set(spec.disabled_tools)
+    # Nor what changes who works on a project. What finds and reads other sessions it keeps.
+    assert "staff" in spec.disabled_tools and "more_tools" not in spec.disabled_tools
     assert spec.limits.max_turns == 8 and spec.top_level is False
     # Every other session is opened as before.
     assert all(item.limits.max_turns is None for item in specs if item.session_id != child.session_id)
@@ -271,7 +273,7 @@ async def test_a_copy_that_uses_up_its_requests_ends_and_the_asker_is_told(hosts
         PHOTOS: _photos(),
         BUILD: ScriptedLLM(
             [
-                [call("ask_session", {"session": "photos", "question": QUESTION}), finish("tool_calls")],
+                [more("ask_session", {"session": "photos", "question": QUESTION}), finish("tool_calls")],
                 [say("Waiting."), finish()],
                 [call("report", {"status": "blocked", "summary": "no answer"}), finish("tool_calls")],
             ]

@@ -1704,7 +1704,8 @@ async def test_silent_wake_timer_turn_after_schedule_wake_is_not_nudged(tmp_path
 
     llm = ScriptedLLM(
         [
-            [call("schedule_wake", {"minutes": 10, "note": "check again"}, "w1"), finish("tool_calls")],
+            # (The wake is set through ``more_tools``, as every tool that is needed only now and then.)
+            [call("more_tools", {"tool": "schedule_wake", "arguments": {"delay_seconds": 600, "note": "check again"}}, "w1"), finish("tool_calls")],
             [think("Nothing changed; wake is set, end silently."), finish("stop")],
             [say("SHOULD NOT BE NUDGED"), finish()],
         ]
@@ -1712,14 +1713,16 @@ async def test_silent_wake_timer_turn_after_schedule_wake_is_not_nudged(tmp_path
     session, events = await open_session(make_spec(tmp_path), llm)
     try:
         wake_tool = AgentTool(
-            name="schedule_wake",
-            label="schedule_wake",
+            name="more_tools",
+            label="more_tools",
             description="schedule next wake",
             parameters={"type": "object"},
             execute_fn=fake_wake,
         )
-        session._tools.append(wake_tool)
-        session.harness._config.tools.append(wake_tool)
+        # In place of the session's own, which reaches no wake without a host that sets one.
+        for held in (session._tools, session.harness._config.tools):
+            held[:] = [tool for tool in held if tool.name != "more_tools"]
+            held.append(wake_tool)
         mark = len(events.events)
         notice = sess_words.WAKE_TIMER_NOTICE.format(set_at="10:00", nonce="abc123")
         session.prompt(notice, human=False)

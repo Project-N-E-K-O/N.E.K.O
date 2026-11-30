@@ -36,6 +36,7 @@ is not written at all when the change is refused.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from nekopower.host.ledger import Commission, Ledger, Transition
@@ -146,13 +147,12 @@ def _wording(question: dict[str, Any]) -> str:
         # question says what a plugin may do, around the whole command.
         if adds_plugin(str(detail.get("command") or "")):
             return "dsh_plugin_add"
-    if category == "open_session":
-        # A team of several, or one that changes files in a git worktree of its own:
-        # said as that, with what becomes of what they change.
-        if detail.get("members"):
-            return "open_session_team"
-        if detail.get("tree"):
-            return "open_session_tree"
+    if category == "staffing":
+        # A change to who works on a project, by what is to be changed (``permissions.STAFFING``).
+        return f"staffing_{detail.get('action')}"
+    if category == "open_session" and detail.get("members"):
+        # A team of several: said as that.
+        return "open_session_team"
     return category
 
 
@@ -176,7 +176,13 @@ def permission_kind(question: dict[str, Any]) -> str:
         return "call a plugin" if wording == "plugin_entry" else "use a tool"
     detail = question.get("detail") if isinstance(question.get("detail"), dict) else {}
     amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
-    words = categories[wording].format(detail="", **amounts)
+    # (Whom it names is what a task agent wrote, or goes by a name it chose: left out as well.
+    # Which preset is the host's own word.)
+    from config.prompts.prompts_nekopower_brain import ROLE_NAMES
+
+    preset = str(detail.get("preset") or "")
+    names = {"by": "a task agent", "member": "a member", "into": "another", "role": ROLE_NAMES["en"].get(preset, "task agent")}
+    words = categories[wording].format(detail="", **amounts, **names)
     # No gap, empty brackets or bare colon where it stood.
     words = re.sub(r"\s*\(\s*\)", "", words)
     words = re.sub(r"\s+([,;:])", r"\1", words)
@@ -214,7 +220,14 @@ def _permission_subject_cut(question: dict[str, Any], lang: str, max_tokens: int
     # What a question about usage states: how much was used, and how much more is asked for.
     # (And how many a team has that is asked about.)
     amounts = {name: str(detail.get(name) or "") for name in ("used", "more", "count")}
-    action = categories.get(category, categories["other"]).format(detail=specific, **amounts).strip()
+    # Whom a question about task agents names: the one that asks, the ones it is about, and
+    # what the user calls the preset one is to have (its key, for a template of the user's).
+    from config.prompts.prompts_nekopower_brain import ROLE_NAMES
+
+    preset = str(detail.get("preset") or "")
+    names = {name: " ".join(str(detail.get(name) or "").split()) for name in ("by", "member", "into")}
+    names["role"] = _loc(ROLE_NAMES, lang).get(preset, preset)
+    action = categories.get(category, categories["other"]).format(detail=specific, **amounts, **names).strip()
     if detail.get("content_to"):
         recipient = str(detail["content_to"])
         if count_tokens(recipient) > max_tokens // 2:
@@ -334,6 +347,51 @@ def render_question(title: str, question: dict[str, Any], lang: str) -> str:
     return truncate_to_tokens(text, QUESTION_TEXT_MAX_TOKENS)
 
 
+def level_up_line(reached: dict[str, Any], lang: str) -> str:
+    """Return the sentence that tells her a task agent reached a level: who, as the user calls it, and which."""
+    from config.prompts._locale import normalize_prompt_locale
+    from config.prompts.prompts_nekopower_brain import LEVEL_UP_TEXT, ROLE_NAMES
+    from config.prompts.prompts_sys import _loc
+    from nekopower.host.decision import quote_data
+
+    lang = normalize_prompt_locale(lang)
+    preset = str(reached.get("preset") or "")
+    who = _loc(ROLE_NAMES, lang).get(preset, preset or "familiar")
+    if reached.get("title"):
+        # Quoted as the rest of what the host did not write: nothing in a title ends the sentence.
+        who = f"{who} {quote_data(str(reached['title']))}"
+    return _loc(LEVEL_UP_TEXT, lang).format(who=who, level=int(reached["level"]))
+
+
+def with_level_up(kind: str, payload: dict[str, Any], reached: dict[str, Any]) -> dict[str, Any]:
+    """Return the report of a commission that was done with one more sentence: its task agent reached a level.
+
+    Of a ``task_result`` only, and from level ``growth.TOLD_FROM`` on
+    (the level every task agent reaches with its first commission is
+    put on record and shown, and not said). At the end of what she is
+    handed (``summary``, and ``detail`` where it has one), which stay
+    within the limit they had: the result gives way, not the sentence.
+    What a page shows of the result (``text``) is left as it is; pages
+    show the level with the task. Runs on the ledger's thread
+    (``Ledger.transition``).
+    """
+    from nekopower.host.growth import TOLD_FROM
+
+    if kind != KIND_TASK_RESULT or int(reached["level"]) < TOLD_FROM:
+        return payload
+    from config import TASK_LARGE_DETAIL_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    line = level_up_line(reached, str(reached.get("lang") or "en"))
+    room = count_tokens(line) + 1
+    told = dict(payload)
+    for name, limit in (("summary", TASK_SUMMARY_MAX_TOKENS), ("detail", TASK_LARGE_DETAIL_MAX_TOKENS)):
+        said = str(told.get(name) or "")
+        if said:
+            told[name] = truncate_to_tokens(said, max(limit - room, 0)) + "\n" + line
+    return told
+
+
 class Reporter:
     """Stores reports in the outbox and nudges the sender."""
 
@@ -364,6 +422,8 @@ class Reporter:
         result_kind: str = "task_result",
         expires_in_s: float | None = None,
         visibility: list[str] | None = None,
+        media_artifacts: list[dict[str, Any]] | None = None,
+        output_hint: str = "",
     ) -> tuple[str, dict[str, Any]] | None:
         """Build the ``(kind, payload)`` row that reports how a commission ended.
 
@@ -401,6 +461,11 @@ class Reporter:
         }
         if visibility is not None:
             payload["visibility"] = list(visibility)
+        if media_artifacts:
+            payload["media_artifacts"] = list(media_artifacts)
+            payload["report_id"] = uuid.uuid4().hex
+            if output_hint:
+                payload["output_hint"] = str(output_hint)
         return KIND_TASK_RESULT, payload
 
     async def task_result(
@@ -420,6 +485,8 @@ class Reporter:
         result_kind: str = "task_result",
         expires_in_s: float | None = None,
         visibility: list[str] | None = None,
+        media_artifacts: list[dict[str, Any]] | None = None,
+        output_hint: str = "",
     ) -> int | None:
         """Report how a commission ended. Nothing is stored for a silent one.
 
@@ -441,6 +508,8 @@ class Reporter:
             result_kind=result_kind,
             expires_in_s=expires_in_s,
             visibility=visibility,
+            media_artifacts=media_artifacts,
+            output_hint=output_hint,
         )
         if report is None:
             return None
@@ -461,10 +530,12 @@ class Reporter:
         Same as ``Ledger.transition`` otherwise. ``report`` is what
         ``task_result_report`` built, or None to report nothing. When the
         change is refused nothing is stored, and the sender is nudged only
-        when a row was stored.
+        when a row was stored. Where the change brought the commission's
+        task agent to a level, the report says so (``with_level_up``).
         """
         moved = await self._ledger.transition(
-            commission_id, status, reason=reason, outbox=[report] if report is not None else (), **values
+            commission_id, status, reason=reason, outbox=[report] if report is not None else (),
+            leveled=with_level_up, **values
         )
         if moved.outbox_ids and self._sender is not None:
             self._sender.kick()

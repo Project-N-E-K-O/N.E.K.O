@@ -1020,3 +1020,65 @@ def test_safe_rotating_file_handler_rollover_rejects_non_regular_backup_before_m
         assert "post-rollover" in app_log.read_text(encoding="utf-8")
     finally:
         handler.close()
+
+
+@pytest.mark.unit
+@pytest.mark.parametrize("stream_name", ["stdout", "stderr"])
+def test_console_stream_handler_rebinds_when_captured_stream_is_closed(monkeypatch, stream_name):
+    """Console handler must rebind to the live standard stream after a captured stream closes."""
+    import io
+    import logging
+    import sys
+    from utils.logger_config import create_console_stream_handler
+
+    captured_stream = io.StringIO()
+    live_stream = io.StringIO()
+    handle_error_sink = io.StringIO()
+    monkeypatch.setattr(sys, stream_name, captured_stream)
+    if stream_name == "stdout":
+        monkeypatch.setattr(sys, "stderr", handle_error_sink)
+
+    handler = create_console_stream_handler(stream_name)
+    try:
+        handler.handle(logging.LogRecord("t", logging.INFO, __file__, 1, "before-close", (), None))
+        assert "before-close" in captured_stream.getvalue()
+
+        # While the original stream stays open, swapping sys.<stream_name> must not hijack it.
+        monkeypatch.setattr(sys, stream_name, live_stream)
+        handler.handle(logging.LogRecord("t", logging.INFO, __file__, 1, "while-still-open", (), None))
+        assert "while-still-open" in captured_stream.getvalue()
+        assert live_stream.getvalue() == ""
+
+        # Once the captured stream closes (like pytest capsys teardown), logging must rebind
+        # cleanly without triggering Handler.handleError() tracebacks.
+        captured_stream.close()
+        handler.handle(logging.LogRecord("t", logging.INFO, __file__, 1, "after-close", (), None))
+        assert "after-close" in live_stream.getvalue()
+        if stream_name == "stdout":
+            assert handle_error_sink.getvalue() == ""
+        else:
+            assert "Logging error" not in live_stream.getvalue()
+    finally:
+        handler.close()
+
+
+@pytest.mark.unit
+def test_console_stream_handler_is_silent_when_no_open_std_stream_exists(monkeypatch):
+    """Console handler must not raise or log errors when stdout and __stdout__ are unavailable."""
+    import io
+    import logging
+    import sys
+    from utils.logger_config import create_console_stream_handler
+
+    err_sink = io.StringIO()
+    monkeypatch.setattr(sys, "stdout", None)
+    monkeypatch.setattr(sys, "__stdout__", None)
+    monkeypatch.setattr(sys, "stderr", err_sink)
+
+    handler = create_console_stream_handler("stdout")
+    try:
+        handler.handle(logging.LogRecord("t", logging.INFO, __file__, 1, "no-console", (), None))
+        handler.flush()
+        assert err_sink.getvalue() == ""
+    finally:
+        handler.close()

@@ -960,6 +960,21 @@ class CronScheduler:
         """Return whether the scheduler is currently inside a post-sleep settling buffer."""
         return self._observe_clocks()[2] > 0.0
 
+    def notify_system_resume(self, *, buffer_seconds: float | None = None) -> float:
+        """Explicitly activate the post-resume settling buffer (e.g. from OS powerMonitor resume)."""
+        buf = self._resume_buffer_duration() if buffer_seconds is None else max(0.0, float(buffer_seconds))
+        with self._clock_lock:
+            wall_now = float(self._clock())
+            mono_now = float(self._mono())
+            self._last_wall = wall_now
+            self._last_mono = mono_now
+            self._sleep_jumps_detected += 1
+            self._resume_not_before = max(self._resume_not_before, mono_now + buf)
+            remaining = max(0.0, self._resume_not_before - mono_now)
+        if not self._closed and self._task is not None and not self._task.done():
+            self._wake.set()
+        return remaining
+
     async def tick(self) -> float | None:
         """Run one scheduling pass. Returns seconds until next check, or None when idle."""
         async with self._tick_lock:

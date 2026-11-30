@@ -54,6 +54,7 @@ from nekopower.host.worktrees import (
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
+    allow_leaders,
     fake_model,
     make_host,
     scripted_runtime,
@@ -232,6 +233,8 @@ def _host(hosts: list[Any], tmp_path: Path, pick: Any, **kwargs: Any) -> tuple[A
         return False
 
     host.task_agents.families._probe = nowhere
+    # (Asked of the user first, who says yes here: no rule makes a leader by itself.)
+    allow_leaders(host)
     hosts.append(host)
     return host, trees
 
@@ -617,7 +620,11 @@ async def test_a_commission_whose_worktree_is_gone_when_it_is_taken_up_again_get
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tool", [("glob", {"pattern": "*.html"}), ("list_agents", {})], ids=["a file tool", "a tool nobody rules on"])
+@pytest.mark.parametrize(
+    "tool",
+    [("glob", {"pattern": "*.html"}), ("more_tools", {"tool": "list_agents", "arguments": {}})],
+    ids=["a file tool", "a tool nobody rules on"],
+)
 async def test_a_landing_waits_until_whoever_works_in_the_directory_is_between_two_steps(hosts, tmp_path, tool):
     host, trees, workdir, one, two, members = await _two_members(
         hosts, tmp_path,
@@ -1348,8 +1355,8 @@ async def test_a_member_that_only_reads_gets_no_worktree_beside_another(hosts, t
     done = await wait_status(host, two.commission_id, "done")
 
     scout = await host.ledger.get_session(done.session_id)
-    # (Made as one that only reads, and on record as that.)
-    assert (scout.preset, scout.seat) == ("scout", "reads") and trees.made == [] and done.workdir == str(workdir)
+    # (Made as one that only reads: in the project's directory, where it is nobody to wait for.)
+    assert (scout.preset, scout.seat) == ("scout", "") and trees.made == [] and done.workdir == str(workdir)
     assert await _events(host, two.commission_id, "tree_not_made") == []
 
 
@@ -1709,21 +1716,53 @@ def _slow_to_stop(hold: asyncio.Event, gone: asyncio.Event | None = None) -> Any
     return stubborn
 
 
+def _stops_without_waiting(host: Any) -> None:
+    """Have the session of a task agent another one started closed without waiting until its run is over.
+
+    As with a runtime that answers a close at once and ends the run in its own time (dsh's does):
+    whoever stopped the task agent goes on while it is still on its way out. (The in-process
+    runtime of these tests answers a close once the run is over.)
+    """
+    close = host.task_agents._close_session
+    closing: list[asyncio.Future[Any]] = []
+
+    async def close_session(session: Any) -> None:
+        commission = await host.ledger.get(session.commission_id)
+        if commission is None or commission.parent_id is None:
+            await close(session)
+        else:
+            closing.append(asyncio.ensure_future(close(session)))
+
+    host.task_agents._close_session = close_session
+
+
 async def test_a_task_agent_a_member_started_in_its_worktree_is_stopped_before_what_they_changed_is_merged(hosts, tmp_path):
-    hold = asyncio.Event()
-    helper = ScriptedLLM([[_slow_to_stop(hold), *_write("styles.css", "half")]])
+    hold, gone = asyncio.Event(), asyncio.Event()
+    # Its run is over once ``gone`` is set, not after a time: it is still on its way out when
+    # the one that stopped it says it is done, however long that one takes to say so.
+    helper = ScriptedLLM([[_slow_to_stop(hold, gone), *_write("styles.css", "half")]])
+    still_at_it: list[bool] = []
 
     async def until_it_works() -> None:
         await wait_until(lambda: len(helper.requests) >= 1, what="the task agent it started being at work")
+
+    async def as_it_says_it_is_done() -> None:
+        (child,) = await host.ledger.select(parent_id=two.commission_id)
+        still_at_it.append(host.task_agents._at_it(child.id))
+        gone.set()
 
     host, trees, workdir, one, two, members = await _two_members(
         hosts, tmp_path,
         second=[
             [call("subagent", {"description": "styles", "prompt": "Tidy the stylesheet. PART-STYLES"}), finish("tool_calls")],
-            [until_it_works, *_report("links repaired")],
+            # It stops the one it started, which is at work, and says then that it is done. (Said with
+            # that one at work, it would be refused.) That one's run is over a while after it was stopped.
+            [until_it_works, call("more_tools", {"tool": "interrupt_agent", "arguments": {"agent": "agent-1"}}), finish("tool_calls")],
+            [as_it_says_it_is_done, *_report("links repaired")],
         ],
         **{"PART-STYLES": helper},
     )
+    _stops_without_waiting(host)
     seen: dict[str, Any] = {}
     merge_back = trees.merge_back
 
@@ -1736,8 +1775,8 @@ async def test_a_task_agent_a_member_started_in_its_worktree_is_stopped_before_w
     trees.merge_back = merging
     host.release.set()
     await wait_status(host, two.commission_id, "done")
-    # Stopped as the commission said it is done, and out of the worktree before that was read.
-    assert seen == {"status": "cancelled", "at_it": False}
+    # Stopped, and still on its way out as the commission said it is done: out of the worktree before that was read.
+    assert still_at_it == [True] and seen == {"status": "cancelled", "at_it": False}
     hold.set()
 
 
@@ -2373,10 +2412,13 @@ async def test_what_a_member_changed_is_not_merged_while_a_task_agent_it_started
         second=[
             [call("subagent", {"description": "styles", "prompt": "Tidy the stylesheet. PART-STYLES"}), finish("tool_calls")],
             _write("links.txt", "repaired"),
-            [until_it_works, *_report("links repaired")],
+            # It stops the one it started and says then that it is done; that one's run is not over by then.
+            [until_it_works, call("more_tools", {"tool": "interrupt_agent", "arguments": {"agent": "agent-1"}}), finish("tool_calls")],
+            _report("links repaired"),
         ],
         **{"PART-STYLES": helper},
     )
+    _stops_without_waiting(host)
     host.release.set()
     stuck = await wait_status(host, two.commission_id, "blocked")
 
@@ -2510,39 +2552,6 @@ async def test_a_project_that_cannot_be_given_another_directory_after_all_says_w
     with pytest.raises(ProjectBusy, match="tree_not_landed"):
         await host.set_project_workdir("Shop site", str(elsewhere))
     assert (await host.space.get_project("Shop site")).workdir == str(workdir)
-
-
-async def test_a_member_made_as_one_that_only_reads_is_on_record_as_that_with_its_session(hosts, tmp_path, monkeypatch):
-    host, trees, workdir, one, two, _members = await _two_members(hosts, tmp_path, second=[_report("links repaired")])
-    host.release.set()
-    await wait_status(host, one.commission_id, "done")
-    await wait_status(host, two.commission_id, "done")
-    manager = host.task_agents
-    answers = [False, True]
-    asked: list[str] = []
-
-    async def check(commission_id: str, _category: str, detail: Any = None) -> Any:
-        asked.append(detail["preset"])
-        return types.SimpleNamespace(allow=answers.pop(0), reason="")
-
-    monkeypatch.setattr(manager._permissions, "check", check)
-    commission = await host.ledger.get(two.commission_id)
-    # One made as a writer, which the user was asked about then (or made before such a record was kept): not asked about.
-    await manager._ask_about_member(commission, await _session_of(host, one.commission_id))
-    assert asked == []
-    # One made as a reader, with nothing else on record of it (the hand-over that made it was cut off): asked about.
-    made = await host.ledger.create_session(
-        name="Shop site/scout", lanlan_name="Lan", kind="line", project="Shop site", workdir=str(workdir),
-        preset="scout", duty="looks things up", seat="reads",
-    )
-    with pytest.raises(RuntimeError, match="did not allow"):
-        await manager._ask_about_member(commission, made)
-    # Refused, it is still one that only reads: asked about again with the next commission, and not after it was allowed.
-    assert (await host.ledger.get_session(made.id)).seat == "reads"
-    await manager._ask_about_member(commission, await host.ledger.get_session(made.id))
-    assert asked == ["scout", "scout"] and (await host.ledger.get_session(made.id)).seat == ""
-    await manager._ask_about_member(commission, await host.ledger.get_session(made.id))
-    assert asked == ["scout", "scout"]
 
 
 async def test_conflict_markers_are_not_told_of_under_a_run_that_began_meanwhile(hosts, tmp_path, monkeypatch):

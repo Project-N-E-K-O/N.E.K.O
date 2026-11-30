@@ -108,8 +108,10 @@ Callbacks, their payload and their result:
 ``subagent_interrupt``  (tool ``interrupt_agent``)
     Payload: ``{"agent": str}``. Result: ``None``.
 
-The four ``subagent_*`` callbacks are offered together or not at all;
-``wait_agent`` needs no callback and appears with them.
+The four ``subagent_*`` callbacks are offered together or not at all.
+``subagent`` is a tool of the session; the other three are reached through
+``more_tools`` (the group ``agents``). No tool waits for a child: its result
+reaches the session as said above, and starts its next run when it is idle.
 
 ``session_list``  (tool ``list_sessions``)
     Payload: ``{"query": str | None, "project": str | None, "page": int}``.
@@ -139,7 +141,8 @@ The four ``subagent_*`` callbacks are offered together or not at all;
     the host, as a message. A question that is not asked raises with the
     reason.
 
-Each of these five is offered when its callback is there.
+Each of these five is there when its callback is, reached through
+``more_tools`` (the group ``sessions``).
 
 ``hand_over``  (tool ``hand_over``)
     Payload: ``{"to": str | None, "preset": str | None, "description": str,
@@ -162,6 +165,16 @@ Each of these five is offered when its callback is there.
     project only, as ``hand_over``. A team that is not started (the user
     did not allow task agents that write, nowhere for them to write side by
     side, too many at work) raises with the reason.
+
+``staff``  (tool ``more_tools``, the group ``staff``)
+    Payload: ``{"tool": str, "arguments": dict}``: one of the tools of the
+    group (``ON_DEMAND_GROUPS`` of ``prompts_nekopower_tools.py``) and what
+    it was called with, as the model wrote it. Result: ``{"message":
+    str}``, what the model is told came of it. What is not done (not for
+    this session, no such member, the user declined) raises with the
+    reason. ``more_tools`` is offered when a session has any tool that is
+    reached through it: of this group, of the two above, or of the runtime's
+    own (the goal tools, which need no callback).
 
 ``budget``  (no tool)
     Asked before every model request of a run, between two steps: whether
@@ -241,9 +254,12 @@ HOST_CALLS: tuple[str, ...] = (
     *SESSION_CALLS,
     "hand_over",
     "start_team",
+    "staff",
     "budget",
     "task_control_begin",
     "refresh_space_brief",
+    "plan_approval",
+    "goal_evaluate",
 )
 
 
@@ -282,11 +298,14 @@ class HostCallbacks:
     session_ask: HostCallback | None = None
     hand_over: HostCallback | None = None
     start_team: HostCallback | None = None
+    staff: HostCallback | None = None
     budget: HostCallback | None = None
     execution_action: HostCallback | None = None
     native_execution_action: HostCallback | None = None
     task_control_begin: HostCallback | None = None
     refresh_space_brief: HostCallback | None = None
+    plan_approval: HostCallback | None = None
+    goal_evaluate: HostCallback | None = None
 
     @property
     def capabilities(self) -> frozenset[str]:

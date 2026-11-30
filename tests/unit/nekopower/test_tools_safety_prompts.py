@@ -784,7 +784,7 @@ async def test_moderate_safety_baseline_commands_sensitive_paths_and_desktop_gua
 
 
 # ---------------------------------------------------------------------------
-# Batch 4: CC-style prompts, tool schemas, budgets, watermarks, exclusions
+# Batch 4: prompts, tool schemas, budgets, watermarks, exclusions
 # ---------------------------------------------------------------------------
 
 
@@ -1804,12 +1804,15 @@ def test_cc_verbatim_prompts_tools_compaction_and_inspector_alignment() -> None:
     assert "self-contained" in tool_texts.DSH_TOOL_SCHEMAS["ask_user_question"]["description"]
     assert "Never delegate understanding" in tool_texts.DSH_TOOL_SCHEMAS["subagent"]["description"]
     assert "Trust but verify" in tool_texts.DSH_TOOL_SCHEMAS["subagent"]["description"]
-    assert "completed agents cannot be resumed" in tool_texts.DSH_TOOL_SCHEMAS["subagent"]["description"]
-    assert "Completed agents cannot be resumed with this tool." in tool_texts.DSH_TOOL_SCHEMAS["send_message"]["description"]
-    assert "permission laundering" in tool_texts.DSH_TOOL_SCHEMAS["send_message"]["description"]
+    assert "It cannot be continued once it has handed back" in tool_texts.DSH_TOOL_SCHEMAS["subagent"]["description"]
+    assert "when only waiting for results remains, end your turn" in tool_texts.DSH_TOOL_SCHEMAS["subagent"]["description"]
+    # (Reached through more_tools: what looks after task agents at work, and what reaches other sessions.)
+    send_message = tool_texts.ON_DEMAND_GROUPS["agents"]["tools"]["send_message"]["description"]
+    assert "One that has handed back cannot be continued" in send_message
+    assert "permission laundering" in send_message
     assert "unread" not in tool_texts.DSH_TOOL_SCHEMAS["write"]["description"].lower()
     assert "unread" not in tool_texts.DSH_TOOL_SCHEMAS["edit"]["description"].lower()
-    assert "NEVER pick 300s" in tool_texts.NEKOPOWER_TOOL_SCHEMAS["schedule_wake"]["description"]
+    assert "NEVER pick 300s" in tool_texts.ON_DEMAND_GROUPS["sessions"]["tools"]["schedule_wake"]["description"]
 
     # Compaction & interruption alignment.
     compaction = prompt_texts.COMPACTION_INSTRUCTION

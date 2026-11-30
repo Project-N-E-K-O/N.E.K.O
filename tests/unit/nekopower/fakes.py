@@ -53,6 +53,13 @@ def call(
     return LLMStreamChunk(content="", tool_call_deltas=[fragment])
 
 
+def more(
+    tool: str, arguments: dict[str, Any] | None = None, call_id: str = "call-1", *, index: int = 0
+) -> LLMStreamChunk:
+    """One call of a tool that is reached through ``more_tools``, by the tool's own name."""
+    return call("more_tools", {"tool": tool, "arguments": arguments or {}}, call_id, index=index)
+
+
 def finish(reason: str = "stop") -> LLMStreamChunk:
     return LLMStreamChunk(content="", finish_reason=reason)
 

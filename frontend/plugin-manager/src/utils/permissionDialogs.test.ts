@@ -93,6 +93,35 @@ describe('dialogFor', () => {
   })
 })
 
+describe('startRequest for a plugin that declares nothing', () => {
+  const high = { inferred_high: [{ plugin_id: 'demo', items: [ENV] }] }
+
+  it('asks about the high-risk items the scan found', () => {
+    expect(startRequest(pending(high), 'demo')).toEqual({ kind: 'inferred', items: [ENV] })
+  })
+
+  it('asks nothing when the server lists none: medium and low items, decided ones, older servers', () => {
+    expect(startRequest(pending({ inferred_high: [] }), 'demo')).toBeNull()
+    expect(startRequest(pending({ inferred_high: [{ plugin_id: 'other', items: [ENV] }] }), 'demo')).toBeNull()
+    expect(startRequest(pending(), 'demo')).toBeNull()
+    expect(startRequest(pending({ inferred_high: 'demo' as never }), 'demo')).toBeNull()
+    expect(startRequest(pending({ inferred_high: [{ plugin_id: 'demo', items: [1 as never] }] }), 'demo')).toBeNull()
+  })
+
+  it('leaves ① and ③ as they are', () => {
+    const both = { ...high, to_confirm: [{ plugin_id: 'demo', items: [NET] }] }
+    expect(startRequest(pending(both), 'demo')).toEqual({ kind: 'first', items: [NET] })
+    expect(startRequest(pending({ ...high, upgraded: [{ plugin_id: 'demo', items: [NET] }] }), 'demo')).toEqual({
+      kind: 'upgrade',
+      items: [NET],
+    })
+  })
+
+  it('is not what "Decide item by item" opens', () => {
+    expect(dialogFor(panel({ rows: rows() }), pending(high))).toBeNull()
+  })
+})
+
 describe('firstUsePermission', () => {
   it('follows the panel order', () => {
     const p = panel({ rows: rows() })
@@ -116,6 +145,18 @@ describe('dialogSections', () => {
   it('lists only the added items in ③', () => {
     const sections = dialogSections(p, { kind: 'upgrade', items: [ENV, 'system.gone:x'] })
     expect(sections.map((section) => section.rows.map((r) => r.permission))).toEqual([[ENV]])
+    expect(undecidedCount(sections)).toBe(1)
+  })
+
+  it('lists only the named items in the inferred dialog, not every undeclared one', () => {
+    const scanned = panel({
+      rows: [
+        row({ permission: ENV, tier: 'high', state: 'undecided', condition: null, declared: null, reconcile: 'undeclared' }),
+        row({ permission: FS_READ, tier: 'medium', state: 'undecided', condition: null, declared: null, reconcile: 'undeclared' }),
+      ],
+    })
+    const sections = dialogSections(scanned, { kind: 'inferred', items: [ENV] })
+    expect(sections.map((section) => [section.tier, section.rows.map((r) => r.permission)])).toEqual([['high', [ENV]]])
     expect(undecidedCount(sections)).toBe(1)
   })
 

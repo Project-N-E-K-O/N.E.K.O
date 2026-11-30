@@ -20,6 +20,8 @@ voice-mode ``pending_extra_replies`` into LLM prompt strings. The package
 ``main_logic.core.<name>`` imports keep working (plugins import
 ``apply_role_placeholders`` through that path).
 """
+import re
+
 from config.prompts.prompts_sys import (
     _loc,
     SYSTEM_NOTIFICATION_TASK_ACTIVE,
@@ -96,12 +98,158 @@ def apply_role_placeholders(
     return text
 
 
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
+_WIN_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/\\])[A-Za-z]:\\(?:[^\\\s\"'`,;()<>]+\\){2,}([^\\\s\"'`,;()<>]+)")
+_POSIX_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/~.-])(?:~|\.\.?)?/(?:[^/\s\"'`,;()<>]+/){2,}([^/\s\"'`,;()<>]+)")
+_LONG_URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+(?::\d+)?)/[^\s)\"'>]+")
+_INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
+_BOLD_RE = re.compile(r"\*\*([^*\n]+)\*\*")
+_SPOKEN_FENCE_MAX_LINES = 4
+_SPOKEN_FENCE_MAX_CHARS = 240
+_TECH_LOG_CUE_RE = re.compile(
+    r"(?im)"
+    r"(?:Traceback \(most recent call last\):|"
+    r"File \"[^\"]+\",\s*line \d+|"
+    r"^\s+at\s+\S+\s*\([^)]+:\d+:\d+\)|"
+    r"\b(?:full\s+log|stack\s*trace|traceback|stderr|stdout)\s*:)"
+)
+_LOG_LINE_RE = re.compile(
+    r"^(?:\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\[?(?:DEBUG|INFO|WARN(?:ING)?|ERROR|CRITICAL)\b)"
+)
+
+
+def _unwrap_fenced_blocks_for_spoken(text: str) -> str:
+    """Unwrap CommonMark fenced blocks for spoken prompts, preserving concise content.
+
+    Because this output is fed to the voice LLM (which summarizes it naturally)
+    rather than directly to raw TTS, short fenced results such as a brief
+    lead-in followed by a fenced summary block must keep their inner content
+    with fence markers removed. Long code/log dumps are trimmed to a short
+    preview, and raw tracebacks/log dumps are omitted when prose already
+    surrounds them.
+    """
+    lines = text.splitlines()
+    segments: list[tuple[bool, list[str]]] = []
+    prose_buf: list[str] = []
+    block_buf: list[str] = []
+    fence_char = ""
+    fence_len = 0
+
+    for line in lines:
+        if not fence_char:
+            m = _FENCE_OPEN_RE.match(line)
+            if m:
+                marker, info = m.group(1), m.group(2)
+                if marker[0] == "`" and "`" in info:
+                    prose_buf.append(line)
+                    continue
+                if prose_buf:
+                    segments.append((False, prose_buf))
+                    prose_buf = []
+                fence_char = marker[0]
+                fence_len = len(marker)
+                block_buf = []
+                continue
+            prose_buf.append(line)
+        else:
+            stripped = line.lstrip(" \t")
+            indent = len(line) - len(stripped)
+            if indent <= 3 and stripped.startswith(fence_char * fence_len):
+                rest = stripped.lstrip(fence_char)
+                if not rest.strip(" \t"):
+                    segments.append((True, block_buf))
+                    block_buf = []
+                    fence_char = ""
+                    fence_len = 0
+                    continue
+            block_buf.append(line)
+
+    if fence_char:
+        segments.append((True, block_buf))
+    if prose_buf:
+        segments.append((False, prose_buf))
+
+    has_prose = any(not is_block and any(ln.strip() for ln in seg) for is_block, seg in segments)
+    out_lines: list[str] = []
+    for is_block, seg in segments:
+        if not is_block:
+            out_lines.extend(seg)
+            continue
+        raw_block = "\n".join(seg)
+        # Drop any nested fence delimiter lines when unwrapping an outer fence (e.g. ```` wrapping ```).
+        content_lines = [ln.strip() for ln in seg if ln.strip() and not _FENCE_OPEN_RE.match(ln)]
+        if not content_lines:
+            continue
+        is_log_or_trace = bool(_TECH_LOG_CUE_RE.search(raw_block)) or (
+            sum(1 for ln in content_lines if _LOG_LINE_RE.match(ln)) >= 2
+        )
+        if has_prose and is_log_or_trace:
+            continue
+        joined = "\n".join(content_lines)
+        if len(content_lines) <= _SPOKEN_FENCE_MAX_LINES and len(joined) <= _SPOKEN_FENCE_MAX_CHARS:
+            out_lines.extend(content_lines)
+        else:
+            preview: list[str] = []
+            used = 0
+            for ln in content_lines[: max(1, _SPOKEN_FENCE_MAX_LINES - 1)]:
+                if used + len(ln) > _SPOKEN_FENCE_MAX_CHARS:
+                    remaining = _SPOKEN_FENCE_MAX_CHARS - used
+                    if remaining > 16:
+                        preview.append(ln[:remaining].rstrip())
+                    break
+                preview.append(ln)
+                used += len(ln) + 1
+            if preview:
+                preview[-1] = preview[-1] + " ..."
+                out_lines.extend(preview)
+    return "\n".join(out_lines).strip()
+
+
+def _is_technical_log_detail(raw_detail: str, simplified_detail: str) -> bool:
+    """Return True when ``raw_detail`` is unmistakably a raw technical log or traceback."""
+    if not raw_detail:
+        return False
+    if _TECH_LOG_CUE_RE.search(raw_detail):
+        return True
+    log_lines = sum(1 for ln in simplified_detail.splitlines() if _LOG_LINE_RE.match(ln.strip()))
+    if log_lines >= 2:
+        return True
+    return False
+
+
+def simplify_for_spoken_delivery(text: str) -> str:
+    """Reduce raw technical artifacts in task results for natural voice/TTS delivery.
+
+    Leaves ordinary conversational prose untouched while unwrapping fenced code
+    blocks (preserving concise substantive content, trimming long code/logs,
+    and omitting tracebacks when prose exists), shortening deep local
+    filesystem paths to their filename, shortening long URLs to their host, and
+    removing inline markdown formatting markers.
+    """
+    if not text:
+        return text
+    cleaned = text
+    if "```" in cleaned or "~~~" in cleaned:
+        unwrapped = _unwrap_fenced_blocks_for_spoken(cleaned)
+        if unwrapped:
+            cleaned = unwrapped
+    cleaned = _WIN_DEEP_PATH_RE.sub(r"\1", cleaned)
+    cleaned = _POSIX_DEEP_PATH_RE.sub(r"\1", cleaned)
+    cleaned = _LONG_URL_RE.sub(lambda m: m.group(1) if len(m.group(0)) > 48 else m.group(0), cleaned)
+    cleaned = _INLINE_CODE_RE.sub(r"\1", cleaned)
+    cleaned = _BOLD_RE.sub(r"\1", cleaned)
+    cleaned = re.sub(r"[ \t]{2,}", " ", cleaned)
+    cleaned = re.sub(r"\n{3,}", "\n\n", cleaned).strip()
+    return cleaned or text.strip()
+
+
 def _render_callback_inner_item(
     cb: dict,
     lang: str,
     *,
     lanlan_name: str = "",
     master_name: str = "",
+    spoken: bool = False,
 ) -> str:
     """Render one callback as a single inline string for the LLM prompt.
 
@@ -112,23 +260,47 @@ def _render_callback_inner_item(
     Plugin-supplied ``summary``/``detail`` may contain ``{MASTER_NAME}`` /
     ``{LANLAN_NAME}`` placeholders; see :func:`apply_role_placeholders`.
     """
-    summary = apply_role_placeholders(
+    raw_summary = apply_role_placeholders(
         (cb.get("summary") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
     )
-    detail = apply_role_placeholders(
+    raw_detail = apply_role_placeholders(
         (cb.get("detail") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
     )
+    summary = raw_summary
+    detail = raw_detail
+    spoken_task = spoken and cb.get("origin") == "task_result"
+    if spoken_task:
+        if summary:
+            summary = simplify_for_spoken_delivery(summary)
+        if detail:
+            detail = simplify_for_spoken_delivery(detail)
     text = summary or detail
     if not text:
         return ""
     status = cb.get("status") or "completed"
     emoji = _STATUS_EMOJI.get(status, "•")
     line = f"{emoji} {text}"
-    if summary and detail and detail != summary and len(detail) > len(summary):
+    include_detail = (
+        bool(summary)
+        and bool(detail)
+        and detail != summary
+        and (
+            (len(detail) > len(summary) or len(raw_detail) > len(raw_summary))
+            if spoken_task
+            else len(detail) > len(summary)
+        )
+    )
+    if include_detail and spoken_task:
+        if detail in summary or _is_technical_log_detail(raw_detail, detail):
+            include_detail = False
+    if include_detail:
         label = _loc(RESULT_PARSER_PHRASES["detail_result"], lang)
         line += f"\n{label}{detail}"
+    output_hint = (cb.get("output_hint") or "").strip()
+    if output_hint:
+        line += f"\n{output_hint}"
     return line
 
 
@@ -139,6 +311,7 @@ def _build_callback_instruction(
     lanlan_name: str,
     master_name: str,
     passive: bool = False,
+    spoken: bool = False,
 ) -> str:
     """Render a list of agent_task_callbacks into the LLM injection string.
 
@@ -243,7 +416,7 @@ def _build_callback_instruction(
                 )
         items = [
             _render_callback_inner_item(
-                cb, lang, lanlan_name=lanlan_name, master_name=master_name,
+                cb, lang, lanlan_name=lanlan_name, master_name=master_name, spoken=spoken,
             )
             for cb in cbs
         ]
@@ -296,10 +469,15 @@ def _format_voice_swap_item(
         lanlan_name=lanlan_name, master_name=master_name,
     )
     text = summary or detail
+    if text and entry.get("origin") == "task_result":
+        text = simplify_for_spoken_delivery(text)
     status = entry.get("status") or "completed"
     emoji = _STATUS_EMOJI.get(status, "•")
 
     if text:
+        output_hint = (entry.get("output_hint") or "").strip()
+        if output_hint:
+            return f"- {emoji} {text} ({output_hint})"
         return f"- {emoji} {text}"
 
     # No body text — synthesize from header info so the failure status
@@ -438,6 +616,7 @@ def _select_callbacks_within_token_budget(callbacks, total_budget):
                 + count_tokens(cb.get("detail") or "")
                 + count_tokens(cb.get("error_message") or "")
                 + count_tokens(cb.get("source_name") or "")
+                + count_tokens(cb.get("output_hint") or "")
                 + _ITEM_OVERHEAD_TOKENS
             )
         else:

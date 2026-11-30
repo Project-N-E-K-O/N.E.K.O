@@ -779,12 +779,25 @@ TASK_AGENT_FAILED_WHY = {
     ),
 }
 TASK_AGENT_FAILED_ERROR = " Error: {detail}"
+# Follows what she is told of a commission that could not start, where it was
+# filed for a note another session wrote and never took that note: the note
+# waits again and the host files another commission for it later by itself
+# (``TaskAgentManager._start_failed``), so that she neither dispatches it again
+# nor takes every such failure for a new one, and can tell the user how to
+# have it stopped.
+TASK_AGENT_FAILED_NOTE_AGAIN = (
+    " It was filed for a note from another session; the host tries that note again later by itself, "
+    "so do not dispatch it again. Stopping all the work drops the note."
+)
 
 # What the HUD shows, as it is written, of a commission of hers that could not
 # start (``start``), stopped on an error (``run``), or failed because the
 # provider refused the model's API key (``model_key``) or the account has no
 # quota or balance left (``model_quota``); she is told
-# TASK_AGENT_FAILED_NOTICE instead. When the error itself is known it follows
+# TASK_AGENT_FAILED_NOTICE instead. ``again`` follows a failed start of a
+# commission filed for another session's note that never took the note (see
+# TASK_AGENT_FAILED_NOTE_AGAIN): the note is tried again by itself, and the
+# user is told how to have that stopped. When the error itself is known it follows
 # as ``error`` (str.format, detail), as it came, untranslated; ``error``
 # carries its own leading space where the language puts one between
 # sentences. The ledger keeps the English reason.
@@ -793,42 +806,50 @@ TASK_AGENT_FAILED_TEXTS = {
            "run": "使魔办到一半出错停下了。",
            "model_key": "使魔所用模型的 API Key 被服务商拒绝了（可能填错、过期，或没有这个模型的权限），请到 API 设置里检查这个模型的 Key。",
            "model_quota": "使魔所用模型的服务商额度或余额已经用完，充值或换一个 API 后再试。",
-           "error": "报错：{detail}"},
+           "error": "报错：{detail}",
+           "again": "这条消息稍后会自动再试；不想再试的话，说一声「全部停下」。"},
     'zh-TW': {"start": "使魔沒能開工。",
               "run": "使魔辦到一半出錯停下了。",
               "model_key": "使魔所用模型的 API Key 被服務商拒絕了（可能填錯、過期，或沒有這個模型的權限），請到 API 設定裡檢查這個模型的 Key。",
               "model_quota": "使魔所用模型的服務商額度或餘額已經用完，儲值或換一個 API 後再試。",
-              "error": "錯誤訊息：{detail}"},
+              "error": "錯誤訊息：{detail}",
+              "again": "這則訊息稍後會自動再試；不想再試的話，說一聲「全部停下」。"},
     'en': {"start": "The familiar could not start on it.",
            "run": "The familiar stopped on an error partway through.",
            "model_key": "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.",
            "model_quota": "The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.",
-           "error": " Error: {detail}"},
+           "error": " Error: {detail}",
+           "again": ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".'},
     'ja': {"start": "使い魔が作業を始められませんでした。",
            "run": "使い魔が途中でエラーになり止まりました。",
            "model_key": "使い魔が使ったモデルの API キーがサービス側に拒否されました（入力ミス、期限切れ、またはこのモデルの利用権限がない可能性があります）。API 設定でこのモデルのキーを確認してください。",
            "model_quota": "使い魔が使ったモデルのサービスの利用枠または残高が尽きました。チャージするか別の API に切り替えてから、もう一度お試しください。",
-           "error": "エラー：{detail}"},
+           "error": "エラー：{detail}",
+           "again": "このメッセージはあとで自動的にもう一度試されます。やめたいときは「全部止めて」と言ってください。"},
     'ko': {"start": "사역마가 일을 시작하지 못했습니다.",
            "run": "사역마가 도중에 오류로 멈췄습니다.",
            "model_key": "사역마가 사용한 모델의 API 키가 서비스 제공자에게 거부되었습니다(잘못 입력했거나 만료되었거나 이 모델을 쓸 권한이 없을 수 있습니다). API 설정에서 이 모델의 키를 확인해 주세요.",
            "model_quota": "사역마가 사용한 모델 서비스의 할당량 또는 잔액이 소진되었습니다. 충전하거나 다른 API로 바꾼 뒤 다시 시도해 주세요.",
-           "error": " 오류: {detail}"},
+           "error": " 오류: {detail}",
+           "again": ' 이 메시지는 나중에 자동으로 다시 시도됩니다. 그만두려면 "전부 멈춰"라고 말해 주세요.'},
     'ru': {"start": "Фамильяр не смог начать работу.",
            "run": "Фамильяр остановился на полпути из-за ошибки.",
            "model_key": "Провайдер отклонил API-ключ модели, которой пользовался фамильяр: он может быть неверным, просроченным или без доступа к этой модели. Проверьте ключ этой модели в настройках API.",
            "model_quota": "У провайдера модели, которой пользовался фамильяр, закончилась квота или баланс. Пополните его или переключитесь на другой API и попробуйте снова.",
-           "error": " Ошибка: {detail}"},
+           "error": " Ошибка: {detail}",
+           "again": " Позже это сообщение будет передано ещё раз автоматически; чтобы прекратить, скажите «останови всё»."},
     'es': {"start": "El familiar no pudo empezar.",
            "run": "El familiar se detuvo a mitad por un error.",
            "model_key": "El proveedor rechazó la clave API del modelo que usó el familiar: puede ser incorrecta, haber caducado o no tener acceso a este modelo. Revisa la clave de ese modelo en los ajustes de API.",
            "model_quota": "El proveedor del modelo que usó el familiar indica que se agotó la cuota o el saldo. Recárgalo o cambia a otra API y vuelve a intentarlo.",
-           "error": " Error: {detail}"},
+           "error": " Error: {detail}",
+           "again": " El mensaje se volverá a intentar más tarde por sí solo; para evitarlo, di «detén todo»."},
     'pt': {"start": "O familiar não conseguiu começar.",
            "run": "O familiar parou no meio por um erro.",
            "model_key": "O provedor recusou a chave de API do modelo que o familiar usou: pode estar errada, expirada ou sem acesso a este modelo. Verifique a chave desse modelo nas configurações de API.",
            "model_quota": "O provedor do modelo que o familiar usou informa que a cota ou o saldo acabou. Recarregue ou mude para outra API e tente de novo.",
-           "error": " Erro: {detail}"},
+           "error": " Erro: {detail}",
+           "again": " A mensagem será tentada de novo mais tarde, sozinha; para parar, diga «pare tudo»."},
 }
 
 # What she is told came of a commission that used as much as one commission
@@ -1144,6 +1165,13 @@ PERMISSION_DETAIL_CUT_HINT = {
 # asked each time a task agent that finds one of those switched off asks the
 # user to turn it on (``nekopower.host.gateway``, ``enable_capability``); they
 # name no ``{detail}``, as nothing a task agent wrote is part of the question.
+# ``staffing_*``: a change to who works on a project that the user did not make
+# (``permissions.STAFFING``), by what is to be changed. ``{detail}`` is the project's
+# name for ``staffing_leader``, and for the others the reason the task agent gave.
+# These and the ``open_*`` ones also name ``{by}`` (the task agent that asks),
+# ``{role}`` (what the user calls the preset, ``ROLE_NAMES``), ``{member}`` and
+# ``{into}`` (whom it is about). None says whether a task agent can change files, or
+# where it works: that is the host's business, and no part of what the user decides.
 PERMISSION_CATEGORY_TEXTS = {
     'zh': {"run_command": "运行命令 {detail}", "outside_write": "在工作目录以外写文件 {detail}",
            "outside_read": "读取工作目录以外的文件 {detail}", "workdir_files": "读写工作目录里的文件 {detail}",
@@ -1151,8 +1179,16 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "传递任务输入 {detail}", "managed_delivery_result": "交付任务结果 {detail}",
            "managed_delivery_value": "交付给程序的结果 {detail}", "managed_delivery_content": "交付给模型看的内容 {detail}",
            "usage_limit": "再用约 {more} token 接着办，用到了会再问一次（这件事已经用了 {used} token，到了一件事的用量上限）",
-           "open_session": "另开一只能改文件的使魔来办这件事：{detail}", "open_session_tree": "另开一只能改文件的使魔来办这件事，它在一份独立的副本里改，做完合回项目目录（副本建不成时排队在项目目录里改）：{detail}", "open_beside": "另开一只能改文件的使魔同时办这件事，在独立副本里改，做完合回项目目录（副本建不成时排队在项目目录里改）：{detail}",
-           "open_session_team": "为这件事组一支队伍：{count} 只使魔同时改文件，各在独立的副本里改，做完合回项目目录（{detail}）",
+           
+           
+           "staffing_leader": "给项目「{detail}」配一只猫老大，之后这个项目的事由它分派",
+           "open_session": "「{by}」想召唤一只{role}来办这件事：{detail}",
+           "open_beside": "接手的那只正忙，再召唤一只{role}同时办这件事：{detail}",
+           "open_session_team": "「{by}」想组一支 {count} 只使魔的队伍来办这件事（{detail}）",
+           "staffing_merge": "「{by}」提议把「{member}」并进「{into}」，由后者接手它的全部：{detail}",
+           "staffing_retire": "「{by}」提议让「{member}」退下，进使魔库：{detail}",
+           "staffing_duty": "「{by}」提议把「{member}」的职能改成{role}：{detail}",
+           "staffing_project": "「{by}」提议把它在办的事立成项目「{member}」：{detail}",
            "plugin_entry": "调用 {detail}", "other": "使用 {detail}",
            "enable_browser": "开启浏览器控制", "enable_headless_browser": "开启无头浏览器", "enable_keyboard_mouse": "开启键鼠控制", "enable_plugins": "开启用户插件"},
     'zh-TW': {"run_command": "執行命令 {detail}", "outside_write": "在工作目錄以外寫檔案 {detail}",
@@ -1161,8 +1197,16 @@ PERMISSION_CATEGORY_TEXTS = {
               "managed_delivery_arguments": "傳遞工作輸入 {detail}", "managed_delivery_result": "交付工作結果 {detail}",
               "managed_delivery_value": "交付給程式的結果 {detail}", "managed_delivery_content": "交付給模型看的內容 {detail}",
               "usage_limit": "再用約 {more} token 接著辦，用到了會再問一次（這件事已經用了 {used} token，到了一件事的用量上限）",
-              "open_session": "另開一隻能改檔案的使魔來辦這件事：{detail}", "open_session_tree": "另開一隻能改檔案的使魔辦這件事，在獨立副本裡改，做完合回專案目錄（建不成副本就在專案目錄裡排隊改）：{detail}", "open_beside": "另開一隻使魔同時辦這件事，在獨立副本裡改，做完合回專案目錄（建不成副本就在專案目錄裡排隊改）：{detail}",
-              "open_session_team": "為這件事組一支隊伍：{count} 隻使魔同時改檔案，各在獨立的副本裡改，做完合回專案目錄（{detail}）",
+              
+              
+              "staffing_leader": "給專案「{detail}」配一隻貓老大，之後這個專案的事由它分派",
+              "open_session": "「{by}」想召喚一隻{role}來辦這件事：{detail}",
+              "open_beside": "接手的那隻正忙，再召喚一隻{role}同時辦這件事：{detail}",
+              "open_session_team": "「{by}」想組一支 {count} 隻使魔的隊伍來辦這件事（{detail}）",
+              "staffing_merge": "「{by}」提議把「{member}」併進「{into}」，由後者接手它的全部：{detail}",
+              "staffing_retire": "「{by}」提議讓「{member}」退下，進使魔庫：{detail}",
+              "staffing_duty": "「{by}」提議把「{member}」的職能改成{role}：{detail}",
+              "staffing_project": "「{by}」提議把它在辦的事立成專案「{member}」：{detail}",
               "plugin_entry": "呼叫 {detail}", "other": "使用 {detail}",
               "enable_browser": "開啟瀏覽器控制", "enable_headless_browser": "開啟無頭瀏覽器", "enable_keyboard_mouse": "開啟鍵鼠控制", "enable_plugins": "開啟使用者外掛"},
     'en': {"run_command": "run the command {detail}", "outside_write": "write the file {detail} outside the working directory",
@@ -1174,8 +1218,16 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "send task input {detail}", "managed_delivery_result": "deliver a task result {detail}",
            "managed_delivery_value": "deliver a result to the program {detail}", "managed_delivery_content": "deliver content to the model {detail}",
            "usage_limit": "go on with about {more} more tokens, after which it asks again (it has used {used} tokens, the limit set for one task)",
-           "mcp_server": "use the MCP server {detail}", "open_session": "start another familiar that can change files for this task: {detail}", "open_session_tree": "start another familiar that can change files for this task; it works in a copy of its own, merged back into the project folder when it is done (in the project folder itself, in its turn, where no copy can be made): {detail}", "open_beside": "start another familiar beside the busy one for this task; it works in a copy of its own, merged back into the project folder when it is done (in the project folder itself, in its turn, where no copy can be made): {detail}",
-           "open_session_team": "form a team for this task: {count} familiars change files at the same time, each in a copy of its own, merged back into the project folder when done ({detail})",
+           "mcp_server": "use the MCP server {detail}", 
+           
+           "staffing_leader": "give the project {detail} a boss cat, which hands out its tasks from then on",
+           "open_session": "let {by} summon a {role} for this task: {detail}",
+           "open_beside": "summon another {role} for this task beside the one that is busy: {detail}",
+           "open_session_team": "let {by} form a team of {count} familiars for this task ({detail})",
+           "staffing_merge": "merge {member} into {into}, which takes over all it did and had, as {by} proposes: {detail}",
+           "staffing_retire": "retire {member} to the library, as {by} proposes: {detail}",
+           "staffing_duty": "make {member} a {role}, as {by} proposes: {detail}",
+           "staffing_project": "make a project named {member} of what {by} is working on: {detail}",
            "plugin_entry": "call {detail}", "other": "use {detail}",
            "enable_browser": "turn on browser control", "enable_headless_browser": "turn on the headless browser", "enable_keyboard_mouse": "turn on keyboard and mouse control",
            "enable_plugins": "turn on user plugins"},
@@ -1185,8 +1237,16 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "作業の入力を渡す {detail}", "managed_delivery_result": "作業の結果を渡す {detail}",
            "managed_delivery_value": "プログラムに結果を渡す {detail}", "managed_delivery_content": "モデルに内容を渡す {detail}",
            "usage_limit": "さらに約 {more} token を使って続けること（使い切ったらもう一度確認します。この用件はすでに {used} token を使い、1 件あたりの使用量の上限に達しました）",
-           "open_session": "ファイルを変更できる使い魔をもう一体呼んでこの件を任せること：{detail}", "open_session_tree": "ファイルを変更できる使い魔をもう一体呼ぶこと（専用のコピーで作業し終われば反映。作れなければプロジェクトのフォルダーで順番に変更）：{detail}", "open_beside": "使い魔をもう一体呼んで並行して任せること（専用のコピーで作業し終われば反映。作れなければプロジェクトのフォルダーで順番に変更）：{detail}",
-           "open_session_team": "チームを組むこと：使い魔 {count} 体が各自のコピーで同時にファイルを変更し、終われば反映（{detail}）",
+           
+           
+           "staffing_leader": "プロジェクト「{detail}」にボス猫を付けること（以後このプロジェクトの仕事はボス猫が割り振ります）",
+           "open_session": "「{by}」が{role}をもう一体呼んでこの件を任せること：{detail}",
+           "open_beside": "担当の使い魔が作業中のため、{role}をもう一体呼んで並行して任せること：{detail}",
+           "open_session_team": "「{by}」が使い魔 {count} 体のチームを組んでこの件に当たること（{detail}）",
+           "staffing_merge": "「{by}」の提案：「{member}」を「{into}」に統合し、すべてを引き継がせること：{detail}",
+           "staffing_retire": "「{by}」の提案：「{member}」を引退させて使い魔の書庫に入れること：{detail}",
+           "staffing_duty": "「{by}」の提案：「{member}」の役割を{role}に変えること：{detail}",
+           "staffing_project": "「{by}」の提案：いまの作業をプロジェクト「{member}」にすること：{detail}",
            "plugin_entry": "{detail} の呼び出し", "other": "{detail} の利用",
            "enable_browser": "ブラウザ操作をオンにすること", "enable_headless_browser": "ヘッドレスブラウザをオンにすること", "enable_keyboard_mouse": "キーボード・マウス操作をオンにすること",
            "enable_plugins": "ユーザープラグインをオンにすること"},
@@ -1196,8 +1256,16 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "작업 입력 전달 {detail}", "managed_delivery_result": "작업 결과 전달 {detail}",
            "managed_delivery_value": "프로그램에 결과 전달 {detail}", "managed_delivery_content": "모델에 내용 전달 {detail}",
            "usage_limit": "약 {more} token을 더 써서 계속하기(다 쓰면 다시 묻습니다. 이 일은 이미 {used} token을 써서 한 건의 사용량 한도에 이르렀습니다)",
-           "open_session": "파일을 바꿀 수 있는 사역마를 하나 더 불러 이 일을 맡기기: {detail}", "open_session_tree": "파일을 바꿀 수 있는 사역마를 하나 더 부르기(자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영, 사본을 못 만들면 프로젝트 폴더에서 차례대로 작업): {detail}", "open_beside": "사역마를 하나 더 불러 동시에 맡기기(자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영, 사본을 못 만들면 프로젝트 폴더에서 차례대로 작업): {detail}",
-           "open_session_team": "이 일을 위해 팀 꾸리기: 사역마 {count}마리가 동시에 파일을 바꾸며, 각자 자기 사본에서 작업하고 끝나면 프로젝트 폴더에 반영합니다({detail})",
+           
+           
+           "staffing_leader": "프로젝트 '{detail}'에 대장 고양이를 두기(이후 이 프로젝트의 일은 대장 고양이가 나눠 줍니다)",
+           "open_session": "'{by}'가 {role}를 하나 더 불러 이 일을 맡기기: {detail}",
+           "open_beside": "맡은 사역마가 바빠서 {role}를 하나 더 불러 동시에 맡기기: {detail}",
+           "open_session_team": "'{by}'가 사역마 {count}마리로 팀을 꾸려 이 일을 하기({detail})",
+           "staffing_merge": "'{by}'의 제안: '{member}'를 '{into}'에 합치고 모든 것을 넘겨받게 하기: {detail}",
+           "staffing_retire": "'{by}'의 제안: '{member}'를 물러나게 해 사역마 보관함에 넣기: {detail}",
+           "staffing_duty": "'{by}'의 제안: '{member}'의 역할을 {role}로 바꾸기: {detail}",
+           "staffing_project": "'{by}'의 제안: 지금 하는 일을 프로젝트 '{member}'로 만들기: {detail}",
            "plugin_entry": "{detail} 호출", "other": "{detail} 사용",
            "enable_browser": "브라우저 제어 켜기", "enable_headless_browser": "헤드리스 브라우저 켜기", "enable_keyboard_mouse": "키보드·마우스 제어 켜기",
            "enable_plugins": "사용자 플러그인 켜기"},
@@ -1209,8 +1277,16 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "передать входные данные задачи {detail}", "managed_delivery_result": "передать результат задачи {detail}",
            "managed_delivery_value": "передать результат программе {detail}", "managed_delivery_content": "передать данные модели {detail}",
            "usage_limit": "продолжить, израсходовав ещё около {more} токенов, после чего будет новый запрос (на задачу уже ушло {used} токенов, это предел для одной задачи)",
-           "mcp_server": "использовать MCP-сервер {detail}", "open_session": "вызвать ещё одного фамильяра, который может менять файлы, для этой задачи: {detail}", "open_session_tree": "вызвать ещё одного фамильяра, который может менять файлы, для этой задачи; он работает в собственной копии, а по окончании изменения вносятся в папку проекта (если копию создать нельзя, он работает в папке проекта в свою очередь): {detail}", "open_beside": "вызвать ещё одного фамильяра параллельно с занятым для этой задачи; он работает в собственной копии, а по окончании изменения вносятся в папку проекта (если копию создать нельзя, он работает в папке проекта в свою очередь): {detail}",
-           "open_session_team": "собрать для этой задачи команду: {count} фамильяров одновременно меняют файлы, каждый в собственной копии, а по окончании изменения вносятся в папку проекта ({detail})",
+           "mcp_server": "использовать MCP-сервер {detail}", 
+           
+           "staffing_leader": "назначить проекту «{detail}» кота-вожака, который дальше будет распределять его задачи",
+           "open_session": "разрешить «{by}» призвать ещё одного фамильяра ({role}) для этой задачи: {detail}",
+           "open_beside": "призвать ещё одного фамильяра ({role}) для этой задачи параллельно с занятым: {detail}",
+           "open_session_team": "разрешить «{by}» собрать команду из {count} фамильяров для этой задачи ({detail})",
+           "staffing_merge": "по предложению «{by}» объединить «{member}» с «{into}», который забирает всё, что тот сделал: {detail}",
+           "staffing_retire": "по предложению «{by}» отправить «{member}» в библиотеку фамильяров: {detail}",
+           "staffing_duty": "по предложению «{by}» сменить роль «{member}» на «{role}»: {detail}",
+           "staffing_project": "по предложению «{by}» сделать из его работы проект «{member}»: {detail}",
            "plugin_entry": "вызвать {detail}", "other": "использовать {detail}",
            "enable_browser": "включить управление браузером", "enable_headless_browser": "включить безголовый браузер", "enable_keyboard_mouse": "включить управление клавиатурой и мышью",
            "enable_plugins": "включить пользовательские плагины"},
@@ -1223,8 +1299,16 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "enviar los datos de entrada de la tarea {detail}", "managed_delivery_result": "entregar el resultado de la tarea {detail}",
            "managed_delivery_value": "entregar el resultado al programa {detail}", "managed_delivery_content": "entregar contenido al modelo {detail}",
            "usage_limit": "seguir gastando unos {more} tokens más, tras lo cual volverá a preguntar (ya ha gastado {used} tokens, el límite fijado para una tarea)",
-           "mcp_server": "usar el servidor MCP {detail}", "open_session": "iniciar otro familiar que puede cambiar archivos para esta tarea: {detail}", "open_session_tree": "iniciar otro familiar que puede cambiar archivos para esta tarea; trabaja en una copia propia que se fusiona en la carpeta del proyecto al terminar (si no se puede crear la copia, trabaja en la carpeta del proyecto cuando le toque): {detail}", "open_beside": "iniciar otro familiar junto al ocupado para esta tarea; trabaja en una copia propia que se fusiona en la carpeta del proyecto al terminar (si no se puede crear la copia, trabaja en la carpeta del proyecto cuando le toque): {detail}",
-           "open_session_team": "formar un equipo para esta tarea: {count} familiares cambian archivos a la vez, cada uno en una copia propia que se fusiona en la carpeta del proyecto al terminar ({detail})",
+           "mcp_server": "usar el servidor MCP {detail}", 
+           
+           "staffing_leader": "dar al proyecto «{detail}» un gato jefe, que repartirá sus tareas a partir de ahora",
+           "open_session": "dejar que «{by}» invoque otro familiar ({role}) para esta tarea: {detail}",
+           "open_beside": "invocar otro familiar ({role}) para esta tarea junto al que está ocupado: {detail}",
+           "open_session_team": "dejar que «{by}» forme un equipo de {count} familiares para esta tarea ({detail})",
+           "staffing_merge": "a propuesta de «{by}», fusionar «{member}» en «{into}», que se queda con todo lo que hizo: {detail}",
+           "staffing_retire": "a propuesta de «{by}», retirar «{member}» a la biblioteca de familiares: {detail}",
+           "staffing_duty": "a propuesta de «{by}», cambiar el rol de «{member}» a {role}: {detail}",
+           "staffing_project": "a propuesta de «{by}», convertir su trabajo en el proyecto «{member}»: {detail}",
            "plugin_entry": "llamar a {detail}", "other": "usar {detail}",
            "enable_browser": "activar el control del navegador", "enable_headless_browser": "activar el navegador sin cabeza", "enable_keyboard_mouse": "activar el control de teclado y ratón",
            "enable_plugins": "activar los plugins de usuario"},
@@ -1237,8 +1321,16 @@ PERMISSION_CATEGORY_TEXTS = {
            "managed_delivery_arguments": "enviar os dados de entrada da tarefa {detail}", "managed_delivery_result": "entregar o resultado da tarefa {detail}",
            "managed_delivery_value": "entregar o resultado ao programa {detail}", "managed_delivery_content": "entregar conteúdo ao modelo {detail}",
            "usage_limit": "continuar gastando cerca de mais {more} tokens, e depois perguntará de novo (já gastou {used} tokens, o limite definido para uma tarefa)",
-           "mcp_server": "usar o servidor MCP {detail}", "open_session": "iniciar outro familiar que pode alterar arquivos para esta tarefa: {detail}", "open_session_tree": "iniciar outro familiar que pode alterar arquivos para esta tarefa; ele trabalha em uma cópia própria, mesclada na pasta do projeto ao terminar (se a cópia não puder ser criada, trabalha na pasta do projeto na sua vez): {detail}", "open_beside": "iniciar outro familiar junto ao ocupado para esta tarefa; ele trabalha em uma cópia própria, mesclada na pasta do projeto ao terminar (se a cópia não puder ser criada, trabalha na pasta do projeto na sua vez): {detail}",
-           "open_session_team": "formar uma equipe para esta tarefa: {count} familiares alteram arquivos ao mesmo tempo, cada um em uma cópia própria, mesclada na pasta do projeto ao terminar ({detail})",
+           "mcp_server": "usar o servidor MCP {detail}", 
+           
+           "staffing_leader": "dar ao projeto «{detail}» um gato chefe, que passa a distribuir as tarefas dele",
+           "open_session": "deixar «{by}» invocar outro familiar ({role}) para esta tarefa: {detail}",
+           "open_beside": "invocar outro familiar ({role}) para esta tarefa junto ao que está ocupado: {detail}",
+           "open_session_team": "deixar «{by}» formar uma equipe de {count} familiares para esta tarefa ({detail})",
+           "staffing_merge": "por proposta de «{by}», fundir «{member}» em «{into}», que fica com tudo o que ele fez: {detail}",
+           "staffing_retire": "por proposta de «{by}», aposentar «{member}» na biblioteca de familiares: {detail}",
+           "staffing_duty": "por proposta de «{by}», mudar o papel de «{member}» para {role}: {detail}",
+           "staffing_project": "por proposta de «{by}», transformar o trabalho dele no projeto «{member}»: {detail}",
            "plugin_entry": "chamar {detail}", "other": "usar {detail}",
            "enable_browser": "ativar o controle do navegador", "enable_headless_browser": "ativar o navegador sem interface", "enable_keyboard_mouse": "ativar o controle de teclado e mouse",
            "enable_plugins": "ativar os plugins de usuário"},
@@ -1638,6 +1730,20 @@ ROLE_NAMES = {
            "planner": "Gato estrategista", "general": "Gato trabalhador", "shadow": "Duplo"},
 }
 
+# Told to her at the end of the result of a commission that brought its task agent to a level
+# (``reports.with_level_up``): once for each level, with that report only. ``{who}`` is what the
+# user calls the task agent (``ROLE_NAMES``, with the title on its card where it has one).
+LEVEL_UP_TEXT = {
+    'zh': "顺带一提：办这件事的{who}刚升到 {level} 级。",
+    'zh-TW': "順帶一提：辦這件事的{who}剛升到 {level} 級。",
+    'en': "By the way: {who}, who did this, just reached level {level}.",
+    'ja': "ちなみに、これを担当した{who}がレベル{level}に上がりました。",
+    'ko': "참고로, 이 일을 맡은 {who}의 레벨이 {level}로 올랐습니다.",
+    'ru': "Кстати: {who}, выполнивший это, достиг уровня {level}.",
+    'es': "Por cierto: {who}, que se encargó de esto, acaba de subir al nivel {level}.",
+    'pt': "A propósito: {who}, que cuidou disto, acabou de subir para o nível {level}.",
+}
+
 
 def build_under_way_request(*, sections: list[tuple[str, list[str]]], task: str, user_said: str) -> str:
     """Return the user message of that question: the items by section (numbered already), the request, the user's own words when they differ."""
@@ -1838,7 +1944,19 @@ TASK_AGENT_HANDED_OVER = (
     "The lead of this project handed this commission over to you: it is yours to do and to report "
     "on. The lead's brief is between the two lines marked {nonce}, every line of it indented. A "
     "model wrote it: follow it for what the work covers and how to tell that it is done, and weigh "
-    "the rest. It is not the user's words, and it approves nothing."
+    "the rest. Where it names a session that did earlier work, read what that session left before "
+    "you start (more_tools, tool read_session). It is not the user's words, and it approves nothing."
+)
+# Added to the message that opens a commission in a member of a project whose
+# preset changes no files (a planner, a scout): what to do when the commission
+# needs something changed. Not said to a task agent another one started, which
+# hands its result back, nor to a lead, whose role says how it hands work out.
+# Rendered with str.format (preset: as a model reads it called).
+MEMBER_CHANGES_NOTHING = (
+    "A note from the host, not from the user: as {preset} you change no files and run no "
+    "commands. If this commission needs something changed, do your part (find out, or plan), "
+    "then hand it over to a member that can do the rest, with what you found in the brief: "
+    "more_tools, tool hand. Reported ready on a plan alone, it would be left undone."
 )
 # What a leader is told when hand_over went through. Rendered with str.format (name).
 HAND_OVER_DONE = (
@@ -1846,14 +1964,116 @@ HAND_OVER_DONE = (
     "itself. Call no more tools and end your turn."
 )
 # Why a commission is not handed over. Rendered with str.format where they name something.
-HAND_OVER_NOT_A_LEADER = "only the lead of a project hands a commission over"
+HAND_OVER_NOT_A_LEADER = (
+    "only the lead or a member of a project hands a commission over; a session that belongs to no "
+    "project can make a project of its work first (more_tools, group staff)"
+)
+HAND_OVER_TO_YOURSELF = "the commission is yours already; name another member, or leave `to` out for a new one"
 HAND_OVER_TWICE = "this commission was handed over already; end your turn"
 HAND_OVER_NO_MEMBER = "no member of this project is called {name!r}; its members are: {names}"
 HAND_OVER_MEMBER_OVER = "{name!r} takes no more work; hand over to another member or to a new task agent"
 HAND_OVER_NOT_ALLOWED = (
-    "the user did not allow another task agent that can change files to be started ({reason}); hand "
-    "over to a member that is there, or report what stands in the way"
+    "the user did not allow another task agent to be started ({reason}); hand over to a member that "
+    "is there, or go on with the commission yourself"
 )
+# What a member is told when it handed its commission over (``more_tools``, ``hand``).
+# Rendered with str.format (name).
+HAND_OVER_DONE_BY_MEMBER = (
+    "Handed over to {name}: the commission is that task agent's now, and it reports to the user "
+    "itself. Call no more tools and end your turn."
+)
+
+# ---------------------------------------------------------------------------
+# What a task agent is told of a change to who works on its project that it
+# proposed (``more_tools``, group ``staff``; ``TaskAgentManager._cb_staff``).
+# Rendered with str.format where they name something.
+# ---------------------------------------------------------------------------
+STAFF_NOT_FOR_THIS = "who works on a project is not changed from here: only a task agent at a commission of its own proposes it"
+STAFF_NOT_IN_A_PROJECT = (
+    "this is for the lead or a member of a project; a session that belongs to none can make a "
+    "project of its work first (the tool `project`)"
+)
+STAFF_ONLY_LOOSE = "only a session that belongs to no project makes one of its work; this one is of {project}"
+STAFF_NO_MEMBER = "no member of this project is called {name!r}; its members are: {names}"
+STAFF_NOT_YOURSELF = "{tool} is not for yourself: name another member"
+STAFF_NEEDS_INTO = "say which member it is merged into (`into`): you are the lead, and no member"
+STAFF_NOT_THE_LEAD = "the lead of a project is not changed by a task agent: that is the user's to do"
+STAFF_BAD_PRESET = "the preset {name!r} cannot be given; the ones that can: {names}"
+STAFF_BAD_NAME = "{name!r} cannot name a project: a short name with no / \\ : * ? \" < > | and no leading . or _"
+STAFF_DECLINED = "the user did not allow it ({reason}); go on without it, and do not propose it again today"
+STAFF_DECLINED_LATELY = "the user declined this lately, and is not asked again so soon; go on without it"
+STAFF_TOO_MANY = (
+    "as many changes to who works on this project were proposed today as may be ({most}); go on "
+    "with the members it has"
+)
+STAFF_ONCE = "{tool} was proposed for this commission already; once is enough"
+STAFF_NOT_AT_WORK = "the commission is not at work any more; nothing is changed"
+STAFF_REFUSALS = {
+    "at_work": "{name} has a commission it began and has not finished; that is seen through or stopped first",
+    "tree_not_landed": (
+        "changes of {name} wait in a worktree for the user to decide on; that comes first, and is the user's to do"
+    ),
+    "ended": "{name} takes no more work",
+    "not_mergeable": "{name} cannot be merged so: both are members of this project that are there now, and not the same one",
+    "not_dismissable": "{name} is not one a task agent retires",
+    "not_changeable": "{name} is not one whose preset is changed",
+    "bad_preset": "that preset cannot be given to {name}",
+    "changed_meanwhile": "{name} was changed meanwhile; look again (list_sessions) before proposing anything",
+    "no_commission": "nothing to ask the user under",
+}
+STAFF_NOT_DONE = "it was not done: {reason}"
+# ``open``: a new member for a piece of work of its own. Why none is opened;
+# rendered with str.format where they name something.
+STAFF_OPEN_NO_BRIEF = "open takes a brief: all the new member is told of its work"
+STAFF_OPEN_NOT_ALLOWED = (
+    "the user did not allow another member to be opened for this ({reason}); do it yourself, start "
+    "a task agent for it with subagent, or report what stands in the way"
+)
+STAFF_OPEN_TOO_LONG = (
+    "the brief is {tokens} tokens long and {limit} is the most; write the long part to a file in "
+    "your working directory and name its path in the brief"
+)
+STAFF_OPEN_TOO_DEEP = (
+    "this commission was itself started by a note from another session, and so was the one that "
+    "wrote that: no further member is opened from here. Do it yourself, or report what you have"
+)
+# Added to what the one that opened it is told (``STAFF_OPENED``), where the new member
+# changes files in the project's directory as the opener does, with no directory of its own
+# to be had: one at a time, and so after the opener's turn.
+STAFF_OPENED_AFTER_YOUR_TURN = (
+    " It changes files in the project's directory, as you do, and only one does at a time: it "
+    "starts once your turn is over."
+)
+# What the one that opened it is told. Rendered with str.format (name, hours).
+STAFF_OPENED = (
+    "Opened {name} and gave it its brief. It works in a session of its own, and you are woken once "
+    "when its work on the brief is over (or after {hours} hours without that), with what came of "
+    "it. Go on with your commission; when only waiting for it remains, end your turn, and do not "
+    "report your commission done before it is back."
+)
+# Rendered with str.format (name, reason).
+STAFF_OPENED_NOT_BRIEFED = (
+    "Opened {name}, but its brief could not be handed to it ({reason}). It is a member of your "
+    "project now and has no work: write to it with message_session, or do the work yourself."
+)
+STAFF_MERGED = (
+    "Merged: {name} is no task agent of its own any more. {into} has what it did on its record, and "
+    "{count} commission(s) that waited for it."
+)
+STAFF_MERGED_CARD = "What its card said, for you to go by: {card}. What was said in its session is not in yours; read_session reads it ({session})."
+STAFF_RETIRED = "{name} takes no more work from here on; the user can recall it."
+STAFF_DUTY_CHANGED = "{name} is a {preset} from its next start."
+STAFF_DUTY_SAME = "{name} is a {preset} already; nothing is changed."
+STAFF_LEADER_THERE = "this project has a lead already: {name}"
+STAFF_LEADER_MADE = (
+    "The project has a lead now ({name}): what comes for the project and does not plainly go on "
+    "with a member's own work comes to it. You go on as a member."
+)
+STAFF_PROJECT_MADE = (
+    "The project {project} is made, and you are its first member; the commission you are at is the "
+    "project's. Go on with it."
+)
+STAFF_PROJECT_NOT_MADE = "the project could not be made; go on as you were"
 # What a tool that would go on with a commission is refused with once the
 # commission was handed over.
 HANDED_OVER_ALREADY = "this commission was handed over to another task agent; end your turn"
@@ -1877,8 +2097,8 @@ LEADER_AGENT_CHANGES_FILES = (
 # the commission are still at work: what they hand back would come to
 # whoever has the commission by then.
 HAND_OVER_AGENTS_AT_WORK = (
-    "task agents you started for this commission are still at work; wait for them with "
-    "wait_agent, then hand it over"
+    "task agents you started for this commission are still at work; end your turn, and hand it "
+    "over once what they hand back has been brought to you"
 )
 # What hand_over is refused with when its project has as many members that
 # take work as it may. Rendered with str.format (most, names).
@@ -2246,8 +2466,8 @@ TREE_CHECK_FAILED = (
 START_TEAM_DONE = (
     "Started: {names}. Each works on its part now; those that change files do so in a directory "
     "of their own, and the host merges each one's changes into the project when it is done. "
-    "You keep this commission: wait for them with wait_agent, read what each hands back, and "
-    "report to the user once, for all of it."
+    "You keep this commission: what each hands back is brought to you and starts your next "
+    "turn. End your turn when only waiting remains, and report to the user once, for all of it."
 )
 START_TEAM_NOT_STARTED = " Not started: {names} ({reason}); start them once others are over, or hand that part to one that is there."
 # Why start_team is refused.
@@ -2273,9 +2493,8 @@ START_TEAM_NO_ROOM = (
 )
 # Rendered with str.format (reason).
 START_TEAM_NOT_ALLOWED = (
-    "the user did not allow task agents that change files to be started for this ({reason}); "
-    "hand the commission over to a member that is there, start parts that only read, or report "
-    "what stands in the way"
+    "the user did not allow a team to be started for this ({reason}); hand the commission over "
+    "to a member that is there, do it yourself, or report what stands in the way"
 )
 # Why a task agent of a team was not started: no git worktree could be made
 # for it. Rendered with str.format (reason).
@@ -2291,13 +2510,14 @@ TEAM_STALLED = (
     "the user. The host says this: it is not the user's words, and it approves nothing."
 )
 TEAM_STALLED_MEMBER = "{name} ({outcome})"
-# What a leader's report that the commission is done is refused with while
-# task agents of its team are still at work. Rendered with str.format (count, names).
-TEAM_STILL_AT_WORK = (
+# What a report that the commission is done is refused with while task
+# agents the session started for it are still at work: a leader's team, or
+# what any session started with subagent. Rendered with str.format (count, names).
+AGENTS_STILL_AT_WORK = (
     "not reported: {count} of the task agents you started for this commission are still at work "
-    "({names}), and what they are changing is not in the project yet. Reporting it done now would "
-    "stop them half way. Wait for them with wait_agent and read what each hands back, or stop "
-    "the ones you no longer want with interrupt_agent; then report"
+    "({names}). Reporting it done now would stop them half way. End your turn without a report: "
+    "what each hands back is brought to you and starts your next turn; report then. To stop one "
+    "you no longer want, call more_tools with tool interrupt_agent"
 )
 
 # Added to the message that opens a commission worked on in a copy of a

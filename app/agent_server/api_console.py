@@ -170,6 +170,19 @@ def build_console_router(
         if not expected or not secrets.compare_digest(given.encode(), expected.encode()):
             raise _refuse(403, "forbidden")
 
+    def parse_finite_float(raw: Any, field: str) -> float | None:
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise _refuse(400, "bad_number", field=field)
+        try:
+            num = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            raise _refuse(400, "bad_number", field=field) from None
+        if not math.isfinite(num):
+            raise _refuse(400, "bad_number", field=field)
+        return num
+
     router = APIRouter(prefix="/console", dependencies=[Depends(authorized)])
     # The download that was started from here, and why the last one failed
     # when the installation itself does not say (dsh was in use).
@@ -989,6 +1002,29 @@ def build_console_router(
             raise _refuse(400, "not_dismissable") from None
         return {"success": True, **dismissed}
 
+    @router.post("/familiars/{session_id}/merge")
+    async def merge_familiar(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Merge a member of a project into another one of it (``into``), as the user asks.
+
+        The one that stays takes over what the other did and what waited
+        for it; the other is no task agent of its own from then on.
+        """
+        into = text_of(payload or {}, "into", required=True)
+        if not into.strip():
+            raise _refuse(400, "not_mergeable")
+        host = await get_host()
+        try:
+            merged = await host.merge(session_id, into.strip())
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("at_work", "tree_not_landed", "ended"):
+                # As they stand they are not merged; they can be once that is seen to.
+                raise _refuse(409, code) from None
+            raise _refuse(400, "not_mergeable") from None
+        return {"success": True, **merged}
+
     @router.post("/familiars/{session_id}/recall")
     async def recall_familiar(session_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Recall a shelved task agent, as the user asks: where it was, or into the project that is named."""
@@ -1003,10 +1039,37 @@ def build_console_router(
             raise _refuse(404, "no_project" if project and str(exc.args[0] if exc.args else "") == project.strip() else "no_familiar") from None
         except ValueError as exc:
             code = str(exc)
-            if code in ("project_archived", "too_many_members", "tree_not_landed", "at_work"):
+            if code in ("project_archived", "too_many_members", "tree_not_landed", "at_work", "leader_there"):
+                # (``leader_there``: the project it led has another leader by now.)
                 raise _refuse(409, code) from None
             raise _refuse(400, code if code in ("not_recallable", "bad_preset") else "not_recallable") from None
         return {"success": True, **recalled}
+
+    @router.post("/familiars/{session_id}/model")
+    async def set_familiar_model(session_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Set which model one task agent is sent to, as the user asks; ``{"slot": null}`` takes that away.
+
+        It holds from the task agent's next start, whatever preset it is
+        given later; ``at_work`` in the answer says a run of it is under
+        way, which goes on with the model it was opened with.
+        """
+        slot = (payload or {}).get("slot")
+        if slot is not None and (not isinstance(slot, str) or not slot.strip()):
+            raise _refuse(400, "bad_value")
+        host = await get_host()
+        try:
+            changed = await host.set_model(session_id, slot.strip() if isinstance(slot, str) else None)
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("ended", "changed_meanwhile"):
+                raise _refuse(409, code) from None
+            if code in ("not_settable", "bad_value", "no_slots"):
+                raise _refuse(400, code) from None
+            # Why the slot will not do, as the settings of the presets say it (``/role-models``).
+            raise _refuse(400, code if code.replace("_", "").isalnum() else "bad_value") from None
+        return {"success": True, **changed}
 
     @router.get("/familiars/{session_id}/resume")
     async def get_resume(session_id: str, before: int | None = None, limit: int | None = None) -> dict[str, Any]:
@@ -1059,6 +1122,45 @@ def build_console_router(
             # It is over, or not one a task agent works on: nothing took the sentence.
             raise _refuse(409, "not_taken")
         return {"success": True}
+
+    @router.post("/commissions/{commission_id}/redirect")
+    async def redirect_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Soft-interrupt a working task agent and redirect it in the same hot session (LOOP-16)."""
+        body = payload or {}
+        text = text_of(body, "text", required=True)
+        if not text.strip():
+            raise _refuse(400, "bad_text", field="text")
+        spare = body.get("spare_background_jobs")
+        if spare is not None and not isinstance(spare, bool):
+            raise _refuse(400, "bad_option", field="spare_background_jobs")
+        host = await get_host()
+        if not await host.redirect(
+            commission_id, text, spare_background_jobs=True if spare is None else spare
+        ):
+            raise _refuse(409, "not_taken")
+        return {"success": True}
+
+    @router.post("/commissions/{commission_id}/ask_ephemeral")
+    async def ask_ephemeral_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run a zero-tool, non-persisted one-shot side-question on an active session (LOOP-19/20)."""
+        body = payload or {}
+        question = text_of(body, "question", required=True)
+        if not question.strip():
+            raise _refuse(400, "bad_text", field="question")
+        parsed_timeout = parse_finite_float(body.get("timeout"), "timeout")
+        timeout = 30.0 if parsed_timeout is None else max(1.0, min(60.0, parsed_timeout))
+        host = await get_host()
+        try:
+            answer = await host.ask_ephemeral(commission_id, question, timeout=timeout)
+        except LookupError:
+            raise _refuse(409, "not_active") from None
+        except ValueError:
+            raise _refuse(400, "bad_text", field="question") from None
+        except RuntimeError as exc:
+            if type(exc).__name__ == "HostShuttingDown":
+                raise _refuse(503, "agent_unreachable") from None
+            raise _refuse(409, "unsupported", message=str(exc)) from None
+        return {"success": True, **answer}
 
     @router.post("/commissions/{commission_id}/answer")
     async def answer_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
@@ -1567,6 +1669,15 @@ def build_console_router(
             raise _refuse(404, "no_familiar")
         return {"success": True, **usage}
 
+    @router.get("/sessions/{session_id}/context")
+    async def get_session_context(session_id: str) -> dict[str, Any]:
+        """Return a 6-part context token diagnostic breakdown for ``session_id`` (LOOP-26)."""
+        host = await get_host()
+        breakdown = await host.session_context(session_id)
+        if breakdown is None:
+            raise _refuse(404, "no_session")
+        return {"success": True, "context": breakdown}
+
     # -- the commissions ----------------------------------------------------
 
     @router.get("/commissions")
@@ -1741,19 +1852,6 @@ def build_console_router(
         return {"success": True}
 
     # -- built-in periodic cron jobs --------------------------------------
-
-    def parse_finite_float(raw: Any, field: str) -> float | None:
-        if raw is None:
-            return None
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-            raise _refuse(400, "bad_number", field=field)
-        try:
-            num = float(raw)
-        except (TypeError, ValueError, OverflowError):
-            raise _refuse(400, "bad_number", field=field) from None
-        if not math.isfinite(num):
-            raise _refuse(400, "bad_number", field=field)
-        return num
 
     @router.get("/cron/jobs")
     async def list_cron_jobs(lanlan_name: str | None = None, enabled_only: bool = False) -> dict[str, Any]:

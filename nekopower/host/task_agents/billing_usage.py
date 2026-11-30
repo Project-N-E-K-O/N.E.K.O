@@ -26,7 +26,7 @@ import dataclasses
 from collections.abc import AsyncIterator
 from typing import Any
 
-from nekopower.host.ledger import Commission, Session
+from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, USAGE_LIMIT
 from .types import (
@@ -51,7 +51,7 @@ class BillingUsageMixin:
     """Model selection, quota metering, usage accounting, and budget methods."""
 
     async def change_duty(
-        self, session_id: str, preset: str, *, by: str, commission_id: str | None = None
+        self, session_id: str, preset: str, *, by: str, commission_id: str | None = None, asked: bool = False
     ) -> dict[str, Any]:
         """Change the preset of a session: what its task agent may do and is told of its role, from its next start.
 
@@ -72,7 +72,8 @@ class BillingUsageMixin:
         (``Template.changes_files``), the user is asked first as for a
         new member that can (``OPEN_SESSION``), under ``commission_id``,
         unless it is the user who changes it: that is their word
-        already. A member is then given its place in the project as a
+        already; nor where the user was asked about this very change
+        (``asked``: a task agent proposed it, ``_staff_duty``). A member is then given its place in the project as a
         new one that changes files would be (``seat_of_new_member``):
         beside one that works in the project's directory it works in a
         git worktree of its own. One that no longer changes files is
@@ -126,7 +127,7 @@ class BillingUsageMixin:
         reads = not after.changes_files
         if reads and await self._ledger.trees(session_id=kept.id, states=sorted(TREE_STATES_PENDING)):
             raise ValueError("tree_not_landed")
-        if widens and by != "user":
+        if widens and by != "user" and not asked:
             if not commission_id:
                 raise ValueError("no_commission")
             decision = await self._permissions.check(
@@ -151,7 +152,9 @@ class BillingUsageMixin:
         model = await self._model_as(kept, preset)
         # (Its worktrees are looked for once more as it is written: one may have been made since.)
         changed, was, _on = await self._ledger.change_preset(
-            kept.id, preset, by=by, was=kept.preset, seat=seat, without_trees=reads, model=model
+            kept.id, preset, by=by, was=kept.preset, seat=seat, without_trees=reads, model=model,
+            # (Whether it has a model of its own decided what was chosen for it just now.)
+            model_set=kept.model_set,
         )
         if changed is None:
             raise LookupError(session_id)
@@ -317,7 +320,7 @@ class BillingUsageMixin:
 
         Whoever comes second finds it settled by the first, and goes by that.
         """
-        from nekopower.host.role_models import recorded
+        from nekopower.host.role_models import LASTING_REASONS, recorded
 
         lock, users = self._settle_locks.get(kept.id, (asyncio.Lock(), 0))
         self._settle_locks[kept.id] = (lock, users + 1)
@@ -327,6 +330,12 @@ class BillingUsageMixin:
                 if recorded(fresh):
                     return await self._session_model(fresh, record=True, depth=depth)
                 choice = await self._choose_model(fresh, record=True, depth=depth)
+                if fresh.model_set and choice.fallback and choice.fallback not in LASTING_REASONS:
+                    # The model the user set for it cannot be used, perhaps only for now (the
+                    # settings cannot be read, say): sent to its preset's default this once, and
+                    # not settled, so that the next start tries what was set again. As for one
+                    # that is settled already (``_session_model``).
+                    return choice
                 await self._keep_model(fresh, choice, True)
                 return choice
         finally:
@@ -341,7 +350,23 @@ class BillingUsageMixin:
     async def _choose_model(
         self, kept: Session, *, record: bool, depth: int, use_setting: bool = True, fallback: str = ""
     ) -> Any:
-        """Return the model a session is settled on by its preset (``RoleModels.choose``)."""
+        """Return the model a session is settled on: the one the user set it to, else its preset's (``RoleModels.choose``).
+
+        What the user set for this one task agent (``Session.model_set``)
+        comes before what is set for its preset and before the preset's
+        default. Where that slot cannot be used, the preset's default
+        is, with why, as for a setting of the preset that cannot be.
+        """
+        from nekopower.host.role_models import SlotUnavailable, dataclass_replace
+
+        if use_setting and kept.model_set:
+            try:
+                return dataclass_replace(await self.role_models.slot(kept.model_set), fallback=fallback)
+            except SlotUnavailable as exc:
+                logger.info(
+                    "the model slot set for session %s cannot be used (%s); its preset's default is", kept.id, exc.code
+                )
+                use_setting, fallback = False, exc.code
 
         async def inherited() -> Any:
             # The session that started it; else, for one that no session
@@ -372,7 +397,8 @@ class BillingUsageMixin:
             try:
                 # As chosen for the preset it was read with: for one it has no longer, it is not
                 # written over what was settled for the one it has (``change_duty``).
-                await self._ledger.keep_model(kept.id, kept.preset, **choice.columns())
+                # Nor over what the user set for it since it was read (``set_model``).
+                await self._ledger.keep_model(kept.id, kept.preset, model_set=kept.model_set, **choice.columns())
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - a session settled before goes on; it is written the next time
@@ -408,12 +434,14 @@ class BillingUsageMixin:
         the model it was opened with, and the next start is sent to this
         one. Empty where it stays where it was: it is sent there
         already, or none can be told just now (the settings cannot be
-        read, no model is configured there). (Nothing sets the model of
-        one session by hand yet; one that was so set would keep it
-        here.)
+        read, no model is configured there), and for one the user set
+        a model for (``Session.model_set``): that one keeps it,
+        whatever preset it is given.
         """
         from nekopower.host.role_models import same_as_kept
 
+        if kept.model_set:
+            return {}
         try:
             choice = await self._choose_model(dataclasses.replace(kept, preset=preset), record=True, depth=0)
             if choice.ident and not same_as_kept(kept, choice):
@@ -423,6 +451,87 @@ class BillingUsageMixin:
         except Exception:  # noqa: BLE001 - it goes on with the model it has
             logger.warning("choosing the model of session %s as another preset failed", kept.id, exc_info=True)
         return {}
+
+    async def set_model(self, session_id: str, slot: str | None) -> dict[str, Any]:
+        """Set which model one task agent is sent to, as the user asks, or take that away (``slot`` None).
+
+        For a task agent that lasts (a project's leader, a member, one
+        of one commission), by the session it works in. ``slot`` is a
+        slot of the model panel that declares tool calling; without
+        one it goes by its preset again, as one that is just made of
+        that preset would. From its next start: a run under way goes
+        on with the model it was opened with (``at_work`` in the
+        answer). While one is set, a change of its preset leaves the
+        model alone (``_model_as``).
+
+        Returns ``{"session_id", "model_set", "was", "model", "changed",
+        "at_work"}``. Raises ``LookupError`` for a session that is not
+        on record and ``ValueError`` with a code: ``not_settable`` (its
+        kind), ``ended`` (it takes no work any more), ``no_slots``,
+        ``bad_value``, why the slot will not do (``slot_not_found``,
+        ``model_config_unreadable``, ``capability_missing``, ...), and
+        ``changed_meanwhile``.
+        """
+        from nekopower.host.ledger import AGENT_KINDS
+        from nekopower.host.role_models import REQUIRED_CAPABILITIES, SlotUnavailable
+
+        kept = await self._ledger.get_session(session_id)
+        if kept is None:
+            raise LookupError(session_id)
+        if kept.kind not in AGENT_KINDS:
+            raise ValueError("not_settable")
+        if not await self._ledger.session_alive(kept):
+            raise ValueError("ended")
+        wanted = ""
+        if slot is not None:
+            if not isinstance(slot, str) or not slot.strip():
+                raise ValueError("bad_value")
+            wanted = slot.strip()
+        at_work = self._held_by.get(kept.id) is not None
+        columns: dict[str, Any] = {}
+        if wanted:
+            roles = self.role_models
+            if roles.slots is None:
+                raise ValueError("no_slots")
+            try:
+                listed = await roles.slots.list()
+                found = next((item for item in listed if item.slot_id == wanted), None)
+                if found is None:
+                    raise ValueError("slot_not_found")
+                if not set(REQUIRED_CAPABILITIES) <= set(found.capabilities):
+                    raise ValueError("capability_missing")
+                # As it resolves now: one that cannot be used is not set.
+                columns = dict((await roles.slot(wanted)).columns())
+            except SlotUnavailable as exc:
+                raise ValueError(exc.code) from None
+        elif kept.model_set:
+            # Back to its preset: as one that is just made of it (its setting, else its default).
+            try:
+                choice = await self._choose_model(dataclasses.replace(kept, model_set=""), record=True, depth=0)
+                if choice.ident:
+                    columns = dict(choice.columns())
+            except asyncio.CancelledError:
+                raise
+            except Exception:  # noqa: BLE001 - settled when it is next opened, as one that was never settled
+                logger.warning("choosing the model of session %s by its preset failed", kept.id, exc_info=True)
+            if not columns:
+                # None could be chosen now: what is on record is the model the user set, which a
+                # start would go on with as long as its slot does. Nothing is kept of it, so that
+                # the next start chooses by its preset (``_session_model``).
+                columns = {
+                    "model_slot": "", "model_name": "", "model_ident": "", "model_fallback": "", "model_tier": "",
+                    "model_free": 0,
+                }
+        # (Written only where its preset is still the one a model was chosen by: ``changed_meanwhile``.)
+        changed, was = await self._ledger.set_model(
+            kept.id, wanted, was=kept.model_set, preset=kept.preset, **columns
+        )
+        if changed is None:
+            raise LookupError(session_id)
+        return {
+            "session_id": changed.id, "model_set": changed.model_set or None, "was": was or None,
+            "model": changed.model_name or None, "changed": changed.model_set != was, "at_work": at_work,
+        }
 
     async def settle_model(self, session: Session) -> None:
         """Settle the model of a session that was just made (``session_model``), unless it is settled.
@@ -766,7 +875,8 @@ class BillingUsageMixin:
         once per request, after the request, so the request that uses the
         last unit still completes.
         """
-        if not event.get("summary"):
+        is_ephemeral = bool(event.get("ephemeral"))
+        if not event.get("summary") and not is_ephemeral:
             # A copy begins its requests as the session it was copied from
             # does: what a provider keeps of the one is the other's too.
             from config.nekopower_settings import TASK_AGENT_FORK_CONTINUE_HOT_SECONDS
@@ -780,8 +890,63 @@ class BillingUsageMixin:
             self._last_request_at[session.session_id] = now
             if session.carries_on_for is not None:
                 self._last_request_at[session.carries_on_for] = now
+            # Bidirectional prompt-cache TTL self-learning (Decision 1 Option A).
+            if self._model_capabilities is not None and session.model is not None and session.model[1]:
+                import math
+
+                from nekopower.host.model_capabilities import model_key
+
+                base_url, model_name = session.model
+                wall_now = self._ledger._clock()
+                raw_started = event.get("request_started_at")
+                req_start = (
+                    min(wall_now, float(raw_started))
+                    if isinstance(raw_started, (int, float))
+                    and not isinstance(raw_started, bool)
+                    and math.isfinite(raw_started)
+                    and float(raw_started) > 0
+                    else wall_now
+                )
+                cur_key = model_key(base_url, model_name)
+                cache_read = int(event.get("cache_read") or 0)
+                cache_write = int(event.get("cache_write") or 0)
+                if event.get("prefix_changed"):
+                    prev = None
+                else:
+                    prev = self._last_cache_request_at.get(session.session_id)
+                    if prev is None and session.carries_on_for is not None:
+                        prev = self._last_cache_request_at.get(session.carries_on_for)
+                gap_seconds: float | None = None
+                if prev is not None and prev[2] == cur_key:
+                    prev_start, prev_end, _prev_key = prev
+                    # Use request start time (not response end time) so slow
+                    # generation never inflates the learned cache TTL lower bound:
+                    # - Hit proves cache survived from prev_end to req_start.
+                    # - Miss proves cache expired within req_start - prev_start.
+                    anchor = prev_end if cache_read > 0 else prev_start
+                    gap_seconds = max(0.0, req_start - anchor)
+                self._last_cache_request_at[session.session_id] = (req_start, wall_now, cur_key)
+                if len(self._last_cache_request_at) > _LAST_REQUESTS_KEPT:
+                    oldest_sid = next(iter(self._last_cache_request_at))
+                    if oldest_sid != session.session_id:
+                        del self._last_cache_request_at[oldest_sid]
+                raw_1h = event.get("cache_write_1h")
+                cache_write_1h = int(raw_1h) if isinstance(raw_1h, int) and not isinstance(raw_1h, bool) else None
+                try:
+                    await self._model_capabilities.observe_cache_usage(
+                        base_url,
+                        model_name,
+                        gap_seconds=gap_seconds,
+                        cache_read=cache_read,
+                        cache_write=cache_write,
+                        cache_write_1h=cache_write_1h,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - TTL observation is best effort
+                    logger.debug("observing prompt-cache TTL usage failed", exc_info=True)
         await self._note_usage(session.session_id, session.commission_id, event)
-        if self._meter is None or not session.free or session.closing or event.get("summary"):
+        if self._meter is None or not session.free or session.closing or event.get("summary") or is_ephemeral:
             return
         if session.prepaid_requests > 0:
             # Counted before it was sent.
@@ -802,6 +967,46 @@ class BillingUsageMixin:
         await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
         await self._end_what_it_started(commission_id)
         await self._close_session(session)
+
+    async def _stop_exhausted_wind_up(self, session: _Session) -> dict[str, Any] | None:
+        """Stop a gracefully-interrupted child once its post-notice wrap-up budget is exhausted.
+
+        Retains the ``_graceful_wind_up`` entry if the ledger transition or
+        close transiently fails so the next step can retry cleanly.
+        """
+        commission_id = session.commission_id
+        reason = "interrupted by another task agent (graceful wind-up exhausted)"
+        try:
+            moved = await self._ledger.transition(
+                commission_id,
+                "cancelled",
+                reason=reason,
+                only_from=ACTIVE_STATUSES,
+                result_summary=reason,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - keep entry so next budget check retries cleanly
+            logger.warning("transitioning exhausted graceful wind-up %s failed; retrying next step", commission_id, exc_info=True)
+            return None
+        if not moved.applied and (moved.commission is None or moved.commission.status != "cancelled"):
+            self._graceful_wind_up.pop(commission_id, None)
+            return None
+        await self._end_what_it_started(commission_id)
+        saved_wind_up = self._graceful_wind_up.get(commission_id)
+        try:
+            await self._close_session(session)
+        except asyncio.CancelledError:
+            if saved_wind_up is not None and commission_id not in self._graceful_wind_up:
+                self._graceful_wind_up[commission_id] = saved_wind_up
+            raise
+        except Exception:  # noqa: BLE001 - retry on next step if close failed
+            if saved_wind_up is not None and commission_id not in self._graceful_wind_up:
+                self._graceful_wind_up[commission_id] = saved_wind_up
+            logger.warning("closing exhausted graceful wind-up session %s failed", commission_id, exc_info=True)
+            return {"stop": True}
+        self._graceful_wind_up.pop(commission_id, None)
+        return {"stop": True}
 
     # -- what a commission may use ----------------------------------------
 
@@ -884,6 +1089,36 @@ class BillingUsageMixin:
         limit = await self._usage_limit()
         commission_id = self._held_by.get(session_id)
         session = self._sessions.get(commission_id or "")
+        if session is not None and commission_id is not None and commission_id in self._graceful_wind_up and not session.closing:
+            # Graceful subagent interrupt (MULTI-06): wait until the steered
+            # wind-up notice has been taken into the conversation (via flushed
+            # TakenEvent), then grant the configured wrap-up requests so the
+            # final ``report`` tool call always runs to completion; only stop
+            # before a *subsequent* turn.
+            await self._caught_up()
+            if self._sessions.get(commission_id) is session and not session.closing and commission_id in self._graceful_wind_up:
+                remaining, recorded_notice_num = self._graceful_wind_up[commission_id]
+                if session.wind_up_notice_num == -1:
+                    # The steered wind-up notice was withdrawn before being taken:
+                    # deliver it inline via the budget callback's native notice
+                    # channel so the model always sees it before wind-up budget runs.
+                    from config.prompts.prompts_nekopower import SUBAGENT_GRACEFUL_WIND_UP_NOTICE
+
+                    session.wind_up_notice_num = session.taken
+                    self._graceful_wind_up[commission_id] = (max(0, remaining - 1), session.taken)
+                    return {"notice": SUBAGENT_GRACEFUL_WIND_UP_NOTICE}
+                notice_num = (
+                    session.wind_up_notice_num
+                    if session.wind_up_notice_num is not None
+                    else recorded_notice_num
+                )
+                if session.taken >= notice_num:
+                    if remaining > 0:
+                        self._graceful_wind_up[commission_id] = (remaining - 1, notice_num)
+                    else:
+                        verdict = await self._stop_exhausted_wind_up(session)
+                        if verdict is not None:
+                            return verdict
         if session is not None and session.carries_on_for is not None and not session.closing:
             # A copy that a commission is carried on in: one that called a
             # tool which changes something is handed back (``_watch_copy``,

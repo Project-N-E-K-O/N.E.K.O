@@ -58,6 +58,7 @@ CI **不跑**的：
 - ⚠️ 不要在 pytest 之外用 `python -c "import <产品模块>"` 做探针。没有 conftest 的隔离，导入时就会在真实运行数据目录里初始化日志、清理旧日志。语法检查用 `python -m py_compile`，导入检查放进 pytest。
 - 测试里起 Python 子进程要传 `child_process_env(root)`，子进程不跑 conftest。
 - 用例不能把 `NEKO_STORAGE_SELECTED_ROOT` 及其同族变量留在环境里，也不能整进程替换 `time.monotonic` 这类标准库时钟；`tests/storage_root_env_guard.py` 和 `tests/clock_guard.py` 会让这样的用例报错。
+- 用例（和它起的 Python 子进程）往这台机器的真实数据目录写东西会被 `tests/real_data_write_guard.py` 拦下并判失败，失败信息里有路径和调用栈。按调用栈找到算出这个目录的地方改道到临时目录，不要去捕获那个 `PermissionError`。
 
 ## 改前端时最容易漏跑的两处
 

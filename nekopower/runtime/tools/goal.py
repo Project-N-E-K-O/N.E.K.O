@@ -40,11 +40,19 @@ from typing import Any, Literal
 
 from config.prompts.prompts_nekopower import (
     GOAL_BLOCKED_AFTER_ROUNDS,
+    GOAL_STOP_FEEDBACK_PREFIX,
     goal_blocked_wrapup,
     goal_complete_wrapup,
 )
 from nekopower.runtime.loop.tools import AgentTool
-from nekopower.runtime.tools.base import ToolCallInfo, ToolContext, ToolError, define_tool
+from nekopower.runtime.tools.base import (
+    ToolAborted,
+    ToolCallInfo,
+    ToolContext,
+    ToolError,
+    define_tool,
+    run_cancellable,
+)
 
 GoalPhase = Literal["active", "paused", "blocked", "complete"]
 GoalActivation = Literal["armed", "disarmed"]
@@ -63,9 +71,11 @@ class Goal:
     activation: GoalActivation
     blocked_code: str | None = None
     blocked_message: str | None = None
+    eval_rejections: int = 0
+    wrapup_eval_rejections: int = 0
 
     def to_json(self) -> dict[str, Any]:
-        return {
+        payload: dict[str, Any] = {
             "id": self.id,
             "revision": self.revision,
             "objective": self.objective,
@@ -76,6 +86,11 @@ class Goal:
             "blocked_code": self.blocked_code,
             "blocked_message": self.blocked_message,
         }
+        if self.eval_rejections:
+            payload["eval_rejections"] = self.eval_rejections
+        if self.wrapup_eval_rejections:
+            payload["wrapup_eval_rejections"] = self.wrapup_eval_rejections
+        return payload
 
 
 class GoalState:
@@ -115,6 +130,8 @@ class GoalState:
                 activation="disarmed",
                 blocked_code=payload.get("blocked_code"),
                 blocked_message=payload.get("blocked_message"),
+                eval_rejections=max(0, int(payload.get("eval_rejections", 0) or 0)),
+                wrapup_eval_rejections=max(0, int(payload.get("wrapup_eval_rejections", 0) or 0)),
             )
         except (KeyError, TypeError, ValueError):
             self.current = None
@@ -273,7 +290,79 @@ def _render(state: GoalState) -> str:
     return json.dumps(state.view(), ensure_ascii=False, separators=(",", ":"))
 
 
-def build_goal_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> list[AgentTool]:
+async def evaluate_goal_stop(
+    ctx: ToolContext,
+    goal: Goal,
+    *,
+    proposed_action: str,
+    proposed_reason: str = "",
+    call: ToolCallInfo | None = None,
+) -> str | None:
+    """Ask the host's independent zero-tool evaluator whether stopping is warranted.
+
+    Returns ``None`` when stopping is approved, impossible, cap-exhausted, or
+    unavailable (fail-open). Returns actionable feedback text when the
+    evaluator rejects a premature stop.
+    """
+    import asyncio
+    import logging
+
+    from config.nekopower_settings import GOAL_EVALUATOR_MAX_REJECTIONS
+
+    if "goal_evaluate" not in ctx.host.capabilities:
+        return None
+    is_wrapup = proposed_action == "wrap_up"
+    rejections = goal.wrapup_eval_rejections if is_wrapup else goal.eval_rejections
+    if rejections >= GOAL_EVALUATOR_MAX_REJECTIONS:
+        return None
+    redacted = ctx.goal_redacted() if ctx.goal_redacted is not None else False
+    evidence = ctx.goal_evidence() if ctx.goal_evidence is not None else ""
+    safe_objective = (
+        f"(goal {goal.id}: objective omitted in managed session)" if redacted else goal.objective
+    )
+    safe_reason = "(omitted: managed session)" if redacted else proposed_reason
+    payload = {
+        "goal_id": goal.id,
+        "objective": safe_objective,
+        "proposed_action": proposed_action,
+        "proposed_reason": safe_reason,
+        "rounds_started": goal.rounds_started,
+        "max_goal_rounds": goal.max_goal_rounds,
+        "evidence": evidence,
+    }
+    try:
+        coro = ctx.host.call(ctx.session_id, "goal_evaluate", payload)
+        reply = await run_cancellable(coro, call) if call is not None else await coro
+    except (asyncio.CancelledError, ToolAborted):
+        raise
+    except Exception:  # noqa: BLE001 - fail-open so evaluator outages never trap sessions
+        logging.getLogger(__name__).warning("goal stop evaluator failed; failing open", exc_info=True)
+        return None
+    if not isinstance(reply, dict):
+        return None
+    if reply.get("ok") is True or reply.get("impossible") is True:
+        return None
+    if reply.get("ok") is False:
+        if is_wrapup:
+            goal.wrapup_eval_rejections += 1
+            count = goal.wrapup_eval_rejections
+        else:
+            goal.eval_rejections += 1
+            count = goal.eval_rejections
+        ctx.goals._changed()
+        reason = str(reply.get("reason") or "verification criteria not yet established").strip()
+        return (
+            f"{GOAL_STOP_FEEDBACK_PREFIX}{reason} "
+            f"(stop verification rejection {count}/{GOAL_EVALUATOR_MAX_REJECTIONS})"
+        )
+    return None
+
+
+def build_goal_tools(ctx: ToolContext) -> list[AgentTool]:
+    """Build the three goal tools, which a session reaches through ``more_tools`` (the group ``goal``)."""
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+
+    schemas = {name: {"name": name, **schema} for name, schema in ON_DEMAND_GROUPS["goal"]["tools"].items()}
     state = ctx.goals
     inbox = ctx.inbox
 
@@ -291,11 +380,12 @@ def build_goal_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
     async def create_goal(args: dict[str, Any], call: ToolCallInfo) -> str:
         del call
         require_direct_human()
+        if ctx.plan is not None and ctx.plan.active:
+            raise ToolError("cannot create a goal while plan mode is active; exit plan mode first")
         state.create(str(args["objective"]), args.get("max_goal_rounds"))
         return _render(state)
 
     async def update_goal(args: dict[str, Any], call: ToolCallInfo) -> str:
-        del call
         goal = state.require(str(args["goal_id"]), args["revision"])
         action = str(args["action"])
         if action == "edit":
@@ -329,6 +419,16 @@ def build_goal_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                     f"blocked requires at least {GOAL_BLOCKED_AFTER_ROUNDS} consecutive goal "
                     f"rounds; current round is {goal.rounds_started}"
                 )
+        if action in ("complete", "blocked") and "goal_evaluate" in ctx.host.capabilities:
+            feedback = await evaluate_goal_stop(
+                ctx,
+                goal,
+                proposed_action=action,
+                proposed_reason=reason,
+                call=call,
+            )
+            if feedback is not None:
+                raise ToolError(feedback)
         objective_json = json.dumps(goal.objective, ensure_ascii=False)
         if action == "complete":
             state.complete(goal)

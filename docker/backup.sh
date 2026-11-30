@@ -117,6 +117,7 @@ Pictures
 live2d
 vrm
 mmd
+model_workshop
 pngtuber
 emote_templates
 avatar_tools
@@ -125,6 +126,7 @@ workshop
 theater
 jukebox
 watch_together
+theme_studio
 character_cards
 card_faces
 runtimes
