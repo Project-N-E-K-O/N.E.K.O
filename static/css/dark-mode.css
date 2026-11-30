@@ -12,7 +12,11 @@
 /* ===== NTS 窗口饰件 Token 契约 · 切片 #1（主题工坊方向库 V3 · WH-0 饰件套件）=====
    色值/圆角/阴影/字号的唯一来源：皮肤覆写只动本块变量，不动组件选择器。
    范围 = 窗口控制组等饰件层；聊天区（#chat-* / .message* / #textInputBox）与
-   toast 贴图、角色精灵（材质轴）不在本契约内。 */
+   toast 贴图、角色精灵（材质轴）不在本契约内。
+   ※ #4071 对齐说明：--nts-accent 是主题工坊调色板变量（102 套预设逐套取值，
+   由 loader 注入 #nts-dynamic），此处故意不定义，避免静态块锁死用户选色；
+   消费侧一律用 var(--nts-accent, #40C5F1) 兜底。chrome-* 系为本契约专属命名，
+   与 #4071 白名单零重名（待提请加入白名单后由调色板接管）。 */
 :root {
   --nts-chrome-bg: #F2F6FB;
   --nts-chrome-surface: #FFFFFF;
@@ -20,7 +24,6 @@
   --nts-chrome-border: #122C4424;
   --nts-chrome-ink: #1D3448;
   --nts-chrome-ink-sub: #587087;
-  --nts-accent: #40C5F1;
   --nts-accent-on: #06202E;
   --nts-accent-ink: #2470B4;
   --nts-accent-soft: #2470B41A;

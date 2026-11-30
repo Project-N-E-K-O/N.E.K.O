@@ -9,9 +9,10 @@
 }
 
 .neko-window-controls {
-    /* 局部契约保留为皮肤覆写点，默认值接入 --nts-* 窗口饰件 Token（见 dark-mode.css 顶部契约块） */
-    --neko-window-control-color: var(--nts-chrome-ink);
-    --neko-window-control-group-background: var(--nts-chrome-surface);
+    /* 局部契约保留为皮肤覆写点；默认值优先吃 #4071 主题工坊调色板（--nts-topbar-*/--nts-accent/--nts-shadow），
+       无调色板时退回本文件在 dark-mode.css 注册的 chrome 基线 */
+    --neko-window-control-color: var(--nts-topbar-text, var(--nts-chrome-ink));
+    --neko-window-control-group-background: var(--nts-topbar-bg, var(--nts-chrome-surface));
     --neko-window-control-group-border: var(--nts-chrome-border);
     --neko-window-control-hover-background: var(--nts-chrome-surface-2);
     --neko-window-control-active-background: var(--nts-accent-soft);
@@ -24,7 +25,7 @@
     border: 1px solid var(--neko-window-control-group-border);
     border-radius: var(--nts-radius-chrome);
     background: var(--neko-window-control-group-background);
-    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), var(--nts-shadow-2);
+    box-shadow: inset 0 1px 0 rgba(255, 255, 255, 0.1), var(--nts-shadow, var(--nts-shadow-2));
     backdrop-filter: blur(10px);
     -webkit-backdrop-filter: blur(10px);
     flex-shrink: 0;
@@ -128,7 +129,7 @@
 .neko-window-controls .neko-window-control-btn.is-pinned:hover {
     background: var(--neko-window-control-active-background);
     box-shadow:
-        inset 0 0 0 1px color-mix(in srgb, var(--nts-accent) 40%, transparent),
+        inset 0 0 0 1px color-mix(in srgb, var(--nts-accent, #40C5F1) 40%, transparent),
         var(--nts-shadow-2);
 }
 
