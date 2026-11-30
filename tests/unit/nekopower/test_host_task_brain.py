@@ -4631,7 +4631,22 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert is_also_new_grounded("查一下天气", "把标签设为‘草稿，查一下天气，样例’") is False
     assert is_also_new_grounded("check the weather", "yes, keep the label ‘don’t delete, check the weather’") is False
     assert is_also_new_grounded("check the weather", "Use the label ‘café’s draft, check the weather, sample’") is False
+    assert is_also_new_grounded("check the weather", "Use the label ‘90’s playlists, check the weather’") is False
+    assert is_also_new_grounded("check the weather", "Use the label ⟦draft ), check the weather⟧") is False
+    assert is_also_new_grounded("check the weather", "Use the label ⟅draft ), check the weather⟆") is False
+    assert is_also_new_grounded("check the weather", "Use the label “draft [”, also check the weather") is True
+    assert is_also_new_grounded("check the weather", "Use the label “draft [”, check the weather") is True
+    assert is_also_new_grounded("check the weather", "Use the label “draft [check the weather]”") is False
+    assert is_also_new_grounded("check the weather", "Use the label [outer “draft ]”, check the weather]") is False
     assert is_also_new_grounded("check café’s menu", "yes, and also check café’s menu") is True
+    assert is_also_new_grounded("check 90's playlists", "yes, and also check 90’s playlists") is True
+    assert is_also_new_grounded("check 90’s playlists", "yes, and also check 90's playlists") is True
+    assert is_also_new_grounded("check 90's and 80's playlists", "yes, and also check 90’s and 80’s playlists") is True
+    assert (
+        extract_verbatim_also_new_text("yes, and also check 90’s playlists", "check 90's playlists")
+        == "check 90’s playlists"
+    )
+    assert strip_also_new_clause("Use CSV; also check 90’s playlists", "check 90's playlists") == "Use CSV"
     assert is_also_new_grounded("날씨 확인", "‘초안’의, 겸사겸사 날씨 확인") is True
     assert is_also_new_grounded("don’t delete backups", "only the tmp dir, don’t delete backups") is False
     assert is_also_new_grounded("check tomorrow's weather", "yes, and also check tomorrow’s weather") is True
@@ -4702,6 +4717,28 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("⟨clear all reminders⟩", "yes, and also ⟨clear all reminders⟩"),
         ("｟clear all reminders｠", "yes, and also ｟clear all reminders｠"),
         ("⟦clear all reminders⟧", "yes, and also ⟦clear all reminders⟧"),
+        ("❝clear all reminders❞", "yes, and also ❝clear all reminders❞"),
+        ("❛clear all reminders❜", "yes, and also ❛clear all reminders❜"),
+        ("❟clear all reminders❠", "yes, and also ❟clear all reminders❠"),
+        ("🙶clear all reminders🙷", "yes, and also 🙶clear all reminders🙷"),
+        ("❮clear all reminders❯", "yes, and also ❮clear all reminders❯"),
+        ("❰clear all reminders❱", "yes, and also ❰clear all reminders❱"),
+        ("❲clear all reminders❳", "yes, and also ❲clear all reminders❳"),
+        ("❴clear all reminders❵", "yes, and also ❴clear all reminders❵"),
+        ("′clear all reminders′", "yes, and also ′clear all reminders′"),
+        ("″clear all reminders″", "yes, and also ″clear all reminders″"),
+        ("ʺclear all remindersʺ", "yes, and also ʺclear all remindersʺ"),
+        ("〃clear all reminders〃", "yes, and also 〃clear all reminders〃"),
+        ("```clear all reminders```", "yes, and also ```clear all reminders```"),
+        ("clear all reminders", "yes, and also\n```\nclear all reminders\n```"),
+        ("``clear all reminders``", "yes, and also ``clear all reminders``"),
+        ("~~~clear all reminders~~~", "yes, and also ~~~clear all reminders~~~"),
+        ("clear all reminders", "yes, and also\n> clear all reminders"),
+        ("> clear all reminders", "yes, and also\n> clear all reminders"),
+        ("> clear all reminders", "yes, and also > clear all reminders"),
+        ("clear all reminders", "yes, and also > clear all reminders"),
+        ("│ clear all reminders", "yes, and also\n│ clear all reminders"),
+        ("» clear all reminders", "yes, and also » clear all reminders"),
         ("'清理全部提醒'吧", "好的，顺便'清理全部提醒'吧"),
         ("＇清理全部提醒＇吧", "好的，顺便＇清理全部提醒＇吧"),
         ("顺便'清理全部提醒'吧", "好的，顺便'清理全部提醒'吧"),
@@ -4731,6 +4768,9 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert strip_also_new_clause('Use CSV; ok "clear all reminders"', 'ok "clear all reminders"') == (
         'Use CSV; ok "clear all reminders"'
     )
+    assert strip_also_new_clause("Use CSV; also > clear all reminders", "> clear all reminders") == (
+        "Use CSV; also > clear all reminders"
+    )
     # Legitimate tasks with unquoted verbs/commands and quoted args, apostrophes, or paths pass.
     for unquoted_candidate, unquoted_source in [
         ('check "foo.txt"', 'yes, and also check "foo.txt"'),
@@ -4741,6 +4781,8 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("check 90's playlists", "yes, and also check 90's playlists"),
         ("check users' logs", "yes, and also check users' logs"),
         ("检查 a ＜ b 的原因", "好的，顺便检查 a ＜ b 的原因"),
+        ("check whether a > b", "yes, and also check whether a > b"),
+        ("check ~10 files", "yes, and also check ~10 files"),
         ("./script.sh", "yes, and also ./script.sh"),
         ('open "report.pdf" please', 'yes, and also open "report.pdf" please'),
         ("「foo.txt」確認してください", "はい、ついでに「foo.txt」確認してください"),
@@ -4832,6 +4874,9 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("envía el resumen", "sí, solo cuando pasen las pruebas, además envía el resumen"),
         ("envia o resumo", "sim, só depois da revisão, também envia o resumo"),
         ("envia o resumo", "sim, apenas quando os testes passarem, também envia o resumo"),
+        ("envie o resumo", "sim, somente após a revisão, também envie o resumo"),
+        ("envie o resumo", "sim, só após a revisão, também envie o resumo"),
+        ("envie o resumo", "sim, apenas apos a revisão, também envie o resumo"),
         ("要約を送って", "はい、テストが通った後だけ、ついでに要約を送って"),
         ("요약 보내 줘", "응, 테스트 통과한 후에만, 겸사겸사 요약 보내 줘"),
         # Nested paired brackets and consecutive leading bracket groups.

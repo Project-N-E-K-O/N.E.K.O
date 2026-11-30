@@ -1373,7 +1373,11 @@ def _is_apostrophe_letter(ch: str) -> bool:
     return unicodedata.name(ch, "").startswith(("LATIN ", "CYRILLIC "))
 
 
-_SYM_QUOTE_CHARS = frozenset({'"', "'", "`", "＂", "＇", "｀"})
+_SYM_QUOTE_CHARS = frozenset({
+    '"', "'", "`", "＂", "＇", "｀",
+    "′", "″", "‴", "‵", "‶", "‷",
+    "ʺ", "ʹ", "ˮ", "〃", "❠",
+})
 _APOSTROPHE_SYM_QUOTES = frozenset({"'"})
 _ESCAPE_SYM_QUOTES = frozenset({'"', "'"})
 
@@ -1394,10 +1398,35 @@ _BRACKET_OPEN_TO_CLOSER: dict[str, str] = {
     "《": "》",
     "⟨": "⟩",
     "｟": "｠",
+    "❮": "❯",
+    "❰": "❱",
+    "❲": "❳",
+    "❴": "❵",
+    "⟦": "⟧",
+    "⟪": "⟫",
+    "⟬": "⟭",
+    "⟮": "⟯",
+    "⦃": "⦄",
+    "⦅": "⦆",
+    "⦇": "⦈",
+    "⦉": "⦊",
+    "⦋": "⦌",
+    "⦍": "⦎",
+    "⦏": "⦐",
+    "⦑": "⦒",
+    "⦓": "⦔",
+    "⦕": "⦖",
+    "⦗": "⦘",
+    "⧘": "⧙",
+    "⧚": "⧛",
+    "⧼": "⧽",
+    "⸨": "⸩",
+    "⸢": "⸣",
+    "⸤": "⸥",
 }
+_KNOWN_BRACKET_CLOSERS = frozenset(_BRACKET_OPEN_TO_CLOSER.values())
 
-_ENCLOSURE_OPEN_TO_CLOSERS: dict[str, frozenset[str]] = {
-    **{opener: frozenset({closer}) for opener, closer in _BRACKET_OPEN_TO_CLOSER.items()},
+_QUOTE_OPEN_TO_CLOSERS: dict[str, frozenset[str]] = {
     "“": frozenset({"”"}),
     "‘": frozenset({"’"}),
     "„": frozenset({"”", "“"}),
@@ -1412,6 +1441,11 @@ _ENCLOSURE_OPEN_TO_CLOSERS: dict[str, frozenset[str]] = {
     "﹃": frozenset({"﹄"}),
     "«": frozenset({"»"}),
     "‹": frozenset({"›"}),
+    "❝": frozenset({"❞"}),
+    "❛": frozenset({"❜"}),
+    "❟": frozenset({"❠", "❟"}),
+    "🙶": frozenset({"🙷"}),
+    "🙸": frozenset({"🙷", "🙶"}),
 }
 
 _REVERSED_PF_OPEN_TO_CLOSER: dict[str, str] = {
@@ -1421,21 +1455,29 @@ _REVERSED_PF_OPEN_TO_CLOSER: dict[str, str] = {
     "’": "’",
 }
 
+_BLOCKQUOTE_LEAD_CHARS = frozenset({">", "＞", "»", "›", "❯", "│", "┃", "▎", "▍", "▌"})
+_BLOCKQUOTE_LINE_LEAD_CHARS = frozenset({">", "＞", "│", "┃", "▎", "▍", "▌"})
+
+
+def _is_quotation_mark_symbol(ch: str) -> bool:
+    """Return whether ``ch`` is an ornamental or Unicode character named as a quotation mark."""
+    return "QUOTATION MARK" in unicodedata.name(ch, "")
+
+
+def _is_ascii_apostrophe_left(ch: str) -> bool:
+    """Return whether ``ch`` can precede a Latin/Cyrillic apostrophe (letter or ASCII digit)."""
+    return _is_apostrophe_letter(ch) or (ch.isascii() and ch.isdigit())
+
 
 def _is_inline_curly_apostrophe(text: str, idx: int) -> bool:
-    """Return whether ``text[idx]`` is a curly right apostrophe flanked by Latin/Cyrillic letters."""
+    """Return whether ``text[idx]`` is a curly right apostrophe inside a contraction or possessive."""
     return (
         text[idx] == "’"
         and idx > 0
         and idx + 1 < len(text)
-        and _is_apostrophe_letter(text[idx - 1])
+        and _is_ascii_apostrophe_left(text[idx - 1])
         and _is_apostrophe_letter(text[idx + 1])
     )
-
-
-def _is_ascii_apostrophe_left(ch: str) -> bool:
-    """Return whether ``ch`` can precede an English/Latin/Cyrillic apostrophe (letter or ASCII digit)."""
-    return _is_apostrophe_letter(ch) or (ch.isascii() and ch.isdigit())
 
 
 def _is_inline_ascii_apostrophe(text: str, idx: int) -> bool:
@@ -1452,11 +1494,31 @@ def _is_inline_ascii_apostrophe(text: str, idx: int) -> bool:
 def _enclosure_depths(text: str) -> list[int]:
     """Return enclosure nesting depth before each character index (len ``len(text) + 1``).
 
-    Tracks ASCII, fullwidth, CJK, and general Unicode paired brackets and quotes
-    (explicit pairs plus ``Ps``/``Pe`` and ``Pi``/``Pf`` categories) while ignoring
-    inline apostrophes inside contractions/possessives (e.g. ``don't``,
-    ``tomorrow's``, ``New York's``, ``café’s``).
+    Tracks ASCII, fullwidth, CJK, ornamental, and general Unicode paired brackets
+    and quotes (including Markdown code fences ```` ``` ```` / ``~~~`` and
+    multi-backtick code spans, plus ``Ps``/``Pe``, ``Pi``/``Pf``, and named
+    ``QUOTATION MARK`` symbols) while ignoring inline apostrophes inside
+    contractions/possessives (e.g. ``don't``, ``tomorrow's``, ``90's``, ``90’s``,
+    ``New York's``, ``café’s``) and ignoring literal brackets inside paired quotes.
     """
+
+    def run_length(ch: str, start_idx: int) -> int:
+        end_idx = start_idx + 1
+        while end_idx < len(text) and text[end_idx] == ch:
+            end_idx += 1
+        return end_idx - start_idx
+
+    def has_closing_fence(fence_ch: str, fence_len: int, start_idx: int) -> bool:
+        scan = start_idx
+        while scan < len(text):
+            if text[scan] == fence_ch:
+                rl = run_length(fence_ch, scan)
+                if (fence_len >= 3 and rl >= fence_len) or (fence_len == 2 and rl == 2):
+                    return True
+                scan += rl
+                continue
+            scan += 1
+        return False
 
     def has_closing_sym(quote: str, start_idx: int) -> bool:
         scan = start_idx + 1
@@ -1483,14 +1545,49 @@ def _enclosure_depths(text: str) -> list[int]:
             scan += 1
         return False
 
+    def has_qmark_ahead(start_idx: int) -> bool:
+        return any(_is_quotation_mark_symbol(text[scan]) for scan in range(start_idx + 1, len(text)))
+
     depths = [0] * (len(text) + 1)
-    # Stack entries are ("sym", quote_char), ("set", frozenset[str]), or ("cat", "Pe"|"Pf").
-    stack: list[tuple[str, Any]] = []
+    # Stack entries are (kind, expected, is_quote).
+    stack: list[tuple[str, Any, bool]] = []
+    quote_depth = 0
     idx = 0
     length = len(text)
+
+    def push_frame(kind: str, expected: Any, *, is_quote: bool) -> None:
+        nonlocal quote_depth
+        stack.append((kind, expected, is_quote))
+        if is_quote:
+            quote_depth += 1
+
+    def pop_frame() -> None:
+        nonlocal quote_depth
+        _k, _v, was_quote = stack.pop()
+        if was_quote:
+            quote_depth -= 1
+
     while idx < length:
         depths[idx] = len(stack)
         ch = text[idx]
+
+        if stack and stack[-1][0] == "fence":
+            fence_ch, fence_len = stack[-1][1]
+            if ch == fence_ch:
+                rl = run_length(fence_ch, idx)
+                if (fence_len >= 3 and rl >= fence_len) or (fence_len == 2 and rl == 2):
+                    for offset in range(rl):
+                        depths[idx + offset] = len(stack)
+                    pop_frame()
+                    idx += rl
+                    continue
+                for offset in range(rl):
+                    depths[idx + offset] = len(stack)
+                idx += rl
+                continue
+            idx += 1
+            continue
+
         if stack and stack[-1][0] == "sym":
             q = stack[-1][1]
             if q in _ESCAPE_SYM_QUOTES and ch == "\\" and idx + 1 < length:
@@ -1498,7 +1595,7 @@ def _enclosure_depths(text: str) -> list[int]:
                 idx += 2
                 continue
             if ch == q and not (q in _APOSTROPHE_SYM_QUOTES and _is_inline_ascii_apostrophe(text, idx)):
-                stack.pop()
+                pop_frame()
             idx += 1
             continue
 
@@ -1507,15 +1604,35 @@ def _enclosure_depths(text: str) -> list[int]:
             continue
 
         if stack:
-            top_kind, top_val = stack[-1]
-            if top_kind == "set" and ch in top_val:
-                stack.pop()
-                idx += 1
-                continue
-            if top_kind == "cat" and unicodedata.category(ch) == top_val:
-                stack.pop()
-                idx += 1
-                continue
+            top_kind, top_val, top_is_quote = stack[-1]
+            if quote_depth == 0 or top_is_quote:
+                if top_kind == "set" and ch in top_val:
+                    pop_frame()
+                    idx += 1
+                    continue
+                if top_kind == "cat_pe" and unicodedata.category(ch) == "Pe" and ch not in _KNOWN_BRACKET_CLOSERS:
+                    pop_frame()
+                    idx += 1
+                    continue
+                if top_kind == "cat_pf" and unicodedata.category(ch) == "Pf":
+                    pop_frame()
+                    idx += 1
+                    continue
+                if top_kind == "qmark" and _is_quotation_mark_symbol(ch):
+                    pop_frame()
+                    idx += 1
+                    continue
+
+        if ch in ("`", "~"):
+            rl = run_length(ch, idx)
+            if (ch == "`" and rl >= 2) or (ch == "~" and rl >= 3):
+                if rl >= 3 or has_closing_fence(ch, rl, idx + rl):
+                    depths[idx] = len(stack)
+                    push_frame("fence", (ch, rl), is_quote=True)
+                    for offset in range(1, rl):
+                        depths[idx + offset] = len(stack)
+                    idx += rl
+                    continue
 
         if ch in _SYM_QUOTE_CHARS:
             if ch in _APOSTROPHE_SYM_QUOTES and idx > 0 and _is_ascii_apostrophe_left(text[idx - 1]):
@@ -1523,42 +1640,83 @@ def _enclosure_depths(text: str) -> list[int]:
                 idx += 1
                 continue
             if has_closing_sym(ch, idx):
-                stack.append(("sym", ch))
+                push_frame("sym", ch, is_quote=True)
             idx += 1
             continue
 
-        if ch in _ENCLOSURE_OPEN_TO_CLOSERS:
-            if ch == "＜" and not has_closing_char("＞", idx):
-                # Unmatched fullwidth less-than sign in a math comparison (e.g. "a ＜ b").
-                idx += 1
-                continue
-            stack.append(("set", _ENCLOSURE_OPEN_TO_CLOSERS[ch]))
+        if ch in _QUOTE_OPEN_TO_CLOSERS:
+            push_frame("set", _QUOTE_OPEN_TO_CLOSERS[ch], is_quote=True)
             idx += 1
             continue
 
         if ch in _REVERSED_PF_OPEN_TO_CLOSER:
-            if ch == "’" and idx > 0 and _is_apostrophe_letter(text[idx - 1]):
-                # Possessive/contraction apostrophe (e.g. "New York’s"), not an opening quote.
+            if ch == "’" and idx > 0 and _is_ascii_apostrophe_left(text[idx - 1]):
+                # Possessive/contraction apostrophe (e.g. "New York’s", "90’s"), not an opening quote.
                 idx += 1
                 continue
             closer = _REVERSED_PF_OPEN_TO_CLOSER[ch]
             if has_closing_char(closer, idx):
-                stack.append(("set", frozenset({closer})))
+                push_frame("set", frozenset({closer}), is_quote=True)
             idx += 1
             continue
 
+        if quote_depth == 0:
+            if ch in _BRACKET_OPEN_TO_CLOSER:
+                if ch == "＜" and not has_closing_char("＞", idx):
+                    # Unmatched fullwidth less-than sign in a math comparison (e.g. "a ＜ b").
+                    idx += 1
+                    continue
+                push_frame("set", frozenset({_BRACKET_OPEN_TO_CLOSER[ch]}), is_quote=False)
+                idx += 1
+                continue
+
         cat = unicodedata.category(ch)
-        if cat == "Ps":
-            stack.append(("cat", "Pe"))
+        if quote_depth == 0 and cat == "Ps":
+            adj = chr(ord(ch) + 1)
+            if unicodedata.category(adj) == "Pe":
+                push_frame("set", frozenset({adj}), is_quote=False)
+            else:
+                push_frame("cat_pe", None, is_quote=False)
             idx += 1
             continue
         if cat == "Pi":
-            stack.append(("cat", "Pf"))
+            push_frame("cat_pf", None, is_quote=True)
+            idx += 1
+            continue
+        if _is_quotation_mark_symbol(ch):
+            name = unicodedata.name(ch, "")
+            is_open_qmark = any(
+                tag in name for tag in ("TURNED", "LOW", "REVERSED", "OPENING", "LEFT", "INITIAL")
+            )
+            if is_open_qmark or has_qmark_ahead(idx):
+                push_frame("qmark", ch, is_quote=True)
             idx += 1
             continue
         idx += 1
     depths[length] = len(stack)
     return depths
+
+
+def _starts_with_blockquote_marker(text: str) -> bool:
+    """Return whether ``text`` begins with a Markdown or typographic blockquote prefix."""
+    stripped = text.lstrip(" \t")
+    return bool(stripped) and stripped[0] in _BLOCKQUOTE_LEAD_CHARS
+
+
+def _is_blockquote_span(text: str, start: int, end: int) -> bool:
+    """Return whether ``text[start:end]`` starts with or sits on a Markdown blockquote line."""
+    span = text[start:end]
+    if _starts_with_blockquote_marker(span):
+        return True
+    line_start = text.rfind("\n", 0, start) + 1
+    line_head = text[line_start:end].lstrip(" \t")
+    if line_head and line_head[0] in _BLOCKQUOTE_LINE_LEAD_CHARS:
+        return True
+    for raw_line in span.splitlines():
+        stripped_line = raw_line.lstrip(" \t")
+        if stripped_line and stripped_line[0] in _BLOCKQUOTE_LINE_LEAD_CHARS:
+            return True
+    return False
 
 
 def _permission_bridge_prefixes() -> tuple[str, ...]:
@@ -2090,7 +2248,12 @@ def _is_matching_bracket_pair(opener: str, closer: str) -> bool:
     """Return whether ``(opener, closer)`` form a matching outer bracket pair."""
     if opener in _BRACKET_OPEN_TO_CLOSER:
         return closer == _BRACKET_OPEN_TO_CLOSER[opener]
-    return unicodedata.category(opener) == "Ps" and unicodedata.category(closer) == "Pe"
+    if unicodedata.category(opener) != "Ps":
+        return False
+    adj = chr(ord(opener) + 1)
+    if unicodedata.category(adj) == "Pe":
+        return closer == adj
+    return unicodedata.category(closer) == "Pe" and closer not in _KNOWN_BRACKET_CLOSERS
 
 
 def _peel_one_outer_bracket_pair(text: str) -> str:
@@ -2484,6 +2647,8 @@ def _validate_also_new_span(
     """
     if depths[start] != 0 or depths[end] != 0:
         return None
+    if _is_blockquote_span(text, start, end):
+        return None
 
     # Right boundary: optional trailing polite/modal fillers followed by end of sentence,
     # clause separator (including newline), standalone dash, or next embedded bridge.
@@ -2619,11 +2784,15 @@ def _validate_also_new_span(
     # introduced by an additive bridge on that clause is whitelisted.
     if _has_stop_or_cancel_clause(clause_body):
         return None
+    if not _has_unquoted_substantive_text(clause_body):
+        return None
     body_clauses = _expanded_top_level_clauses(clause_body)
     if not body_clauses:
         return None
     for idx, (part_s, part_e) in enumerate(body_clauses):
         part = clause_body[part_s:part_e]
+        if not _has_unquoted_substantive_text(part):
+            return None
         if not _strip_approval_words(part) or not _strip_denial_words(part):
             return None
         if idx == 0:
@@ -2635,6 +2804,8 @@ def _validate_also_new_span(
             return None
         check_part = _strip_non_additive_and_approval_prefixes(part_unbridged)
         if not check_part or not _strip_denial_words(check_part):
+            return None
+        if _starts_with_blockquote_marker(part_unbridged) or _starts_with_blockquote_marker(check_part):
             return None
         if not _has_unquoted_substantive_text(check_part):
             return None
@@ -2900,12 +3071,18 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
 
     analyzed: list[tuple[int, int, float, bool]] = []
     for s, e in spans:
+        if _is_blockquote_span(norm, s, e):
+            continue
         norm_clause = norm[s:e]
+        if not _has_unquoted_substantive_text(norm_clause):
+            continue
         unbridged, _had_bridge, had_additive = _strip_bridge_prefix_detailed(norm_clause)
         if not unbridged:
             continue
         check_body = _strip_non_additive_and_approval_prefixes(unbridged)
         if not check_body:
+            continue
+        if _starts_with_blockquote_marker(unbridged) or _starts_with_blockquote_marker(check_body):
             continue
         if _has_negation_or_limit_prefix(check_body):
             if not (had_additive and _is_reminder_allow_prefix(check_body)):

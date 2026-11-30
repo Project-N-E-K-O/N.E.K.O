@@ -1050,11 +1050,11 @@ PERMISSION_CONDITIONAL_PREFIXES = {
     ),
     'pt': (
         "a não ser que", "a nao ser que", "a menos que", "caso contrário", "somente depois",
-        "somente quando", "apenas depois", "apenas quando", "contanto que", "em caso de",
-        "depois que", "antes que", "desde que", "assim que", "apenas se", "mesmo se",
-        "só depois", "so depois", "só quando", "so quando", "não antes", "nao antes",
-        "logo que", "salvo se", "supondo que", "enquanto", "até que", "ate que", "só se", "so se",
-        "quando", "caso", "se",
+        "somente quando", "somente após", "somente apos", "apenas depois", "apenas quando",
+        "apenas após", "apenas apos", "contanto que", "em caso de", "depois que", "antes que",
+        "desde que", "assim que", "apenas se", "mesmo se", "só depois", "so depois", "só quando",
+        "so quando", "só após", "so apos", "não antes", "nao antes", "logo que", "salvo se",
+        "supondo que", "enquanto", "até que", "ate que", "só se", "so se", "quando", "caso", "se",
     ),
 }
 
