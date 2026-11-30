@@ -2928,7 +2928,7 @@ async def test_prepare_model_fallback_and_summarize_recheck_quota_before_every_s
         assert fit_calls == 2
         assert len(fallback_llm.requests) == 1
         assert len(budget_calls) == 2
-        assert all(c == {"quota_only": True} for c in budget_calls)
+        assert all(c == {"quota_only": True, "summary": True} for c in budget_calls)
     finally:
         await session.close()
 
@@ -3020,3 +3020,224 @@ async def test_model_request_captures_summary_usage_emitted_during_initial_budge
         assert len(llm.requests) == 0
     finally:
         await session.close()
+
+
+@pytest.mark.asyncio
+async def test_summary_quota_only_does_not_borrow_main_prepaid_requests(tmp_path):
+    """Summary quota_only checks must enforce shared free quota even when prepaid_requests == 1,
+    while main-turn checks continue honoring the session's prepaid initial request."""
+    from nekopower.host.task_agents.types import _Session
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    async def deny_quota(_cid: str) -> bool:
+        return False
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_quota_check=deny_quota,
+    )
+    stopped: list[str] = []
+
+    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        stopped.append(f"fail:{cid}")
+
+    async def spy_end_children(cid: str) -> None:
+        stopped.append(f"end:{cid}")
+
+    async def spy_close(sess: Any) -> None:
+        stopped.append(f"close:{sess.session_id}")
+
+    host.task_agents._fail = spy_fail
+    host.task_agents._end_what_it_started = spy_end_children
+    host.task_agents._close_session = spy_close
+    try:
+        sess = _Session(
+            commission_id="comm-prepaid-sum",
+            session_id="sess-prepaid-sum",
+            free=True,
+            prepaid_requests=1,
+        )
+        host.task_agents._sessions["comm-prepaid-sum"] = sess
+        host.task_agents._held_by["sess-prepaid-sum"] = "comm-prepaid-sum"
+
+        # 1) Main-turn quota_only still respects prepaid_requests == 1.
+        verdict_main = await host.task_agents._cb_budget("sess-prepaid-sum", {"quota_only": True})
+        assert verdict_main is None
+        assert stopped == []
+
+        # 2) Summary quota_only must NOT borrow prepaid_requests == 1; stops immediately.
+        verdict_sum = await host.task_agents._cb_budget("sess-prepaid-sum", {"quota_only": True, "summary": True})
+        assert verdict_sum == {"stop": True}
+        assert stopped == ["fail:comm-prepaid-sum", "end:comm-prepaid-sum", "close:sess-prepaid-sum"]
+        assert sess.prepaid_requests == 1
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_ask_ephemeral_guards_caught_up_close_midnight_recovery_and_meter_oserror(tmp_path):
+    """ask_ephemeral must recheck host shutdown/session ownership after _caught_up() before metering,
+    honor _quota_asked_again_at recovery across midnight, and never synthesize quota-clear or prepaid
+    markers when _meter raises OSError."""
+    from datetime import datetime
+    from nekopower.host.service import HostShuttingDown
+    from nekopower.host.task_agents.types import RUNTIME_BUILTIN, _Session, _until_tomorrow
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    day1_night = datetime(2026, 11, 30, 23, 59, 59).timestamp()
+    day2_reset = day1_night + _until_tomorrow(day1_night)
+    day2_morning = day2_reset + 60.0
+
+    clock_state = {"now": day1_night}
+    quota_ok = {"value": True}
+    meter_calls: list[str] = []
+    quota_check_calls: list[str] = []
+    meter_mode = {"mode": "allow"}
+
+    async def scripted_meter(cid: str) -> bool:
+        meter_calls.append(cid)
+        if meter_mode["mode"] == "oserror":
+            raise OSError("disk locked")
+        return meter_mode["mode"] == "allow"
+
+    async def scripted_quota_check(cid: str) -> bool:
+        quota_check_calls.append(cid)
+        return quota_ok["value"]
+
+    class _FakeRuntime:
+        def __init__(self, manager: Any) -> None:
+            self._manager = manager
+            self.dispatched: list[tuple[str, str, str]] = []
+            self.prepaid_snapshot: list[bool] = []
+
+        async def ask_ephemeral(self, sid: str, ask_id: str, question: str) -> None:
+            self.dispatched.append((sid, ask_id, question))
+            self.prepaid_snapshot.append(ask_id in self._manager._prepaid_ephemeral_asks)
+            fut = self._manager._ephemeral_waiters.get(ask_id)
+            if fut is not None and not fut.done():
+                fut.set_result({"answer": "ok", "needs_disk": False, "cancelled": False, "error": None})
+
+        async def cancel_ephemeral(self, _sid: str, _ask_id: str) -> None:
+            return None
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_meter=scripted_meter,
+        task_agent_quota_check=scripted_quota_check,
+    )
+    host.ledger._clock = lambda: clock_state["now"]
+    fake_rt = _FakeRuntime(host.task_agents)
+    host.task_agents._runtime_of = lambda _s: fake_rt  # type: ignore[method-assign]
+
+    async def fake_usage_limit() -> int:
+        return 0
+
+    host.task_agents._usage_limit = fake_usage_limit
+    orig_caught_up = host.task_agents._caught_up
+    try:
+        # 1) PRRT_kwDOPD8VW869w71d: session closes during _caught_up() -> LookupError BEFORE _meter is called.
+        sess_close = _Session(
+            commission_id="comm-cu-close",
+            session_id="sess-cu-close",
+            free=True,
+            runtime_name=RUNTIME_BUILTIN,
+        )
+        host.task_agents._sessions["comm-cu-close"] = sess_close
+        host.task_agents._held_by["sess-cu-close"] = "comm-cu-close"
+
+        async def caught_up_closes_session() -> None:
+            sess_close.closing = True
+
+        host.task_agents._caught_up = caught_up_closes_session  # type: ignore[method-assign]
+        with pytest.raises(LookupError, match="no active session"):
+            await host.task_agents.ask_ephemeral("comm-cu-close", "status?")
+        assert meter_calls == []
+
+        # Also verify host shutdown during _caught_up() raises HostShuttingDown BEFORE _meter is called.
+        sess_shut = _Session(
+            commission_id="comm-cu-shut",
+            session_id="sess-cu-shut",
+            free=True,
+            runtime_name=RUNTIME_BUILTIN,
+        )
+        host.task_agents._sessions["comm-cu-shut"] = sess_shut
+        host.task_agents._held_by["sess-cu-shut"] = "comm-cu-shut"
+
+        async def caught_up_shuts_down() -> None:
+            host.task_agents._closed = True
+
+        host.task_agents._caught_up = caught_up_shuts_down  # type: ignore[method-assign]
+        with pytest.raises(HostShuttingDown):
+            await host.task_agents.ask_ephemeral("comm-cu-shut", "status?")
+        assert meter_calls == []
+        host.task_agents._closed = False
+        host.task_agents._caught_up = orig_caught_up  # type: ignore[method-assign]
+
+        # 2) PRRT_kwDOPD8VW869w71l: _quota_out respects _quota_asked_again_at across midnight.
+        sess_mid = _Session(
+            commission_id="comm-eph-mid",
+            session_id="sess-eph-mid",
+            free=True,
+            runtime_name=RUNTIME_BUILTIN,
+        )
+        host.task_agents._sessions["comm-eph-mid"] = sess_mid
+        host.task_agents._held_by["sess-eph-mid"] = "comm-eph-mid"
+        host.task_agents._note_quota(False, now=day1_night)
+        assert host.task_agents._quota_out is True
+
+        # Still before Day-2 reset -> rejected immediately without calling _quota_check or _meter.
+        with pytest.raises(RuntimeError, match="quota"):
+            await host.task_agents.ask_ephemeral("comm-eph-mid", "still locked?")
+        assert quota_check_calls == []
+        assert meter_calls == []
+
+        # Past Day-2 reset -> re-probes _quota_check, recovers, calls _meter, marks prepaid, succeeds.
+        clock_state["now"] = day2_morning
+        quota_ok["value"] = True
+        meter_mode["mode"] = "allow"
+        res = await host.task_agents.ask_ephemeral("comm-eph-mid", "recovered?")
+        assert res["answer"] == "ok"
+        assert quota_check_calls == ["comm-eph-mid"]
+        assert meter_calls == ["comm-eph-mid"]
+        assert host.task_agents._quota_out is False
+        assert fake_rt.prepaid_snapshot[-1] is True
+        # Cleaned up in finally after completion.
+        assert host.task_agents._prepaid_ephemeral_asks == set()
+
+        # 3) PRRT_kwDOPD8VW869w71q: _meter OSError fails open WITHOUT prepaid marker or synthetic _note_quota(True).
+        meter_calls.clear()
+        quota_check_calls.clear()
+        fake_rt.dispatched.clear()
+        fake_rt.prepaid_snapshot.clear()
+        meter_mode["mode"] = "oserror"
+        # Simulate expired yesterday lockout with no _quota_check so OSError path proves _quota_out is NOT cleared.
+        saved_qc = host.task_agents._quota_check
+        host.task_agents._quota_check = None
+        host.task_agents._quota_out = True
+        host.task_agents._quota_asked_again_at = day2_reset
+        res_err = await host.task_agents.ask_ephemeral("comm-eph-mid", "meter os error?")
+        assert res_err["answer"] == "ok"
+        assert meter_calls == ["comm-eph-mid"]
+        assert fake_rt.prepaid_snapshot == [False]
+        assert host.task_agents._quota_out is True
+
+        # With _quota_check restored and returning False, _cb_budget must NOT bypass quota via prepaid marker.
+        host.task_agents._quota_check = saved_qc
+        quota_ok["value"] = False
+        host.task_agents._quota_out = False
+        host.task_agents._quota_asked_again_at = 0.0
+        dispatched_ask_id = fake_rt.dispatched[-1][1]
+        verdict = await host.task_agents._cb_budget(
+            "sess-eph-mid",
+            {"quota_only": True, "ephemeral": True, "ask_id": dispatched_ask_id},
+        )
+        assert verdict == {"stop": True}
+        assert quota_check_calls == ["comm-eph-mid"]
+    finally:
+        host.task_agents._closed = False
+        host.task_agents._caught_up = orig_caught_up  # type: ignore[method-assign]
+        await host.shutdown()

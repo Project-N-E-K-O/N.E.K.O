@@ -6468,19 +6468,45 @@ class TaskAgentManager(
                 or bool(getattr(self, "_quota_out", False))
             ):
                 await self._caught_up()
+                if self._closed:
+                    from nekopower.host.service import HostShuttingDown
+
+                    raise HostShuttingDown("the host is shutting down")
+                if self._sessions.get(commission_id) is not session or session.closing:
+                    raise LookupError("commission has no active session")
             if self._quota_out:
-                raise RuntimeError("daily free quota exhausted")
+                now = self._ledger._clock()
+                asked_again_at = float(getattr(self, "_quota_asked_again_at", 0.0))
+                if now < asked_again_at:
+                    raise RuntimeError("daily free quota exhausted")
+                if getattr(self, "_quota_check", None) is not None:
+                    if await self._check_shared_free_quota_blocked(commission_id):
+                        raise RuntimeError("daily free quota exhausted")
+                    if self._closed:
+                        from nekopower.host.service import HostShuttingDown
+
+                        raise HostShuttingDown("the host is shutting down")
+                    if self._sessions.get(commission_id) is not session or session.closing:
+                        raise LookupError("commission has no active session")
+            req_checked_at = self._ledger._clock()
+            deny_epoch = int(getattr(self, "_quota_deny_epoch", 0))
+            metered_ok = False
             try:
-                allowed = await self._meter(commission_id)
+                allowed = bool(await self._meter(commission_id))
+                metered_ok = True
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - a meter that cannot count does not block
                 logger.warning("counting an ephemeral side-question request failed", exc_info=True)
                 allowed = True
-            self._note_quota(bool(allowed))
-            if not allowed:
-                raise RuntimeError("daily free quota exhausted")
-            prepaid_ephemeral = True
+            if metered_ok:
+                if allowed:
+                    if int(getattr(self, "_quota_deny_epoch", 0)) == deny_epoch:
+                        self._note_quota(True)
+                    prepaid_ephemeral = True
+                else:
+                    self._note_quota(False, asked_again=bool(self._quota_out), now=req_checked_at)
+                    raise RuntimeError("daily free quota exhausted")
         if self._closed:
             from nekopower.host.service import HostShuttingDown
 

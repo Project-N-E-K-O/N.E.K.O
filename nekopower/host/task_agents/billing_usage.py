@@ -1251,6 +1251,7 @@ class BillingUsageMixin:
         quota_only = bool(payload.get("quota_only")) if isinstance(payload, dict) else False
         ephemeral_check = bool(payload.get("ephemeral")) if isinstance(payload, dict) else False
         ephemeral_ask_id = str(payload.get("ask_id") or "") if isinstance(payload, dict) else ""
+        summary_check = bool(payload.get("summary")) if isinstance(payload, dict) else False
         # Nothing of the run is under way here: where what another task agent
         # changed is being merged into the directory this one writes in, it
         # waits until that is through (``tree_work.py``).
@@ -1289,7 +1290,7 @@ class BillingUsageMixin:
                 await self._caught_up()
                 caught_up = True
                 if self._sessions.get(commission_id) is session and not session.closing:
-                    if uses_free_primary and session.free and session.prepaid_requests == 0:
+                    if uses_free_primary and session.free and (summary_check or session.prepaid_requests == 0):
                         prepaid_asks = getattr(self, "_prepaid_ephemeral_asks", None)
                         already_paid_ephemeral = (
                             ephemeral_check
@@ -1304,7 +1305,7 @@ class BillingUsageMixin:
                                 self._sessions.get(commission_id) is session
                                 and not session.closing
                                 and session.free
-                                and session.prepaid_requests == 0
+                                and (summary_check or session.prepaid_requests == 0)
                             ):
                                 if ephemeral_check:
                                     return {"stop": True}

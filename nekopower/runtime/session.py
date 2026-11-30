@@ -2325,6 +2325,7 @@ class TaskAgentSession(SessionInbox):
         *,
         quota_only: bool = False,
         ephemeral_ask_id: str | None = None,
+        summary: bool = False,
     ) -> bool:
         """Ask the host, before a model request, whether what this session works on may use more; True to stop.
 
@@ -2364,6 +2365,8 @@ class TaskAgentSession(SessionInbox):
             if ephemeral_ask_id is not None:
                 payload["ephemeral"] = True
                 payload["ask_id"] = ephemeral_ask_id
+            if summary:
+                payload["summary"] = True
         else:
             payload = {}
         asking = asyncio.ensure_future(self._host.call(self.session_id, "budget", payload))
@@ -3291,7 +3294,7 @@ class TaskAgentSession(SessionInbox):
         if "budget" in self._host.capabilities and self._has_free_model_slot(
             fallback_only=self._summarize_with_fallback
         ):
-            if await self._budget_spent(signal, quota_only=True):
+            if await self._budget_spent(signal, quota_only=True, summary=True):
                 raise _SummaryQuotaStopped
             if (
                 self._summarize_with_fallback
