@@ -292,3 +292,44 @@ def test_launcher_server_entry_installs_the_handed_credential(monkeypatch, runne
         getattr(launcher, runner)(object(), tool_registration_handoff=handoff)
     assert credential.current() == "launcher-credential"
     assert handoff == []
+
+
+def test_spawned_server_receives_the_credential_and_its_spawned_children_do_not(monkeypatch):
+    """Spawn start method (Windows / macOS): the handoff argument carries the
+    credential to the server process; a process that server spawns gets an
+    unrelated value."""
+    import multiprocessing
+
+    from tests.unit import _credential_spawn_helpers as helpers
+
+    monkeypatch.setattr(credential, "_token", "spawn-credential")
+    context = multiprocessing.get_context("spawn")
+    parent_conn, child_conn = context.Pipe()
+    handoff = credential.child_handoff()
+    process = context.Process(target=helpers.spawned_server_child, args=(handoff, child_conn))
+    process.start()
+    handoff.clear()
+    try:
+        assert parent_conn.poll(60)
+        installed, grandchild_value, child_handoff_after = parent_conn.recv()
+    finally:
+        process.join(60)
+    assert installed == "spawn-credential"
+    assert child_handoff_after == []
+    assert grandchild_value and grandchild_value != "spawn-credential"
+
+
+@pytest.mark.asyncio
+async def test_refusal_does_not_echo_any_credential(main_app, caplog):
+    import logging
+
+    caplog.set_level(logging.DEBUG)
+    async with _client(main_app) as client:
+        response = await client.post(
+            "/api/tools/clear", json={"source": PLUGIN_SOURCE},
+            headers={credential.HEADER: "submitted-wrong-value"},
+        )
+    assert response.status_code == 403
+    for text in (response.text, str(response.headers), caplog.text):
+        assert "submitted-wrong-value" not in text
+        assert "plugin-server-credential" not in text
