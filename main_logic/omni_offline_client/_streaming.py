@@ -771,6 +771,7 @@ class _StreamingMixin:
         # ephemeral corpus/memory blocks enter this request only. Neither enters history.
         turn_context: Any = None,
         on_generation_started: Optional[Callable[[], Any]] = None,
+        cache_ephemeral: bool = False,
     ) -> None:
         """
         Send a text message to the API and stream the response.
@@ -832,6 +833,11 @@ class _StreamingMixin:
         further than the plugin frame bus, where it is what lets a plugin see
         that several frames were sampled from one utterance. Ordinary text
         turns have no such identity and leave it None.
+
+        ``cache_ephemeral`` marks the constructed ``HumanMessage`` with
+        ``CACHE_EPHEMERAL_KEY`` so rolling explicit-cache breakpoints skip it
+        while keeping the static system prefix cached (used for disposable
+        visit prompts).
         """  # noqa: DOCSTRING_CJK
         prefix_images = list(system_prefix_images or [])
         # User frames supplied by this turn (independent ASR start/middle/end samples). Deliberately bypass
@@ -1188,6 +1194,10 @@ class _StreamingMixin:
         else:
             # Text-only message (already includes system_prefix watermark when present).
             user_message = HumanMessage(content=_user_text_with_prefix)
+        if cache_ephemeral:
+            from utils.llm_client import CACHE_EPHEMERAL_KEY
+
+            user_message.metadata[CACHE_EPHEMERAL_KEY] = True
 
         # Live frames of earlier turns were answered there; keep only receipts
         # so a frame of a share that has since ended is not resent every turn.

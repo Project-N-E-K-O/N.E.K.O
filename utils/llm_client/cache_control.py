@@ -124,7 +124,7 @@ def _split_system_prefix_blocks(
             if static_text and dynamic_text:
                 static_idx = len(out)
                 out.append({**msg, "content": static_text})
-                out.append({"role": "system", "content": dynamic_text})
+                out.append({**msg, "content": dynamic_text})
                 split_static_indices.add(static_idx)
                 if idx in orig_ephemeral:
                     new_ephemeral.add(static_idx)

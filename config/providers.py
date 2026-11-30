@@ -747,8 +747,10 @@ class CacheProviderConfig:
         """Return whether body-level cache_control is safe/supported for ``model``."""
         if not self.requires_body_flag:
             return False
-        if not model or (not self.body_flag_model_prefixes and not self.body_flag_model_excludes):
+        if not self.body_flag_model_prefixes and not self.body_flag_model_excludes:
             return True
+        if not model:
+            return False
         normalized = model.strip().lower()
         if not normalized:
             return False
@@ -1076,17 +1078,23 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
 
 
 def resolve_cache_provider(base_url: str | None) -> CacheProviderConfig | None:
-    """Identify the provider by request hostname (with scheme-less substring fallback)."""
+    """Identify the provider by hostname (keeping substring fallback for non-body-flag relays)."""
     if not base_url:
         return None
-    parsed = urlsplit(base_url.strip())
-    host = (parsed.hostname or "").lower()
-    path = (parsed.path or "").lower()
-    lower_url = base_url.lower()
-    for provider in CACHE_PROVIDERS.values():
-        pattern = provider.base_url_pattern.lower()
-        if "/" in pattern:
-            if host:
+    stripped = base_url.strip()
+    if not stripped:
+        return None
+    try:
+        parsed = urlsplit(stripped)
+        host = (parsed.hostname or "").lower()
+        path = (parsed.path or "").lower()
+    except ValueError:
+        host = ""
+        path = ""
+    if host:
+        for provider in CACHE_PROVIDERS.values():
+            pattern = provider.base_url_pattern.lower()
+            if "/" in pattern:
                 pat_host, _, pat_path = pattern.partition("/")
                 pat_prefix = "/" + pat_path
                 if (
@@ -1094,15 +1102,26 @@ def resolve_cache_provider(base_url: str | None) -> CacheProviderConfig | None:
                     and (path == pat_prefix or path.startswith(pat_prefix + "/"))
                 ):
                     return provider
-            elif pattern in lower_url:
+            elif host == pattern or host.endswith("." + pattern):
                 return provider
-        elif host:
-            if host == pattern or host.endswith("." + pattern):
-                return provider
-        elif pattern in lower_url:
+        if host.endswith(".maas.aliyuncs.com"):
+            labels = host[: -len(".maas.aliyuncs.com")].split(".")
+            if len(labels) == 2 and all(labels):
+                region = labels[1]
+                if region.startswith("us-"):
+                    return CACHE_PROVIDERS["qwen_us"]
+                if region.startswith("cn-") and region != "cn-hongkong":
+                    return CACHE_PROVIDERS["qwen"]
+                return CACHE_PROVIDERS["qwen_intl"]
+    # Keep substring matching only for providers without requires_body_flag so
+    # path-encoded relays preserve token-cap / header settings while body-flag
+    # providers never fire accidentally on URL path decoys.
+    lower_url = stripped.lower()
+    for provider in CACHE_PROVIDERS.values():
+        if provider.requires_body_flag:
+            continue
+        if provider.base_url_pattern.lower() in lower_url:
             return provider
-    if host.endswith(".maas.aliyuncs.com"):
-        return CACHE_PROVIDERS["qwen"] if ".cn-" in host else CACHE_PROVIDERS["qwen_intl"]
     return None
 
 

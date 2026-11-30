@@ -40,9 +40,14 @@ def test_dashscope_endpoints_resolve_with_body_flag_and_headers(endpoint_url: st
     assert provider.requires_header is True
     assert provider.memory_thinking_extra_body is not None
 
-    cache_kw = get_cache_kwargs(endpoint_url)
+    cache_kw = get_cache_kwargs(endpoint_url, model="qwen3.8-flash")
     assert cache_kw["enable_cache_control"] is True
     assert cache_kw["default_headers"] == {"x-dashscope-session-cache": "enable"}
+
+    for omitted_or_blank in (None, "", "   "):
+        no_model_kw = get_cache_kwargs(endpoint_url, model=omitted_or_blank)
+        assert no_model_kw["enable_cache_control"] is False
+        assert no_model_kw["default_headers"] == {"x-dashscope-session-cache": "enable"}
 
 
 def test_non_dashscope_providers_keep_body_flag_disabled() -> None:
@@ -59,7 +64,10 @@ def test_non_dashscope_providers_keep_body_flag_disabled() -> None:
         "qwen_token_plan_intl",
     }
     for provider_id, cfg in CACHE_PROVIDERS.items():
-        kw = get_cache_kwargs(cfg.base_url)
+        kw = get_cache_kwargs(
+            cfg.base_url,
+            model="qwen3.8-flash" if cfg.body_flag_model_prefixes else None,
+        )
         if provider_id in expected_body_flag_ids:
             assert cfg.requires_body_flag is True
             assert kw["enable_cache_control"] is True
@@ -67,24 +75,47 @@ def test_non_dashscope_providers_keep_body_flag_disabled() -> None:
             assert cfg.requires_body_flag is False
             assert kw["enable_cache_control"] is False
 
+    assert get_cache_kwargs(CACHE_PROVIDERS["anthropic"].base_url)["enable_cache_control"] is True
+    assert get_cache_kwargs(CACHE_PROVIDERS["anthropic"].base_url, model="")["enable_cache_control"] is True
+
 
 def test_resolve_cache_provider_hostname_and_workspace_domains() -> None:
-    """resolve_cache_provider matches hostnames (incl. *.maas.aliyuncs.com) and ignores path decoys."""
-    from config.providers import resolve_cache_provider
+    """resolve_cache_provider matches hostnames, keeps non-body-flag relay fallback, and survives bad URLs."""
+    from config.providers import get_token_limit_field, resolve_cache_provider
 
     cn_ws = resolve_cache_provider("https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1")
     intl_ws = resolve_cache_provider("https://ws123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1")
+    hk_ws = resolve_cache_provider("https://ws123.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1")
+    us_ws = resolve_cache_provider("https://ws123.us-east-1.maas.aliyuncs.com/compatible-mode/v1")
     opencode = resolve_cache_provider("https://opencode.ai/inference/go/openai/v1")
-    decoy_dashscope = resolve_cache_provider("https://proxy.example.com/dashscope.aliyuncs.com/v1")
-    decoy_maas = resolve_cache_provider("https://proxy.example.com/ws123.cn-beijing.maas.aliyuncs.com/v1")
-    decoy_opencode = resolve_cache_provider("https://proxy.example.com/opencode.ai/inference/go/v1")
 
     assert cn_ws is not None and cn_ws.provider_id == "qwen"
     assert intl_ws is not None and intl_ws.provider_id == "qwen_intl"
+    assert hk_ws is not None and hk_ws.provider_id == "qwen_intl"
+    assert us_ws is not None and us_ws.provider_id == "qwen_us"
     assert opencode is not None and opencode.provider_id == "opencode_go"
-    assert decoy_dashscope is None
-    assert decoy_maas is None
-    assert decoy_opencode is None
+
+    # Non-workspace maas host shapes and body-flag path decoys must NOT match.
+    assert resolve_cache_provider("https://foo.maas.aliyuncs.com/v1") is None
+    assert resolve_cache_provider("https://a.b.cn-beijing.maas.aliyuncs.com/v1") is None
+    assert resolve_cache_provider("https://proxy.example.com/dashscope.aliyuncs.com/v1") is None
+    assert resolve_cache_provider("https://proxy.example.com/ws123.cn-beijing.maas.aliyuncs.com/v1") is None
+    assert resolve_cache_provider("https://proxy.example.com/api.anthropic.com/v1") is None
+
+    # Non-body-flag path-encoded relays keep substring fallback (token limit field, headers, thinking dialect).
+    relay_ds_url = "https://relay.example.com/api.deepseek.com/v1"
+    relay_ds = resolve_cache_provider(relay_ds_url)
+    assert relay_ds is not None and relay_ds.provider_id == "deepseek"
+    assert get_token_limit_field(relay_ds_url) == "max_tokens"
+
+    relay_opencode = resolve_cache_provider("https://relay.example.com/opencode.ai/inference/go/v1")
+    assert relay_opencode is not None and relay_opencode.provider_id == "opencode_go"
+
+    # Malformed IPv6 URLs must not raise ValueError from urlsplit().
+    assert resolve_cache_provider("http://[fe80::1/v1") is None
+    assert resolve_cache_provider("http://[fe80::1/dashscope.aliyuncs.com/v1") is None
+    malformed_ds = resolve_cache_provider("http://[fe80::1/api.deepseek.com/v1")
+    assert malformed_ds is not None and malformed_ds.provider_id == "deepseek"
 
 
 @pytest.mark.parametrize(
@@ -332,9 +363,10 @@ def test_inject_cache_control_skips_tool_and_assistant_roles_and_is_idempotent()
     twice = _inject_cache_control(once, cache_conversation=True, ephemeral_indices={4})
     assert twice is once
 
-    # Idempotent with split_system_indices: BP1 stays on static system[0] and leaves dynamic system[1] unmarked.
+    # Idempotent with split_system_indices: BP1 stays on static system[0] and leaves dynamic system[1] unmarked,
+    # while both split system messages preserve extra message fields (e.g. name).
     split_raw = [
-        {"role": "system", "content": "static prefix||dynamic suffix"},
+        {"role": "system", "name": "persona", "content": "static prefix||dynamic suffix"},
         {"role": "user", "content": "hello"},
         {"role": "user", "content": "ephemeral tail"},
     ]
@@ -344,10 +376,12 @@ def test_inject_cache_control_skips_tool_and_assistant_roles_and_is_idempotent()
     split_once = _inject_cache_control(
         split_msgs, cache_conversation=True, split_system_indices=split_idx, ephemeral_indices=ephem_idx
     )
-    assert split_once[0]["content"] == [
-        {"type": "text", "text": "static prefix", "cache_control": {"type": "ephemeral"}}
-    ]
-    assert split_once[1] == {"role": "system", "content": "||dynamic suffix"}
+    assert split_once[0] == {
+        "role": "system",
+        "name": "persona",
+        "content": [{"type": "text", "text": "static prefix", "cache_control": {"type": "ephemeral"}}],
+    }
+    assert split_once[1] == {"role": "system", "name": "persona", "content": "||dynamic suffix"}
     assert split_once[2]["content"] == [
         {"type": "text", "text": "hello", "cache_control": {"type": "ephemeral"}}
     ]
@@ -633,14 +667,119 @@ async def test_omni_offline_prompt_ephemeral_marks_instruction_so_bp2_skips_it()
         await ephemeral_client.close()
 
 
+@pytest.mark.asyncio
+async def test_visit_one_shot_turn_without_history_skips_bp2_on_disposable_user(monkeypatch) -> None:
+    """Visit one_shot_turn (debrief/ritual) and cache_ephemeral=True keep BP2 off disposable user prompts."""
+    from main_routers.visit_router.runtime_talk import TalkMixin
+    from main_routers.visit_router.session_pool import close_visit_session, create_visit_session
+    from utils.llm_client import AIMessage, CACHE_EPHEMERAL_KEY, HumanMessage, LLMStreamChunk
+
+    dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    session = await create_visit_session(
+        "XiaoLan",
+        "host",
+        instructions="Stable visit persona instructions",
+        lang="zh",
+        api_config={
+            "model": "qwen3.8-flash",
+            "base_url": dashscope_url,
+            "api_key": "k",
+            "provider_type": "openai_compatible",
+        },
+    )
+    client = session.client
+    client._publish_provider_frames = MagicMock()
+    client._fire_bus_task = lambda coro: coro.close()
+    recorded_requests: list[list] = []
+
+    async def _fake_astream(messages, **_overrides):
+        recorded_requests.append(client.llm._params(messages)["messages"])
+        yield LLMStreamChunk(content="Home again!", finish_reason="stop")
+
+    monkeypatch.setattr(client.llm, "astream", _fake_astream)
+    session.history.extend(
+        [
+            HumanMessage(content="peer greeting"),
+            AIMessage(content="hi peer"),
+        ]
+    )
+    owner = SimpleNamespace(session=session, visit_id="v" * 32)
+    try:
+        # 1) Debrief path: one_shot_turn(..., without_history=True) must NOT stamp cache_control onto final user prompt.
+        debrief_text = await TalkMixin.one_shot_turn(
+            owner,
+            "Full visit transcript to summarize",
+            timeout=5.0,
+            without_history=True,
+        )
+        assert debrief_text == "Home again!"
+        assert [m.content for m in session.history] == [
+            "Stable visit persona instructions",
+            "peer greeting",
+            "hi peer",
+        ]
+        wire_debrief = recorded_requests[0]
+        assert wire_debrief[0] == {
+            "role": "system",
+            "content": [{"type": "text", "text": "Stable visit persona instructions", "cache_control": {"type": "ephemeral"}}],
+        }
+        assert wire_debrief[-1] == {
+            "role": "user",
+            "content": "Full visit transcript to summarize",
+        }
+
+        # 2) Ritual path: one_shot_turn(..., without_history=False) keeps BP2 on durable history and skips ritual prompt.
+        ritual_text = await TalkMixin.one_shot_turn(
+            owner,
+            "Ritual homecoming notice",
+            timeout=5.0,
+            without_history=False,
+        )
+        assert ritual_text == "Home again!"
+        wire_ritual = recorded_requests[1]
+        assert wire_ritual[1]["content"] == [
+            {"type": "text", "text": "peer greeting", "cache_control": {"type": "ephemeral"}}
+        ]
+        assert wire_ritual[-1] == {
+            "role": "user",
+            "content": "Ritual homecoming notice",
+        }
+        assert [m.content for m in session.history] == [
+            "Stable visit persona instructions",
+            "peer greeting",
+            "hi peer",
+        ]
+
+        # 3) Multimodal stream_text(cache_ephemeral=True) also marks HumanMessage ephemeral and avoids BP2.
+        monkeypatch.setattr(
+            "main_logic.omni_offline_client._streaming.fit_images_to_turn_budget",
+            AsyncMock(side_effect=lambda imgs, _limit: (list(imgs), {})),
+        )
+        await client.stream_text("Img prompt", turn_images=["ZmFrZQ=="], cache_ephemeral=True)
+        assert client._conversation_history[-2].metadata.get(CACHE_EPHEMERAL_KEY) is True
+        wire_img = recorded_requests[2]
+        assert wire_img[1]["content"] == [
+            {"type": "text", "text": "peer greeting", "cache_control": {"type": "ephemeral"}}
+        ]
+        assert wire_img[-1] == {
+            "role": "user",
+            "content": [
+                {"type": "image_url", "image_url": {"url": "data:image/jpeg;base64,ZmFrZQ=="}},
+                {"type": "text", "text": "Img prompt"},
+            ],
+        }
+    finally:
+        await close_visit_session(session)
+
+
 # ---------------------------------------------------------------------------
 # 5. nekopower runtime model + usage_from_metadata
 # ---------------------------------------------------------------------------
 
 
 @pytest.mark.asyncio
-async def test_nekopower_runtime_provider_opts_in_and_parses_dashscope_cache_write() -> None:
-    """LLMClientProvider opts in to explicit cache and parses prompt_tokens_details.cache_creation_input_tokens."""
+async def test_nekopower_runtime_provider_keeps_implicit_cache_and_parses_dashscope_cache_write() -> None:
+    """LLMClientProvider keeps DashScope on implicit cache while parsing cache_creation_input_tokens."""
     from nekopower.runtime.model import LLMClientProvider, usage_from_metadata
     from nekopower.runtime.protocol import ModelConfig
 
@@ -653,8 +792,9 @@ async def test_nekopower_runtime_provider_opts_in_and_parses_dashscope_cache_wri
     )
     client = await provider._create_client()
     try:
-        assert client.enable_cache_control is True
-        assert client.cache_conversation is True
+        assert client.enable_cache_control is False
+        assert client.cache_conversation is False
+        assert client._aclient.default_headers.get("x-dashscope-session-cache") == "enable"
     finally:
         await client.aclose()
 
