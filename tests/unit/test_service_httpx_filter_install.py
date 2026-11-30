@@ -6,6 +6,7 @@ import sys
 
 import pytest
 
+import utils.logger_config as logger_config
 from utils.logger_config import RateLimitedEndpointFilter
 
 
@@ -22,7 +23,13 @@ def test_service_logging_setup_installs_httpx_filter(monkeypatch, module_name):
     # and on the parent package) so other tests keep the shared state they use.
     package_name, _, attr = module_name.rpartition(".")
     package = importlib.import_module(package_name)
-    monkeypatch.setattr(package, attr, importlib.import_module(module_name))
+    original = importlib.import_module(module_name)
+    monkeypatch.setattr(package, attr, original)
+    # The re-run must not set logging up again: that would close and replace the
+    # service's handlers and write the start banner to the user's log directory.
+    monkeypatch.setattr(
+        logger_config, "setup_logging", lambda *args, **kwargs: (original.logger, original.log_config)
+    )
     monkeypatch.delitem(sys.modules, module_name)
     importlib.import_module(module_name)
 
