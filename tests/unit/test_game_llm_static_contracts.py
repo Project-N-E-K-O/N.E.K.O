@@ -826,9 +826,14 @@ def test_soccer_voice_chat_uses_official_host_microphone_bridge():
 
 @pytest.mark.unit
 def test_soccer_passive_guard_writes_structured_debug_events():
+    import inspect
+
     script = SOCCER_SCRIPT_PATH.read_text(encoding="utf-8")
     adapter = _soccer_host_and_adapter_source()
-    router_source = ROOT.joinpath("main_routers/game_router/runtime.py").read_text(encoding="utf-8")
+    router_source = "\n".join((
+        ROOT.joinpath("main_routers/game_router/runtime.py").read_text(encoding="utf-8"),
+        ROOT.joinpath("main_routers/game_router/_runtime_chat.py").read_text(encoding="utf-8"),
+    ))
 
     assert "function _passiveGuardDebugLog(" in script
     assert "'passive_guard'" in script
@@ -878,10 +883,7 @@ def test_soccer_passive_guard_writes_structured_debug_events():
         "function _handleOrdinaryGoal",
         1,
     )[0]
-    passive_guard_ai_block = router_source.split("async def _run_soccer_passive_guard_ai", 1)[1].split(
-        "# ── 路由端点",
-        1,
-    )[0]
+    passive_guard_ai_block = inspect.getsource(gr_runtime._run_soccer_passive_guard_ai)
     passive_guard_backend_block = router_source.split('set_call_type("game_passive_guard")', 1)[1].split(
         "async with llm:",
         1,

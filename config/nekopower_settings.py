@@ -122,8 +122,10 @@ PREFERENCE_PROMPT_MAX_TOKENS = 300
 """Cap on the task preferences injected into the fine selection and into a
 task agent's instructions (design section 5.1)."""
 
-PREFERENCE_TEXT_MAX_TOKENS = 60
-"""Cap on a single stored preference."""
+PREFERENCE_TEXT_MAX_TOKENS = 100
+"""Cap on a single stored preference. Raised from 60 to 100 so feedback notes
+can keep both the rule and its reason/boundary without mid-sentence clipping;
+``PREFERENCE_PROMPT_MAX_TOKENS`` stays 300 so total prompt cost is unchanged."""
 
 PREFERENCE_INFERRED_THRESHOLD = 2
 """Observations an inferred preference needs before it takes effect."""
@@ -313,10 +315,30 @@ that point back or add to something left out as well, 5 of them are, and 2
 of the eighteen above are missed: ``orchestrator.apart_from``.)"""
 
 LEADER_AT_MEMBERS = 3
-"""A project gets a leader when this many task agents would be its members,
-those that take no more work counted: the third is the leader's to start.
-The backstop; one whose member has too much waiting gets one sooner
-(``LEADER_WHEN_UNDER_WAY``)."""
+"""The user is asked whether a project gets a leader when this many task
+agents would be its members, those that take no more work counted: the third
+is the leader's to start. The backstop; one whose member has too much waiting
+is asked about sooner (``LEADER_WHEN_UNDER_WAY``). No rule makes a leader by
+itself: one is made once the user said so (``families.LeaderWanted``)."""
+
+AGENT_MERGED_MAX_TOKENS = 150
+"""How long what a task agent is told of one that was merged into it may be,
+in tokens, beside the host's note: what was on that one's card. The line that
+is cut where a card is long is the last, what it had done."""
+
+AGENT_MERGED_TOLD = 3
+"""Of how many task agents that were merged into one since it last started it
+is told, the earliest first; of the rest it finds what is on its record."""
+
+STAFFING_PER_PROJECT_DAILY = 6
+"""How many changes to who works on one project its task agents may propose to
+the user in a day (merging, retiring, another preset, a leader), allowed or
+declined: past it the next is refused without the user being asked."""
+
+STAFFING_DECLINED_COOLDOWN_SECONDS = 24 * 3600.0
+"""For how long the user is not asked again about a change to who works on a
+project that they declined: a leader for it (a rule of the host or a member
+asking), and what a task agent proposes of the same member."""
 
 LEADER_IN_GIT_REPOSITORIES = False
 """Whether a project whose directory is in a git repository gets a leader
@@ -328,9 +350,10 @@ work to hand out: a third member, a member with too much waiting, or the
 user asking."""
 
 LEADER_WHEN_UNDER_WAY = 3
-"""A project without a leader gets one when a new commission would be this
-many under way in the member it would go to, or more: the one it is at, and those that
-wait for it (``families.family_is_busy``)."""
+"""The user is asked whether a project without a leader gets one when the
+member a new commission would go to has this many under way already, or more
+(counted before the new one is placed, which is not among them):
+the one it is at, and those that wait for it (``families.family_is_busy``)."""
 
 LEADER_GIT_PROBE_SECONDS = 300.0
 """How long it is remembered whether a project's directory is in a git
@@ -838,7 +861,7 @@ the most, and the time is mostly a runtime process coming up."""
 
 TASK_AGENT_FORK_WITHHELD_TOOLS = (
     "write", "edit", "bash", "pwsh", "subagent", "capability_call", "note_lesson",
-    "message_session", "schedule_wake", "ask_session",
+    "message_session", "schedule_wake", "ask_session", "more_tools",
 )
 """The tools a session that is a copy of another is opened without. It has
 the working directory of the session it was copied from, which may be at
@@ -886,6 +909,13 @@ BESIDE_JUDGE_AT_HAND_MAX_TOKENS = 400
 (``LexicalDecisionModel.goes_on_with``): more than that, and it is not asked,
 the commission waiting for the member as it would have."""
 
+DECISION_QUESTION_TIMEOUT_SECONDS = 5.0
+"""How long a decision question (on a native decision model, or rehosted on a
+chat model that returns token probabilities) may take before the small model's
+chat prompt is asked instead (``ConfiguredDecisionLLM.decide``): the coarse
+screen, the side question, where a commission belongs and the turn check's
+second look. Decision calls answered in 0.1-2 s in the evaluation."""
+
 SIDE_QUESTION_OUTPUT_MAX_TOKENS = 64
 """What the small model may write when it is asked whether a commission is a
 side question (``LexicalDecisionModel.side_question``): one line of JSON, with
@@ -894,13 +924,11 @@ room to spare."""
 TASK_AGENT_FORK_CONTINUE_HOT_SECONDS = 300.0
 """A session whose last model request was made this recently has the head of
 its requests in a provider's cache, most likely (Anthropic keeps it five
-minutes, OpenAI five to ten): a copy reads it from there, whatever its length."""
-
-TASK_AGENT_FORK_CONTINUE_COLD_MAX_TOKENS = 60000
-"""Past that time, a session whose conversation is longer than this is not
-copied, and the commission waits for it: every request of the copy would send
-all of it at full price, where waiting sends it from the cache of the
-commission at work before it."""
+minutes, OpenAI five to ten): a copy reads it from there, whatever its length.
+Past that time it is not copied however short it is, and the commission waits
+for it (owner decision D19): every request of the copy would send all of it at
+full price, where waiting sends it from the cache of the commission at work
+before it."""
 
 TASK_AGENT_FORK_HAND_BACK_TOOLS = ("write", "edit", "bash", "pwsh", "subagent", "capability_call")
 """The tools whose call in a copy hands the commission back to the session
@@ -1023,6 +1051,40 @@ be gone after it and every process it started were killed. Its lock on the
 repository is held meanwhile, so this is short; past it the process is left
 behind and the host goes on."""
 
+WORKTREE_PR_TIMEOUT_SECONDS = 120.0
+"""How long remote git operations (fetching a remote default branch, pushing a
+delivery branch) and pull-request creation (``gh pr create``) may take before
+they are timed out."""
+
+WORKTREE_DEPENDENCY_LINK_ENABLED = True
+"""Whether a newly created worktree or non-git working copy links ignored
+dependency directories (``WORKTREE_DEPENDENCY_DIRS``) from the project
+directory so checks and inspectors can run without reinstalling dependencies."""
+
+WORKTREE_DEPENDENCY_DIRS: tuple[str, ...] = (
+    "node_modules",
+    ".venv",
+    "venv",
+    ".conda",
+    "vendor",
+)
+"""Directory names treated as installed dependencies eligible to be linked into
+a working copy (Windows junctions / POSIX symlinks). In git repositories only
+git-ignored directories of these names are linked; tracked directories are left
+alone. Mutable build/test caches and secret files are intentionally excluded."""
+
+WORKTREE_DEPENDENCY_LINK_MAX = 64
+"""Maximum number of dependency directories linked into a single working copy."""
+
+WORKTREE_COPY_MAX_FILES = 20_000
+"""Maximum number of copyable files in a non-git project directory before
+copy-based parallel working copies are refused."""
+
+WORKTREE_COPY_MAX_BYTES = 512 * 1024 * 1024
+"""Maximum total size of copyable files (excluding linked dependency
+directories and files over ``WORKTREE_UNTRACKED_MAX_BYTES``) in a non-git
+project directory before copy-based parallel working copies are refused."""
+
 # ---------------------------------------------------------------------------
 # Sessions writing to one another, and being woken
 # ---------------------------------------------------------------------------
@@ -1071,6 +1133,49 @@ waits for that word. After it, the sender is told it waited in vain."""
 SESSION_NOTICE_TEXT_MAX_TOKENS = 300
 """Cap on what the sender of a note is told of how the turn it began ended:
 the last words of that turn."""
+
+AGENT_PAST_JOBS = 3
+"""How many of the commissions a task agent finished last it is told of where it
+starts in a conversation that holds nothing of what it did before
+(``TaskAgentManager._past_said``): recalled into a new session, or in one whose
+record was removed, being old. 0 tells it nothing."""
+
+AGENT_PAST_TITLE_MAX_TOKENS = 24
+"""Cap on the title of each of them there."""
+
+AGENT_PAST_RESULT_MAX_TOKENS = 60
+"""Cap on how each of them ended, there."""
+
+AGENT_PAST_JOBS_MAX_TOKENS = 160
+"""How much of the cap below those commissions may take, the latest first: the
+latest is told whole whatever it comes to, and the ones before it while all of
+them are within this. The rest of the cap is its card's."""
+
+AGENT_PAST_MAX_TOKENS = 285
+"""Cap on all it is told there of itself: its name, its card and those
+commissions. Where that is more, the commissions are kept (within what is
+theirs, above) and its card is cut, at the end of what it has done so far. The
+note they come with is the host's and is not counted in it; with that and the
+two marker lines it comes to about 400 tokens at most (measured: about 250 for a name, a
+card of ordinary length and three commissions)."""
+
+RESUME_PAGE_ROWS = 30
+"""Commissions in a page of what a task agent has done (``NekoPowerHost.resume``)
+when the caller does not say how many."""
+
+RESUME_PAGE_MAX_ROWS = 100
+"""Most commissions in such a page."""
+
+RESUME_RESULT_MAX_TOKENS = 120
+"""Cap on what such a page says of how one commission ended: the beginning of
+its result as it is on record."""
+
+LIBRARY_PAGE_ROWS = 50
+"""Shelved task agents in a page of the library (``NekoPowerHost.library``) when
+the caller does not say how many."""
+
+LIBRARY_PAGE_MAX_ROWS = 200
+"""Most shelved task agents in such a page."""
 
 TIMELINE_PAGE_ROWS = 200
 """Entries of the timeline of sessions (``NekoPowerHost.timeline``) in a page
@@ -1230,9 +1335,15 @@ this is then not searched, as it cannot be told that the record is not in it.
 What a version control system keeps of itself (``.git``) is not counted: a
 search does not read it."""
 
-WAKE_MIN_DELAY_SECONDS = 600.0
+WAKE_MIN_DELAY_SECONDS = 120.0
 """Shortest time a task agent may ask to be woken after. A shorter one is
-moved to this, and the task agent is told."""
+moved to this, and the task agent is told. Kept below the common 5-minute
+prompt-cache TTL so short polling checks (e.g. 180-240 s) can stay warm."""
+
+WAKE_LATE_NOTICE_SECONDS = 120.0
+"""When a timer wake fires this many seconds or more past its scheduled
+``due_at`` (e.g. after app sleep or restart), tell the task agent how late it
+arrived so it knows wall-clock time jumped."""
 
 WAKE_MAX_DELAY_SECONDS = 30 * 24 * 3600.0
 """Longest such time."""
@@ -1341,10 +1452,39 @@ task agents are shown: without a limit one commission that was led astray by
 a page it read could fill that window with its own lines. Three lines are
 about two thirds of it."""
 
-SPACE_SAME_TOPIC_SIMILARITY = 0.6
-"""Token-set similarity of two titles at or above which a new entry is taken
-to be about the topic of an existing one, and is added to it instead of
-becoming a file of its own."""
+SPACE_SAME_TOPIC_SIMILARITY = 0.8
+"""Token-set similarity of two titles of the same entry type at or above which
+a new entry is taken to be about the topic of an existing one, and is added to
+it instead of becoming a file of its own. Raised from 0.6 now that semantic
+consolidation merges related phrasings."""
+
+SPACE_SUPERSEDES_PER_COMMISSION = 2
+"""Most host-made entries one commission may explicitly supersede or expire via
+``note_lesson``."""
+
+SPACE_PREFETCH_MAX_ENTRIES = 3
+"""Most active entries outside the brief index window prefetched into an opening message."""
+
+SPACE_PREFETCH_ENTRY_MAX_TOKENS = 250
+"""Cap on the preview text of one prefetched overflow entry."""
+
+SPACE_PREFETCH_TOTAL_MAX_TOKENS = 600
+"""Cap on all prefetched overflow entries added to one commission opening."""
+
+SPACE_PREFETCH_MIN_SIMILARITY = 0.35
+"""Conservative lexical similarity threshold for zero-LLM overflow prefetch."""
+
+SPACE_UPDATES_NOTICE_MAX_TOKENS = 200
+"""Cap on the cache-preserving change notice appended to reused session openings."""
+
+COMPACTION_REREAD_MAX_FILES = 5
+"""Most recently read files re-read from disk after in-turn compaction."""
+
+COMPACTION_REREAD_FILE_MAX_TOKENS = 1500
+"""Cap on one re-read file snippet injected after compaction."""
+
+COMPACTION_REREAD_TOTAL_MAX_TOKENS = 6000
+"""Hard ceiling on all re-read file snippets injected after compaction."""
 
 SPACE_EVIDENCE_MAX_PATHS = 5
 """Most files one note may name as its evidence; the rest are not looked at.
@@ -1401,8 +1541,39 @@ SPACE_PROJECT_IDLE_SECONDS = 30 * 24 * 3600.0
 
 SPACE_TRANSCRIPT_KEPT_SECONDS = 30 * 24 * 3600.0
 """How long after a commission ended what was said in its session
-(``transcript.jsonl`` and ``outputs/``) is kept. Its working directory is
-never removed, nor are its review and the entries made from it."""
+(``transcript.jsonl`` and ``outputs/``) is kept. Its review and the entries
+made from it are kept permanently; its working directory has its own
+retention setting (``SPACE_WORK_DIR_KEPT_DAYS``)."""
+
+SPACE_WORK_DIR_KEPT_DAYS = 30
+"""Default days after a session was last active (and its files last changed)
+before its host-owned ``work/`` directory is automatically removed during
+background upkeep. Configurable by the user in ``storage.json``."""
+
+SPACE_WORKTREE_KEPT_DAYS = 14
+"""Default days after a left-over git worktree (``held``, ``unlanded`` or
+``kept``) was last updated (and its files last changed) before it is
+automatically removed during background upkeep. Configurable in ``storage.json``."""
+
+STORAGE_RETENTION_MIN_DAYS = 1
+STORAGE_RETENTION_MAX_DAYS = 365
+"""Bounds for user-configured retention days in ``storage.json``."""
+
+STORAGE_SCAN_BUDGET_SECONDS = 3.0
+"""Total wall-clock budget for measuring directory sizes in ``GET /console/storage``."""
+
+STORAGE_ITEM_BUDGET_SECONDS = 0.25
+"""Per-directory measurement budget when scanning many work directories or worktrees,
+so a single huge folder does not starve the remaining items."""
+
+STORAGE_AUTO_CLEAN_SCAN_SECONDS = 30.0
+"""Per-directory freshness scan budget during background upkeep (``reap_work_dirs``
+and ``reap_worktrees``). Runs off the request path so large folders such as
+``node_modules`` or ``.venv`` can be scanned completely before automatic cleanup."""
+
+STORAGE_MAX_ITEMS = 200
+"""Most items returned per cleanable section (worktrees, working directories) in
+``GET /console/storage``; additional items are counted in ``more``."""
 
 SPACE_UPKEEP_INTERVAL_SECONDS = 6 * 3600.0
 """Least time between two rounds of tidying the space (archiving idle
@@ -1460,7 +1631,7 @@ what it takes, its summary and what its project is about, each within the
 cap it is kept with, the words around them, and after a line that is not
 the review's to write a few words that say so."""
 
-TASK_AGENT_REVIEW_PROCESS_MAX_TOKENS = 3100
+TASK_AGENT_REVIEW_PROCESS_MAX_TOKENS = 3050
 """Cap on the account of what the task agent did within that input. Of a
 longer one the beginning and the end are kept. With every other part at its
 own cap the whole still fits in ``TASK_AGENT_REVIEW_INPUT_MAX_TOKENS``, so
@@ -1592,17 +1763,65 @@ have to be looked over: with one there is nothing to compare."""
 
 SPACE_CONSOLIDATE_INPUT_MAX_TOKENS = 7000
 """Cap on everything sent to the model to look over one layer, the
-instructions included. The two parts below have caps of their own (5400
-together); a test keeps the whole within the cap with both at theirs."""
+instructions included. The parts below have caps of their own (5150
+together); a test keeps the whole within the cap with all at theirs."""
 
-SPACE_CONSOLIDATE_LIST_MAX_TOKENS = 2400
+SPACE_CONSOLIDATE_RULES_MAX_TOKENS = 450
+"""Cap on authoritative user rules (``AGENTS.md``) shown during consolidation
+for rule-conflict reconciliation."""
+
+SPACE_CONSOLIDATE_LIST_MAX_TOKENS = 2200
 """Cap on the list of the layer's entries, one line each (title, description,
 how it is known, its state): the entries in effect, the pending ones, and
 the ones the user wrote. A line is some 40 tokens, 90 at most."""
 
-SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS = 3000
+SPACE_CONSOLIDATE_TEXTS_MAX_TOKENS = 2500
 """Cap on the full texts within that input: of the entries that are new or
 changed since the layer was last looked over, then of the pending ones."""
+
+SPACE_CONSOLIDATE_MAX_PARSE_FAILURES = 2
+"""Consecutive unreadable consolidation replies before advancing the layer's
+``said`` watermark so one transient formatting glitch retries once on the next
+round without looping forever."""
+
+SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS = 300.0
+"""Cooldown applied after a transient 429/5xx/timeout review failure."""
+
+SPACE_REVIEW_TRANSIENT_MAX_ATTEMPTS = 2
+"""Maximum attempts for transient review failures before marking a review failed."""
+
+# ---------------------------------------------------------------------------
+# Built-in periodic Cron scheduler (host-owned, SQLite persisted)
+# ---------------------------------------------------------------------------
+
+CRON_DEFAULT_EXPIRES_SECONDS = 7 * 24 * 3600.0
+"""Default lifetime of a recurring Cron job unless renewed or explicitly
+marked non-expiring, preventing forgotten jobs from running indefinitely."""
+
+CRON_MAX_JOBS = 50
+"""Maximum total number of Cron jobs persisted in the ledger at one time."""
+
+CRON_MAX_JITTER_SECONDS = 30.0
+"""Maximum deterministic per-job jitter applied to recurring Cron schedules."""
+
+CRON_SLEEP_DETECT_SECONDS = 30.0
+"""Wall-clock vs monotonic-clock jump above which the scheduler assumes the
+machine just resumed from sleep."""
+
+CRON_SLEEP_RESUME_BUFFER_SECONDS = 60.0
+"""Grace period after OS sleep resume before Cron jobs fire, giving network
+and local services time to settle (no hardware wake)."""
+
+CRON_CATCHUP_MAX_RUNS = 1
+"""At most one missed occurrence is caught up after offline/sleep downtime;
+additional missed ticks are collapsed and skipped to the next future run."""
+
+CRON_POLL_FALLBACK_SECONDS = 60.0
+"""Maximum sleep interval of the Cron scheduler loop when waiting for a future
+fire time so OS sleep-resume drift is detected promptly."""
+
+CRON_PROMPT_MAX_TOKENS = 500
+"""Cap on the instruction prompt stored with a Cron job."""
 
 SPACE_CONSOLIDATE_TEXT_MAX_TOKENS = 400
 """Cap on the text of one entry within those."""
@@ -1636,10 +1855,15 @@ beyond it stay reachable through the gateway's search tool."""
 
 # Explicit device tasks start with the matching tools; set 0 to keep discovery-only routing.
 FIRST_TURN_DEVICE_TOOLS = os.getenv("NEKOPOWER_FIRST_TURN_DEVICE_TOOLS", "1").strip().lower() in {"1", "true", "yes", "on"}
-# Each group name is also its permission category and exclusive device lease.
+# Each group name is also its permission category and group device lease.
 BUILTIN_GROUP_KEYBOARD_MOUSE = "keyboard_mouse"
 BUILTIN_GROUP_BROWSER = "browser"
-BUILTIN_GROUPS: tuple[str, ...] = (BUILTIN_GROUP_KEYBOARD_MOUSE, BUILTIN_GROUP_BROWSER)
+BUILTIN_GROUP_HEADLESS_BROWSER = "headless_browser"
+BUILTIN_GROUPS: tuple[str, ...] = (
+    BUILTIN_GROUP_KEYBOARD_MOUSE,
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+)
 
 GATEWAY_COMMISSION_TOOL_META_KEY = "nekopower/commissionTool"
 """MCP metadata marking tools declared for this commission only."""
@@ -1702,6 +1926,54 @@ screenshot tools are counted together); older ones are replaced with a
 placeholder. The old keyboard-and-mouse loop sent the current screenshot and
 the two before it."""
 
+TASK_AGENT_SCREENSHOTS_EVICT_AT = 7
+"""Hysteresis high-water mark for screenshot retention. Once an image pool
+reaches this many retained screenshots, the oldest ones are batch-evicted down
+to ``TASK_AGENT_SCREENSHOTS_KEPT`` in one step instead of mutating history on
+every single turn (which would invalidate prompt KV caches every turn)."""
+
+TEAM_START_STAGGER_SECONDS = 2.5
+"""Maximum wait for the first member of a same-preset ``start_team`` group to
+emit initial output before launching its remaining peers, avoiding N cold
+cache-creation bursts on identical prefixes."""
+
+TASK_AGENT_STREAM_MAX_RETRIES = 3
+"""Maximum transient transport/5xx/429 retry attempts for one streamed model
+request in the built-in runtime."""
+
+TASK_AGENT_STREAM_BACKOFF_BASE_SECONDS = 0.5
+"""Initial exponential backoff delay for transient stream retries."""
+
+TASK_AGENT_STREAM_BACKOFF_MAX_SECONDS = 32.0
+"""Maximum backoff delay for transient stream retries."""
+
+TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS = 90.0
+"""Idle watchdog between consecutive stream chunks before treating a stream as
+stalled and entering recovery."""
+
+TASK_AGENT_BATCH_TOOL_RESULT_MAX_TOKENS = 48_000
+"""Aggregate token budget for all fresh tool results returned in a single
+parallel batch (further bounded by one third of the session context window)."""
+
+TASK_AGENT_AUTO_COMPACT_BREAKER_TURNS = 3
+"""Turn span below which repeated automatic compactions count as rapid refill."""
+
+TASK_AGENT_AUTO_COMPACT_BREAKER_COUNT = 3
+"""Consecutive rapid auto-compactions before tripping the circuit breaker."""
+
+TASK_AGENT_AUTO_COMPACT_BREAKER_COOLDOWN_TURNS = 6
+"""Turns after tripping the auto-compaction breaker before autonomous sessions
+automatically reset it even without new human input."""
+
+TASK_AGENT_TODO_NUDGE_TURNS = 10
+"""Model turns without updating or being nudged about open todo items before a
+gentle reminder is injected."""
+
+TASK_AGENT_MODEL_SWITCH_PRECOMPACT_RATIO = 0.80
+"""When resuming a session on a smaller-window model whose context exceeds this
+fraction of the new window, attempt one pre-compaction with the previous model
+first so the smaller window does not choke on the existing transcript."""
+
 MODEL_IMAGE_REFUSAL_REMEMBERED_SECONDS = 7 * 24 * 3600
 """How long "this model takes no pictures", learned from a provider's refusal,
 is believed. After that the model is sent pictures again: if it still takes
@@ -1712,6 +1984,16 @@ gets its picture tools back by itself."""
 BROWSER_SNAPSHOT_MAX_TOKENS = 3000
 """Cap on one page snapshot handed to a task agent. A longer one is cut and
 ends with a line saying so and how to see the rest."""
+
+DESKTOP_UI_TREE_MAX_TOKENS = 1200
+"""Cap on one Windows UI Automation control tree returned by ``computer``
+action ``ui_tree``. A longer tree is cut by line and says which offset reads
+on."""
+
+DESKTOP_SCREENSHOT_UI_TREE_MAX_TOKENS = 600
+"""Cap on the compact Windows UI Automation control tree appended to desktop
+screenshots and uid-driven actions so the model can act by control uid without
+an extra round trip."""
 
 BROWSER_DIALOG_TEXT_MAX_TOKENS = 200
 BROWSER_PAGE_URL_MAX_TOKENS = 40
@@ -1747,6 +2029,13 @@ on with the rest of its own shutdown. The host's steps keep running after
 that until the process exits; nothing is lost by it, because every status is
 already in the ledger and unsent reports go out with the next start."""
 
+AGENT_CONNECTION_DRAIN_SECONDS = 1.0
+"""How long the agent server's uvicorn drains open HTTP connections before
+running lifespan shutdown hooks (including the browser shutdown timer).
+Matches ``MERGED_CONNECTION_DRAIN_TIMEOUT`` so standalone and multiprocess
+launches on macOS and Linux reach the browser kill timer well within the
+launcher's 8-second graceful shutdown budget."""
+
 BROWSER_KILL_AT_SHUTDOWN_SECONDS = 5.0
 """How long after the agent process began to shut down the browser the
 browser tools started is killed, whatever the shutdown has got to by then.
@@ -1780,6 +2069,10 @@ BROWSER_CLOSE_AT_END_ALL_SECONDS = 4.0
 stops every task (``end_all``); killed after that. Asking it to close has
 several steps that each have a time of their own and add up to more than the
 page waits for an answer to that request (5 seconds)."""
+
+HEADLESS_BROWSER_IDLE_CLOSE_SECONDS = 180.0
+"""Close the background headless browser after this many idle seconds so it does
+not linger in memory between tasks; the next headless call cold-starts anew."""
 
 SPACE_KEEPER_CLOSE_WAIT_SECONDS = 1.0
 """How long shutting down waits for what the task agent space does in the
@@ -1990,11 +2283,11 @@ DSH_CLOSE_SECONDS = 15.0
 """How long a dsh process gets to exit after it was told to before it is
 killed; closing a session waits this long too."""
 
-DSH_MODEL_RETRIES = 2
+DSH_MODEL_RETRIES = 1
 """How often dsh repeats a model request that failed in a way worth
 repeating; the built-in runtime's ``ModelConfig.max_retries``."""
 
-DSH_FORWARD_CONNECT_SECONDS = 30.0
+DSH_FORWARD_CONNECT_SECONDS = 15.0
 """How long the model endpoint gets to accept a forwarded request. How long
 it may take to send the next piece of its answer is the session's
 ``ModelConfig.request_timeout_seconds``."""

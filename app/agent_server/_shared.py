@@ -58,14 +58,18 @@ class Modules:
     # The task that brings the plugins up after the switch was put on (``set_agent_flags``): what
     # a task agent that asked for the plugins waits for (``nekopower_mount``).
     user_plugin_enable_task: Optional[Any] = None
+    # How many times the plugins switch was put off from on (``_put_switch_off``): a start that came up is
+    # followed to a newer one only if the switch went off in between (``nekopower_mount``).
+    user_plugin_switch_offs: int = 0
     # The master switch. The name is the one the persisted intent file and the
     # status snapshot use; nothing is "analyzed" any more.
     analyzer_enabled: bool = False
     analyzer_profile: Dict[str, Any] = {}
-    # Monotonic intent generation of the browser switch. A background close
+    # Monotonic intent generation of each browser switch. A background close
     # may finish after a quick re-enable, but must not overwrite the newer
     # ready capability state.
     browser_use_lifecycle_seq: int = 0
+    headless_browser_lifecycle_seq: int = 0
     # Generation of the keyboard-and-mouse switch: bumped by every request
     # that sets it. A request that waited for the check of the keyboard and
     # mouse writes its answer only while it is still the latest one.
@@ -74,6 +78,7 @@ class Modules:
     agent_flags: Dict[str, Any] = {
         "computer_use_enabled": False,
         "browser_use_enabled": False,
+        "headless_browser_enabled": False,
         "user_plugin_enabled": False,
     }
     # Notification queue for frontend (one-time messages)
@@ -89,6 +94,7 @@ class Modules:
     capability_cache: Dict[str, Dict[str, Any]] = {
         "computer_use": {"ready": False, "reason": ""},
         "browser_use": {"ready": False, "reason": ""},
+        "headless_browser": {"ready": False, "reason": ""},
         "user_plugin": {"ready": False, "reason": ""},
     }
     _background_tasks: ClassVar[set] = set()
@@ -128,6 +134,8 @@ def _put_switch_off(key: str) -> None:
     be on again by then, or the caller cancelled. Every place
     that puts one of them off does it by this.
     """
+    if key == "user_plugin_enabled" and Modules.agent_flags.get(key, False):
+        Modules.user_plugin_switch_offs += 1
     Modules.agent_flags[key] = False
     try:
         # Resolved when called: that module imports this one.

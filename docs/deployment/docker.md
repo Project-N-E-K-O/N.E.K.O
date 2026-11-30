@@ -136,6 +136,9 @@ docker build -f docker/Dockerfile -t neko-local:standard .
 docker build -f docker/Dockerfile.full -t neko-local:full .
 ```
 
+Both Dockerfiles need BuildKit (the default builder since Docker 23, or
+`docker buildx build`): the frontend stage uses `FROM --platform=$BUILDPLATFORM`.
+
 The preparation step downloads and verifies the pinned CAM++ weight on the
 native host. Both Dockerfiles intentionally re-verify it with `--offline`; this
 keeps emulated multi-architecture builds and image layers free of model network

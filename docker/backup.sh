@@ -107,6 +107,7 @@ nekopower/model_capabilities.json
 nekopower/role_models.json
 nekopower/usage_limit.json
 nekopower/landing.json
+nekopower/storage.json
 nekopower/browser.json
 nekopower/task_agent_space
 plugins
@@ -115,6 +116,7 @@ plugins.lock.json
 live2d
 vrm
 mmd
+model_workshop
 pngtuber
 emote_templates
 avatar_tools

@@ -21,10 +21,10 @@
                    "members": [card, ...]}],
      "loose": [card, ...]}           # sessions that belong to no project
 
-    card = {"id", "name", "kind", "lanlan_name", "runtime", "workdir",
-            "preset", "avatar", "label", "description",
+    card = {"id", "agent_id", "shelved", "name", "kind", "lanlan_name", "runtime", "workdir",
+            "preset", "preset_was", "avatar", "label", "description",
             "title", "title_by", "duty", "duty_by", "summary", "summary_by",
-            "doing", "state", "leader", "parent", "team", "model", "model_fallback",
+            "doing", "state", "leader", "parent", "team", "model", "model_fallback", "model_set",
             "usage", "context_tokens", "last_active_at", "tree",
             "commission": {"id", "title", "status", "started_at", "ask"} | None}
 
@@ -58,6 +58,14 @@ The state is the session's; how the commission in hand stands is said by
 ``commission.status``. So a session whose commission rests until a time it
 set, or waits for its turn, is ``asleep`` with a commission whose status is
 ``resting`` or ``queued``: nobody is at it, and nobody has to do anything.
+
+``agent_id`` names the task agent a session is one of (``ledger.Agent``),
+None for a task agent another one started and for a copy. ``shelved`` says
+that it takes no work until the user recalls it: ``idle`` for one whose last
+commission was over long ago (a project is shown with the member last in
+use, however long ago that was), ``dismissed`` for one the user dismissed
+that is still at something filed in it before; empty otherwise. Those that
+are shelved with nothing under way are in ``NekoPowerHost.library``.
 
 ``doing`` is put together from the ledger: the title of the commission in
 hand, the item of its last todo list that is in progress, and the tool it
@@ -248,12 +256,14 @@ def card_of(
     model: str | None,
     tree: Tree | None = None,
     team: str | None = None,
+    shelved: str = "",
 ) -> dict[str, Any]:
     """Return the card of one session.
 
     ``tree`` is the git worktree to show with it (``tree_of``); ``team``
     what its team is told by, for a leader that started one and for the
-    task agents of it.
+    task agents of it; ``shelved`` how its task agent stands as one that
+    takes work (``ledger.SHELVED``).
     """
     found = template.template if template is not None else None
     state = state_of(session, commission)
@@ -266,12 +276,19 @@ def card_of(
             state = tree.state
     return {
         "id": session.id,
+        # The task agent it is a session of, and whether that takes no work until the user
+        # recalls it (``idle``, ``dismissed``; empty for one that takes work).
+        "agent_id": session.agent_id,
+        "shelved": shelved,
         "name": session.name,
         "kind": session.kind,
         "lanlan_name": session.lanlan_name,
         "runtime": session.runtime,
         "workdir": session.workdir,
         "preset": session.preset,
+        # The preset its task agent was last started under, where that is another than the one
+        # it has (``Session.preset_told``): the change holds from its next start.
+        "preset_was": session.preset_told if session.preset_told and session.preset_told != session.preset else None,
         # A copy is drawn as a copy; a preset whose template cannot be used, plainly.
         "avatar": SHADOW if session.preset == SHADOW else (found.avatar if found is not None else "general"),
         "label": found.label if found is not None else "",
@@ -298,6 +315,9 @@ def card_of(
         # preset's default was (one of ``role_models.FALLBACK_REASONS``);
         # None when it could.
         "model_fallback": session.model_fallback or None,
+        # The slot of the model panel the user set this one task agent to be sent to
+        # (``Ledger.set_model``); None for one that goes by its preset.
+        "model_set": session.model_set or None,
         "usage": {**{name: getattr(session, name) for name in _USAGE}, "tokens": session.tokens},
         "context_tokens": session.context_tokens,
         "last_active_at": session.last_active_at,
@@ -527,6 +547,18 @@ class Board:
             if session.kind == "child" and session.parent_id in by_id and by_id[session.parent_id].kind == "project"
         }
 
+        lifetime = settings.SESSION_SINGLE_LIFETIME_DAYS * 86400.0
+
+        def shelved(session: Session) -> str:
+            agent = rows.agents.get(session.agent_id or "")
+            if agent is None:
+                return ""
+            # With something under way in it, it is at that, however long it was out of use
+            # before (``Ledger.session_alive``). One the user dismissed is dismissed all the
+            # same, and takes nothing more once this is over: nobody is offered to dismiss it
+            # a second time.
+            return agent.shelved(session, now, float("inf") if session.id in rows.in_hand else lifetime)
+
         def card(session: Session) -> dict[str, Any]:
             commission = rows.in_hand.get(session.id)
             scope = session.project if session.project != DEFAULT_PROJECT else None
@@ -538,6 +570,7 @@ class Board:
                 model,
                 tree=tree_of(trees.get(session.id, []), commission),
                 team=teams.get(session.id) or (teams.get(session.parent_id or "") if session.kind == "child" else None),
+                shelved=shelved(session),
             )
 
         # Every lead with what is shown under it, in the order they were read.

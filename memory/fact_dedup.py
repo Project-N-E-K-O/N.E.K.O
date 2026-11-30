@@ -50,7 +50,7 @@ Why an LLM is in the loop:
     *candidate*, from either of two detectors:
 
       - the embedding sweep above (cosine), and
-      - the FTS5 near-duplicate check in ``memory/facts.py`` (character
+      - the FTS5 near-duplicate check in ``memory/facts/write_pipeline.py`` (character
         n-gram overlap), which enqueues its hits instead of dropping the
         new fact — "养了一只猫" / "养了一只狗" ("got a cat" / "got a
         dog") is the highest textual overlap two facts can plausibly

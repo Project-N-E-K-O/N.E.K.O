@@ -3136,6 +3136,50 @@ def test_external_test_import_hook_does_not_require_a_checkout_pytest_ini(tmp_pa
     assert kwargs["env"][release_cmd.PLUGIN_SOURCE_ENV] == str(source)
 
 
+def test_run_tests_uses_the_packaged_test_config(tmp_path, monkeypatch):
+    source = tmp_path / "demo"
+    (source / "tests").mkdir(parents=True)
+    config = tmp_path / "tools" / "pytest.ini"
+    config.parent.mkdir()
+    config.write_text("[pytest]\n", encoding="utf-8")
+    monkeypatch.setenv("NEKO_PLUGIN_TEST_CONFIG", str(config))
+    root = tmp_path / "checkout"
+    (root / "pytest.ini").parent.mkdir(parents=True)
+    (root / "pytest.ini").write_text("[pytest]\n", encoding="utf-8")
+    defaults = CliDefaults(root / "plugin", root / "target", root / "plugin/plugins", root / "profiles")
+    calls = []
+
+    def run(command, **kwargs):
+        calls.append((command, kwargs))
+        return subprocess.CompletedProcess(command, 0, "")
+
+    monkeypatch.setattr(release_cmd.subprocess, "run", run)
+    assert release_cmd._run_tests(source, plugin_id="demo", defaults=defaults, skip_tests=False) == "passed"
+    command, _ = calls[0]
+    assert command[command.index("-c") + 1] == str(config)
+    assert command[command.index("--rootdir") + 1] == str(source)
+
+
+def test_test_import_hook_exposes_the_plugin_vendor_directory(tmp_path, monkeypatch):
+    import sys
+
+    from plugin.neko_plugin_cli import plugin_import_alias
+
+    source = tmp_path / "demo"
+    vendor = source / "vendor"
+    vendor.mkdir(parents=True)
+    monkeypatch.setenv(plugin_import_alias.PLUGIN_SOURCE_ENV, str(source))
+    monkeypatch.setenv(plugin_import_alias.PLUGIN_ID_ENV, "demo")
+    monkeypatch.setattr(plugin_import_alias, "install_source_imports", lambda *a: None)
+    monkeypatch.setattr(plugin_import_alias, "ensure_plugins_namespace", lambda *a: None)
+    monkeypatch.delitem(sys.modules, "plugins", raising=False)
+    monkeypatch.setattr(sys, "path", list(sys.path))
+
+    plugin_import_alias.pytest_load_initial_conftests()
+
+    assert sys.path[0] == str(vendor)
+
+
 def _validate_with_extra_toml(tmp_path: Path, extra: str) -> list[tuple[str, str]]:
     plugin_dir = _make_plugin_dir(tmp_path)
     plugin_toml_path = plugin_dir / "plugin.toml"
@@ -3433,8 +3477,11 @@ def _plugin_with_ignored_links(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, 
 
         monkeypatch.setattr(os, "readlink", readlink)
     else:
+        # The ignored link is a file link: the build would not follow a
+        # directory symlink, so the scan would not count one.
+        (target / "index.js").write_text("module.exports = 1\n", encoding="utf-8")
         try:
-            ignored.symlink_to(target, target_is_directory=True)
+            ignored.symlink_to(target / "index.js")
             tracked.symlink_to(target, target_is_directory=True)
         except OSError:
             pytest.skip("symlinks are not available here")
@@ -3555,8 +3602,10 @@ def test_link_scan_skips_a_link_that_is_itself_ignored(
         validate_cmd._check_symlink_tree(plugin_dir, issues)
         assert issues == [("error", "plugin source must not contain symbolic links: shared_cache")]
     else:
+        # A file link: the build would not follow a directory symlink.
+        (tmp_path / "cache.txt").write_text("cache\n", encoding="utf-8")
         try:
-            link.symlink_to(tmp_path, target_is_directory=True)
+            link.symlink_to(tmp_path / "cache.txt")
         except OSError:
             pytest.skip("symlinks are not available here")
 
@@ -3766,6 +3815,9 @@ def test_ignored_link_warning_skips_what_the_build_excludes(
         (plugin_dir / "notes.lnk").symlink_to(target)
         (plugin_dir / "local_cache").mkdir()
         (plugin_dir / "local_cache" / "config.txt").symlink_to(target)
+        # The build does not follow a directory symlink (it makes an empty
+        # directory), unlike a junction, so nothing of its target is copied.
+        (plugin_dir / "local_cache" / "shared").symlink_to(tmp_path, target_is_directory=True)
     except OSError:
         pytest.skip("symlinks are not available here")
 
@@ -3816,3 +3868,16 @@ def test_link_scan_keeps_going_when_an_ignored_link_cannot_be_followed(
     assert f"plugin source must not contain symbolic links: {Path('assets/pkg')}\n" in captured.err
     assert "could not be scanned" not in captured.out
     assert f"[WARNING] 1 symbolic link(s) in gitignored paths ({Path('node_modules/.pnpm/pkg')})" in captured.out
+
+    # The build fails on the same is_dir() call, so file-only rules that
+    # would drop a file link do not hide it from the warning.
+    from plugin.neko_plugin_cli.core.build_rules import BuildRuleSet
+
+    issues = []
+    validate_cmd._check_symlink_tree(
+        plugin_dir,
+        issues,
+        ignored_paths=["node_modules/"],
+        build_rules=BuildRuleSet(exclude=["node_modules/.pnpm/pkg"]),
+    )
+    assert any("1 symbolic link(s) in gitignored paths" in message for _, message in issues)

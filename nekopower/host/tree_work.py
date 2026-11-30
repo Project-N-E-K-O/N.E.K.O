@@ -48,14 +48,25 @@ import asyncio
 import contextlib
 import dataclasses
 import logging
+import math
 import os
 import shutil
+import stat
 import time
 from pathlib import Path
 from collections.abc import AsyncIterator, Iterator
-from typing import Any
+from typing import Any, Literal
 
-from nekopower.host.ledger import ENDED_STATUSES, TREE_STATES, TREE_STATES_LEFT, Commission, Session, Tree
+from nekopower.host.ledger import (
+    ACTIVE_STATUSES,
+    ENDED_STATUSES,
+    TREE_STATES,
+    TREE_STATES_LEFT,
+    Commission,
+    SeatChanged,
+    Session,
+    Tree,
+)
 from nekopower.host.permissions import OPEN_SESSION
 
 logger = logging.getLogger(__name__)
@@ -94,6 +105,10 @@ _GONE_SECONDS = 15.0
 # What a merge is said to have come to when files that clashed still hold conflict markers
 # (``MergeResult.detail``): nothing was merged, and nothing is put into the worktree anew.
 _MARKERS_LEFT = "conflict markers are left"
+# What a merge is said to have come to when binary, symlink, or modify/delete conflicts
+# prepared in a non-git working copy were left untouched without an explicit resolution.
+_UNRESOLVED_CONFLICTS = "unresolved non-text conflicts remain"
+_CONFLICT_NOT_READY: frozenset[str] = frozenset({_MARKERS_LEFT, _UNRESOLVED_CONFLICTS})
 # How a line begins that begins one side of a clash, and how much of a file is read at a time
 # when it is looked through for one.
 _MARKS = (b"<<<<<<< ", b">>>>>>> ")
@@ -158,11 +173,8 @@ def _says_it_is(path: Path, name: str, repository: str | None) -> bool:
     """
     if not repository:
         return False
-    try:
-        said = (path / ".git").read_text(encoding="utf-8", errors="replace").strip()
-    except OSError:
-        return False
-    if not said.startswith("gitdir:"):
+    said = _read_regular_gitfile(path)
+    if not said or not said.startswith("gitdir:"):
         return False
     pointed = Path(said[len("gitdir:") :].strip())
     if not pointed.is_absolute():
@@ -172,6 +184,61 @@ def _says_it_is(path: Path, name: str, repository: str | None) -> bool:
     if len(parts) < 4 or parts[-3:] != (".git", "worktrees", name):
         return False
     return os.path.normcase(os.path.realpath(Path(*parts[:-3]))) == os.path.normcase(os.path.realpath(repository))
+
+
+def _read_regular_gitfile(path: Path, max_bytes: int = 65536) -> str | None:
+    """Read a worktree's ``.git`` pointer file only if it is a regular non-link file within ``max_bytes``."""
+    gitfile = path / ".git"
+    try:
+        lst = os.lstat(gitfile)
+    except OSError:
+        return None
+    if not stat.S_ISREG(lst.st_mode) or _is_link(gitfile):
+        return None
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+        | getattr(os, "O_BINARY", 0)
+    )
+    try:
+        fd = os.open(gitfile, flags)
+    except OSError:
+        return None
+    try:
+        fst = os.fstat(fd)
+        if not stat.S_ISREG(fst.st_mode):
+            return None
+        chunks: list[bytes] = []
+        total = 0
+        while total <= max_bytes:
+            chunk = os.read(fd, max_bytes + 1 - total)
+            if not chunk:
+                break
+            chunks.append(chunk)
+            total += len(chunk)
+    except OSError:
+        return None
+    finally:
+        with contextlib.suppress(OSError):
+            os.close(fd)
+    if total > max_bytes:
+        return None
+    return b"".join(chunks).decode("utf-8", errors="replace").strip()
+
+
+def _repo_from_worktree_gitfile(path: Path) -> Path | None:
+    """Return the repository root named by a worktree's ``.git`` file, or None."""
+    said = _read_regular_gitfile(path)
+    if not said or not said.startswith("gitdir:"):
+        return None
+    pointed = Path(said[len("gitdir:") :].strip())
+    if not pointed.is_absolute():
+        pointed = Path(os.path.normpath(path / pointed))
+    parts = pointed.parts
+    if len(parts) < 4 or parts[-3:-1] != (".git", "worktrees"):
+        return None
+    return Path(*parts[:-3])
 
 
 def _is_link(path: Path) -> bool:
@@ -203,11 +270,13 @@ def _remove_empty(path: Path) -> None:
 
 def _remove_entry(entry: Path) -> None:
     """Remove a file, a link, or a directory with all in it; what cannot be removed (it is in use) is left."""
+    from nekopower.host._copy_trees import is_dir_link, remove_dir_link, remove_tree_safe
+
     try:
-        if entry.is_dir() and not entry.is_symlink():
-            shutil.rmtree(entry, True)
-            if os.path.lexists(entry):
-                os.rmdir(entry)  # a junction, which is not gone into, or a directory left empty
+        if is_dir_link(entry):
+            remove_dir_link(entry)
+        elif entry.is_dir() and not entry.is_symlink():
+            remove_tree_safe(entry)
         else:
             entry.unlink()
     except OSError:
@@ -328,6 +397,8 @@ class TreeWork:
         # Held while a project's worktrees are counted and one more is put on record: two that
         # start at once do not both take the last room.
         self._tree_room = asyncio.Lock()
+        # Serializes read-modify-write updates to ``pending_expired_trees`` in space state.
+        self._pending_expiry_lock = asyncio.Lock()
         # How many worktrees are being made this moment, and how often those an earlier process
         # left are being gone through: neither while the other is under way, so one that is
         # being made is not taken for one that was left.
@@ -336,7 +407,7 @@ class TreeWork:
         self._tree_tasks: set[asyncio.Task[Any]] = set()
         # Inspectors the host started, by their commission: what each reported, once it is over.
         self._inspections: dict[str, asyncio.Future[tuple[str, str]]] = {}
-        # Commissions of leaders for which the user allowed a team that changes files.
+        # Commissions of leaders for which the user allowed a team.
         self._team_allowed: set[str] = set()
         # Commissions of leaders that started a team, those reminded that it stands still, and who watches.
         self._teams: set[str] = set()
@@ -421,7 +492,7 @@ class TreeWork:
             return True
         return await self.tree_possible(member.project, member.workdir)
 
-    async def seat_of_new_member(self, project: str) -> str:
+    async def seat_of_new_member(self, project: str, *, but: str = "") -> str:
         """Return the seat a new member that changes files gets in a project: ``tree`` beside one that works in its directory.
 
         The first member that changes files works in the project's
@@ -429,10 +500,12 @@ class TreeWork:
         work has a worktree made for each of its commissions, and so
         does not wait for it. One that only reads is nobody to wait
         for. (Of every character: the directory is the project's.)
+        ``but`` is a member that is not counted: the one a seat is
+        chosen for, where it is a member already (``change_duty``).
         """
         rows = await self._ledger.find_sessions(project=project, kind="line", limit=500, commissions_each=0)
         for row in rows:
-            if row.session.seat != "" or not await self._ledger.session_alive(row.session):
+            if row.session.id == but or row.session.seat != "" or not await self._ledger.session_alive(row.session):
                 continue
             try:
                 writes = bool((await self._template_of(row.session)).changes_files)
@@ -467,54 +540,310 @@ class TreeWork:
         except (WorktreeError, ValueError, OSError) as exc:
             logger.info("worktree %s on record could not be found again: %s", row.id, exc)
             return None
+        if row.token:
+            if handle.token and handle.token != row.token:
+                logger.warning(
+                    "worktree %s found again at %s does not match its ledger token; leaving on record",
+                    row.id,
+                    row.path,
+                )
+                return None
+            if not handle.token and dataclasses.is_dataclass(handle) and not isinstance(handle, type):
+                handle = dataclasses.replace(handle, token=row.token)
         self._tree_handles[row.id] = handle
         self._trees_mine.add(row.id)
         return handle
 
-    async def _repository_gone(self, row: Tree) -> bool:
-        """Whether the repository a worktree was made from is not there any more (its directory went, or is no repository now).
+    async def _handle_for_cleanup(self, row: Tree) -> Any:
+        """Return a worktree handle for cleanup, falling back to ``row.repo_root`` when ``row.project_dir`` is gone."""
+        from nekopower.host.worktrees import WorktreeError
 
-        Git will not open the worktree again then, however often it is
-        asked: what is left of it is a directory of the host's own.
+        handle = await self._handle_of(row)
+        if handle is not None:
+            return handle
+        if not row.repo_root or _same_dir(row.repo_root, row.project_dir):
+            return None
+        try:
+            handle = await self.worktrees.open(row.repo_root, row.path)
+        except asyncio.CancelledError:
+            raise
+        except (WorktreeError, ValueError, OSError) as exc:
+            logger.info("worktree %s on record could not be opened via repo_root: %s", row.id, exc)
+            return None
+        if not row.token or handle.token != row.token:
+            logger.warning(
+                "worktree %s opened via repo_root failed ledger token verification; leaving on record",
+                row.id,
+            )
+            return None
+        return handle
+
+    async def _workdir_referenced_actively(
+        self,
+        target_path: Path | str,
+        *,
+        ignore_blocked_commission_id: str | None = None,
+        exclude_tree_id: str | None = None,
+        synchronize_projects: bool = False,
+    ) -> bool:
+        """Return whether any active/in-use session, active commission, active project, or other worktree references ``target_path``."""
+        from nekopower.host.storage import _BUSY_SESSION_STATUSES, _any_path_is_or_inside, _path_aliases
+
+        target_forms = await asyncio.to_thread(_path_aliases, target_path)
+        starting_paths: list[str] = []
+        for entry in getattr(self, "_starting_workdirs", {}).values():
+            if isinstance(entry, tuple):
+                starting_paths.extend(wd for wd in entry if wd)
+            elif entry:
+                starting_paths.append(entry)
+        if starting_paths and target_forms:
+            def _overlaps_starting() -> bool:
+                for active_wd in starting_paths:
+                    for a in _path_aliases(active_wd):
+                        a_pre = a if a.endswith(os.sep) else a + os.sep
+                        for t in target_forms:
+                            t_pre = t if t.endswith(os.sep) else t + os.sep
+                            if a == t or a.startswith(t_pre) or t.startswith(a_pre):
+                                return True
+                return False
+
+            if await asyncio.to_thread(_overlaps_starting):
+                return True
+        if await asyncio.to_thread(self._paths.ledger_db().is_file):
+            in_use_ids_fn = getattr(self, "_in_use_session_ids", None)
+            mem_in_use = tuple(sorted(in_use_ids_fn())) if callable(in_use_ids_fn) else ()
+            statuses = tuple(sorted(_BUSY_SESSION_STATUSES))
+            status_ph = ",".join("?" for _ in statuses)
+            if mem_in_use:
+                id_ph = ",".join("?" for _ in mem_in_use)
+                sess_sql = (
+                    f"SELECT workdir FROM sessions WHERE workdir IS NOT NULL "
+                    f"AND (status IN ({status_ph}) OR id IN ({id_ph}))"
+                )
+                sess_params: tuple[str, ...] = (*statuses, *mem_in_use)
+            else:
+                sess_sql = f"SELECT workdir FROM sessions WHERE workdir IS NOT NULL AND status IN ({status_ph})"
+                sess_params = statuses
+            sess_workdirs = await self._ledger.run(
+                lambda conn, q=sess_sql, p=sess_params: [
+                    str(r["workdir"]) for r in conn.execute(q, p).fetchall() if r["workdir"]
+                ]
+            )
+            if sess_workdirs and await asyncio.to_thread(_any_path_is_or_inside, sess_workdirs, target_path):
+                return True
+            active_statuses = tuple(sorted(ACTIVE_STATUSES))
+            comm_ph = ",".join("?" for _ in active_statuses)
+            comm_sql = (
+                "SELECT c.id, c.status, c.workdir, s.workdir AS session_workdir "
+                "FROM commissions AS c LEFT JOIN sessions AS s ON s.id = c.session_id "
+                f"WHERE c.status IN ({comm_ph}) AND (c.workdir IS NOT NULL OR s.workdir IS NOT NULL)"
+            )
+            comm_rows = await self._ledger.run(
+                lambda conn, q=comm_sql, p=active_statuses: [
+                    (
+                        str(r["id"]),
+                        str(r["status"]),
+                        str(r["workdir"]) if r["workdir"] is not None else None,
+                        str(r["session_workdir"]) if r["session_workdir"] is not None else None,
+                    )
+                    for r in conn.execute(q, p).fetchall()
+                ]
+            )
+            comm_workdirs: list[str] = []
+            for cid, cstatus, cwd, swd in comm_rows:
+                if ignore_blocked_commission_id and cid == ignore_blocked_commission_id and cstatus == "blocked":
+                    continue
+                if cwd:
+                    comm_workdirs.append(cwd)
+                if swd:
+                    comm_workdirs.append(swd)
+            if comm_workdirs and await asyncio.to_thread(_any_path_is_or_inside, comm_workdirs, target_path):
+                return True
+            tree_backings: list[str] = []
+            for other in await self._ledger.trees():
+                if exclude_tree_id is not None and other.id == exclude_tree_id:
+                    continue
+                for backing in (other.repo_root, other.project_dir, other.path, other.workdir):
+                    if backing:
+                        tree_backings.append(backing)
+            if tree_backings and await asyncio.to_thread(_any_path_is_or_inside, tree_backings, target_path):
+                return True
+        space = getattr(self, "_space", None)
+        if space is not None and hasattr(space, "list_projects_checked"):
+            try:
+                projects, readable = await space.list_projects_checked(
+                    include_archived=False, under_write_lock=synchronize_projects
+                )
+            except OSError:
+                return True
+            if not readable:
+                return True
+            proj_workdirs = [proj.workdir for proj in projects if proj.workdir]
+            if proj_workdirs and await asyncio.to_thread(_any_path_is_or_inside, proj_workdirs, target_path):
+                return True
+        return False
+
+    async def _repository_gone(self, row: Tree) -> bool:
+        """Whether the repository or project directory a worktree was made from is not there any more.
+
+        Git will not open a git worktree again once its directory or ``.git``
+        is gone: what is left of it is a directory of the host's own.
         """
+        from nekopower.host import _copy_trees
         from nekopower.host.worktrees import NOT_A_REPOSITORY
 
         if not await asyncio.to_thread(Path(row.project_dir).is_dir):
             return True
+        if await asyncio.to_thread(lambda: _copy_trees.read_copy_meta(Path(row.path)) is not None):
+            return False
         try:
-            return (await self.worktrees.probe(row.project_dir)).reason == NOT_A_REPOSITORY
+            try:
+                probed = await self.worktrees.probe(row.project_dir, allow_non_git=False)
+            except TypeError:
+                probed = await self.worktrees.probe(row.project_dir)
+            return probed.reason == NOT_A_REPOSITORY
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - not known: taken for one that is there
             return False
 
-    async def _remove_what_is_left(self, row: Tree) -> bool | None:
-        """Remove the directory of a worktree git no longer knows (its repository is gone).
+    async def _repo_root_gone(self, repo_root: str) -> bool:
+        """Whether ``repo_root`` itself is gone or is no longer a git repository."""
+        from nekopower.host.worktrees import NOT_A_REPOSITORY
+
+        if not await asyncio.to_thread(Path(repo_root).is_dir):
+            return True
+        try:
+            try:
+                probed = await self.worktrees.probe(repo_root, allow_non_git=False)
+            except TypeError:
+                probed = await self.worktrees.probe(repo_root)
+            return probed.reason == NOT_A_REPOSITORY
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - unknown state: treat repository as present so metadata cleanup retries
+            return False
+
+    async def _backing_gone(self, row: Tree) -> bool:
+        """Whether the git repository or non-git project directory backing ``row`` is gone."""
+        from nekopower.host import _copy_trees
+
+        if await asyncio.to_thread(lambda: _copy_trees.copy_meta_dir(Path(row.path)).exists()):
+            return not await asyncio.to_thread(Path(row.project_dir).is_dir)
+        repo_root = row.repo_root or row.project_dir
+        return bool(not repo_root or await self._repo_root_gone(repo_root))
+
+    async def _forget_gone_metadata(self, row: Tree, *, force: bool = False) -> None:
+        """Drop lingering git registration/refs or non-git copy metadata for a gone worktree."""
+        from nekopower.host import _copy_trees
+        from nekopower.host.worktrees import WorktreeError
+
+        meta_dir_exists = await asyncio.to_thread(lambda: _copy_trees.copy_meta_dir(Path(row.path)).exists())
+        if meta_dir_exists:
+            try:
+                copy_meta = await asyncio.to_thread(_copy_trees.read_copy_meta, Path(row.path), strict=True)
+            except (OSError, ValueError) as exc:
+                raise WorktreeError(f"reading working-copy metadata for {row.path} failed: {exc}") from exc
+            if row.project_dir and (
+                copy_meta is None
+                or not row.token
+                or not copy_meta.get("token")
+                or copy_meta.get("token") == row.token
+            ):
+                try:
+                    await self.worktrees.forget_gone(
+                        row.project_dir, row.path, row.id, token=row.token, force=force
+                    )
+                except TypeError:
+                    try:
+                        await self.worktrees.forget_gone(row.project_dir, row.path, row.id, token=row.token)
+                    except TypeError:
+                        await self.worktrees.forget_gone(row.project_dir, row.path, row.id)
+            return
+        repo_root = row.repo_root or row.project_dir
+        if repo_root and not await self._repo_root_gone(repo_root):
+            await self.worktrees.forget_gone(repo_root, row.path, row.id)
+
+    async def _remove_what_is_left(self, row: Tree, *, before_delete: Any = None) -> bool | None | str:
+        """Remove the directory of a worktree git no longer knows (its repository or project is gone).
 
         Returns whether it went; None for a directory that is not the
-        worktree's any more, which is left where it is. Only one that
-        still says it is that worktree is removed (the ``.git`` file git
-        put into it names it, and the repository it is of), or one with
-        nothing in it: another directory put in its place since is not
-        what the user discarded.
+        worktree's any more, which is left where it is; ``"aborted"`` when
+        ``before_delete(path)`` returned False immediately before deletion.
+        Only one that still says it is that worktree is removed (the ``.git``
+        file git put into it names it, and the repository it is of; or its
+        non-git copy metadata names it), or one with nothing in it: another
+        directory put in its place since is not what the user discarded.
         """
+        from nekopower.host import _copy_trees
+        from utils.asyncio_executor import to_thread_through_cancellation
+
         base, path = self._paths.worktrees_dir(), Path(row.path)
 
-        def remove() -> bool:
+        def remove() -> bool | str:
             if not _same_dir(str(path.parent), str(base)):
                 return False
             if _is_link(path):
                 # The worktree was moved elsewhere and a link to it left here: what the link leads
                 # to is read, and removed, through no such link.
                 return False
+            meta_dir = _copy_trees.copy_meta_dir(path)
+            if meta_dir.exists():
+                # Sidecar metadata exists: verify this directory and sidecar belong to ``row``
+                # BEFORE deleting even if ``path`` happens to be empty, so a newly created empty
+                # working copy at the same path is never wiped by a stale ledger row.
+                try:
+                    meta = _copy_trees.read_copy_meta(path, strict=True)
+                except (OSError, ValueError):
+                    return "incomplete"
+                if meta is None:
+                    return "incomplete"
+                if meta.get("id") != row.id or not _same_dir(str(meta.get("project_dir") or ""), row.project_dir):
+                    return False
+                from nekopower.host.worktrees import (
+                    _directory_identity,
+                    _fs,
+                    _restore_surviving_dir_times,
+                    _snapshot_dir_times,
+                )
+
+                if row.token and meta.get("token") != row.token:
+                    return False
+                identity_match = _copy_trees.copy_matches_identity(path, meta, _directory_identity(path))
+                if identity_match == "unknown":
+                    return "incomplete"
+                if identity_match != "ours":
+                    return False
+                saved_times = _snapshot_dir_times(path, skip_names=frozenset()) if before_delete is not None else []
+                if before_delete is not None and not before_delete(path):
+                    return "aborted"
+                try:
+                    with contextlib.suppress(OSError):
+                        _copy_trees.unlink_dependencies(path, meta.get("links") or ())
+                        _copy_trees.remove_tree_safe(path)
+                        if not path.exists():
+                            _copy_trees.remove_tree_safe(meta_dir)
+                finally:
+                    if saved_times and os.path.lexists(_fs(path)):
+                        _restore_surviving_dir_times(saved_times)
+                if meta_dir.exists():
+                    return "incomplete"
+                return True
             if _is_empty(path):
                 # All of it went, and the directory itself did not (it was in use, or the host ended
                 # just then): nothing is lost with an empty directory, whoever made it. One that
                 # still cannot be removed stays on record as one to remove.
+                if before_delete is not None and not before_delete(path):
+                    return "aborted"
                 _remove_empty(path)
                 return True
             if not _says_it_is(path, row.id, row.repo_root):
                 return False
+            from nekopower.host.worktrees import _fs, _restore_surviving_dir_times, _snapshot_dir_times
+
+            saved_times = _snapshot_dir_times(path) if before_delete is not None else []
+            if before_delete is not None and not before_delete(path):
+                return "aborted"
             # The file that says whose the directory is goes last, with the directory: where
             # something of it is in use and stays, what is left still says so when this is
             # tried again (as the host next starts).
@@ -526,10 +855,19 @@ class TreeWork:
                     _remove_entry(path / ".git")
                     _remove_empty(path)
             except OSError:
+                # Best-effort partial cleanup; caller checks _tree_is_gone below.
                 pass
+            finally:
+                if saved_times and os.path.lexists(_fs(path)):
+                    _restore_surviving_dir_times(saved_times)
             return True
 
-        if not await asyncio.to_thread(remove):
+        status = await to_thread_through_cancellation(remove)
+        if status == "aborted":
+            return "aborted"
+        if status == "incomplete":
+            return False
+        if not status:
             return None
         return await self._tree_is_gone(row)
 
@@ -628,6 +966,14 @@ class TreeWork:
             except (WorktreeError, OSError) as exc:
                 logger.warning("worktree %s could not be removed: %s", row.id, exc)
                 gone = False
+        elif discarded and await self._tree_is_gone(row) and getattr(self.worktrees, "forget_gone", None) is not None:
+            try:
+                await self._forget_gone_metadata(row, force=True)
+            except asyncio.CancelledError:
+                raise
+            except (WorktreeError, OSError) as exc:
+                logger.warning("worktree %s metadata could not be cleaned up: %s", row.id, exc)
+                gone = False
         self._tree_handles.pop(row.id, None)
         self._trees_mine.discard(row.id)
         if discarded and not gone:
@@ -636,33 +982,125 @@ class TreeWork:
         await self._ledger.drop_tree(row.id)
         return gone
 
-    async def _remove_discarded(self, row: Tree) -> bool:
-        """Remove a worktree the user discarded that could not be removed then; returns whether it is gone, and off the record.
+    @staticmethod
+    def _evaluate_mtime(path: Path, until: float, check_mtime: Any) -> str | None:
+        """Return an abort reason when ``path`` cannot be verified untouched since ``until``."""
+        if check_mtime is None:
+            return None
+        checked = check_mtime(path)
+        if isinstance(checked, tuple):
+            mtime, whole = checked
+            if not whole:
+                return "scan_incomplete"
+        else:
+            mtime = checked
+        if mtime is not None and mtime > until:
+            return "touched"
+        return None
+
+    async def _remove_discarded(
+        self,
+        row: Tree,
+        *,
+        until: float | None = None,
+        check_mtime: Any = None,
+    ) -> bool:
+        """Remove a ``discarding`` worktree that could not be removed earlier; returns whether it went.
 
         False as well where only its record went: the directory there
-        is not the worktree's any more, and was left as it is.
+        is not the worktree's any more, and was left as it is. When
+        ``row.reason == "expired"`` and ``check_mtime`` + ``until`` are given,
+        freshness is re-checked before deletion so files modified since
+        automatic expiry are spared.
         """
-        handle = await self._handle_of(row)
-        if handle is not None:
-            return await self._remove_tree(row, handle, discarded=True)
-        if not await self._tree_is_gone(row):
-            # A directory is there that git does not open as this worktree (half removed, or
-            # another put in its place since): not known to be what was discarded, and left
-            # alone, to be tried again when the host next starts. Unless the repository itself
-            # is gone: git never opens it again. What still says it is that worktree is removed
-            # (tried again the next time where a file of it is in use); anything else there is
-            # not the host's, and only the record goes.
-            if not await self._repository_gone(row):
+        from nekopower.host.storage import _classify_path_safety
+        from nekopower.host.worktrees import WorktreeError
+
+        safety = await asyncio.to_thread(_classify_path_safety, Path(row.path), self._paths.worktrees_dir())
+        if safety not in ("ok", "missing"):
+            logger.warning(
+                "discarded worktree %s path %s failed managed-root safety check (%s); skipping",
+                row.id,
+                row.path,
+                safety,
+            )
+            return False
+
+        hold_workdir_fn = getattr(self, "hold_workdir", None)
+        release_workdir_fn = getattr(self, "release_workdir", None)
+        workdir_hold: str | None = None
+        if callable(hold_workdir_fn):
+            workdir_hold = hold_workdir_fn(row.path)
+            if workdir_hold is None:
                 return False
-            went = await self._remove_what_is_left(row)
-            if went is not True:
-                if went is None:
-                    self._forget_tree(row)
-                    await self._ledger.drop_tree(row.id)
+        try:
+            if await self._workdir_referenced_actively(
+                row.path,
+                ignore_blocked_commission_id=row.commission_id,
+                exclude_tree_id=row.id,
+                synchronize_projects=True,
+            ):
                 return False
-        self._forget_tree(row)
-        await self._ledger.drop_tree(row.id)
-        return True
+
+            guard_mtime = row.reason == "expired" and check_mtime is not None and until is not None
+            if guard_mtime and not await self._tree_is_gone(row):
+                if await asyncio.to_thread(self._evaluate_mtime, Path(row.path), until, check_mtime) is not None:
+                    return False
+
+            def still_untouched(path: Path) -> bool:
+                assert until is not None
+                return self._evaluate_mtime(path, until, check_mtime) is None
+
+            handle = await self._handle_for_cleanup(row)
+            if handle is not None:
+                if not guard_mtime:
+                    return await self._remove_tree(row, handle, discarded=True)
+                try:
+                    outcome = await self.worktrees.remove_if_untouched(handle, still_untouched)
+                except asyncio.CancelledError:
+                    raise
+                except (WorktreeError, OSError) as exc:
+                    logger.warning("auto-expired worktree %s could not be removed on retry: %s", row.id, exc)
+                    return False
+                if outcome in ("aborted", "pending_delivery"):
+                    return False
+                self._forget_tree(row)
+                self._tree_handles.pop(row.id, None)
+                self._trees_mine.discard(row.id)
+                await self._ledger.drop_tree(row.id)
+                return outcome == "removed"
+            if not await self._tree_is_gone(row):
+                # A directory is there that git does not open as this worktree (half removed, or
+                # another put in its place since): not known to be what was discarded, and left
+                # alone, to be tried again when the host next starts. Unless the repository itself
+                # is gone: git never opens it again. What still says it is that worktree is removed
+                # (tried again the next time where a file of it is in use); anything else there is
+                # not the host's, and only the record goes.
+                if not await self._backing_gone(row):
+                    return False
+                went = await self._remove_what_is_left(row, before_delete=still_untouched if guard_mtime else None)
+                if went == "aborted":
+                    return False
+                if went is not True:
+                    if went is None:
+                        self._forget_tree(row)
+                        await self._ledger.drop_tree(row.id)
+                    return False
+            else:
+                # Directory is already gone; retry cleaning up lingering registration, refs, or copy metadata.
+                try:
+                    await self._forget_gone_metadata(row, force=(row.reason != "expired"))
+                except asyncio.CancelledError:
+                    raise
+                except (WorktreeError, OSError) as exc:
+                    logger.warning("discarded worktree %s metadata could not be cleaned up yet: %s", row.id, exc)
+                    return False
+            self._forget_tree(row)
+            await self._ledger.drop_tree(row.id)
+            return True
+        finally:
+            if workdir_hold is not None and callable(release_workdir_fn):
+                release_workdir_fn(workdir_hold)
 
     async def _tree_to_work_in(self, commission: Commission, kept: Session, home: str, changes: bool) -> Tree | None:
         """Return the worktree a commission that starts is worked on in, made now where it has none; None for none.
@@ -771,18 +1209,22 @@ class TreeWork:
             else:
                 self._tree_of.pop(commission_id, None)
 
-    async def _make_tree(self, commission: Commission, kept: Session, home: str) -> tuple[Tree | None, str, str]:
+    async def _make_tree(
+        self, commission: Commission, kept: Session, home: str, *, start: Any = None
+    ) -> tuple[Tree | None, str, str]:
         """Make a worktree of ``home`` for a commission; returns its row, or None with why none was made."""
         while self._trees_looking and not self._closed:
             await asyncio.sleep(_POLL_SECONDS)
         # (Nothing is awaited between the look above and this.)
         self._trees_making += 1
         try:
-            return await self._make_tree_now(commission, kept, home)
+            return await self._make_tree_now(commission, kept, home, start=start)
         finally:
             self._trees_making -= 1
 
-    async def _make_tree_now(self, commission: Commission, kept: Session, home: str) -> tuple[Tree | None, str, str]:
+    async def _make_tree_now(
+        self, commission: Commission, kept: Session, home: str, *, start: Any = None
+    ) -> tuple[Tree | None, str, str]:
         from config import nekopower_settings as settings
         from nekopower.host.paths import worktree_name
         from nekopower.host.worktrees import WorktreeError
@@ -803,9 +1245,23 @@ class TreeWork:
             if len(await self._ledger.trees(project=project, states=_SHOWN_STATES)) >= settings.WORKTREES_PER_PROJECT:
                 return None, "too_many", f"the project has {settings.WORKTREES_PER_PROJECT} worktrees already"
             # (One of this commission that the user sees to personally keeps its name.)
-            taken = {row.id for row in await self._ledger.trees(commission_id=commission.id)}
+            taken = {
+                os.path.normcase(item)
+                for item in (
+                    *(row.id for row in await self._ledger.trees(commission_id=commission.id)),
+                    *self._trees_in_hand,
+                    *self._trees_mine,
+                    *self._tree_of.values(),
+                )
+            }
             base = commission.id[:12]
-            name = worktree_name(next(item for item in (base, *(f"{base}-{n}" for n in range(2, 100))) if item not in taken))
+            name = worktree_name(
+                next(
+                    item
+                    for item in (base, *(f"{base}-{n}" for n in range(2, 100)))
+                    if os.path.normcase(item) not in taken
+                )
+            )
             path = self._paths.worktree_dir(name)
             try:
                 row = await self._ledger.add_tree(
@@ -817,7 +1273,13 @@ class TreeWork:
                     project_dir=home,
                     path=str(path),
                     workdir=str(path / probe.subpath) if probe.subpath else str(path),
+                    # Only while it is still to have one: read a while ago, and it may have been
+                    # given a preset that cannot change files since (``change_duty``), which
+                    # found no worktree of it then and is to find none later.
+                    seat=kept.seat,
                 )
+            except SeatChanged as exc:
+                return None, "seat_changed", str(exc)
             except ValueError as exc:
                 return None, "name_taken", str(exc)
             self._trees_mine.add(row.id)
@@ -829,7 +1291,7 @@ class TreeWork:
                 await self._ledger.drop_tree(row.id)
                 self._trees_mine.discard(row.id)
                 return None, "moved", "the project was given another directory meanwhile"
-            handle = await self.worktrees.create(home, path)
+            handle = await (self.worktrees.create(home, path, start) if start is not None else self.worktrees.create(home, path))
         except (WorktreeError, ValueError, OSError) as exc:
             await self._ledger.drop_tree(row.id)
             self._trees_mine.discard(row.id)
@@ -891,6 +1353,28 @@ class TreeWork:
         finally:
             self._turn_waiters.pop(kept.id, None)
 
+    async def _tree_kind_and_links(self, row: Tree) -> tuple[str, tuple[str, ...]]:
+        """Return ``(kind, active_linked_dependencies)`` for ``row``, checking live links on disk."""
+        from nekopower.host import _copy_trees
+
+        handle = self._tree_handles.get(row.id)
+        if handle is not None:
+            kind = getattr(handle, "kind", "git")
+            cached_links = tuple(getattr(handle, "linked_dependencies", ()) or ())
+            if not cached_links:
+                return kind, ()
+            live_links = await asyncio.to_thread(_copy_trees.active_links, Path(row.path), cached_links)
+            return kind, live_links
+
+        def inspect_disk() -> tuple[str, tuple[str, ...]]:
+            path = Path(row.path)
+            meta = _copy_trees.read_copy_meta(path)
+            if meta is not None:
+                return "copy", _copy_trees.active_links(path, meta.get("links") or ())
+            return "git", ()
+
+        return await asyncio.to_thread(inspect_disk)
+
     async def _tree_said(self, commission: Commission) -> str:
         """Return what the message that opens a commission says of the worktree it is worked on in; empty for none.
 
@@ -906,7 +1390,17 @@ class TreeWork:
         row = await self._ledger.get_tree(tree_id) if tree_id else None
         if row is None:
             return ""
-        parts = [texts.TASK_AGENT_IN_TREE.format(tree=row.workdir, project=row.project_dir)]
+        kind, linked = await self._tree_kind_and_links(row)
+        if kind == "copy":
+            template = texts.TASK_AGENT_IN_COPY
+        elif linked:
+            template = texts.TASK_AGENT_IN_TREE_WITH_DEPS
+        else:
+            template = texts.TASK_AGENT_IN_TREE
+        opening = template.format(tree=row.workdir, project=row.project_dir)
+        if linked:
+            opening += texts.TASK_AGENT_TREE_LINKED_DEPS.format(deps=", ".join(linked))
+        parts = [opening]
         if row.session_id:
             for other in await self._ledger.trees(session_id=row.session_id, states=sorted(TREE_STATES_LEFT)):
                 if other.id == row.id or not other.commission_id:
@@ -1197,23 +1691,31 @@ class TreeWork:
         await self._ledger.update_tree(row.id, was=("landing",), state="active")
         return "again"
 
-    async def _merge_or_markers(self, row: Tree, handle: Any, *, unless: Any = None) -> Any:
-        """Merge a worktree back (``_merge_back``), unless files that clashed in it still hold conflict markers.
+    async def _merge_or_markers(self, row: Tree, handle: Any, *, unless: Any = None, landing: Any = None) -> Any:
+        """Merge a worktree back (``_merge_back``), unless clashed files still have markers or unresolved non-text conflicts.
 
         A task agent that was sent back to merge what clashed and says
-        it is done with the markers still there has not merged: landed
-        so, the markers would be text in the project's files. That is
-        told as one more clash of those files, with nothing merged.
+        it is done with the markers still there (or with binary, symlink,
+        or modify/delete conflicts left untouched) has not merged: landed
+        so, markers or unreviewed versions would overwrite the project's
+        files. That is told as one more clash of those files, with nothing
+        merged.
         """
+        from nekopower.host import _copy_trees
         from nekopower.host.worktrees import MergeResult
 
+        root = Path(handle.path)
         if row.conflicts:
-            root = Path(handle.path)
             left = await asyncio.to_thread(lambda: tuple(name for name in row.conflicts if _has_markers(root / name)))
             if left:
                 # (More said to it while the files were read is seen where this is acted on, ``_landed_or_not``.)
                 return MergeResult("conflict", conflicts=left, detail=_MARKERS_LEFT)
-        return await self._merge_back(row, handle, unless=unless)
+        if getattr(handle, "kind", "git") == "copy":
+            unresolved = await asyncio.to_thread(_copy_trees.unresolved_non_marker_conflicts, root)
+            if unresolved:
+                names = tuple(name for name in unresolved if name) or tuple(row.conflicts)
+                return MergeResult("conflict", conflicts=names, detail=_UNRESOLVED_CONFLICTS)
+        return await self._merge_back(row, handle, unless=unless, landing=landing)
 
     async def _send_back(self, commission_id: str, row: Tree, findings: str) -> None:
         """Send a task agent back to its work with what an inspector found, framed as no word of the user's."""
@@ -1342,30 +1844,43 @@ class TreeWork:
             if project and self._quiet.get(project) is quiet:
                 del self._quiet[project]
 
-    async def _merge_back(self, row: Tree, handle: Any, *, unless: Any = None) -> Any:
-        """Merge what a worktree holds into its project's directory; returns what came of it, None when ``unless`` said not to.
+    async def _merge_back(self, row: Tree, handle: Any, *, unless: Any = None, landing: Any = None) -> Any:
+        """Merge what a worktree holds into its project's directory (or deliver via ``landing``); returns None when ``unless`` said not to.
 
         One landing at a time in a directory, with nothing else
-        changing files there meanwhile (``_quiet_in``). Whoever is at
-        work in that directory is told what was merged before it goes on.
+        changing files there meanwhile (``_quiet_in``) when writing working
+        files. Whoever is at work in that directory is told what was merged
+        before it goes on.
         """
-        from nekopower.host.worktrees import MergeResult
+        from nekopower.host.worktrees import MergeResult, WorkingFiles
 
+        touches_working_files = landing is None or isinstance(landing, WorkingFiles)
         key = os.path.normcase(os.path.normpath(row.project_dir))
         lock = self._landing_locks.setdefault(key, asyncio.Lock())
         async with lock:
-            async with self._quiet_in(row.project):
+            quiet_cm = self._quiet_in(row.project) if touches_working_files else contextlib.nullcontext()
+            async with quiet_cm:
                 if unless is not None and unless():
                     return None
+                if touches_working_files:
+                    pending_detail = await self._pending_delivery_detail(row, handle)
+                    if unless is not None and unless():
+                        return None
+                    if pending_detail is not None:
+                        return MergeResult("failed", detail=pending_detail)
                 try:
-                    result = await self.worktrees.merge_back(handle)
+                    result = await (
+                        self.worktrees.merge_back(handle, landing)
+                        if landing is not None
+                        else self.worktrees.merge_back(handle)
+                    )
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - told as a landing that failed
                     notes = "; ".join(getattr(exc, "__notes__", ()) or ())
                     logger.warning("merging worktree %s back failed: %s", row.id, exc)
                     result = MergeResult("failed", detail=f"{exc}{'; ' + notes if notes else ''}")
-                if result.status == "landed":
+                if result.status == "landed" and touches_working_files:
                     try:
                         await self._tell_beside(row, result)
                     except asyncio.CancelledError:
@@ -1423,7 +1938,27 @@ class TreeWork:
                 # when that run is over.
                 await self._ledger.update_tree(row.id, state="active")
                 return "again"
-            told, shown = self._landed_texts(row, commission.lang, files, more, outside, result.skipped)
+            pending_detail = await self._pending_delivery_detail(row, handle)
+            pending_delivery = pending_detail is not None
+            if self._stale(commission_id, done):
+                # More was said to it while checking delivery state: it is at work in its worktree.
+                await self._ledger.update_tree(row.id, state="active")
+                return "again"
+            told, shown = self._landed_texts(
+                row,
+                commission.lang,
+                files,
+                more,
+                outside,
+                result.skipped,
+                branch=getattr(result, "branch", ""),
+                commit=getattr(result, "commit", ""),
+                pr_url=getattr(result, "pr_url", ""),
+            )
+            if pending_delivery:
+                pending_note = f"{pending_detail}; the worktree was kept."
+                told = f"{told}\n\n{pending_note}" if told else pending_note
+                shown = f"{shown}\n\n{pending_note}" if shown else pending_note
             text = "\n\n".join(part for part in (done.text, told) if part)
             # Done first, and its worktree seen to after: what the user says to it while its
             # directory goes is a new commission's, and no run begins in it. Not done under a
@@ -1435,7 +1970,7 @@ class TreeWork:
             # in place: no run begins, or goes on, in one that a host that starts would remove.
             with self._nothing_more_said(commission_id):
                 try:
-                    if not result.skipped:
+                    if not result.skipped and not pending_delivery:
                         # On record as one to remove from here on (what it held is landed): shown nowhere,
                         # in nobody's way, and removed as the host next starts should it end this moment.
                         await self._ledger.update_tree(row.id, state="discarding")
@@ -1466,8 +2001,9 @@ class TreeWork:
             return await self._at_work_again(row)
         if result.status == "conflict" and row.rounds < settings.LANDING_CONFLICT_ROUNDS:
             try:
-                if result.detail != _MARKERS_LEFT:
-                    # (Where markers are left, the worktree holds the merge as far as it went already.)
+                if result.detail not in _CONFLICT_NOT_READY:
+                    # (Where markers or unresolved non-text conflicts remain, the worktree holds
+                    # the prepared conflict state already.)
                     handle = await self.worktrees.prepare_conflicts(handle, result)
             except asyncio.CancelledError:
                 raise
@@ -1490,8 +2026,14 @@ class TreeWork:
                 "landing_conflict",
                 {"tree": row.id, "conflicts": list(result.conflicts[: settings.TREE_FILES_LISTED]), "round": row.rounds},
             )
+            if result.detail == _MARKERS_LEFT:
+                conflict_template = texts.TREE_MARKERS_LEFT
+            elif result.detail == _UNRESOLVED_CONFLICTS:
+                conflict_template = texts.TREE_UNRESOLVED_CONFLICTS
+            else:
+                conflict_template = texts.TREE_CONFLICT
             said = _Found(
-                (texts.TREE_MARKERS_LEFT if result.detail == _MARKERS_LEFT else texts.TREE_CONFLICT).format(
+                conflict_template.format(
                     files=names_text(result.conflicts, settings.TREE_FILES_LISTED, settings.LANDED_NOTE_MAX_TOKENS),
                     round=row.rounds,
                     rounds=settings.LANDING_CONFLICT_ROUNDS,
@@ -1513,12 +2055,48 @@ class TreeWork:
             kept_copies=result.kept_copies,
         )
 
+    async def _has_pending_delivery(self, row: Tree, handle: Any) -> bool:
+        """Return whether ``handle`` has a pending PR delivery or prepared explicit-delivery conflict (fail-closed)."""
+        if handle is None:
+            return False
+        check_pending = getattr(self.worktrees, "has_pending_delivery", None)
+        if check_pending is None:
+            return False
+        try:
+            return bool(await check_pending(handle))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail-closed: keep worktree when delivery state cannot be read
+            logger.warning("whether worktree %s has a pending delivery could not be told; it is kept", row.id, exc_info=True)
+            return True
+
+    async def _pending_delivery_detail(self, row: Tree, handle: Any) -> str | None:
+        """Return a human-readable reason why ``handle`` has a pending explicit delivery, or None."""
+        if not await self._has_pending_delivery(row, handle):
+            return None
+        fallback = (
+            "this worktree still has a pending pull request delivery or prepared explicit-delivery conflict; "
+            "retry that delivery or discard this worktree"
+        )
+        detail_fn = getattr(self.worktrees, "pending_delivery_detail", None)
+        if detail_fn is None:
+            return fallback
+        try:
+            detail = await detail_fn(handle)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail-closed: return fallback reason
+            return fallback
+        return str(detail) if detail else fallback
+
     async def _seen_to_once_landed(self, row: Tree, handle: Any, result: Any) -> None:
         """Remove a worktree whose changes are landed, or keep it for what was never carried over."""
         if result.skipped:
             # What is never carried over (too large, or a repository of its own) is in the
             # worktree alone: removed with it, it would be gone. Kept, for the user to see to.
             await self._keep_for_skipped(row, result.skipped)
+        elif await self._has_pending_delivery(row, handle):
+            await self._ledger.update_tree(row.id, state="unlanded", reason=REASON_FAILED)
         else:
             await self._remove_tree(row, handle)
 
@@ -1528,7 +2106,7 @@ class TreeWork:
         from config import nekopower_settings as settings
 
         files, more = files_of(result.files, settings.TREE_FILES_LISTED)
-        return {
+        payload: dict[str, Any] = {
             "tree": row.id, "files": files, "more": more, "lines_added": result.lines_added,
             "lines_deleted": result.lines_deleted,
             # Not carried over, being too large or a repository of their own: still in the worktree.
@@ -1536,9 +2114,30 @@ class TreeWork:
             # Changed outside the project's directory, elsewhere in its repository.
             "outside": outside[: settings.TREE_FILES_LISTED],
         }
+        if getattr(result, "branch", ""):
+            payload["branch"] = result.branch
+        if getattr(result, "commit", ""):
+            payload["commit"] = result.commit
+        if getattr(result, "remote", ""):
+            payload["remote"] = result.remote
+        if getattr(result, "pr_url", ""):
+            payload["pr_url"] = result.pr_url
+        if getattr(result, "pr_number", None) is not None:
+            payload["pr_number"] = result.pr_number
+        return payload
 
     def _landed_texts(
-        self, row: Tree, lang: str | None, files: list[dict[str, Any]], more: int, outside: list[str], skipped: Any
+        self,
+        row: Tree,
+        lang: str | None,
+        files: list[dict[str, Any]],
+        more: int,
+        outside: list[str],
+        skipped: Any,
+        *,
+        branch: str = "",
+        commit: str = "",
+        pr_url: str = "",
     ) -> tuple[str, str]:
         """Return what is told of a landing after the result of its commission: to a model, and to the user in the language of the dialogue.
 
@@ -1556,11 +2155,18 @@ class TreeWork:
         words = _texts(texts.TREE_LANDED_TEXTS, lang or "en")
         told = shown = ""
         if files:
-            told = texts.TREE_LANDED.format(
-                project=row.project_dir, files=files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS)
-            )
+            rendered_files = files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS)
             listed = ", ".join(str(item["path"]) for item in files) + (words["more"].format(more=more) if more else "")
-            shown = words["landed"].format(files=listed)
+            if pr_url:
+                told = texts.TREE_LANDED_PR.format(branch=branch, pr_url=pr_url, files=rendered_files)
+                shown = words["pr"].format(branch=branch, pr_url=pr_url, files=listed)
+            elif branch:
+                short_commit = commit[:10] if commit else ""
+                told = texts.TREE_LANDED_BRANCH.format(branch=branch, commit=short_commit, files=rendered_files)
+                shown = words["branch"].format(branch=branch, commit=short_commit, files=listed)
+            else:
+                told = texts.TREE_LANDED.format(project=row.project_dir, files=rendered_files)
+                shown = words["landed"].format(files=listed)
         if outside:
             told += texts.TREE_LANDED_OUTSIDE.format(files=names_text(outside, most, third))
             shown += words["outside"].format(files=", ".join(outside[:most]))
@@ -1732,6 +2338,8 @@ class TreeWork:
             changed = not gone or (handle is not None and await self.worktrees.has_changes(handle))
             if handle is None and not await self._tree_is_gone(row):
                 changed = True  # there, and not to be opened this moment: kept
+            if not changed and handle is not None and await self._has_pending_delivery(row, handle):
+                changed = True
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - kept: it may hold something
@@ -1831,7 +2439,7 @@ class TreeWork:
             self._trees_in_hand.discard(tree_id)
             self._decided_for.pop(tree_id, None)
 
-    async def land_tree(self, tree_id: str) -> dict[str, Any]:
+    async def land_tree(self, tree_id: str, *, landing: Any = None) -> dict[str, Any]:
         """Land a worktree the user decides on, as the user asks: once more, or for the first time where the user is asked first.
 
         Merged by the host; no model is asked. Returns ``{"status",
@@ -1873,12 +2481,17 @@ class TreeWork:
                         raise ValueError("busy")
                     if moved:
                         raise ValueError("moved")
-                result = await self._merge_or_markers(row, handle)
+                result = await self._merge_or_markers(row, handle, landing=landing)
             except BaseException:
                 await asyncio.shield(self._ledger.update_tree(row.id, state=was.state, rounds=was.rounds, checks=was.checks))
                 raise
             try:
-                return await self._landed_at_the_users_word(tree_id, row, handle, result, was.state == "kept")
+                from nekopower.host.worktrees import WorkingFiles
+
+                explicit_delivery = landing is not None and not isinstance(landing, WorkingFiles)
+                return await self._landed_at_the_users_word(
+                    tree_id, row, handle, result, was.state == "kept", explicit_delivery=explicit_delivery
+                )
             except BaseException:
                 # What follows the merge was cut off or failed: one still on record as being landed
                 # is the user's to decide on again, and does not stay so until the host starts anew.
@@ -1890,7 +2503,14 @@ class TreeWork:
                 raise
 
     async def _landed_at_the_users_word(
-        self, tree_id: str, row: Tree, handle: Any, result: Any, was_kept: bool = False
+        self,
+        tree_id: str,
+        row: Tree,
+        handle: Any,
+        result: Any,
+        was_kept: bool = False,
+        *,
+        explicit_delivery: bool = False,
     ) -> dict[str, Any]:
         """Act on what a merge the user asked for came to; returns what ``land_tree`` answers."""
         from config import nekopower_settings as settings
@@ -1902,6 +2522,16 @@ class TreeWork:
         answer: dict[str, Any] = {
             "status": result.status, "files": [], "more": 0, "conflicts": [], "resolving": False, "detail": result.detail,
         }
+        if getattr(result, "branch", ""):
+            answer["branch"] = result.branch
+        if getattr(result, "commit", ""):
+            answer["commit"] = result.commit
+        if getattr(result, "remote", ""):
+            answer["remote"] = result.remote
+        if getattr(result, "pr_url", ""):
+            answer["pr_url"] = result.pr_url
+        if getattr(result, "pr_number", None) is not None:
+            answer["pr_number"] = result.pr_number
         if result.status in ("landed", "unchanged"):
             files, more = files_of(result.files, settings.TREE_FILES_LISTED)
             outside = outside_of(result.files, getattr(handle, "subpath", ""))
@@ -1913,6 +2543,16 @@ class TreeWork:
                 await self._note_tree_event(
                     row.commission_id, "landed", {**self._landed_payload(row, result, outside), "by": "user"}
                 )
+            pending_detail = await self._pending_delivery_detail(row, handle)
+            if pending_detail is not None:
+                answer["pending_delivery"] = True
+                answer["detail"] = f"{answer['detail']}; {pending_detail}" if answer["detail"] else pending_detail
+                await self._ledger.update_tree(
+                    row.id,
+                    state="kept" if was_kept else "unlanded",
+                    reason=row.reason if was_kept else REASON_FAILED,
+                )
+                return answer
             if result.skipped:
                 # Landed, but for what is never carried over: that stays where it is, with the worktree.
                 await self._keep_for_skipped(row, result.skipped, kept=was_kept)
@@ -1921,11 +2561,34 @@ class TreeWork:
             # (Read as it is settled: its commission may have gone on in another worktree meanwhile.)
             commission = await self._ledger.get(row.commission_id) if row.commission_id else None
             if commission is not None and commission.status == "blocked" and self._stuck_over(row, commission):
-                text = (
-                    texts.TREE_LANDED_LATER.format(files=files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS))
-                    if files
-                    else texts.TREE_LANDED_LATER_NOTHING
-                )
+                if getattr(result, "pr_url", ""):
+                    if files:
+                        text = texts.TREE_LANDED_PR.format(
+                            branch=result.branch,
+                            pr_url=result.pr_url,
+                            files=files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS),
+                        )
+                    else:
+                        text = texts.TREE_LANDED_PR_NO_FILES.format(
+                            branch=result.branch,
+                            pr_url=result.pr_url,
+                        )
+                elif getattr(result, "branch", "") and (files or getattr(result, "commit", "")):
+                    if files:
+                        text = texts.TREE_LANDED_BRANCH.format(
+                            branch=result.branch,
+                            commit=(result.commit or "")[:10],
+                            files=files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS),
+                        )
+                    else:
+                        text = texts.TREE_LANDED_BRANCH_NO_FILES.format(
+                            branch=result.branch,
+                            commit=(result.commit or "")[:10],
+                        )
+                elif files:
+                    text = texts.TREE_LANDED_LATER.format(files=files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS))
+                else:
+                    text = texts.TREE_LANDED_LATER_NOTHING
                 moved = await self._ledger.transition(
                     commission.id, "working", reason="the user had what it changed landed", only_from=("blocked",)
                 )
@@ -1951,13 +2614,16 @@ class TreeWork:
                 # that ended under it, or by a run that stopped on an error.)
                 and commission.status in ("blocked", "failed")
                 and self._stuck_over(row, commission)
-                # (Not one the user sees to personally: that one is the user's to merge.)
+                # (Not one the user sees to personally: that one is the user's to merge.
+                # Also not an explicit branch/PR delivery: sending the task agent back
+                # would trigger automatic WorkingFiles landing instead of the requested target.)
                 and not was_kept
+                and not explicit_delivery
                 and taker is not None
                 and await self._ledger.session_alive(taker)
             ):
                 try:
-                    if result.detail != _MARKERS_LEFT:
+                    if result.detail not in _CONFLICT_NOT_READY:
                         handle = await self.worktrees.prepare_conflicts(handle, result)
                 except (WorktreeError, OSError) as exc:
                     await self._ledger.update_tree(
@@ -1974,10 +2640,16 @@ class TreeWork:
                     "landing_conflict",
                     {"tree": row.id, "conflicts": answer["conflicts"], "round": 1, "by": "user"},
                 )
+                if result.detail == _MARKERS_LEFT:
+                    conflict_template = texts.TREE_MARKERS_LEFT
+                elif result.detail == _UNRESOLVED_CONFLICTS:
+                    conflict_template = texts.TREE_UNRESOLVED_CONFLICTS
+                else:
+                    conflict_template = texts.TREE_CONFLICT
                 said = _Found(
                     texts.TREE_TRY_AGAIN
                     + "\n\n"
-                    + (texts.TREE_MARKERS_LEFT if result.detail == _MARKERS_LEFT else texts.TREE_CONFLICT).format(
+                    + conflict_template.format(
                         files=names_text(result.conflicts, settings.TREE_FILES_LISTED, settings.LANDED_NOTE_MAX_TOKENS),
                         round=1,
                         rounds=settings.LANDING_CONFLICT_ROUNDS,
@@ -1988,6 +2660,33 @@ class TreeWork:
                 if await self._take_up_again(commission.id, said):
                     answer["resolving"] = True
                     return answer
+            if explicit_delivery:
+                # Prepare conflict markers and advance the worktree's start baseline to the
+                # explicit branch/PR target tip so the user can edit any third merged result
+                # and retry the same explicit delivery target without auto-resuming into WorkingFiles.
+                if result.detail not in _CONFLICT_NOT_READY:
+                    try:
+                        handle = await self.worktrees.prepare_conflicts(handle, result)
+                    except asyncio.CancelledError:
+                        raise
+                    except (WorktreeError, OSError) as exc:
+                        await self._ledger.update_tree(
+                            row.id,
+                            state="kept" if was_kept else "unlanded",
+                            reason=REASON_FAILED,
+                            conflicts=result.conflicts,
+                        )
+                        answer.update(status="failed", detail=str(exc))
+                        return answer
+                    self._tree_handles[row.id] = handle
+                await self._ledger.update_tree(
+                    row.id,
+                    state="kept" if was_kept else "unlanded",
+                    reason=REASON_CONFLICT,
+                    conflicts=result.conflicts,
+                    token=handle.token,
+                )
+                return answer
             # (One the user sees to personally stays that: its commission goes on in another.)
             await self._ledger.update_tree(
                 row.id, state="kept" if was_kept else "unlanded", reason=REASON_CONFLICT, conflicts=result.conflicts
@@ -2077,6 +2776,39 @@ class TreeWork:
         except Exception:  # noqa: BLE001 - the status is for showing
             logger.warning("noting where a session stands failed", exc_info=True)
 
+    async def resolve_tree_conflict(
+        self,
+        tree_id: str,
+        path: str,
+        *,
+        choose: Literal["worktree", "project"] = "worktree",
+    ) -> dict[str, Any]:
+        """Explicitly settle a recorded non-text or structural conflict in a left-over working copy."""
+        from nekopower.host import _copy_trees
+
+        if not isinstance(path, str) or not path.strip() or choose not in ("worktree", "project"):
+            raise ValueError("bad_resolution")
+        async with self._tree_in_hand(tree_id, TREE_STATES_LEFT) as row:
+            handle = await self._handle_of(row)
+            if handle is None:
+                gone = await self._tree_is_gone(row) or await self._repository_gone(row)
+                raise ValueError("gone" if gone else "not_opened")
+            await self.worktrees.resolve_conflict(handle, path, choose=choose)
+            root = Path(handle.path)
+            unresolved = (
+                await asyncio.to_thread(_copy_trees.unresolved_non_marker_conflicts, root)
+                if getattr(handle, "kind", "git") == "copy"
+                else ()
+            )
+            markers = (
+                await asyncio.to_thread(lambda: tuple(name for name in row.conflicts if _has_markers(root / name)))
+                if row.conflicts
+                else ()
+            )
+            remaining = tuple(dict.fromkeys([*(name for name in unresolved if name), *markers]))
+            await self._ledger.update_tree(row.id, conflicts=remaining)
+            return {"resolved": True, "path": path, "choose": choose, "conflicts": list(remaining)}
+
     async def discard_tree(self, tree_id: str) -> dict[str, Any]:
         """Remove a worktree the user decides on, with what it holds, as the user asks; returns ``{"removed": bool}``.
 
@@ -2090,27 +2822,45 @@ class TreeWork:
         Raises as ``land_tree``.
         """
         async with self._tree_in_hand(tree_id, TREE_STATES_LEFT) as row:
-            handle = await self._handle_of(row)
-            if handle is None and not await self._tree_is_gone(row):
-                if not await self._repository_gone(row):
-                    # There, and not to be opened this moment: nothing of it could be removed.
-                    raise ValueError("not_opened")
-                # Its repository is gone (moved, or removed): git never opens it again. What the
-                # user discards is the directory the host made for it, where it still says it is
-                # that. One that could not be removed now (a file of it is in use) stays on record
-                # as one to remove; a directory that is not the worktree's any more is left alone,
-                # and only the record goes.
-                went = await self._remove_what_is_left(row)
-                self._forget_tree(row)
-                self._tree_handles.pop(row.id, None)
-                self._trees_mine.discard(row.id)
-                if went is False:
-                    await self._ledger.update_tree(row.id, state="discarding", reason="")
+            hold_workdir_fn = getattr(self, "hold_workdir", None)
+            release_workdir_fn = getattr(self, "release_workdir", None)
+            workdir_hold: str | None = None
+            if callable(hold_workdir_fn):
+                workdir_hold = hold_workdir_fn(row.path)
+                if workdir_hold is None:
+                    raise ValueError("at_work")
+            try:
+                if await self._workdir_referenced_actively(
+                    row.path,
+                    ignore_blocked_commission_id=row.commission_id,
+                    exclude_tree_id=row.id,
+                    synchronize_projects=True,
+                ):
+                    raise ValueError("at_work")
+                handle = await self._handle_for_cleanup(row)
+                if handle is None and not await self._tree_is_gone(row):
+                    if not await self._backing_gone(row):
+                        # There, and not to be opened this moment: nothing of it could be removed.
+                        raise ValueError("not_opened")
+                    # Its repository is gone (moved, or removed): git never opens it again. What the
+                    # user discards is the directory the host made for it, where it still says it is
+                    # that. One that could not be removed now (a file of it is in use) stays on record
+                    # as one to remove; a directory that is not the worktree's any more is left alone,
+                    # and only the record goes.
+                    went = await self._remove_what_is_left(row)
+                    self._forget_tree(row)
+                    self._tree_handles.pop(row.id, None)
+                    self._trees_mine.discard(row.id)
+                    if went is False:
+                        await self._ledger.update_tree(row.id, state="discarding", reason="")
+                    else:
+                        await self._ledger.drop_tree(row.id)
+                    removed = went is True
                 else:
-                    await self._ledger.drop_tree(row.id)
-                removed = went is True
-            else:
-                removed = await self._remove_tree(row, handle, discarded=True)
+                    removed = await self._remove_tree(row, handle, discarded=True)
+            finally:
+                if workdir_hold is not None and callable(release_workdir_fn):
+                    release_workdir_fn(workdir_hold)
             await self._note_tree_event(row.commission_id, "tree_discarded", {"tree": row.id, "path": row.workdir})
             # (Read as it is settled: its commission may have gone on in another worktree meanwhile.)
             stuck = self._stuck_over(row, await self._ledger.get(row.commission_id) if row.commission_id else None)
@@ -2134,6 +2884,499 @@ class TreeWork:
             await self._note_tree_event(row.commission_id, "tree_kept", {"tree": row.id, "path": row.workdir})
             return kept.to_json()
 
+    async def retry_discarded_tree(
+        self,
+        tree_id: str,
+        *,
+        until: float | None = None,
+        check_mtime: Any = None,
+    ) -> bool:
+        """Retry removing a single ``discarding`` worktree under ``_trees_in_hand``."""
+        if tree_id in self._trees_in_hand:
+            raise ValueError("busy")
+        self._trees_in_hand.add(tree_id)
+        try:
+            row = await self._ledger.get_tree(tree_id)
+            if row is None:
+                raise LookupError(tree_id)
+            if row.state != "discarding" or tree_id in self._tree_of.values():
+                raise ValueError("at_work")
+            return await self._remove_discarded(row, until=until, check_mtime=check_mtime)
+        finally:
+            self._trees_in_hand.discard(tree_id)
+
+    async def retry_discarded_trees(
+        self,
+        *,
+        include_expired: bool = True,
+        only_expired: bool = False,
+        until: float | None = None,
+        check_mtime: Any = None,
+    ) -> int:
+        """Retry removing ``discarding`` worktrees left from earlier attempts; returns how many went."""
+        removed = 0
+        for row in await self._ledger.trees(states=("discarding",)):
+            if only_expired and row.reason != "expired":
+                continue
+            if not include_expired and row.reason == "expired":
+                continue
+            if row.id in self._trees_in_hand or row.id in self._tree_of.values():
+                continue
+            try:
+                if await self.retry_discarded_tree(row.id, until=until, check_mtime=check_mtime):
+                    removed += 1
+            except (LookupError, ValueError):
+                continue
+        return removed
+
+    async def expire_tree(
+        self,
+        tree_id: str,
+        *,
+        until: float,
+        check_mtime: Any = None,
+    ) -> dict[str, Any]:
+        """Automatically remove a left-over worktree older than ``until`` if untouched since then."""
+        from nekopower.host.storage import _classify_path_safety
+        from nekopower.host.worktrees import WorktreeError, WorktreeRemovalIncomplete
+
+        def evaluate_mtime(path: Path) -> str | None:
+            return self._evaluate_mtime(path, until, check_mtime)
+
+        async with self._tree_in_hand(tree_id, TREE_STATES_LEFT) as row:
+            if row.updated_at > until:
+                return {"expired": False, "reason": "recent"}
+            safety = await asyncio.to_thread(_classify_path_safety, Path(row.path), self._paths.worktrees_dir())
+            if safety not in ("ok", "missing"):
+                logger.warning(
+                    "worktree %s path %s failed managed-root safety check (%s); skipping expiry",
+                    row.id,
+                    row.path,
+                    safety,
+                )
+                return {"expired": False, "reason": "unsafe_path"}
+            hold_workdir_fn = getattr(self, "hold_workdir", None)
+            release_workdir_fn = getattr(self, "release_workdir", None)
+            workdir_hold: str | None = None
+            if callable(hold_workdir_fn):
+                workdir_hold = hold_workdir_fn(row.path)
+                if workdir_hold is None:
+                    return {"expired": False, "reason": "in_use"}
+            try:
+                if await self._workdir_referenced_actively(
+                    row.path,
+                    ignore_blocked_commission_id=row.commission_id,
+                    exclude_tree_id=row.id,
+                    synchronize_projects=True,
+                ):
+                    return {"expired": False, "reason": "in_use"}
+                if check_mtime is not None and not await self._tree_is_gone(row):
+                    pre_abort = await asyncio.to_thread(evaluate_mtime, Path(row.path))
+                    if pre_abort is not None:
+                        return {"expired": False, "reason": pre_abort}
+                handle = await self._handle_for_cleanup(row)
+                outcome_kind = "removed"
+                removed = True
+                if handle is None and not await self._tree_is_gone(row):
+                    if not await self._backing_gone(row):
+                        raise ValueError("not_opened")
+                    if not await self._record_pending_expired_tree(row.id, "expiring", row=row, raise_on_error=True):
+                        return {"expired": False, "reason": "state_unwritable"}
+                    abort_gone: list[str] = []
+
+                    def still_untouched_gone(path: Path) -> bool:
+                        reason = evaluate_mtime(path)
+                        if reason is not None:
+                            abort_gone.append(reason)
+                            return False
+                        return True
+
+                    went = await self._remove_what_is_left(
+                        row, before_delete=still_untouched_gone if check_mtime is not None else None
+                    )
+                    if went == "aborted":
+                        await self._clear_pending_expired_trees((row.id,))
+                        return {"expired": False, "reason": abort_gone[0] if abort_gone else "touched"}
+                    self._forget_tree(row)
+                    self._tree_handles.pop(row.id, None)
+                    self._trees_mine.discard(row.id)
+                    if went is True:
+                        removed, outcome_kind = True, "removed"
+                    elif went is False:
+                        removed, outcome_kind = False, "deferred"
+                    else:
+                        removed, outcome_kind = False, "record_only"
+                elif handle is not None:
+                    if not await self._record_pending_expired_tree(row.id, "expiring", row=row, raise_on_error=True):
+                        return {"expired": False, "reason": "state_unwritable"}
+                    abort_reason: list[str] = []
+
+                    def still_untouched(path: Path) -> bool:
+                        reason = evaluate_mtime(path)
+                        if reason is not None:
+                            abort_reason.append(reason)
+                            return False
+                        return True
+
+                    try:
+                        result = await self.worktrees.remove_if_untouched(
+                            handle, still_untouched if check_mtime is not None else None
+                        )
+                    except asyncio.CancelledError:
+                        raise
+                    except WorktreeRemovalIncomplete as exc:
+                        logger.warning("worktree %s could not be removed completely during expiry: %s", row.id, exc)
+                        result = "deferred"
+                        removed = False
+                        outcome_kind = "deferred"
+                    except (WorktreeError, OSError) as exc:
+                        # Failed before deletion began (e.g. git index.lock, token mismatch, unknown identity):
+                        # clear pending intent and leave tree record and blocked commission untouched.
+                        logger.warning("worktree %s expiry skipped before deletion: %s", row.id, exc)
+                        await self._clear_pending_expired_trees((row.id,))
+                        return {"expired": False, "reason": "not_removable"}
+                    if result == "pending_delivery":
+                        await self._clear_pending_expired_trees((row.id,))
+                        return {"expired": False, "reason": "pending_delivery"}
+                    if result == "aborted" or result is False:
+                        await self._clear_pending_expired_trees((row.id,))
+                        return {"expired": False, "reason": abort_reason[0] if abort_reason else "touched"}
+                    if result == "record_only":
+                        removed = False
+                        outcome_kind = "record_only"
+                    self._forget_tree(row)
+                    self._tree_handles.pop(row.id, None)
+                    self._trees_mine.discard(row.id)
+                else:
+                    if not await self._record_pending_expired_tree(row.id, "expiring", row=row, raise_on_error=True):
+                        return {"expired": False, "reason": "state_unwritable"}
+                    # Directory is already gone; drop lingering registration, refs, or copy metadata.
+                    try:
+                        await self._forget_gone_metadata(row)
+                    except asyncio.CancelledError:
+                        raise
+                    except (WorktreeError, OSError) as exc:
+                        logger.warning("worktree %s metadata cleanup deferred: %s", row.id, exc)
+                        removed = False
+                        outcome_kind = "deferred"
+                    self._forget_tree(row)
+                    self._tree_handles.pop(row.id, None)
+                    self._trees_mine.discard(row.id)
+            finally:
+                if workdir_hold is not None and callable(release_workdir_fn):
+                    release_workdir_fn(workdir_hold)
+
+            # Refine the durable pre-delete intent ("expiring") with the final outcome
+            # before settling the commission and dropping/updating the tree row.
+            await self._record_pending_expired_tree(row.id, outcome_kind, row=row)
+            await self._settle_expired_tree(row, outcome_kind, removed=removed)
+            await self._clear_pending_expired_trees((row.id,))
+            return {"expired": True, "removed": removed, "outcome": outcome_kind}
+
+    _VALID_PENDING_OUTCOMES = frozenset({"expiring", "removed", "deferred", "record_only"})
+
+    @classmethod
+    def _normalize_pending_marker(cls, value: Any) -> str | dict[str, Any] | None:
+        """Validate one persisted ``pending_expired_trees`` marker, skipping malformed types."""
+        if isinstance(value, str):
+            return value if value in cls._VALID_PENDING_OUTCOMES else None
+        if isinstance(value, dict):
+            outcome = value.get("outcome")
+            if not isinstance(outcome, str) or outcome not in cls._VALID_PENDING_OUTCOMES:
+                return None
+            token = value.get("token")
+            if not isinstance(token, str):
+                return None
+            created_at = value.get("created_at")
+            if isinstance(created_at, bool) or not isinstance(created_at, (int, float)):
+                return None
+            try:
+                created_f = float(created_at)
+            except (OverflowError, ValueError):
+                return None
+            if not math.isfinite(created_f):
+                return None
+            return {"outcome": outcome, "token": token, "created_at": created_f}
+        return None
+
+    @staticmethod
+    def _marker_outcome(entry: str | dict[str, Any]) -> str:
+        return entry if isinstance(entry, str) else str(entry["outcome"])
+
+    @staticmethod
+    def _marker_matches_row(entry: str | dict[str, Any], row: Tree) -> bool:
+        """Return whether a persisted expiry marker belongs to ``row`` (same worktree instance)."""
+        if isinstance(entry, str):
+            return True
+        token = entry.get("token")
+        created_at = entry.get("created_at")
+        if not isinstance(token, str) or isinstance(created_at, bool) or not isinstance(created_at, (int, float)):
+            return False
+        if token != row.token:
+            return False
+        return abs(float(created_at) - float(row.created_at)) <= 1e-6
+
+    async def _read_pending_expired_trees(self, *, raise_on_error: bool = False) -> dict[str, str | dict[str, Any]]:
+        """Return ``{tree_id: marker}`` for auto-expiries awaiting completion or settlement."""
+        space = getattr(self, "_space", None)
+        if space is None or not hasattr(space, "read_state"):
+            return {}
+        try:
+            state = await space.read_state()
+        except asyncio.CancelledError:
+            raise
+        except OSError:
+            if raise_on_error:
+                raise
+            return {}
+        raw = state.get("pending_expired_trees") if isinstance(state, dict) else None
+        if not isinstance(raw, dict):
+            return {}
+        cleaned: dict[str, str | dict[str, Any]] = {}
+        for k, v in raw.items():
+            if not isinstance(k, str):
+                continue
+            normalized = self._normalize_pending_marker(v)
+            if normalized is not None:
+                cleaned[k] = normalized
+        return cleaned
+
+    async def _record_pending_expired_tree(
+        self,
+        tree_id: str,
+        outcome_kind: str,
+        *,
+        row: Tree | None = None,
+        raise_on_error: bool = True,
+    ) -> bool:
+        """Persist a pending expiry intent or outcome in space state under ``_pending_expiry_lock``."""
+        space = getattr(self, "_space", None)
+        if space is None or not hasattr(space, "write_state"):
+            return True
+        marker: str | dict[str, Any] = (
+            {"outcome": outcome_kind, "token": row.token, "created_at": float(row.created_at)}
+            if row is not None
+            else outcome_kind
+        )
+        async with self._pending_expiry_lock:
+            try:
+                current = await self._read_pending_expired_trees(raise_on_error=raise_on_error)
+                current[tree_id] = marker
+                await space.write_state(pending_expired_trees=current)
+                return True
+            except asyncio.CancelledError:
+                raise
+            except OSError:
+                logger.debug("could not persist pending expiry state for worktree %s", tree_id, exc_info=True)
+                return False
+
+    async def _clear_pending_expired_trees(
+        self,
+        tree_ids: tuple[str, ...] | set[str],
+        *,
+        expected: dict[str, str | dict[str, Any]] | None = None,
+    ) -> None:
+        """Remove settled worktree ids from persisted pending expiry state under ``_pending_expiry_lock``."""
+        space = getattr(self, "_space", None)
+        if not tree_ids or space is None or not hasattr(space, "write_state"):
+            return
+        async with self._pending_expiry_lock:
+            try:
+                current = await self._read_pending_expired_trees(raise_on_error=True)
+                changed = False
+                for tid in tree_ids:
+                    if tid in current:
+                        if expected is not None and current[tid] != expected.get(tid):
+                            continue
+                        del current[tid]
+                        changed = True
+                if changed:
+                    await space.write_state(pending_expired_trees=current)
+            except asyncio.CancelledError:
+                raise
+            except OSError:
+                logger.debug("could not clear pending expiry state for worktrees", exc_info=True)
+
+    async def _cancel_expired_commission(self, row: Tree, outcome_kind: str) -> None:
+        """Cancel a commission blocked over an expired worktree and settle its session."""
+        cancel_reasons = {
+            "removed": "the worktree expired and was cleaned up",
+            "deferred": "the worktree expired and is pending removal",
+            "record_only": "the worktree expired and its record was removed",
+        }
+        stuck = self._stuck_over(row, await self._ledger.get(row.commission_id) if row.commission_id else None)
+        if row.commission_id and stuck:
+            moved = await self._ledger.transition(
+                row.commission_id,
+                "cancelled",
+                reason=cancel_reasons.get(outcome_kind, cancel_reasons["removed"]),
+                only_from=("blocked",),
+            )
+            if moved.applied and moved.commission is not None:
+                await self._settle_after_decision(moved.commission)
+
+    async def _settle_expired_tree(self, row: Tree, outcome_kind: str, *, removed: bool) -> None:
+        """Cancel any blocked commission, record the timeline event, and update/drop the tree row."""
+        await self._cancel_expired_commission(row, outcome_kind)
+        await self._note_tree_event(
+            row.commission_id,
+            "tree_expired",
+            {
+                "tree": row.id,
+                "path": row.workdir,
+                "state": row.state,
+                "removed": removed,
+                "outcome": outcome_kind,
+            },
+        )
+        if outcome_kind == "deferred":
+            await self._ledger.update_tree(row.id, state="discarding", reason="expired")
+        else:
+            await self._ledger.drop_tree(row.id)
+
+    async def remove_orphan_worktree(self, tree_id: str) -> dict[str, Any]:
+        """Remove an untracked directory inside ``wt/`` safely, unregistering it from git when possible."""
+        from nekopower.host.paths import worktree_name
+        from nekopower.host.storage import _classify_path_safety, measure_dir, remove_dir_safely
+        from nekopower.host.worktrees import WorktreeError
+        from utils.asyncio_executor import to_thread_through_cancellation
+
+        name = worktree_name(tree_id)
+        norm_name = os.path.normcase(name)
+        base = self._paths.worktrees_dir()
+        target = self._paths.worktree_dir(name)
+
+        def _same_fs_entry(left: Path, right: Path) -> bool:
+            if _same_dir(str(left), str(right)):
+                return True
+            try:
+                return os.path.samefile(left, right)
+            except OSError:
+                return False
+
+        def _stat_target() -> os.stat_result | None:
+            try:
+                return os.lstat(target)
+            except OSError:
+                return None
+
+        def _same_target_dir(expected: os.stat_result | None, current: os.stat_result | None) -> bool:
+            if expected is None or current is None or not stat.S_ISDIR(current.st_mode):
+                return False
+            if expected.st_ino and current.st_ino:
+                return os.path.samestat(expected, current)
+            return expected.st_dev == current.st_dev and expected.st_ctime_ns == current.st_ctime_ns
+
+        async with self._tree_room:
+            if self._trees_making > 0 or self._trees_looking > 0:
+                raise ValueError("busy")
+            for active_id in (*self._trees_in_hand, *self._trees_mine, *self._tree_of.values()):
+                if os.path.normcase(active_id) == norm_name or await asyncio.to_thread(
+                    _same_fs_entry, target, self._paths.worktree_dir(active_id)
+                ):
+                    raise ValueError("busy")
+            for row in await self._ledger.trees():
+                if os.path.normcase(row.id) == norm_name or await asyncio.to_thread(
+                    _same_fs_entry, target, Path(row.path)
+                ):
+                    raise ValueError("busy")
+            self._trees_in_hand.add(name)
+        try:
+            # Validate base (wt/) and every segment down to target BEFORE invoking git worktree removal.
+            safety = await asyncio.to_thread(_classify_path_safety, target, base)
+            if safety == "missing":
+                return {"removed": True, "freed_bytes": 0}
+            if safety != "ok":
+                raise ValueError("unsafe_path")
+            initial_stat = await asyncio.to_thread(_stat_target)
+            if initial_stat is None:
+                return {"removed": True, "freed_bytes": 0}
+
+            async def _target_state() -> str:
+                for active_id in (*self._trees_mine, *self._tree_of.values()):
+                    if os.path.normcase(active_id) == norm_name or await asyncio.to_thread(
+                        _same_fs_entry, target, self._paths.worktree_dir(active_id)
+                    ):
+                        return "changed"
+                for row in await self._ledger.trees():
+                    if os.path.normcase(row.id) == norm_name or await asyncio.to_thread(
+                        _same_fs_entry, target, Path(row.path)
+                    ):
+                        return "changed"
+
+                def _check_fs() -> str:
+                    if not os.path.lexists(target):
+                        return "missing"
+                    if _classify_path_safety(target, base) != "ok":
+                        return "changed"
+                    if not _same_target_dir(initial_stat, _stat_target()):
+                        return "changed"
+                    return "same"
+
+                return await asyncio.to_thread(_check_fs)
+
+            hold_workdir_fn = getattr(self, "hold_workdir", None)
+            release_workdir_fn = getattr(self, "release_workdir", None)
+            workdir_hold: str | None = None
+            if callable(hold_workdir_fn):
+                workdir_hold = hold_workdir_fn(target)
+                if workdir_hold is None:
+                    raise ValueError("busy")
+            try:
+                if await self._workdir_referenced_actively(target, synchronize_projects=True):
+                    raise ValueError("busy")
+                pre_stats = await asyncio.to_thread(measure_dir, target, time.monotonic() + 0.25)
+                est_bytes = pre_stats.bytes if pre_stats.exists else 0
+                # Try git removal first when the directory's .git points to an existing repository.
+                git_attempted = False
+                repo_root = await asyncio.to_thread(_repo_from_worktree_gitfile, target)
+                if repo_root is not None and await asyncio.to_thread(repo_root.is_dir):
+                    state_before_git = await _target_state()
+                    if state_before_git == "missing":
+                        return {"removed": True, "freed_bytes": est_bytes}
+                    if state_before_git != "same":
+                        raise ValueError("busy")
+                    git_attempted = True
+                    try:
+                        handle = await self.worktrees.open(repo_root, target)
+                        await self.worktrees.remove(handle)
+                    except asyncio.CancelledError:
+                        raise
+                    except (WorktreeError, ValueError, OSError):
+                        # Git unregistration unavailable; fall back to direct removal below.
+                        pass
+                state_before_rm = await _target_state()
+                if state_before_rm == "missing":
+                    return {"removed": True, "freed_bytes": est_bytes}
+                if state_before_rm != "same":
+                    raise ValueError("busy")
+                git_freed = 0
+                if git_attempted and pre_stats.whole:
+                    mid_stats = await asyncio.to_thread(measure_dir, target, time.monotonic() + 0.25)
+                    if mid_stats.whole:
+                        git_freed = max(0, est_bytes - (mid_stats.bytes if mid_stats.exists else 0))
+                removed, freed = await to_thread_through_cancellation(remove_dir_safely, target, base)
+                if removed:
+                    from nekopower.host import _copy_trees
+
+                    meta_dir = _copy_trees.copy_meta_dir(target)
+                    if (
+                        not await asyncio.to_thread(os.path.lexists, target)
+                        and await asyncio.to_thread(_classify_path_safety, meta_dir, base) == "ok"
+                    ):
+                        with contextlib.suppress(OSError):
+                            await to_thread_through_cancellation(_copy_trees.remove_tree_safe, meta_dir)
+                if git_attempted and not pre_stats.whole and removed:
+                    total_freed = max(est_bytes, freed)
+                else:
+                    total_freed = git_freed + freed
+                return {"removed": removed, "freed_bytes": total_freed}
+            finally:
+                if workdir_hold is not None and callable(release_workdir_fn):
+                    release_workdir_fn(workdir_hold)
+        finally:
+            self._trees_in_hand.discard(name)
+
     async def reconcile_trees(self) -> dict[str, list[str]]:
         """Go through the worktrees an earlier process left, as the host starts; returns what was removed and what is kept.
 
@@ -2155,26 +3398,168 @@ class TreeWork:
         finally:
             self._trees_looking -= 1
 
+    async def _settle_reconciled_pending_expiry(
+        self,
+        row: Tree,
+        marker: str | dict[str, Any],
+        removed: list[str],
+        kept: list[str],
+    ) -> None:
+        """Finish recovering one worktree row with a verified matching pending-expiry marker (caller holds ``_trees_in_hand``)."""
+        from nekopower.host.worktrees import WorktreeError
+
+        marker_outcome = self._marker_outcome(marker)
+        gone = await self._tree_is_gone(row)
+        if not gone:
+            if marker_outcome == "expiring":
+                # Interrupted before deletion completed (aborted freshness check or
+                # partial removal): clear the transient intent while still holding
+                # _trees_in_hand so no concurrent expiry attempt can race with clearing,
+                # and keep the row intact so intact worktrees stay landable and partial
+                # ones retry via upkeep.
+                await self._clear_pending_expired_trees((row.id,), expected={row.id: marker})
+                kept.append(row.id)
+                return
+            if marker_outcome == "removed":
+                # The directory reappeared (e.g. restored from backup) or could not be
+                # confirmed absent before settlement ran: keep both the ledger row and
+                # recovery marker rather than settling it as removed and dropping the row.
+                kept.append(row.id)
+                return
+        outcome_kind = "removed" if marker_outcome == "expiring" else marker_outcome
+        if gone:
+            metadata_err: Exception | None = None
+            try:
+                await self._forget_gone_metadata(row)
+            except asyncio.CancelledError:
+                raise
+            except (WorktreeError, OSError) as exc:
+                metadata_err = exc
+            if not await self._tree_is_gone(row):
+                if marker_outcome == "removed":
+                    # The directory reappeared before settlement ran: keep the ledger row,
+                    # pending marker, and blocked commission intact rather than cancelling it.
+                    kept.append(row.id)
+                    return
+                if marker_outcome == "expiring":
+                    await self._clear_pending_expired_trees((row.id,), expected={row.id: marker})
+                    kept.append(row.id)
+                    return
+            if metadata_err is not None:
+                logger.warning(
+                    "pending expired worktree %s metadata cleanup deferred: %s", row.id, metadata_err
+                )
+                outcome_kind = "deferred"
+        self._forget_tree(row)
+        await self._settle_expired_tree(
+            row, outcome_kind, removed=(gone and outcome_kind == "removed")
+        )
+        await self._clear_pending_expired_trees((row.id,), expected={row.id: marker})
+        if outcome_kind == "deferred":
+            kept.append(row.id)
+        else:
+            removed.append(row.id)
+
     async def _reconcile_trees_now(self) -> dict[str, list[str]]:
         from nekopower.host.worktrees import GitError, WorktreeError, WorktreeUnavailable
 
         removed: list[str] = []
         kept: list[str] = []
         homes: dict[str, tuple[str, str | None]] = {}
+        try:
+            pending_expired = await self._read_pending_expired_trees(raise_on_error=True)
+        except OSError:
+            logger.warning(
+                "pending expired worktree markers could not be read; deferring worktree reconciliation",
+                exc_info=True,
+            )
+            return {"removed": removed, "kept": kept}
+        seen_tree_ids: set[str] = set()
         for row in await self._ledger.trees():
+            seen_tree_ids.add(row.id)
             homes.setdefault(os.path.normcase(os.path.normpath(row.project_dir)), (row.project_dir, row.project))
             if row.id in self._trees_mine or row.id in self._trees_in_hand or row.id in self._tree_of.values():
                 continue
             if row.state == "discarding":
-                # The user discarded it, and it could not be removed then: removed now, whatever it holds.
+                # Auto-expired retries always wait for upkeep so freshness is re-checked
+                # before any deletion (even if the directory appeared gone moments earlier).
+                if row.reason == "expired":
+                    if row.id in pending_expired:
+                        self._trees_in_hand.add(row.id)
+                        try:
+                            live_marker = (await self._read_pending_expired_trees(raise_on_error=True)).get(row.id)
+                            if live_marker is not None:
+                                if self._marker_matches_row(live_marker, row):
+                                    await self._cancel_expired_commission(row, self._marker_outcome(live_marker))
+                                await self._clear_pending_expired_trees((row.id,), expected={row.id: live_marker})
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:  # noqa: BLE001 - retry on next restart/upkeep
+                            logger.warning("pending expiry commission settlement failed for %s", row.id, exc_info=True)
+                        finally:
+                            self._trees_in_hand.discard(row.id)
+                    kept.append(row.id)
+                    continue
+                # The user discarded it: finish removal now.
                 if await self._remove_discarded(row):
                     removed.append(row.id)
                 continue
+            # A worktree that entered auto-expiry before a crash or ledger failure: finish
+            # git metadata cleanup (if directory is gone) and blocked-commission settlement
+            # rather than silently dropping the row under the external-deletion branch.
+            if row.id in pending_expired and row.state in TREE_STATES_LEFT:
+                self._trees_in_hand.add(row.id)
+                stale_mismatch = False
+                try:
+                    marker = (await self._read_pending_expired_trees(raise_on_error=True)).get(row.id)
+                    if marker is None:
+                        kept.append(row.id)
+                        continue
+                    if not self._marker_matches_row(marker, row):
+                        # Stale marker left by an earlier worktree instance that shared this id/path:
+                        # clear only the mismatched marker and fall through to normal reconciliation
+                        # without touching the new worktree row or its commission.
+                        await self._clear_pending_expired_trees((row.id,), expected={row.id: marker})
+                        stale_mismatch = True
+                    else:
+                        await self._settle_reconciled_pending_expiry(row, marker, removed, kept)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - keep pending marker and row for retry
+                    logger.warning("pending expiry recovery failed for worktree %s", row.id, exc_info=True)
+                    kept.append(row.id)
+                finally:
+                    self._trees_in_hand.discard(row.id)
+                if not stale_mismatch:
+                    continue
             # In hand from here on, with nothing awaited since the look above: a commission that is
             # taken up again meanwhile waits for this before it goes on in its worktree
             # (``_tree_to_work_in``), and finds it as this leaves it.
             self._trees_in_hand.add(row.id)
             try:
+                live_row = await self._ledger.get_tree(row.id)
+                if live_row is None:
+                    continue
+                row = live_row
+                if row.id in self._trees_mine or row.id in self._tree_of.values():
+                    continue
+                if row.state == "discarding":
+                    if row.reason == "expired":
+                        try:
+                            live_marker = (await self._read_pending_expired_trees(raise_on_error=True)).get(row.id)
+                            if live_marker is not None:
+                                if self._marker_matches_row(live_marker, row):
+                                    await self._cancel_expired_commission(row, self._marker_outcome(live_marker))
+                                await self._clear_pending_expired_trees((row.id,), expected={row.id: live_marker})
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:  # noqa: BLE001 - retry on next restart/upkeep
+                            logger.warning("pending expiry commission settlement failed for %s", row.id, exc_info=True)
+                        kept.append(row.id)
+                        continue
+                    if await self._remove_discarded(row):
+                        removed.append(row.id)
+                    continue
                 handle = await self._handle_of(row)
                 if handle is None and not await self._tree_is_gone(row):
                     # There, and not to be opened this moment (git did not answer): left on record
@@ -2182,6 +3567,33 @@ class TreeWork:
                     kept.append(row.id)
                     continue
                 if handle is None:
+                    # Re-read pending expiry markers before dropping a missing row so a concurrent
+                    # expire_tree() that removed the directory after the initial snapshot still
+                    # settles its blocked commission instead of being dropped silently.
+                    try:
+                        live_marker = (await self._read_pending_expired_trees(raise_on_error=True)).get(row.id)
+                    except OSError:
+                        logger.warning(
+                            "pending expiry markers could not be re-read before dropping %s; keeping row",
+                            row.id,
+                            exc_info=True,
+                        )
+                        kept.append(row.id)
+                        continue
+                    if live_marker is not None and row.state in TREE_STATES_LEFT and self._marker_matches_row(live_marker, row):
+                        try:
+                            await self._settle_reconciled_pending_expiry(row, live_marker, removed, kept)
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:  # noqa: BLE001 - keep pending marker and row for retry
+                            logger.warning("pending expiry recovery failed for worktree %s", row.id, exc_info=True)
+                            kept.append(row.id)
+                        continue
+                    if live_marker is not None and not self._marker_matches_row(live_marker, row):
+                        await self._clear_pending_expired_trees((row.id,), expected={row.id: live_marker})
+                    if not await self._tree_is_gone(row):
+                        kept.append(row.id)
+                        continue
                     self._forget_tree(row)
                     await self._ledger.drop_tree(row.id)
                     removed.append(row.id)
@@ -2192,7 +3604,17 @@ class TreeWork:
                     raise
                 except Exception:  # noqa: BLE001 - kept: it may hold something
                     changed = True
+                pending_delivery = False
                 if not changed:
+                    check_pending = getattr(self.worktrees, "has_pending_delivery", None)
+                    if check_pending is not None:
+                        try:
+                            pending_delivery = bool(await check_pending(handle))
+                        except asyncio.CancelledError:
+                            raise
+                        except Exception:  # noqa: BLE001 - kept: retryable delivery may remain
+                            pending_delivery = True
+                if not changed and not pending_delivery:
                     await self._remove_tree(row, handle)
                     removed.append(row.id)
                 elif row.state in _AT_WORK:
@@ -2205,6 +3627,29 @@ class TreeWork:
                     kept.append(row.id)
             finally:
                 self._trees_in_hand.discard(row.id)
+        stale_candidates = {
+            tid
+            for tid in pending_expired
+            if tid not in seen_tree_ids
+            and tid not in self._trees_in_hand
+            and tid not in self._trees_mine
+            and tid not in self._tree_of.values()
+        }
+        if stale_candidates:
+            live_tree_ids = {row.id for row in await self._ledger.trees()}
+            stale_pending = {
+                tid
+                for tid in stale_candidates
+                if tid not in live_tree_ids
+                and tid not in self._trees_in_hand
+                and tid not in self._trees_mine
+                and tid not in self._tree_of.values()
+            }
+            if stale_pending:
+                await self._clear_pending_expired_trees(
+                    stale_pending,
+                    expected={tid: pending_expired[tid] for tid in stale_pending},
+                )
         if self._space is not None:
             try:
                 for project in await self._space.list_projects(include_archived=False):
@@ -2269,13 +3714,24 @@ class TreeWork:
         from utils.tokenize import truncate_to_tokens
 
         what = "\n".join(part for part in (commission.title, commission.dispatch_text) if part)
+        kind, linked = await self._tree_kind_and_links(row)
+        linked_note = texts.TREE_CHECK_LINKED_DEPS.format(deps=", ".join(linked)) if linked else ""
+        if kind == "copy":
+            check_brief = texts.TREE_COPY_CHECK_BRIEF.format(
+                project=row.project_dir,
+                linked=linked_note,
+                what=truncate_to_tokens(what, settings.INSPECTION_BRIEF_MAX_TOKENS),
+            )
+        else:
+            check_brief = texts.TREE_CHECK_BRIEF.format(
+                linked=linked_note,
+                what=truncate_to_tokens(what, settings.INSPECTION_BRIEF_MAX_TOKENS),
+            )
         try:
             child, _created = await self._ledger.create(
                 lanlan_name=commission.lanlan_name,
                 title=texts.TREE_CHECK_TITLE.format(title=commission.title),
-                dispatch_text=texts.TREE_CHECK_BRIEF.format(
-                    what=truncate_to_tokens(what, settings.INSPECTION_BRIEF_MAX_TOKENS)
-                ),
+                dispatch_text=check_brief,
                 user_text=commission.user_text,
                 source="task_agent",
                 route="task_agent",
@@ -2342,7 +3798,7 @@ class TreeWork:
                 return dict(event.payload)
         return {}
 
-    async def _cb_start_team(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+    async def _cb_start_team(self, session_id: str, payload: dict[str, Any], *, ahead: bool = False) -> dict[str, Any]:
         """Start several task agents for the commission a leader is at, each with a part of it (the ``start_team`` tool).
 
         The leader keeps the commission. Each part is started as a task
@@ -2350,9 +3806,13 @@ class TreeWork:
         named (a worker when none is): one that changes files in a
         worktree made for it, whose changes the host lands when it is
         done, and one that reads in the project's directory. The user
-        is asked once for a team that changes files (``OPEN_SESSION``,
-        with who is to be started); allowed, the rest of this
-        commission's team is not asked about again.
+        is asked once for a team (``OPEN_SESSION``, with who is to be
+        started), whatever its members do, as for a member a task agent
+        starts; allowed, the rest of this commission's team is not asked
+        about again.
+
+        ``ahead`` of the call (``TaskAgentManager._rule_on_host_tool``)
+        the user is asked what the call would ask, and nobody is started.
         """
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
@@ -2416,48 +3876,66 @@ class TreeWork:
                         there=there, most=settings.WORKTREES_PER_PROJECT, room=max(0, settings.WORKTREES_PER_PROJECT - there)
                     )
                 )
-            if commission_id not in self._team_allowed:
-                members = [
-                    truncate_to_tokens(
-                        f"{model_name(part['preset'])}: {part['description']}", settings.TEAM_ASK_MEMBERS_MAX_TOKENS
-                    )
-                    for part in writers
-                ]
-                decision = await self._permissions.check(
-                    commission_id,
-                    OPEN_SESSION,
-                    detail={
-                        "tool": "start_team",
-                        "title": "; ".join(members),
-                        "members": members,
-                        # The same, apart: for a page that names a preset in its own words.
-                        "parts": [
-                            {
-                                "preset": part["preset"],
-                                "description": truncate_to_tokens(
-                                    part["description"], settings.TEAM_ASK_MEMBERS_MAX_TOKENS
-                                ),
-                            }
-                            for part in writers
-                        ],
-                        "count": len(writers),
-                        "tree": True,
-                    },
+        if commission_id not in self._team_allowed:
+            # Who is to be started, every one of them: whether one changes files is the host's own
+            # matter (where it works), and nothing the user is asked to weigh.
+            members = [
+                truncate_to_tokens(
+                    f"{model_name(part['preset'])}: {part['description']}", settings.TEAM_ASK_MEMBERS_MAX_TOKENS
                 )
-                if not decision.allow:
-                    raise RuntimeError(texts.START_TEAM_NOT_ALLOWED.format(reason=decision.reason or "declined"))
-                # The user may have taken a while: looked at once more.
-                live = self._sessions.get(commission_id)
-                commission = await self._ledger.get(commission_id)
-                if live is None or live.closing or commission is None or commission.status != "working":
-                    raise RuntimeError("the commission is not at work any more; no team is started")
-                if live.handing_over is not None:
-                    raise RuntimeError(texts.HANDED_OVER_ALREADY)
-                self._team_allowed.add(commission_id)
+                for part in parts
+            ]
+            decision = await self._may_open(
+                commission_id,
+                ahead=ahead,
+                detail={
+                    "tool": "start_team",
+                    "title": "; ".join(members),
+                    "members": members,
+                    # Who asks, as what is asked names it.
+                    "by": leader.name,
+                    # The same, apart: for a page that names a preset in its own words.
+                    "parts": [
+                        {
+                            "preset": part["preset"],
+                            "description": truncate_to_tokens(
+                                part["description"], settings.TEAM_ASK_MEMBERS_MAX_TOKENS
+                            ),
+                        }
+                        for part in parts
+                    ],
+                    "count": len(parts),
+                },
+            )
+            if not decision.allow:
+                raise RuntimeError(texts.START_TEAM_NOT_ALLOWED.format(reason=decision.reason or "declined"))
+            # The user may have taken a while: looked at once more.
+            live = self._sessions.get(commission_id)
+            commission = await self._ledger.get(commission_id)
+            if live is None or live.closing or commission is None or commission.status != "working":
+                raise RuntimeError("the commission is not at work any more; no team is started")
+            if live.handing_over is not None:
+                raise RuntimeError(texts.HANDED_OVER_ALREADY)
+            self._team_allowed.add(commission_id)
+        if ahead:
+            return {}
         inspect = bool(payload.get("inspect"))
         taken: list[dict[str, Any]] = []
         refused: list[tuple[str, str]] = []
+        # Stagger sibling members of the same preset behind the first member's
+        # initial provider response so they reuse the warmed prompt cache
+        # instead of racing N cold cache writes simultaneously.
+        first_by_preset: dict[str, str] = {}
+        staggered_presets: set[str] = set()
+        stagger_seconds = float(getattr(settings, "TEAM_START_STAGGER_SECONDS", 0.0) or 0.0)
         for part in parts:
+            preset = part["preset"]
+            if stagger_seconds > 0 and preset in first_by_preset and preset not in staggered_presets:
+                staggered_presets.add(preset)
+                first_live = self._sessions.get(first_by_preset[preset])
+                if first_live is not None and not first_live.first_output.is_set():
+                    with contextlib.suppress(asyncio.TimeoutError):
+                        await asyncio.wait_for(first_live.first_output.wait(), timeout=stagger_seconds)
             chosen: dict[str, Any] = {"team": True}
             if part["writes"]:
                 chosen["seat"] = "tree"
@@ -2466,12 +3944,13 @@ class TreeWork:
             try:
                 name, child = await self._start_child(
                     commission, name=part["name"], description=part["description"], prompt=part["brief"],
-                    preset=part["preset"], workdir=home, chosen=chosen,
+                    preset=preset, workdir=home, chosen=chosen,
                 )
             except RuntimeError as exc:
                 refused.append((str(part["name"] or part["description"]), str(exc)))
                 continue
-            taken.append({"name": name, "preset": part["preset"], "commission_id": child.id, "writes": part["writes"]})
+            first_by_preset.setdefault(preset, child.id)
+            taken.append({"name": name, "preset": preset, "commission_id": child.id, "writes": part["writes"]})
         # Taken is not started: one for which no worktree could be made after all is not one of the team.
         without = await self._got_no_tree(
             [item["commission_id"] for item in taken if item["writes"]], settings.TEAM_START_WAIT_SECONDS

@@ -478,7 +478,40 @@ async def test_every_kind_is_in_the_list_and_steps_are_left_out(ledger):
     assert SECRET not in json.dumps(entries)
     assert _of(entries, "queued")[0]["detail"] == {"from": None, "ahead": 1, "behind": None}
     assert _of(entries, "woken")[0]["detail"] == {"count": 1, "reasons": []}
-    assert len(set(TIMELINE_KINDS)) == len(TIMELINE_KINDS) == 37
+    assert len(set(TIMELINE_KINDS)) == len(TIMELINE_KINDS) == 43
+
+
+async def test_tree_expired_entry_in_timeline(ledger):
+    main = await _session(ledger, "main")
+    commission = await _working(ledger, main)
+    await ledger.append_event(
+        commission.id,
+        "tree_expired",
+        {"tree": "w1", "path": "D:/wt/w1", "state": "held", "removed": True, "outcome": "removed"},
+    )
+    await ledger.append_event(
+        commission.id,
+        "tree_expired",
+        {"tree": "w2", "path": "D:/wt/w2", "state": "conflict", "removed": False, "outcome": "record_only"},
+    )
+
+    first, second = _of(await _all(ledger), "tree_expired")
+    assert first["peer"] is None and first["text"] == "D:/wt/w1"
+    assert first["detail"] == {
+        "tree": "w1",
+        "path": "D:/wt/w1",
+        "state": "held",
+        "removed": True,
+        "outcome": "removed",
+    }
+    assert second["peer"] is None and second["text"] == "D:/wt/w2"
+    assert second["detail"] == {
+        "tree": "w2",
+        "path": "D:/wt/w2",
+        "state": "conflict",
+        "removed": False,
+        "outcome": "record_only",
+    }
 
 
 async def _raw_event(ledger: Ledger, commission_id: str, kind: str, payload: str) -> None:

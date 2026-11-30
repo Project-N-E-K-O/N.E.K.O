@@ -118,7 +118,7 @@ def test_every_defined_tool_has_a_handler_and_every_handler_a_definition(world: 
     built = BrowserTools(world.session())
     handled = {TOOL_PREFIX + name for name in built._handlers}
     assert handled == set(BROWSER_TOOL_NAMES)
-    assert len(BROWSER_TOOLS) == len(BROWSER_TOOL_NAMES) == len(set(BROWSER_TOOL_NAMES)) == 15
+    assert len(BROWSER_TOOLS) == len(BROWSER_TOOL_NAMES) == len(set(BROWSER_TOOL_NAMES)) == 17
     assert all(name.startswith(TOOL_PREFIX) for name in BROWSER_TOOL_NAMES)
     assert TOOL_PREFIX == "browser_"
 
@@ -944,8 +944,9 @@ async def test_a_browser_the_user_closed_is_opened_again_only_by_the_call_they_a
     sent = world.browser.mark()
 
     # However often it is called: nothing is started, nothing connected to, nothing sent.
-    assert await call(tools, "take_snapshot") == BuiltinOutcome(False, CLOSED_BY_USER)
-    assert await call(tools, "navigate_page", url=THANKS) == BuiltinOutcome(False, CLOSED_BY_USER)
+    reopen_refusal = BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen")
+    assert await call(tools, "take_snapshot") == reopen_refusal
+    assert await call(tools, "navigate_page", url=THANKS) == reopen_refusal
     assert len(world.launched) == 1 and len(world.connected) == 1 and world.browser.since(sent) == []
 
     outcome = await agreed_call(tools, "take_snapshot")
@@ -958,7 +959,7 @@ async def test_a_browser_the_user_closed_is_opened_again_only_by_the_call_they_a
     # Agreed to once, not for good: closed once more, it is asked about once more.
     world.browser.disconnect()
     assert tools.closed_by_user() is True
-    assert await call(tools, "take_snapshot") == BuiltinOutcome(False, CLOSED_BY_USER)
+    assert await call(tools, "take_snapshot") == reopen_refusal
 
 
 async def test_an_agreement_given_for_one_call_opens_the_browser_for_no_other(tools: BrowserTools, world: BrowserWorld) -> None:
@@ -968,9 +969,10 @@ async def test_an_agreement_given_for_one_call_opens_the_browser_for_no_other(to
     agreement = tools.reopen_agreed()
 
     # To every other call the browser is as closed as before, whoever asks and however often.
+    reopen_refusal = BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen")
     assert tools.closed_by_user() is True
-    assert await call(tools, "take_snapshot") == BuiltinOutcome(False, CLOSED_BY_USER)
-    assert await call(tools, "new_page", url=ORDER) == BuiltinOutcome(False, CLOSED_BY_USER)
+    assert await call(tools, "take_snapshot") == reopen_refusal
+    assert await call(tools, "new_page", url=ORDER) == reopen_refusal
     assert len(world.connected) == 1
 
     # And the call it was given for still has it.
@@ -992,7 +994,7 @@ async def test_an_agreement_stands_for_the_closing_it_was_given_for_and_not_for_
     late = await asyncio.wait_for(tools.call(TOOL_PREFIX + "take_snapshot", {}, reopen_agreement=second), 10.0)
 
     # What they agreed to was the closing of before: this one is asked about anew.
-    assert late == BuiltinOutcome(False, CLOSED_BY_USER) and len(world.connected) == 2
+    assert late == BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen") and len(world.connected) == 2
 
 
 async def test_an_agreement_that_is_not_needed_any_more_does_not_keep_a_call_from_the_open_browser(
@@ -1017,10 +1019,10 @@ async def test_an_agreement_is_used_once(tools: BrowserTools, world: BrowserWorl
 
     again = await asyncio.wait_for(tools.call(TOOL_PREFIX + "take_snapshot", {}, reopen_agreement=agreement), 10.0)
 
-    assert again == BuiltinOutcome(False, CLOSED_BY_USER) and len(world.connected) == 2
+    assert again == BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen") and len(world.connected) == 2
     # One that was never given opens nothing either.
     never = await asyncio.wait_for(tools.call(TOOL_PREFIX + "take_snapshot", {}, reopen_agreement=99), 10.0)
-    assert never == BuiltinOutcome(False, CLOSED_BY_USER)
+    assert never == BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen")
 
 
 async def test_an_agreement_whose_call_is_over_opens_nothing_any_more(tools: BrowserTools, world: BrowserWorld) -> None:
@@ -1033,7 +1035,7 @@ async def test_an_agreement_whose_call_is_over_opens_nothing_any_more(tools: Bro
     tools.reopen_agreement_over(stopped)
 
     late = await asyncio.wait_for(tools.call(TOOL_PREFIX + "take_snapshot", {}, reopen_agreement=stopped), 10.0)
-    assert late == BuiltinOutcome(False, CLOSED_BY_USER) and len(world.connected) == 1
+    assert late == BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen") and len(world.connected) == 1
     # The other call's agreement is its own, and not ended along with it.
     outcome = await asyncio.wait_for(tools.call(TOOL_PREFIX + "take_snapshot", {}, reopen_agreement=waiting), 10.0)
     assert outcome.success and len(world.connected) == 2
@@ -1049,7 +1051,7 @@ async def test_every_unused_agreement_ends_when_none_is_named(tools: BrowserTool
 
     for agreement in (first, second):
         outcome = await asyncio.wait_for(tools.call(TOOL_PREFIX + "take_snapshot", {}, reopen_agreement=agreement), 10.0)
-        assert outcome == BuiltinOutcome(False, CLOSED_BY_USER)
+        assert outcome == BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen")
 
 
 async def test_an_agreement_that_opened_the_browser_leaves_nothing_to_end(tools: BrowserTools, world: BrowserWorld) -> None:
@@ -1078,7 +1080,7 @@ async def test_a_call_that_was_let_open_the_browser_and_opened_none_leaves_it_cl
     tools.session.reopening_over()
 
     assert tools.closed_by_user() is True
-    assert await call(tools, "take_snapshot") == BuiltinOutcome(False, CLOSED_BY_USER)
+    assert await call(tools, "take_snapshot") == BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen")
 
 
 async def test_the_call_the_user_agreed_to_gives_a_browser_that_is_still_connected_to_its_window_back(
@@ -1100,7 +1102,7 @@ async def test_the_call_the_user_agreed_to_gives_a_browser_that_is_still_connect
     for page in list(world.browser.pages.values()):
         world.browser.remove_page(page)
     assert tools.closed_by_user() is True
-    assert await call(tools, "new_page", url=ORDER) == BuiltinOutcome(False, CLOSED_BY_USER)
+    assert await call(tools, "new_page", url=ORDER) == BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen")
 
 
 async def test_a_call_nobody_agreed_to_gives_such_a_browser_no_window(tools: BrowserTools, world: BrowserWorld) -> None:
@@ -1109,8 +1111,9 @@ async def test_a_call_nobody_agreed_to_gives_such_a_browser_no_window(tools: Bro
         world.browser.remove_page(page)
     sent = world.browser.mark()
 
-    assert await call(tools, "new_page", url=ORDER) == BuiltinOutcome(False, CLOSED_BY_USER)
-    assert await call(tools, "list_pages") == BuiltinOutcome(False, CLOSED_BY_USER)
+    reopen_refusal = BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen")
+    assert await call(tools, "new_page", url=ORDER) == reopen_refusal
+    assert await call(tools, "list_pages") == reopen_refusal
     # Nor does a start that is not part of a call that was agreed to.
     await tools.session.start()
 
@@ -1131,7 +1134,7 @@ async def test_the_window_that_could_not_be_given_back_leaves_the_browser_closed
     assert world.browser.pages == {} and tools.closed_by_user() is True
     # And what the call was let do ended with it: no later start takes it for the one that was agreed to.
     assert tools.session._reopening is False
-    assert await call(tools, "list_pages") == BuiltinOutcome(False, CLOSED_BY_USER)
+    assert await call(tools, "list_pages") == BuiltinOutcome(False, CLOSED_BY_USER, denied_reason="browser_reopen")
 
 
 async def test_what_the_agreed_call_was_let_do_is_over_even_when_it_is_stopped_while_it_lets_go(
@@ -1218,7 +1221,9 @@ async def test_that_the_user_closed_the_browser_is_kept_when_what_it_left_is_cle
     assert not tools.holds_a_browser()
 
     assert tools.closed_by_user() is True
-    assert await call(tools, "navigate_page", url=ORDER) == BuiltinOutcome(False, CLOSED_BY_USER)
+    assert await call(tools, "navigate_page", url=ORDER) == BuiltinOutcome(
+        False, CLOSED_BY_USER, denied_reason="browser_reopen"
+    )
     assert len(world.launched) == 1
     outcome = await agreed_call(tools, "navigate_page", url=ORDER)
     assert outcome.success and len(world.launched) == 2 and tools.closed_by_user() is False
@@ -1242,7 +1247,7 @@ async def test_a_call_during_which_the_browser_is_closed_says_what_the_next_one_
     if headless:
         assert outcome == BuiltinOutcome(False, "The browser was closed. Call the tool again to start it anew.")
     else:
-        assert outcome == BuiltinOutcome(False, CLOSED_BY_USER)
+        assert outcome == BuiltinOutcome(False, tools_module.CLOSED_DURING_CALL_BY_USER)
 
 
 # ---------------------------------------------------------------------------
@@ -1291,6 +1296,55 @@ async def test_the_tools_say_whether_stopping_the_tasks_leaves_the_browser_open(
     tools.no_longer_wanted()
     assert tools.shows_a_window() is False
     assert world.closed == []
+
+
+async def test_has_open_window_tracks_windowed_attach_and_headless_browsers_and_require_open_guards_start(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    assert tools.has_open_window() is False
+    # require_open refuses instead of launching a new browser when none is open.
+    refused = await tools.call("browser_list_pages", {}, require_open=True)
+    assert refused.success is False and refused.text == tools_module.NO_LONGER_OPEN
+    assert world.launched == [] and world.connected == []
+
+    # Owned windowed browser: open for reuse once started, stays open across released(), stops once unwanted.
+    await on_the_order_form(tools)
+    assert tools.has_open_window() is True
+    assert (await tools.call("browser_list_pages", {}, require_open=True)).success is True
+    await tools.released()
+    assert tools.has_open_window() is True
+    tools.no_longer_wanted()
+    assert tools.has_open_window() is False
+    refused_unwanted = await tools.call("browser_list_pages", {}, require_open=True)
+    assert refused_unwanted.success is False and refused_unwanted.text == tools_module.NO_LONGER_OPEN
+    await tools.aclose()
+
+    # Headless browser has no visible window, so it is never treated as open for reuse.
+    world.settings(headless=True)
+    await on_the_order_form(tools)
+    assert tools.session.connected and tools.shows_a_window() is False and tools.has_open_window() is False
+    await tools.aclose()
+
+    # Attached user browser has a visible window while connected even though shows_a_window() is False.
+    world.settings(mode="attach", headless=False)
+    assert (await call(tools, "list_pages")).success is True
+    assert tools.shows_a_window() is False and tools.has_open_window() is True
+    assert (await tools.call("browser_list_pages", {}, require_open=True)).success is True
+    await tools.aclose()
+    assert tools.has_open_window() is False
+    refused_detached = await tools.call("browser_list_pages", {}, require_open=True)
+    assert refused_detached.success is False and refused_detached.text == tools_module.NO_LONGER_OPEN
+
+    # Attached headless browser and attached browser with unknown visibility both fail closed (not open for reuse).
+    world.browser.headless = True
+    assert (await call(tools, "list_pages")).success is True
+    assert tools.session.connected and tools.has_open_window() is False
+    await tools.aclose()
+    world.browser.headless = False
+    world.browser.refuse("Browser.getVersion", "'Browser.getVersion' wasn't found", -32601)
+    assert (await call(tools, "list_pages")).success is True
+    assert tools.session.connected and tools.has_open_window() is False
+    await tools.aclose()
 
 
 async def test_a_browser_is_not_one_to_leave_open_from_the_moment_its_closing_is_asked_for(
@@ -1501,7 +1555,7 @@ async def test_killing_is_passed_on_to_the_session_without_waiting_for_a_call_un
     killed: list[int] = []
     monkeypatch.setattr(tools._session, "kill", lambda: killed.append(1))
     # A call holds the tools (a browser that does not answer): killing does not wait its turn.
-    async with tools._lock:
+    async with tools._owner_lock(None):
         tools.kill()
     assert killed == [1]
 
@@ -1585,3 +1639,486 @@ async def test_handles_on_a_page_with_a_dialog_open_are_let_go_once_the_dialog_w
     assert (await call(tools, "handle_dialog", action="accept")).success
 
     assert fake.objects == {} and len(fake.released_groups) == 1
+
+
+async def test_upload_file_and_drag_tools_work_and_validate_arguments(
+    tools: BrowserTools, world: BrowserWorld, tmp_path: Any
+) -> None:
+    sample = tmp_path / "photo.png"
+    sample.write_bytes(b"png")
+    world.browser.serve(
+        "http://shop.test/files",
+        lambda: Document(
+            "Files",
+            el("button", "Attachment", kind="file"),
+            el("button", "Item A", draggable=True),
+            el("region", "Drop zone"),
+        ),
+    )
+    opened = await call(tools, "navigate_page", url="http://shop.test/files")
+    assert opened.success
+    attach_uid = re.search(r'uid=(\S+) button "Attachment"', opened.text).group(1)
+    item_uid = re.search(r'uid=(\S+) button "Item A"', opened.text).group(1)
+    zone_uid = re.search(r'uid=(\S+) region "Drop zone"', opened.text).group(1)
+
+    uploaded = await call(tools, "upload_file", uid=attach_uid, filePath=str(sample))
+    assert uploaded.success and str(sample) in uploaded.text
+    assert world.browser.page("target-1").find("Attachment").files == [str(sample.resolve())]
+    assert (await call(tools, "upload_file", uid=attach_uid)).success is False
+
+    dragged = await call(tools, "drag", from_uid=item_uid, to_uid=zone_uid)
+    assert dragged.success and "Successfully dragged" in dragged.text
+    assert [ev["type"] for ev in world.browser.page("target-1").drag_events] == ["dragEnter", "dragOver", "drop"]
+    assert (await call(tools, "drag", from_uid=item_uid)).success is False
+
+
+async def test_two_owners_run_browser_tools_concurrently_on_isolated_tabs(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    # Team A starts navigating on tab 1.
+    first_a = await tools.call(TOOL_PREFIX + "navigate_page", {"url": ORDER}, owner="team-a")
+    assert first_a.success, first_a.text
+    assert len(world.browser.pages) == 1
+
+    # Hold team-a's next navigation while team-b navigates, snapshots, and clicks on its own tab.
+    gate = world.browser.hold("Page.navigate", url=TERMS)
+    task_a = asyncio.ensure_future(tools.call(TOOL_PREFIX + "navigate_page", {"url": TERMS}, owner="team-a"))
+    try:
+        await asyncio.wait_for(gate.reached.wait(), 5.0)
+        assert not task_a.done()
+        nav_b = await asyncio.wait_for(
+            tools.call(TOOL_PREFIX + "navigate_page", {"url": ORDER}, owner="team-b"), 5.0
+        )
+        assert nav_b.success, nav_b.text
+        assert len(world.browser.pages) == 2
+
+        # Each owner sees only its own tab in list_pages and cannot select or close the other's tab.
+        listed_b = await tools.call(TOOL_PREFIX + "list_pages", {}, owner="team-b")
+        assert "1:" not in listed_b.text and "2:" in listed_b.text
+        refused_select = await tools.call(TOOL_PREFIX + "select_page", {"pageId": 1}, owner="team-b")
+        assert not refused_select.success and "another task" in refused_select.text
+        refused_close = await tools.call(TOOL_PREFIX + "close_page", {"pageId": 1}, owner="team-b")
+        assert not refused_close.success and "another task" in refused_close.text
+
+        # Team B can click on its own page while Team A is still blocked in navigation.
+        gift_uid = re.search(r'uid=(\S+) checkbox "Gift wrap"', nav_b.text).group(1)
+        clicked_b = await tools.call(TOOL_PREFIX + "click", {"uid": gift_uid}, owner="team-b")
+        assert clicked_b.success, clicked_b.text
+        assert not task_a.done()
+    finally:
+        gate.release()
+        world.browser.gates.remove(gate)
+
+    done_a = await asyncio.wait_for(task_a, 5.0)
+    assert done_a.success, done_a.text
+    assert world.browser.page("target-1").url == TERMS
+    assert world.browser.page("target-2").url == ORDER
+    assert world.browser.page("target-2").find("Gift wrap").checked is True
+
+    # Releasing team-a forgets only team-a's snapshots; team-b keeps working on its tab.
+    await tools.released(owner="team-a")
+    snap_b = await tools.call(TOOL_PREFIX + "take_snapshot", {}, owner="team-b")
+    assert snap_b.success and 'checkbox "Gift wrap"' in snap_b.text
+    stale_a = await tools.call(TOOL_PREFIX + "click", {"uid": "1_1"}, owner="team-a")
+    assert not stale_a.success and "No snapshot found" in stale_a.text
+
+
+async def test_second_owner_fails_cleanly_when_new_tab_cannot_be_created(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    assert (await tools.call(TOOL_PREFIX + "navigate_page", {"url": ORDER}, owner="team-a")).success
+    world.browser.refuse("Target.createTarget", "cannot open another tab")
+    outcome = await tools.call(TOOL_PREFIX + "navigate_page", {"url": TERMS}, owner="team-b")
+    assert not outcome.success and "cannot open additional tabs" in outcome.text
+
+
+async def test_attach_mode_select_page_keeps_user_tab_selected_across_actions_and_protects_from_close(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    world.settings(mode="attach")
+    world.browser.page("target-1").url = ORDER
+    world.browser._load(world.browser.page("target-1"), ORDER)
+
+    # In attach mode, team-a starts with its own new tab; user's existing tab is page 1 (own=False).
+    started = await tools.call(TOOL_PREFIX + "navigate_page", {"url": TERMS}, owner="team-a")
+    assert started.success, started.text
+    assert len(world.browser.pages) == 2
+
+    # Explicitly selecting the user's tab (page 1) claims it for team-a without changing page.own.
+    selected = await tools.call(TOOL_PREFIX + "select_page", {"pageId": 1}, owner="team-a")
+    assert selected.success and 'checkbox "Gift wrap"' in selected.text
+    gift_uid = re.search(r'uid=(\S+) checkbox "Gift wrap"', selected.text).group(1)
+
+    # Subsequent actions stay on the user's tab instead of jumping back to team-a's dedicated tab.
+    clicked = await tools.call(TOOL_PREFIX + "click", {"uid": gift_uid}, owner="team-a")
+    assert clicked.success, clicked.text
+    assert world.browser.page("target-1").find("Gift wrap").checked is True
+
+    # Another team cannot steal the claimed user tab while team-a holds it.
+    stolen = await tools.call(TOOL_PREFIX + "select_page", {"pageId": 1}, owner="team-b")
+    assert not stolen.success and "another task" in stolen.text
+
+    # User's tab still cannot be closed because page.own remains False.
+    closing = await tools.call(TOOL_PREFIX + "close_page", {"pageId": 1}, owner="team-a")
+    assert not closing.success and "not one opened for this work" in closing.text
+
+
+async def test_upload_file_interrupted_by_dialog_or_tab_close_reports_failure(
+    tools: BrowserTools, world: BrowserWorld, tmp_path: Path
+) -> None:
+    sample = tmp_path / "doc.txt"
+    sample.write_text("payload", encoding="utf-8")
+    world.browser.serve(
+        "https://shop.example/upload-interrupt",
+        lambda: Document(
+            "Upload Interrupt",
+            el("button", "Confirm upload", on_click=lambda b, p: b.open_dialog(p, "confirm", "Allow upload?")),
+            el("button", "Close tab", on_click=lambda b, p: b.remove_page(p)),
+        ),
+    )
+    opened = await call(tools, "navigate_page", url="https://shop.example/upload-interrupt")
+    assert opened.success
+    confirm_uid = re.search(r'uid=(\S+) button "Confirm upload"', opened.text).group(1)
+
+    res_dialog = await call(tools, "upload_file", uid=confirm_uid, filePath=str(sample))
+    assert not res_dialog.success
+    assert "no file was uploaded" in res_dialog.text
+    assert "Allow upload?" in res_dialog.text
+
+    handled = await call(tools, "handle_dialog", action="dismiss")
+    assert handled.success
+    snap = await call(tools, "take_snapshot")
+    close_uid = re.search(r'uid=(\S+) button "Close tab"', snap.text).group(1)
+    res_closed = await call(tools, "upload_file", uid=close_uid, filePath=str(sample))
+    assert not res_closed.success
+    assert "no file was uploaded" in res_closed.text
+
+
+async def test_drag_interrupted_by_dialog_reports_failure(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    world.browser.serve(
+        "https://shop.example/drag-interrupt",
+        lambda: Document(
+            "Drag Interrupt",
+            el("button", "Card", on_hover=lambda b, p: b.open_dialog(p, "confirm", "Pause drag?")),
+            el("region", "Drop zone"),
+        ),
+    )
+    opened = await call(tools, "navigate_page", url="https://shop.example/drag-interrupt")
+    assert opened.success
+    card_uid = re.search(r'uid=(\S+) button "Card"', opened.text).group(1)
+    zone_uid = re.search(r'uid=(\S+) region "Drop zone"', opened.text).group(1)
+
+    dragged = await call(tools, "drag", from_uid=card_uid, to_uid=zone_uid)
+    assert not dragged.success
+    assert "drag could complete" in dragged.text
+    assert "Pause drag?" in dragged.text
+
+
+async def test_first_new_page_for_owner_does_not_leave_extra_blank_tab(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    assert (await tools.call(TOOL_PREFIX + "navigate_page", {"url": ORDER}, owner="team-a")).success
+    assert len(world.browser.pages) == 1
+    opened = await tools.call(TOOL_PREFIX + "new_page", {"url": TERMS}, owner="team-b")
+    assert opened.success and 'heading "Terms of sale"' in opened.text
+    # Only team-a's tab and team-b's target tab exist (no stray about:blank tab created for team-b).
+    assert len(world.browser.pages) == 2
+
+
+async def test_named_release_clears_unowned_snapshots_without_touching_other_active_owners(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    # Unowned call takes a snapshot on page 1 (page.owner is None).
+    unowned = await call(tools, "navigate_page", url=ORDER)
+    assert unowned.success
+    gift_uid = re.search(r'uid=(\S+) checkbox "Gift wrap"', unowned.text).group(1)
+    # Named owner team-b opens its own tab and holds its own snapshot.
+    nav_b = await tools.call(TOOL_PREFIX + "new_page", {"url": ORDER}, owner="team-b")
+    assert nav_b.success
+    gift_uid_b = re.search(r'uid=(\S+) checkbox "Gift wrap"', nav_b.text).group(1)
+
+    # Releasing another owner clears stale unowned snapshots while leaving team-b intact.
+    await tools.released(owner="commission-1")
+    stale = await call(tools, "click", uid=gift_uid)
+    assert not stale.success and "No snapshot found" in stale.text
+    still_b = await tools.call(TOOL_PREFIX + "click", {"uid": gift_uid_b}, owner="team-b")
+    assert still_b.success, still_b.text
+
+    # Global release (owner=None) clears named owners and their snapshots too.
+    page_b = tools.session.current("team-b")
+    assert page_b is not None and page_b.snapshot is not None
+    await tools.released(owner=None)
+    assert page_b.snapshot is None and page_b.snapshot_owner is None and page_b.owner is None
+    assert all(page.owner is None for page in tools.session.pages())
+    stale_b = await tools.call(TOOL_PREFIX + "click", {"uid": gift_uid_b}, owner="team-b")
+    assert not stale_b.success and "No snapshot found" in stale_b.text
+
+
+async def test_named_release_preserves_unowned_snapshot_while_unowned_call_is_in_flight(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    assert (await call(tools, "navigate_page", url=ORDER)).success
+    assert (await tools.call(TOOL_PREFIX + "new_page", {"url": TERMS}, owner="team-a")).success
+
+    gate = world.browser.hold("Input.dispatchMouseEvent", type="mouseReleased")
+    clicking = asyncio.ensure_future(call(tools, "click", uid=uid_of("Gift wrap")))
+    try:
+        await asyncio.wait_for(gate.reached.wait(), 5.0)
+        await tools.released(owner="team-a")
+        assert tools.session.current(None) is not None
+        assert tools.session.current(None).snapshot is not None
+    finally:
+        gate.release()
+        world.browser.gates.remove(gate)
+    done = await asyncio.wait_for(clicking, 5.0)
+    assert done.success, done.text
+
+
+async def test_named_release_does_not_clear_unowned_tab_snapshotted_by_another_named_owner(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    assert (await tools.call(TOOL_PREFIX + "navigate_page", {"url": ORDER}, owner="team-a")).success
+    # Simulate an unowned tab (page.owner is None) whose latest snapshot was taken by team-b
+    # (for instance via fallback when opening a new tab is unavailable).
+    unowned_fake = world.browser.add_page(ORDER, "Order form")
+    world.browser._load(unowned_fake, ORDER)
+    page_b = tools.session._pages[unowned_fake.target_id]
+    assert page_b.owner is None
+    await tools.session.take_snapshot(page_b, owner="team-b")
+    assert page_b.snapshot is not None and page_b.snapshot_owner == "team-b"
+
+    # Releasing team-a leaves team-b's unowned-tab snapshot intact.
+    await tools.released(owner="team-a")
+    assert page_b.snapshot is not None and page_b.snapshot_owner == "team-b"
+
+    # Releasing team-b clears the unowned-tab snapshot it took.
+    await tools.released(owner="team-b")
+    assert page_b.snapshot is None and page_b.snapshot_owner is None
+
+
+async def test_drag_opening_dialog_on_drop_or_mouse_release_reports_success_with_dialog(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    world.browser.serve(
+        "https://shop.example/drag-drop-dialog",
+        lambda: Document(
+            "Drag Drop Dialog",
+            el("button", "Html5 card", draggable=True),
+            el(
+                "region",
+                "Html5 zone",
+                on_drop=lambda b, p: b.open_dialog(p, "confirm", "Confirm HTML5 drop?"),
+            ),
+            el("button", "Pointer card"),
+            el(
+                "region",
+                "Pointer zone",
+                on_mouse_up=lambda b, p: b.open_dialog(p, "confirm", "Confirm pointer drop?"),
+            ),
+        ),
+    )
+    opened = await call(tools, "navigate_page", url="https://shop.example/drag-drop-dialog")
+    assert opened.success, opened.text
+    html5_card = re.search(r'uid=(\S+) button "Html5 card"', opened.text).group(1)
+    html5_zone = re.search(r'uid=(\S+) region "Html5 zone"', opened.text).group(1)
+    ptr_card = re.search(r'uid=(\S+) button "Pointer card"', opened.text).group(1)
+    ptr_zone = re.search(r'uid=(\S+) region "Pointer zone"', opened.text).group(1)
+
+    res_html5 = await call(tools, "drag", from_uid=html5_card, to_uid=html5_zone)
+    assert res_html5.success, res_html5.text
+    assert "Successfully dragged an element" in res_html5.text
+    assert "Confirm HTML5 drop?" in res_html5.text
+    assert (await call(tools, "handle_dialog", action="accept")).success
+
+    res_ptr = await call(tools, "drag", from_uid=ptr_card, to_uid=ptr_zone)
+    assert res_ptr.success, res_ptr.text
+    assert "Successfully dragged an element" in res_ptr.text
+    assert "Confirm pointer drop?" in res_ptr.text
+
+
+async def test_list_pages_does_not_allocate_a_blank_tab_for_new_owner(
+    tools: BrowserTools, world: BrowserWorld
+) -> None:
+    assert (await tools.call(TOOL_PREFIX + "navigate_page", {"url": ORDER}, owner="team-a")).success
+    assert len(world.browser.pages) == 1
+    listed = await tools.call(TOOL_PREFIX + "list_pages", {}, owner="team-b")
+    assert listed.success, listed.text
+    assert len(world.browser.pages) == 1
+    assert "1:" not in listed.text
+
+
+async def test_headless_browser_tools_use_headless_prefix_idle_timeout_and_cold_restart(
+    world: BrowserWorld,
+) -> None:
+    world.settings(mode="attach", headless=False)
+    closed_calls: list[bool] = []
+    orig_close = world.session
+
+    session = orig_close(headless_only=True, tool_prefix="headless_")
+    headless_tools = BrowserTools(session, tool_prefix="headless_", idle_close_seconds=0.05)
+    try:
+        res = await asyncio.wait_for(
+            headless_tools.call("headless_navigate_page", {"url": ORDER}), 10.0
+        )
+        assert res.success, res.text
+        assert world.launched and world.launched[-1][2] is True
+        # Stale-uid guidance cites headless_take_snapshot rather than browser_take_snapshot.
+        stale = await asyncio.wait_for(
+            headless_tools.call("headless_click", {"uid": "1_999"}), 10.0
+        )
+        assert stale.success is False
+        assert "headless_take_snapshot" in stale.text and "browser_take_snapshot" not in stale.text
+
+        # Wait past idle timeout so idle timer closes and frees the headless browser.
+        deadline = asyncio.get_running_loop().time() + 5.0
+        while session.holds_a_browser:
+            if asyncio.get_running_loop().time() > deadline:
+                raise AssertionError("headless browser did not auto-close when idle")
+            await asyncio.sleep(0.02)
+        closed_calls.append(True)
+        assert closed_calls == [True] and session.connected is False
+
+        # Next call transparently cold-starts a fresh headless browser.
+        restarted = await asyncio.wait_for(
+            headless_tools.call("headless_navigate_page", {"url": TERMS}), 10.0
+        )
+        assert restarted.success, restarted.text
+        assert len(world.launched) >= 2
+    finally:
+        await headless_tools.aclose()
+
+
+async def test_mid_handler_cdp_closed_returns_unmarked_failure_distinct_from_precheck(
+    world: BrowserWorld, monkeypatch: Any
+) -> None:
+    session = world.session()
+    tools = BrowserTools(session)
+    try:
+        await on_the_order_form(tools)
+
+        async def _disconnect(*_a: Any, **_kw: Any) -> Any:
+            world.browser.disconnect()
+            raise CdpClosed("gone")
+
+        monkeypatch.setattr(session, "click", _disconnect)
+        mid_fail = await call(tools, "click", uid="1_9")
+        assert mid_fail.success is False
+        assert mid_fail.denied_reason is None
+        assert mid_fail.text == tools_module.CLOSED_DURING_CALL_BY_USER
+        assert "Nothing was done" not in mid_fail.text
+    finally:
+        await tools.aclose()
+
+
+async def test_idle_close_timeout_does_not_cancel_itself_and_falls_back_to_kill(
+    world: BrowserWorld, monkeypatch: Any
+) -> None:
+    import config.nekopower_settings as settings
+
+    monkeypatch.setattr(settings, "BROWSER_CLOSE_AT_END_ALL_SECONDS", 0.03)
+    session = world.session(headless_only=True, tool_prefix="headless_")
+    headless_tools = BrowserTools(session, tool_prefix="headless_", idle_close_seconds=0.02)
+    killed: list[bool] = []
+    close_started = asyncio.Event()
+
+    async def _slow_session_close() -> None:
+        close_started.set()
+        await asyncio.sleep(5.0)
+
+    def _kill_session() -> None:
+        killed.append(True)
+        world.browser.disconnect()
+
+    try:
+        res = await asyncio.wait_for(
+            headless_tools.call("headless_navigate_page", {"url": ORDER}), 10.0
+        )
+        assert res.success, res.text
+        monkeypatch.setattr(session, "close", _slow_session_close)
+        monkeypatch.setattr(session, "kill", _kill_session)
+
+        await asyncio.wait_for(close_started.wait(), 5.0)
+        idle_task = headless_tools._idle_close_task
+        assert idle_task is not None
+        await asyncio.wait_for(asyncio.shield(idle_task), 5.0)
+
+        assert not idle_task.cancelled()
+        assert killed == [True]
+    finally:
+        await asyncio.wait_for(asyncio.to_thread(_kill_session), 5.0)
+
+
+async def test_released_rearms_idle_timer_after_closing_scope_exits(
+    world: BrowserWorld,
+) -> None:
+    session = world.session(headless_only=True, tool_prefix="headless_")
+    headless_tools = BrowserTools(session, tool_prefix="headless_", idle_close_seconds=60.0)
+    try:
+        res = await asyncio.wait_for(
+            headless_tools.call("headless_navigate_page", {"url": ORDER}), 10.0
+        )
+        assert res.success, res.text
+        # Simulate external cancellation/clearing of timer before global release(owner=None).
+        headless_tools._cancel_idle_timer(cancel_task=False)
+        assert headless_tools._idle_timer is None
+
+        await headless_tools.released(owner=None)
+        assert headless_tools._idle_timer is not None
+    finally:
+        await headless_tools.aclose()
+
+
+async def test_new_call_waits_for_idle_fallback_kill_and_does_not_cancel_cleanup(
+    world: BrowserWorld, monkeypatch: Any
+) -> None:
+    import threading
+    import config.nekopower_settings as settings
+
+    monkeypatch.setattr(settings, "BROWSER_CLOSE_AT_END_ALL_SECONDS", 0.02)
+    session = world.session(headless_only=True, tool_prefix="headless_")
+    headless_tools = BrowserTools(session, tool_prefix="headless_", idle_close_seconds=0.02)
+    kill_started = threading.Event()
+    release_kill = threading.Event()
+    kills: list[bool] = []
+
+    async def _slow_session_close() -> None:
+        await asyncio.sleep(5.0)
+
+    def _blocking_kill() -> None:
+        kill_started.set()
+        release_kill.wait(10.0)
+        kills.append(True)
+        world.browser.disconnect()
+
+    try:
+        first = await asyncio.wait_for(
+            headless_tools.call("headless_navigate_page", {"url": ORDER}), 10.0
+        )
+        assert first.success, first.text
+        with monkeypatch.context() as session_patch:
+            session_patch.setattr(session, "close", _slow_session_close)
+            session_patch.setattr(session, "kill", _blocking_kill)
+
+            await asyncio.wait_for(asyncio.to_thread(kill_started.wait, 5.0), 6.0)
+            idle_task = headless_tools._idle_close_task
+            assert idle_task is not None
+
+            # A new call arriving mid-kill must wait for _closing to clear and never cancel cleanup.
+            next_call = asyncio.ensure_future(
+                headless_tools.call("headless_navigate_page", {"url": TERMS})
+            )
+            await asyncio.sleep(0.05)
+            assert not next_call.done()
+            assert not idle_task.done() and not idle_task.cancelled()
+
+        release_kill.set()
+        await asyncio.wait_for(asyncio.shield(idle_task), 5.0)
+        outcome = await asyncio.wait_for(next_call, 10.0)
+        assert outcome.success, outcome.text
+        assert kills == [True]
+    finally:
+        release_kill.set()
+        await headless_tools.aclose()
+

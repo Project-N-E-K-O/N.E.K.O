@@ -156,7 +156,7 @@ def setup_editor(page: Page):
         window.saved = null;
         fetch = async (url, options) => {
             if (String(url).endsWith('/models')) return {ok: true, json: async () => ({success: true,
-                models: [{name: '花火3.0'}, {name: 'other'}]})};
+                models: [{name: '花火3.0', url: '/static/mmd/花火3.0.pmx'}, {name: 'other'}]})};
             if (options?.method === 'POST') {
                 saved = JSON.parse(options.body);
                 return {ok: true, json: async () => ({success: true})};
@@ -174,6 +174,7 @@ def test_editor_retains_legacy_defaults_custom_names_and_explicit_empty(page: Pa
     page.evaluate("MMDEmotionManager.saveEmotionMapping()")
     saved = page.evaluate("saved")
     assert saved["model"] == "花火3.0"
+    assert saved["model_url"] == "/static/mmd/花火3.0.pmx"
     assert saved["mapping"]["happy"] == ["瞳小"]
     assert saved["mapping"]["fear"] == []
     assert "悲しい" in saved["mapping"]["sad"]

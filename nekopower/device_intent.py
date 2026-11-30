@@ -24,7 +24,12 @@ import re
 import unicodedata
 from collections.abc import Iterator
 
-from config.nekopower_settings import BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_KEYBOARD_MOUSE, BUILTIN_GROUPS
+from config.nekopower_settings import (
+    BUILTIN_GROUP_BROWSER,
+    BUILTIN_GROUP_HEADLESS_BROWSER,
+    BUILTIN_GROUP_KEYBOARD_MOUSE,
+    BUILTIN_GROUPS,
+)
 
 # Protect URLs before splitting on punctuation, including those inside a quoted
 # navigation target. Other quoted instructions are examples or button labels.
@@ -53,9 +58,21 @@ _NON_ACTION = re.compile(
     r"how (?:to|do|can|would)|write (?:a |an |the )?(?:script|guide|test|code|instructions))\b|"
     r"하지\s*마|하지\s*않|ないで|しない|方法|\b(?:no|não|не)\s+"
 )
+_VISIBLE_BROWSER_CUE = re.compile(
+    r"(?:浏览器|瀏覽器|\b(?:browser|chrome|edge(?!\s+cases?\b)|firefox)\b)(?!\s*(?a:apis?\b))"
+)
 _EXPLICIT_WEB = re.compile(
-    r"(?:浏览器|瀏覽器|\b(?:browser|chrome|edge(?!\s+cases?\b)|firefox)\b)(?!\s*(?a:apis?\b))|https?://|"
+    r"(?:浏览器|瀏覽器|\b(?:browser|chrome|edge(?!\s+cases?\b)|firefox|headless)\b)(?!\s*(?a:apis?\b))|https?://|"
     + _DOMAIN
+)
+_HEADLESS_ACTION = re.compile(
+    r"\bsilent(?:ly)?\s+(?:open|check|inspect|browse|screenshot)\b|静默(?:检查|访问|浏览|打开|截图)|"
+    r"靜默(?:檢查|訪問|瀏覽|打開|截圖)"
+)
+_HEADLESS_WEB = re.compile(
+    r"无头|無頭|无窗口|無窗|静默(?:打开|打開|检查|檢查|访问|訪問|浏览|瀏覽|截图|截圖|浏览器|瀏覽器)|"
+    r"靜默(?:打開|檢查|訪問|瀏覽|截圖|瀏覽器)|后台浏览器|後台瀏覽器|"
+    r"\bheadless\b|\bsilent(?:ly)?\s+(?:browser|open|check|inspect|browse|screenshot)|\bbackground\s+browser\b"
 )
 _WEB_DESTINATION = re.compile(r"网页|網頁|网站|網站|网址|網址|\b(?:web\s?page|website|site|urls?)\b")
 _WEB_OBJECT = re.compile(_WEB_DESTINATION.pattern + r"|页面|頁面|链接|連結|鏈接|标签页|分頁|\b(?:page|link|tabs?)\b")
@@ -154,7 +171,11 @@ def select_device_groups(text: str, *, browser_context: bool = False) -> tuple[s
 
 
 def classify_device_intent(
-    text: str, *, browser_context: bool | None = False, inherit_target: bool = True,
+    text: str,
+    *,
+    browser_context: bool | None = False,
+    browser_track: str | None = None,
+    inherit_target: bool = True,
 ) -> tuple[tuple[str, ...], bool | None]:
     """Return device groups and the click target for the next instruction.
 
@@ -163,7 +184,27 @@ def classify_device_intent(
     surface still locates an unqualified click.
     A switch away from the browser can change the target without needing a tool.
     """
+    selected, next_browser_context, _ = classify_device_intent_with_track(
+        text,
+        browser_context=browser_context,
+        browser_track=browser_track,
+        inherit_target=inherit_target,
+    )
+    return selected, next_browser_context
+
+
+def classify_device_intent_with_track(
+    text: str,
+    *,
+    browser_context: bool | None = False,
+    browser_track: str | None = None,
+    inherit_target: bool = True,
+) -> tuple[tuple[str, ...], bool | None, str | None]:
+    """Return device groups, click target, and active browser track for the next instruction."""
+    browser_tracks = (BUILTIN_GROUP_BROWSER, BUILTIN_GROUP_HEADLESS_BROWSER)
     next_browser_context = browser_context if inherit_target else None
+    preferred_track = browser_track if (browser_track in browser_tracks and browser_context is not False) else None
+    next_track = preferred_track if (inherit_target and browser_context is not False) else None
     text = unicodedata.normalize("NFKC", text).casefold()
     text = _URL.sub("https:// ", text)
     text = _QUOTED.sub(lambda m: "https:// " if m[0][1:-1].strip() == "https://" else " ", text)
@@ -207,13 +248,21 @@ def classify_device_intent(
         if destination:
             code_text = clause[:switch.end()] + clause[switch.end() + len(target):]
         code = without_files != clause or bool(_CODE_CONTEXT.search(code_text))
-        explicit_web = bool(_EXPLICIT_WEB.search(surface))
+        headless_cue = bool(_HEADLESS_WEB.search(surface))
+        visible_browser_cue = not headless_cue and bool(_VISIBLE_BROWSER_CUE.search(surface))
+        explicit_web = bool(_EXPLICIT_WEB.search(surface)) or headless_cue
         web_object = bool(_WEB_OBJECT.search(control_surface) or _WEB_DESTINATION.search(surface))
         file_object = bool(_FILE_OBJECT.search(clause))
         web_target = explicit_web or (web_object and not code and not file_object)
         screenshot = bool(_SCREENSHOT_ACTION.search(clause))
         click = bool(_CLICK.search(without_files))
-        web_action = switch or _WEB_ACTION.search(without_files) or (not code and _WEB_USE.search(without_files))
+        headless_action = not code and bool(_HEADLESS_ACTION.search(surface))
+        web_action = (
+            switch
+            or _WEB_ACTION.search(without_files)
+            or headless_action
+            or (not code and _WEB_USE.search(without_files))
+        )
         browser = bool(web_target and (screenshot or click or web_action)) or bool(
             _OTHER_WEB.search(clause)
         )
@@ -221,6 +270,8 @@ def classify_device_intent(
         switches_away = switch and not web_target and not code and (desktop_target or destination)
         if switches_away:
             next_browser_context = False
+            next_track = None
+            preferred_track = None
             if _JOINED_TYPING.search(clause[switch.end():]):
                 desktop_action = True
         if not (explicit_web or web_object or code) and (opened := _OPEN_FOLDER.match(clause)) and not _UPLOAD.search(clause):
@@ -235,12 +286,31 @@ def classify_device_intent(
         # click lands. Clicking a file itself is handled in its own clause.
         if desktop_target or desktop_action or (not web_target and screenshot) or switches_away:
             web_context = False
-        web_context = web_context or explicit_web or browser
+            preferred_track = None
+        if browser or not code:
+            if headless_cue:
+                preferred_track = BUILTIN_GROUP_HEADLESS_BROWSER
+            elif visible_browser_cue:
+                preferred_track = BUILTIN_GROUP_BROWSER
+            web_context = web_context or explicit_web or browser
         if click and web_context and not desktop_target and not file_object and not code:
             browser = True
         if browser:
-            groups.add(BUILTIN_GROUP_BROWSER)
+            clause_track = (
+                BUILTIN_GROUP_HEADLESS_BROWSER
+                if headless_cue
+                else (
+                    BUILTIN_GROUP_BROWSER
+                    if visible_browser_cue
+                    else (preferred_track or BUILTIN_GROUP_BROWSER)
+                )
+            )
+            groups.add(clause_track)
+            preferred_track = clause_track
+            next_track = clause_track
             next_browser_context = True
+        elif (headless_cue or visible_browser_cue) and not code:
+            next_track = preferred_track
         # An ambiguous web object can fall back to discovery. Do not turn a
         # page click or screenshot into input or capture on the real desktop.
         desktop_fallback = desktop_target or not (browser or web_object)
@@ -248,6 +318,8 @@ def classify_device_intent(
         if desktop_action or (screenshot and desktop_fallback) or desktop_click:
             groups.add(BUILTIN_GROUP_KEYBOARD_MOUSE)
             next_browser_context = False
+            next_track = None
+            preferred_track = None
             web_context = False
     selected = tuple(group for group in BUILTIN_GROUPS if group in groups)
-    return selected, next_browser_context
+    return selected, next_browser_context, next_track

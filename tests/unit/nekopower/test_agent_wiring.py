@@ -273,13 +273,19 @@ class _EnablerWorld:
         # and what runs while it awaits after the task is made.
         self.start_plugins: Any = None
         self.after_start: Any = None
+        # What each request handed the route to call as it writes the switch (``_on_written``).
+        self.on_written: list[Any] = []
         flags = {"user_plugin_enabled": False, "computer_use_enabled": False, "browser_use_enabled": False}
         monkeypatch.setattr(wiring.shared.Modules, "agent_flags", flags)
         monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", None)
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_switch_offs", 0)
 
         async def set_agent_flags(payload: dict[str, Any]) -> dict[str, Any]:
             hand_over = payload.get("_on_plugin_task")
-            self.requests.append({key: value for key, value in payload.items() if key != "_on_plugin_task"})
+            self.requests.append(
+                {key: value for key, value in payload.items() if key not in ("_on_plugin_task", "_on_written")}
+            )
+            self.on_written.append(payload.get("_on_written"))
             for key in ("browser_use_enabled", "computer_use_enabled", "user_plugin_enabled"):
                 if key in payload:
                     flags[key] = bool(payload[key])
@@ -415,6 +421,99 @@ async def test_a_chain_of_starts_each_ended_by_a_newer_one_is_followed_to_the_la
 
     assert await world.enabler.enable("plugins") == (True, "")
     assert world.refreshed == [1]
+
+
+async def test_a_start_that_came_up_is_followed_to_the_newer_one_that_took_over_as_it_finished(wiring, monkeypatch):
+    # The start comes up, and while it tells the pages (an await of its own) the user switches the plugins
+    # off and on: the newer start is the one that decides, within the same time.
+    world = _EnablerWorld(wiring, monkeypatch)
+    flags = wiring.shared.Modules.agent_flags
+
+    async def newer() -> tuple[bool, str]:
+        await asyncio.sleep(0.02)
+        flags["user_plugin_enabled"] = False
+        return False, "no plugins are installed or enabled"
+
+    async def came_up() -> tuple[bool, str]:
+        await asyncio.sleep(0.01)
+        # Off (counted as the real ``_put_switch_off`` counts it) and on again.
+        wiring.shared.Modules.user_plugin_switch_offs += 1
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", asyncio.ensure_future(newer()))
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(came_up())
+
+    assert await world.enabler.enable("plugins") == (False, "no plugins are installed or enabled")
+    assert world.refreshed == []
+
+
+async def test_a_start_that_came_up_is_not_followed_to_a_newer_one_made_with_the_switch_on_all_along(
+    wiring, monkeypatch
+):
+    # The user's switch sent on again while it was on (no off in between): the start that came up stands,
+    # not the newer one, which would only have the rest of the time to come up in.
+    world = _EnablerWorld(wiring, monkeypatch)
+    flags = wiring.shared.Modules.agent_flags
+    never = asyncio.Event()
+    newer_tasks: list[Any] = []
+
+    async def newer() -> tuple[bool, str]:
+        await never.wait()
+        return True, ""
+
+    async def came_up() -> tuple[bool, str]:
+        await asyncio.sleep(0.01)
+        flags["user_plugin_enabled"] = True
+        newer_tasks.append(asyncio.ensure_future(newer()))
+        monkeypatch.setattr(wiring.shared.Modules, "user_plugin_enable_task", newer_tasks[-1])
+        return True, ""
+
+    async def switch_written() -> None:
+        flags["user_plugin_enabled"] = True
+
+    world.start_plugins = lambda: asyncio.ensure_future(came_up())
+    world.after_start = switch_written
+    try:
+        assert await world.enabler.enable("plugins") == (True, "")
+    finally:
+        for task in newer_tasks:
+            task.cancel()
+        await asyncio.gather(*newer_tasks, return_exceptions=True)
+
+    assert world.refreshed == [1] and newer_tasks
+
+
+async def test_plugins_switched_off_after_they_came_up_are_told_as_switched_off_meanwhile(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+    flags = wiring.shared.Modules.agent_flags
+
+    async def came_up_then_off() -> tuple[bool, str]:
+        flags["user_plugin_enabled"] = False
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(came_up_then_off())
+
+    assert await world.enabler.enable("plugins") == (False, "the plugins were switched off meanwhile")
+    assert world.refreshed == []
+
+
+async def test_the_enabler_hands_on_written_to_the_route_with_what_the_answer_stands_on(wiring, monkeypatch):
+    world = _EnablerWorld(wiring, monkeypatch)
+
+    async def starting() -> tuple[bool, str]:
+        return True, ""
+
+    world.start_plugins = lambda: asyncio.ensure_future(starting())
+
+    def written() -> None:
+        pass
+
+    assert await world.enabler.enable("browser", still_valid=lambda: True, on_written=written) == (True, "")
+    assert await world.enabler.enable("plugins", still_valid=lambda: True, on_written=written) == (True, "")
+    # Without what the answer stands on nothing is conditional, and nothing is handed on.
+    assert await world.enabler.enable("keyboard_mouse", on_written=written) == (True, "")
+
+    assert world.on_written == [written, written, None]
 
 
 async def test_the_enabler_turns_the_plugins_on_and_tells_the_host_once_they_are_up(wiring, monkeypatch):
@@ -1874,12 +1973,21 @@ def builtins(monkeypatch: Any) -> Any:
     monkeypatch.setattr(
         _shared.Modules,
         "agent_flags",
-        {"computer_use_enabled": True, "browser_use_enabled": True, "user_plugin_enabled": True},
+        {
+            "computer_use_enabled": True,
+            "browser_use_enabled": True,
+            "headless_browser_enabled": True,
+            "user_plugin_enabled": True,
+        },
     )
     monkeypatch.setattr(
         _shared.Modules,
         "capability_cache",
-        {"computer_use": {"ready": True, "reason": ""}, "browser_use": {"ready": True, "reason": ""}},
+        {
+            "computer_use": {"ready": True, "reason": ""},
+            "browser_use": {"ready": True, "reason": ""},
+            "headless_browser": {"ready": True, "reason": ""},
+        },
     )
     monkeypatch.setattr(_shared.Modules, "agent_bridge", bridge)
     monkeypatch.setattr(_shared.Modules, "_background_tasks", set())
@@ -1887,6 +1995,7 @@ def builtins(monkeypatch: Any) -> Any:
     # Neither a desktop nor a browser exists in a test run.
     monkeypatch.setattr(nekopower_builtins.provider, "_desktop", None)
     monkeypatch.setattr(nekopower_builtins.provider, "_browser", None)
+    monkeypatch.setattr(nekopower_builtins.provider, "_headless_browser", None)
     # A use is counted in the usage statistics; a test run must not add to them.
     counted: list[tuple[str, dict[str, Any]]] = []
     monkeypatch.setattr("utils.instrument.counter", lambda name, value=1, **dims: counted.append((name, dims)))
@@ -1908,7 +2017,7 @@ def builtins(monkeypatch: Any) -> Any:
     nekopower_mount.hud.clear()
 
 
-KEYBOARD, BROWSER = "keyboard_mouse", "browser"
+KEYBOARD, BROWSER, HEADLESS_BROWSER = "keyboard_mouse", "browser", "headless_browser"
 
 
 def test_a_group_is_available_while_both_switches_are_on_and_its_check_passed(builtins):
@@ -1982,22 +2091,31 @@ def test_something_that_is_not_a_group_is_not_available(builtins):
     assert builtins.module._state("") == (False, "unknown")
 
 
-def test_the_provider_lists_the_computer_tool_and_the_fifteen_browser_tools(builtins):
-    from config.prompts.prompts_nekopower_builtin import BROWSER_TOOL_NAMES
+def test_the_provider_lists_the_computer_tool_and_the_seventeen_browser_tools(builtins):
+    from config.prompts.prompts_nekopower_builtin import BROWSER_TOOL_NAMES, HEADLESS_BROWSER_TOOL_NAMES
     from nekopower.builtin.provider import BuiltinToolProvider
 
     assert isinstance(builtins.provider, BuiltinToolProvider)
 
     listed = builtins.provider.available()
 
-    assert len(BROWSER_TOOL_NAMES) == 15 and all(name.startswith("browser_") for name in BROWSER_TOOL_NAMES)
-    assert [(item.id, item.group) for item in listed] == [("builtin:keyboard_mouse:computer", KEYBOARD)] + [
-        (f"builtin:browser:{name}", BROWSER) for name in BROWSER_TOOL_NAMES
-    ]
-    assert [item.tool_name for item in listed] == ["computer", *BROWSER_TOOL_NAMES]
+    assert len(BROWSER_TOOL_NAMES) == 17 and all(name.startswith("browser_") for name in BROWSER_TOOL_NAMES)
+    assert len(HEADLESS_BROWSER_TOOL_NAMES) == 17 and all(
+        name.startswith("headless_") for name in HEADLESS_BROWSER_TOOL_NAMES
+    )
+    assert [(item.id, item.group) for item in listed] == (
+        [("builtin:keyboard_mouse:computer", KEYBOARD)]
+        + [(f"builtin:browser:{name}", BROWSER) for name in BROWSER_TOOL_NAMES]
+        + [(f"builtin:headless_browser:{name}", HEADLESS_BROWSER) for name in HEADLESS_BROWSER_TOOL_NAMES]
+    )
+    assert [item.tool_name for item in listed] == ["computer", *BROWSER_TOOL_NAMES, *HEADLESS_BROWSER_TOOL_NAMES]
     assert all(item.available and item.unavailable_reason == "" for item in listed)
     # The ones that work from a picture, for a model that can see it.
-    assert [item.tool_name for item in listed if item.needs_images] == ["computer", "browser_take_screenshot"]
+    assert [item.tool_name for item in listed if item.needs_images] == [
+        "computer",
+        "browser_take_screenshot",
+        "headless_take_screenshot",
+    ]
 
 
 def test_the_listed_tools_carry_the_state_of_their_group_as_it_is_right_now(builtins, monkeypatch):
@@ -2015,11 +2133,26 @@ def test_the_listed_tools_carry_the_state_of_their_group_as_it_is_right_now(buil
     assert by_group == {
         KEYBOARD: {(False, "switched off")},
         BROWSER: {(False, "not ready (AGENT_BROWSER_NOT_FOUND)")},
+        HEADLESS_BROWSER: {(False, "switched off")},
     }
 
     # Nothing is remembered: the next listing reads the switches again.
-    monkeypatch.setattr(builtins.modules, "agent_flags", {"computer_use_enabled": True, "browser_use_enabled": True})
+    monkeypatch.setattr(
+        builtins.modules,
+        "agent_flags",
+        {"computer_use_enabled": True, "browser_use_enabled": True, "headless_browser_enabled": True},
+    )
+    monkeypatch.setattr(
+        builtins.modules,
+        "capability_cache",
+        {
+            "computer_use": {"ready": True},
+            "browser_use": {"ready": False, "reason": "AGENT_BROWSER_NOT_FOUND"},
+            "headless_browser": {"ready": True},
+        },
+    )
     assert {item.available for item in builtins.provider.available() if item.group == KEYBOARD} == {True}
+    assert {item.available for item in builtins.provider.available() if item.group == HEADLESS_BROWSER} == {True}
 
 
 async def test_a_call_of_a_group_that_is_switched_off_is_refused_without_touching_anything(builtins, monkeypatch):
@@ -2211,7 +2344,7 @@ async def test_the_host_is_given_the_tools_and_tells_this_process_who_uses_them(
     assert [item.tool_name for item in host.registry.builtins()] == [
         item.tool_name for item in builtins.provider.available()
     ]
-    assert len(host.registry.builtins()) == 16
+    assert len(host.registry.builtins()) == 35
 
     # A commission that occupies a group is known here, and the banner is told.
     assert await host.leases.acquire(BROWSER, commission.id, title="订票") is None
@@ -2591,6 +2724,65 @@ async def test_a_stop_without_a_commission_named_answers_as_it_always_did(wiring
     assert answer == {"success": True, "stopped": [booking]}
 
 
+async def test_multiple_commissions_using_the_browser_are_reported_and_stopped_independently(
+    wiring, builtins, monkeypatch
+):
+    host = wiring.host_mount.get_host()
+    first, second = await _working(host, "订机票"), await _working(host, "查酒店")
+    builtins.module.on_builtin_activity(BROWSER, "started", first)
+    builtins.module.on_builtin_activity(BROWSER, "started", second)
+
+    activity = await wiring.runtime.builtin_activity()
+    assert [item["commission_id"] for item in activity["activity"]] == [first, second]
+
+    # Stopping one named commission leaves the other running in the browser.
+    aborted = _spy_on_abort(host, monkeypatch)
+    one = await wiring.runtime.stop_builtin({"group": BROWSER, "commission_id": first})
+    assert one == {
+        "success": True,
+        "stopped": [first],
+        "not_stopped": [{"group": BROWSER, "commission_id": second}],
+    }
+    assert aborted == [(first, "Stopped with Esc")]
+    assert (await host.ledger.get(first)).status == "cancelled"
+    assert (await host.ledger.get(second)).status == "working"
+
+    # Stopping the browser group without a commission_id stops all remaining browser occupants.
+    builtins.module.on_builtin_activity(BROWSER, "ended", first)
+    third = await _working(host, "查天气")
+    builtins.module.on_builtin_activity(BROWSER, "started", third)
+    both = await wiring.runtime.stop_builtin({"group": BROWSER})
+    assert both == {"success": True, "stopped": [second, third]}
+    assert (await host.ledger.get(second)).status == "cancelled"
+    assert (await host.ledger.get(third)).status == "cancelled"
+
+
+async def test_browser_ending_the_latest_concurrent_occupant_reannounces_remaining_occupant(builtins):
+    builtins.module.on_builtin_activity(BROWSER, "started", "c1")
+    builtins.module.on_builtin_activity(BROWSER, "started", "c2")
+    builtins.module.on_builtin_activity(BROWSER, "ended", "c2")
+
+    assert builtins.module.occupants(BROWSER) == ["c1"]
+    assert [(event["activity"]["state"], event["activity"]["commission_id"]) for event in await builtins.sent()] == [
+        ("started", "c1"),
+        ("started", "c2"),
+        ("ended", "c2"),
+        ("started", "c1"),
+    ]
+    # Re-announcing c1 does not double-count browser usage.
+    assert len(builtins.counted) == 2
+
+    builtins.module.on_builtin_activity(BROWSER, "ended", "c1")
+    assert builtins.module.occupants(BROWSER) == []
+    assert [(event["activity"]["state"], event["activity"]["commission_id"]) for event in await builtins.sent()] == [
+        ("started", "c1"),
+        ("started", "c2"),
+        ("ended", "c2"),
+        ("started", "c1"),
+        ("ended", "c1"),
+    ]
+
+
 # ---------------------------------------------------------------------------
 # Which browser the browser tools use: the settings routes
 # ---------------------------------------------------------------------------
@@ -2663,9 +2855,9 @@ async def test_changing_the_browser_settings_saves_them_and_closes_the_browser_t
         "headless": False,
     }
     assert (await browser_settings.runtime.get_browser_settings())["settings"]["mode"] == "attach"
-    # The next call starts a browser anew, with the new settings. What the
-    # switch shows is not touched.
-    assert await browser_settings.closed() == [{"update_capability": False}]
+    # The next call starts the visible browser anew, with the new settings, leaving headless alone.
+    # What the switches show is not touched.
+    assert await browser_settings.closed() == [{"track": "browser", "update_capability": False}]
 
 
 async def test_a_change_of_one_setting_keeps_the_others(browser_settings, tmp_path):

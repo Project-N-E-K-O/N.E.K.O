@@ -18,6 +18,8 @@ const api = vi.hoisted(() => ({
   listReviews: vi.fn(), readReview: vi.fn(), deleteReview: vi.fn(),
   listPreferences: vi.fn(), editPreference: vi.fn(), removePreference: vi.fn(),
   getProjectBoard: vi.fn(), writeCard: vi.fn(), tellCommission: vi.fn(), answerCommission: vi.fn(), stopCommission: vi.fn(),
+  // Nobody is shelved, and nothing is on record, unless a test says so.
+  getLibrary: vi.fn(async () => ({ familiars: [], total: 0 })), getResume: vi.fn(async () => null),
   getTranscript: vi.fn(), getSessionUsage: vi.fn(), searchTranscript: vi.fn(),
   // What a project's familiars left in worktrees of their own: none here.
   listWorktrees: vi.fn(() => Promise.resolve({ worktrees: [] })), getTemplates: vi.fn(), addMember: vi.fn(), giveLeader: vi.fn(),

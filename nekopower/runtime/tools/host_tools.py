@@ -92,6 +92,41 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
             questions = list(args["questions"])
             if not questions:
                 raise ToolError("questions must contain at least one question")
+            seen_ids: set[str] = set()
+            seen_texts: set[str] = set()
+            for idx, item in enumerate(questions):
+                if not isinstance(item, dict):
+                    raise ToolError(f"questions[{idx}] must be an object")
+                qid = str(item.get("id") or "").strip()
+                qtext = str(item.get("question") or "").strip()
+                if not qid:
+                    raise ToolError(f"questions[{idx}].id must be a non-empty string")
+                if not qtext:
+                    raise ToolError(f'question "{qid}" must have non-empty question text')
+                if qid in seen_ids:
+                    raise ToolError(f'duplicate question id "{qid}"')
+                seen_ids.add(qid)
+                norm_q = qtext.casefold()
+                if norm_q in seen_texts:
+                    raise ToolError(f'duplicate question text in "{qid}"')
+                seen_texts.add(norm_q)
+                options = item.get("options")
+                if options is not None:
+                    if not isinstance(options, list) or len(options) < 1:
+                        raise ToolError(
+                            f'question "{qid}" options must contain at least 1 choice when provided'
+                        )
+                    seen_labels: set[str] = set()
+                    for opt_idx, opt in enumerate(options):
+                        if not isinstance(opt, dict):
+                            raise ToolError(f'question "{qid}" options[{opt_idx}] must be an object')
+                        label = str(opt.get("label") or "").strip()
+                        if not label:
+                            raise ToolError(f'question "{qid}" options[{opt_idx}].label must be non-empty')
+                        norm_label = label.casefold()
+                        if norm_label in seen_labels:
+                            raise ToolError(f'question "{qid}" has duplicate option label "{label}"')
+                        seen_labels.add(norm_label)
             reply = await ask_host("ask_user", {"questions": questions}, call)
             return render_answers(reply)
 
@@ -135,14 +170,31 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
     if "note_lesson" in capabilities:
 
         async def note_lesson(args: dict[str, Any], call: ToolCallInfo) -> str:
-            title = str(args["title"]).strip()
-            content = str(args["content"]).strip()
-            if not title or not content:
-                raise ToolError("title and content must be non-empty strings")
-            payload = {
+            title = str(args.get("title") or "").strip()
+            content = str(args.get("content") or "").strip()
+            category = str(args["category"])
+            forget = bool(args.get("forget"))
+            raw_supersedes = args.get("supersedes")
+            if isinstance(raw_supersedes, list):
+                supersedes: Any = [str(item).strip() for item in raw_supersedes if str(item).strip()]
+            elif isinstance(raw_supersedes, str) and raw_supersedes.strip():
+                supersedes = raw_supersedes.strip()
+            else:
+                supersedes = None
+            if category == "feedback" and (forget or supersedes):
+                raise ToolError("forget and supersedes are not supported for category='feedback'")
+            if forget and content:
+                raise ToolError(
+                    "omit content when forget=true; to replace an entry with corrected content, use supersedes without forget"
+                )
+            if not title or (not content and not forget):
+                raise ToolError(
+                    "title and content must be non-empty strings (content may be omitted only when forget=true)"
+                )
+            payload: dict[str, Any] = {
                 "title": title,
                 "content": content,
-                "category": str(args["category"]),
+                "category": category,
                 "scope": str(args.get("scope", "project")),
                 # How it is known (required: a call without it is turned
                 # down before it gets here), and the files that show it.
@@ -151,10 +203,30 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
                 "confidence": str(args["confidence"]),
                 "evidence": [str(path) for path in args.get("evidence") or [] if str(path).strip()],
             }
+            if supersedes:
+                payload["supersedes"] = supersedes
+            if forget:
+                payload["forget"] = True
             reply = await ask_host("note_lesson", payload, call)
             return f"lesson submitted.{_host_note(reply)}"
 
-        tools.append(define_tool(schemas["note_lesson"], note_lesson))
+        from config.prompts.prompts_nekopower_space import (
+            NOTE_LESSON_FORGET_PARAMETER,
+            NOTE_LESSON_SUPERSEDES_PARAMETER,
+        )
+
+        note_schema = schemas["note_lesson"]
+        note_params = dict(note_schema["parameters"])
+        note_params["properties"] = {
+            **note_params["properties"],
+            "supersedes": NOTE_LESSON_SUPERSEDES_PARAMETER,
+            "forget": NOTE_LESSON_FORGET_PARAMETER,
+        }
+        note_params["required"] = [
+            field for field in note_params.get("required", ()) if field != "content"
+        ]
+        note_schema = {**note_schema, "parameters": note_params}
+        tools.append(define_tool(note_schema, note_lesson))
 
     if offers_subagents(capabilities):
 
@@ -347,4 +419,55 @@ def build_host_tools(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
 
         tools.append(define_tool(schemas["start_team"], start_team))
 
+    groups = on_demand_groups(capabilities)
+    if groups and "more_tools" in schemas:
+
+        async def more_tools(args: dict[str, Any], call: ToolCallInfo) -> str:
+            wanted = str(args.get("tool") or "").strip()
+            if not wanted:
+                group = str(args.get("group") or "").strip()
+                if group not in groups:
+                    raise ToolError(f"no group {group!r}; the groups are: {', '.join(groups)}")
+                return group_text(group, groups[group])
+            owner = next((name for name, group in groups.items() if wanted in group["tools"]), None)
+            if owner is None:
+                raise ToolError(
+                    f"no tool {wanted!r}; call with `group` alone to read a group's tools ({', '.join(groups)})"
+                )
+            given = args.get("arguments")
+            if given is None:
+                given = {}
+            if not isinstance(given, dict):
+                raise ToolError("arguments must be an object")
+            schema = groups[owner]["tools"][wanted]
+            missing = [
+                name
+                for name in schema["parameters"].get("required", [])
+                if not str(given.get(name) if given.get(name) is not None else "").strip()
+            ]
+            if missing:
+                raise ToolError(f"{wanted} needs {', '.join(missing)}.\n{tool_text(wanted, schema)}")
+            return said(await ask_host(owner, {"tool": wanted, "arguments": dict(given)}, call), "message")
+
+        tools.append(define_tool(schemas["more_tools"], more_tools))
+
     return tools
+
+
+def on_demand_groups(capabilities: frozenset[str]) -> dict[str, dict[str, Any]]:
+    """Return the groups of ``more_tools`` a host with ``capabilities`` carries out, by name."""
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+
+    return {name: group for name, group in ON_DEMAND_GROUPS.items() if name in capabilities}
+
+
+def tool_text(name: str, schema: dict[str, Any]) -> str:
+    """Return one tool of a group as a model reads it: what it does, and what it takes."""
+    return f"{name}: {schema['description']}\n  arguments: {_compact(schema['parameters'])}"
+
+
+def group_text(name: str, group: dict[str, Any]) -> str:
+    """Return a group of ``more_tools`` as a model reads it when it asks for it: what is said of it, then its tools."""
+    lines = [f"Group {name}. {group['guidance']}", "Call one with `tool` and `arguments`:"]
+    lines.extend(tool_text(tool, schema) for tool, schema in group["tools"].items())
+    return "\n".join(lines)

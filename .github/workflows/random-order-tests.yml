@@ -10,7 +10,7 @@ name: Random Order Tests
 # 为什么并行：tests/unit 已有 5 万多条用例，在 windows-latest 上串行一遍远超 30
 # 分钟，这个 job 曾经连续 20 次超时被取消、一次结果都没产出过。现在分两步跑，
 # 分法照抄 PR CI（unit-tests.yml + unit-test-shards.yml）对用例的分类：
-#   1. 主体用 `-n auto --dist loadfile --no-loadscope-reorder` 多进程并行；
+#   1. 主体用 `-n 4 --dist loadfile --no-loadscope-reorder` 多进程并行；
 #   2. integration_serial（子进程 / socket / HTTP）和 frontend_contract 两类，
 #      PR CI 里本来就用 `-n 0` 单进程跑，这里也单进程跑，不在多 worker 下互相抢
 #      端口和进程。
@@ -41,7 +41,7 @@ name: Random Order Tests
 #      并行步红了——先串行跑同一组（同一进程里按 seed 的文件顺序依次跑，比 CI 上
 #      分 worker 的相邻关系更苛刻，可能多暴露问题），还不红再照 CI 原样并行跑：
 #        uv run pytest tests/unit -q --randomly-seed=<N> -m "not integration_serial and not frontend_contract"
-#        uv run pytest tests/unit -q -n auto --dist loadfile --no-loadscope-reorder --randomly-seed=<N> -m "not integration_serial and not frontend_contract"
+#        uv run pytest tests/unit -q -n 4 --dist loadfile --no-loadscope-reorder --randomly-seed=<N> -m "not integration_serial and not frontend_contract"
 #      串行步红了——这条和 CI 完全一致：
 #        uv run pytest tests/unit -q --randomly-seed=<N> -m "integration_serial or frontend_contract"
 #   不要用不带 -m 的全量串行命令复现：它把两组放进同一进程按 seed 交错跑，文件先后
@@ -103,6 +103,11 @@ jobs:
         # 每晚都静默跳过。
         run: uv pip install kaldi-native-fbank==1.22.3
 
+      - name: Warm tiktoken cache (o200k_base)
+        timeout-minutes: 5
+        shell: pwsh
+        run: uv run python scripts/ci/warm_tiktoken_cache.py --cache-dir "${{ runner.temp }}\tiktoken-cache" --github-env "$env:GITHUB_ENV"
+
       - name: Pick seed
         id: seed
         shell: pwsh
@@ -129,13 +134,29 @@ jobs:
 
       - name: Run unit test suite in a random order (parallel)
         # Linux 4 worker 实测约 8 分钟；PR CI 同一批用例在 Windows 上合计约 30–40 分钟（含装依赖）。
+        # --max-worker-restart 0, as in unit-tests.yml: Windows has only
+        # pytest-timeout's thread method, which ends the worker; without the
+        # flag xdist re-queues the timed-out test with the rest of its file and
+        # it can hang for another 300 s on every replacement worker. With 0 the
+        # first crash ends this step (red); tests not yet run are not run.
+        # This job has no `--lf` re-run, so nothing else depends on it.
+        # -n 4, not -n auto: xdist's auto counts physical cores and starts only
+        # 2 workers on windows-latest (4 vCPU). #4176 measured the plugin suite
+        # on this runner: -n 4 was fastest (280 s test step vs 325 s for auto
+        # and 407 s for -n 2). With auto this step reached only 79-89% of the
+        # suite in 60 minutes. The time limit is unchanged; if the nightly runs
+        # still do not fit, raise it in a separate change. Risk (raised in
+        # #3767): `runtime` tests run with -n 2 in unit-test-shards.yml, and 4
+        # workers here load the runner more, so timing-sensitive runtime tests
+        # may flake more often. A red runtime test here is not necessarily an
+        # order dependency; re-run it alone with the same seed first.
         timeout-minutes: 60
         shell: pwsh
         env:
           SEED: ${{ steps.seed.outputs.value }}
         run: |
           Write-Host "randomly-seed = $env:SEED"
-          uv run pytest tests/unit -q -n auto --dist loadfile --no-loadscope-reorder --randomly-seed=$env:SEED -m "not integration_serial and not frontend_contract"
+          uv run pytest tests/unit -q -n 4 --dist loadfile --no-loadscope-reorder --max-worker-restart 0 --randomly-seed=$env:SEED -m "not integration_serial and not frontend_contract"
 
       - name: Run serial-only markers in a random order
         # 上一步红了也要跑：两步合起来才是完整的 tests/unit。
