@@ -1064,25 +1064,76 @@ class DelegationMixin:
         if parent.parent_id is not None:
             raise RuntimeError("a child task agent cannot start further task agents")
         workdir = await self._child_workdir(parent, payload.get("cwd"))
-        preset = await self._preset_wanted(parent, payload.get("preset"))
+        is_fork = payload.get("fork") is True
+        preset = None if is_fork else await self._preset_wanted(parent, payload.get("preset"))
         place = await self._ledger.get_session(parent.session_id) if parent.session_id else None
+        if payload.get("plan_active") is True and not is_fork:
+            if place is None:
+                raise RuntimeError("plan mode is active: cannot verify read-only subagent preset")
+            await self._leader_starts_readers(place, preset)
         if place is not None and place.kind == "project":
             from config.nekopower_settings import TEAM_MAX_WORKING
             from config.prompts.prompts_nekopower_brain import START_TEAM_TOO_MANY
 
-            await self._leader_starts_readers(place, preset)
+            if not is_fork:
+                await self._leader_starts_readers(place, preset)
             # As many at work for one commission of a leader as a team has, however they were started.
             working = len(await self._ledger.select(parent_id=parent.id, statuses=_STILL_WORKING))
             if working >= TEAM_MAX_WORKING:
                 raise RuntimeError(START_TEAM_TOO_MANY.format(most=TEAM_MAX_WORKING, working=working))
-        name, _child = await self._start_child(
-            parent,
-            name=payload.get("name"),
-            description=str(payload.get("description") or ""),
-            prompt=str(payload.get("prompt") or ""),
-            preset=preset,
-            workdir=workdir,
-        )
+        fork_session_id: str | None = None
+        fork_copy: Any = None
+        prompt_text = str(payload.get("prompt") or "")
+        if is_fork:
+            from config import nekopower_settings as settings
+            from config.prompts import prompts_nekopower as rt_texts
+            from nekopower.host.runtimes import RUNTIME_DSH
+
+            if place is None:
+                raise RuntimeError("parent session not found; cannot start a forked subagent")
+            if place.runtime == RUNTIME_DSH:
+                raise RuntimeError("fork=true is only supported in the built-in runtime")
+            now_mono = asyncio.get_running_loop().time()
+            last_req = self._last_request_at.get(place.id)
+            hot = last_req is not None and (now_mono - last_req) <= settings.TASK_AGENT_FORK_CONTINUE_HOT_SECONDS
+            if not hot:
+                cold_tokens = int(getattr(place, "context_tokens", 0) or 0)
+                if cold_tokens > settings.TASK_AGENT_FORK_CONTINUE_COLD_MAX_TOKENS:
+                    raise RuntimeError(
+                        "parent context cache is cold and too large for fork=true; "
+                        "omit fork to start a fresh subagent"
+                    )
+            fork_copy = await self.fork_session(
+                place.id,
+                pending_tool_call_id=(
+                    str(payload["tool_call_id"]).strip()
+                    if isinstance(payload.get("tool_call_id"), str) and payload["tool_call_id"].strip()
+                    else None
+                ),
+            )
+            fork_session_id = fork_copy.id
+            preset = None
+            prompt_text = (
+                f"<fork-boilerplate>\n{rt_texts.FORK_SUBAGENT_BOILERPLATE}\n</fork-boilerplate>\n\n"
+                f"{prompt_text}"
+            )
+        try:
+            name, _child = await self._start_child(
+                parent,
+                name=payload.get("name"),
+                description=str(payload.get("description") or ""),
+                prompt=prompt_text,
+                preset=preset,
+                workdir=workdir,
+                session_id_override=fork_session_id,
+            )
+        except BaseException:
+            if fork_copy is not None:
+                try:
+                    await self._discard_copy(fork_copy)
+                except Exception:  # noqa: BLE001 - best-effort cleanup of orphaned fork copy
+                    logger.warning("discarding unused fork copy %s failed", fork_copy.id, exc_info=True)
+            raise
         return {"name": name}
 
     async def _start_child(
@@ -1095,6 +1146,7 @@ class DelegationMixin:
         preset: str | None,
         workdir: str | None,
         chosen: dict[str, Any] | None = None,
+        session_id_override: str | None = None,
     ) -> tuple[str, Commission]:
         """File and start a task agent for a commission (``subagent``, ``start_team``); returns its name and its commission.
 
@@ -1136,6 +1188,7 @@ class DelegationMixin:
                 workdir=workdir,
                 conversation_id=parent.conversation_id,
                 lang=parent.lang,
+                session_id=session_id_override,
                 events=[("preset", said)] if said else [],
             )
         # A stop of the parent sets its status before it looks for children,
@@ -1540,7 +1593,7 @@ class DelegationMixin:
         if target is None:
             raise RuntimeError(f"no agent named {payload.get('agent')!r}")
         message = str(payload.get("message") or "")
-        if not await self.tell(target.id, message):
+        if not await self.tell(target.id, message, human=False):
             raise RuntimeError(f"agent {payload.get('agent')!r} is not running ({target.status})")
         if agent_name == LEAD_NAME:
             caller = self._sessions.get(caller_id)
@@ -1549,10 +1602,33 @@ class DelegationMixin:
         return None
 
     async def _cb_subagent_interrupt(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:
+        from config.nekopower_settings import SUBAGENT_GRACEFUL_WIND_UP_REQUESTS
+        from config.prompts.prompts_nekopower import SUBAGENT_GRACEFUL_WIND_UP_NOTICE
+        from nekopower.host.runtimes import RUNTIME_BUILTIN
+
         session_id = self._at_work_in(session_id)
         target = await self._member(session_id, str(payload.get("agent") or ""))
         if target is None or target.id == session_id:
             raise RuntimeError(f"no other agent named {payload.get('agent')!r}")
+        target_session = self._sessions.get(target.id)
+        if (
+            payload.get("graceful") is True
+            and target_session is not None
+            and target_session.ready
+            and not target_session.closing
+            and target_session.runtime_name == RUNTIME_BUILTIN
+            and target.id not in self._graceful_wind_up
+        ):
+            before_sent = target_session.sent
+            if await self.tell(target.id, SUBAGENT_GRACEFUL_WIND_UP_NOTICE, human=False):
+                notice_num = target_session.sent
+                if notice_num > before_sent:
+                    target_session.wind_up_notice_num = notice_num
+                    self._graceful_wind_up[target.id] = (SUBAGENT_GRACEFUL_WIND_UP_REQUESTS, notice_num)
+                    return {"graceful": True}
+        self._graceful_wind_up.pop(target.id, None)
+        if target_session is not None:
+            target_session.wind_up_notice_num = None
         await self._ledger.transition(target.id, "cancelled", reason="interrupted by another task agent")
         await self.abort(target.id)
         return None

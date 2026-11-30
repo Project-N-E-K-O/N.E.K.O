@@ -218,6 +218,7 @@ from .types import (  # noqa: F401
     _Handed,
     _Unsaid,
     _Found,
+    _NonHumanNote,
     _shows_work_taken,
     _may_be_a_record,
     _has_second_name,

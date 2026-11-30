@@ -127,7 +127,7 @@ _STILL_WORKING = frozenset({"queued", "working", "waiting_user"})
 # The tools a session changes files with: one opened without all of them changes none
 # (``Template.changes_files`` says the same of a preset). What goes through the gateway
 # (``capability_call``) is not among them: see ``_note_writer``.
-_CHANGING_TOOLS = frozenset({"write", "edit", "bash", "pwsh"})
+_CHANGING_TOOLS = frozenset({"write", "edit", "bash", "pwsh", "monitor"})
 _REPORT_TO_STATUS = {"ready": "done", "blocked": "blocked", "failed": "failed"}
 # The pool the screenshots of every built-in tool are counted in (``TaskAgentSpec.image_pools``).
 SCREENSHOT_POOL = "builtin_screenshots"
@@ -313,6 +313,7 @@ class _Session:
     # Output permissions of commands still represented in this session’s job registry.
     job_sources: dict[str, tuple[Callable[[], bool], Callable[[], Awaitable[bool]]]] = field(default_factory=dict)
     # Text increments and tool output waiting to be written as one event row.
+    taken: int = 0
     text: list[str] = field(default_factory=list)
     text_size: int = 0
     updates: dict[str, list[str]] = field(default_factory=dict)
@@ -378,6 +379,7 @@ class _Session:
     # taken fewer is followed by a run that takes the rest; until that one
     # ends, the earlier one's end is held here and decides nothing.
     sent: int = 0
+    wind_up_notice_num: int | None = None
     held_end: dict[str, Any] | None = None
     # Every text is sent under a number of its own that is never given
     # again (``serial`` counts them), which the runtime says with a
@@ -488,6 +490,15 @@ class _Session:
     # briefly stagger sibling members of the same preset so they hit a warm
     # prompt cache instead of cold-writing N identical prefixes in parallel.
     first_output: asyncio.Event = field(default_factory=asyncio.Event)
+    # Set when an idle waiting_user runtime is unloaded to free its slot; the
+    # ledger stays in waiting_user and cold-resumes when the user answers.
+    unloaded_for_wait: bool = False
+    # Question id captured while an idle waiting_user unload is in flight, plus
+    # any answer received during the handoff before ``closed`` releases the slot.
+    unloaded_question_id: str = ""
+    unloaded_answer: tuple[str, str | None, dict[str, list[str]] | None, bool] | None = None
+    # Number of waking background jobs/monitors last reported by the runtime.
+    waking_jobs: int = 0
 
 
 # How many ends of runs a session keeps at the most (``_Session.ends``):
@@ -637,6 +648,13 @@ def _withdraw(session: _Session, serial: Any) -> list[int]:
     for key, value in session.numbered.items():
         if value > number:
             session.numbered[key] = value - 1
+    if session.wind_up_notice_num is not None:
+        if session.wind_up_notice_num == number:
+            # Sentinel: the steered wind-up notice itself was refused/withdrawn
+            # and must be re-delivered before consuming wind-up budget.
+            session.wind_up_notice_num = -1
+        elif session.wind_up_notice_num > number:
+            session.wind_up_notice_num -= 1
     session.sent -= 1
     return wakes
 
@@ -659,7 +677,7 @@ def _refusal(session: _Session, event: dict[str, Any]) -> list[int]:
     heard of, and is not the one that was refused. A refusal of anything
     but a text, or with none sent, takes nothing out.
     """
-    if event.get("command") in ("prompt", "steer", "follow_up") and session.sent > 0:
+    if event.get("command") in ("prompt", "steer", "follow_up", "redirect") and session.sent > 0:
         return _withdraw(session, event.get("serial"))
     return []
 
@@ -704,6 +722,15 @@ class _Found(str):
     of the user's and is not read for what the user wants of the devices.
     It is no answer from another session (``_Unsaid``): it goes the way any
     text of the commission goes.
+    """
+
+
+class _NonHumanNote(str):
+    """A text sent to a session that did not come from a human user (child result, peer message, or system notice).
+
+    Preserves ``human=False`` provenance across queues, ``_resume``,
+    ``_said_while_handed``, and carried-over starts so automated inputs are
+    never misattributed as human speech after cold restarts.
     """
 
 

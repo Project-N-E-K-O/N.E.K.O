@@ -302,8 +302,17 @@ def _anthropic_usage_to_dict(usage: Any) -> dict[str, Any]:
         }
     out = {str(k): v for k, v in data.items() if v is not None}
     creation = out.get("cache_creation")
-    if creation is not None and not isinstance(creation, dict) and hasattr(creation, "model_dump"):
-        out["cache_creation"] = creation.model_dump()
+    if creation is not None and not isinstance(creation, dict):
+        if hasattr(creation, "model_dump"):
+            out["cache_creation"] = creation.model_dump()
+        else:
+            sub = {
+                key: getattr(creation, key)
+                for key in ("ephemeral_5m_input_tokens", "ephemeral_1h_input_tokens")
+                if getattr(creation, key, None) is not None
+            }
+            if sub:
+                out["cache_creation"] = sub
     return out
 
 def _merge_anthropic_usage(target: dict[str, Any], usage: Any) -> None:

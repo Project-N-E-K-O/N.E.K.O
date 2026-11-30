@@ -1302,7 +1302,7 @@ async def test_nobody_is_asked_where_it_no_longer_holds_by_the_time_it_is_looked
 
         def read_only(template: Any) -> Any:
             # (What it changes is said of the tools it is opened without.)
-            made = dataclasses.replace(template, withhold=(*template.withhold, "write", "edit", "bash", "pwsh"))
+            made = dataclasses.replace(template, withhold=(*template.withhold, "write", "edit", "bash", "pwsh", "monitor"))
             assert not made.changes_files
             return made
 
