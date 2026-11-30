@@ -860,7 +860,8 @@ TASK_AGENT_FORK_SECONDS = 60.0
 the most, and the time is mostly a runtime process coming up."""
 
 TASK_AGENT_FORK_WITHHELD_TOOLS = (
-    "write", "edit", "bash", "pwsh", "subagent", "capability_call", "note_lesson",
+    "write", "edit", "bash", "pwsh", "monitor", "enter_plan_mode", "exit_plan_mode",
+    "subagent", "capability_call", "note_lesson",
     "message_session", "schedule_wake", "ask_session", "staff",
 )
 """The tools a session that is a copy of another is opened without. It has
@@ -930,6 +931,13 @@ for it (owner decision D19): every request of the copy would send all of it at
 full price, where waiting sends it from the cache of the commission at work
 before it."""
 
+TASK_AGENT_FORK_CONTINUE_COLD_MAX_TOKENS = 20_000
+"""Maximum parent context size (in tokens) allowed for ``subagent(fork=True)``
+when the parent's prompt cache is already cold (older than
+``TASK_AGENT_FORK_CONTINUE_HOT_SECONDS``). Small cold contexts can still be
+forked cheaply; larger cold prefixes are rejected so the caller starts a fresh
+subagent instead of paying full cold re-prefill."""
+
 TASK_AGENT_FORK_HAND_BACK_TOOLS = ("write", "edit", "bash", "pwsh", "subagent", "capability_call")
 """The tools whose call in a copy hands the commission back to the session
 itself: it needs a file written, a command run, a capability called, or a
@@ -995,6 +1003,99 @@ TASK_AGENT_IDLE_COMPACT_SECONDS = 300.0
 """How long one such summing up may take, the session being opened for it
 included; cut short after that, and when a commission is to be worked on in
 the session."""
+
+TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE = True
+"""When True (default), automatic idle pre-compaction only runs for models
+where prompt caching has been observed (``cache_read > 0`` or
+``cache_write > 0``), unless the user explicitly configured
+``idle_compact_after`` for that model. Non-caching endpoints skip idle
+pre-compaction to avoid paying full-price input on sessions that may never
+resume."""
+
+MODEL_CACHE_TTL_MIN_SECONDS = 180.0
+"""Lower floor for learned prompt-cache TTL estimates (3 minutes)."""
+
+MODEL_CACHE_TTL_MAX_SECONDS = 24 * 3600.0
+"""Wide safety ceiling for learned prompt-cache TTL estimates (24 hours).
+The 24-minute cold-start default is not an upper bound: observed warm cache
+hits past 24 minutes extend ``ttl_low`` freely up to this ceiling."""
+
+MODEL_CACHE_TTL_REMEMBERED_SECONDS = 14 * 24 * 3600.0
+"""Sliding expiration window for learned prompt-cache TTL bounds so provider
+policy changes are re-discovered automatically."""
+
+MODEL_CACHE_TTL_PRECOMPACT_RATIO = 0.85
+"""Fraction of an estimated or prior prompt-cache TTL at which warm idle
+sidecar pre-compaction is scheduled so the summary call reads warm cache."""
+
+MODEL_CACHE_TTL_ANTHROPIC_5M_SECONDS = 300.0
+MODEL_CACHE_TTL_ANTHROPIC_1H_SECONDS = 3600.0
+"""Known native Anthropic ephemeral cache TTL priors (5m default, 1h when
+``ephemeral_1h_input_tokens`` writes have been observed)."""
+
+TASK_AGENT_PRECOMPUTE_COMPACT_RATIO = 0.80
+"""During an active run, once measured context reaches this fraction of the
+compaction threshold, a background sidecar summary (``precompact.json``) is
+precomputed without mutating ``transcript.jsonl`` so crossing the threshold
+applies in <0.2s."""
+
+COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS = 8
+COMPACTION_DISCOVERED_TOOLS_MAX_TOKENS = 3_000
+"""Caps on previously discovered MCP/plugin capabilities and lazy tool groups
+re-injected after compaction so models do not forget active tools or waste a
+round on ``TOOL_GROUP_NOT_LOADED``."""
+
+PLAN_FILE_MAX_TOKENS = 4_000
+"""Maximum token budget for re-injecting `<session_dir>/plan.md` across
+compactions and plan approval."""
+
+PLAN_REMINDER_INTERVAL_TURNS = 5
+"""How often (in turns) the brief vs full plan-mode reminder rotates while
+plan mode is active."""
+
+MONITOR_MAX_PER_SESSION = 3
+"""Maximum concurrent streaming ``monitor`` processes allowed in one session."""
+
+MONITOR_BATCH_WINDOW_SECONDS = 0.2
+MONITOR_LINE_MAX_CHARS = 500
+MONITOR_BATCH_MAX_CHARS = 3_000
+MONITOR_TOKEN_BUCKET_BURST = 10
+MONITOR_TOKEN_BUCKET_REFILL_SECONDS = 2.0
+MONITOR_CONGESTION_STOP_SECONDS = 30.0
+MONITOR_DEFAULT_TIMEOUT_MS = 300_000
+MONITOR_MAX_TIMEOUT_MS = 3_600_000
+"""Rate-limiting, batching, and congestion auto-stop guardrails for the
+streaming ``monitor`` tool."""
+
+GOAL_EVALUATOR_MODEL_SLOT = "memory"
+GOAL_EVALUATOR_INPUT_MAX_TOKENS = 6_000
+GOAL_EVALUATOR_OUTPUT_MAX_TOKENS = 256
+GOAL_EVALUATOR_TIMEOUT_SECONDS = 20.0
+GOAL_EVALUATOR_MAX_REJECTIONS = 3
+"""Hard input/output/timeout/rejection bounds for the independent zero-tool
+Goal Stop LLM evaluator (uses the ``memory`` tier, fail-open on timeout or
+unavailability)."""
+
+GOAL_NO_PROGRESS_ROUNDS = 3
+"""Consecutive goal continuation rounds without tool progress before the
+runtime automatically marks the goal blocked."""
+
+GOAL_RETRY_BACKOFF_SECONDS: tuple[float, ...] = (60.0, 300.0, 900.0)
+"""Backoff intervals (with 0-20% jitter) for retrying transient API failures
+on an armed goal before disarming."""
+
+ASK_USER_UNLOAD_AFTER_SECONDS = 600.0
+"""How long a ``waiting_user`` commission with no active waking jobs or
+monitors may sit idle before its runtime session is unloaded to free slots
+and memory; answering later cold-resumes via ``_answer_closed``."""
+
+ASK_OPTION_PREVIEW_MAX_TOKENS = 400
+"""Per-option token cap for optional ``preview`` blocks in
+``ask_user_question``."""
+
+SUBAGENT_GRACEFUL_WIND_UP_REQUESTS = 2
+"""Model turns granted to a subagent when ``interrupt_agent`` is called with
+``graceful=true`` before falling back to hard cancellation."""
 
 # -- how long a session of one commission lives --------------------------------
 

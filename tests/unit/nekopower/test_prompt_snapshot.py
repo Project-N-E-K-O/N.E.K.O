@@ -27,6 +27,8 @@ from nekopower.runtime.tools import PARALLEL_TOOLS, build_tools
 from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext
 from nekopower.runtime.tools.goal import GoalState
 from nekopower.runtime.tools.jobs import JobRegistry
+from nekopower.runtime.tools.monitor import MonitorRegistry
+from nekopower.runtime.tools.plan import PLAN_FILENAME, PlanState
 from nekopower.runtime.tools.todo import TodoState
 from utils.llm_prompt_leak_check import check_text_for_leaks
 
@@ -56,6 +58,9 @@ def _build(platform: str, workdir: str, capabilities: frozenset[str], *, images:
         todos=TodoState(),
         goals=GoalState(default_rounds=20, max_rounds=100),
         emit_report=lambda payload: None,
+        session_dir=Path(workdir),
+        plan=PlanState(Path(workdir) / PLAN_FILENAME),
+        monitors=MonitorRegistry(lambda kind, text: None),
     )
     tools = build_tools(context)
     system = build_system_prompt(
@@ -125,12 +130,13 @@ def test_offered_tools_depend_on_platform_images_and_host() -> None:
     assert full_names == sorted(full_names) and minimal_names == sorted(minimal_names)
     # (more_tools without a host: the goal tools are the runtime's own, and reached through it.)
     assert minimal_names == [
-        "bash", "edit", "glob", "grep", "job_kill", "job_list", "job_output", "more_tools", "read",
+        "bash", "edit", "glob", "grep", "job_kill", "job_list", "job_output", "monitor", "more_tools", "read",
         "todo_write", "web_fetch", "write",
     ]
     assert set(full_names) - set(minimal_names) == {
         "pwsh", "read_image", "ask_user_question", "report", "note_lesson", "web_search",
         "subagent",
+        "enter_plan_mode", "exit_plan_mode",
         # (For the leader of a project alone: the host withholds them from every other session.)
         "hand_over", "start_team",
     }

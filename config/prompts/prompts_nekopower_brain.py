@@ -2477,6 +2477,15 @@ AGENTS_STILL_AT_WORK = (
     "what each hands back is brought to you and starts your next turn; report then. To stop one "
     "you no longer want, call more_tools with tool interrupt_agent"
 )
+# The same for a report that says it is waiting: that waits for the user, and
+# the commission would stand still there with nobody asked anything, also once
+# the task agents are back. Rendered with str.format (count, names).
+AGENTS_AT_WORK_NOT_WAITING = (
+    "not reported: `waiting` waits for an answer from the user, and {count} of the task agents you "
+    "started for this commission are still at work ({names}). To wait for them, end your turn "
+    "without a report: what each hands back is brought to you and starts your next turn. If it is "
+    "the user you need, ask once they are back"
+)
 
 # Added to the message that opens a commission worked on in a copy of a
 # project's session, the session itself being at another commission.

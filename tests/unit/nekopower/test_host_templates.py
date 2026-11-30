@@ -94,7 +94,7 @@ def test_the_lead_has_no_tool_to_do_the_work_with_and_whoever_it_starts_has():
 
     # Nothing that writes or edits a file or runs a command; what reads, searches, reaches other
     # sessions, starts task agents and remembers is its own as ever.
-    assert boss.withheld() == frozenset({"write", "edit", "bash", "pwsh"}) and not boss.writes_files
+    assert boss.withheld() == frozenset({"write", "edit", "bash", "pwsh", "monitor"}) and not boss.writes_files
     assert (boss.read_only, boss.writes, boss.memory) == (False, "inherit", "project")
     assert boss.delegates and boss.remembers and not boss.calls_nothing and boss.max_requests is None
     # Withheld from itself only: nothing of it is handed down to the task agents it starts.
@@ -145,7 +145,7 @@ def test_a_scout_and_a_planner_read_only(name):
 
     assert item.read_only and item.writes == "none" and item.memory == "project"
     assert item.withheld() == frozenset(
-        {"write", "edit", "bash", "pwsh", "capability_call", "note_lesson", "subagent"}
+        {"write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent"}
     ) == frozenset(READ_ONLY_WITHHELD)
     # The gateway calls nothing for it, and it starts no task agents.
     assert item.calls_nothing and not item.delegates

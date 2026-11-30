@@ -136,6 +136,47 @@ async def test_a_session_cannot_report_its_commission_done_while_a_task_agent_it
     assert (await host.ledger.get(started.id)).status == "done"
 
 
+async def test_a_session_cannot_report_that_it_waits_while_a_task_agent_it_started_is_at_work(hosts, tmp_path):
+    go, wait = _gate()
+    parent = ScriptedLLM([
+        [call("subagent", {"description": "count the files", "prompt": "Count the files in the folder."}), finish("tool_calls")],
+        # With no tool to wait with, it says that it waits: which waits for the user.
+        _report("waiting for the count", status="waiting"),
+        END,
+        _report("there are 3 files"),
+    ])
+    child = ScriptedLLM([[wait, say("3 files"), finish()]])
+    host = _host(hosts, tmp_path, lambda spec: parent if spec.top_level else child)
+
+    receipt = await _dispatch(host, COUNT)
+    await wait_until(lambda: len(parent.requests) >= 3, what="the session having been refused its report")
+
+    # Refused, with what to do instead: the commission does not stand at a question nobody was asked.
+    assert (await host.ledger.get(receipt.commission_id)).status == "working"
+    told = _said_to(parent)
+    assert "not reported: `waiting` waits for an answer from the user, and 1 of the task agents" in told
+    assert "end your turn without a report" in told
+
+    go.set()
+    # And is done by the report it makes once the task agent is back.
+    done = await wait_status(host, receipt.commission_id, "done")
+    assert done.result_summary == "there are 3 files"
+    events = [event.type for event in await host.ledger.events(receipt.commission_id)]
+    assert "transition_refused" not in events
+
+
+async def test_a_session_that_waits_for_the_user_with_nothing_at_work_reports_so_as_ever(hosts, tmp_path):
+    parent = ScriptedLLM([_report("which folder do you mean?", status="waiting")])
+    host = _host(hosts, tmp_path, lambda spec: parent)
+
+    receipt = await _dispatch(host, COUNT)
+
+    waiting = await wait_status(host, receipt.commission_id, "waiting_user")
+    # Nothing it started is at work: a question for the user is a question, as it always was.
+    assert waiting.status == "waiting_user" and "not reported" not in _said_to(parent)
+    assert await host.abort(receipt.commission_id)
+
+
 async def test_a_session_that_gives_its_commission_up_stops_the_task_agents_it_started(hosts, tmp_path):
     hold, wait = _gate()
     parent = ScriptedLLM([
@@ -239,7 +280,7 @@ async def test_a_task_agent_another_one_started_only_finds_and_reads_other_sessi
     assert [line.split(":")[0] for line in lines] == ["- sessions"]
     assert lines[0].endswith(" Not for this session: message_session, ask_session, schedule_wake.")
     refused = [message["content"] for message in child.requests[2] if message.get("role") == "tool"]
-    assert "no tool 'send_message'" in refused[0] and "no tool 'merge'" in refused[1]
+    assert "send_message is not available right now" in refused[0] and "merge is not available right now" in refused[1]
     # What it said last is what the one that started it gets, whole and once.
     assert json.dumps(parent.requests[-1]).count("3 files") == 1
 
@@ -515,9 +556,9 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
     # carries out and a model that reads pictures; without what the host says of the project
     # and the task agents' space, which is the same on both sides of a change here.
     # Measured (before the tools needed only now and then were reached through more_tools):
-    # lead 9973 (12079), general 10100 (12221), worker 10193 (12314), scout 7169 (9316),
-    # planner 7183 (9330), inspector 8410 (10557); started by another: worker 9257 (10586),
-    # scout 7029 (8358).
+    # lead 10184 (12387), general 10311 (12529), worker 10404 (12622), scout 7244 (9471),
+    # planner 7258 (9485), inspector 8485 (10712); started by another: worker 9332 (10741),
+    # scout 7104 (8513).
     heads = {"lead": _head(set(made["boss"].withheld()), made["boss"].body, top_level=True)}
     for name in ("general", "worker", "scout", "planner", "inspector"):
         heads[name] = _head(set(made[name].withheld()) | not_a_leader, made[name].body, top_level=True)
@@ -527,15 +568,15 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
             set(under.withheld()) | not_a_leader | set(_CHILD_DISABLED_TOOLS), under.body, top_level=False
         )
     most = {
-        "lead": 10000, "general": 10130, "worker": 10220, "scout": 7190, "planner": 7205, "inspector": 8435,
-        "child worker": 9285, "child scout": 7050,
+        "lead": 10210, "general": 10340, "worker": 10430, "scout": 7265, "planner": 7280, "inspector": 8510,
+        "child worker": 9360, "child scout": 7125,
     }
     assert {name: total for name, (total, _each) in heads.items() if total > most[name]} == {}
 
-    # One tool starts a task agent. Measured: 573 (it says what the tool that waited used to
-    # be for: the result is brought, and the turn ends).
+    # One tool starts a task agent. Measured: 709 (706 before: it says what the tool that
+    # waited used to be for, that the result is brought and the turn ends).
     _total, each = heads["general"]
-    assert each["subagent"] <= 580
+    assert each["subagent"] <= 715
     # more_tools, with a line for each of the four groups. Measured: 293; with the one group a
     # task agent another one started has, 181.
     assert each["more_tools"] <= 300 and heads["child worker"][1]["more_tools"] <= 186
@@ -560,8 +601,8 @@ def test_a_group_is_read_whole_within_what_was_measured_and_the_hosts_notes_are_
         return count_tokens(group_text(name, group["guidance"], tools))
 
     # What comes into the conversation once, when a group is asked for. Measured: sessions
-    # 1098, agents 329, goal 438, staff 1350.
-    most = {"sessions": 1110, "agents": 335, "goal": 445, "staff": 1360}
+    # 1098, agents 396, goal 438, staff 1350.
+    most = {"sessions": 1110, "agents": 402, "goal": 445, "staff": 1360}
     assert {name: read(name) for name in ON_DEMAND_GROUPS if read(name) > most[name]} == {}
     # What the host says with a commission, each once. Measured: a report refused 76; the
     # sessions that may bear on it 94 and at most two lines of 120 together; what a member

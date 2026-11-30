@@ -235,7 +235,7 @@ async def test_a_session_that_starts_no_task_agents_has_nothing_that_looks_after
     told = _offered(llm)["more_tools"]["description"]
     assert "\n- agents: " not in told and "\n- sessions: " in told
     end = events.of("tool_end")[0]
-    assert end["is_error"] is True and "no tool 'send_message'" in end["text"]
+    assert end["is_error"] is True and "send_message is not available right now" in end["text"]
 
 
 async def test_nothing_waits_for_a_task_agent_with_a_tool(tmp_path: Path) -> None:
@@ -438,6 +438,45 @@ async def test_a_turn_that_ends_with_nothing_said_once_only_waiting_remains_is_n
     assert ended["reason"] == "completed"
     pushed = EMPTY_COMPLETION_NUDGE in json.dumps(llm.requests)
     assert pushed is (last in _COMES_TO_NOTHING) and len(llm.requests) == (3 if pushed else 2)
+
+
+@pytest.mark.parametrize("between", ["what the runtime says of itself", "what was said to it"])
+async def test_what_comes_between_a_wake_that_was_set_and_a_reply_with_nothing_in_it(tmp_path: Path, between: str) -> None:
+    from config.prompts.prompts_nekopower import EMPTY_COMPLETION_NUDGE
+
+    holder: dict = {}
+
+    async def set_wake(session_id: str, payload: dict) -> dict:
+        if between == "what the runtime says of itself":
+            # As where the time is due to be said again: said in front of the next request.
+            holder["session"]._context_due = True
+        else:
+            holder["session"].steer("Use the staging server instead.")
+        return {"message": "A wake is set."}
+
+    llm = ScriptedLLM(
+        [
+            [more("schedule_wake", {"delay_seconds": 900, "note": "is the build up"}), finish("tool_calls")],
+            [think("Only waiting remains: the turn ends here."), finish("stop")],
+            [say("pushed on"), finish()],
+        ]
+    )
+    session, events = await open_session(make_spec(tmp_path), llm, HostCallbacks(wake_schedule=set_wake))
+    holder["session"] = session
+    try:
+        session.prompt("go")
+        await events.wait_ended()
+    finally:
+        await session.close()
+
+    said = json.dumps(llm.requests[1])
+    pushed = EMPTY_COMPLETION_NUDGE in json.dumps(llm.requests)
+    if between == "what the runtime says of itself":
+        # The notice stands between the wake and the reply, and brings no work: only waiting remains.
+        assert "<runtime_context>" in said.split("A wake is set.")[1] and not pushed and len(llm.requests) == 2
+    else:
+        # What the user said is to be acted on: a reply with nothing in it came to nothing.
+        assert "Use the staging server instead." in said.split("A wake is set.")[1] and pushed
 
 
 # ---------------------------------------------------------------------------
@@ -753,8 +792,8 @@ async def test_each_session_tool_is_there_with_its_callback_and_withheld_when_di
     assert "\nlist_sessions: " in ends["c1"]["text"] and "\nask_session: " in ends["c1"]["text"]
     assert not any(f"\n{name}: " in ends["c1"]["text"] for name in ("read_session", "message_session", "schedule_wake"))
     # Withheld by its own name, a tool is not carried out through more_tools either.
-    assert ends["c2"]["is_error"] and "no tool 'schedule_wake'" in ends["c2"]["text"] and woken == []
-    assert ends["c3"]["is_error"] and "no tool 'read_session'" in ends["c3"]["text"]
+    assert ends["c2"]["is_error"] and "schedule_wake is not available right now" in ends["c2"]["text"] and woken == []
+    assert ends["c3"]["is_error"] and "read_session is not available right now" in ends["c3"]["text"]
     assert ends["c4"]["text"] == "x"
 
 

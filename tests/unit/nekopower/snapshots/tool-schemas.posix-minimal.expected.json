@@ -184,6 +184,39 @@
   }
  },
  {
+  "name": "monitor",
+  "description": "Start a streaming line-oriented background monitor command whose stdout/stderr lines are batched (200ms) and pushed to you automatically as monitor notices — use this instead of polling with `sleep` or repeated `job_output` calls when watching logs, dev servers, build stages, or external state changes. Silence is NOT success: make sure your filter emits both success milestones and failure/error lines, and inspect the exit notice when the process stops. High-volume output is rate-limited and automatically stopped after 30s of sustained congestion, so filter tightly (e.g. `grep --line-buffered` or `Select-String`). Stop a running monitor with `job_kill`.",
+  "parameters": {
+   "type": "object",
+   "properties": {
+    "description": {
+     "type": "string",
+     "description": "Short active-voice description of what this monitor watches (shown in UI)."
+    },
+    "command": {
+     "type": "string",
+     "description": "Shell command whose matching stdout/stderr lines trigger monitor events."
+    },
+    "timeout_ms": {
+     "type": "integer",
+     "description": "Optional timeout in milliseconds (1000..3600000; default 300000). Ignored when persistent is true unless explicitly set."
+    },
+    "persistent": {
+     "type": "boolean",
+     "description": "When true, disable the default timeout and keep watching until the process exits or you call job_kill. An explicit timeout_ms or 30s of sustained congestion still stops the monitor (monitor stop does not mean the monitored process exited cleanly on its own)."
+    },
+    "workdir": {
+     "type": "string",
+     "description": "Working directory for the monitor command; defaults to session workdir."
+    }
+   },
+   "required": [
+    "description",
+    "command"
+   ]
+  }
+ },
+ {
   "name": "more_tools",
   "description": "Tools needed only now and then, by group. Call with `group` alone to read what its tools take, then with `tool` (a tool's name) and `arguments`.\n- goal: a goal that keeps this session working over several rounds until an objective is met (create_goal, get_goal, update_goal).",
   "parameters": {

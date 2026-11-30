@@ -55,6 +55,8 @@ def build_tools(ctx: ToolContext, *, disabled: Iterable[str] = ()) -> list[Agent
     from nekopower.runtime.tools.host_tools import build_host_tools
     from nekopower.runtime.tools.image import build_image_tool
     from nekopower.runtime.tools.jobs import build_job_tools
+    from nekopower.runtime.tools.monitor import build_monitor_tools
+    from nekopower.runtime.tools.plan import build_plan_tools
     from nekopower.runtime.tools.search import build_search_tools
     from nekopower.runtime.tools.shell import build_shell_tool
     from nekopower.runtime.tools.todo import build_todo_tool
@@ -70,6 +72,8 @@ def build_tools(ctx: ToolContext, *, disabled: Iterable[str] = ()) -> list[Agent
         *build_image_tool(ctx, schemas),
         *build_shell_tool(ctx, schemas),
         *build_job_tools(ctx, schemas),
+        *build_monitor_tools(ctx, schemas),
+        *build_plan_tools(ctx, schemas),
         *build_web_tools(ctx, schemas),
         *build_todo_tool(ctx, schemas),
         *build_host_tools(ctx, schemas, local=local, disabled=hidden),

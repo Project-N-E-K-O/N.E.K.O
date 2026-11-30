@@ -50,7 +50,7 @@ from tests.unit.nekopower.host_fakes import (
 
 pytestmark = pytest.mark.unit
 
-LEADER_TOOLS = ("write", "edit", "bash", "pwsh")
+LEADER_TOOLS = ("write", "edit", "bash", "pwsh", "monitor")
 
 
 @pytest.fixture(autouse=True)
@@ -1393,7 +1393,7 @@ async def test_what_a_template_of_the_leaders_name_withholds_its_members_are_wit
     templates = host.paths.space().root / "projects" / "Shop site" / "templates"
     templates.mkdir(parents=True)
     (templates / "boss.md").write_text(
-        "---\nname: boss\ndescription: The lead of the shop site.\nwithhold: [web_fetch]\nwithhold_own: [write, edit, bash, pwsh]\n---\n"
+        "---\nname: boss\ndescription: The lead of the shop site.\nwithhold: [web_fetch]\nwithhold_own: [write, edit, bash, pwsh, monitor]\n---\n"
         "Hand everything out.\n",
         encoding="utf-8",
     )
@@ -1406,7 +1406,7 @@ async def test_what_a_template_of_the_leaders_name_withholds_its_members_are_wit
     # What the leader's template takes from its task agents, a member it started is without; what
     # it takes from itself only, the member has.
     assert (await host.task_agents._template_of(member)).withheld() == frozenset({"web_fetch"})
-    assert (await host.task_agents._template_of(leader)).withheld() == frozenset({"web_fetch", "write", "edit", "bash", "pwsh"})
+    assert (await host.task_agents._template_of(leader)).withheld() == frozenset({"web_fetch", "write", "edit", "bash", "pwsh", "monitor"})
     # A member nobody started goes by its own preset alone.
     assert (await host.task_agents._template_of(alone)).withheld() == frozenset()
 
