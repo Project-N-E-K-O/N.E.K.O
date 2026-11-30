@@ -288,15 +288,21 @@ async def test_cancelled_batch_keeps_the_real_lock_until_starts_finish(monkeypat
     attempted = asyncio.Event()
     outsider_entered = asyncio.Event()
     completed = []
+    entered_ids = []
     service = module.PluginLifecycleService()
 
     async def start(plugin_id, **_kwargs):
-        if plugin_id == "b":
+        # Cancel only once both starts have begun: a plugin still in the consent
+        # read when the batch is cancelled never starts (same race as #4268).
+        entered_ids.append(plugin_id)
+        if len(entered_ids) == 2:
             entered.set()
         await release.wait()
         completed.append(plugin_id)
 
     monkeypatch.setattr(service, "_start_plugin_under_lock", start)
+    # Consent decisions are not under test here; never read a consent store.
+    monkeypatch.setattr(module, "denied_plugin_ids", lambda plugin_ids: set())
 
     async def outsider():
         attempted.set()
@@ -487,15 +493,19 @@ async def test_cancelling_the_batch_never_cuts_a_start_in_half(monkeypatch) -> N
     batch = asyncio.create_task(
         service.start_plugins_batch(ids, concurrency=3)
     )
-    await asyncio.wait_for(all_entered.wait(), timeout=10)
-    batch.cancel()
-    # Let the cancellation reach every start before they are allowed to finish.
-    for _ in range(20):
-        await asyncio.sleep(0)
-    release.set()
+    try:
+        await asyncio.wait_for(all_entered.wait(), timeout=10)
+        batch.cancel()
+        # Let the cancellation reach every start before they are allowed to finish.
+        for _ in range(20):
+            await asyncio.sleep(0)
+        release.set()
 
-    with pytest.raises(asyncio.CancelledError):
-        await batch
+        with pytest.raises(asyncio.CancelledError):
+            await batch
+    finally:
+        release.set()
+        await asyncio.gather(batch, return_exceptions=True)
 
     assert sorted(completed) == ["a", "b", "c"], (
         f"批次被取消后仍有启动没落地：{completed}——那些插件的 host 可能已经 spawn "

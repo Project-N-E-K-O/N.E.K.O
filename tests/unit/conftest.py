@@ -325,6 +325,10 @@ def _no_real_geoip_probe(monkeypatch):
     exactly as when the probe has no verdict yet.
     ``test_geoip_region_gate.py`` exercises the probe itself and restores the
     real method in its own fixture.
+
+    Unlike the reset fixtures above, this one imports the module on purpose:
+    patching only an already-loaded module would miss tests that import it
+    for the first time inside the test body.
     """
     from utils.config_manager import core_config
 
