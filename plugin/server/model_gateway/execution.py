@@ -27,6 +27,10 @@ _FALLBACK_ERRORS = frozenset({
 # With a fallback slot, the primary may use only this share of the total budget,
 # so a stalled primary still leaves time to switch within the same deadline.
 _PRIMARY_BUDGET_SHARE = 2 / 3
+# Independent cap for post-attempt free quota token recording (outside the model
+# response deadline) so slow disk locking can neither turn a 200 into a 504 nor
+# hang the executor task indefinitely.
+_AFTER_ATTEMPT_TIMEOUT_SECONDS = 10.0
 logger = get_logger("server.model_gateway.execution")
 # (plugin, usage, field) already warned about. Usage ids are each plugin's own
 # names, so the plugin is part of the key: a plugin that sends a dropped field
@@ -322,6 +326,7 @@ class ModelExecutor:
             "attempts": attempts,
         }
         admitted = False
+        pending_after_attempts: list[tuple[str, ModelSlot, dict]] = []
         try:
             if self._closed:
                 raise ModelGatewayError("model_gateway_unavailable", "Plugin model gateway is shutting down", 503)
@@ -333,9 +338,12 @@ class ModelExecutor:
             try:
                 async with deadline:
                     async with self._semaphore:
-                        return await self._attempts(call, body, attempts, deadline, stream, started)
+                        result = await self._attempts(
+                            call, body, attempts, deadline, stream, started, pending_after_attempts,
+                        )
             except TimeoutError as exc:
                 raise _timeout_error() from exc
+            return result
         except BaseException as exc:
             request["status"], request["error_code"] = _failure(exc)
             raise
@@ -343,11 +351,22 @@ class ModelExecutor:
             if admitted:
                 self._admitted -= 1
             request["duration_ms"] = round((loop.time() - started) * 1000, 3)
+            # Run post-attempt quota accounting strictly OUTSIDE ``async with deadline``
+            # and ``self._semaphore`` so slow local accounting can never convert a
+            # completed upstream response into a 504 gateway timeout.
+            if call.after_attempt is not None and pending_after_attempts:
+                with anyio.CancelScope(shield=True):
+                    for attempt_slot_id, attempt_slot, usage_snapshot in pending_after_attempts:
+                        try:
+                            async with asyncio.timeout(_AFTER_ATTEMPT_TIMEOUT_SECONDS):
+                                await call.after_attempt(attempt_slot_id, attempt_slot, usage_snapshot)
+                        except Exception as exc:  # noqa: BLE001 - accounting must never alter model outcomes
+                            logger.warning("Plugin free quota token recording failed ({})", type(exc).__name__)
             # Metrics cannot change the model result or prevent resource release.
             # Each owned execution task reaches this once, including cancellation.
             self._enqueue_record(request)
 
-    async def _attempts(self, call, body, attempts, deadline, stream, started):
+    async def _attempts(self, call, body, attempts, deadline, stream, started, pending_after_attempts):
         slot_id, slot = call.slot_id, call.slot
 
         async def before_attempt(attempt_slot_id: str, attempt_slot: ModelSlot) -> None:
@@ -367,7 +386,7 @@ class ModelExecutor:
             try:
                 return await self._attempt(
                     slot_id, slot, body, attempts, deadline, stream, primary_cutoff if index == 0 else None,
-                    before_attempt, call.after_attempt,
+                    before_attempt, pending_after_attempts,
                 )
             except ModelGatewayError as exc:
                 if (
@@ -401,11 +420,10 @@ class ModelExecutor:
         stream,
         cutoff=None,
         call_before_attempt=None,
-        call_after_attempt=None,
+        pending_after_attempts=None,
     ):
         loop = asyncio.get_running_loop()
         started = loop.time()
-        recorded_usages: list[dict] = []
 
         def new_attempt():
             item = {
@@ -426,8 +444,8 @@ class ModelExecutor:
                 "usage_status": observation.usage_status,
                 "usage": observation.usage,
             })
-            if isinstance(observation.usage, dict) and observation.usage:
-                recorded_usages.append(dict(observation.usage))
+            if pending_after_attempts is not None and isinstance(observation.usage, dict) and observation.usage:
+                pending_after_attempts.append((slot_id, slot, dict(observation.usage)))
 
         def on_retry(error_code: str) -> None:
             nonlocal attempt, started
@@ -477,10 +495,3 @@ class ModelExecutor:
             raise
         finally:
             finish_attempt()
-            if call_after_attempt is not None and recorded_usages:
-                with anyio.CancelScope(shield=True):
-                    for usage_snapshot in recorded_usages:
-                        try:
-                            await call_after_attempt(slot_id, slot, usage_snapshot)
-                        except Exception as exc:  # noqa: BLE001 - accounting must never alter model outcomes
-                            logger.warning("Plugin free quota token recording failed ({})", type(exc).__name__)

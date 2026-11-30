@@ -606,7 +606,8 @@ def test_all_eight_locales_have_aligned_quota_keys_and_translate_status_message(
     assert len(line_counts) == 1, f"Locale line counts diverged: {line_counts}"
 
     node = shutil.which("node")
-    assert node is not None, "node is required to validate static/i18n-i18next.js"
+    if node is None:
+        pytest.skip("node is required to validate static/i18n-i18next.js")
     script = r"""
 const fs = require('fs');
 const vm = require('vm');
@@ -891,3 +892,322 @@ async def test_dsh_forwarder_usage_flows_through_usage_from_metadata_to_token_qu
     )
     assert info["input_tokens"] == 2_500
     assert info["output_tokens"] == 400
+
+
+# ---------------------------------------------------------------------------
+# 8. Regression tests for Codex & CodeRabbit review findings
+# ---------------------------------------------------------------------------
+
+
+def test_usage_from_metadata_checks_both_details_dicts_and_top_level_cache_read_input_tokens():
+    # prompt_tokens_details lacks cached_tokens, while input_tokens_details carries it.
+    mixed = usage_from_metadata(
+        {
+            "prompt_tokens": 1_500,
+            "prompt_tokens_details": {"audio_tokens": 0},
+            "input_tokens_details": {"cached_tokens": 1_000},
+            "completion_tokens": 75,
+        }
+    )
+    assert (mixed.input, mixed.cache_read, mixed.output) == (500, 1_000, 75)
+    assert extract_billable_tokens(
+        {
+            "prompt_tokens": 1_500,
+            "prompt_tokens_details": {"audio_tokens": 0},
+            "input_tokens_details": {"cached_tokens": 1_000},
+            "completion_tokens": 75,
+        }
+    ) == (500, 75)
+
+    # prompt_tokens + top-level cache_read_input_tokens (without input_tokens) subtracts cache reads.
+    top_cache_read = usage_from_metadata(
+        {
+            "prompt_tokens": 1_000,
+            "cache_read_input_tokens": 700,
+            "completion_tokens": 50,
+        }
+    )
+    assert (top_cache_read.input, top_cache_read.cache_read, top_cache_read.output) == (300, 700, 50)
+    assert extract_billable_tokens(
+        {
+            "prompt_tokens": 1_000,
+            "cache_read_input_tokens": 700,
+            "completion_tokens": 50,
+        }
+    ) == (300, 50)
+
+
+def test_invoke_quota_notifier_preserves_optional_third_arg_and_never_retries_body_errors():
+    from utils.config_manager.quota import _invoke_quota_notifier
+
+    sentinel = object()
+    opt_calls: list[tuple[int, int, Any]] = []
+
+    def legacy_with_opt_third(used, limit, schedule=sentinel):
+        opt_calls.append((used, limit, schedule))
+
+    _invoke_quota_notifier(legacy_with_opt_third, 2_000_500, 2_000_000, "input_tokens")
+    assert opt_calls == [(2_000_500, 2_000_000, sentinel)]
+
+    req_pos_calls: list[tuple[int, int, str]] = []
+
+    def three_required_pos(used, limit, kind):
+        req_pos_calls.append((used, limit, kind))
+
+    _invoke_quota_notifier(three_required_pos, 1_000_500, 1_000_000, "output_tokens")
+    assert req_pos_calls == [(1_000_500, 1_000_000, "output_tokens")]
+
+    kw_calls: list[tuple[int, int, str]] = []
+
+    def kw_reason(used, limit, *, reason="requests"):
+        kw_calls.append((used, limit, reason))
+
+    _invoke_quota_notifier(kw_reason, 500, 500, "requests")
+    assert kw_calls == [(500, 500, "requests")]
+
+    # A TypeError / ValueError raised inside the notifier body must NOT trigger a 2-arg retry.
+    attempts = 0
+
+    def failing_notifier(used, limit, reason="requests"):
+        nonlocal attempts
+        attempts += 1
+        raise TypeError("internal notifier bug")
+
+    with pytest.raises(TypeError, match="internal notifier bug"):
+        _invoke_quota_notifier(failing_notifier, 500, 500, "requests")
+    assert attempts == 1
+
+
+def test_record_daily_tokens_write_failure_does_not_notify_or_report_uncommitted_counts(tmp_path, monkeypatch):
+    import utils.config_manager.quota as quota_mod
+
+    notified: list[tuple[int, int, str]] = []
+    ConfigManager.register_quota_exceeded_notifier(
+        lambda used, limit, reason="requests": notified.append((used, limit, reason))
+    )
+    cm = _make_cm(tmp_path, monkeypatch)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 1_000)
+
+    cm.record_free_daily_tokens(input_tokens=600, output_tokens=50, source="seed")
+    assert notified == []
+
+    def fail_write(*_args, **_kwargs):
+        raise OSError("disk full")
+
+    monkeypatch.setattr(quota_mod, "atomic_write_json", fail_write)
+    info = cm.record_free_daily_tokens(input_tokens=800, output_tokens=100, source="failed_write")
+    assert info["input_tokens"] == 600
+    assert info["output_tokens"] == 50
+    assert info["exceeded"] is False
+    assert notified == []
+
+
+def test_quota_reads_date_inside_lock_so_midnight_rollover_never_overwrites_new_day(tmp_path, monkeypatch):
+    import utils.config_manager.quota as quota_mod
+
+    day1 = date(2026, 11, 30)
+    day2 = date(2026, 12, 1)
+    in_lock = {"active": False}
+
+    class _FakeDate:
+        @staticmethod
+        def today():
+            return day2 if in_lock["active"] else day1
+
+    real_file_lock = quota_mod._agent_quota_file_lock
+
+    from contextlib import contextmanager
+
+    @contextmanager
+    def spy_file_lock(path):
+        with real_file_lock(path):
+            in_lock["active"] = True
+            try:
+                yield
+            finally:
+                in_lock["active"] = False
+
+    cm = _make_cm(tmp_path, monkeypatch)
+    (tmp_path / "agent_quota.json").write_text(
+        json.dumps({"date": day1.isoformat(), "used": 499, "input_tokens": 1_999_000, "output_tokens": 999_000}),
+        encoding="utf-8",
+    )
+    monkeypatch.setattr(quota_mod, "date", _FakeDate)
+    monkeypatch.setattr(quota_mod, "_agent_quota_file_lock", spy_file_lock)
+
+    ok, reserve_info = cm.consume_free_daily_quota(source="midnight_reserve")
+    assert ok is True
+    assert reserve_info["date"] == day2.isoformat()
+    assert reserve_info["used"] == 1
+    assert reserve_info["input_tokens"] == 0
+
+    tok_info = cm.record_free_daily_tokens(input_tokens=500, output_tokens=100, source="midnight_tokens")
+    assert tok_info["date"] == day2.isoformat()
+    assert tok_info["used"] == 1
+    assert tok_info["input_tokens"] == 500
+    assert tok_info["output_tokens"] == 100
+    saved = json.loads((tmp_path / "agent_quota.json").read_text(encoding="utf-8"))
+    assert saved == {"date": day2.isoformat(), "used": 1, "input_tokens": 500, "output_tokens": 100}
+
+
+def test_cross_process_file_lock_serializes_concurrent_quota_updates(tmp_path):
+    """Two separate OS processes concurrently updating agent_quota.json must never lose updates."""
+    import sys
+
+    worker_code = """
+import sys
+from pathlib import Path
+from utils.config_manager import ConfigManager
+
+cfg_dir = Path(sys.argv[1])
+iters = int(sys.argv[2])
+cm = ConfigManager.__new__(ConfigManager)
+cm.config_dir = cfg_dir
+cm.ensure_config_directory = lambda: cfg_dir.mkdir(parents=True, exist_ok=True)
+cm.is_agent_free = lambda: True
+
+for i in range(iters):
+    ok, _ = cm.consume_free_daily_quota(source=f"proc:{i}")
+    assert ok, f"unexpected rejection at iter {i}"
+    cm.record_free_daily_tokens(input_tokens=1000, output_tokens=200, source=f"proc:{i}")
+"""
+    iters = 20
+    procs = [
+        subprocess.Popen(
+            [sys.executable, "-c", worker_code, str(tmp_path), str(iters)],
+            cwd=str(REPO_ROOT),
+            stdout=subprocess.PIPE,
+            stderr=subprocess.PIPE,
+            text=True,
+        )
+        for _ in range(2)
+    ]
+    for proc in procs:
+        out, err = proc.communicate(timeout=30)
+        assert proc.returncode == 0, f"worker failed (rc={proc.returncode}): stdout={out!r} stderr={err!r}"
+
+    saved = json.loads((tmp_path / "agent_quota.json").read_text(encoding="utf-8"))
+    assert saved["used"] == 2 * iters
+    assert saved["input_tokens"] == 2 * iters * 1_000
+    assert saved["output_tokens"] == 2 * iters * 200
+    assert (tmp_path / "agent_quota.json.lock").exists()
+
+
+@pytest.mark.asyncio
+async def test_nekopower_cb_budget_refreshes_shared_quota_exhausted_by_sibling_surface(tmp_path, monkeypatch):
+    """When plugin gateway or card assist exhausts shared free tokens mid-task,
+    the running free task agent must stop in _cb_budget BEFORE sending turn 2."""
+    from tests.unit.nekopower.fakes import ScriptedLLM, call, finish as stop, usage
+    from tests.unit.nekopower.host_fakes import (
+        FakeDecisionLLM,
+        fake_model,
+        make_host,
+        scripted_runtime,
+        wait_status,
+    )
+    from utils.llm_client.messages import LLMStreamChunk
+
+    cm = _make_cm(tmp_path / "cfg", monkeypatch)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 1_000)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 1_000)
+
+    async def req_meter(_cid: str) -> bool:
+        allowed, _ = await cm.aconsume_free_daily_quota(source="nekopower.task_agent", units=1)
+        return allowed
+
+    async def tok_meter(_cid: str, in_tok: int, out_tok: int) -> bool:
+        info = await cm.arecord_free_daily_tokens(
+            input_tokens=in_tok, output_tokens=out_tok, source="nekopower.task_agent"
+        )
+        # Simulate sibling surface (e.g. plugin gateway / card assist in another process)
+        # exhausting the shared token quota right after Turn 1 finishes under cap!
+        if not info.get("exceeded"):
+            await cm.arecord_free_daily_tokens(input_tokens=900, output_tokens=0, source="plugin:sibling")
+        return not bool(info.get("exceeded"))
+
+    async def quota_check(_cid: str) -> bool:
+        info = await cm.aget_agent_quota_status(metered=True, notify_if_exceeded=True)
+        return not bool(info.get("exceeded"))
+
+    # Turn 1 uses only 200 input tokens (< 1,000 cap), so TaskAgentManager's local _quota_out
+    # remains False. Sibling surface burns 900 more tokens (total 1,100 >= 1,000).
+    # _cb_budget must refresh shared quota via quota_check and stop Turn 2 BEFORE upstream!
+    turn1 = [
+        call("todo_write", {"todos": []}),
+        LLMStreamChunk(
+            content="",
+            usage_metadata={"prompt_tokens": 200, "completion_tokens": 50, "total_tokens": 250},
+        ),
+        stop("tool_calls"),
+    ]
+    turn2 = [
+        call("report", {"status": "ready", "summary": "should never hit upstream"}),
+        usage(prompt=100, completion=20),
+        stop("tool_calls"),
+    ]
+    llm = ScriptedLLM([turn1, turn2])
+    host = make_host(
+        tmp_path / "host",
+        None,
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_meter=req_meter,
+        task_agent_token_meter=tok_meter,
+        task_agent_quota_check=quota_check,
+    )
+    try:
+        receipt = await host.dispatch("step 1 then step 2", lanlan_name="Lan", lang="en")
+        failed = await wait_status(host, receipt.commission_id, "failed")
+        assert "quota" in (failed.status_reason or "").lower()
+        assert len(llm.requests) == 1
+        assert host.task_agents._quota_out is True
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_idle_compact_end_service_meters_residual_free_usage_once_and_skips_byok(tmp_path):
+    """Residual usage events drained in _end_service.gone() must record free tokens once and skip BYOK."""
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    recorded_free: list[tuple[str, int, int]] = []
+
+    async def tok_meter(cid: str, in_tok: int, out_tok: int) -> bool:
+        recorded_free.append((cid, in_tok, out_tok))
+        return True
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_token_meter=tok_meter,
+    )
+
+    class _FakeRuntime:
+        async def close(self, _sid: str) -> None:
+            return None
+
+    try:
+        # 1) Free service teardown with a residual usage event records billable tokens once.
+        q_free: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        await q_free.put(
+            {"type": "usage", "input": 400, "cache_write": 100, "cache_read": 9_000, "output": 80}
+        )
+        await q_free.put({"type": "ended", "reason": "closed"})
+        await host.task_agents._end_service(
+            "sess-free", _FakeRuntime(), q_free, True, free=True, usage_key="comm-free"
+        )
+        assert recorded_free == [("comm-free", 500, 80)]
+
+        # 2) BYOK service teardown (free=False) drains usage without calling tok_meter.
+        q_byok: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        await q_byok.put({"type": "usage", "input": 10_000, "output": 2_000})
+        await q_byok.put({"type": "ended", "reason": "closed"})
+        await host.task_agents._end_service(
+            "sess-byok", _FakeRuntime(), q_byok, True, free=False, usage_key="comm-byok"
+        )
+        assert recorded_free == [("comm-free", 500, 80)]
+    finally:
+        await host.shutdown()

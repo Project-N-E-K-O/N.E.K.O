@@ -1182,7 +1182,7 @@ class BillingUsageMixin:
             and session is not None
             and not session.closing
             and session.free
-            and (self._token_meter is not None or self._quota_out)
+            and (self._token_meter is not None or self._quota_check is not None or self._quota_out)
         ):
             # Flush pending usage events from the previous turn so daily token
             # exhaustion stops the next model request before it hits upstream.
@@ -1193,13 +1193,34 @@ class BillingUsageMixin:
                 and not session.closing
                 and session.free
                 and session.prepaid_requests == 0
-                and self._quota_out
-                and self._ledger._clock() < self._quota_asked_again_at
             ):
-                await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
-                await self._end_what_it_started(commission_id)
-                await self._close_session(session)
-                return {"stop": True}
+                now = self._ledger._clock()
+                quota_blocked = self._quota_out and now < self._quota_asked_again_at
+                if not quota_blocked and self._quota_check is not None:
+                    # Refresh shared daily quota state (off-loop) so exhaustion
+                    # from sibling surfaces (plugin gateway / card assist) stops
+                    # the next turn before it hits upstream.
+                    try:
+                        still_ok = bool(await self._quota_check(commission_id))
+                    except asyncio.CancelledError:
+                        raise
+                    except Exception:  # noqa: BLE001 - a quota refresh failure must not interrupt active work
+                        logger.warning("checking shared free quota before next turn failed", exc_info=True)
+                        still_ok = True
+                    self._note_quota(still_ok, asked_again=self._quota_out)
+                    now = self._ledger._clock()
+                    quota_blocked = not still_ok or (self._quota_out and now < self._quota_asked_again_at)
+                if (
+                    quota_blocked
+                    and self._sessions.get(commission_id) is session
+                    and not session.closing
+                    and session.free
+                    and session.prepaid_requests == 0
+                ):
+                    await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
+                    await self._end_what_it_started(commission_id)
+                    await self._close_session(session)
+                    return {"stop": True}
         if limit <= 0 or commission_id is None or session is None or session.closing:
             return None
         # Always, however far from the line the account stands: what is

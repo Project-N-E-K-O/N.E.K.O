@@ -870,14 +870,25 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
         if cache_write <= 0 and (ephemeral_5m is not None or ephemeral_1h is not None):
             cache_write = max(0, (ephemeral_5m or 0) + (ephemeral_1h or 0))
     else:
-        details = prompt_details if prompt_details is not None else input_details
         cache_read = 0
-        if isinstance(details, dict):
-            raw_cached = details.get("cached_tokens")
-            if isinstance(raw_cached, int) and not isinstance(raw_cached, bool) and raw_cached >= 0:
-                cache_read = raw_cached
+        for details in (prompt_details, input_details):
+            if isinstance(details, dict):
+                raw_cached = details.get("cached_tokens")
+                if isinstance(raw_cached, int) and not isinstance(raw_cached, bool) and raw_cached >= 0:
+                    cache_read = raw_cached
+                    break
         if cache_read == 0:
-            for top_key in ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count"):
+            fallback_keys = (
+                ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count")
+                if metadata.get("input_tokens") is not None
+                else (
+                    "cached_tokens",
+                    "prompt_cache_hit_tokens",
+                    "cached_content_token_count",
+                    "cache_read_input_tokens",
+                )
+            )
+            for top_key in fallback_keys:
                 raw_top = metadata.get(top_key)
                 if isinstance(raw_top, int) and not isinstance(raw_top, bool) and raw_top >= 0:
                     cache_read = raw_top

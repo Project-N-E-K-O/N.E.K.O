@@ -38,6 +38,7 @@ logger = get_logger("server.routes.model_gateway")
 _USAGE_ID = re.compile(r"^[a-z][a-z0-9_]{0,63}$")
 _LIVENESS_INTERVAL = 0.25
 _ERROR_FLUSH_SECONDS = 0.1
+_POST_ACCOUNTING_SEND_GRACE_SECONDS = 0.1
 
 
 def _error_response(error: ModelGatewayError) -> JSONResponse:
@@ -249,7 +250,7 @@ def _deadline_sender(send, deadline: float | None | Callable[[], float | None]):
 
 
 class _ModelJSONResponse(JSONResponse):
-    def __init__(self, content: dict, deadline: float):
+    def __init__(self, content: dict, deadline: float | None | Callable[[], float | None]):
         super().__init__(content)
         self.deadline = deadline
 
@@ -258,7 +259,14 @@ class _ModelJSONResponse(JSONResponse):
 
 
 class _ModelStreamResponse(StreamingResponse):
-    def __init__(self, first: bytes, upstream, request: Request, token: str, deadline: float | None = None):
+    def __init__(
+        self,
+        first: bytes,
+        upstream,
+        request: Request,
+        token: str,
+        deadline: float | None | Callable[[], float | None] = None,
+    ):
         self.upstream = upstream
         self.request = request
         self.token = token
@@ -291,9 +299,10 @@ class _ModelStreamResponse(StreamingResponse):
                     # A timeout error is necessarily produced after its budget
                     # expires. Give only that control frame a bounded flush
                     # window; never extend model work or ordinary content sends.
-                    if self._sending_error and self.deadline is not None:
-                        return self.deadline + _ERROR_FLUSH_SECONDS
-                    return self.deadline
+                    base = self.deadline() if callable(self.deadline) else self.deadline
+                    if self._sending_error and base is not None:
+                        return base + _ERROR_FLUSH_SECONDS
+                    return base
 
                 await super().__call__(scope, receive, _deadline_sender(send, send_deadline))
         except ModelGatewayAccessError:
@@ -313,21 +322,51 @@ async def create_chat_completion(request: Request):
             guard.watch_disconnect = True
             call = await asyncio.to_thread(_resolve_call, plugin_id, body.get("model"))
             executor = _get_executor(request)
+            base_after_attempt = make_free_token_usage_hook(plugin_id, call.usage_id)
+            send_deadline_state = [call.deadline]
+            model_deadline = asyncio.get_running_loop().time() + call.slot.timeout_seconds
+            send_deadline_state[0] = model_deadline
+
+            async def timed_after_attempt(attempt_slot_id: str, attempt_slot: ModelSlot, usage: dict | None) -> None:
+                if not usage or not is_free_host_key(attempt_slot.api_key):
+                    return
+                loop = asyncio.get_running_loop()
+                t0 = loop.time()
+                try:
+                    await base_after_attempt(attempt_slot_id, attempt_slot, usage)
+                finally:
+                    # Quota accounting runs outside the model timeout; extend the
+                    # HTTP response send deadline by its duration (with a brief
+                    # flush window if accounting finished past the model deadline)
+                    # so a completed 200 response or terminal [DONE] is never
+                    # discarded after upstream succeeded.
+                    now = loop.time()
+                    elapsed = max(0.0, now - t0)
+                    current = send_deadline_state[0]
+                    if current is not None:
+                        shifted = current + elapsed
+                        if now >= current:
+                            shifted = max(shifted, now + _POST_ACCOUNTING_SEND_GRACE_SECONDS)
+                        send_deadline_state[0] = shifted
+
+            def current_send_deadline() -> float | None:
+                return send_deadline_state[0]
+
             call = replace(
                 call,
-                deadline=asyncio.get_running_loop().time() + call.slot.timeout_seconds,
+                deadline=model_deadline,
                 before_attempt=make_free_quota_hook(plugin_id, call.usage_id),
-                after_attempt=make_free_token_usage_hook(plugin_id, call.usage_id),
+                after_attempt=timed_after_attempt,
             )
             if body.get("stream") is True:
                 upstream = executor.stream(call, body)
                 try:
                     first = await anext(upstream)
-                    return _ModelStreamResponse(first, upstream, request, token, call.deadline)
+                    return _ModelStreamResponse(first, upstream, request, token, current_send_deadline)
                 except BaseException:
                     await upstream.aclose()
                     raise
-            return _ModelJSONResponse(await executor.complete(call, body), call.deadline)
+            return _ModelJSONResponse(await executor.complete(call, body), current_send_deadline)
     except ModelGatewayAccessError:
         return _error_response(_access_error())
     except ModelGatewayError as exc:

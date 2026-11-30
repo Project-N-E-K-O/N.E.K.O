@@ -24,9 +24,12 @@ assembled ``ConfigManager`` (single owner); methods below resolve them
 late through the package facade.
 """
 import asyncio
+import contextlib
+import errno
 import inspect
 import json
 import math
+import sys
 import time
 from datetime import date
 from pathlib import Path
@@ -39,6 +42,73 @@ from ._shared import logger
 QUOTA_REASON_REQUESTS = "requests"
 QUOTA_REASON_INPUT_TOKENS = "input_tokens"
 QUOTA_REASON_OUTPUT_TOKENS = "output_tokens"
+
+_AGENT_QUOTA_FILE_LOCK_TIMEOUT_S = 10.0
+
+
+@contextlib.contextmanager
+def _agent_quota_file_lock(quota_path: Path):
+    """Cross-process exclusive lock guarding ``agent_quota.json`` read-modify-write.
+
+    Multi-process deployments write ``agent_quota.json`` from both ``main_server``
+    (card assist) and ``agent_server`` (NekoPower and plugin model gateway).
+    Acquiring this OS lock on a sibling ``.lock`` file inside ``_agent_quota_lock``
+    serializes concurrent read-modify-write cycles across processes as well as threads.
+    """
+    lock_path = quota_path.with_name(f"{quota_path.name}.lock")
+    handle = None
+    locked = False
+    try:
+        lock_path.parent.mkdir(parents=True, exist_ok=True)
+        handle = open(lock_path, "a+b")
+        fd = handle.fileno()
+        if sys.platform == "win32":
+            import msvcrt
+
+            deadline = time.monotonic() + _AGENT_QUOTA_FILE_LOCK_TIMEOUT_S
+            sleep_s = 0.005
+            while True:
+                handle.seek(0)
+                try:
+                    msvcrt.locking(fd, msvcrt.LK_NBLCK, 1)
+                    locked = True
+                    break
+                except OSError as exc:
+                    if exc.errno not in (errno.EACCES, errno.EDEADLK) and not isinstance(exc, PermissionError):
+                        raise
+                    if time.monotonic() >= deadline:
+                        logger.warning("Timed out waiting for agent quota file lock %s; proceeding unlocked", lock_path)
+                        break
+                    time.sleep(sleep_s)
+                    sleep_s = min(0.05, sleep_s * 1.5)
+        else:
+            import fcntl
+
+            fcntl.flock(fd, fcntl.LOCK_EX)
+            locked = True
+    except Exception as exc:
+        logger.warning("Failed to acquire agent quota file lock %s: %s", lock_path, exc)
+    try:
+        yield
+    finally:
+        if handle is not None:
+            if locked:
+                try:
+                    if sys.platform == "win32":
+                        import msvcrt
+
+                        handle.seek(0)
+                        msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK, 1)
+                    else:
+                        import fcntl
+
+                        fcntl.flock(handle.fileno(), fcntl.LOCK_UN)
+                except Exception as exc:
+                    logger.debug("Failed to release agent quota file lock %s: %s", lock_path, exc)
+            try:
+                handle.close()
+            except Exception:
+                pass
 
 
 def _safe_nonneg_int(value: Any) -> int:
@@ -176,26 +246,43 @@ def extract_billable_tokens(usage: Any) -> tuple[int, int]:
 
 
 def _invoke_quota_notifier(notifier: Any, used: int, limit: int, reason: str) -> None:
-    """Invoke a registered quota-exceeded callback while staying compatible with legacy 2-arg signatures."""
+    """Invoke a registered quota-exceeded callback while staying compatible with legacy 2-arg signatures.
+
+    Inspects the callback signature first (without calling ``notifier`` inside the
+    inspection ``try`` block so exceptions raised by the callback itself never
+    trigger a duplicate retry). Passes ``reason`` only when the callback explicitly
+    declares a ``reason`` parameter, accepts ``**kwargs``, or requires at least 3
+    positional arguments; legacy callbacks with an optional 3rd parameter (such as
+    ``notify(used, limit, schedule=enqueue)``) receive ``(used, limit)``.
+    """
+    call_mode = "pos2"
     try:
         sig = inspect.signature(notifier)
-        params = sig.parameters.values()
+        params = list(sig.parameters.values())
+        reason_param = sig.parameters.get("reason")
         has_var_kw = any(p.kind is inspect.Parameter.VAR_KEYWORD for p in params)
-        has_var_pos = any(p.kind is inspect.Parameter.VAR_POSITIONAL for p in params)
-        if "reason" in sig.parameters or has_var_kw:
-            notifier(used, limit, reason=reason)
-            return
-        positional = [
-            p
-            for p in params
-            if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
-        ]
-        if len(positional) >= 3 or has_var_pos:
-            notifier(used, limit, reason)
-            return
+        if reason_param is not None:
+            call_mode = "pos3" if reason_param.kind is inspect.Parameter.POSITIONAL_ONLY else "kw"
+        elif has_var_kw:
+            call_mode = "kw"
+        else:
+            required_positional = [
+                p
+                for p in params
+                if p.kind in (inspect.Parameter.POSITIONAL_ONLY, inspect.Parameter.POSITIONAL_OR_KEYWORD)
+                and p.default is inspect.Parameter.empty
+            ]
+            if len(required_positional) >= 3:
+                call_mode = "pos3"
     except (TypeError, ValueError):
-        pass
-    notifier(used, limit)
+        call_mode = "pos2"
+
+    if call_mode == "kw":
+        notifier(used, limit, reason=reason)
+    elif call_mode == "pos3":
+        notifier(used, limit, reason)
+    else:
+        notifier(used, limit)
 
 
 def _exceeded_dimension(
@@ -263,8 +350,11 @@ class QuotaMixin:
         used: int,
         input_tokens: int,
         output_tokens: int,
-    ) -> None:
-        """Persist today's daily quota counters atomically under ``_agent_quota_lock``."""
+    ) -> bool:
+        """Persist today's daily quota counters atomically under ``_agent_quota_lock``.
+
+        Returns True when the file was committed to disk, False on write failure.
+        """
         try:
             atomic_write_json(
                 quota_path,
@@ -277,8 +367,10 @@ class QuotaMixin:
                 ensure_ascii=False,
                 indent=2,
             )
+            return True
         except Exception as e:
             logger.warning("保存 Agent 配额计数失败: %s", e)
+            return False
 
     @staticmethod
     def _build_quota_info(
@@ -376,22 +468,34 @@ class QuotaMixin:
         except Exception as e:
             logger.debug("配额耗尽通知回调失败: %s", e)
 
-    def get_agent_quota_status(self, *, metered: bool | None = None) -> dict[str, Any]:
+    def get_agent_quota_status(
+        self,
+        *,
+        metered: bool | None = None,
+        notify_if_exceeded: bool = False,
+    ) -> dict[str, Any]:
         """Read-only snapshot of today's free Agent daily quota status."""
         from utils.config_manager import ConfigManager
 
-        today = date.today().isoformat()
         is_metered = self.is_agent_free() if metered is None else bool(metered)
         if not is_metered:
-            return self._build_quota_info(limited=False, today=today, source="")
+            return self._build_quota_info(limited=False, today=date.today().isoformat(), source="")
 
         req_limit, in_limit, out_limit = self._get_free_agent_limits()
         quota_path = self._get_agent_quota_path()
         with ConfigManager._agent_quota_lock:
-            used, input_tokens, output_tokens = self._load_daily_quota_state_unlocked(quota_path, today)
+            if quota_path.exists():
+                with _agent_quota_file_lock(quota_path):
+                    today = date.today().isoformat()
+                    used, input_tokens, output_tokens = self._load_daily_quota_state_unlocked(quota_path, today)
+            else:
+                today = date.today().isoformat()
+                used, input_tokens, output_tokens = 0, 0, 0
         reason, exc_used, exc_limit = _exceeded_dimension(
             used, req_limit, input_tokens, in_limit, output_tokens, out_limit
         )
+        if notify_if_exceeded and reason is not None and exc_used is not None and exc_limit is not None:
+            self._maybe_notify_quota_exceeded(exc_used, exc_limit, reason=reason)
         return self._build_quota_info(
             limited=True,
             today=today,
@@ -407,9 +511,18 @@ class QuotaMixin:
             exceeded_limit=exc_limit,
         )
 
-    async def aget_agent_quota_status(self, *, metered: bool | None = None) -> dict[str, Any]:
+    async def aget_agent_quota_status(
+        self,
+        *,
+        metered: bool | None = None,
+        notify_if_exceeded: bool = False,
+    ) -> dict[str, Any]:
         """Async wrapper of ``get_agent_quota_status`` (filesystem I/O off-loop)."""
-        return await asyncio.to_thread(self.get_agent_quota_status, metered=metered)
+        return await asyncio.to_thread(
+            self.get_agent_quota_status,
+            metered=metered,
+            notify_if_exceeded=notify_if_exceeded,
+        )
 
     def reserve_agent_daily_quota(
         self,
@@ -457,14 +570,17 @@ class QuotaMixin:
 
         from utils.config_manager import ConfigManager
 
-        today = date.today().isoformat()
         if not metered:
-            return requested_units, self._build_quota_info(limited=False, today=today, source=source)
+            return requested_units, self._build_quota_info(
+                limited=False, today=date.today().isoformat(), source=source
+            )
 
         req_limit, in_limit, out_limit = self._get_free_agent_limits()
         self.ensure_config_directory()
         quota_path = self._get_agent_quota_path()
-        with ConfigManager._agent_quota_lock:
+        notify_payload: tuple[int, int, str] | None = None
+        with ConfigManager._agent_quota_lock, _agent_quota_file_lock(quota_path):
+            today = date.today().isoformat()
             used, input_tokens, output_tokens = self._load_daily_quota_state_unlocked(quota_path, today)
             available = max(0, req_limit - used)
 
@@ -488,8 +604,8 @@ class QuotaMixin:
             if rejection_reason is not None:
                 reserved = 0
                 if required_units and rejection_used is not None and rejection_limit is not None:
-                    self._maybe_notify_quota_exceeded(rejection_used, rejection_limit, reason=rejection_reason)
-                return reserved, self._build_quota_info(
+                    notify_payload = (rejection_used, rejection_limit, rejection_reason)
+                result_info = self._build_quota_info(
                     limited=True,
                     today=today,
                     source=source,
@@ -503,35 +619,43 @@ class QuotaMixin:
                     exceeded_used=rejection_used,
                     exceeded_limit=rejection_limit,
                 )
-
-            if available >= requested_units:
-                reserved = requested_units
-            elif required_units and available >= required_units:
-                reserved = required_units
             else:
-                reserved = 0
+                if available >= requested_units:
+                    reserved = requested_units
+                elif required_units and available >= required_units:
+                    reserved = required_units
+                else:
+                    reserved = 0
 
-            if reserved:
-                used += reserved
-                self._save_daily_quota_state_unlocked(quota_path, today, used, input_tokens, output_tokens)
+                effective_used = used
+                if reserved:
+                    next_used = used + reserved
+                    if self._save_daily_quota_state_unlocked(
+                        quota_path, today, next_used, input_tokens, output_tokens
+                    ):
+                        effective_used = next_used
 
-            post_reason, post_used, post_limit = _exceeded_dimension(
-                used, req_limit, input_tokens, in_limit, output_tokens, out_limit
-            )
-            return reserved, self._build_quota_info(
-                limited=True,
-                today=today,
-                source=source,
-                used=used,
-                request_limit=req_limit,
-                input_tokens=input_tokens,
-                input_token_limit=in_limit,
-                output_tokens=output_tokens,
-                output_token_limit=out_limit,
-                exceeded_reason=post_reason,
-                exceeded_used=post_used,
-                exceeded_limit=post_limit,
-            )
+                post_reason, post_used, post_limit = _exceeded_dimension(
+                    effective_used, req_limit, input_tokens, in_limit, output_tokens, out_limit
+                )
+                result_info = self._build_quota_info(
+                    limited=True,
+                    today=today,
+                    source=source,
+                    used=effective_used,
+                    request_limit=req_limit,
+                    input_tokens=input_tokens,
+                    input_token_limit=in_limit,
+                    output_tokens=output_tokens,
+                    output_token_limit=out_limit,
+                    exceeded_reason=post_reason,
+                    exceeded_used=post_used,
+                    exceeded_limit=post_limit,
+                )
+
+        if notify_payload is not None:
+            self._maybe_notify_quota_exceeded(notify_payload[0], notify_payload[1], reason=notify_payload[2])
+        return reserved, result_info
 
     def _record_daily_tokens(
         self,
@@ -545,9 +669,8 @@ class QuotaMixin:
         """Accumulate billable non-cached input and output tokens into today's quota state."""
         from utils.config_manager import ConfigManager
 
-        today = date.today().isoformat()
         if not metered:
-            return self._build_quota_info(limited=False, today=today, source=source)
+            return self._build_quota_info(limited=False, today=date.today().isoformat(), source=source)
 
         extracted_in, extracted_out = extract_billable_tokens(usage) if usage is not None else (0, 0)
         add_in = _safe_nonneg_int(input_tokens) + extracted_in
@@ -557,7 +680,13 @@ class QuotaMixin:
         if add_in == 0 and add_out == 0:
             quota_path = self._get_agent_quota_path()
             with ConfigManager._agent_quota_lock:
-                used, cur_in, cur_out = self._load_daily_quota_state_unlocked(quota_path, today)
+                if quota_path.exists():
+                    with _agent_quota_file_lock(quota_path):
+                        today = date.today().isoformat()
+                        used, cur_in, cur_out = self._load_daily_quota_state_unlocked(quota_path, today)
+                else:
+                    today = date.today().isoformat()
+                    used, cur_in, cur_out = 0, 0, 0
             reason, exc_used, exc_limit = _exceeded_dimension(
                 used, req_limit, cur_in, in_limit, cur_out, out_limit
             )
@@ -578,36 +707,46 @@ class QuotaMixin:
 
         self.ensure_config_directory()
         quota_path = self._get_agent_quota_path()
-        with ConfigManager._agent_quota_lock:
+        notify_payload: tuple[int, int, str] | None = None
+        with ConfigManager._agent_quota_lock, _agent_quota_file_lock(quota_path):
+            today = date.today().isoformat()
             used, prev_in, prev_out = self._load_daily_quota_state_unlocked(quota_path, today)
             new_in = prev_in + add_in
             new_out = prev_out + add_out
-            self._save_daily_quota_state_unlocked(quota_path, today, used, new_in, new_out)
-
-            # Notify once on the edge where this call pushes a token dimension across its cap.
-            # Throttling in _maybe_notify_quota_exceeded prevents burst spam across concurrent calls.
-            if prev_in < in_limit <= new_in:
-                self._maybe_notify_quota_exceeded(new_in, in_limit, reason=QUOTA_REASON_INPUT_TOKENS)
-            elif prev_out < out_limit <= new_out:
-                self._maybe_notify_quota_exceeded(new_out, out_limit, reason=QUOTA_REASON_OUTPUT_TOKENS)
+            saved = self._save_daily_quota_state_unlocked(quota_path, today, used, new_in, new_out)
+            if saved:
+                effective_in, effective_out = new_in, new_out
+                # Notify once on the edge where this call pushes a token dimension across its cap.
+                # Throttling in _maybe_notify_quota_exceeded prevents burst spam across concurrent calls.
+                if prev_in < in_limit <= new_in:
+                    notify_payload = (new_in, in_limit, QUOTA_REASON_INPUT_TOKENS)
+                elif prev_out < out_limit <= new_out:
+                    notify_payload = (new_out, out_limit, QUOTA_REASON_OUTPUT_TOKENS)
+            else:
+                # Disk commit failed: never notify or report uncommitted counters as persisted.
+                effective_in, effective_out = prev_in, prev_out
 
             reason, exc_used, exc_limit = _exceeded_dimension(
-                used, req_limit, new_in, in_limit, new_out, out_limit
+                used, req_limit, effective_in, in_limit, effective_out, out_limit
             )
-            return self._build_quota_info(
+            result_info = self._build_quota_info(
                 limited=True,
                 today=today,
                 source=source,
                 used=used,
                 request_limit=req_limit,
-                input_tokens=new_in,
+                input_tokens=effective_in,
                 input_token_limit=in_limit,
-                output_tokens=new_out,
+                output_tokens=effective_out,
                 output_token_limit=out_limit,
                 exceeded_reason=reason,
                 exceeded_used=exc_used,
                 exceeded_limit=exc_limit,
             )
+
+        if notify_payload is not None:
+            self._maybe_notify_quota_exceeded(notify_payload[0], notify_payload[1], reason=notify_payload[2])
+        return result_info
 
     def record_agent_daily_tokens(
         self,
