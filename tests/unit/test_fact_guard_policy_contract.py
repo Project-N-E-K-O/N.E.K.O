@@ -69,12 +69,20 @@ DROP_CASES = [
         "Acting as if I were a cat and meowing can Alex meow, please.",
     ),
     (
+        "english_as_if_activity_comma_request_tail",
+        "Acting as if I were a cat and meowing is fun, please?",
+    ),
+    (
         "english_roleplay_modal_inversion_request",
         "Roleplay as a cat can you meow, please.",
     ),
     (
         "english_roleplay_name_inversion_request",
         "Roleplay as a cat can Alex meow, please.",
+    ),
+    (
+        "english_roleplay_comma_request_tail",
+        "Roleplay as a cat is Alex and Sam's dog hungry, please?",
     ),
     (
         "english_as_if_copula_inversion_request",
@@ -101,12 +109,20 @@ DROP_CASES = [
         "Pretending that he is a cat, not a dog, is Alex happy, please.",
     ),
     (
+        "english_pretending_comma_request_tail",
+        "Pretending that he is a cat, not a dog, is fun, please?",
+    ),
+    (
         "english_roleplay_copula_name_inversion_request",
         "Roleplay as a cat is Alex happy, please.",
     ),
     (
         "english_act_copula_inversion_request",
         "Acting as a cat, not a dog, are you listening, please?",
+    ),
+    (
+        "english_act_comma_request_tail",
+        "Act as a cat, not a dog, is fun, right?",
     ),
     ("english_cosplay", "Cosplay as a cat."),
     ("english_pronoun_copula", "Pretend you are a cat."),

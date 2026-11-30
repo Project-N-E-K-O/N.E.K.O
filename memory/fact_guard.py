@@ -264,6 +264,7 @@ _ENGLISH_STATEMENT_PREDICATE = (
     r"means|meant)\s+|"
     r"(?:can|could|may|might|must|should|would|will)\s++(?!(?:you|i|we|he|she|they)\b)(?-i:[a-z]))"
 )
+_ENGLISH_ASSERTION_END = r"(?=$|[.;:!]|,(?!\s*(?:please\b|[^.!?\n]*\?)))"
 _ENGLISH_PREFIX = (
     r"^(?:(?:would\s+you\s+mind|can\s+you|could\s+you|would\s+you|will\s+you)\s+)?"
     r"(?:(?:today|tomorrow|yesterday|tonight|now|back\s+then)\s*,?\s*)?"
@@ -336,14 +337,14 @@ _ENGLISH_ROLEPLAY_ASSERTION_KEEP_RE = re.compile(
     + rf"(?:role[\s-]*play(?:s|ing)?|cosplay(?:s|ing)?)\s+as\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
     rf"(?:\s+(?:named|called)\s+[A-Za-z][A-Za-z0-9_'-]*)?"
     rf"(?:\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,)?"
-    rf"\s+{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"\s+{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}{_ENGLISH_ASSERTION_END}",
     re.IGNORECASE,
 )
 _ENGLISH_PRETEND_THAT_ASSERTION_KEEP_RE = re.compile(
     _ENGLISH_PREFIX + rf"pretend(?:s|ing)?\s+that\s+(?:i|you|he|she|they|we)\s+"
     rf"(?:is|am|are|was|were)\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
     rf"(?:\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,)?"
-    rf"\s+{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"\s+{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}{_ENGLISH_ASSERTION_END}",
     re.IGNORECASE,
 )
 # "Pretending that he is a cat, not a dog, is Alex's favorite game." is the
@@ -352,7 +353,7 @@ _ENGLISH_PRETENDING_CONTRAST_KEEP_RE = re.compile(
     _ENGLISH_PREFIX
     + rf"pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
-    rf"\s*,\s*{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"\s*,\s*{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}{_ENGLISH_ASSERTION_END}",
     re.IGNORECASE,
 )
 # A question about the activity ("... is fun?") is a request, not the
@@ -374,7 +375,7 @@ _ENGLISH_PRETENDING_QUESTION_RE = re.compile(
 _ENGLISH_ACT_CONTRAST_KEEP_RE = re.compile(
     _ENGLISH_PREFIX
     + rf"act(?:s|ing)?\s+(?:as|like)\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
-    rf"\s*,\s*{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"\s*,\s*{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}{_ENGLISH_ASSERTION_END}",
     re.IGNORECASE,
 )
 
@@ -387,7 +388,7 @@ _ENGLISH_AS_IF_ACTIVITY_KEEP_RE = re.compile(
     rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,?\s*and\s+"
     rf"(?:(?:very|so|quite|rather|extremely|really|too)\s+)?"
     rf"(?:[A-Za-z][A-Za-z0-9_'-]*ly\s+)*[A-Za-z][A-Za-z0-9_'-]*ing\b[^.,;:!?]{{0,60}}?\s+"
-    rf"{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}{_ENGLISH_ASSERTION_END}",
     re.IGNORECASE,
 )
 
@@ -395,7 +396,7 @@ _ENGLISH_AS_IF_CONTRAST_KEEP_RE = re.compile(
     _ENGLISH_PREFIX + rf"(?:act(?:s|ing)?|pretend(?:s|ing)?)\s+(?:as|like)\s+if\s+"
     rf"(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+"
     rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
-    rf"\s*,\s*{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"\s*,\s*{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}{_ENGLISH_ASSERTION_END}",
     re.IGNORECASE,
 )
 
