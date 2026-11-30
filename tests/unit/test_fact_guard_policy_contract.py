@@ -78,6 +78,10 @@ KEEP_CASES = [
         "Acting as if I were a cat, and meowing is fun.",
     ),
     (
+        "english_as_if_intensified_adverb_activity_assertion",
+        "Acting as if I were a cat and very quietly meowing is fun.",
+    ),
+    (
         "english_as_if_contrast_assertion",
         "Acting as if I were a cat, not a dog, is fun.",
     ),

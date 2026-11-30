@@ -360,6 +360,7 @@ def test_explicit_hypothetical_or_roleplay_is_rejected(text):
         "帮忙扮演公主是小明最喜欢的活动",
         "Acting as if I were a cat and meowing is fun.",
         "Acting as if I were a cat and quietly meowing is fun.",
+        "Acting as if I were a cat and very quietly meowing is fun.",
         "Acting as if I were a cat, and meowing is fun.",
         "Acting as if I were a cat, not a dog, is fun.",
         "Act as a cat is fun.",
