@@ -180,7 +180,7 @@ _CJK_TITLE_PREFERENCE_RE = re.compile(
     r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后)"
     r"[^，。；;,!?！？\n]{1,40}?"
     rf"{_CJK_PREFERENCE_TAIL}"
-    r"(?=$|[。；;！？!?、\s])"
+    r"(?=$|[。；;！？!?、\s”\"」』])"
 )
 
 # English framing.  A plain "if" is kept for third-person habits; only

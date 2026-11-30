@@ -171,6 +171,7 @@ def test_explicit_hypothetical_or_roleplay_is_rejected(text):
         "Hypothetical situations are common in this game.",
         "假如爱有天意是用户最喜欢的电影",
         "小明说假如爱有天意是用户最喜欢的电影",
+        "小明说：“假如爱有天意是用户最喜欢的电影”",
         "假如爱有天意是用户最喜欢的电影之一",
         "如果爱是用户喜欢的歌",
         "幻想乡是用户喜欢的游戏场景",
