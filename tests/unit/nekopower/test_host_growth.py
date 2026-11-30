@@ -117,6 +117,23 @@ async def test_only_what_it_has_done_of_hers_counts_for_its_level(ledger):
     assert (await _growth(ledger, member))["level"] == {"level": 3, "done": 3, "since": 3, "next": 6}
 
 
+async def test_one_never_on_record_as_begun_counts_nowhere(ledger):
+    member = await _member(ledger)
+    await _job(ledger, member, "begun and done")
+    old = await _job(ledger, member, "of an early ledger")
+    # As a ledger of an early build has it: done, with nothing on record of when it was begun.
+    await ledger.run(lambda conn: conn.execute("UPDATE commissions SET started_at = NULL WHERE id = ?", (old.id,)))
+    # The record, the board and the library tell one level.
+    assert (await _growth(ledger, member))["level"]["done"] == 1
+    rows = await ledger.board_rows(
+        recent_since=0.0, child_since=0.0, day_start=0.0, loose_max=10, children_max=10, events_each=5
+    )
+    assert rows.done == {member.agent_id: 1}
+    await ledger.dismiss_agent(member.id)
+    shelved, _total = await ledger.library(lanlan_name="Lan")
+    assert [(item.done, item.counted) for item in shelved] == [(2, 1)]
+
+
 async def test_what_was_done_in_a_copy_of_its_session_counts_for_it(ledger):
     member = await _member(ledger, preset="scout")
     copy = await ledger.create_session(name="copy of worker", lanlan_name="Lan", kind="fork", forked_from=member.id)
@@ -294,8 +311,9 @@ async def test_the_shares_are_counted_from_what_is_on_record(ledger):
         "social": {"part": 3, "of": 8, "value": 38},
     }
     assert grown["level"] == {"level": 4, "done": 8, "since": 6, "next": 10}
-    # Eight in a row, then the two that were not done.
-    assert (grown["streak"], grown["best_streak"]) == (0, 8)
+    # As it happened: one done, the second failed (and was done on its second try), six more
+    # done after it, then the two that were not. Seven in a row at most, none now.
+    assert (grown["streak"], grown["best_streak"]) == (0, 7)
     assert grown["projects"] == 1
     assert grown["badges"] == ["streak_5", "comeback", "first_job"] and grown["title"] == "streak_5"
 
@@ -377,6 +395,11 @@ async def test_how_many_in_a_row_ends_with_one_not_done_and_not_with_one_the_use
     await _job(ledger, member, "sixth")
     grown = await _growth(ledger, member)
     assert (grown["streak"], grown["best_streak"]) == (6, 6)
+    # Nor with one that failed before anybody began it: that is none it worked on.
+    never = await _file(ledger, member, "never begun")
+    await ledger.transition(never.id, "failed")
+    grown = await _growth(ledger, member)
+    assert (grown["streak"], grown["best_streak"]) == (6, 6)
     ledger.clock.now += 10
     await _job(ledger, member, "stuck", status="blocked")
     ledger.clock.now += 10
@@ -384,6 +407,56 @@ async def test_how_many_in_a_row_ends_with_one_not_done_and_not_with_one_the_use
     grown = await _growth(ledger, member)
     assert (grown["streak"], grown["best_streak"]) == (1, 6)
     assert "streak_5" in grown["badges"] and "streak_10" not in grown["badges"]
+
+
+async def test_a_run_is_counted_as_it_happened_and_not_by_how_each_stands_now(ledger):
+    member = await _member(ledger)
+    for number in range(5):
+        await _job(ledger, member, f"early {number}")
+    failed = await _job(ledger, member, "fails first", status="failed")
+    for number in range(5):
+        await _job(ledger, member, f"late {number}")
+    grown = await _growth(ledger, member)
+    assert (grown["streak"], grown["best_streak"]) == (5, 5)
+    # Taken up again and done, it is the sixth of the run it is done in: the run it failed in ended there.
+    ledger.clock.now += 100
+    await ledger.transition(failed.id, "working")
+    await ledger.transition(failed.id, "done")
+    grown = await _growth(ledger, member)
+    assert grown["level"]["done"] == 11
+    assert (grown["streak"], grown["best_streak"]) == (6, 6)
+    assert "streak_10" not in grown["badges"] and "comeback" in grown["badges"]
+    # One that failed and is under way again has ended the run all the same.
+    again = await _job(ledger, member, "fails too", status="failed")
+    await ledger.transition(again.id, "working")
+    grown = await _growth(ledger, member)
+    assert (grown["streak"], grown["best_streak"]) == (0, 6)
+
+
+async def test_work_no_inspector_gave_a_verdict_on_is_none_it_let_pass(ledger):
+    member = await _member(ledger)
+    for number in range(5):
+        unchecked = await _job(ledger, member, f"unchecked {number}", status="working")
+        # (The inspector could not be started, or ended without a report.)
+        await ledger.append_event(unchecked.id, "inspected", {"tree": "t", "verdict": "none", "round": 1})
+        await ledger.transition(unchecked.id, "done")
+    grown = await _growth(ledger, member)
+    assert "flawless" not in grown["badges"] and grown["stats"]["clean"] == {"part": 5, "of": 5, "value": 100}
+
+
+async def test_a_task_tells_the_level_it_brought_and_not_the_one_reached_since(ledger):
+    member = await _member(ledger, preset="scout", title="links")
+    first = await _job(ledger, member, "first")
+    second = await _job(ledger, member, "second")
+    assert await ledger.familiar_of(first.id) == {
+        "session_id": member.id, "preset": "scout", "title": "links", "level": 2, "leveled": True, "reached": 2,
+    }
+    third = await _job(ledger, member, "third")
+    shown = {item.id: await ledger.familiar_of(item.id) for item in (first, second, third)}
+    assert [(shown[item.id]["level"], shown[item.id]["leveled"], shown[item.id]["reached"]) for item in (first, second, third)] == [
+        (3, True, 2), (3, False, None), (3, True, 3),
+    ]
+    assert await ledger.familiar_of("nobody") is None
 
 
 async def test_what_it_has_earned_is_a_matter_of_what_is_on_record(ledger):

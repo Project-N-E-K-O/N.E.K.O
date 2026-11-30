@@ -6,6 +6,7 @@ import { createI18n } from 'vue-i18n'
 import ElementPlus from 'element-plus'
 import words from '@/i18n/power/en-US'
 import zh from '@/i18n/power/zh-CN'
+import es from '@/i18n/power/es'
 import type { BoardCard, FamiliarGrowth, FamiliarResume, ShelvedFamiliar } from '@/api/console'
 import LevelBadge from './LevelBadge.vue'
 import FamiliarCard from './home/FamiliarCard.vue'
@@ -28,7 +29,10 @@ async function mount(component: Component, props: Record<string, unknown>, local
   app.use(ElementPlus)
   app.use(createI18n({
     legacy: false, locale,
-    messages: { 'en-US': { power: words, common: { cancel: 'Cancel' } }, 'zh-CN': { power: zh, common: { cancel: '取消' } } },
+    messages: {
+      'en-US': { power: words, common: { cancel: 'Cancel' } }, 'zh-CN': { power: zh, common: { cancel: '取消' } },
+      es: { power: es, common: { cancel: 'Cancelar' } },
+    },
   }))
   app.mount(container)
   cleanup = () => { app.unmount(); container.remove() }
@@ -138,6 +142,11 @@ describe('how a familiar works', () => {
       expect(text(byTest('growth-facts'))).toContain(`Usually ${said} to get one done`)
       cleanup?.()
     }
+  })
+
+  it('writes a fraction of an hour as the language does', async () => {
+    await mount(GrowthPane, { growth: growth({ pace_seconds: 5400 }) }, 'es')
+    expect(text(byTest('growth-facts'))).toContain('Suele tardar 1,5 h en terminar uno')
   })
 
   it('has every word in Chinese as well', async () => {

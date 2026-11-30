@@ -756,10 +756,13 @@ async def ready_host() -> Any:
         try:
             for commission in await host.ledger.select(statuses=ACTIVE_STATUSES, oldest_first=True):
                 if hud.get(commission.id) is None:
-                    task = hud.update(commission)
-                    if task is not None and commission.parent_id is None and task.get("type") == "task_agent":
-                        # (A page that asks for the tasks before any of them changes shows who works on each.)
-                        task["familiar"] = await host.familiar_of(commission.id)
+                    hud.update(commission)
+                task = hud._tasks.get(commission.id) if commission.parent_id is None else None
+                if task is not None and task.get("type") == "task_agent" and task.get("familiar") is None:
+                    # (A page that asks for the tasks before any of them changes shows who works on
+                    # each. A reading that fails is none: it stops nothing here, and the task is
+                    # read anew the next time this runs or the task changes.)
+                    task["familiar"] = await _familiar_of(commission.id)
             host.start()
             # The timer of a deferred result went with the process that set
             # it. Without this a page that only reads the tasks would show

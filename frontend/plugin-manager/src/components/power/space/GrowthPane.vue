@@ -51,7 +51,7 @@ import LevelBadge from '../LevelBadge.vue'
  * is counted by the host from what is on record; a share of too few things is said to be unknown.
  */
 const props = defineProps<{ growth: FamiliarGrowth }>()
-const { t, te } = useI18n()
+const { t, te, locale } = useI18n()
 const STATS = ['reliable', 'clean', 'independent', 'social'] as const
 /** Everything there is to earn, the one that stands highest first (the host's order). */
 const BADGES = ['streak_10', 'veteran', 'team_player', 'flawless', 'versatile', 'traveler', 'marathon', 'streak_5', 'comeback', 'first_job'] as const
@@ -84,7 +84,9 @@ function kindName(preset: string): string {
 function span(seconds: number): string {
   if (seconds < 90) return t('power.space.growth.seconds', { count: Math.max(Math.round(seconds), 1) })
   if (seconds < 5400) return t('power.space.growth.minutes', { count: Math.round(seconds / 60) })
-  return t('power.space.growth.hours', { count: Math.round(seconds / 360) / 10 })
+  // (Tenths of an hour, written as the language writes a fraction: 1.5 here is 1,5 there.)
+  const hours = new Intl.NumberFormat(locale.value, { maximumFractionDigits: 1 }).format(Math.round(seconds / 360) / 10)
+  return t('power.space.growth.hours', { count: hours })
 }
 const facts = computed(() => {
   const said: string[] = []

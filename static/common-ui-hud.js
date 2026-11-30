@@ -1759,14 +1759,16 @@ window.AgentHUD._familiarName = function (task) {
     return title ? role + ' "' + title + '"' : role;
 };
 
-// 等级标签上的字：平时是「Lv.5」；办完这件事升了级的那张卡写「升级 Lv.6」。没有等级时为空。
+// 等级标签上的字：平时是「Lv.5」（它现在的等级）；办完这件事升了级的那张卡写「升级 Lv.6」，
+// 写的是这件事让它升到的那一级（familiar.reached），不是它后来又升到的等级。没有等级时为空。
 window.AgentHUD._familiarLevelText = function (task) {
     const familiar = task && task.familiar;
     const level = familiar && typeof familiar === 'object' ? Number(familiar.level) : NaN;
     if (!Number.isInteger(level) || level < 1) return '';
     if (familiar.leveled && task.status === 'completed') {
         const up = window.t ? window.t('agent.taskHud.levelUp') : '';
-        return (up && up !== 'agent.taskHud.levelUp' ? up : '升级') + ' Lv.' + level;
+        const reached = Number(familiar.reached);
+        return (up && up !== 'agent.taskHud.levelUp' ? up : '升级') + ' Lv.' + (Number.isInteger(reached) && reached >= 1 ? reached : level);
     }
     return 'Lv.' + level;
 };

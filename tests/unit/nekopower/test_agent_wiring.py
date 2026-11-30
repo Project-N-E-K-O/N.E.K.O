@@ -3139,7 +3139,10 @@ async def test_the_card_of_a_task_says_which_familiar_works_on_it_and_what_level
         assert wiring.mount_module.hud.get(row.id)["familiar"] == done["familiar"]
 
     def card(level: int, leveled: bool) -> dict[str, Any]:
-        return {"session_id": errand.id, "preset": "scout", "title": "links", "level": level, "leveled": leveled}
+        return {
+            "session_id": errand.id, "preset": "scout", "title": "links", "level": level, "leveled": leveled,
+            "reached": level if leveled else None,
+        }
 
     assert seen == [
         (card(1, False), card(2, True)),
@@ -3189,6 +3192,44 @@ async def test_a_task_an_earlier_process_left_is_shown_with_who_works_on_it(wiri
 
     # Before anything of it changes: a page that asks for the tasks is told who works on it.
     assert wiring.mount_module.hud.get(rows[1].id)["familiar"] == {
-        "session_id": errand.id, "preset": "scout", "title": "links", "level": 2, "leveled": False,
+        "session_id": errand.id, "preset": "scout", "title": "links", "level": 2, "leveled": False, "reached": None,
     }
     assert wiring.mount_module.hud.get(rows[0].id) is None
+
+
+async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_all_the_same(wiring, tmp_path, monkeypatch):
+    from nekopower.host import mount
+    from nekopower.host.ledger import Ledger
+
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    errand = await earlier.create_session(name="errand", lanlan_name="Lan", kind="single", preset="scout")
+    rows = []
+    for title in ("stuck on one", "stuck on another"):
+        row, _ = await earlier.create(
+            lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch", route="task_agent", session_id=errand.id
+        )
+        await earlier.transition(row.id, "working")
+        await earlier.transition(row.id, "blocked")
+        rows.append(row)
+    await earlier.close()
+    host = mount.get_host()
+    read = host.familiar_of
+    failing = [rows[0].id]
+
+    async def breaks(commission_id: str) -> Any:
+        if commission_id in failing:
+            raise RuntimeError("the ledger is busy")
+        return await read(commission_id)
+
+    monkeypatch.setattr(host, "familiar_of", breaks)
+    await wiring.mount_module.ready_host()
+
+    # Both tasks are in view and the host is in use; the one that could not be read says nobody.
+    assert wiring.mount_module._filled_from is host
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"] is None
+    assert wiring.mount_module.hud.get(rows[1].id)["familiar"]["preset"] == "scout"
+    # It is read anew with the next change of the task.
+    failing.clear()
+    await host.ledger.transition(rows[0].id, "working")
+    await wait_until(lambda: any(task.get("familiar") for task in wiring.updates(rows[0].id)), what="the reading")
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"

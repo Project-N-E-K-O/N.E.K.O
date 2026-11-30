@@ -4346,10 +4346,13 @@ class Ledger:
     async def familiar_of(self, commission_id: str) -> dict[str, Any] | None:
         """Return who works on a commission, as a page that shows it says so; None where no task agent does.
 
-        ``{"session_id", "preset", "title", "level", "leveled"}``: the
-        session its task agent works in, with the preset and the title
-        on its card; the level that one has (``growth.level_of``); and
-        whether this commission, being done, brought it to that level.
+        ``{"session_id", "preset", "title", "level", "leveled",
+        "reached"}``: the session its task agent works in, with the
+        preset and the title on its card; the level that one has now
+        (``growth.level_of``); whether this commission, being done,
+        brought it to a level, and to which (``reached``; None where
+        it brought none), which is not the one it has now once another
+        commission brought the next.
         Of the task agent the commission's session counts for (that of
         the session a copy was made of). One transaction.
         """
@@ -4366,16 +4369,19 @@ class Ledger:
             if who is None:
                 return None
             leveled = conn.execute(
-                "SELECT 1 FROM agent_events WHERE agent_id = ? AND type = 'level_up' AND json_valid(payload) "
-                "AND json_extract(payload, '$.commission') = ? LIMIT 1",
+                "SELECT json_extract(payload, '$.level') AS level FROM agent_events WHERE agent_id = ? "
+                "AND type = 'level_up' AND json_valid(payload) AND json_extract(payload, '$.commission') = ? "
+                "ORDER BY id DESC LIMIT 1",
                 (agent_id, commission_id),
             ).fetchone()
+            reached = leveled["level"] if leveled is not None else None
             return {
                 "session_id": str(who["id"]),
                 "preset": str(who["preset"] or ""),
                 "title": str(who["title"] or ""),
                 "level": growth.level_of(growth.read_done(conn, agent_id)),
                 "leveled": leveled is not None,
+                "reached": int(reached) if isinstance(reached, int) else None,
             }
 
         return await self.run(work)

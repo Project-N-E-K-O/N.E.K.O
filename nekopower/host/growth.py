@@ -50,7 +50,10 @@ out of commissions, and never a score made up from them:
 A share of fewer than ``MIN_SAMPLE`` commissions is not told (None): one
 out of one says nothing. Besides: how long it was at work on one it did
 (the median, ``pace_seconds``), how many it did in a row, and what it
-did as which preset (``mastery``).
+did as which preset (``mastery``). How many in a row is counted by the
+order in which commissions came to be done, failed or stuck, read from
+their events: one that failed and was done later ended the run it
+failed in.
 
 The functions that read run on the ledger's thread, in the transaction of
 whoever calls them.
@@ -138,8 +141,11 @@ def standing(done: int) -> dict[str, int]:
 
 def read_done(conn: sqlite3.Connection, agent_id: str) -> int:
     """Return how many commissions a task agent has done, as its level counts them."""
+    # (Begun, as what ``read_growth`` counts: a ledger of an early build may hold one that is
+    # done and was never on record as begun, and the two are not to tell different levels.)
     row = conn.execute(
-        f"{SESSIONS_OF_AGENT}SELECT COUNT(*) AS done FROM commissions c WHERE {COUNTED} AND c.status = 'done'",
+        f"{SESSIONS_OF_AGENT}SELECT COUNT(*) AS done FROM commissions c "
+        f"WHERE {COUNTED} AND c.started_at IS NOT NULL AND c.status = 'done'",
         (agent_id,),
     ).fetchone()
     return int(row["done"])
@@ -164,12 +170,13 @@ def _payload(text: Any) -> dict[str, Any]:
 class _Job:
     """What is on record of one commission, as far as it is counted here."""
 
-    __slots__ = ("asked", "at_work", "inspected", "retaken", "sent_back", "since", "with_others")
+    __slots__ = ("asked", "at_work", "passed", "retaken", "sent_back", "since", "with_others")
 
     def __init__(self, handed: bool) -> None:
         self.retaken = False
         self.sent_back = False
-        self.inspected = False
+        # An inspector let it pass: not one that could not be started or gave no verdict.
+        self.passed = False
         self.asked = False
         self.with_others = handed
         # How long somebody was at work on it, and since when somebody is.
@@ -194,8 +201,9 @@ class _Job:
             if self.since is None:
                 self.since = ts
         elif kind == "inspected":
-            self.inspected = True
-            if payload.get("verdict") == "fail":
+            if payload.get("verdict") == "pass":
+                self.passed = True
+            elif payload.get("verdict") == "fail":
                 self.sent_back = True
         else:
             self.with_others = True
@@ -272,9 +280,18 @@ def read_growth(conn: sqlite3.Connection, agent_id: str, *, created_at: float, n
 
     done = [row for row in rows if row["status"] == "done"]
     did = [jobs[str(row["id"])] for row in done]
+    # How many in a row, as it happened: by the order in which commissions came to be done,
+    # failed or stuck, and not by how each stands now. One that failed and was done when it
+    # was taken up again ended the run it failed in.
     streak = best = 0
-    for row in rows:
-        streak = streak + 1 if row["status"] == "done" else 0
+    for outcome in conn.execute(
+        f"{SESSIONS_OF_AGENT}SELECT json_extract(e.payload, '$.to') AS became FROM events e "
+        f"JOIN commissions c ON c.id = e.commission_id WHERE {COUNTED} AND c.started_at IS NOT NULL "
+        "AND e.type = 'status' AND json_valid(e.payload) "
+        "AND json_extract(e.payload, '$.to') IN ('done', 'failed', 'blocked') ORDER BY e.rowid",
+        (agent_id,),
+    ):
+        streak = streak + 1 if outcome["became"] == "done" else 0
         best = max(best, streak)
     by_preset: dict[str, int] = {}
     for row in done:
@@ -293,7 +310,7 @@ def read_growth(conn: sqlite3.Connection, agent_id: str, *, created_at: float, n
         best=best,
         days=days,
         others=others,
-        passed=sum(1 for job in did if job.inspected and not job.sent_back),
+        passed=sum(1 for job in did if job.passed and not job.sent_back),
         presets=len(mastery),
         projects=projects,
         longest=max((job.at_work for job in did), default=0.0),

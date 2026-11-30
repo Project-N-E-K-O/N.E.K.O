@@ -100,6 +100,12 @@ test('the level is told plainly, and as a level reached on the card of the task 
     const hud = load();
     assert.equal(hud._familiarLevelText(task()), 'Lv.5');
     assert.equal(hud._familiarLevelText(task({ status: 'completed', familiar: familiar({ level: 6, leveled: true }) })), 'Level up Lv.6');
+    // The level this task brought, which is not the one the familiar has reached since.
+    assert.equal(hud._familiarLevelText(task({ status: 'completed', familiar: familiar({ level: 8, leveled: true, reached: 6 }) })), 'Level up Lv.6');
+    assert.equal(hud._familiarLevelText(task({ status: 'running', familiar: familiar({ level: 8, leveled: true, reached: 6 }) })), 'Lv.8');
+    for (const reached of [0, 1.5, 'x', null]) {
+        assert.equal(hud._familiarLevelText(task({ status: 'completed', familiar: familiar({ level: 8, leveled: true, reached }) })), 'Level up Lv.8');
+    }
     // Only once it is done, and only the one that brought it.
     assert.equal(hud._familiarLevelText(task({ status: 'running', familiar: familiar({ level: 6, leveled: true }) })), 'Lv.6');
     assert.equal(hud._familiarLevelText(task({ status: 'completed' })), 'Lv.5');
