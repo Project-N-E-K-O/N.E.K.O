@@ -56,6 +56,11 @@ KEEP_CASES = [
     ("cjk_ordinary_preference", "用户喜欢喝咖啡"),
     ("cjk_plain_plan_with_time", "明天用户要去跑步"),
     ("english_activity_assertion", "Roleplay as a cat is fun."),
+    ("cjk_polite_activity_assertion", "幫忙扮演公主是小明最喜歡的活動"),
+    (
+        "english_as_if_activity_assertion",
+        "Acting as if I were a cat and meowing is fun.",
+    ),
     ("english_complete_assertion", "Pretend I am a cat is fun."),
     ("english_as_if_assertion", "Act as if I were a cat is fun."),
     ("english_conditional_fact", "If Alex eats peanuts, he gets hives."),

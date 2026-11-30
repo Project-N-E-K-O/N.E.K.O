@@ -376,6 +376,19 @@ _ENGLISH_ACT_CONTRAST_KEEP_RE = re.compile(
     re.IGNORECASE,
 )
 
+# "Acting as if I were a cat and meowing is fun." is a complete activity
+# assertion; "Act as if I were a cat and you were a dog." is still a bare
+# roleplay frame.  Only an outer predicate after the second conjunct keeps it.
+_ENGLISH_AS_IF_ACTIVITY_KEEP_RE = re.compile(
+    _ENGLISH_PREFIX + rf"(?:act(?:s|ing)?|pretend(?:s|ing)?)\s+(?:as|like)\s+if\s+"
+    rf"(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+"
+    rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s+and\s+[^.,;:!?]{{1,60}}?\s+"
+    rf"(?:is|makes|made|seems|seemed|feels|felt|looks|looked|sounds|sounded|"
+    rf"appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|"
+    rf"turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    re.IGNORECASE,
+)
+
 # Other supported locales: only explicit hypothesis/role-play cues, or a
 # first/second-person conditional.  A plain third-person conditional such as
 # もし雨なら / 만약 비가 오면 / Если идет дождь stays a real habit.
@@ -411,7 +424,9 @@ def is_hypothetical_statement(text: str) -> bool:
     candidate = text.strip().lstrip(" \t\r\n，。；;：:,!?！？…—-“”\"'「」『』")
     if not candidate:
         return False
-    if _CJK_POLITE_ROLEPLAY_RE.match(candidate):
+    if _CJK_POLITE_ROLEPLAY_RE.match(
+        candidate
+    ) and not _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
         return True
     if _CJK_TITLE_PREFERENCE_RE.match(candidate):
         return False
@@ -432,6 +447,8 @@ def is_hypothetical_statement(text: str) -> bool:
     if _ENGLISH_PRETENDING_CONTRAST_KEEP_RE.match(candidate):
         return False
     if _ENGLISH_ACT_CONTRAST_KEEP_RE.match(candidate):
+        return False
+    if _ENGLISH_AS_IF_ACTIVITY_KEEP_RE.match(candidate):
         return False
     return bool(
         _CJK_HYPOTHESIS_RE.match(candidate)
