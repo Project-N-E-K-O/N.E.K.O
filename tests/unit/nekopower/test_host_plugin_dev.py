@@ -977,3 +977,29 @@ async def test_the_workbench_reads_a_plugin_s_undecided_permissions_from_the_pen
         {"id": "system.network:connect", "declared": True, "reason": "fetch the weather"},
         {"id": "system.fs:write", "declared": False, "reason": ""},
     ]
+
+
+async def test_a_try_the_settings_or_the_user_refuse_is_not_called(setup, monkeypatch):
+    from nekopower.host import plugin_runs
+
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather", running=True)
+    ran: list[Any] = []
+
+    async def run(ledger: Any, runner: Any, **kwargs: Any) -> Any:
+        ran.append(kwargs)
+        return types.SimpleNamespace(success=True, data={})
+
+    monkeypatch.setattr(plugin_runs, "audited_run_entry", run)
+
+    async def plugins() -> list[dict[str, Any]]:
+        return [{"id": "weather_now", "entries": [{"id": "today"}]}]
+
+    setup.desk._registry, setup.desk._runner = types.SimpleNamespace(plugins=plugins), object()
+    assert await setup.store.set_mode("plugin_entry", "deny")
+    with pytest.raises(RuntimeError, match=DENIED_BY_SETTINGS):
+        await _do(setup, "plugin_try", plugin_id="weather_now", entry="today")
+    assert await setup.store.set_mode("plugin_entry", "always_ask")
+    setup.asker.answer = "deny"
+    with pytest.raises(RuntimeError, match=DENIED_BY_USER):
+        await _do(setup, "plugin_try", plugin_id="weather_now", entry="today")
+    assert ran == []
