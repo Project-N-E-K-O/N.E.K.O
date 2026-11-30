@@ -485,7 +485,15 @@ async function autoInitMMDOnMainPage() {
         await window.pageConfigReady;
     }
 
-    if (window.__nekoPageModelConfigPending || window.appState?.isSwitchingCatgirl) return;
+    if (window.__nekoPageModelConfigPending) return;
+    if (window.appState?.isSwitchingCatgirl) {
+        // Tutorial recovery can start before a switch reaches teardown. Read
+        // the settled role below, not the old or provisional role mid-switch.
+        do {
+            if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
+        } while (window.appState?.isSwitchingCatgirl);
+        if (window.__nekoPageModelConfigPending || window.NekoAvatarFloatingBoot?.shouldSkipUserModelBoot?.()) return;
+    }
     const modelType = (window.lanlan_config?.model_type || '').toLowerCase();
     const subType = (window.lanlan_config?.live3d_sub_type || '').toLowerCase();
     if (modelType !== 'live3d' || subType !== 'mmd') return;

@@ -449,7 +449,7 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         window._isVRMLoading = true;
         let startupName = window.lanlan_config?.lanlan_name || '';
         const initialAttempt = window.appState?._switchAttemptCounter || 0;
-        let startupManager, loadToken, selectedRenderer, sameRevisionPathRefresh;
+        let startupManager, loadToken, selectedRenderer, mountedPathRefresh;
         let loadStarted = false;
         let hasVrmBootTarget = false;
         const rendererType = () => {
@@ -461,9 +461,9 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
             if ((startupName && startupName !== window.lanlan_config?.lanlan_name)
                 || (startupManager && window.vrmManager !== startupManager)
                 || (selectedRenderer !== undefined && selectedRenderer !== rendererType())) return false;
-            if (sameRevisionPathRefresh) {
+            if (mountedPathRefresh) {
                 // A failed switch advances the receipt watermark, not the committed owner.
-                const { attempt, manager, model, token } = sameRevisionPathRefresh;
+                const { attempt, manager, model, token } = mountedPathRefresh;
                 if (window.appCharacter?.committedPageModelAttempt?.() !== attempt) return false;
                 if (!loadStarted) {
                     return window.vrmManager === manager && manager.currentModel === model
@@ -515,11 +515,13 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         const revision = window.lanlan_config?.switch_revision;
         const url = configuredVRMAssetPath();
         if (rendererType() === 'vrm' && mounted?.url && url
-            && window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision)) {
+            // The HTTP snapshot can be newer than the still-mounted model.
+            && (window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision)
+                || window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision, { olderThan: true }))) {
             const escaped = encodeLocalVRMAssetPath(url);
             const attempt = window.appCharacter?.committedPageModelAttempt?.();
             if (attempt != null && mounted.url !== url && mounted.url !== escaped) {
-                sameRevisionPathRefresh = { attempt, manager: mountedManager, model: mounted, token: mountedManager._activeLoadToken };
+                mountedPathRefresh = { attempt, manager: mountedManager, model: mounted, token: mountedManager._activeLoadToken };
                 startupName ||= resolvedStartupName;
             }
         }

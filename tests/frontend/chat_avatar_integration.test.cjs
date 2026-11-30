@@ -5611,3 +5611,122 @@ for (const terminal of ['rollback', 'commit', 'pagehide']) {
         assert.equal((h.listeners.get('pagehide') || []).length, 0);
     });
 }
+
+for (const takeoverSucceeds of [false, true]) {
+    test('tutorial MMD boot settles an active switch before loading (success=' + takeoverSucceeds + ')',
+        {timeout: 5000}, async () => {
+            const h = setupReviewWindow('/'), w = h.window;
+            const rolesRequested = deferred(), roles = deferred();
+            const original = '/static/mmd/A/original.pmx';
+            const next = '/static/mmd/B/next.pmx';
+            const profile = (name, revision, url) => ({
+                ...desktopAvatarConfig(name, 'mmd', revision, url), mmd: url,
+                _reserved: {character_uid: name === 'A' ? UID_A : UID_B}
+            });
+            let gateRoles = false, userBootMarked = false;
+            w.NekoSevenDayTutorialState = {
+                isReady: () => true, normalizeRound: round => round, loadState: () => ({}),
+                getTodayLocalDate: () => '', getNextAutoRound: () => null
+            };
+            h.load('static/tutorial/core/avatar-floating-boot-predictor.js');
+            const predictor = w.NekoAvatarFloatingBoot;
+            predictor.claimDirectTutorialBoot(1);
+            const markSkipped = predictor.markUserModelBootSkipped;
+            predictor.markUserModelBootSkipped = reason => {
+                if (reason === 'mmd-init') userBootMarked = true;
+                return markSkipped(reason);
+            };
+            const view = {style: {}, dataset: {}};
+            h.context.document.getElementById = id => id === 'mmd-canvas' ? view : null;
+            const startup = startDesktopAvatarBootstrap(h, null, async url => {
+                if (String(url).startsWith('/api/config/page_config')) {
+                    return {ok:true, json:async () => profile('A', 82, original)};
+                }
+                if (url === '/api/characters' && gateRoles) {
+                    rolesRequested.resolve();
+                    return roles.promise;
+                }
+                return {ok:true, json:async () => ({})};
+            });
+            w.location = {pathname:'/', search:'', href:'https://example.test/'};
+            w.__NEKO_MULTI_WINDOW__ = false;
+            assert.equal(await startup.ready, true);
+            await new Promise(setImmediate);
+            assert.ok(userBootMarked, 'the actual tutorial predictor withheld the normal model boot');
+            assert.equal(w.lanlan_config.lanlan_name, 'A');
+            assert.deepEqual(startup.loads, []);
+
+            gateRoles = true;
+            const switching = w.handleCatgirlSwitch('B', 'A', {switchRevision:83});
+            await rolesRequested.promise;
+            const recovered = predictor.recoverUserModelBoot('direct-tutorial-boot-failed');
+            await new Promise(setImmediate);
+            assert.deepEqual(startup.loads, [], 'startup must not touch a model while B owns the active switch');
+            gateRoles = false;
+            roles.resolve(takeoverSucceeds ? {ok:true, json:async () => ({'猫娘': { B: profile('B', 83, next) }})}
+                : {ok:false, status:503});
+            assert.equal(await switching, takeoverSucceeds);
+            await recovered;
+            assert.equal(w.lanlan_config.lanlan_name, takeoverSucceeds ? 'B' : 'A');
+            assert.equal(w.mmdManager?.currentModel?.url, takeoverSucceeds ? next : original);
+            assert.deepEqual(startup.loads, [takeoverSucceeds ? next : original], 'exactly one settled owner loads');
+        });
+}
+
+for (const afterSnapshot of ['replace', 'same asset', 'newer owner']) {
+    test('cold HTTP VRM snapshot reconciles a mounted older revision (' + afterSnapshot + ')',
+        {timeout: 5000}, async () => {
+            const h = setupReviewWindow('/'), w = h.window;
+            const readStarted = deferred(), page = deferred();
+            const engineStarted = deferred(), engine = deferred();
+            const old = '/static/vrm/A-old.vrm', saved = '/static/vrm/A-saved.vrm', other = '/static/vrm/B.vrm';
+            const desired = afterSnapshot === 'same asset' ? old : saved;
+            w.__NEKO_MULTI_WINDOW__ = false;
+            h.context.fetch = async url => {
+                if (String(url).startsWith('/api/config/page_config')) {
+                    readStarted.resolve();
+                    await page.promise;
+                    return {ok:true, json:async () => desktopAvatarConfig('A', 'vrm', 83, desired)};
+                }
+                if (url === '/api/characters') return {ok:true, json:async () => ({'猫娘':{
+                    A:{model_type:'vrm',vrm:old,_reserved:{character_uid:UID_A}},
+                    B:{model_type:'vrm',vrm:other,_reserved:{character_uid:UID_B}},
+                }})};
+                return {ok:true, json:async () => ({})};
+            };
+            const loads = reviewFbAttachVrm(h);
+            Object.assign(w.lanlan_config, {lanlan_name:'', model_type:'', live3d_sub_type:''});
+            const ready = w.startPageConfigLoad(), boot = w.initVRMModel();
+            await readStarted.promise;
+            assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision:82}), true);
+            const manager = w.vrmManager, model = manager.currentModel;
+            assert.equal(model.url, old, 'real switch completed before the HTTP response');
+            assert.equal(w.lanlan_config.switch_revision, 82);
+            const originalToken = manager._activeLoadToken;
+            let refreshEntered = false;
+            if (afterSnapshot === 'newer owner') {
+                manager.initThreeJS = async () => {
+                    if (refreshEntered) return;
+                    refreshEntered = true;
+                    engineStarted.resolve();
+                    await engine.promise;
+                };
+            }
+            page.resolve();
+            assert.equal(await ready, true);
+            assert.equal(w.lanlan_config.switch_revision, 83);
+            assert.equal(w.vrmModel, desired, 'page config accepted the newer authoritative asset');
+            if (afterSnapshot === 'newer owner') {
+                assert.equal(await Promise.race([engineStarted.promise.then(() => true),boot.then(() => false)]),
+                    true, 'the startup must reach the older-asset reconciliation point');
+                assert.equal(await w.handleCatgirlSwitch('B', 'A', {switchRevision:84}), true);
+                engine.resolve();
+            }
+            await boot;
+            assert.equal(w.vrmManager.currentModel?.url, afterSnapshot === 'newer owner' ? other : desired);
+            assert.deepEqual(loads, afterSnapshot === 'same asset' ? [old]
+                : [old, afterSnapshot === 'newer owner' ? other : saved]);
+            if (afterSnapshot === 'same asset') assert.equal(manager._activeLoadToken, originalToken);
+            if (afterSnapshot === 'newer owner') assert.equal(w.lanlan_config.lanlan_name, 'B');
+        });
+}
