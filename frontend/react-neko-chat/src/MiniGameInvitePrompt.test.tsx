@@ -92,4 +92,37 @@ describe('mini-game invitation surfaces', () => {
     expect(invite).toHaveTextContent('Accepting opens the theater; you can leave any time.');
     expect(invite).not.toHaveTextContent('Shall we play together?');
   });
+
+  it('localizes option labels via frontend i18n keys by gameType and choice', () => {
+    const dict: Record<string, string> = {
+      'chat.miniGameInviteOptionAccept': '来玩吧',
+      'chat.miniGameInviteOptionDecline': '先不玩',
+      'chat.miniGameInviteOptionLater': '待会儿',
+      'chat.theaterInviteOptionAccept': '去看戏',
+      'chat.theaterInviteOptionDecline': '这次不去',
+      'chat.theaterInviteOptionLater': '稍后再说',
+      'chat.watchTogetherInviteOptionAccept': '一起看！',
+      'chat.watchTogetherInviteOptionDecline': '不想看',
+      'chat.watchTogetherInviteOptionLater': '一会儿',
+    };
+    const origT = (window as unknown as Record<string, unknown>).t;
+    (window as unknown as Record<string, unknown>).t = (key: string) => dict[key] ?? key;
+    try {
+      const { rerender } = render(<App chatSurfaceMode="full" messages={[]} choicePrompt={prompt} />);
+      expect(screen.getByRole('button', { name: '来玩吧' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '先不玩' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '待会儿' })).toBeInTheDocument();
+
+      rerender(<App chatSurfaceMode="full" messages={[]} choicePrompt={{ ...prompt, gameType: 'theater' }} />);
+      expect(screen.getByRole('button', { name: '去看戏' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '这次不去' })).toBeInTheDocument();
+
+      rerender(<App chatSurfaceMode="full" messages={[]} choicePrompt={{ ...prompt, gameType: 'watch-together' }} />);
+      expect(screen.getByRole('button', { name: '一起看！' })).toBeInTheDocument();
+      expect(screen.getByRole('button', { name: '不想看' })).toBeInTheDocument();
+    } finally {
+      if (origT === undefined) delete (window as unknown as Record<string, unknown>).t;
+      else (window as unknown as Record<string, unknown>).t = origT;
+    }
+  });
 });

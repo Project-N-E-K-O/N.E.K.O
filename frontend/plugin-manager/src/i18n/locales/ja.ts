@@ -845,6 +845,9 @@ export default {
       openPathNoBridge: 'ローカルファイルを開けるのはデスクトップアプリのみです。',
       openPathFailed: 'パスを開けませんでした：{message}',
       unsafeTargetBlocked: '安全でない遷移先のためブロックしました'
+    },
+    hostedUi: {
+      pluginNotRunning: 'プラグインが実行されていません。先にプラグインを起動してから、この操作を実行してください。'
     }
   },
   package: {

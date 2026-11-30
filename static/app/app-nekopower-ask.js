@@ -131,8 +131,11 @@
         var shape = options.length ? 'permission'
             : asked.kind === 'confirmation' ? 'confirmation'
                 : questions.some(function (item) { return item.options.length; }) ? 'questions' : 'words';
+        var questionText = text(asked.question_key)
+            ? tr(text(asked.question_key), text(asked.question), asked.question_params && typeof asked.question_params === 'object' ? asked.question_params : undefined)
+            : text(asked.question);
         var line = shape === 'permission' ? (said.line || whole || text(detail.title) || text(detail.tool) || text(asked.category))
-            : [text(asked.question), text(asked.details)].filter(Boolean).join(' ');
+            : [questionText, text(asked.details)].filter(Boolean).join(' ');
         if (!line && questions.length) line = questions.map(function (item) { return item.text; }).filter(Boolean).join(' ');
         return {
             id: text(asked.id),
@@ -682,6 +685,9 @@
             flying.delete(key);
         });
         var now = new Date();
+        var resolvedTitle = (question && typeof question === 'object' && text(question.title_key))
+            ? tr(text(question.title_key), text(title))
+            : text(title);
         var message = {
             id: PREFIX + taskId + '-' + (shown.id || now.getTime()),
             role: 'system',
@@ -689,7 +695,7 @@
             time: now.toLocaleTimeString([], { hour: '2-digit', minute: '2-digit' }),
             createdAt: now.getTime(),
             blocks: [{
-                type: 'nekopower_ask', taskId: taskId, questionId: shown.id, title: text(title), question: question,
+                type: 'nekopower_ask', taskId: taskId, questionId: shown.id, title: resolvedTitle, question: question,
                 state: 'pending', noNote: route === 'plugin'
             }]
         };

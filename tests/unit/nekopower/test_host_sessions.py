@@ -788,11 +788,20 @@ async def test_the_user_is_told_once_that_a_model_takes_less_context_than_was_as
     assert note.payload["delivery_mode"] == "silent" and note.payload["visibility"] == ["hud"]
     assert note.payload["receipt"] == "context_window"
     assert note.payload["lanlan_name"] == "Lan" and note.payload["task_id"] is None
-    # In the language of the commission, with the model and both numbers; and it names no
-    # place to set the number in, there being none yet.
-    assert note.payload["text"] == brain_texts.MODEL_WINDOW_REMINDER_TEXT["zh"].format(
+    # English fallback text plus structured ui_notice for frontend i18n rendering.
+    expected_text = brain_texts.MODEL_WINDOW_REMINDER_FALLBACK_EN.format(
         model="fake-model", was=200_000, window=131_072
     )
+    assert note.payload["text"] == expected_text
+    assert note.payload["ui_notice"] == {
+        "parts": [
+            {
+                "key": "agent.hudNotice.modelWindowReminder",
+                "params": {"model": "fake-model", "was": 200_000, "window": 131_072},
+                "fallback": expected_text,
+            }
+        ]
+    }
     assert "fake-model" in note.payload["text"] and "131072" in note.payload["text"]
     described = await host.model_capabilities.describe_window(None, "fake-model")
     assert described["reminded"] == 131_072
@@ -830,9 +839,19 @@ async def test_a_reminder_that_could_not_be_written_is_made_the_next_time(hosts,
     await host.task_agents._handle(learned)
     (made,) = (await outbox(host))[before:]
     # What its sessions were managed for before anything was learned, not what was learned meanwhile.
-    assert made.payload["text"] == brain_texts.MODEL_WINDOW_REMINDER_TEXT["en"].format(
+    expected_text = brain_texts.MODEL_WINDOW_REMINDER_FALLBACK_EN.format(
         model="fake-model", was=200_000, window=131_072
     )
+    assert made.payload["text"] == expected_text
+    assert made.payload["ui_notice"] == {
+        "parts": [
+            {
+                "key": "agent.hudNotice.modelWindowReminder",
+                "params": {"model": "fake-model", "was": 200_000, "window": 131_072},
+                "fallback": expected_text,
+            }
+        ]
+    }
     release.set()
     await wait_status(host, first.commission_id, "done")
 
@@ -868,12 +887,19 @@ async def test_a_reminder_cut_short_by_a_shutdown_is_not_on_record_as_made(hosts
 
 
 def test_the_reminder_is_there_in_every_language_and_is_short() -> None:
+    import json
+    from pathlib import Path
     from utils.tokenize import count_tokens
 
-    texts = brain_texts.MODEL_WINDOW_REMINDER_TEXT
-    assert set(texts) == {"zh", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"}
-    for lang, text in texts.items():
-        said = text.format(model="some-model", was=200_000, window=131_072)
+    locales_dir = Path(__file__).resolve().parents[3] / "static" / "locales"
+    for lang in ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt"):
+        bundle = json.loads((locales_dir / f"{lang}.json").read_text(encoding="utf-8"))
+        text = bundle["agent"]["hudNotice"]["modelWindowReminder"]
+        said = (
+            text.replace("{{model}}", "some-model")
+            .replace("{{was}}", "200000")
+            .replace("{{window}}", "131072")
+        )
         assert "some-model" in said and "200000" in said and "131072" in said, lang
         # Short enough to be read on the HUD. (It is in no model's context.)
         assert count_tokens(said) <= 130, (lang, count_tokens(said))
@@ -1790,3 +1816,69 @@ async def test_every_commission_says_in_which_language_to_answer(hosts, tmp_path
     (system,) = [str(message["content"]) for message in request if message.get("role") == "system"]
     assert runtime_texts.USER_LANGUAGE_GUIDANCE in system
     assert "English" not in system and "Japanese" not in system
+
+
+def test_task_result_report_truncates_oversized_ui_notice_prefix_and_detail() -> None:
+    from types import SimpleNamespace
+
+    from config import TASK_ERROR_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+    from nekopower.host.reports import Reporter
+    from utils.tokenize import count_tokens
+
+    commission = SimpleNamespace(
+        id="c-trunc",
+        lanlan_name="Lan",
+        title="long report",
+        parent_id=None,
+    )
+    huge_prefix = " ".join(f"word{i}" for i in range(1200))
+    huge_detail = " ".join(f"err{i}" for i in range(1200))
+    row = Reporter(None).task_result_report(  # type: ignore[arg-type]
+        commission,
+        channel="task_agent",
+        success=False,
+        summary=huge_prefix,
+        status="failed",
+        shown=huge_detail,
+        ui_notice={
+            "prefix_text": huge_prefix,
+            "joiner": "\n\n",
+            "parts": [
+                {
+                    "key": "agent.hudNotice.taskFailed.error",
+                    "params": {"detail": huge_detail},
+                    "fallback": f" Error: {huge_detail}",
+                }
+            ],
+        },
+    )
+    assert row is not None
+    _kind, payload = row
+    notice = payload["ui_notice"]
+    assert count_tokens(notice["prefix_text"]) <= TASK_SUMMARY_MAX_TOKENS
+    part = notice["parts"][0]
+    assert part["key"] == "agent.hudNotice.taskFailed.error"
+    assert count_tokens(part["params"]["detail"]) <= TASK_ERROR_MAX_TOKENS
+    assert count_tokens(part["fallback"]) <= TASK_SUMMARY_MAX_TOKENS
+
+
+def test_apply_role_placeholders_expands_ui_notice_leaves() -> None:
+    from app.main_server.character_runtime import _apply_role_placeholders_to_ui_notice
+
+    raw = {
+        "prefix_text": "Done for {MASTER_NAME} by {LANLAN_NAME}.",
+        "joiner": "\n\n",
+        "parts": [
+            {
+                "key": "agent.hudNotice.treeLanded.pendingKept",
+                "params": {"detail": "Waiting on {MASTER_NAME}"},
+                "fallback": "Waiting on {MASTER_NAME}; kept.",
+            }
+        ],
+    }
+    expanded = _apply_role_placeholders_to_ui_notice(raw, lanlan_name="Lan", master_name="Alice")
+    assert expanded["prefix_text"] == "Done for Alice by Lan."
+    part = expanded["parts"][0]
+    assert part["key"] == "agent.hudNotice.treeLanded.pendingKept"
+    assert part["params"]["detail"] == "Waiting on Alice"
+    assert part["fallback"] == "Waiting on Alice; kept."
