@@ -1137,6 +1137,10 @@ async def _console_write_browser(payload: Dict[str, Any]) -> Dict[str, Any]:
     return await set_browser_settings(payload)
 
 
+async def _console_close_browser() -> Dict[str, Any]:
+    return await close_visible_browser_route()
+
+
 # What the console pages read and change of the task agents; the plugin
 # server passes their requests on to here. Mounted at the end of the module,
 # once the browser settings routes it leans on are defined.
@@ -1247,6 +1251,7 @@ _browser_settings_lock = threading.Lock()
 
 def _browser_settings_view() -> Dict[str, Any]:
     """Return the browser settings with the browsers found on this computer. Blocking (file checks)."""
+    from nekopower.builtin.browser.fallback import fallback_configured
     from nekopower.builtin.browser.launcher import find_browsers
     from nekopower.builtin.browser.settings import MODES, BrowserSettingsStore
 
@@ -1258,6 +1263,8 @@ def _browser_settings_view() -> Dict[str, Any]:
             {"kind": install.kind, "name": install.name, "executable": install.executable}
             for install in find_browsers()
         ],
+        "status": builtin_provider.browser_status(),
+        "fallback_available": fallback_configured(),
     }
 
 
@@ -1265,6 +1272,13 @@ def _browser_settings_view() -> Dict[str, Any]:
 async def get_browser_settings():
     """Return which browser the browser tools use and how; for the settings page of the console."""
     return await asyncio.to_thread(_browser_settings_view)
+
+
+@app.post("/builtin/browser/close")
+async def close_visible_browser_route():
+    """Close the N.E.K.O.-owned visible browser window manually, or detach if in attach mode."""
+    result = await builtin_provider.close_visible_browser()
+    return {"success": True, **result}
 
 
 @app.post("/builtin/browser/settings")
@@ -1312,7 +1326,7 @@ async def set_browser_settings(payload: Dict[str, Any]):
         raise HTTPException(400, str(exc))
     # A browser named in the settings may be one the search does not find,
     # or the one it found may have been set aside: looked for afresh.
-    from .capabilities import _browser_availability, _forget_browser_search
+    from .capabilities import _browser_tracks_availability, _forget_browser_search
 
     _forget_browser_search()
     if executable_changed:
@@ -1327,11 +1341,13 @@ async def set_browser_settings(payload: Dict[str, Any]):
     # Whether there is a browser to drive may just have changed: said at
     # once. Left as it was (no browser found, from before one was named
     # here), the tools would stay refused until something asked again.
-    # In a worker thread: it reads the configuration from the disk.
+    # In a worker thread: it reads the configuration from the disk once for both tracks.
     started = _capability_ticket_now()
-    browser_ready, browser_reason = await asyncio.to_thread(_browser_availability)
+    (browser_ready, browser_reason), (headless_ready, headless_reason) = await asyncio.to_thread(
+        _browser_tracks_availability
+    )
     _set_capability("browser_use", browser_ready, browser_reason, started=started)
-    _set_capability("headless_browser", browser_ready, browser_reason, started=started)
+    _set_capability("headless_browser", headless_ready, headless_reason, started=started)
     _bump_state_revision()
     await _emit_agent_status_update()
     return {"success": True, **view}
@@ -1374,4 +1390,5 @@ def hud_status(status: str) -> str:
 app.include_router(build_console_router(
     ready_host, _console_token, character=_console_character,
     switches=_console_switches, read_browser=_console_read_browser, write_browser=_console_write_browser,
+    close_browser=_console_close_browser,
 ))

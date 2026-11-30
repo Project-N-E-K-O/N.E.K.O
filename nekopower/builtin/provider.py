@@ -197,6 +197,10 @@ class BuiltinToolProvider:
         """Probe the registered installation. A prebuilt driver can still be disconnected."""
         return self._browser_provider.installed()
 
+    def headless_browser_installed(self) -> bool:
+        """Probe whether a real Chromium binary is available for the headless browser track."""
+        return self._headless_browser_provider.installed()
+
     def browser(self) -> Any:
         if self._browser is None:
             self._browser = self._browser_provider.open_driver(own_ports=self._own_ports)
@@ -465,6 +469,46 @@ class BuiltinToolProvider:
     def browser_open_for_reuse(self) -> bool:
         """Whether a visible browser window is already open or attached and ready to reuse without asking again."""
         return self._browser is not None and self._browser.has_open_window()
+
+    def browser_status(self) -> dict[str, Any]:
+        """Return non-blocking visibility and ownership status of the everyday browser track."""
+        if self._browser is None or not callable(getattr(self._browser, "status", None)):
+            return {
+                "open": False,
+                "connected": False,
+                "owned": False,
+                "attached": False,
+                "mode": None,
+                "pages": 0,
+                "pending_close": False,
+            }
+        return dict(self._browser.status())
+
+    async def close_visible_browser(self) -> dict[str, Any]:
+        """Manually close a N.E.K.O.-owned visible browser window, or detach cleanly from an attached user browser.
+
+        Never kills a browser in attach mode (user's own Chrome/Edge); for attach mode,
+        drops only the CDP debugging connection.
+        """
+        if self._browser is None:
+            return {"closed": False, "detached": False, "was_open": False, "status": self.browser_status()}
+        before = self.browser_status()
+        was_open = bool(before.get("open") or before.get("connected"))
+        attached = bool(before.get("attached"))
+        if (was_open or before.get("pending_close")) and not attached:
+            marker = getattr(self._browser, "mark_closed_by_user", None)
+            if callable(marker):
+                marker()
+        self.browser_no_longer_wanted(track=BUILTIN_GROUP_BROWSER)
+        await self.close_browser(keep_window=False, track=BUILTIN_GROUP_BROWSER)
+        still_unclosed = self.browser_unclosed(track=BUILTIN_GROUP_BROWSER)
+        return {
+            "closed": bool(was_open and not attached and not still_unclosed),
+            "detached": bool(was_open and attached and not still_unclosed),
+            "pending_close": still_unclosed,
+            "was_open": was_open,
+            "status": self.browser_status(),
+        }
 
     def _kill_browser_track(self, group: str) -> None:
         driver = self._peek_browser(group)

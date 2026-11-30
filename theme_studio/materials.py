@@ -22,11 +22,14 @@ overview / components / performance / presets / advanced).
 from __future__ import annotations
 
 import copy
+import functools
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
-from .i18n import msg as _msg
+from collections.abc import Iterable
 
 MATERIAL_VERSION = 1
 
@@ -40,10 +43,10 @@ QUALITY_MODES = ("saver", "balanced", "high", "ultra")
 # 1.6.24: skip the window compositor animation when the dye gradient is absent.
 COMPILE_VERSION = "1.6.24"
 QUALITY_LABELS = {
-    "saver": "省电",
-    "balanced": "均衡",
-    "high": "高品质",
-    "ultra": "极致",
+    "saver": "Power saver",
+    "balanced": "Balanced",
+    "high": "High",
+    "ultra": "Ultra",
 }
 
 PRESET_IDS = ("clear", "frosted", "liquid", "smoke", "soft", "prism", "custom")
@@ -63,11 +66,11 @@ PRESET_LABELS = {
 
 SECTIONS = ("global", "lighting", "refraction", "surface", "animation")
 SECTION_LABELS = {
-    "global": "基础材质",
-    "lighting": "光线与反射",
-    "refraction": "折射与液态",
-    "surface": "表面细节",
-    "animation": "动画与交互",
+    "global": "Base material",
+    "lighting": "Lighting & reflections",
+    "refraction": "Refraction & liquid",
+    "surface": "Surface details",
+    "animation": "Animation & interaction",
 }
 
 COMPONENTS = (
@@ -83,16 +86,16 @@ COMPONENTS = (
     "menu",
 )
 COMPONENT_LABELS = {
-    "chat": "主聊天面板",
-    "bubble": "聊天气泡",
-    "input": "输入框",
-    "sidebar": "消息区",
-    "topbar": "顶部工具栏",
-    "settings": "设置面板",
-    "dialog": "弹窗",
-    "button": "按钮",
-    "plugin": "插件卡片",
-    "menu": "下拉菜单",
+    "chat": "Main chat panel",
+    "bubble": "Chat bubbles",
+    "input": "Input box",
+    "sidebar": "Message area",
+    "topbar": "Top toolbar",
+    "settings": "Settings panel",
+    "dialog": "Dialogs",
+    "button": "Buttons",
+    "plugin": "Plugin cards",
+    "menu": "Dropdown menus",
 }
 
 #: Params a component may override on its own (no variables are emitted while it inherits the global ones).
@@ -119,108 +122,108 @@ class Param:
 
 _RAW_PARAMS: tuple[Param, ...] = (
     # ---------------------------------------------------------------- base material
-    Param("opacity", "global", "number", 0.58, 0.0, 1.0, label="玻璃透明度（越低越透）"),
-    Param("tint", "global", "color", "#ffffff", label="玻璃底色"),
-    Param("tintStrength", "global", "number", 0.35, 0.0, 1.0, label="背景染色强度"),
-    Param("blur", "global", "px", 22.0, 0.0, 60.0, label="模糊半径"),
-    Param("blurLevel", "global", "enum", "medium", choices=("low", "medium", "high", "ultra"), label="模糊层级"),
-    Param("saturation", "global", "percent", 165.0, 0.0, 300.0, label="背景饱和度"),
-    Param("brightness", "global", "percent", 105.0, 0.0, 200.0, label="背景亮度"),
-    Param("dyePrimary", "global", "color", "#7dd3fc", label="染色主色"),
-    Param("dyeSecondary", "global", "color", "#a78bfa", label="染色辅色"),
-    Param("dyeStrength", "global", "number", 0.28, 0.0, 1.0, label="色彩浓度"),
-    Param("dyeWarmth", "global", "number", 0.0, -100.0, 100.0, label="冷暖倾向"),
-    Param("dyeAlpha", "global", "number", 0.45, 0.0, 1.0, label="颜色透明度"),
-    Param("dyeGradient", "global", "number", 0.4, 0.0, 1.0, label="渐变染色强度"),
+    Param("opacity", "global", "number", 0.58, 0.0, 1.0, label="Glass opacity (lower = clearer)"),
+    Param("tint", "global", "color", "#ffffff", label="Glass base color"),
+    Param("tintStrength", "global", "number", 0.35, 0.0, 1.0, label="Background tint strength"),
+    Param("blur", "global", "px", 22.0, 0.0, 60.0, label="Blur radius"),
+    Param("blurLevel", "global", "enum", "medium", choices=("low", "medium", "high", "ultra"), label="Blur level"),
+    Param("saturation", "global", "percent", 165.0, 0.0, 300.0, label="Background saturation"),
+    Param("brightness", "global", "percent", 105.0, 0.0, 200.0, label="Background brightness"),
+    Param("dyePrimary", "global", "color", "#7dd3fc", label="Primary tint color"),
+    Param("dyeSecondary", "global", "color", "#a78bfa", label="Secondary tint color"),
+    Param("dyeStrength", "global", "number", 0.28, 0.0, 1.0, label="Color intensity"),
+    Param("dyeWarmth", "global", "number", 0.0, -100.0, 100.0, label="Warm / cool shift"),
+    Param("dyeAlpha", "global", "number", 0.45, 0.0, 1.0, label="Color opacity"),
+    Param("dyeGradient", "global", "number", 0.4, 0.0, 1.0, label="Gradient tint strength"),
     # ---------------------------------------------------------------- edge light
-    Param("edgeIntensity", "lighting", "number", 0.4, 0.0, 1.0, label="边缘光强度"),
-    Param("edgeWidth", "lighting", "px", 1.0, 0.0, 8.0, label="边缘光宽度"),
-    Param("edgeAlpha", "lighting", "number", 0.35, 0.0, 1.0, label="边缘光透明度"),
-    Param("edgeColor", "lighting", "color", "#ffffff", label="边缘光颜色"),
-    Param("edgeTop", "lighting", "number", 0.9, 0.0, 1.0, label="上缘高光（镜面亮线）"),
-    Param("edgeBottom", "lighting", "number", 0.2, 0.0, 1.0, label="下缘反光"),
-    Param("edgeLeft", "lighting", "number", 0.25, 0.0, 1.0, label="左缘亮度"),
-    Param("edgeRight", "lighting", "number", 0.25, 0.0, 1.0, label="右缘亮度"),
-    Param("edgeFade", "lighting", "percent", 70.0, 0.0, 100.0, label="边缘渐隐"),
+    Param("edgeIntensity", "lighting", "number", 0.4, 0.0, 1.0, label="Edge light intensity"),
+    Param("edgeWidth", "lighting", "px", 1.0, 0.0, 8.0, label="Edge light width"),
+    Param("edgeAlpha", "lighting", "number", 0.35, 0.0, 1.0, label="Edge light opacity"),
+    Param("edgeColor", "lighting", "color", "#ffffff", label="Edge light color"),
+    Param("edgeTop", "lighting", "number", 0.9, 0.0, 1.0, label="Top highlight (specular line)"),
+    Param("edgeBottom", "lighting", "number", 0.2, 0.0, 1.0, label="Bottom reflection"),
+    Param("edgeLeft", "lighting", "number", 0.25, 0.0, 1.0, label="Left edge brightness"),
+    Param("edgeRight", "lighting", "number", 0.25, 0.0, 1.0, label="Right edge brightness"),
+    Param("edgeFade", "lighting", "percent", 70.0, 0.0, 100.0, label="Edge fade"),
     # ---------------------------------------------------------------- inner highlight
-    Param("innerIntensity", "lighting", "number", 0.35, 0.0, 1.0, label="内部高光强度"),
-    Param("innerAlpha", "lighting", "number", 0.3, 0.0, 1.0, label="内部高光透明度"),
-    Param("innerRange", "lighting", "percent", 55.0, 0.0, 100.0, label="内部高光范围"),
-    Param("innerPos", "lighting", "percent", 30.0, 0.0, 100.0, label="内部高光位置"),
-    Param("innerSoftness", "lighting", "percent", 60.0, 0.0, 100.0, label="内部高光柔和度"),
-    Param("innerDouble", "lighting", "bool", False, label="双层内部高光"),
+    Param("innerIntensity", "lighting", "number", 0.35, 0.0, 1.0, label="Inner highlight intensity"),
+    Param("innerAlpha", "lighting", "number", 0.3, 0.0, 1.0, label="Inner highlight opacity"),
+    Param("innerRange", "lighting", "percent", 55.0, 0.0, 100.0, label="Inner highlight range"),
+    Param("innerPos", "lighting", "percent", 30.0, 0.0, 100.0, label="Inner highlight position"),
+    Param("innerSoftness", "lighting", "percent", 60.0, 0.0, 100.0, label="Inner highlight softness"),
+    Param("innerDouble", "lighting", "bool", False, label="Double inner highlight"),
     # ---------------------------------------------------------------- ambient reflection
-    Param("ambientIntensity", "lighting", "number", 0.25, 0.0, 1.0, label="环境反射强度"),
-    Param("ambientColor", "lighting", "color", "#cfe8ff", label="环境反射颜色"),
-    Param("ambientDirection", "lighting", "deg", 135.0, 0.0, 360.0, label="环境反射方向"),
-    Param("ambientRange", "lighting", "percent", 60.0, 0.0, 100.0, label="环境反射范围"),
-    Param("ambientBlur", "lighting", "px", 24.0, 0.0, 60.0, label="环境反射模糊"),
-    Param("ambientAlpha", "lighting", "number", 0.25, 0.0, 1.0, label="环境反射透明度"),
+    Param("ambientIntensity", "lighting", "number", 0.25, 0.0, 1.0, label="Ambient reflection intensity"),
+    Param("ambientColor", "lighting", "color", "#cfe8ff", label="Ambient reflection color"),
+    Param("ambientDirection", "lighting", "deg", 135.0, 0.0, 360.0, label="Ambient reflection direction"),
+    Param("ambientRange", "lighting", "percent", 60.0, 0.0, 100.0, label="Ambient reflection range"),
+    Param("ambientBlur", "lighting", "px", 24.0, 0.0, 60.0, label="Ambient reflection blur"),
+    Param("ambientAlpha", "lighting", "number", 0.25, 0.0, 1.0, label="Ambient reflection opacity"),
     # ---------------------------------------------------------------- dynamic lighting
-    Param("dynamic", "lighting", "bool", True, label="动态光照"),
-    Param("dynamicSpeed", "lighting", "number", 6.0, 0.5, 30.0, label="动态光照速度"),
-    Param("dynamicIntensity", "lighting", "number", 0.3, 0.0, 1.0, label="动态光照强度"),
-    Param("dynamicRange", "lighting", "percent", 45.0, 0.0, 100.0, label="动态光照范围"),
-    Param("mouseFollow", "lighting", "number", 0.5, 0.0, 1.0, label="鼠标跟随强度"),
-    Param("mouseDelay", "lighting", "ms", 120.0, 0.0, 800.0, label="鼠标跟随延迟"),
-    Param("dynamicReflect", "lighting", "bool", True, label="动态反射"),
+    Param("dynamic", "lighting", "bool", True, label="Dynamic lighting"),
+    Param("dynamicSpeed", "lighting", "number", 6.0, 0.5, 30.0, label="Dynamic lighting speed"),
+    Param("dynamicIntensity", "lighting", "number", 0.3, 0.0, 1.0, label="Dynamic lighting intensity"),
+    Param("dynamicRange", "lighting", "percent", 45.0, 0.0, 100.0, label="Dynamic lighting range"),
+    Param("mouseFollow", "lighting", "number", 0.5, 0.0, 1.0, label="Mouse follow strength"),
+    Param("mouseDelay", "lighting", "ms", 120.0, 0.0, 800.0, label="Mouse follow delay"),
+    Param("dynamicReflect", "lighting", "bool", True, label="Dynamic reflection"),
     # ---------------------------------------------------------------- refraction
-    Param("refractStrength", "refraction", "number", 0.2, 0.0, 1.0, label="折射强度"),
-    Param("refractRange", "refraction", "percent", 40.0, 0.0, 100.0, label="折射范围"),
-    Param("refractEdge", "refraction", "px", 6.0, 0.0, 20.0, label="折射边缘"),
-    Param("refractBlur", "refraction", "px", 18.0, 0.0, 60.0, label="折射模糊"),
-    Param("refractAlpha", "refraction", "number", 0.3, 0.0, 1.0, label="折射透明度"),
-    Param("refractLocal", "refraction", "number", 0.5, 0.0, 1.0, label="局部折射强度"),
+    Param("refractStrength", "refraction", "number", 0.2, 0.0, 1.0, label="Refraction strength"),
+    Param("refractRange", "refraction", "percent", 40.0, 0.0, 100.0, label="Refraction range"),
+    Param("refractEdge", "refraction", "px", 6.0, 0.0, 20.0, label="Refraction edge"),
+    Param("refractBlur", "refraction", "px", 18.0, 0.0, 60.0, label="Refraction blur"),
+    Param("refractAlpha", "refraction", "number", 0.3, 0.0, 1.0, label="Refraction opacity"),
+    Param("refractLocal", "refraction", "number", 0.5, 0.0, 1.0, label="Local refraction strength"),
     # ---------------------------------------------------------------- dispersion
-    Param("dispStrength", "refraction", "number", 0.12, 0.0, 1.0, label="色散强度"),
-    Param("dispRange", "refraction", "percent", 30.0, 0.0, 100.0, label="色散范围"),
-    Param("dispAlpha", "refraction", "number", 0.25, 0.0, 1.0, label="色散透明度"),
-    Param("dispShift", "refraction", "px", 4.0, 0.0, 30.0, label="色散色彩偏移"),
-    Param("dispWidth", "refraction", "px", 2.0, 0.0, 10.0, label="色散边缘宽度"),
+    Param("dispStrength", "refraction", "number", 0.12, 0.0, 1.0, label="Dispersion strength"),
+    Param("dispRange", "refraction", "percent", 30.0, 0.0, 100.0, label="Dispersion range"),
+    Param("dispAlpha", "refraction", "number", 0.25, 0.0, 1.0, label="Dispersion opacity"),
+    Param("dispShift", "refraction", "px", 4.0, 0.0, 30.0, label="Dispersion color shift"),
+    Param("dispWidth", "refraction", "px", 2.0, 0.0, 10.0, label="Dispersion edge width"),
     # ---------------------------------------------------------------- liquid motion
-    Param("liquid", "refraction", "bool", True, label="液态动态"),
-    Param("liquidAmp", "refraction", "px", 4.0, 0.0, 24.0, label="形变幅度"),
-    Param("liquidSpeed", "refraction", "number", 9.0, 2.0, 30.0, label="形变速度"),
-    Param("liquidRange", "refraction", "percent", 50.0, 0.0, 100.0, label="波动范围"),
-    Param("liquidSmooth", "refraction", "percent", 70.0, 0.0, 100.0, label="平滑度"),
-    Param("liquidStrength", "refraction", "number", 0.35, 0.0, 1.0, label="液态强度"),
+    Param("liquid", "refraction", "bool", True, label="Liquid motion"),
+    Param("liquidAmp", "refraction", "px", 4.0, 0.0, 24.0, label="Deformation amplitude"),
+    Param("liquidSpeed", "refraction", "number", 9.0, 2.0, 30.0, label="Deformation speed"),
+    Param("liquidRange", "refraction", "percent", 50.0, 0.0, 100.0, label="Wave range"),
+    Param("liquidSmooth", "refraction", "percent", 70.0, 0.0, 100.0, label="Smoothness"),
+    Param("liquidStrength", "refraction", "number", 0.35, 0.0, 1.0, label="Liquid strength"),
     # ---------------------------------------------------------------- texture
-    Param("noise", "surface", "bool", False, label="噪点纹理"),
-    Param("noiseStrength", "surface", "number", 0.18, 0.0, 1.0, label="噪点强度"),
-    Param("noiseSize", "surface", "px", 3.0, 1.0, 24.0, label="噪点尺寸"),
-    Param("noiseAlpha", "surface", "number", 0.2, 0.0, 1.0, label="噪点透明度"),
-    Param("noiseDensity", "surface", "percent", 50.0, 0.0, 100.0, label="噪点密度"),
+    Param("noise", "surface", "bool", False, label="Noise texture"),
+    Param("noiseStrength", "surface", "number", 0.18, 0.0, 1.0, label="Noise strength"),
+    Param("noiseSize", "surface", "px", 3.0, 1.0, 24.0, label="Noise size"),
+    Param("noiseAlpha", "surface", "number", 0.2, 0.0, 1.0, label="Noise opacity"),
+    Param("noiseDensity", "surface", "percent", 50.0, 0.0, 100.0, label="Noise density"),
     # ---------------------------------------------------------------- corner radius
-    Param("radius", "surface", "px", 20.0, 0.0, 40.0, label="全局圆角"),
-    Param("radiusCard", "surface", "px", 20.0, 0.0, 40.0, label="卡片圆角"),
-    Param("radiusButton", "surface", "px", 13.0, 0.0, 40.0, label="按钮圆角"),
-    Param("radiusDialog", "surface", "px", 24.0, 0.0, 40.0, label="弹窗圆角"),
-    Param("radiusInput", "surface", "px", 16.0, 0.0, 40.0, label="输入框圆角"),
-    Param("borderWidth", "surface", "px", 1.0, 0.0, 8.0, label="边框宽度"),
-    Param("borderAlpha", "surface", "number", 0.42, 0.0, 1.0, label="边框透明度"),
+    Param("radius", "surface", "px", 20.0, 0.0, 40.0, label="Global corner radius"),
+    Param("radiusCard", "surface", "px", 20.0, 0.0, 40.0, label="Card corner radius"),
+    Param("radiusButton", "surface", "px", 13.0, 0.0, 40.0, label="Button corner radius"),
+    Param("radiusDialog", "surface", "px", 24.0, 0.0, 40.0, label="Dialog corner radius"),
+    Param("radiusInput", "surface", "px", 16.0, 0.0, 40.0, label="Input corner radius"),
+    Param("borderWidth", "surface", "px", 1.0, 0.0, 8.0, label="Border width"),
+    Param("borderAlpha", "surface", "number", 0.42, 0.0, 1.0, label="Border opacity"),
     # ---------------------------------------------------------------- shadow
-    Param("shadowStrength", "surface", "number", 0.35, 0.0, 1.0, label="外阴影强度"),
-    Param("shadowSpread", "surface", "px", 0.0, 0.0, 40.0, label="外阴影扩散"),
-    Param("shadowDistance", "surface", "px", 8.0, 0.0, 40.0, label="外阴影距离"),
-    Param("shadowBlur", "surface", "px", 24.0, 0.0, 60.0, label="外阴影模糊"),
-    Param("innerShadow", "surface", "bool", False, label="内阴影"),
-    Param("innerShadowStrength", "surface", "number", 0.25, 0.0, 1.0, label="内阴影强度"),
+    Param("shadowStrength", "surface", "number", 0.35, 0.0, 1.0, label="Drop shadow strength"),
+    Param("shadowSpread", "surface", "px", 0.0, 0.0, 40.0, label="Drop shadow spread"),
+    Param("shadowDistance", "surface", "px", 8.0, 0.0, 40.0, label="Drop shadow distance"),
+    Param("shadowBlur", "surface", "px", 24.0, 0.0, 60.0, label="Drop shadow blur"),
+    Param("innerShadow", "surface", "bool", False, label="Inner shadow"),
+    Param("innerShadowStrength", "surface", "number", 0.25, 0.0, 1.0, label="Inner shadow strength"),
     # ---------------------------------------------------------------- animation
-    Param("animation", "animation", "bool", True, label="动画总开关"),
-    Param("enterDuration", "animation", "ms", 260.0, 0.0, 2000.0, label="进入动画时长"),
-    Param("exitDuration", "animation", "ms", 180.0, 0.0, 2000.0, label="退出动画时长"),
-    Param("hoverDuration", "animation", "ms", 140.0, 0.0, 2000.0, label="悬停动画时长"),
-    Param("pressDuration", "animation", "ms", 90.0, 0.0, 2000.0, label="点击动画时长"),
-    Param("expandDuration", "animation", "ms", 220.0, 0.0, 2000.0, label="展开收起时长"),
-    Param("easing", "animation", "enum", "ease-out", choices=EASINGS, label="缓动曲线"),
-    Param("hover", "animation", "number", 0.4, 0.0, 1.0, label="悬停高光"),
-    Param("press", "animation", "number", 0.6, 0.0, 1.0, label="点击下沉"),
+    Param("animation", "animation", "bool", True, label="Animations"),
+    Param("enterDuration", "animation", "ms", 260.0, 0.0, 2000.0, label="Enter animation duration"),
+    Param("exitDuration", "animation", "ms", 180.0, 0.0, 2000.0, label="Exit animation duration"),
+    Param("hoverDuration", "animation", "ms", 140.0, 0.0, 2000.0, label="Hover animation duration"),
+    Param("pressDuration", "animation", "ms", 90.0, 0.0, 2000.0, label="Click animation duration"),
+    Param("expandDuration", "animation", "ms", 220.0, 0.0, 2000.0, label="Expand / collapse duration"),
+    Param("easing", "animation", "enum", "ease-out", choices=EASINGS, label="Easing curve"),
+    Param("hover", "animation", "number", 0.4, 0.0, 1.0, label="Hover highlight"),
+    Param("press", "animation", "number", 0.6, 0.0, 1.0, label="Press-down effect"),
     # ---------------------------------------------------------------- mouse interaction
-    Param("spotlight", "animation", "bool", True, label="鼠标追光"),
-    Param("spotRadius", "animation", "px", 240.0, 0.0, 600.0, label="光斑半径"),
-    Param("spotIntensity", "animation", "number", 0.35, 0.0, 1.0, label="光斑强度"),
-    Param("spotSpeed", "animation", "percent", 60.0, 0.0, 100.0, label="跟随速度"),
-    Param("reducedMotion", "animation", "bool", False, label="减少动态效果"),
+    Param("spotlight", "animation", "bool", True, label="Mouse spotlight"),
+    Param("spotRadius", "animation", "px", 240.0, 0.0, 600.0, label="Spotlight radius"),
+    Param("spotIntensity", "animation", "number", 0.35, 0.0, 1.0, label="Spotlight intensity"),
+    Param("spotSpeed", "animation", "percent", 60.0, 0.0, 100.0, label="Follow speed"),
+    Param("reducedMotion", "animation", "bool", False, label="Reduce motion"),
 )
 
 PARAMS: tuple[Param, ...] = _RAW_PARAMS
@@ -230,52 +233,96 @@ PARAMS_BY_SECTION: dict[str, tuple[Param, ...]] = {
 }
 
 
-# ---------------------------------------------------------------- localized labels
-# The Chinese / English constants above are the source data and the fallback; the panel gets the
-# text in the request language through these helpers (call them per request, never at import time).
+# ---------------------------------------------------------------- fallback labels
+# UI localization lives in static/locales/*.json under themeStudio.materials.*.
+# These helpers return English fallbacks for non-panel callers and tests.
 
 
 def param_label(param: Param) -> str:
-    """Localized label of a material param."""
-    return _msg(f"materials.param.{param.key}.label", default=param.label)
+    """English fallback label of a material param."""
+    return param.label or param.key
 
 
 def section_label(section: str) -> str:
-    """Localized title of a param section."""
-    return _msg(f"materials.section.{section}", default=SECTION_LABELS.get(section, section))
+    """English fallback title of a param section."""
+    return SECTION_LABELS.get(section, section)
 
 
 def component_label(comp: str) -> str:
-    """Localized label of a component."""
-    return _msg(f"materials.component.{comp}", default=COMPONENT_LABELS.get(comp, comp))
+    """English fallback label of a component."""
+    return COMPONENT_LABELS.get(comp, comp)
 
 
 def quality_label(quality: str) -> str:
-    """Localized label of a quality tier."""
-    return _msg(f"materials.quality.{quality}", default=QUALITY_LABELS.get(quality, quality))
+    """English fallback label of a quality tier."""
+    return QUALITY_LABELS.get(quality, quality)
 
 
 def preset_label(preset_id: str) -> str:
-    """Localized label of a built-in preset (custom preset names are returned unchanged)."""
-    return _msg(f"materials.preset.{preset_id}", default=PRESET_LABELS.get(preset_id, preset_id))
+    """English fallback label of a built-in preset (custom preset names are returned unchanged)."""
+    return PRESET_LABELS.get(preset_id, preset_id)
 
 
-def is_reserved_preset_name(name: Any) -> bool:
-    """Whether ``name`` collides with a built-in preset id or its label in any language.
+@functools.lru_cache(maxsize=1)
+def _locale_reserved_preset_names() -> frozenset[str]:
+    """Read built-in preset display labels from ``static/locales/*.json``.
+
+    Frontend locale bundles are the single source of truth for localized UI
+    names; reading them here lets the backend reject collisions against built-in
+    preset names in *all* shipped languages without maintaining a duplicate
+    multilingual table in Python.
+    """
+    locales_dir = Path(__file__).resolve().parent.parent / "static" / "locales"
+    if not locales_dir.is_dir():
+        return frozenset()
+    found: set[str] = set()
+    for path in sorted(locales_dir.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - unreadable optional locale file must not break saving
+            continue
+        presets = (
+            data.get("themeStudio", {})
+            .get("materials", {})
+            .get("preset", {})
+            if isinstance(data, dict)
+            else {}
+        )
+        if not isinstance(presets, dict):
+            continue
+        for preset_id in PRESET_LABELS:
+            label = presets.get(preset_id)
+            if isinstance(label, str) and label.strip():
+                found.add(label.strip().casefold())
+    return frozenset(found)
+
+
+def is_reserved_preset_name(
+    name: Any,
+    *,
+    extra_reserved: Iterable[Any] | None = None,
+) -> bool:
+    """Whether ``name`` collides with a built-in preset id or reserved display label.
 
     normalize_materials drops custom presets named like a built-in id, and a
-    custom preset named like a built-in label would be indistinguishable from
-    it in the panel, so such names must be refused before saving.
+    custom preset named like a built-in label in any shipped locale would be
+    indistinguishable from it after switching UI languages, so such names must
+    be refused before saving. The panel may also pass localized labels via
+    ``extra_reserved``.
     """
-    from config.prompts.prompts_theme_studio import THEME_STUDIO_MESSAGES
-
     folded = str(name or "").strip().casefold()
     if not folded:
         return False
-    reserved = set(PRESET_IDS) | set(PRESET_LABELS.values())
-    for preset_id in PRESET_IDS:
-        reserved.update((THEME_STUDIO_MESSAGES.get(f"materials.preset.{preset_id}") or {}).values())
-    return folded in {item.strip().casefold() for item in reserved}
+    reserved = (
+        {item.strip().casefold() for item in PRESET_IDS}
+        | {item.strip().casefold() for item in PRESET_LABELS.values()}
+        | _locale_reserved_preset_names()
+    )
+    if extra_reserved is not None:
+        for item in extra_reserved:
+            if isinstance(item, str) and item.strip():
+                reserved.add(item.strip().casefold())
+    return folded in reserved
 
 
 _HEX_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")

@@ -230,6 +230,31 @@ describe('hosted panel error suppression', () => {
     consoleError.mockRestore()
   })
 
+  it('translates PLUGIN_NOT_RUNNING through the frontend locale bundle when available', async () => {
+    const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
+    const { i18n } = await import('@/i18n')
+    const origT = i18n.global.t
+    i18n.global.t = ((key: string) =>
+      key === 'plugins.hostedUi.pluginNotRunning' ? '插件未运行，请先启动。' : key
+    ) as typeof i18n.global.t
+
+    try {
+      await expect(rejectWith({
+        message: 'Request failed with status code 409',
+        response: {
+          status: 409,
+          data: { detail: 'Plugin is not running' },
+          headers: { 'x-error-code': 'PLUGIN_NOT_RUNNING' },
+        },
+      })).rejects.toThrow('Request failed with status code 409')
+
+      expect(requestMocks.errorMessage).toHaveBeenCalledWith('插件未运行，请先启动。')
+    } finally {
+      i18n.global.t = origT
+      consoleError.mockRestore()
+    }
+  })
+
   it('preserves existing messages for opted-in 404 requests', async () => {
     const consoleError = vi.spyOn(console, 'error').mockImplementation(() => undefined)
 

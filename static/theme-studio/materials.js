@@ -369,17 +369,61 @@
     }
   }
 
+  var BUILTIN_PRESET_IDS = ['clear', 'frosted', 'liquid', 'smoke', 'soft', 'prism', 'custom'];
+
+  function isBuiltinPresetId(id) {
+    return BUILTIN_PRESET_IDS.indexOf(String(id || '')) >= 0;
+  }
+
+  function paramLabel(param) {
+    if (!param) return '';
+    return T('materials.param.' + param.key + '.label', param.label || param.key);
+  }
+
+  function componentLabel(comp) {
+    if (!comp) return '';
+    return T('materials.component.' + comp.id, comp.label || comp.id);
+  }
+
   function presetLabel(id) {
-    if (SPEC && SPEC.preset_labels && SPEC.preset_labels[id]) return SPEC.preset_labels[id];
-    return id || 'custom';
+    var key = String(id || '');
+    if (isBuiltinPresetId(key)) {
+      var fallback = (SPEC && SPEC.preset_labels && SPEC.preset_labels[key]) || key;
+      return T('materials.preset.' + key, fallback);
+    }
+    return key || T('materials.preset.custom', 'Custom');
   }
 
   function qualityLabel(id) {
-    if (!SPEC || !SPEC.quality) return id || '';
-    for (var i = 0; i < SPEC.quality.length; i++) {
-      if (SPEC.quality[i].id === id) return SPEC.quality[i].label;
+    var key = String(id || '');
+    var fallback = key;
+    if (SPEC && SPEC.quality) {
+      for (var i = 0; i < SPEC.quality.length; i++) {
+        if (SPEC.quality[i].id === key) { fallback = SPEC.quality[i].label || key; break; }
+      }
     }
-    return id || '';
+    return key ? T('materials.quality.' + key, fallback) : '';
+  }
+
+  function reservedPresetNames() {
+    var out = [];
+    BUILTIN_PRESET_IDS.forEach(function (id) {
+      var label = presetLabel(id);
+      if (label && out.indexOf(label) < 0) out.push(label);
+    });
+    return out;
+  }
+
+  function isReservedPresetName(name) {
+    var folded = String(name || '').trim().toLowerCase();
+    if (!folded) return false;
+    if (SPEC && SPEC.presets && SPEC.presets[folded]) return true;
+    if (isBuiltinPresetId(folded)) return true;
+    var reserved = reservedPresetNames();
+    for (var i = 0; i < reserved.length; i++) {
+      if (String(reserved[i]).trim().toLowerCase() === folded) return true;
+    }
+    return false;
   }
 
   /* ---------------- Navigation groups ---------------- */
@@ -468,8 +512,9 @@
     var sectionId = param.section;
     var key = param.key;
     var row = el('div', { class: 'mt-row' });
-    var label = el('label', { class: 'mt-row-label', title: param.label + ' · ' + key });
-    label.appendChild(document.createTextNode(param.label));
+    var pLabel = paramLabel(param);
+    var label = el('label', { class: 'mt-row-label', title: pLabel + ' · ' + key });
+    label.appendChild(document.createTextNode(pLabel));
     var mark = null;
     function syncMark() {
       var overridden = MODE === 'dark' && hasDarkOverride(sectionId, key);
@@ -555,11 +600,11 @@
     // The row <label> is not bound to these inputs (two controls share it), so give each an
     // accessible name of its own from the param label.
     var range = el('input', {
-      type: 'range', class: 'mt-range', 'aria-label': param.label,
+      type: 'range', class: 'mt-range', 'aria-label': pLabel,
       min: min, max: max, step: step, value: fmtNum(value)
     });
     var number = el('input', {
-      type: 'number', class: 'mt-num', 'aria-label': param.label,
+      type: 'number', class: 'mt-num', 'aria-label': pLabel,
       min: min, max: max, step: step, value: fmtNum(value)
     });
     range.addEventListener('input', function () {
@@ -586,7 +631,7 @@
     var hits = [];
     Object.keys(PARAMS).forEach(function (key) {
       var param = PARAMS[key];
-      var hay = (key + ' ' + (param.label || '') + ' ' + (param.section || '')).toLowerCase();
+      var hay = (key + ' ' + paramLabel(param) + ' ' + (param.label || '') + ' ' + (param.section || '')).toLowerCase();
       if (hay.indexOf(SEARCH) >= 0) hits.push(param);
     });
     pane.appendChild(el('p', { class: 'mt-hint', text:
@@ -676,7 +721,7 @@
       class: 'mt-preset' + (active ? ' is-active' : ''), type: 'button'
     });
     card.appendChild(el('b', {
-      text: (builtin && builtin.label) || (custom ? id : presetLabel(id))
+      text: builtin ? presetLabel(id) : (custom ? id : presetLabel(id))
     }));
     card.appendChild(el('span', {
       text: (builtin && builtin.desc) || (custom
@@ -733,8 +778,12 @@
     if (targetName && HAS.call(map, targetName)) return false;
     if (Object.keys(map).length < maxPresets) return false;
     toast(
-      (SPEC && SPEC.custom_presets_limit_message) ||
-      ('自定义预设数量已达上限（最多 ' + maxPresets + ' 个），请先删除旧预设再保存。'),
+      T(
+        'backend.theme.preset.limitReached',
+        (SPEC && SPEC.custom_presets_limit_message) ||
+          '自定义预设数量已达上限（最多 {{limit}} 个），请先删除旧预设再保存。',
+        { limit: maxPresets }
+      ),
       'warn'
     );
     return true;
@@ -745,7 +794,7 @@
     var input = byId('mt-preset-name');
     var name = String((input && input.value) || '').trim().slice(0, 40);
     if (!name) { toast(T('materials.toast.presetNameEmpty', '先给预设起个名字。'), 'warn'); return; }
-    if (SPEC && SPEC.presets && SPEC.presets[name.toLowerCase()]) {
+    if (isReservedPresetName(name)) {
       toast(T('materials.toast.presetNameTaken', '「{{name}}」和内置预设重名了，换一个。', { name: name }), 'warn');
       return;
     }
@@ -1037,7 +1086,7 @@
     var target = String(answer).trim().slice(0, 40);
     if (!target) { toast(T('materials.toast.presetNameEmpty', '先给预设起个名字。'), 'warn'); return; }
     if (!keepSource && target === name) return;
-    if (SPEC && SPEC.presets && SPEC.presets[target.toLowerCase()]) {
+    if (isReservedPresetName(target)) {
       toast(T('materials.toast.presetNameTaken', '「{{name}}」和内置预设重名了，换一个。', { name: target }), 'warn');
       return;
     }
@@ -1071,8 +1120,9 @@
       renderPane();
       renderHeadState();
     }
-    var op = callEntry(keepSource ? 'duplicate_material_preset' : 'rename_material_preset',
-      { name: name, new_name: target }).then(function (data) {
+    var opArgs = { name: name, new_name: target, reserved_names: reservedPresetNames() };
+    if (keepSource) opArgs.copy_suffix = T('materials.presets.copySuffix', '副本');
+    var op = callEntry(keepSource ? 'duplicate_material_preset' : 'rename_material_preset', opArgs).then(function (data) {
       var materials = (data && data.materials) || null;
       var finalName = (data && data.name) || target;
       // The draft keeps its unapplied edits: a duplicate copies this preset's draft params.
@@ -1170,7 +1220,7 @@
       var card = el('button', {
         class: 'mt-preset' + (CURRENT.quality === item.id ? ' is-active' : ''), type: 'button'
       });
-      card.appendChild(el('b', { text: item.label }));
+      card.appendChild(el('b', { text: qualityLabel(item.id) }));
       card.appendChild(el('span', { text: QUALITY_DESC[item.id] ? T('materials.qualityDesc.' + item.id, QUALITY_DESC[item.id]) : '' }));
       card.addEventListener('click', function () {
         CURRENT.quality = item.id;
@@ -1218,13 +1268,14 @@
   function compControl(compId, param) {
     var entry = (CURRENT.components && CURRENT.components[compId]) || {};
     var row = el('div', { class: 'mt-comp-row' });
-    row.appendChild(el('span', { text: param.label }));
+    var pLabel = paramLabel(param);
+    row.appendChild(el('span', { text: pLabel }));
     var min = num(param.min, 0);
     var max = num(param.max, 1);
     var step = stepOf(param);
     var value = entry[param.key];
     if (value === undefined || value === null) value = lightValue(param.section, param.key);
-    var range = el('input', { type: 'range', class: 'mt-range', 'aria-label': param.label,
+    var range = el('input', { type: 'range', class: 'mt-range', 'aria-label': pLabel,
       min: min, max: max, step: step, value: fmtNum(value) });
     var out = el('span', { class: 'mt-comp-num', text: fmtNum(value) });
     range.addEventListener('input', function () {
@@ -1271,7 +1322,7 @@
     var card = el('div', { class: 'mt-comp' + (entry.mode === 'inherit' ? ' is-off' : '') });
 
     var head = el('div', { class: 'mt-comp-head' });
-    head.appendChild(el('span', { class: 'mt-comp-name', text: comp.label }));
+    head.appendChild(el('span', { class: 'mt-comp-name', text: componentLabel(comp) }));
 
     var modeSel = el('select', { class: 'mt-select' });
     [
@@ -1333,7 +1384,7 @@
       face.style.setProperty('--chip-bw', 'var(--nts-mt-c-border-width-' + id + ', var(--nts-mt-border-width))');
       face.style.setProperty('--chip-shadow', 'var(--nts-mt-c-shadow-' + id + ', var(--nts-mt-shadow))');
       strip.appendChild(el('div', { class: 'mt-comp-chip' }, face,
-        el('span', { class: 'mt-comp-chip-name', text: comp.label || id })));
+        el('span', { class: 'mt-comp-chip-name', text: componentLabel(comp) || id })));
     });
     return strip;
   }
@@ -1579,7 +1630,7 @@
     title.appendChild(el('span', { class: 'mt-pv-off', id: 'mt-pv-off', text: T('materials.preview.off', '材质未启用') }));
     syncOffTag();
     title.appendChild(el('button', {
-      class: 'mt-pv-bg', type: 'button', id: 'mt-pv-compare',
+      class: 'mt-pv-bg' + (REF_ON ? ' is-on' : ''), type: 'button', id: 'mt-pv-compare',
       title: T('materials.preview.compareTitle', '右半屏显示参数默认值下的原始材质，拖滑块时能直接对比调整前后'),
       text: T('materials.preview.compare', '对比原始'),
       'on:click': function () { toggleCompare(); }
@@ -1596,7 +1647,7 @@
     }));
     wrap.appendChild(title);
 
-    var stage = el('div', { class: 'mt-pv', id: 'mt-pv', 'data-bg': BG_MODE, 'data-compare': '0' });
+    var stage = el('div', { class: 'mt-pv', id: 'mt-pv', 'data-bg': BG_MODE, 'data-compare': REF_ON ? '1' : '0' });
     stage.appendChild(el('div', { class: 'mt-pv-wall' }));
 
     stage.appendChild(buildStack());
@@ -1635,12 +1686,14 @@
     return wrap;
   }
 
-  function mount(root) {
-    if (!root || MOUNTED) return;
+  function mount(root, force) {
+    if (!root || (MOUNTED && !force)) return;
     if (!CURRENT) {
       CURRENT = deepDefaults();
       BASELINE = clone(CURRENT);
     }
+    PREVIEW_APPLIED = [];
+    REF_APPLIED = [];
     root.textContent = '';
     var shell = el('div', { class: 'mt-shell' });
 
@@ -1712,7 +1765,7 @@
 
     var qualitySel = el('select', { class: 'mt-select', id: 'mt-quality', title: T('materials.head.qualityTitle', '性能模式') });
     ((SPEC && SPEC.quality) || []).forEach(function (item) {
-      var opt = el('option', { value: item.id, text: item.label });
+      var opt = el('option', { value: item.id, text: qualityLabel(item.id) });
       if (CURRENT.quality === item.id) opt.setAttribute('selected', '');
       qualitySel.appendChild(opt);
     });
@@ -1907,6 +1960,30 @@
     isDirty: isDirty,
     resetLocal: resetLocal,
     applyPreset: function (id) { applyPreset(id); },
+    refreshTexts: function () {
+      var root = byId('materials-root');
+      if (!MOUNTED || !SPEC || !root) return;
+      var presetNameEl = byId('mt-preset-name');
+      var savedPresetName = presetNameEl ? presetNameEl.value : null;
+      var active = document.activeElement;
+      var activeId = (active && root.contains && root.contains(active) && active.id) ? active.id : null;
+      var selStart = (activeId && typeof active.selectionStart === 'number') ? active.selectionStart : null;
+      var selEnd = (activeId && typeof active.selectionEnd === 'number') ? active.selectionEnd : null;
+      mount(root, true);
+      if (savedPresetName !== null) {
+        var nextPresetNameEl = byId('mt-preset-name');
+        if (nextPresetNameEl) nextPresetNameEl.value = savedPresetName;
+      }
+      if (activeId) {
+        var nextActive = byId(activeId);
+        if (nextActive && typeof nextActive.focus === 'function') {
+          nextActive.focus();
+          if (selStart !== null && selEnd !== null && typeof nextActive.setSelectionRange === 'function') {
+            try { nextActive.setSelectionRange(selStart, selEnd); } catch (e) { /* non-selectable input */ }
+          }
+        }
+      }
+    },
     isPresetOpPending: function () { return presetOpPending; },
     whenPresetOpIdle: function () { return presetOpPromise || Promise.resolve(); }
   };

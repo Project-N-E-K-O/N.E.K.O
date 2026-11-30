@@ -893,7 +893,7 @@ async def test_a_commission_filed_for_a_note_that_cannot_start_is_not_filed_agai
     # She and the user are told that the note is tried again by itself, and how that is stopped.
     told, shown = await _failure_told(host, filed.id)
     assert brain.TASK_AGENT_FAILED_NOTE_AGAIN in told
-    assert shown.startswith(brain.TASK_AGENT_FAILED_TEXTS["en"]["start"] + brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] + " Error: ")
+    assert shown.startswith(brain.TASK_AGENT_FAILED_FALLBACK_EN["start"] + brain.TASK_AGENT_FAILED_FALLBACK_EN["again"] + " Error: ")
 
 
 async def test_a_failed_start_is_written_though_it_cannot_be_read_whether_its_note_was_taken(hosts, tmp_path, monkeypatch):
@@ -917,7 +917,7 @@ async def test_a_failed_start_is_written_though_it_cannot_be_read_whether_its_no
     await wait_status(host, filed.id, "failed")
     await _let_go(host)
     told, shown = await _failure_told(host, filed.id)
-    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] not in shown
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_FALLBACK_EN["again"] not in shown
     assert host.task_agents._starts_failed[built.session_id][0] == 1
 
 
@@ -954,8 +954,8 @@ async def test_a_commission_filed_for_a_note_that_took_it_and_cannot_start_later
 
     # Nothing waits to be tried again, and nothing says so.
     told, shown = await _failure_told(host, filed.id)
-    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] not in shown
-    assert shown.startswith(brain.TASK_AGENT_FAILED_TEXTS["en"]["start"] + " Error: ")
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_FALLBACK_EN["again"] not in shown
+    assert shown.startswith(brain.TASK_AGENT_FAILED_FALLBACK_EN["start"] + " Error: ")
     assert [item.id for item in await _filed_for_notes(host)] == [filed.id]
 
 
@@ -1054,9 +1054,9 @@ async def test_a_start_under_way_when_everything_was_stopped_is_not_noted_when_i
     await wait_status(host, later.id, "failed")
     # Nothing says of the first that a note is tried again (a stop drops it); of the second it is said.
     told, shown = await _failure_told(host, stopped[0])
-    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] not in shown
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN not in told and brain.TASK_AGENT_FAILED_FALLBACK_EN["again"] not in shown
     told, shown = await _failure_told(host, later.id)
-    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN in told and brain.TASK_AGENT_FAILED_TEXTS["en"]["again"] in shown
+    assert brain.TASK_AGENT_FAILED_NOTE_AGAIN in told and brain.TASK_AGENT_FAILED_FALLBACK_EN["again"] in shown
 
 
 @pytest.mark.parametrize("stopped_meanwhile", [True, False])
@@ -1558,7 +1558,7 @@ async def test_a_task_agent_started_by_another_neither_writes_to_other_sessions_
         tool["function"]["description"] for tool in child_llm.overrides[0]["tools"] if tool["function"]["name"] == "more_tools"
     ]
     sessions = ON_DEMAND_GROUPS["sessions"]
-    without = ["message_session", "ask_session", "schedule_wake"]
+    without = ["message_session", "ask_session", "schedule_wake", "cron"]
     assert reached.split("\n")[1:] == [f"- sessions: {sessions['line']} Not for this session: {', '.join(without)}."]
     assert [name for name in sessions["tools"] if name not in without] == ["list_sessions", "read_session"]
     # It can look for sessions and read what they left; it is in no list itself.

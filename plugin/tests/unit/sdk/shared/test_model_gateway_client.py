@@ -292,3 +292,196 @@ def test_client_cannot_be_reused_in_another_loop() -> None:
     finally:
         first_loop.run_until_complete(models.aclose())
         first_loop.close()
+
+
+# ------------------------------------------------- platform detection
+# The OpenAI SDK detects the platform on a client's first request, in a
+# thread started from the caller's request. ctx.models runs that detection
+# from SDK code instead (see test_system_audit for the audit side).
+
+
+@pytest.fixture
+def undetected(monkeypatch):
+    from plugin.sdk.shared.core import models as sdk_models
+
+    monkeypatch.setattr(sdk_models, "_detected_platform", sdk_models._UNDETECTED)
+    return sdk_models
+
+
+def test_platform_is_detected_once_per_process_by_sdk_code(undetected, monkeypatch) -> None:
+    from openai import _base_client
+
+    calls: list[str] = []
+
+    def detect():
+        calls.append(threading.current_thread().name)
+        return "Linux"
+
+    monkeypatch.setattr(_base_client, "get_platform", detect)
+
+    async def get():
+        models = _models()
+        client = await models.get_client()
+        await models.get_client()
+        await models.aclose()
+        return client
+
+    first = asyncio.run(get())
+    second = asyncio.run(get())
+    assert first._platform == "Linux" and second._platform == "Linux"
+    assert len(calls) == 1  # once per process, across loops and clients
+    assert calls[0] != threading.main_thread().name  # off the event loop
+
+
+@pytest.mark.parametrize("failure", ["missing", "raises"])
+def test_platform_detection_fallback_warms_caches_and_never_fails(undetected, monkeypatch, failure) -> None:
+    # A later openai release may rename the private detector: the SDK then
+    # only warms what the detection reads and the client detects on its own.
+    import platform
+
+    from openai import _base_client
+
+    if failure == "missing":
+        monkeypatch.delattr(_base_client, "get_platform")
+    else:
+        monkeypatch.setattr(_base_client, "get_platform", lambda: 1 / 0)
+    warmed: list[str] = []
+    real_platform = platform.platform
+    monkeypatch.setattr(platform, "platform", lambda *a, **k: warmed.append("platform") or real_platform(*a, **k))
+
+    async def get():
+        models = _models()
+        client = await models.get_client()
+        await models.aclose()
+        return client
+
+    client = asyncio.run(get())
+    assert client._platform is None
+    assert warmed == ["platform"]
+    assert undetected._detected_platform is None  # not retried for the next client
+    asyncio.run(get())
+    assert warmed == ["platform"]
+
+
+def test_a_client_without_the_platform_attribute_still_warms_the_caches(undetected, monkeypatch) -> None:
+    # A later openai release without ``_platform``: the detection still runs
+    # from SDK code (warming the caches), only nothing is assigned.
+    from openai import _base_client
+
+    calls: list[int] = []
+    monkeypatch.setattr(_base_client, "get_platform", lambda: calls.append(1) or "Linux")
+
+    class Client:
+        pass
+
+    client = Client()
+    asyncio.run(undetected._prime_platform(client))
+    asyncio.run(undetected._prime_platform(Client()))
+    assert not hasattr(client, "_platform")
+    assert calls == [1]  # once per process
+
+
+def test_platform_priming_never_fails_get_client(undetected, monkeypatch) -> None:
+    # E.g. the loop's default executor already shut down late in teardown.
+    async def refuse(*args, **kwargs):
+        raise RuntimeError("cannot schedule new futures after shutdown")
+
+    real_to_thread = asyncio.to_thread
+
+    async def get():
+        asyncio.to_thread = refuse
+        try:
+            models = _models()
+            client = await models.get_client()
+        finally:
+            asyncio.to_thread = real_to_thread
+        await models.aclose()
+        return client
+
+    client = asyncio.run(get())
+    assert client._platform is None
+    assert undetected._detected_platform is undetected._UNDETECTED  # retried later
+
+
+def test_get_client_rechecks_after_priming_suspends(undetected, monkeypatch) -> None:
+    # The first priming in a process suspends; another task may release the
+    # loop's client or close the capability meanwhile.
+    async def detect_while(action):
+        async def slow(fn, /, *args, **kwargs):
+            await action()
+            return "Linux"
+
+        monkeypatch.setattr(undetected.asyncio, "to_thread", slow)
+        monkeypatch.setattr(undetected, "_detected_platform", undetected._UNDETECTED)
+
+    async def released() -> None:
+        models = _models()
+        await detect_while(models.aclose)
+        client = await models.get_client()
+        assert not client.is_closed() and client._platform == "Linux"
+        assert client is await models.get_client()
+        await models.aclose()
+
+    async def closed() -> None:
+        models = _models()
+
+        async def close() -> None:
+            models.close()
+
+        await detect_while(close)
+        with pytest.raises(CapabilityUnavailableError):
+            await models.get_client()
+        await models.aclose()
+
+    asyncio.run(released())
+    asyncio.run(closed())
+
+
+def test_a_detection_that_warmed_nothing_is_not_cached(undetected, monkeypatch) -> None:
+    import platform
+
+    from openai import _base_client
+
+    calls: list[int] = []
+
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(_base_client, "get_platform", fail)
+    monkeypatch.setattr(platform, "platform", fail)
+
+    async def get():
+        models = _models()
+        client = await models.get_client()
+        await models.aclose()
+        return client
+
+    assert asyncio.run(get())._platform is None
+    assert undetected._detected_platform is undetected._UNDETECTED
+    asyncio.run(get())
+    assert len(calls) == 4  # tried again for the next client
+
+
+def test_get_client_rechecks_after_every_suspending_priming(undetected, monkeypatch) -> None:
+    # The first priming fails after suspending while the client is released;
+    # the new client's priming suspends again while the capability closes.
+    models = _models()
+    attempts: list[int] = []
+
+    async def flaky(fn, /, *args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            await models.aclose()
+            raise RuntimeError("cannot schedule new futures after shutdown")
+        models.close()
+        return "Linux"
+
+    async def main() -> None:
+        monkeypatch.setattr(undetected.asyncio, "to_thread", flaky)
+        with pytest.raises(CapabilityUnavailableError):
+            await models.get_client()
+        await models.aclose()
+
+    asyncio.run(main())
+    assert len(attempts) == 2
