@@ -152,7 +152,9 @@ _LLM_TOOL_CLEANUP_TIMEOUT = 15.0
 # registration itself, but that withdrawal may fail; when nothing had been
 # sent yet, the cleanup is a harmless removal by id of nothing).
 # The other codes mean nothing was stored (bad request, unknown role,
-# main_server not reached), where a cleanup would only fail the same way.
+# main_server not reached, or "in_development": the host sent nothing for a
+# plugin in development), where a cleanup would only fail the same way or
+# remove nothing.
 _LLM_TOOL_CLEANUP_ERRORS = frozenset({"rejected", "timeout", "host_unavailable", "plugin_stopped"})
 # main_server's ToolRegisterRequest bound for a tool's own per-call timeout.
 _LLM_TOOL_MAX_TIMEOUT_SECONDS = 300.0

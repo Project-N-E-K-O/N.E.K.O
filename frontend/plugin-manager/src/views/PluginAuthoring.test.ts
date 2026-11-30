@@ -621,6 +621,24 @@ describe('authoring workbench backed by the server project list', () => {
     expect(document.body.textContent).toContain(en.inDevelopmentReloaded)
   })
 
+  it('says saved when the state was already switched elsewhere', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    const container = await mount()
+    // Switched on elsewhere after the list was read: nothing changes, nothing reloads.
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true, in_development: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: true,
+      in_development: true,
+    })
+    ;(container.querySelector('[data-testid="authoring-in-development-switch"]') as HTMLElement).click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(document.body.textContent).toContain(en.saved)
+    expect(document.body.textContent).not.toContain(en.inDevelopmentReloaded)
+  })
+
   it('reports a failed reload of a plugin started after the list was read', async () => {
     api.route.query = { project: 'p1' }
     api.listPluginProjects.mockResolvedValue([{ ...listed, running: false }])

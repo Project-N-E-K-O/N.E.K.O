@@ -229,20 +229,20 @@ async function buildPackage() {
 }
 
 /**
- * Whether the plugin runs right now: the listed state may be stale (started or
- * stopped elsewhere since), and it decides which notice follows the switch.
- * Falls back to the listed state when the list cannot be read.
+ * The project as it is right now: the listed one may be stale (started,
+ * stopped or switched elsewhere since), and it decides which notice follows
+ * the switch. Falls back to the listed one when the list cannot be read.
  */
-async function isRunningNow(): Promise<boolean> {
+async function currentProject(): Promise<AuthoringProject> {
   try {
     const current = (await listPluginProjects()).find(
       (project) => project.project_id === props.project.project_id
     )
-    if (current) return current.running
+    if (current) return current
   } catch {
     // Keep the listed state.
   }
-  return props.project.running
+  return props.project
 }
 
 /** Turn the development state on or off; the server reloads a running plugin once. */
@@ -250,14 +250,17 @@ async function setDevelopment(value: string | number | boolean) {
   if (switchingDevelopment.value) return
   switchingDevelopment.value = true
   try {
-    const wasRunning = await isRunningNow()
-    const updated = await setPluginProjectDevelopment(props.project.project_id, value === true)
+    const target = value === true
+    const before = await currentProject()
+    const updated = await setPluginProjectDevelopment(props.project.project_id, target)
     emit('updated', updated)
-    // The server reloads a running plugin; one that is no longer running did not come back.
-    if (wasRunning && !updated.running) {
+    // The server reloads a running plugin only when the state changes; one
+    // that is no longer running afterwards did not come back.
+    const reloads = before.running && before.in_development !== target
+    if (reloads && !updated.running) {
       ElMessage.warning(t('authoring.inDevelopmentReloadFailed'))
     } else {
-      ElMessage.success(t(wasRunning ? 'authoring.inDevelopmentReloaded' : 'authoring.saved'))
+      ElMessage.success(t(reloads ? 'authoring.inDevelopmentReloaded' : 'authoring.saved'))
     }
   } catch (error) {
     ElMessage.error(describeError(error, 'saveFailed'))
