@@ -448,7 +448,8 @@ class TelemetryStorage:
         with self._transaction() as conn:
             # Denylist consolidation: deleted Steam64 IDs must never reenter devices or events.payload.
             # Check within serialized write transactions so committed denylists are visible, replacing IDs with ''.
-            check_ids = [sid for sid in dict.fromkeys((steam_user_id, payload_sid)) if sid]
+            norm_arg_sid = normalize_steam_id(steam_user_id)
+            check_ids = [sid for sid in dict.fromkeys((norm_arg_sid, payload_sid)) if sid]
             denylisted = any(
                 conn.execute(
                     "SELECT 1 FROM steam_id_denylist WHERE steam_user_id = ?",

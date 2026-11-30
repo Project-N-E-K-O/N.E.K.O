@@ -18,17 +18,24 @@ def _load_telemetry_server(tmp_path: Path, monkeypatch):
     db_path = tmp_path / "telemetry.db"
     monkeypatch.setenv("TELEMETRY_DB_PATH", str(db_path))
     monkeypatch.setenv("TELEMETRY_ADMIN_TOKEN", "admin-secret-token")
+    watched_names = ("server", "models", "security", "storage", "telemetry_server_mod")
+    saved_modules = {name: sys.modules.pop(name, None) for name in watched_names}
+    saved_sys_path = list(sys.path)
     if str(_SRV_DIR) not in sys.path:
         sys.path.insert(0, str(_SRV_DIR))
-    # Clear cached flat modules from other tests so server binds to tmp_path DB.
-    for mod_name in ("server", "models", "security", "storage"):
-        sys.modules.pop(mod_name, None)
-    spec = importlib.util.spec_from_file_location("telemetry_server_mod", _SRV_DIR / "server.py")
-    assert spec is not None and spec.loader is not None
-    mod = importlib.util.module_from_spec(spec)
-    sys.modules["telemetry_server_mod"] = mod
-    spec.loader.exec_module(mod)
-    return mod
+    try:
+        spec = importlib.util.spec_from_file_location("telemetry_server_mod", _SRV_DIR / "server.py")
+        assert spec is not None and spec.loader is not None
+        mod = importlib.util.module_from_spec(spec)
+        sys.modules["telemetry_server_mod"] = mod
+        spec.loader.exec_module(mod)
+        return mod
+    finally:
+        sys.path[:] = saved_sys_path
+        for name in watched_names:
+            sys.modules.pop(name, None)
+            if saved_modules[name] is not None:
+                sys.modules[name] = saved_modules[name]
 
 
 def test_admin_auth_rejects_query_token_and_accepts_bearer_header(tmp_path, monkeypatch):

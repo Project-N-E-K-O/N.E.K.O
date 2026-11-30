@@ -387,3 +387,38 @@ def test_denylist_redacts_events_payload_on_store_event(store):
     assert json.loads(by_dev["deviceREDACT1XXXXXX"])["steam_user_id"] == ""
     assert json.loads(by_dev["deviceREDACT2XXXXXX"])["steam_user_id"] == ""
     assert by_dev["deviceREDACT3XXXXXX"] == "{not-valid-json"
+
+
+def test_denylist_normalizes_steam_user_id_argument_in_store_event(store):
+    """Direct store_event callers passing leading-zero steam_user_id must still trigger denylist."""
+    store.add_steam_id_to_denylist("76561198000000001")
+
+    store.store_event(
+        device_id="deviceARGLEADZERO1",
+        app_version="1.0",
+        payload_json=json.dumps({"device_id": "deviceARGLEADZERO1"}),
+        daily_stats={},
+        steam_user_id="00076561198000000001",
+    )
+    store.store_event(
+        device_id="deviceARGLEADZERO2",
+        app_version="1.0",
+        payload_json=json.dumps(
+            {"device_id": "deviceARGLEADZERO2", "steam_user_id": "00076561198000000001"}
+        ),
+        daily_stats={},
+        steam_user_id="00076561198000000001",
+    )
+
+    conn = store._get_conn()
+    dev_rows = conn.execute(
+        "SELECT device_id, steam_user_id FROM devices WHERE device_id IN ('deviceARGLEADZERO1', 'deviceARGLEADZERO2')"
+    ).fetchall()
+    assert {r["device_id"]: r["steam_user_id"] for r in dev_rows} == {
+        "deviceARGLEADZERO1": "",
+        "deviceARGLEADZERO2": "",
+    }
+    ev_row = conn.execute(
+        "SELECT payload FROM events WHERE device_id = 'deviceARGLEADZERO2'"
+    ).fetchone()
+    assert json.loads(ev_row["payload"])["steam_user_id"] == ""
