@@ -1165,14 +1165,14 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     expect(q(root, 'developer')).not.toBeNull()
   })
 
-  it('still lists files the scan cannot see into for a plugin with no permission', async () => {
+  it('does not say "needs no permission" when the scan has files it cannot see into', async () => {
     serve(panel({
       rows: [],
       counts: noneCounts,
       blind_spots: { files: [{ file: 'a.py', count: 1, types: { code_exec: 1 }, high_risk: false }], counted: 1, not_analyzed_files: 0 },
     }))
     const root = await mount()
-    expect(q(root, 'no-permission')).not.toBeNull()
+    expect(q(root, 'no-permission')).toBeNull()
     expect(q(root, 'blind-spots')!.textContent).toContain('a.py')
   })
 
@@ -1231,6 +1231,46 @@ describe('PluginPermissions tab: plain look and stable rows', () => {
     q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
     await flush()
     expect(shape(q(root, `row-${NET}`)!)).toEqual(before)
+  })
+
+  it('keeps the place of the last-use line that only shows once an allowed item is refused', async () => {
+    // Allowed recently: nothing to say about use. Refused: "unused for 30 days".
+    const at = (state: 'granted' | 'denied') =>
+      panel({ rows: [row({ state, condition: state === 'granted' ? 'in_use' : null, unused_30d: false })] })
+    serve(at('granted'))
+    const root = await mount()
+    expect(q(root, `usage-${NET}`)).toBeNull()
+    expect(q(root, `usage-slot-${NET}`)).not.toBeNull()
+    const before = shape(q(root, `row-${NET}`)!)
+    api.decidePermission.mockResolvedValue(at('denied'))
+    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    await flush()
+    expect(q(root, `usage-${NET}`)!.querySelector('[data-test="unused30d"]')).not.toBeNull()
+    expect(shape(q(root, `row-${NET}`)!)).toEqual(before)
+  })
+
+  it('has no empty last-use line on an item whose uses are not recorded', async () => {
+    serve(panel({ rows: [row({ usage_tracked: false })] }))
+    const root = await mount()
+    expect(q(root, `usage-slot-${NET}`)).toBeNull()
+  })
+
+  it('keeps the place of "uses while undecided" on the item that can go back to undecided', async () => {
+    const at = (state: 'granted' | 'undecided') =>
+      panel({ rows: [row({ permission: PUSH, tier: 'medium', enforced: false, declared: null, reconcile: 'undeclared', state })] })
+    serve(at('granted'))
+    const root = await mount()
+    const before = shape(q(root, `row-${PUSH}`)!)
+    expect(q(root, `first-use-slot-${PUSH}`)).not.toBeNull()
+    api.clearPermission.mockResolvedValue(at('undecided'))
+    api.getPendingPermissions.mockResolvedValue({
+      incomplete: [],
+      first_use: [{ plugin_id: 'demo', permission: PUSH, at: '2026-11-27T10:00:00Z', count: 2, count_is_lower_bound: false }],
+    })
+    q(root, `undecide-${PUSH}`)!.click()
+    await flush()
+    expect(q(root, `first-use-${PUSH}`)).not.toBeNull()
+    expect(shape(q(root, `row-${PUSH}`)!)).toEqual(before)
   })
 
   it('keeps a found-only row in place when it is allowed and refused', async () => {

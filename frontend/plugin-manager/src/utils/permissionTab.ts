@@ -112,12 +112,16 @@ export function conditionEditable(row: PanelRow): boolean {
 }
 
 /**
- * Nothing on this plugin needs a decision: no item, a finished scan, and a
- * declaration that was read. While the scan or the declaration is still
- * unknown, the full layout stays so its notices say why.
+ * Nothing on this plugin needs a decision: no item, a finished scan with no
+ * file it cannot see into, and a declaration that was read and can be used.
+ * Otherwise the full layout stays, so its notices and cards say why.
  */
 export function needsNoPermission(panel: PermissionPanel, pending: PendingPermissions | null): boolean {
-  return panel.rows.length === 0 && panel.analysis.status === 'completed' && !incomplete(panel, pending)
+  return panel.rows.length === 0
+    && panel.analysis.status === 'completed'
+    && declarationUsable(panel.manifest)
+    && !incomplete(panel, pending)
+    && blindSpotFiles(panel).length === 0
 }
 
 export type ConditionLock = 'unavailable' | 'unusable' | 'notDeclared' | null

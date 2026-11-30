@@ -374,8 +374,16 @@ describe('a plugin that needs no permission', () => {
 
   it('is one with no item after a finished scan and a declaration that was read', () => {
     expect(needsNoPermission(none(), null)).toBe(true)
-    expect(needsNoPermission(none({ manifest: 'unusable' }), null)).toBe(true)
+    expect(needsNoPermission(none({ manifest: 'cached' }), null)).toBe(true)
     expect(needsNoPermission(panel(), null)).toBe(false)
+  })
+
+  it('is not claimed with an unusable declaration or files the scan cannot see into', () => {
+    expect(needsNoPermission(none({ manifest: 'unusable' }), null)).toBe(false)
+    const spot = { file: 'a.py', count: 1, types: { code_exec: 1 }, high_risk: false }
+    expect(needsNoPermission(none({ blind_spots: { files: [spot], counted: 1, not_analyzed_files: 0 } }), null)).toBe(false)
+    // Test and interface files are left out of the scan on purpose: they do not count.
+    expect(needsNoPermission(none({ blind_spots: { files: [], counted: 0, not_analyzed_files: 4 } }), null)).toBe(true)
   })
 
   it('is not claimed while the scan or the declaration is still unknown', () => {

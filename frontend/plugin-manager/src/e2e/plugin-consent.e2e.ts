@@ -178,9 +178,15 @@ async function fixture(page: Page, options: Options = {}) {
   await page.route('**/plugin-permissions/plugins/consent_demo/permissions/*', async (route) => {
     const request = route.request()
     const permission = decodeURIComponent(new URL(request.url()).pathname.split('/').pop()!)
-    const body = request.postDataJSON() as { state: 'granted' | 'denied'; condition: string }
-    states[permission] = body.state
-    calls.decided.push([permission, body.state, body.condition])
+    if (request.method() === 'DELETE') {
+      // Back to undecided.
+      delete states[permission]
+      calls.decided.push([permission, 'undecided', ''])
+    } else {
+      const body = request.postDataJSON() as { state: 'granted' | 'denied'; condition: string }
+      states[permission] = body.state
+      calls.decided.push([permission, body.state, body.condition])
+    }
     await route.fulfill({ json: panel() })
   })
   await page.route('**/plugin-permissions/pending', async (route) => {
@@ -386,4 +392,6 @@ test('allowing, refusing and undoing on the permission tab moves nothing on the 
   await step(() => tab.locator(`[data-test="refuse-${ENV}"]`).click(), 4)
   await step(() => tab.locator(`[data-test="allow-${PUSH}"]`).click(), 5)
   await expect(tab.locator(`[data-test="undecide-${PUSH}"]`)).toBeEnabled()
+  await step(() => tab.locator(`[data-test="undecide-${PUSH}"]`).click(), 6)
+  await expect(tab.locator(`[data-test="undecide-off-${PUSH}"]`)).toBeDisabled()
 })

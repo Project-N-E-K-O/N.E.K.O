@@ -746,23 +746,29 @@ function toggle(row: PanelRow, on: boolean) {
 }
 
 /**
- * Lines a row has shown since the tab opened ("usage:<id>", "first:<id>").
- * Once shown, a line keeps its place (empty) when a decision or a reload
- * takes its words away, so the rows below never move.
+ * Uses while undecided shown since the tab opened, by permission. Once
+ * shown, the line keeps its place (empty) when a decision takes it away,
+ * so the rows below never move.
  */
-const shownLines = reactive(new Set<string>())
+const shownFirstUse = reactive(new Set<string>())
 watch(
-  [panel, audit, pending],
+  [panel, pending],
   () => {
     const p = panel.value
     if (!p) return
     for (const row of p.rows) {
-      if (usageLine(row, audit.value?.history ?? null, audit.value?.lost_at ?? null)) shownLines.add(`usage:${row.permission}`)
-      if (firstUse(pending.value, p.plugin_id, row)) shownLines.add(`first:${row.permission}`)
+      if (firstUse(pending.value, p.plugin_id, row)) shownFirstUse.add(row.permission)
     }
   },
   { immediate: true },
 )
+/**
+ * Whether the row keeps a place for "uses while undecided": once shown, and
+ * always on an item that can go back to undecided (its count may come back).
+ */
+function keepsFirstUseLine(row: PanelRow) {
+  return shownFirstUse.has(row.permission) || !refusable(row)
+}
 
 /** An empty line that keeps the place of one that is not shown now. */
 function slotLine(testId: string) {
@@ -838,7 +844,9 @@ const RowFacts = defineComponent({
             unused ? h('span', { class: 'perm-tag', 'data-test': 'unused30d' }, t('pluginConsent.tab.unused30d')) : null,
           ]),
         )
-      } else if (shownLines.has(`usage:${row.permission}`)) {
+      } else if (row.usage_tracked) {
+        // A recorded item always has this line: what it says may change with the
+        // decision (or while the history is read again), its place does not.
         children.push(slotLine(`usage-slot-${row.permission}`))
       }
       const uses = firstUse(pending.value, p.plugin_id, row)
@@ -863,7 +871,7 @@ const RowFacts = defineComponent({
             ),
           ]),
         )
-      } else if (shownLines.has(`first:${row.permission}`)) {
+      } else if (keepsFirstUseLine(row)) {
         children.push(slotLine(`first-use-slot-${row.permission}`))
       }
       if (partialBlock(catalog.value, row.permission)) {
