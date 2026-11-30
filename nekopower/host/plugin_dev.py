@@ -82,10 +82,17 @@ _PACKAGES_SHOWN = 40
 
 
 def plugin_dev_root() -> Path:
-    """Return ``<data root>/plugin_dev``, where the projects for plugins task agents write have their folders."""
-    from nekopower.host.paths import data_root
+    """Return ``<data root>/plugin_dev``, where the projects for plugins task agents write have their folders.
 
-    return data_root() / PLUGIN_DEV_DIR
+    The one the plugin server uses as well (``utils.config_manager.get_plugin_dev_directory``).
+    """
+    try:
+        from utils.config_manager import get_plugin_dev_directory
+    except ImportError:  # (until the workbench side, which adds it, is on the base branch)
+        from nekopower.host.paths import data_root
+
+        return data_root() / PLUGIN_DEV_DIR
+    return get_plugin_dev_directory()
 
 
 class WorkbenchError(RuntimeError):
