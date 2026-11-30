@@ -47,6 +47,15 @@ _CJK_PREFERENCE_TAIL = (
 # Explicit hypothetical / role-play cues.  These are rejected regardless of
 # whether the sentence uses the master's real name; the reporting-verb prefix
 # only handles the quoted form ("小明说假设……").
+_CJK_GIVEN_NAME = (
+    r"(?:小|阿|老)"
+    r"(?:明|华|红|刚|丽|芳|伟|杰|军|磊|洋|勇|艳|娜|敏|静|婷|俊|浩|宇|轩|"
+    r"涵|怡|欣|悦|晨|阳|雪|琳|凯|文|斌|鑫|龙)"
+)
+_CJK_IMAGINE_SUBJECT = (
+    rf"(?:一下|自己|[我你他她它]|我们|你们|他们|这|那|{_CJK_GIVEN_NAME}|"
+    r"[A-Za-z][A-Za-z0-9_'-]{0,15})"
+)
 _CJK_HYPOTHESIS_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
@@ -54,13 +63,13 @@ _CJK_HYPOTHESIS_RE = re.compile(
     r"|假設(?!檢驗|測試)"
     r"|假如|假使"
     r"|就当(?!前|时|地|天|下)"
-    r"|假装(?=(?:自己|[我你他她它]|我们|你们|他们|这|那))"
-    r"|假裝(?=(?:自己|[我你他她它]|我們|你們|他們|這|那))"
-    r"|设想(?=(?:一下|自己|[我你他她它]|我们|你们|他们))"
-    r"|設想(?=(?:一下|自己|[我你他她它]|我們|你們|他們))"
-    r"|想象(?=(?:一下|自己|[我你他她它]|我们|你们|他们))"
-    r"|想像(?=(?:一下|自己|[我你他她它]|我們|你們|他們))"
-    r"|幻想(?=(?:一下|自己|[我你他她它]|我们|你们|他们))"
+    rf"|假装(?={_CJK_IMAGINE_SUBJECT})"
+    rf"|假裝(?={_CJK_IMAGINE_SUBJECT})"
+    rf"|设想(?={_CJK_IMAGINE_SUBJECT})"
+    rf"|設想(?={_CJK_IMAGINE_SUBJECT})"
+    rf"|想象(?={_CJK_IMAGINE_SUBJECT})"
+    rf"|想像(?={_CJK_IMAGINE_SUBJECT})"
+    rf"|幻想(?={_CJK_IMAGINE_SUBJECT})"
     r")"
 )
 
@@ -73,7 +82,7 @@ _CJK_CONDITIONAL_RE = re.compile(
     r"(?:如果|要是|倘若)\s*(?:我|你|您|俺|咱|我们|你们|咱们)"
     r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?"
     rf"{_CJK_PREFERENCE_TAIL}(?:，|,))"
-    r"|若(?=是|要|我|你|您|他|她|它|有一天)"
+    r"|若(?=是|要|我|你|您|有一天)"
     r")"
 )
 
@@ -116,7 +125,7 @@ _ENGLISH_RE = re.compile(
     r"|in\s+character|roleplay\s+as|role-play\s+as"
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
-    r"|pretend(?:ing)?\s+(?:that|to\s+be\s+(?:a|an|the)\b|i|you|we|he|she|they)"
+    r"|pretend(?:ing)?\s+(?:that|to\s+be\s+(?:a|an|the)\b|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels)\b)"
     r")\b",
     re.IGNORECASE,
 )
@@ -131,7 +140,7 @@ _OTHER_LOCALE_RE = re.compile(
     r"|もし\s*(?:私|僕|俺|わたし|ぼく|おれ|あなた|君|お前)"
     r"|만약\s*(?:내가|나는|너|당신|우리)"
     r"|가정(?:하면|해(?:\s*보자)?|한다면|한다|하자|하고|하여|여|는|ㄴ|ㄹ)"
-    r"|만일|상상(?!력|소설|작품)"
+    r"|만일\s*(?:내가|나는|너|당신|우리)|상상(?!력|소설|작품)"
     r"|역할극(?:[：:]|에서|중|으로)"
     r"|если\s*(?:я|ты|вы|мы)\b|предположим\b|допустим\b|представь\b|вообрази\b"
     r"|supongamos\b|imagina\b"
