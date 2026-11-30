@@ -511,6 +511,7 @@ async function autoInitMMDOnMainPage() {
     const startupMmdPath = effectiveMmdPath(window.mmdModel);
     let manager, loadToken;
     let loadStarted = false;
+    let loadCompleted = false;
     let recoveryScheduled = false;
     const currentStillTargetsMmd = () => window.lanlan_config?.lanlan_name === catgirlName
         && (window.lanlan_config?.model_type || '').toLowerCase() === 'live3d'
@@ -711,6 +712,7 @@ async function autoInitMMDOnMainPage() {
             loadToken = manager._activeLoadToken;
             loadStarted = true;
             await loading;
+            loadCompleted = true;
             if (!await ownsStartupAfterSwitchSettlement()) return;
 
             // 加载完成后应用外观设置（光照/渲染/鼠标跟踪）
@@ -767,8 +769,20 @@ async function autoInitMMDOnMainPage() {
             console.log('[MMD Init] MMD 模型自动加载完成');
         }
     } catch (e) {
+        const deferredFailure = loadStarted && !loadCompleted && window.appState?.isSwitchingCatgirl;
+        if (deferredFailure) {
+            // The loader already tried its normal fallback. Report its error
+            // only if this startup still owns the page after the switch settles.
+            window.MMDLoadingOverlay.end(loadingSessionId);
+            do {
+                if (!await window.appCharacter?.waitForSwitchSettlement?.()) return;
+            } while (window.appState?.isSwitchingCatgirl);
+            if (window.appCharacter?.committedPageModelAttempt?.() !== bootOwnerAttempt
+                || mmdContainer?.dataset.mmdLoadingSessionId) return;
+        }
         if (stillOwnsStartup()) {
             console.error('[MMD Init] MMD 自动加载失败:', e);
+            if (deferredFailure) window.MMDLoadingOverlay.begin(loadingSessionId, { stage: 'failed' });
             window.MMDLoadingOverlay.fail(loadingSessionId, { detail: e?.message || String(e) });
         }
     } finally {

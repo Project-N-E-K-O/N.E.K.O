@@ -5830,3 +5830,89 @@ for (const result of ['rollback', 'commit', 'pagehide']) {
             assert.deepEqual(startup.loads, expected ? [expected] : [], 'only the surviving owner may load');
         });
 }
+
+for (const terminal of ['rollback', 'commit', 'ordinary failure', 'bfcache', 'page exit', 'new overlay', 'new asset']) {
+    test('MMD rejected startup reports failure only for its settled owner: ' + terminal, { timeout: 5000 }, async () => {
+        const h = setupReviewWindow('/'), w = h.window, c = h.context;
+        const page = deferred(), aEntered = deferred(), aReply = deferred(), bEntered = deferred(), bReply = deferred();
+        const original = '/static/mmd/Miku/Miku.pmx', next = '/static/mmd/B/B.pmx';
+        const element = () => ({dataset:{}, classList:{add(){},remove(){}}, style:{removeProperty(key){ delete this[key]; }}});
+        const ctn = element(), canvas = element();
+        const get = c.document.getElementById;
+        c.document.getElementById = id => id === 'mmd-container' ? ctn : id === 'mmd-canvas' ? canvas : get(id);
+        const failures = [], rejected = 'A model request failed with 503';
+        const errors = [];
+        c.console.error = (...args) => errors.push(args.map(String).join(' '));
+        let session = 0;
+        w._createMMDLoadingSessionId = () => 'fixture-' + ++session;
+        w._waitForMMDModules = async () => {};
+        w._waitForMMDRenderFrame = async () => {};
+        w.MMDLoadingOverlay = {
+            begin(id) { ctn.dataset.mmdLoadingSessionId = id; return true; },
+            update(id) { return id === ctn.dataset.mmdLoadingSessionId; },
+            end(id) { if (this.update(id)) delete ctn.dataset.mmdLoadingSessionId; },
+            fail(id, {detail}) {
+                if (!this.update(id)) return false;
+                failures.push({role:w.lanlan_config.lanlan_name, detail});
+                return true;
+            },
+        };
+        const profile = (name, revision, path) => ({
+            ...desktopAvatarConfig(name, 'mmd', revision, path), mmd: path,
+        });
+        let gateB = true;
+        const startup = startDesktopAvatarBootstrap(h, null, async url => {
+            if (String(url).startsWith('/api/config/page_config')) {
+                await page.promise;
+                return {ok:true, json:async () => profile('A', 82, original)};
+            }
+            if (url === '/api/characters') {
+                if (gateB && w.appState.isSwitchingCatgirl) {
+                    gateB = false;
+                    bEntered.resolve();
+                    await bReply.promise;
+                    if (terminal !== 'commit') return {ok:false, status:503};
+                }
+                return {ok:true, json:async () => ({'猫娘':{A:profile('A',82,original),B:profile('B',83,next)}})};
+            }
+            return {ok:true,json:async () => ({})};
+        }, false, {
+            async mmdLoadModel({url}) {
+                if (url !== original) return;
+                aEntered.resolve();
+                await aReply.promise;
+                throw new Error(rejected);
+            }
+        });
+        w.location = {pathname:'/', search:'', href:'https://example.test/'};
+        w.__NEKO_MULTI_WINDOW__ = false;
+        Object.assign(w.lanlan_config,{lanlan_name:'',model_type:'',live3d_sub_type:''});
+        page.resolve();
+        assert.equal(await startup.ready,true);
+        await aEntered.promise;
+        const switching = terminal === 'ordinary failure' ? null : w.handleCatgirlSwitch('B','A',{switchRevision:83});
+        if (switching) await bEntered.promise;
+        aReply.resolve();
+        await new Promise(setImmediate);
+        if (switching) {
+            assert.equal(w.appState.isSwitchingCatgirl,true);
+            assert.deepEqual(failures,[],'no A error while B owns a pending switch');
+            if (terminal === 'bfcache' || terminal === 'page exit') {
+                w.dispatchEvent(Object.assign(new c.Event('pagehide'),{persisted:terminal === 'bfcache'}));
+            }
+            if (terminal === 'new overlay') w.MMDLoadingOverlay.begin('new-loading-session');
+            if (terminal === 'new asset') w.mmdModel = '/static/mmd/replacement.pmx';
+            bReply.resolve();
+            assert.equal(await switching,terminal === 'commit',errors.join('\n'));
+        }
+        await new Promise(setImmediate);
+        const shouldReport = ['rollback','bfcache','ordinary failure'].includes(terminal);
+        assert.deepEqual(failures,shouldReport ? [{role:'A',detail:rejected}] : []);
+        assert.deepEqual(startup.loads,terminal === 'commit' ? [original,next] : [original],
+            'a terminal model error does not cause a retry loop or steal a newer model');
+        if (terminal === 'commit') assert.equal(w.mmdManager.currentModel.url,next);
+        if (terminal === 'new overlay') assert.equal(ctn.dataset.mmdLoadingSessionId,'new-loading-session');
+        assert.equal((h.listeners.get('neko-character-switch-settled') || []).length,0);
+        assert.equal((h.listeners.get('pagehide') || []).length,0);
+    });
+}
