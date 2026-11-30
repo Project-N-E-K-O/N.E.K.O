@@ -84,6 +84,10 @@ _CJK_ROLE_PREFERENCE_FULL = (
     rf"(?=$|[，。；;！？!?.])"
 )
 _CJK_ROLE_CHAIN = rf"(?:{_CJK_ROLE_CONNECTOR}{_CJK_ROLE_NOUN})*"
+_CJK_ACTION_HINT = (
+    r"(?:去|来|保护|救|打|杀|追|帮|找|陪|带|骑|穿|戴|吃|喝|玩|看|听|唱|跳|飞|"
+    r"成为|战斗|冒险|上班|上学)"
+)
 # A role target ends at a boundary, continues with an action, or takes a
 # non-work noun after 的 (哥哥的剑).  A work preference after 的 is the
 # ordinary-assertion exception and is handled by _CJK_ROLE_PREFERENCE.
@@ -133,12 +137,14 @@ _CJK_ROLEPLAY_ANY_RE = re.compile(
 )
 _CJK_FAKE_KEEP_RE = re.compile(
     rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
-    rf"(?:是|成|为|為|做|当|當)?[^，。；;！？]{{0,16}}?(?:"
+    rf"(?:是|成|为|為|做|当|當)?"
+    rf"(?!.*{_CJK_ACTION_HINT}[^，。；;！？]{{0,20}}?的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES})"
+    rf"[^，。；;！？]{{0,16}}?(?:"
     rf"{_CJK_ROLE_PREFERENCE_FULL}"
     rf"|(?:最)?常用[^，。；;！？]{{0,16}}?(?:方式|方法|手段|做法|策略|办法|辦法|习惯|習慣|口头禅|口頭禪|说法|說法|表达|表達|句式|措辞|措辭|技巧|流程|规则|規則)"
     rf"|(?:我|你|他|她|它)(?:家)?的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
     rf"(?=$|[，。；;！？!?.])"
-    rf"|(?:[^，。；;！？]{{0,16}}?)的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
+    rf"|[^，。；;！？]{{0,16}}?的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
     rf"(?=$|[，。；;！？!?.])"
     rf")"
 )
@@ -158,6 +164,8 @@ _CJK_CONDITIONAL_RE = re.compile(
     r"(?:如果|要是|倘若)(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?[，,]?\s*(?:我|你|您|俺|咱|我们|我們|你们|你們|咱们|咱們)"
     r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?(?:是|为)(?:用户|主人|我|你|您|俺|咱)(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
     rf"{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?(?:，|,))"
+    r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?(?:是|为)(?:用户|主人|我|你|您|俺|咱)(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
+    rf"{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?(?:[。；;！？!?]|$))"
     r"|若(?=是|要|我|你|您|有一天)"
     r")"
 )
@@ -177,7 +185,7 @@ _CJK_ROLEPLAY_RE = re.compile(
 # work; the subject after 是 may be the master's real name, not just 用户.
 _CJK_TITLE_PREFERENCE_RE = re.compile(
     rf"{_CJK_PREFIX}(?:假如|如果|要是|倘若|若)"
-    r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后)"
+    r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后|《|〈|「|『|“|\")"
     r"[^，。；;,!?！？\n]{1,40}?"
     rf"{_CJK_PREFERENCE_TAIL}"
     r"(?=$|[。；;！？!?、\s”\"」』'])"
@@ -191,7 +199,7 @@ _CJK_TITLE_PREFERENCE_RE = re.compile(
 # work preference; reject it even though the cue word can also be a title.
 _CJK_TITLE_QUOTE_CONTINUATION_RE = re.compile(
     rf"{_CJK_PREFIX}(?:假如|如果|要是|倘若|若)"
-    r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后)"
+    r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后|《|〈|「|『|“|\")"
     r"[^，。；;,!?！？\n]{1,40}?"
     rf"{_CJK_PREFERENCE_TAIL}"
     r"(?:[。；;！？!?\.]\s*)?[ \t]*[”\"'」』]\s*(?:[，,]|[^，。；;！？!?\.、\s])"
@@ -235,6 +243,19 @@ _ENGLISH_RE = re.compile(
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
+# "Pretend that he is a cat is fun." is the subject of a complete assertion.
+# The precise shape keeps the bare "Pretend that he is a cat." rejected: the
+# regex has to consume the subordinate subject, copula and role noun first.
+_ENGLISH_PRETEND_THAT_ASSERTION_KEEP_RE = re.compile(
+    _ENGLISH_PREFIX + rf"pretend(?:ing)?\s+that\s+(?:i|you|he|she|they|we)\s+"
+    rf"(?:is|am|are|was|were)\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
+    rf"(?:\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,)?"
+    rf"\s+(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|"
+    rf"seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|"
+    rf"becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|"
+    rf"helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    re.IGNORECASE,
+)
 # "Pretending that he is a cat, not a dog, is Alex's favorite game." is the
 # subject of a complete assertion; the comma is not a roleplay boundary.
 _ENGLISH_PRETENDING_CONTRAST_KEEP_RE = re.compile(
@@ -242,6 +263,19 @@ _ENGLISH_PRETENDING_CONTRAST_KEEP_RE = re.compile(
     + rf"pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
     rf"\s*,\s*(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    re.IGNORECASE,
+)
+# A question about the activity ("... is fun?") is a request, not the
+# assertion form kept above; the same question-form rule used for "Act as".
+_ENGLISH_PRETENDING_QUESTION_RE = re.compile(
+    _ENGLISH_PREFIX
+    + rf"pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|am|are|was|were)\s+(?:a|an|the)?\s*"
+    rf"{_ENGLISH_ROLE_NOUN}"
+    rf"(?:\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,)?"
+    rf"\s+(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|"
+    rf"seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|"
+    rf"becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|"
+    rf"helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}?\?",
     re.IGNORECASE,
 )
 # "Act as a cat, not a dog, is fun." is also an activity assertion, not an
@@ -297,6 +331,8 @@ def is_hypothetical_statement(text: str) -> bool:
         return False
     if _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
         return False
+    if _ENGLISH_PRETEND_THAT_ASSERTION_KEEP_RE.match(candidate):
+        return False
     if _ENGLISH_PRETENDING_CONTRAST_KEEP_RE.match(candidate):
         return False
     if _ENGLISH_ACT_CONTRAST_KEEP_RE.match(candidate):
@@ -308,5 +344,6 @@ def is_hypothetical_statement(text: str) -> bool:
         or _CJK_CONDITIONAL_RE.match(candidate)
         or _CJK_ROLEPLAY_RE.match(candidate)
         or _ENGLISH_RE.match(candidate)
+        or _ENGLISH_PRETENDING_QUESTION_RE.match(candidate)
         or _OTHER_LOCALE_RE.match(candidate)
     )
