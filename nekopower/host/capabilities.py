@@ -926,6 +926,10 @@ class CapabilityRegistry:
             raise
         except Exception:  # noqa: BLE001 - not known whose it is: served to nobody
             logger.warning("reading whose the plugins in development are failed", exc_info=True)
+            if generation == self._owners_generation:
+                # Kept as long as a reading is: one plugin server that does not answer is not asked
+                # again at every listing of one call.
+                self._owners_read = (time.monotonic(), {})
             return {}
 
     def builtins(self) -> list[Capability]:

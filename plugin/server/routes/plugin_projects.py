@@ -253,7 +253,11 @@ async def remove_plugin_project(project_id: str):
     if owner is None:
         return RemoveResponse()
     # What is left once it is gone, read again: another removal may have come in meanwhile.
-    left = await _call(asyncio.to_thread(store.list_records))
+    try:
+        left = await _call(asyncio.to_thread(store.list_records))
+    except HTTPException:
+        # Removed all the same: what is left cannot be told now, so the project is left as it is.
+        return RemoveResponse(familiar_project=owner, familiar_project_kept="store_unreadable")
     if any((other := _familiar_owner(item)) is not None and _same_familiar(other, owner) for item in left):
         return RemoveResponse(familiar_project=owner, familiar_project_kept="other_plugins")
     from plugin.server.routes.console_proxy import archive_familiar_project

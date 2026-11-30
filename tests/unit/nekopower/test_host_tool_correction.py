@@ -809,9 +809,10 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
         heads[f"child {name}"] = _head(
             set(under.withheld()) | not_a_leader | set(_CHILD_DISABLED_TOOLS), under.body, top_level=False
         )
-    # With the group plugins (one line of more_tools, 76 tokens, for a session no other started):
-    # lead 10260, general 10387, worker 10480, scout 7320, planner 7334, inspector 8561; started
-    # by another (which has not the group): as before.
+    # With the group plugins (one line of more_tools, 76 tokens, for a session no other started
+    # that may write): lead 10260, general 10387, worker 10480, inspector 8569 (without
+    # plugin_create, said in the line); scout and planner (they read only) and started by
+    # another (none of them has the group): as before.
     most = {
         "lead": 10285, "general": 10410, "worker": 10505, "scout": 7345, "planner": 7360, "inspector": 8585,
         "child worker": 9360, "child scout": 7125,

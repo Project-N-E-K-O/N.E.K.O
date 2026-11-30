@@ -1582,22 +1582,22 @@ async def test_a_session_reads_what_the_tools_of_a_group_take_when_it_asks_and_n
     await wait_status(host, receipt.commission_id, "done")
 
     # Every request carries one definition: its head, and a line for each group the session has. (A
-    # planner starts no task agents, so it has nothing that looks after them.) Measured: 255;
-    # 331 with the group plugins.
+    # planner starts no task agents, so it has nothing that looks after them; it reads only, so
+    # it has not the group plugins either.) Measured: 255.
     import json
 
     head = NEKOPOWER_TOOL_SCHEMAS["more_tools"]
     (offered,) = [tool["function"] for tool in llm.overrides[0]["tools"] if tool["function"]["name"] == "more_tools"]
     definition = {"name": "more_tools", "description": offered["description"], "parameters": offered["parameters"]}
     assert set(head) == set(definition) and definition["parameters"] == head["parameters"]
-    assert count_tokens(json.dumps(definition, ensure_ascii=False)) <= 335
+    assert count_tokens(json.dumps(definition, ensure_ascii=False)) <= 257
     assert "more_tools" not in picks.specs[0].disabled_tools
     lines = definition["description"].split("\n")
     assert lines[0] == head["description"]
-    assert [line.split(":", 1)[0] for line in lines[1:]] == ["- sessions", "- goal", "- staff", "- plugins"]
+    assert [line.split(":", 1)[0] for line in lines[1:]] == ["- sessions", "- goal", "- staff"]
     assert all(
         line == f"- {name}: {ON_DEMAND_GROUPS[name]['line']}"
-        for line, name in zip(lines[1:], ("sessions", "goal", "staff", "plugins"))
+        for line, name in zip(lines[1:], ("sessions", "goal", "staff"))
     )
     # With every group there is, as a session that starts task agents carries it. Measured: 369
     # (293 before the group plugins).

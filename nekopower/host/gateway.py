@@ -2244,6 +2244,16 @@ class CapabilityGateway:
         if current is None or grant is None or _serves(grant, current):
             # (One gone meanwhile is answered by the run, as before.)
             return None
+        if current.development_project is None:
+            # Not known whose it is now (the binding does not hold, or the workbench did not answer).
+            await self._ledger.append_event(
+                commission.id, "capability_denied", {"capability": capability.id, "reason": "owner_unknown"}
+            )
+            return _text(
+                f"{capability.tool_name} belongs to the plugin {capability.plugin_id}, which is in development, and it "
+                "cannot be told now which project it belongs to; it was not called. Try again in a while.",
+                error=True,
+            )
         await self._ledger.append_event(
             commission.id, "capability_denied", {"capability": capability.id, "reason": "another_project"}
         )

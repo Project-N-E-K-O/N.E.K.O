@@ -749,8 +749,11 @@ class PluginDesk:
         for item in self._rulings.pop(commission_id, []):
             self._permissions.release_grant(item.decision.grant_id)
         for key in [key for key in self._checks if key[0] == str(commission_id)]:
-            # (The plugin server finishes a check it began; its report is for nobody now.)
-            self._checks.pop(key, None)
+            # Its report is for nobody now: the wait is given up, which lets go of its approval and
+            # closes its record. (The plugin server finishes a check it began.)
+            check = self._checks.pop(key, None)
+            if check is not None and not check.done():
+                check.cancel()
 
     async def _decide(
         self,

@@ -127,10 +127,13 @@ MODELS: tuple[str, ...] = ("agent", "inherit", "advanced")
 # say what it saw (an inspector in a team, a scout that watches something
 # and wakes itself to look again). A copy is without them for another
 # reason: it answers once and is done with.
+# (And the plugins a project writes in the plugin workbench, ``plugins``: making one writes
+# files, and starting, checking or trying one runs its code.)
 READ_ONLY_WITHHELD: tuple[str, ...] = (
-    "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent",
+    "write", "edit", "bash", "pwsh", "monitor", "capability_call", "note_lesson", "subagent", "plugins",
 )
-_WRITES_NONE_WITHHELD: tuple[str, ...] = ("write", "edit")
+# What writes files: making a plugin writes its scaffold (``plugin_create`` of ``plugins``).
+_WRITES_NONE_WITHHELD: tuple[str, ...] = ("write", "edit", "plugin_create")
 _MEMORY_NONE_WITHHELD: tuple[str, ...] = ("note_lesson",)
 # A session reports through it: one without it could not end a commission.
 _NEVER_WITHHELD: frozenset[str] = frozenset({"report"})

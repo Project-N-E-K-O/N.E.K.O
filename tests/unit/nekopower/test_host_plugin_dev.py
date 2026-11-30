@@ -1163,3 +1163,64 @@ async def test_whose_each_plugin_is_counts_only_a_binding_that_holds():
 
     bench = Workbench(base_url="http://127.0.0.1:1", client_factory=factory)
     assert await bench.familiar_projects() == {"a": "Weather", "b": None, "c": None}
+
+
+# -- review (maintainer, round 1) -------------------------------------------------------------
+
+
+def test_a_preset_that_reads_only_has_none_of_the_plugin_tools_and_one_that_writes_no_file_makes_none():
+    from nekopower.host.templates import builtin_templates
+
+    made = builtin_templates()
+    for name in ("scout", "planner"):
+        assert "plugins" in made[name].withheld()
+    assert "plugin_create" in made["inspector"].withheld() and "plugins" not in made["inspector"].withheld()
+    assert not {"plugins", "plugin_create"} & made["worker"].withheld()
+
+
+async def test_a_planner_of_a_project_is_refused_the_plugin_tools_by_the_host_as_well(hosts, tmp_path):
+    import asyncio
+
+    from tests.unit.nekopower.fakes import ScriptedLLM
+    from tests.unit.nekopower.test_host_staff import _file, _planned, _report
+
+    release = asyncio.Event()
+
+    async def wait() -> None:
+        await release.wait()
+
+    host, member, picks = await _planned(hosts, tmp_path, ScriptedLLM([[wait, *_report("planned")]]))
+    host.task_agents.plugin_desk.workbench = bench = FakeWorkbench()
+    commission = await _file(host, member, "plan the cart")
+    await wait_status(host, commission.id, "working")
+    assert "plugins" in picks.specs[0].disabled_tools
+    with pytest.raises(RuntimeError, match="not for this session's preset"):
+        await host.task_agents._cb_plugins(member, {"tool": "plugin_list", "arguments": {}})
+    assert bench.calls == []
+    release.set()
+    await wait_status(host, commission.id, "done")
+    await let_go(host)
+
+
+async def test_a_check_left_when_its_commission_is_over_is_given_up_and_lets_its_approval_go(setup, monkeypatch):
+    import asyncio
+
+    from nekopower.host import plugin_dev
+
+    monkeypatch.setattr(plugin_dev, "CHECK_WAIT_SECONDS", 0.05)
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    hold = asyncio.Event()
+
+    async def slow(project_id: str) -> Any:
+        await hold.wait()
+        return {}
+
+    setup.bench.precheck = slow  # type: ignore[method-assign]
+    commission = _commission("c9")
+    assert "still running" in await setup.desk.carry_out(
+        commission, "plugin_check", {"plugin_id": "weather_now"}, project="Weather", workdir=str(setup.mine)
+    )
+    assert setup.gate._loans
+    setup.desk.forget("c9")
+    await asyncio.sleep(0.05)
+    assert setup.desk._checks == {} and not setup.gate._loans

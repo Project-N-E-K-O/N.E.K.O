@@ -266,6 +266,11 @@ class DelegationMixin:
         ):
             # (Withheld from a copy and from a task agent another one started: ``_CHILD_DISABLED_TOOLS``.)
             raise RuntimeError("the plugin tools are not for this session")
+        # Nor for a preset without them (one that reads only; one that writes no file makes none):
+        # refused here as well, whatever the session was opened with.
+        withheld = (await self._template_of(caller)).withheld()
+        if "plugins" in withheld or tool in withheld:
+            raise RuntimeError(f"{tool or 'the plugin tools'} is not for this session's preset")
         project = commission.project
         if not project or project == DEFAULT_PROJECT:
             raise RuntimeError(

@@ -157,3 +157,40 @@ async def test_a_read_begun_before_the_owners_were_forgotten_is_not_kept(host, s
     assert await slow == {"hello_tool": "Hello project"}
     # Not kept: the next listing reads anew.
     assert await registry._owners() == {"hello_tool": "Mail"} and reads["count"] == 2
+
+
+async def test_a_failed_read_of_whose_they_are_is_kept_as_long_as_a_reading_and_said_as_not_known(host, server):
+    _catalog(server, {}, host)
+    reads = {"count": 0}
+
+    async def unreadable() -> dict[str, str | None]:
+        reads["count"] += 1
+        raise RuntimeError("the workbench did not answer")
+
+    host.registry._development_owners = unreadable
+    for _ in range(3):
+        await host.registry.callable_by_task_agents()
+    assert reads["count"] == 1
+
+
+async def test_one_whose_project_cannot_be_told_once_the_user_answered_is_refused_as_that(host, server):
+    owners: dict[str, str | None] = {"hello_tool": "Hello project"}
+    _catalog(server, owners, host)
+
+    async def read() -> dict[str, str | None]:
+        return dict(owners)
+
+    host.registry._development_owners = read
+    await host.permission_store.set_mode("plugin_entry", "first_ask")
+
+    async def unbound(_cid: str, _question: Any) -> str:
+        owners["hello_tool"] = None  # its binding does not hold any more
+        return "once"
+
+    host.permissions.set_asker(unbound)
+    commission = await _commission(host, project="Hello project")
+    host.gateway.issue(commission.id, project=commission.project)
+    grant = host.gateway._by_commission[commission.id]
+    result = await _call(host, grant, CALL_TOOL, {"name": TOOL, "arguments": {"name": "Lan"}})
+    assert result.get("isError") and "cannot be told now which project" in _text(result)
+    assert not server.run_requests

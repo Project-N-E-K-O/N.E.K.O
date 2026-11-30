@@ -92,3 +92,22 @@ async def test_what_is_left_is_read_after_the_removal_and_names_are_compared_as_
     workbench.projects = [_project("p3", "Weather")]
     last = await plugin_projects.remove_plugin_project("p3")
     assert last.familiar_project_archived is True and workbench.archived == ["Weather"]
+
+
+async def test_a_store_that_cannot_be_read_once_it_is_removed_leaves_the_familiar_project_and_says_why(workbench, monkeypatch):
+    from plugin.server.domain.errors import ServerDomainError
+    from plugin.server.infrastructure import authoring_project_store as store
+
+    workbench.projects = [_project("p1", "Weather")]
+    reads = {"count": 0}
+
+    def records() -> list[Any]:
+        reads["count"] += 1
+        if reads["count"] > 1:
+            raise ServerDomainError(code="PROJECT_STORE_UNREADABLE", message="busy", status_code=503)
+        return list(workbench.projects)
+
+    monkeypatch.setattr(store, "list_records", records)
+    answer = await plugin_projects.remove_plugin_project("p1")
+    assert workbench.removed == ["p1"] and workbench.archived == []
+    assert (answer.familiar_project, answer.familiar_project_kept) == ("Weather", "store_unreadable")
