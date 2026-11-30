@@ -115,6 +115,3 @@ async def test_meme_proxy_content_type_filtering():
         response = await proxy_meme_image(url)
         # Return 403 for disallowed content type.
         assert response.status_code == 403
-
-if __name__ == "__main__":
-    pytest.main([__file__])

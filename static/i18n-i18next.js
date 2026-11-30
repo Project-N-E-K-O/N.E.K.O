@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // 统一免费档喵能力模型每日额度用完提示文案后刷新缓存。
-    const LOCALE_VERSION = '2026-11-30-free-agent-quota-unified-copy';
+    // 合并前端 UI 文案迁移（#4305）与免费档喵能力模型统一额度提示文案后刷新缓存。
+    const LOCALE_VERSION = '2026-12-01-merge-free-agent-quota-i18n';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

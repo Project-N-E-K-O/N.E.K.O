@@ -49,6 +49,89 @@ function tsT(key, fallback, params) {
 }
 window.tsT = tsT;
 
+var BUILTIN_MATERIAL_PRESETS = {
+  clear: true,
+  frosted: true,
+  liquid: true,
+  smoke: true,
+  soft: true,
+  prism: true,
+  custom: true
+};
+
+/**
+ * Translate a structured backend message descriptor (`{code, params, message}`)
+ * using the panel's frontend locale bundle (`themeStudio.backend.*`).
+ */
+function tsResolveBackendMessage(spec, fallback) {
+  if (spec == null) return String(fallback == null ? '' : fallback);
+  if (typeof spec === 'string') return spec;
+  if (typeof spec !== 'object') return String(spec);
+  var code = typeof spec.code === 'string' ? spec.code : '';
+  var msgFallback = (typeof spec.message === 'string' && spec.message)
+    ? spec.message
+    : (fallback == null ? '' : String(fallback));
+  if (!code) return msgFallback;
+  var rawParams = spec.params && typeof spec.params === 'object' ? spec.params : null;
+  if (code === '_join') {
+    var sep = rawParams && rawParams.sep ? tsResolveBackendMessage(rawParams.sep, '; ') : '; ';
+    var items = rawParams && Array.isArray(rawParams.items) ? rawParams.items : [];
+    if (!items.length) return msgFallback;
+    return items.map(function (item) {
+      return tsResolveBackendMessage(item, typeof item === 'string' ? item : '');
+    }).join(sep);
+  }
+  var resolvedParams = null;
+  if (rawParams) {
+    resolvedParams = {};
+    Object.keys(rawParams).forEach(function (k) {
+      var v = rawParams[k];
+      if (v && typeof v === 'object' && !Array.isArray(v) && (typeof v.code === 'string' || typeof v.message === 'string')) {
+        resolvedParams[k] = tsResolveBackendMessage(v, v.message || '');
+      } else {
+        resolvedParams[k] = v;
+      }
+    });
+  }
+  return tsT('backend.' + code, msgFallback, resolvedParams || undefined);
+}
+window.tsResolveBackendMessage = tsResolveBackendMessage;
+
+function tsFormatRejectedItems(result) {
+  var items = (result && Array.isArray(result.rejected_items) && result.rejected_items.length)
+    ? result.rejected_items
+    : ((result && Array.isArray(result.rejected)) ? result.rejected : []);
+  return items.map(function (item) {
+    return tsResolveBackendMessage(item, typeof item === 'string' ? item : '');
+  });
+}
+
+function buildShareCardLabels() {
+  var presets = {};
+  Object.keys(BUILTIN_MATERIAL_PRESETS).forEach(function (id) {
+    presets[id] = tsT('materials.preset.' + id, id);
+  });
+  var qualities = {
+    saver: tsT('materials.quality.saver', '省电'),
+    balanced: tsT('materials.quality.balanced', '均衡'),
+    high: tsT('materials.quality.high', '高品质'),
+    ultra: tsT('materials.quality.ultra', '极致')
+  };
+  return {
+    title: tsT('shareCard.title', '主题工坊'),
+    base: tsT('shareCard.base', '底色'),
+    panel: tsT('shareCard.panel', '面板'),
+    accent: tsT('shareCard.accent', '强调'),
+    assistant: tsT('shareCard.assistant', '助手'),
+    user: tsT('shareCard.user', '用户'),
+    rim: tsT('shareCard.rim', '玻璃光边'),
+    noMaterial: tsT('shareCard.noMaterial', '无材质'),
+    counts: tsT('shareCard.counts', '亮色 {{light}} · 暗色 {{dark}}', { light: '{light}', dark: '{dark}' }),
+    presets: presets,
+    qualities: qualities
+  };
+}
+
 /**
  * Run `callback` once the host i18n has loaded the language bundle (it fires
  * "localechange" after initialising), or after a short timeout so a failed or
@@ -1068,23 +1151,10 @@ function fetchWithTimeout(url, options, timeoutMs) {
 }
 
 /** POST a JSON body and return the raw fetch Response (business checks are left to the caller). */
-/** UI language of the panel, sent so backend messages come back in the same language. */
-function panelLocale() {
-  try {
-    var lang = (window.i18n && window.i18n.language) || document.documentElement.lang || '';
-    return String(lang || '');
-  } catch (error) {
-    return '';
-  }
-}
-
 function postJson(url, body) {
-  var headers = { 'Content-Type': 'application/json' };
-  var locale = panelLocale();
-  if (locale) headers['X-Neko-Locale'] = locale;
   return fetchWithTimeout(url, {
     method: 'POST',
-    headers: headers,
+    headers: { 'Content-Type': 'application/json' },
     body: body
   }, POST_TIMEOUT_MS);
 }
@@ -1144,7 +1214,14 @@ async function callPluginOnce(entryId, args) {
   }
   var payload = await resp.json();
   if (!payload || payload.ok !== true) {
-    var reason = (payload && (payload.error || payload.detail)) || tsT('core.request.failed', '操作失败');
+    var fallbackReason = (payload && (payload.error || payload.detail)) || tsT('core.request.failed', '操作失败');
+    var reason = payload && payload.error_code
+      ? tsResolveBackendMessage({
+        code: payload.error_code,
+        params: payload.error_params,
+        message: typeof fallbackReason === 'string' ? fallbackReason : ''
+      }, fallbackReason)
+      : fallbackReason;
     throw new Error(pluginErrorMessage(reason) || tsT('core.request.failed', '操作失败'));
   }
   return payload.result;
@@ -4415,7 +4492,7 @@ async function applyTheme() {
           '已应用（{{counts}}），但后端拒绝了 {{rejected}} 条，已把它们的原值放回面板便于就地修正：\n',
           { counts: counts, rejected: rejected.length })
         : partialToast + '\n';
-      showNotice('warn', partialNotice + rejected.join('\n') + readbackNote);
+      showNotice('warn', partialNotice + tsFormatRejectedItems(result).join('\n') + readbackNote);
       showToast(allRejectionsPending
         ? tsT('actions.apply.partialToastRestored', '已应用（{{count}} 条被拒绝，已回填）', { count: rejected.length })
         : partialToast);
@@ -4549,7 +4626,7 @@ async function exportShareCard() {
   }
   setBusy(true, tsT('actions.shareCard.busy', '正在生成预览图…'));
   try {
-    var result = await saveThemeFile({}, 'export_share_card');
+    var result = await saveThemeFile({ labels: buildShareCardLabels() }, 'export_share_card');
     showNotice('ok', savedHint(result));
     showToast(tsT('actions.shareCard.done', '预览图已下载'), 'ok');
     setStatus(tsT('actions.shareCard.done', '预览图已下载'), 'ok');
@@ -4603,7 +4680,7 @@ async function doImport() {
     var rejected = result && result.rejected;
     if (rejected && rejected.length) {
       showNotice('warn', tsT('actions.import.partialNotice', '已导入，但后端拒绝了 {{count}} 条：\n', { count: rejected.length }) +
-        rejected.join('\n') + readbackNote);
+        tsFormatRejectedItems(result).join('\n') + readbackNote);
       showToast(tsT('actions.import.partialToast', '已导入（部分条目被拒绝）'), 'ok');
       setStatus(reloaded
         ? tsT('actions.import.partialStatus', '已导入（{{count}} 条被拒绝）', { count: rejected.length })
@@ -5121,8 +5198,15 @@ function buildLibraryItem(item) {
       title: tsT('library.item.noMaterialTitle', '这套主题不带高级材质；应用后会关闭高级材质（你手调的参数会保留）')
     }, [el('span', { text: tsT('library.item.noMaterial', '无材质') })]));
   } else if (item.material) {
-    var materialLabel = String(item.material.label || item.material.preset || tsT('library.item.materialFallback', '材质'));
-    var qualityLabel = String(item.material.quality_label || item.material.quality || '');
+    var presetId = String(item.material.preset || '');
+    var rawMatLabel = String(item.material.label || presetId || tsT('library.item.materialFallback', '材质'));
+    var materialLabel = BUILTIN_MATERIAL_PRESETS[presetId]
+      ? tsT('materials.preset.' + presetId, rawMatLabel)
+      : rawMatLabel;
+    var qualityId = String(item.material.quality || '');
+    var qualityLabel = qualityId
+      ? tsT('materials.quality.' + qualityId, String(item.material.quality_label || qualityId))
+      : String(item.material.quality_label || '');
     var materialChip = el('span', {
       class: 'lib-material-chip',
       'data-preset': String(item.material.preset || ''),
@@ -5856,8 +5940,16 @@ async function deleteSelectedLibraryItems() {
     if (scheduleState.loaded) await refreshSchedule();
     syncLibrarySelectionControls();
     if (failed.length) {
+      var firstFail = failed[0];
+      var failReason = firstFail && firstFail.error_code
+        ? tsResolveBackendMessage({
+          code: firstFail.error_code,
+          params: firstFail.error_params,
+          message: firstFail.error || ''
+        }, firstFail.error || firstFail.id)
+        : String((firstFail && (firstFail.error || firstFail.id)) || '');
       showNotice('warn', tsT('library.delete.batchPartial', '已将 {{deleted}} 个主题移入回收站，{{failed}} 个没删掉：{{error}}', {
-        deleted: deleted.length, failed: failed.length, error: String(failed[0].error || failed[0].id)
+        deleted: deleted.length, failed: failed.length, error: failReason
       }));
     } else {
       showNotice('ok', tsT('library.delete.batchDone', '已将 {{count}} 个主题移入回收站，可在「运行状态」的回收站里恢复。',
@@ -6037,9 +6129,20 @@ async function restoreLibrary(filename, base64) {
     if (skipped.length) {
       var shown = [];
       for (var i = 0; i < skipped.length && i < 3; i++) {
+        var skipItem = skipped[i] || {};
+        var skipName = skipItem.name_code
+          ? tsT('backend.' + skipItem.name_code, skipItem.name || tsT('library.item.untitled', '未命名'))
+          : (skipItem.name || tsT('library.item.untitled', '未命名'));
+        var skipReason = skipItem.reason_code
+          ? tsResolveBackendMessage({
+            code: skipItem.reason_code,
+            params: skipItem.reason_params,
+            message: skipItem.reason || ''
+          }, skipItem.reason || tsT('actions.import.failed', '导入失败'))
+          : (skipItem.reason || tsT('actions.import.failed', '导入失败'));
         shown.push(tsT('library.restore.skippedItem', '· {{name}}：{{reason}}', {
-          name: skipped[i].name || tsT('library.item.untitled', '未命名'),
-          reason: skipped[i].reason || tsT('actions.import.failed', '导入失败')
+          name: skipName,
+          reason: skipReason
         }));
       }
       text += '\n' + tsT('library.restore.skipped', '有 {{count}} 套没能恢复：', { count: skipped.length }) + '\n' +
@@ -8494,7 +8597,9 @@ function refreshGeneratedTexts() {
   // value is what state.edited holds) would be lost, so wait until neither is
   // the case. Everything else lives in `state` and survives the rebuild.
   var groups = $('groups');
-  var typing = groups && document.activeElement && groups.contains(document.activeElement);
+  var materialsRoot = $('materials-root');
+  var typing = (groups && document.activeElement && groups.contains(document.activeElement))
+    || (materialsRoot && document.activeElement && materialsRoot.contains(document.activeElement));
   if (typing || invalidRowCount()) {
     setTimeout(refreshGeneratedTexts, 1000);
     return;
@@ -8506,12 +8611,16 @@ function refreshGeneratedTexts() {
     applyFilters();
     renderMeta();
     renderAudit(true);
+    libraryCardCache = Object.create(null);
     refreshLibrary();
     refreshSchedule();
     refreshHealth({});
     applyDumpCollapsed();
     updateScheduleDirtyHint();
     syncLibrarySelectionControls();
+    if (window.NekoMaterials && typeof window.NekoMaterials.refreshTexts === 'function') {
+      window.NekoMaterials.refreshTexts();
+    }
   } catch (error) {
     // A partial refresh must never break the panel; the next reopen is fully translated.
   }

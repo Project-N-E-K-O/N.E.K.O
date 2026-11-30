@@ -53,7 +53,13 @@ from ._sdk_compat import (
 from . import assets as _assets
 from . import materials as _materials
 from . import trash as _trash
-from .i18n import msg as _msg
+from .messages import (
+    LocalizedText,
+    error_fields,
+    join_messages,
+    msg as _msg,
+    msg_payload,
+)
 
 # ---------------------------------------------------------------------------- paths
 #: Directory containing this file (``theme_studio/`` in the host code tree).
@@ -492,7 +498,7 @@ SCHEDULE_DAY_KINDS = ("weekday", "weekend")
 #: Saturday / Sunday in Python ``datetime.weekday()`` (Monday = 0).
 SCHEDULE_WEEKEND_WEEKDAYS = (5, 6)
 
-SCHEDULE_DAY_KIND_LABELS = {"weekday": "工作日", "weekend": "周末"}
+SCHEDULE_DAY_KIND_LABELS = {"weekday": "Weekday", "weekend": "Weekend"}
 
 
 
@@ -1442,21 +1448,10 @@ def _validate_palette(
     return clean_vars, clean_dark, errors
 
 
-def _permission_hint(exc: BaseException) -> str:
-    """Translate a PermissionError into an actionable fix suggestion.
-
-    Root cause (observed 2026-11-18): N.E.K.O plugin subprocesses run at
-    **Low integrity level (IL)** (``projectneko_server.exe
-    --multiprocessing-fork``), while an elevated install.ps1 run leaves the
-    plugin directory / files at Medium/High. A Low process is denied CREATE of
-    new files there, which shows up as the panel's apply failing with
-    ``[Errno 13] Permission denied: ...\\static\\.theme.json...
-    .tmp``, and plugin startup silently skipping its patches because it cannot
-    write the template backup. Echoing Errno 13 verbatim makes users think the
-    disk is full, so the fix command is given directly here.
-    """
-    plugin_dir = Path(__file__).resolve().parent
-    return _msg("theme.permissionHint", error=exc, plugin_dir=plugin_dir)
+def _permission_hint(exc: BaseException, data_dir: Path | None = None) -> LocalizedText:
+    """Translate a PermissionError into an actionable write-permission hint."""
+    target_dir = data_dir if data_dir is not None else Path(__file__).resolve().parent
+    return _msg("theme.permissionHint", error=exc, data_dir=target_dir)
 
 
 _TRUE_WORDS = frozenset({"true", "1", "yes", "on"})
@@ -1493,6 +1488,10 @@ class _ThemeUnreadable(RuntimeError):
     indexer lock on Windows is enough) would wipe all of the user's saved
     variables, keep only the new values, and still return Ok.
     """
+
+    def __init__(self, message: str | LocalizedText) -> None:
+        super().__init__(str(message))
+        self.localized = message if isinstance(message, LocalizedText) else None
 
 
 def _safe_int(value: Any, default: int = 0) -> int:
@@ -2251,8 +2250,9 @@ class ThemeStudioService(NekoPluginBase):
                         _materials.normalize_materials(current)[0].get("custom_presets") or {}
                     ),
                     "custom_presets_max": _materials.CUSTOM_PRESETS_MAX,
-                    "custom_presets_limit_message": _msg(
-                        "theme.preset.limitReached", limit=_materials.CUSTOM_PRESETS_MAX
+                    "custom_presets_limit_code": "theme.preset.limitReached",
+                    "custom_presets_limit_message": str(
+                        _msg("theme.preset.limitReached", limit=_materials.CUSTOM_PRESETS_MAX)
                     ),
                     "current": current,
                 }
@@ -2329,14 +2329,21 @@ class ThemeStudioService(NekoPluginBase):
             "required": ["name"],
         },
     )
-    async def save_material_preset(self, name: Any = None, materials: Any = None, **_):
+    async def save_material_preset(
+        self,
+        name: Any = None,
+        materials: Any = None,
+        reserved_names: Any = None,
+        **_,
+    ):
         try:
             title = str(name or "").strip()
             if not title:
                 return Err(SdkError(_msg("theme.preset.nameEmpty")))
             if len(title) > 40:
                 return Err(SdkError(_msg("theme.preset.nameTooLong", length=len(title))))
-            if _materials.is_reserved_preset_name(title):
+            extra_reserved = reserved_names if isinstance(reserved_names, list) else None
+            if _materials.is_reserved_preset_name(title, extra_reserved=extra_reserved):
                 # normalize_materials would silently drop it, so the save would report Ok
                 # while nothing was stored; refuse before writing.
                 return Err(SdkError(_msg("theme.preset.nameReserved", name=title)))
@@ -2376,7 +2383,7 @@ class ThemeStudioService(NekoPluginBase):
             for warning in warnings:
                 self._log("warning", f"混合材质预设：{warning}")
             if errors:
-                return Err(SdkError(_msg("theme.errorSeparator").join(errors)))
+                return Err(SdkError(join_messages("theme.errorSeparator", errors)))
             current = palette.get("materials") or {}
             return Ok({
                 "name": title,
@@ -2386,7 +2393,7 @@ class ThemeStudioService(NekoPluginBase):
         except SdkError as exc:
             return Err(exc)
         except _ThemeUnreadable as exc:
-            return Err(SdkError(str(exc)))
+            return Err(SdkError(exc))
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(_msg("theme.preset.saveFailed", error=exc)))
 
@@ -2431,22 +2438,31 @@ class ThemeStudioService(NekoPluginBase):
                 "materials": current,
             })
         except _ThemeUnreadable as exc:
-            return Err(SdkError(str(exc)))
+            return Err(SdkError(exc))
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(_msg("theme.preset.deleteFailed", error=exc)))
 
-    def _check_preset_title(self, raw: Any) -> str:
+    def _check_preset_title(self, raw: Any, *, reserved_names: Any = None) -> str:
         """Validate a custom preset name the same way save_material_preset does."""
         title = str(raw or "").strip()
         if not title:
             raise SdkError(_msg("theme.preset.nameEmpty"))
         if len(title) > 40:
             raise SdkError(_msg("theme.preset.nameTooLong", length=len(title)))
-        if _materials.is_reserved_preset_name(title):
+        extra_reserved = reserved_names if isinstance(reserved_names, list) else None
+        if _materials.is_reserved_preset_name(title, extra_reserved=extra_reserved):
             raise SdkError(_msg("theme.preset.nameReserved", name=title))
         return title
 
-    def _copy_material_preset(self, source: Any, target: Any, *, keep_source: bool) -> dict[str, Any]:
+    def _copy_material_preset(
+        self,
+        source: Any,
+        target: Any,
+        *,
+        keep_source: bool,
+        reserved_names: Any = None,
+        copy_suffix: Any = None,
+    ) -> dict[str, Any]:
         """Copy (``keep_source``) or move a saved custom preset under ``_WRITE_LOCK``.
 
         Writes theme.json directly, like delete_material_preset: going through
@@ -2456,6 +2472,7 @@ class ThemeStudioService(NekoPluginBase):
         old = str(source or "").strip()[:40]
         if not old:
             raise SdkError(_msg("theme.preset.nameEmpty"))
+        extra_reserved = reserved_names if isinstance(reserved_names, list) else None
         with _WRITE_LOCK:
             palette = self._read_unlocked(strict=True)
             clean, _warnings = _materials.normalize_materials(palette.get("materials"))
@@ -2463,15 +2480,21 @@ class ThemeStudioService(NekoPluginBase):
             if old not in stored:
                 raise SdkError(_msg("theme.preset.notFound", name=old))
             if target is None or not str(target).strip():
-                suffix = _msg("theme.preset.copySuffix")
+                suffix = (
+                    copy_suffix.strip()[:16]
+                    if isinstance(copy_suffix, str) and copy_suffix.strip()
+                    else str(_msg("theme.preset.copySuffix"))
+                )
                 base = f"{old} {suffix}"[:40].strip()
                 new, counter = base, 2
-                while new in stored or _materials.is_reserved_preset_name(new):
+                while new in stored or _materials.is_reserved_preset_name(
+                    new, extra_reserved=extra_reserved
+                ):
                     tail = f" {counter}"
                     new = base[: 40 - len(tail)] + tail
                     counter += 1
             else:
-                new = self._check_preset_title(target)
+                new = self._check_preset_title(target, reserved_names=extra_reserved)
             if new in stored and (keep_source or new != old):
                 raise SdkError(_msg("theme.preset.nameTaken", name=new))
             if keep_source and len(stored) >= _materials.CUSTOM_PRESETS_MAX:
@@ -2518,13 +2541,26 @@ class ThemeStudioService(NekoPluginBase):
             "required": ["name", "new_name"],
         },
     )
-    async def rename_material_preset(self, name: Any = None, new_name: Any = None, **_):
+    async def rename_material_preset(
+        self,
+        name: Any = None,
+        new_name: Any = None,
+        reserved_names: Any = None,
+        **_,
+    ):
         try:
-            return Ok(self._copy_material_preset(name, self._check_preset_title(new_name), keep_source=False))
+            return Ok(
+                self._copy_material_preset(
+                    name,
+                    self._check_preset_title(new_name, reserved_names=reserved_names),
+                    keep_source=False,
+                    reserved_names=reserved_names,
+                )
+            )
         except SdkError as exc:
             return Err(exc)
         except _ThemeUnreadable as exc:
-            return Err(SdkError(str(exc)))
+            return Err(SdkError(exc))
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(_msg("theme.preset.saveFailed", error=exc)))
 
@@ -2544,13 +2580,28 @@ class ThemeStudioService(NekoPluginBase):
             "required": ["name"],
         },
     )
-    async def duplicate_material_preset(self, name: Any = None, new_name: Any = None, **_):
+    async def duplicate_material_preset(
+        self,
+        name: Any = None,
+        new_name: Any = None,
+        reserved_names: Any = None,
+        copy_suffix: Any = None,
+        **_,
+    ):
         try:
-            return Ok(self._copy_material_preset(name, new_name, keep_source=True))
+            return Ok(
+                self._copy_material_preset(
+                    name,
+                    new_name,
+                    keep_source=True,
+                    reserved_names=reserved_names,
+                    copy_suffix=copy_suffix,
+                )
+            )
         except SdkError as exc:
             return Err(exc)
         except _ThemeUnreadable as exc:
-            return Err(SdkError(str(exc)))
+            return Err(SdkError(exc))
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(_msg("theme.preset.saveFailed", error=exc)))
 
@@ -2742,7 +2793,7 @@ class ThemeStudioService(NekoPluginBase):
             return Err(exc)
         except Exception as exc:  # noqa: BLE001
             if isinstance(exc, PermissionError):
-                return Err(SdkError(_permission_hint(exc)))
+                return Err(SdkError(_permission_hint(exc, self.data_dir)))
             return Err(SdkError(_msg("theme.apply.writeFailed", error=exc)))
 
         gave_input = any(
@@ -2759,11 +2810,17 @@ class ThemeStudioService(NekoPluginBase):
                     SdkError(
                         _msg(
                             "theme.apply.nothingWritten",
-                            errors=_msg("theme.errorSeparator").join(errors),
+                            errors=join_messages("theme.errorSeparator", errors),
                         )
                     )
                 )
-            return Ok({**self._with_material_vars(palette), "rejected": errors})
+            return Ok(
+                {
+                    **self._with_material_vars(palette),
+                    "rejected": [str(e) for e in errors],
+                    "rejected_items": [msg_payload(e) for e in errors],
+                }
+            )
         return Ok(self._with_material_vars(palette))
 
     @plugin_entry(
@@ -3096,7 +3153,12 @@ class ThemeStudioService(NekoPluginBase):
         if errors:
             self._log("warning", f"import_theme 拒绝 {len(errors)} 条：{errors[:3]}")
             return Ok(
-                {**self._with_material_vars(palette), "rejected": errors, "cleared": cleared}
+                {
+                    **self._with_material_vars(palette),
+                    "rejected": [str(e) for e in errors],
+                    "rejected_items": [msg_payload(e) for e in errors],
+                    "cleared": cleared,
+                }
             )
         return Ok({**self._with_material_vars(palette), "cleared": cleared})
 
@@ -3196,7 +3258,7 @@ class ThemeStudioService(NekoPluginBase):
                     _msg(
                         "theme.schedule.unknownZones",
                         day=label,
-                        zones=_msg("theme.listSeparator").join(unknown),
+                        zones=join_messages("theme.listSeparator", unknown),
                     )
                 )
             target = schedule[field]
@@ -4575,7 +4637,14 @@ class ThemeStudioService(NekoPluginBase):
             try:
                 schedule, errors = self._normalize_schedule(raw, strict=True)
                 if errors:
-                    return Err(SdkError(_msg("library.schedule.notSaved", errors="；".join(errors))))
+                    return Err(
+                        SdkError(
+                            _msg(
+                                "library.schedule.notSaved",
+                                errors=join_messages("theme.errorSeparator", errors),
+                            )
+                        )
+                    )
                 if weekend_zones is None:
                     # Older panels omit the weekend table. Preserve it under the same lock as
                     # the save, including references that can recover if a theme is restored.
@@ -4860,7 +4929,8 @@ class ThemeStudioService(NekoPluginBase):
                 "theme": outcome["theme"],
                 "light": outcome["light"],
                 "dark": outcome["dark"],
-                "rejected": rejected,
+                "rejected": [str(e) for e in rejected],
+                "rejected_items": [msg_payload(e) for e in rejected],
                 "material_applied": outcome.get("material_applied", False),
                 "material_present": outcome.get("material_present", False),
                 "material_locked": outcome.get("material_locked", False),
@@ -5006,15 +5076,22 @@ class ThemeStudioService(NekoPluginBase):
                     continue
                 seen.add(requested)
                 if not RE_THEME_ID.fullmatch(requested):
-                    failed.append({"id": requested, "error": _msg("library.delete.invalidId", theme_id=repr(requested))})
+                    failed.append(
+                        {
+                            "id": requested,
+                            **error_fields(_msg("library.delete.invalidId", theme_id=repr(requested))),
+                        }
+                    )
                     continue
                 try:
                     self._trash_library_entry_unlocked(requested)
                     deleted.append(requested)
                 except SdkError as exc:
-                    failed.append({"id": requested, "error": str(exc)})
+                    failed.append({"id": requested, **error_fields(exc)})
                 except Exception as exc:  # noqa: BLE001
-                    failed.append({"id": requested, "error": _msg("library.delete.failed", error=exc)})
+                    failed.append(
+                        {"id": requested, **error_fields(_msg("library.delete.failed", error=exc))}
+                    )
         return Ok({"deleted": deleted, "failed": failed, "undo": bool(deleted)})
 
     @plugin_entry(
@@ -5356,7 +5433,8 @@ class ThemeStudioService(NekoPluginBase):
                 "imported": True,
                 "theme": summary,
                 "source_format": source_format,
-                "rejected": errors,
+                "rejected": [str(e) for e in errors],
+                "rejected_items": [msg_payload(e) for e in errors],
             }
         )
 
@@ -5504,24 +5582,27 @@ class ThemeStudioService(NekoPluginBase):
 
         imported = []
         skipped = []
+        first_skip_reason: Any = None
         for item in items:
             if "error" in item:
-                skipped.append(
-                    {
-                        "name": item.get("path") or _msg("library.restore.unknownEntry"),
-                        "reason": item["error"],
-                    }
-                )
+                raw_path = item.get("path")
+                entry_name = raw_path or _msg("library.restore.unknownEntry")
+                skip_entry: dict[str, Any] = {
+                    "name": str(entry_name),
+                    **error_fields(item["error"], key="reason"),
+                }
+                if not raw_path:
+                    skip_entry["name_code"] = "library.restore.unknownEntry"
+                skipped.append(skip_entry)
+                if first_skip_reason is None:
+                    first_skip_reason = item["error"]
                 continue
             theme = item["theme"]
-            label = (
-                _clip_name(theme.get("name"), DEFAULT_THEME_NAME)
-                or item.get("path")
-                or _msg("library.restore.fallbackName")
-            )
+            clipped_name = _clip_name(theme.get("name"), DEFAULT_THEME_NAME) or item.get("path")
+            label = clipped_name or _msg("library.restore.fallbackName")
             try:
                 local = self._rewrite_archive_refs(
-                    theme, images, label=f"主题库备份 · {label}"
+                    theme, images, label=label
                 )
                 clean_vars, clean_dark, _errors = _validate_palette(
                     local.get("vars"), local.get("dark_vars")
@@ -5532,7 +5613,7 @@ class ThemeStudioService(NekoPluginBase):
                 if not clean_vars and not clean_dark and not has_material:
                     raise SdkError(_msg("library.restore.noUsableVars"))
                 record = self._save_library_item(
-                    name=label,
+                    name=str(label),
                     vars_map=clean_vars,
                     dark_map=clean_dark,
                     note=local.get("note"),
@@ -5540,12 +5621,21 @@ class ThemeStudioService(NekoPluginBase):
                     materials=local.get("materials"),
                 )
             except SdkError as exc:
-                skipped.append({"name": label, "reason": str(exc)})
+                skip_entry = {"name": str(label), **error_fields(exc, key="reason")}
+                if not clipped_name:
+                    skip_entry["name_code"] = "library.restore.fallbackName"
+                skipped.append(skip_entry)
+                if first_skip_reason is None:
+                    first_skip_reason = exc
                 continue
             except Exception as exc:  # noqa: BLE001
-                skipped.append(
-                    {"name": label, "reason": _msg("library.restore.importFailed", error=exc)}
-                )
+                reason_msg = _msg("library.restore.importFailed", error=exc)
+                skip_entry = {"name": str(label), **error_fields(reason_msg, key="reason")}
+                if not clipped_name:
+                    skip_entry["name_code"] = "library.restore.fallbackName"
+                skipped.append(skip_entry)
+                if first_skip_reason is None:
+                    first_skip_reason = reason_msg
                 continue
             imported.append(
                 self._theme_summary(
@@ -5561,8 +5651,8 @@ class ThemeStudioService(NekoPluginBase):
 
         if not imported:
             reason = (
-                skipped[0]["reason"]
-                if skipped
+                first_skip_reason
+                if first_skip_reason is not None
                 else _msg("library.restore.nothingInBundle")
             )
             return Err(SdkError(_msg("library.restore.allFailed", reason=reason)))
@@ -5728,7 +5818,14 @@ class ThemeStudioService(NekoPluginBase):
         )
 
     @staticmethod
-    def _share_card_png(name: str, vars_map: dict, dark_map: dict, materials: Any) -> bytes:
+    def _share_card_png(
+        name: str,
+        vars_map: dict,
+        dark_map: dict,
+        materials: Any,
+        *,
+        labels: dict[str, Any] | None = None,
+    ) -> bytes:
         """Render the share card PNG; the material badge shows only when materials are on."""
         # Imported lazily so Pillow is only loaded when a card is actually requested.
         from .share_card import render_share_card
@@ -5738,12 +5835,34 @@ class ThemeStudioService(NekoPluginBase):
             clean = _materials.normalize_materials(materials)[0]
             if clean.get("enabled"):
                 material = clean
+        label_map = labels if isinstance(labels, dict) else {}
+        preset_id = str(material.get("preset") or "")
+        quality_id = str(material.get("quality") or "")
+        preset_overrides = label_map.get("presets") if isinstance(label_map.get("presets"), dict) else {}
+        quality_overrides = label_map.get("qualities") if isinstance(label_map.get("qualities"), dict) else {}
+        preset_text = ""
+        if preset_id:
+            custom_preset = preset_overrides.get(preset_id)
+            preset_text = (
+                custom_preset.strip()
+                if isinstance(custom_preset, str) and custom_preset.strip()
+                else _materials.preset_label(preset_id)
+            )
+        quality_text = ""
+        if quality_id:
+            custom_quality = quality_overrides.get(quality_id)
+            quality_text = (
+                custom_quality.strip()
+                if isinstance(custom_quality, str) and custom_quality.strip()
+                else _materials.quality_label(quality_id)
+            )
         return render_share_card(
             name,
             vars_map,
             dark_map,
-            preset_label=_materials.preset_label(material["preset"]) if material.get("preset") else "",
-            quality_label=_materials.quality_label(material["quality"]) if material.get("quality") else "",
+            preset_label=preset_text,
+            quality_label=quality_text,
+            labels=label_map or None,
         )
 
     @plugin_entry(
@@ -5767,6 +5886,7 @@ class ThemeStudioService(NekoPluginBase):
         theme_id: Any = "",
         id: Any = "",
         name: str = "",
+        labels: Any = None,
         **_,
     ):
         # Same browser-download contract as export_to_file: bytes go back to the panel,
@@ -5794,7 +5914,13 @@ class ThemeStudioService(NekoPluginBase):
         try:
             from .share_card import CARD_H, CARD_W
 
-            payload = self._share_card_png(theme_name, vars_map, dark_map, materials_map)
+            payload = self._share_card_png(
+                theme_name,
+                vars_map,
+                dark_map,
+                materials_map,
+                labels=labels if isinstance(labels, dict) else None,
+            )
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(_msg("shareCard.renderFailed", error=exc)))
 

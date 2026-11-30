@@ -23,6 +23,7 @@ import functools
 import io
 import os
 import threading
+from collections.abc import Mapping
 from datetime import datetime
 from pathlib import Path
 from typing import Any, Iterable
@@ -30,7 +31,7 @@ from typing import Any, Iterable
 from PIL import Image, ImageColor, ImageDraw, ImageFont
 
 from .contrast import average_color, contrast
-from .i18n import msg
+from .messages import msg
 
 CARD_W = 1200
 CARD_H = 630
@@ -286,6 +287,24 @@ def _clip(text: str, limit: int = 22) -> str:
     return text if len(text) <= limit else text[: limit - 1] + "…"
 
 
+def _label(labels: Mapping[str, Any] | None, key: str, **params: Any) -> str:
+    raw = labels.get(key) if isinstance(labels, Mapping) else None
+    if isinstance(raw, str) and raw.strip():
+        text = raw.strip()
+        if not params:
+            return text
+        try:
+            rendered = text
+            for name, value in params.items():
+                rendered = rendered.replace("{{" + name + "}}", str(value)).replace(
+                    "{" + name + "}", str(value)
+                )
+            return rendered
+        except Exception:  # noqa: BLE001 - malformed caller template falls back safely
+            return text
+    return str(msg(f"shareCard.{key}", **params))
+
+
 def render_share_card(
     name: str,
     vars_map: dict[str, Any],
@@ -293,16 +312,25 @@ def render_share_card(
     *,
     quality_label: str = "",
     preset_label: str = "",
+    labels: Mapping[str, Any] | None = None,
 ) -> bytes:
     """Render the card as PNG bytes.
 
     Uses the light palette, falling back to the dark one when the theme only
     defines dark colours. Renders are serialised: the cached FreeType faces are
     shared between worker threads and FreeType faces are not thread-safe.
+    ``labels`` lets the frontend pass localized card strings (``title``,
+    ``base``, ``panel``, ``accent``, ``assistant``, ``user``, ``rim``,
+    ``noMaterial``, ``counts``); omitted keys use English defaults.
     """
     with _RENDER_LOCK:
         return _render(
-            name, vars_map, dark_map, quality_label=quality_label, preset_label=preset_label
+            name,
+            vars_map,
+            dark_map,
+            quality_label=quality_label,
+            preset_label=preset_label,
+            labels=labels,
         )
 
 
@@ -313,6 +341,7 @@ def _render(
     *,
     quality_label: str,
     preset_label: str,
+    labels: Mapping[str, Any] | None = None,
 ) -> bytes:
     dark_map = dark_map or {}
     base_vars = {k: v for k, v in (vars_map or {}).items() if v is not None}
@@ -366,7 +395,7 @@ def _render(
     card_ink = _ink(ai_text, card_fill)
     foot_ink = _ink(ai_text, bottom)
 
-    studio = msg("shareCard.title")
+    studio = _label(labels, "title")
     title = _clip(name or studio, 16)
     title_font = _fit_font(draw, title, 54, 30, 540)
     _draw_text(draw, (116, 152), title, title_font, card_ink)
@@ -382,12 +411,12 @@ def _render(
     draw.line([(116, 268), (676, 268)], fill=mix(blend(rim, card_fill), card_fill, 0.45), width=2)
 
     chips = [
-        (msg("shareCard.base"), chat_bg),
-        (msg("shareCard.panel"), panel_bg),
-        (msg("shareCard.accent"), accent),
-        (msg("shareCard.assistant"), blend(ai_bg, chat_bg)),
-        (msg("shareCard.user"), blend(user_bg, chat_bg)),
-        (msg("shareCard.rim"), blend(rim, chat_bg)),
+        (_label(labels, "base"), chat_bg),
+        (_label(labels, "panel"), panel_bg),
+        (_label(labels, "accent"), accent),
+        (_label(labels, "assistant"), blend(ai_bg, chat_bg)),
+        (_label(labels, "user"), blend(user_bg, chat_bg)),
+        (_label(labels, "rim"), blend(rim, chat_bg)),
     ]
     x = 116
     y = 300
@@ -417,7 +446,7 @@ def _render(
     img = Image.alpha_composite(img, rings)
     draw = ImageDraw.Draw(img)
 
-    pill_text = _clip(preset_label or msg("shareCard.noMaterial"), 18)
+    pill_text = _clip(preset_label or _label(labels, "noMaterial"), 18)
     pill_font = _font(21, pill_text)
     pill_w = _text_w(draw, pill_text, pill_font) + 48
     pill_x0 = cx - pill_w / 2
@@ -432,7 +461,9 @@ def _render(
     _draw_text(draw, (pill_x0 + 24, 489), pill_text, pill_font, (255, 255, 255, 255))
 
     stamp = datetime.now().strftime("%Y-%m-%d %H:%M")
-    footer = stamp + " · " + msg("shareCard.counts", light=len(vars_map or {}), dark=len(dark_map))
+    footer = stamp + " · " + _label(
+        labels, "counts", light=len(vars_map or {}), dark=len(dark_map)
+    )
     foot_font = _font(16, footer)
     _draw_text(draw, (74, 566), footer, foot_font, mix(foot_ink, bottom, 0.45))
     mark = "N.E.K.O"

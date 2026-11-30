@@ -392,6 +392,54 @@ def with_level_up(kind: str, payload: dict[str, Any], reached: dict[str, Any]) -
     return told
 
 
+def _truncate_ui_notice(
+    notice: dict[str, Any],
+    *,
+    summary_budget: int,
+    detail_budget: int,
+) -> dict[str, Any]:
+    """Bound every free-text field in a structured HUD ``ui_notice`` payload.
+
+    Mirrors ``text`` / ``error_message`` truncation in ``task_result_report`` so
+    a long task reply (``prefix_text``) or runtime traceback (``params.detail``)
+    cannot bypass HUD token budgets once the frontend renders ``ui_notice``.
+    """
+    from utils.tokenize import truncate_to_tokens
+
+    def _bound_param(name: str, value: Any) -> Any:
+        if isinstance(value, str):
+            limit = detail_budget if name == "detail" else summary_budget
+            return truncate_to_tokens(value, limit)
+        if isinstance(value, dict) and isinstance(value.get("parts"), list):
+            return _bound_part(value)
+        return value
+
+    def _bound_part(part: Any) -> Any:
+        if isinstance(part, str):
+            return truncate_to_tokens(part, summary_budget)
+        if not isinstance(part, dict):
+            return part
+        out = dict(part)
+        if isinstance(out.get("parts"), list):
+            out["parts"] = [_bound_part(item) for item in out["parts"]]
+        if isinstance(out.get("params"), dict):
+            out["params"] = {k: _bound_param(k, v) for k, v in out["params"].items()}
+        if isinstance(out.get("fallback"), str):
+            out["fallback"] = truncate_to_tokens(out["fallback"], summary_budget)
+        return out
+
+    bounded = dict(notice)
+    if isinstance(bounded.get("prefix_text"), str) and bounded["prefix_text"]:
+        bounded["prefix_text"] = truncate_to_tokens(bounded["prefix_text"], summary_budget)
+    if isinstance(bounded.get("parts"), list):
+        bounded["parts"] = [_bound_part(item) for item in bounded["parts"]]
+    if isinstance(bounded.get("params"), dict):
+        bounded["params"] = {k: _bound_param(k, v) for k, v in bounded["params"].items()}
+    if isinstance(bounded.get("fallback"), str):
+        bounded["fallback"] = truncate_to_tokens(bounded["fallback"], summary_budget)
+    return bounded
+
+
 class Reporter:
     """Stores reports in the outbox and nudges the sender."""
 
@@ -414,6 +462,7 @@ class Reporter:
         summary: str,
         status: str,
         shown: str | None = None,
+        ui_notice: dict[str, Any] | None = None,
         detail: str = "",
         error_message: str = "",
         source_kind: str = "",
@@ -430,6 +479,9 @@ class Reporter:
         Stores nothing. Returns None for a silent commission and for one
         started by another task agent, which are not reported to her.
         ``shown`` is what the HUD shows, when that is not ``summary``.
+        ``ui_notice``, when given, carries structured frontend i18n keys so the
+        HUD renders the notice in the active UI language while keeping ``text``
+        as fallback.
         ``visibility``, when given, says where it is shown as it is written
         (``[]``: nowhere); without it the main server shows it on the HUD.
         """
@@ -459,6 +511,12 @@ class Reporter:
             "expires_in_s": expires_in_s,
             "title": commission.title,
         }
+        if isinstance(ui_notice, dict) and ui_notice:
+            payload["ui_notice"] = _truncate_ui_notice(
+                ui_notice,
+                summary_budget=TASK_SUMMARY_MAX_TOKENS,
+                detail_budget=TASK_ERROR_MAX_TOKENS,
+            )
         if visibility is not None:
             payload["visibility"] = list(visibility)
         if media_artifacts:
@@ -477,6 +535,7 @@ class Reporter:
         summary: str,
         status: str,
         shown: str | None = None,
+        ui_notice: dict[str, Any] | None = None,
         detail: str = "",
         error_message: str = "",
         source_kind: str = "",
@@ -500,6 +559,7 @@ class Reporter:
             summary=summary,
             status=status,
             shown=shown,
+            ui_notice=ui_notice,
             detail=detail,
             error_message=error_message,
             source_kind=source_kind,
@@ -602,14 +662,23 @@ class Reporter:
         }
         return await self._add(commission, KIND_RECEIPT, payload)
 
-    async def note(self, lanlan_name: str, *, about: str, text: str, commission: Commission | None = None) -> int:
+    async def note(
+        self,
+        lanlan_name: str,
+        *,
+        about: str,
+        text: str,
+        commission: Commission | None = None,
+        ui_notice: dict[str, Any] | None = None,
+    ) -> int:
         """Show the user something of the host itself, as it is written: on the HUD, and to no model.
 
         For what is about how NekoPower is set (the context length a model
         is counted with, say), which the user is to know and no model has
         any use for: she is not told, so it is in nobody's context, costs
         no model call and no token, and is not worded anew. ``text`` is
-        written for the user to read as it stands.
+        the fallback string; ``ui_notice`` carries frontend i18n keys so the
+        HUD renders in the active UI language.
 
         Not tied to a commission in what is sent: it is about the host.
         Shown once, where a front end is connected then; what it says is
@@ -625,6 +694,14 @@ class Reporter:
             "delivery_mode": "silent",
             "visibility": ["hud"],
         }
+        if isinstance(ui_notice, dict) and ui_notice:
+            from config import TASK_ERROR_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+
+            payload["ui_notice"] = _truncate_ui_notice(
+                ui_notice,
+                summary_budget=TASK_SUMMARY_MAX_TOKENS,
+                detail_budget=TASK_ERROR_MAX_TOKENS,
+            )
         return await self._add(commission, KIND_RECEIPT, payload)
 
     async def turn_notice(

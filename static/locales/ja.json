@@ -1206,7 +1206,17 @@
         "exportSelectionCount": "{{selected}} / {{total}} 件選択中",
         "imageUnavailable": "画像を表示できません。",
         "openImage": "画像を開く",
-        "closeImage": "閉じる"
+        "closeImage": "閉じる",
+        "miniGameInviteOptionAccept": "やろう！",
+        "miniGameInviteOptionDecline": "今はパス",
+        "miniGameInviteOptionLater": "あとでね",
+        "theaterInviteOptionAccept": "行こう",
+        "theaterInviteOptionDecline": "今回はやめとく",
+        "theaterInviteOptionLater": "あとでね",
+        "watchTogetherInviteOptionAccept": "見よう！",
+        "watchTogetherInviteOptionDecline": "今はいいや",
+        "watchTogetherInviteOptionLater": "あとでね",
+        "cardPluginNotRunning": "プラグインが起動していません。先にプラグインを起動してから操作してください。"
     },
     "voiceControl": {
         "startVoice": "音声開始",
@@ -4789,7 +4799,9 @@
             "unsure": "届いたかどうかまだ分かりません。少ししてから確認してください。",
             "goneUnsure": "この質問は終わりました。今回の答えが受け取られたかどうかは分かりません。",
             "wideBlocked": "ここでは全部を表示できません。「常に許可」などは NekoPower の画面で選んでください",
-            "cwd": "ディレクトリ"
+            "cwd": "ディレクトリ",
+            "enableNekoPowerTitle": "にゃんパワーをオンにする",
+            "enableNekoPowerQuestion": "{{name}}がにゃんパワーをオンにして、パソコンで代わりに作業したいそうです。許可しますか？"
         },
         "taskHud": {
             "tasksTab": "タスク",
@@ -4826,6 +4838,39 @@
                 "inspector": "監督猫",
                 "planner": "軍師猫",
                 "general": "はたらき猫"
+            }
+        },
+        "hudNotice": {
+            "modelWindowReminder": "モデル「{{model}}」が受け取れるコンテキストは、これまで前提にしていた {{was}} token より小さいため、にゃんパワーは自動的に {{window}} token として扱うようにしました。今後、このモデルのコンテキスト長はご自身で設定する必要があります。この数値を変更する画面はまだありません。",
+            "taskFailed": {
+                "start": "使い魔が作業を始められませんでした。",
+                "run": "使い魔が途中でエラーになり止まりました。",
+                "model_key": "使い魔が使ったモデルの API キーがサービス側に拒否されました（入力ミス、期限切れ、またはこのモデルの利用権限がない可能性があります）。API 設定でこのモデルのキーを確認してください。",
+                "model_quota": "使い魔が使ったモデルのサービスの利用枠または残高が尽きました。チャージするか別の API に切り替えてから、もう一度お試しください。",
+                "error": "エラー：{{detail}}",
+                "again": "このメッセージはあとで自動的にもう一度試されます。やめたいときは「全部止めて」と言ってください。"
+            },
+            "treeLanded": {
+                "landed": "プロジェクトフォルダーに反映しました：{{files}}",
+                "more": " ほか {{more}} 件",
+                "branch": "ブランチ {{branch}}（{{commit}}）にコミットしました：{{files}}",
+                "pr": "ブランチ {{branch}} をプッシュして PR を作成しました（{{pr_url}}）：{{files}}",
+                "outside": "\nこのうちプロジェクトフォルダーの外（リポジトリ内の別の場所）：{{files}}",
+                "skipped": "\n反映していないファイル（大きすぎるか、それ自体がリポジトリ）：{{files}}。ここに残してあります：{{path}}",
+                "pendingKept": "{{detail}}。ワークツリーはそのまま残しています。"
+            },
+            "treeNotLanded": {
+                "conflict": "作業は終わりましたが、変更がプロジェクトフォルダーの今の内容とぶつかりました。使い魔が {{rounds}} 回マージを試みても解決できず、まだ反映されていません。",
+                "failed": "作業は終わりましたが、変更をプロジェクトフォルダーに書き戻せませんでした。",
+                "inspection": "作業は終わりましたが、監督猫の検収が {{rounds}} 回とも通らず、変更はまだ反映されていません。",
+                "ask": "作業は終わりました。変更はコピーに置いたまま、反映するかどうかの指示を待っています。",
+                "stopped": "作業は終わる前に止まりました。それまでの変更はコピーに残してあり、反映されていません。",
+                "restart": "NekoPower の再起動時に、この作業の変更はまだ反映されていませんでした。コピーに残してあります。",
+                "where": "変更の場所：{{path}}",
+                "files": "ぶつかったファイル：{{files}}",
+                "copies": "プロジェクトフォルダーの一部のファイルを元に戻せませんでした。元のファイルはここにあります：{{path}}",
+                "choices": "使い魔のカードで「もう一度試す」「破棄する」「自分で対応する」を選べます。",
+                "choices_ask": "使い魔のカードで「反映する」「破棄する」を選べます。"
             }
         }
     },
@@ -7947,6 +7992,12 @@
             "toastRefused": "お別れの挨拶中なので、このメッセージは送られませんでした",
             "recallAlready": "もうお別れの挨拶をしています",
             "composerPlaceholder": "お別れの挨拶中…"
+        },
+        "inviteError": {
+            "invite_expiring": "招待の有効期限がまもなく切れます。相手にもう一度招待してもらってください。",
+            "room_full": "ルームは満員です。",
+            "self_invite": "自分が送った招待は受けられません。",
+            "role_taken": "その枠はすでに埋まっています。"
         }
     },
     "visitFrame": {
@@ -9239,7 +9290,14 @@
                 "fallbackHint": "backdrop-filter に対応していない環境（古いエンジン / ハードウェアアクセラレーション無効）では自動的に単色の半透明に切り替わり、中途半端なすりガラスにはなりません。"
             },
             "preset": {
-                "customDesc": "カスタムプリセット · クリックで一式適用"
+                "customDesc": "カスタムプリセット · クリックで一式適用",
+                "clear": "クリアガラス",
+                "frosted": "すりガラス",
+                "liquid": "リキッドガラス (Apple)",
+                "smoke": "スモークガラス",
+                "soft": "ソフトガラス",
+                "prism": "プリズムガラス",
+                "custom": "カスタム"
             },
             "presetDesc": {
                 "clear": "透明なガラス、控えめな染色",
@@ -9307,6 +9365,303 @@
                 "button": "ボタン",
                 "dialogTitle": "ダイアログのタイトル",
                 "dialogBody": "ダイアログの内容には「ダイアログ」コンポーネントのマテリアルが適用されます。"
+            },
+            "param": {
+                "ambientAlpha": {
+                    "label": "環境反射の不透明度"
+                },
+                "ambientBlur": {
+                    "label": "環境反射のぼかし"
+                },
+                "ambientColor": {
+                    "label": "環境反射の色"
+                },
+                "ambientDirection": {
+                    "label": "環境反射の方向"
+                },
+                "ambientIntensity": {
+                    "label": "環境反射の強さ"
+                },
+                "ambientRange": {
+                    "label": "環境反射の範囲"
+                },
+                "animation": {
+                    "label": "アニメーション全体"
+                },
+                "blur": {
+                    "label": "ぼかし半径"
+                },
+                "blurLevel": {
+                    "label": "ぼかしレベル"
+                },
+                "borderAlpha": {
+                    "label": "枠線の不透明度"
+                },
+                "borderWidth": {
+                    "label": "枠線の太さ"
+                },
+                "brightness": {
+                    "label": "背景の明るさ"
+                },
+                "dispAlpha": {
+                    "label": "分散の不透明度"
+                },
+                "dispRange": {
+                    "label": "分散の範囲"
+                },
+                "dispShift": {
+                    "label": "分散の色ずれ"
+                },
+                "dispStrength": {
+                    "label": "分散の強さ"
+                },
+                "dispWidth": {
+                    "label": "分散エッジの幅"
+                },
+                "dyeAlpha": {
+                    "label": "色の不透明度"
+                },
+                "dyeGradient": {
+                    "label": "グラデーションの色付け強度"
+                },
+                "dyePrimary": {
+                    "label": "色付けのメインカラー"
+                },
+                "dyeSecondary": {
+                    "label": "色付けのサブカラー"
+                },
+                "dyeStrength": {
+                    "label": "色の濃さ"
+                },
+                "dyeWarmth": {
+                    "label": "寒色・暖色の傾き"
+                },
+                "dynamic": {
+                    "label": "ダイナミックライティング"
+                },
+                "dynamicIntensity": {
+                    "label": "ダイナミックライティングの強さ"
+                },
+                "dynamicRange": {
+                    "label": "ダイナミックライティングの範囲"
+                },
+                "dynamicReflect": {
+                    "label": "ダイナミック反射"
+                },
+                "dynamicSpeed": {
+                    "label": "ダイナミックライティングの速さ"
+                },
+                "easing": {
+                    "label": "イージングカーブ"
+                },
+                "edgeAlpha": {
+                    "label": "エッジライトの不透明度"
+                },
+                "edgeBottom": {
+                    "label": "下端の反射光"
+                },
+                "edgeColor": {
+                    "label": "エッジライトの色"
+                },
+                "edgeFade": {
+                    "label": "エッジのフェード"
+                },
+                "edgeIntensity": {
+                    "label": "エッジライトの強さ"
+                },
+                "edgeLeft": {
+                    "label": "左端の明るさ"
+                },
+                "edgeRight": {
+                    "label": "右端の明るさ"
+                },
+                "edgeTop": {
+                    "label": "上端ハイライト（鏡面の光線）"
+                },
+                "edgeWidth": {
+                    "label": "エッジライトの幅"
+                },
+                "enterDuration": {
+                    "label": "表示アニメーションの長さ"
+                },
+                "exitDuration": {
+                    "label": "非表示アニメーションの長さ"
+                },
+                "expandDuration": {
+                    "label": "展開・折りたたみの長さ"
+                },
+                "hover": {
+                    "label": "ホバー時のハイライト"
+                },
+                "hoverDuration": {
+                    "label": "ホバーアニメーションの長さ"
+                },
+                "innerAlpha": {
+                    "label": "内側ハイライトの不透明度"
+                },
+                "innerDouble": {
+                    "label": "二重の内側ハイライト"
+                },
+                "innerIntensity": {
+                    "label": "内側ハイライトの強さ"
+                },
+                "innerPos": {
+                    "label": "内側ハイライトの位置"
+                },
+                "innerRange": {
+                    "label": "内側ハイライトの範囲"
+                },
+                "innerShadow": {
+                    "label": "内側の影"
+                },
+                "innerShadowStrength": {
+                    "label": "内側の影の強さ"
+                },
+                "innerSoftness": {
+                    "label": "内側ハイライトの柔らかさ"
+                },
+                "liquid": {
+                    "label": "液体モーション"
+                },
+                "liquidAmp": {
+                    "label": "変形の振幅"
+                },
+                "liquidRange": {
+                    "label": "波の範囲"
+                },
+                "liquidSmooth": {
+                    "label": "滑らかさ"
+                },
+                "liquidSpeed": {
+                    "label": "変形の速さ"
+                },
+                "liquidStrength": {
+                    "label": "液体効果の強さ"
+                },
+                "mouseDelay": {
+                    "label": "マウス追従の遅延"
+                },
+                "mouseFollow": {
+                    "label": "マウス追従の強さ"
+                },
+                "noise": {
+                    "label": "ノイズテクスチャ"
+                },
+                "noiseAlpha": {
+                    "label": "ノイズの不透明度"
+                },
+                "noiseDensity": {
+                    "label": "ノイズの密度"
+                },
+                "noiseSize": {
+                    "label": "ノイズのサイズ"
+                },
+                "noiseStrength": {
+                    "label": "ノイズの強さ"
+                },
+                "opacity": {
+                    "label": "ガラスの不透明度（低いほど透明）"
+                },
+                "press": {
+                    "label": "クリック時の沈み込み"
+                },
+                "pressDuration": {
+                    "label": "クリックアニメーションの長さ"
+                },
+                "radius": {
+                    "label": "全体の角丸"
+                },
+                "radiusButton": {
+                    "label": "ボタンの角丸"
+                },
+                "radiusCard": {
+                    "label": "カードの角丸"
+                },
+                "radiusDialog": {
+                    "label": "ダイアログの角丸"
+                },
+                "radiusInput": {
+                    "label": "入力欄の角丸"
+                },
+                "reducedMotion": {
+                    "label": "動きを減らす"
+                },
+                "refractAlpha": {
+                    "label": "屈折の不透明度"
+                },
+                "refractBlur": {
+                    "label": "屈折のぼかし"
+                },
+                "refractEdge": {
+                    "label": "屈折エッジ"
+                },
+                "refractLocal": {
+                    "label": "局所屈折の強さ"
+                },
+                "refractRange": {
+                    "label": "屈折の範囲"
+                },
+                "refractStrength": {
+                    "label": "屈折の強さ"
+                },
+                "saturation": {
+                    "label": "背景の彩度"
+                },
+                "shadowBlur": {
+                    "label": "外側の影のぼかし"
+                },
+                "shadowDistance": {
+                    "label": "外側の影の距離"
+                },
+                "shadowSpread": {
+                    "label": "外側の影の広がり"
+                },
+                "shadowStrength": {
+                    "label": "外側の影の強さ"
+                },
+                "spotIntensity": {
+                    "label": "スポットライトの強さ"
+                },
+                "spotRadius": {
+                    "label": "スポットライトの半径"
+                },
+                "spotSpeed": {
+                    "label": "追従速度"
+                },
+                "spotlight": {
+                    "label": "マウススポットライト"
+                },
+                "tint": {
+                    "label": "ガラスの下地色"
+                },
+                "tintStrength": {
+                    "label": "背景の色付け強度"
+                }
+            },
+            "section": {
+                "animation": "アニメーションと操作",
+                "global": "基本マテリアル",
+                "lighting": "光と反射",
+                "refraction": "屈折と液体",
+                "surface": "表面の詳細"
+            },
+            "component": {
+                "bubble": "チャットの吹き出し",
+                "button": "ボタン",
+                "chat": "メインチャットパネル",
+                "dialog": "ダイアログ",
+                "input": "入力欄",
+                "menu": "ドロップダウンメニュー",
+                "plugin": "プラグインカード",
+                "settings": "設定パネル",
+                "sidebar": "メッセージエリア",
+                "topbar": "上部ツールバー"
+            },
+            "quality": {
+                "balanced": "バランス",
+                "high": "高品質",
+                "saver": "省電力",
+                "ultra": "最高"
             }
         },
         "page": {
@@ -9472,6 +9827,240 @@
                 "tagsPlaceholder": "カンマ区切りで最大 4 個（各 12 文字まで）",
                 "textAria": "パレット JSON",
                 "cancel": "キャンセル"
+            }
+        },
+        "shareCard": {
+            "title": "テーマスタジオ",
+            "base": "背景",
+            "panel": "パネル",
+            "accent": "アクセント",
+            "assistant": "アシスタント",
+            "user": "ユーザー",
+            "rim": "ガラスの縁",
+            "noMaterial": "質感なし",
+            "counts": "ライト {{light}} · ダーク {{dark}}"
+        },
+        "backend": {
+            "core": {
+                "operationFailed": "操作に失敗しました",
+                "operationFailedDetail": "操作に失敗しました：{{error}}",
+                "unknownEntry": "不明なテーマスタジオ操作です：{{entry_id}}",
+                "unknownError": "不明なエラー"
+            },
+            "library": {
+                "apply": {
+                    "emptyEntry": "テーマ項目 {{name}} には使える配色変数がありません（多くは旧バージョンで保存された空の項目です）。適用すると現在の配色が消えてしまうため、適用しませんでした。",
+                    "failed": "テーマを切り替えられませんでした：{{error}}",
+                    "missingBackground": "{{key}}: 参照している背景画像が存在しないため、ネイティブに戻しました"
+                },
+                "archive": {
+                    "duplicateName": "アーカイブに重複したファイル名があります：{{name}}",
+                    "illegalPath": "アーカイブに不正なパスが含まれています：{{name}}",
+                    "jsonNotObject": "アーカイブ内の JSON はオブジェクトである必要があります。",
+                    "jsonParseFailed": "アーカイブ内の JSON を解析できません：{{error}}",
+                    "noThemeJson": "アーカイブに theme.json がありません（テーマ共有パッケージには JSON パレットが 1 つ必要です）。",
+                    "notZip": "共有パッケージは有効な zip アーカイブではありません。",
+                    "tooLarge": "共有パッケージが大きすぎます（{{size}} バイト、上限 {{limit}} バイト）。",
+                    "tooManyEntries": "アーカイブの項目が多すぎます（{{count}} 件、上限 {{limit}}）。",
+                    "uncompressedTooLarge": "アーカイブの展開後のサイズが大きすぎます（{{total}} バイト、上限 {{limit}}）。"
+                },
+                "background": {
+                    "dataTooLarge": "画像が大きすぎます（base64 が上限を超えています）。",
+                    "emptyData": "画像の内容が空です。",
+                    "invalidBase64": "画像の内容が正しい base64 ではありません。",
+                    "saveFailed": "背景画像を保存できませんでした：{{error}}"
+                },
+                "backup": {
+                    "empty": "テーマライブラリにはまだ自作のテーマがないため、バックアップするものがありません。",
+                    "entryInvalidJson": "{{name}} は正しい JSON ではありません：{{error}}",
+                    "entryNotObject": "{{name}} の内容はテーマオブジェクトではありません",
+                    "failed": "テーマライブラリをバックアップできませんでした：{{error}}",
+                    "noThemes": "バックアップパッケージにテーマが含まれていません（themes/*.json が必要です）。",
+                    "notZip": "バックアップパッケージは有効な zip ファイルではありません。",
+                    "tooLarge": "バックアップパッケージが大きすぎます（{{size}} バイト、上限 {{limit}} バイト）。",
+                    "tooManyEntries": "バックアップパッケージの項目が多すぎます（{{count}} 件、上限 {{limit}} 件）。",
+                    "uncompressedTooLarge": "バックアップパッケージの展開後のサイズが大きすぎます（{{total}} バイト、上限 {{limit}} バイト）。"
+                },
+                "delete": {
+                    "builtin": "内蔵テーマは削除できません（アプリに同梱されています）。変更した版を残したい場合は、「適用」してから「ライブラリに保存」で別に保存してください。",
+                    "failed": "ライブラリのテーマを削除できませんでした：{{error}}",
+                    "invalidId": "ライブラリ項目の id が不正なため、削除を拒否しました：{{theme_id}}",
+                    "outsideDir": "項目のパスがテーマライブラリのフォルダ外にあるため、削除を拒否しました。"
+                },
+                "deleteMany": {
+                    "invalid": "削除するテーマを少なくとも 1 つ選んでください。",
+                    "tooMany": "一度に削除できるテーマは最大 {{limit}} 個です。"
+                },
+                "entry": {
+                    "badFormat": "テーマライブラリの項目の形式が正しくありません。",
+                    "corrupted": "テーマライブラリの項目が破損しています：{{error}}",
+                    "invalidId": "テーマライブラリの項目 id が不正です。",
+                    "notFound": "テーマライブラリにこのテーマはありません：{{theme_id}}",
+                    "readFailed": "テーマライブラリの項目を読み込めませんでした：{{error}}"
+                },
+                "export": {
+                    "failed": "テーマ共有パッケージをエクスポートできませんでした：{{error}}",
+                    "tooLarge": "{{what}}は {{size}} MB で、復元の上限 {{limit}} MB を超えているため、インポート時に拒否されます。背景画像はそのまま同梱されます。「変数編集 → チャット背景画像」で何枚か外してからエクスポートするか、配色だけをエクスポート（JSON をエクスポート）してください。",
+                    "whatLibraryBackup": "このテーマライブラリのバックアップ",
+                    "whatShareBundle": "この共有パッケージ"
+                },
+                "exportFile": {
+                    "packFailed": "テーマをパッケージ化できませんでした：{{error}}",
+                    "paramNotString": "エクスポートのパラメータ {{param}} は文字列である必要があります（受け取った型：{{type}}）。",
+                    "readFailed": "テーマを読み込めませんでした：{{error}}",
+                    "unsupportedKind": "サポートされていないエクスポート形式です：{{kind}}（zip / json / library のいずれかのみ）。"
+                },
+                "full": "テーマライブラリがいっぱいです（上限 {{limit}} 件）。いくつか削除してから保存してください。",
+                "import": {
+                    "dataTooLarge": "共有パッケージが大きすぎます（base64 が上限を超えています）。",
+                    "emptyData": "共有パッケージの内容が空です。",
+                    "failed": "テーマ共有パッケージをインポートできませんでした：{{error}}",
+                    "invalidBase64": "共有パッケージの内容が正しい base64 ではありません。",
+                    "missingBackground": "{{key}}: 参照している背景画像がこの端末にないため、ネイティブに戻しました",
+                    "noUsableVars": "共有パッケージに使えるパレット変数がありません（Theme Studio の共有パッケージではない可能性があります）。"
+                },
+                "list": {
+                    "failed": "テーマライブラリを一覧表示できませんでした：{{error}}"
+                },
+                "restore": {
+                    "allFailed": "バックアップパッケージのテーマを 1 つもインポートできませんでした：{{reason}}",
+                    "dataTooLarge": "バックアップパッケージが大きすぎます（base64 が上限を超えています）。",
+                    "emptyData": "バックアップパッケージの内容が空です。",
+                    "fallbackName": "テーマ",
+                    "importFailed": "インポートに失敗しました：{{error}}",
+                    "invalidBase64": "バックアップパッケージの内容が正しい base64 ではありません。",
+                    "noUsableVars": "このテーマには使えるパレット変数がありません。",
+                    "nothingInBundle": "パッケージにインポートできるテーマがありません",
+                    "parseFailed": "バックアップパッケージを解析できませんでした：{{error}}",
+                    "unknownEntry": "不明な項目"
+                },
+                "save": {
+                    "failed": "テーマライブラリに保存できませんでした：{{error}}",
+                    "noUsableVars": "現在のテーマには使える配色変数がありません（デフォルトに戻した直後かもしれません）。いくつか色を調整してからライブラリに保存してください。"
+                },
+                "schedule": {
+                    "notSaved": "スケジュールは保存されませんでした：{{errors}}",
+                    "readFailed": "テーマ自動切り替えのスケジュールを読み込めませんでした：{{error}}",
+                    "saveFailed": "テーマ自動切り替えのスケジュールを保存できませんでした：{{error}}"
+                },
+                "trash": {
+                    "exists": "同じ ID のテーマがすでにあります。",
+                    "failed": "テーマのごみ箱を更新できませんでした：{{error}}",
+                    "missing": "削除済みのテーマがごみ箱にありません。",
+                    "outsideDir": "テーマライブラリまたはごみ箱のフォルダがリンクのため、復元を拒否しました。"
+                },
+                "updateMeta": {
+                    "builtin": "内蔵テーマは名前やメモを変更できません（アプリに同梱されています）。「適用」+「ライブラリに保存」でコピーを作り、そちらを編集してください。",
+                    "emptyName": "テーマ名を空にすることはできません。",
+                    "failed": "テーマ情報を変更できませんでした：{{error}}",
+                    "invalidId": "ライブラリ項目の id が不正なため、変更を拒否しました：{{theme_id}}",
+                    "invalidTags": "タグの形式が正しくありません。文字列のリスト（またはカンマ区切りの文字列）を指定し、各タグは文字列にしてください。",
+                    "nothingToChange": "変更する内容がありません（name / note / tags のいずれも指定されていません）。",
+                    "outsideDir": "項目のパスがテーマライブラリのフォルダ外にあるため、変更を拒否しました。"
+                }
+            },
+            "shareCard": {
+                "renderFailed": "プレビュー画像を生成できませんでした：{{error}}"
+            },
+            "theme": {
+                "apply": {
+                    "enabledNotBool": "enabled: 真偽値として解釈できません {{value}}",
+                    "materialsNotObject": "materials: オブジェクトである必要があります（受け取った型：{{type}}）",
+                    "nameNotString": "name: 文字列である必要があります（受け取った型：{{type}}）",
+                    "nothingWritten": "変更は何も書き込まれませんでした：{{errors}}",
+                    "writeFailed": "テーマの書き込みに失敗しました：{{error}}"
+                },
+                "dayKind": {
+                    "weekday": "平日",
+                    "weekend": "週末"
+                },
+                "errorSeparator": "；",
+                "export": {
+                    "failed": "テーマのエクスポートに失敗しました：{{error}}"
+                },
+                "file": {
+                    "empty": "テーマファイルが空です。",
+                    "invalidJson": "テーマファイルが正しい JSON ではありません：{{error}}",
+                    "missingVars": "テーマファイルに vars / dark_vars フィールドがありません。",
+                    "notObject": "テーマファイルは JSON オブジェクトである必要があります。",
+                    "notUtf8": "テーマファイルが UTF-8 テキストではありません。ファイルを間違えている可能性があります。",
+                    "tooLong": "テーマファイルが長すぎます（{{length}} 文字、上限 {{limit}}）。"
+                },
+                "getTheme": {
+                    "failed": "テーマの読み込みに失敗しました：{{error}}"
+                },
+                "image": {
+                    "empty": "画像の内容が空です。",
+                    "saveFailed": "画像の保存に失敗しました：{{error}}",
+                    "tooLarge": "画像が大きすぎます（{{size}} バイト、上限 {{limit}} バイト）。",
+                    "unsupportedFormat": "対応していない画像形式です（png / jpg / webp / gif のみ対応）。"
+                },
+                "import": {
+                    "backgroundMissing": "{{key}}: 参照している背景画像が存在しないため、標準に戻しました",
+                    "empty": "インポート内容が空です。",
+                    "failed": "テーマのインポートに失敗しました：{{error}}",
+                    "invalidJson": "インポート内容が正しい JSON ではありません：{{error}}",
+                    "missingVars": "インポート内容に vars / dark_vars フィールドがありません。",
+                    "noUsableVars": "インポート内容に使用できる変数がありません（変数名も値も認識できません）。インポートを中止しました。現在のパレットは変更されていません。",
+                    "notObject": "インポート内容は JSON オブジェクトである必要があります。",
+                    "notString": "インポート内容は文字列である必要があります（受け取った型：{{type}}）。",
+                    "tooLong": "インポート内容が長すぎます（{{length}} 文字、上限 {{limit}}）。"
+                },
+                "listSeparator": "、",
+                "loaderReport": {
+                    "notObject": "report はオブジェクトである必要があります。",
+                    "writeFailed": "診断記録の書き込みに失敗しました：{{error}}"
+                },
+                "materialSpec": {
+                    "readFailed": "マテリアルのパラメータ表の読み込みに失敗しました：{{error}}"
+                },
+                "palette": {
+                    "badValue": "{{label}}: {{var}} の値が不正なため拒否しました {{value}}",
+                    "badVarName": "{{label}}: 不正な変数名のため拒否しました {{var}}",
+                    "notObject": "{{label}}: オブジェクトである必要があります",
+                    "unknownVar": "{{label}}: 未知の変数名のため拒否しました {{var}}（スペルミス？README の変数一覧を参照）",
+                    "valueNotString": "{{label}}: {{var}} の値は文字列である必要があります"
+                },
+                "permissionHint": "テーマの書き込みに失敗しました：{{error}}。テーマスタジオのデータディレクトリ（{{data_dir}}）の書き込み権限と、他のプロセスによるロックを確認してください。",
+                "preset": {
+                    "copySuffix": "コピー",
+                    "deleteFailed": "カスタムプリセットの削除に失敗しました：{{error}}",
+                    "limitReached": "カスタムプリセットの上限（最大 {{limit}} 件）に達しています。既存のプリセットを削除してから保存してください。",
+                    "nameEmpty": "name は空にできません。",
+                    "nameReserved": "「{{name}}」は組み込みプリセットの名前です。別のプリセット名を指定してください。",
+                    "nameTaken": "「{{name}}」という名前のカスタムプリセットはすでにあります。",
+                    "nameTooLong": "プリセット名は 40 文字までです（現在 {{length}} 文字）。",
+                    "notFound": "「{{name}}」という名前のカスタムプリセットはありません。",
+                    "saveFailed": "カスタムプリセットの保存に失敗しました：{{error}}"
+                },
+                "previewMaterials": {
+                    "failed": "マテリアル変数のコンパイルに失敗しました：{{error}}"
+                },
+                "reset": {
+                    "failed": "デフォルトテーマへの復元に失敗しました：{{error}}",
+                    "themeJsonUnreadable": "theme.json を一時的に読み込めません（使用中か権限がない可能性があります）。保存済みのマテリアルプリセットを失わないよう、今回は初期化していません。しばらくしてから再試行してください。"
+                },
+                "schedule": {
+                    "enabledNotBool": "enabled が認識できる真偽値ではありません：{{value}}",
+                    "fieldNotObject": "{{field}} はオブジェクトである必要があります",
+                    "notObject": "スケジュールデータは JSON オブジェクトである必要があります",
+                    "readFailed": "スケジュールの読み込みに失敗しました：{{error}}",
+                    "unknownZones": "{{day}}の不明な時間帯：{{zones}}",
+                    "zoneBadId": "{{day}}の時間帯「{{zone}}」のテーマ id が不正です：{{value}}",
+                    "zoneMissingTheme": "{{day}}の時間帯「{{zone}}」が存在しないテーマを参照しています：{{theme_id}}",
+                    "zoneNotString": "{{day}}の時間帯「{{zone}}」の値は文字列のテーマ id である必要があります"
+                },
+                "shareJson": {
+                    "failed": "テーマ JSON の生成に失敗しました：{{error}}",
+                    "noShareableVars": "このテーマには共有できるパレット変数がありません。"
+                },
+                "status": {
+                    "readFailed": "動作状況の読み込みに失敗しました：{{error}}"
+                },
+                "themeJson": {
+                    "parseFailed": "theme.json の解析に失敗しました：{{error}}",
+                    "readFailed": "theme.json の読み込みに失敗しました：{{error}}"
+                }
             }
         }
     }

@@ -4215,8 +4215,7 @@ class TaskAgentManager(
         they set the model's context length themselves. Said to her, with
         her next turn (``Reporter.note``): no model is called for it.
         """
-        from config.prompts.prompts_nekopower_brain import MODEL_WINDOW_REMINDER_TEXT
-        from nekopower.host.task_brain import _texts
+        from config.prompts.prompts_nekopower_brain import MODEL_WINDOW_REMINDER_FALLBACK_EN
 
         window = await self._model_capabilities.claim_window_reminder(base_url, model)
         if window is None:
@@ -4225,10 +4224,26 @@ class TaskAgentManager(
             commission = await self._ledger.get(session.commission_id)
             if commission is None:
                 raise LookupError("the commission that learned it is gone")
-            text = _texts(MODEL_WINDOW_REMINDER_TEXT, commission.lang or "en").format(
-                model=str(model or ""), was=was, window=window
+            model_name = str(model or "")
+            text = MODEL_WINDOW_REMINDER_FALLBACK_EN.format(
+                model=model_name, was=was, window=window
             )
-            await self._reporter.note(commission.lanlan_name, about="context_window", text=text, commission=commission)
+            ui_notice = {
+                "parts": [
+                    {
+                        "key": "agent.hudNotice.modelWindowReminder",
+                        "params": {"model": model_name, "was": was, "window": window},
+                        "fallback": text,
+                    }
+                ]
+            }
+            await self._reporter.note(
+                commission.lanlan_name,
+                about="context_window",
+                text=text,
+                ui_notice=ui_notice,
+                commission=commission,
+            )
         except asyncio.CancelledError:
             # Shutting down: not told, so not on record as told.
             self._model_capabilities.unclaim_window_reminder(base_url, model)
@@ -4929,8 +4944,9 @@ class TaskAgentManager(
         user's to fix then, and the error is told as it came. She is told that,
         in English, as the host tells a model what happened
         (``TASK_AGENT_FAILED_NOTICE``), with ``detail``, the error as it
-        came, when there is one; the HUD shows it in her dialogue's language
-        (``TASK_AGENT_FAILED_TEXTS``). Where a commission filed for another
+        came, when there is one; the HUD renders the localized notice via
+        ``ui_notice`` (``agent.hudNotice.taskFailed.*``), with English fallback
+        ``TASK_AGENT_FAILED_FALLBACK_EN``. Where a commission filed for another
         session's note could not start and never took the note, both say
         besides that the note is tried again by itself and how that is
         stopped (``TASK_AGENT_FAILED_NOTE_AGAIN``). Running out of quota is nothing she
@@ -4940,7 +4956,6 @@ class TaskAgentManager(
         reason on record: that is not for the user.
         """
         from config.prompts import prompts_nekopower_brain as texts
-        from nekopower.host.task_brain import _texts
         from nekopower.runtime.model import model_failure_kind
 
         # (Before the ledger is read: everything may be stopped while that is awaited, and a
@@ -4971,7 +4986,7 @@ class TaskAgentManager(
                     logger.warning("reading whether a commission filed for a note took it failed", exc_info=True)
         if said in ("start", "run") and detail and not free:
             said = model_failure_kind(detail) or said
-        told, shown = reason, None
+        told, shown, ui_notice = reason, None, None
         if commission is not None and commission.parent_id is None:
             error = texts.TASK_AGENT_FAILED_ERROR.format(detail=detail) if detail else ""
             told = (
@@ -4980,14 +4995,37 @@ class TaskAgentManager(
                 + error
             )
             if said not in _QUIET_FAILURES:
-                words = _texts(texts.TASK_AGENT_FAILED_TEXTS, commission.lang or "en")
-                shown = words[said] + (words["again"] if again else "") + (words["error"].format(detail=detail) if detail else "")
+                from config import TASK_ERROR_MAX_TOKENS
+                from utils.tokenize import truncate_to_tokens
+
+                words = texts.TASK_AGENT_FAILED_FALLBACK_EN
+                hud_detail = truncate_to_tokens(detail, TASK_ERROR_MAX_TOKENS) if detail else ""
+                shown = (
+                    words[said]
+                    + (words["again"] if again else "")
+                    + (words["error"].format(detail=hud_detail) if hud_detail else "")
+                )
+                parts: list[dict[str, Any]] = [
+                    {"key": f"agent.hudNotice.taskFailed.{said}", "fallback": words[said]}
+                ]
+                if again:
+                    parts.append({"key": "agent.hudNotice.taskFailed.again", "fallback": words["again"]})
+                if hud_detail:
+                    parts.append(
+                        {
+                            "key": "agent.hudNotice.taskFailed.error",
+                            "params": {"detail": hud_detail},
+                            "fallback": words["error"].format(detail=hud_detail),
+                        }
+                    )
+                ui_notice = {"parts": parts}
         await self._end(
             commission_id,
             "failed",
             reason=reason,
             text=told,
             shown=shown,
+            ui_notice=ui_notice,
             quiet=said in _QUIET_FAILURES,
             result_summary=self._summary(told),
         )
@@ -5177,6 +5215,7 @@ class TaskAgentManager(
         reason: str,
         text: str,
         shown: str | None = None,
+        ui_notice: dict[str, Any] | None = None,
         quiet: bool = False,
         suggested_delivery: Any = None,
         report_artifacts: Sequence[str] = (),
@@ -5260,6 +5299,7 @@ class TaskAgentManager(
                 success=target == "done",
                 summary=text,
                 shown=shown,
+                ui_notice=ui_notice,
                 detail=text,
                 error_message=text if target == "failed" else "",
                 status=_STATUS_TO_REPORT.get(target, target),

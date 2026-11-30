@@ -1,3 +1,4 @@
+import { getLocale } from '@/i18n'
 import { del, get, put } from './index'
 
 /** Risk tiers, most dangerous first (plugin/sdk/shared/permissions/catalog.py). */
@@ -200,12 +201,16 @@ export interface PrivacyGroupDetail {
 
 const base = (id: string) => `/plugin-permissions/plugins/${encodeURIComponent(id)}`
 const quiet = { suppressErrorMessage: true }
+/** Panel data (the panel and the decide / clear replies) carries declared
+ * reasons: the server resolves a per-language reason for the current UI
+ * language. Read per request, so a language switch applies to the next load. */
+const localized = () => ({ ...quiet, params: { locale: getLocale() } })
 
 export function getPermissionCatalog() {
   return get<PermissionCatalog>('/plugin-permissions/catalog', quiet)
 }
 export function getPermissionPanel(id: string) {
-  return get<PermissionPanel>(`${base(id)}/panel`, quiet)
+  return get<PermissionPanel>(`${base(id)}/panel`, localized())
 }
 /** Only the history coverage and loss time are used: one item is enough. */
 export function getPermissionAuditHistory(id: string) {
@@ -229,9 +234,9 @@ export function decidePermission(
   return put<PermissionPanel>(
     `${base(id)}/permissions/${encodeURIComponent(permission)}`,
     { state, condition },
-    quiet,
+    localized(),
   )
 }
 export function clearPermission(id: string, permission: string) {
-  return del<PermissionPanel>(`${base(id)}/permissions/${encodeURIComponent(permission)}`, quiet)
+  return del<PermissionPanel>(`${base(id)}/permissions/${encodeURIComponent(permission)}`, localized())
 }

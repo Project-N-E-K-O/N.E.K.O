@@ -62,7 +62,7 @@
             >
               <span class="privacy-row__name">
                 <strong>{{ groupName(group.group) }}</strong>
-                <span v-if="group.partial_block" class="perm-tag perm-tag--tier" data-test="partial-block">
+                <span v-if="group.partial_block" class="perm-tag" data-test="partial-block">
                   {{ t('pluginConsent.tab.partialBlock') }}
                 </span>
               </span>
@@ -89,7 +89,7 @@
       <header class="privacy-head privacy-head--detail">
         <h2>{{ groupName(selected) }}</h2>
         <span v-if="selectedTier" class="perm-tag perm-tag--tier" data-test="detail-tier">{{ t(`pluginConsent.tab.tiers.${selectedTier}`) }}</span>
-        <span v-if="selectedPartial" class="perm-tag perm-tag--tier" data-test="detail-partial-block">
+        <span v-if="selectedPartial" class="perm-tag" data-test="detail-partial-block">
           {{ t('pluginConsent.tab.partialBlock') }}
         </span>
       </header>
@@ -103,9 +103,6 @@
         <el-button size="small" @click="loadDetail(selected)">{{ t('pluginConsent.tab.retry') }}</el-button>
       </div>
       <template v-else>
-        <p v-if="lines.some((line) => line.condition)" class="privacy-hint" data-test="condition-note">
-          {{ t('pluginConsent.tab.condition.label') }}{{ t('pluginConsent.tab.condition.selfReported') }}
-        </p>
         <p v-if="!lines.length" class="privacy-empty" data-test="detail-empty">{{ t('pluginConsent.privacy.detail.empty') }}</p>
         <div v-for="line in lines" :key="line.key" class="privacy-plugin" :data-test="`plugin-${line.pluginId}-${line.permission}`">
           <div class="privacy-plugin__name">
@@ -121,8 +118,9 @@
             <span v-if="!line.installed" class="perm-tag" data-test="uninstalled">{{ t('pluginConsent.privacy.detail.uninstalled') }}</span>
             <span v-if="line.state === 'undecided'" class="perm-tag" data-test="undecided">{{ t('pluginConsent.tab.undecided') }}</span>
             <span v-if="line.noPermission" data-test="no-permission">{{ t('pluginConsent.privacy.detail.noPermission') }}</span>
-            <span v-if="usageText(line)" :class="{ 'privacy-would-block': line.usage?.kind === 'last' && line.usage.blocked }" data-test="usage">
-              {{ usageText(line) }}
+            <span v-if="usageText(line)" data-test="usage">{{ usageText(line) }}</span>
+            <span v-if="line.usage?.kind === 'last' && line.usage.blocked" class="perm-tag" data-test="usage-would-block">
+              {{ t('pluginConsent.tab.wouldBlock') }}
             </span>
             <span v-if="line.suggestOff" class="perm-tag privacy-suggest" data-test="suggest-off">{{ t('pluginConsent.privacy.detail.suggestOff') }}</span>
             <span v-if="enforcementTag({ enforced: line.enforced, usage_tracked: line.usageTracked })" class="perm-tag" data-test="enforcement">
@@ -152,14 +150,17 @@
           </div>
           <p v-if="!recent.length" class="privacy-empty" data-test="recent-empty">{{ recentEmptyText }}</p>
           <div
-            v-for="(use, index) in recent"
-            :key="`${use.at}-${use.plugin_id}-${use.permission}-${index}`"
+            v-for="run in recent"
+            :key="run.key"
             class="privacy-use"
-            :class="{ 'privacy-would-block': wouldBlock(use) }"
+            :data-count="run.count"
             data-test="recent-use"
           >
-            <span class="privacy-use__time">{{ formatUseTime(use.at, t) }}</span>
-            <span class="privacy-use__text">{{ useText(use) }}</span>
+            <span class="privacy-use__time" data-test="recent-time">{{ formatRunTime(run, t) }}</span>
+            <span class="privacy-use__text">
+              {{ useText(run) }}
+              <span v-if="run.wouldBlock" class="perm-tag" data-test="recent-would-block">{{ t('pluginConsent.tab.wouldBlock') }}</span>
+            </span>
           </div>
           <p class="privacy-footer">{{ t('pluginConsent.privacy.recent.footer') }}</p>
         </div>
@@ -184,7 +185,6 @@ import {
   type PermissionCatalog,
   type PrivacyGroupDetail,
   type PrivacyOverview,
-  type PrivacyUse,
   type RiskTier,
 } from '@/api/pluginPermissions'
 import { usePluginStore } from '@/stores/plugin'
@@ -200,6 +200,8 @@ import {
 import {
   ORIGIN_KINDS,
   PERSONAL_GROUPS,
+  formatRunTime,
+  mergeUses,
   overviewSections,
   pendingParts,
   pluginLines,
@@ -209,10 +211,10 @@ import {
   switchRequest,
   validGroupDetail,
   validOverview,
-  wouldBlock,
   type OverviewGroup,
   type OverviewSection,
   type PluginLine,
+  type UseRun,
 } from '@/utils/privacyPage'
 
 const { t } = useI18n()
@@ -241,7 +243,8 @@ const names = computed(() => pluginNames(detail.value))
 const multiPermission = computed(
   () => groupPermissions(selected.value).length > 1 || new Set(lines.value.map((line) => line.permission)).size > 1,
 )
-const recent = computed(() => (detail.value ? recentUses(detail.value, onlyWouldBlock.value) : []))
+// Filtered first, then merged: what the filter leaves is merged the same way.
+const recent = computed(() => (detail.value ? mergeUses(recentUses(detail.value, onlyWouldBlock.value)) : []))
 const recentEmptyText = computed(() => {
   if (onlyWouldBlock.value && detail.value?.recent.length) return t('pluginConsent.privacy.recent.emptyFiltered')
   const since = detail.value?.history.since
@@ -347,7 +350,6 @@ function usageText(line: PluginLine) {
   const usage = line.usage
   if (usage?.kind === 'last') {
     parts.push(t('pluginConsent.tab.lastUse', { time: formatUseTime(usage.at, t) }))
-    if (usage.blocked) parts.push(t('pluginConsent.tab.wouldBlock'))
   } else if (usage?.kind === 'unused30d') {
     parts.push(t('pluginConsent.tab.unused30d'))
   } else if (usage?.kind === 'unusedSince') {
@@ -359,11 +361,11 @@ function usageText(line: PluginLine) {
   }
   return parts.join(' · ')
 }
-function useText(use: PrivacyUse) {
-  const parts = [t('pluginConsent.privacy.recent.use', { plugin: nameOf(use.plugin_id), permission: label(use.permission) })]
-  if (use.target) parts.push(use.target)
-  if (use.origin_kind && ORIGIN_KINDS.has(use.origin_kind)) parts.push(t(`pluginConsent.privacy.recent.origin.${use.origin_kind}`))
-  if (wouldBlock(use)) parts.push(t('pluginConsent.tab.wouldBlock'))
+function useText(run: UseRun) {
+  const parts = [t('pluginConsent.privacy.recent.use', { plugin: nameOf(run.pluginId), permission: label(run.permission) })]
+  if (run.target) parts.push(run.target)
+  if (run.originKind && ORIGIN_KINDS.has(run.originKind)) parts.push(t(`pluginConsent.privacy.recent.origin.${run.originKind}`))
+  if (run.count > 1) parts.push(t('pluginConsent.privacy.recent.times', { n: run.count }))
   return parts.join(' · ')
 }
 
@@ -440,7 +442,7 @@ onMounted(() => {
 .privacy-overview > .privacy-head {
   margin: 0;
   padding: 0 24px 10px;
-  border-bottom: 2px solid var(--perm-high);
+  border-bottom: 1px solid var(--perm-line);
 }
 .privacy-head h1,
 .privacy-head h2 {
@@ -448,8 +450,7 @@ onMounted(() => {
   font-size: 22px;
   font-weight: 700;
 }
-.privacy-subtitle,
-.privacy-hint {
+.privacy-subtitle {
   margin-top: 0;
   margin-bottom: 0;
   color: var(--el-text-color-secondary);
@@ -523,7 +524,7 @@ onMounted(() => {
   border: 0;
   border-top: 1px solid var(--perm-line);
   border-left: 3px solid var(--perm-tier-color);
-  background: var(--perm-tier-bg);
+  background: none;
   color: var(--el-text-color-primary);
   font: inherit;
   text-align: left;
@@ -612,7 +613,7 @@ onMounted(() => {
 }
 .privacy-use {
   display: grid;
-  grid-template-columns: 110px minmax(0, 1fr);
+  grid-template-columns: 150px minmax(0, 1fr);
   gap: 12px;
   padding: 10px 24px;
   border-bottom: 1px dashed var(--perm-line);
@@ -621,9 +622,8 @@ onMounted(() => {
 .privacy-use__time {
   color: var(--el-text-color-secondary);
 }
-.privacy-would-block,
-.privacy-would-block .privacy-use__time {
-  color: var(--perm-high);
+.privacy-use__text .perm-tag {
+  margin-left: 6px;
 }
 .privacy-footer {
   margin: 24px 24px 0;

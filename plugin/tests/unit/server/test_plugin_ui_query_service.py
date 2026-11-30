@@ -15,8 +15,7 @@ from plugin.server.application.plugins import ui_query_service as ui_query_modul
 from plugin.server.application.plugins.ui_query_service import (
     _build_plugin_list_actions_from_meta,
     _get_static_ui_config_from_meta,
-    _hosted_plugin_not_running_message,
-    _PLUGIN_NOT_RUNNING_MESSAGES,
+    _PLUGIN_NOT_RUNNING_MESSAGE_EN,
     PluginUiQueryService,
 )
 
@@ -1247,34 +1246,24 @@ def test_call_surface_action_localizes_plugin_not_running(tmp_path) -> None:
 
     assert exc_info.value.code == "PLUGIN_NOT_RUNNING"
     assert exc_info.value.status_code == 409
-    assert exc_info.value.message == "插件未运行。请先启动该插件，再执行这个操作。"
+    assert exc_info.value.message == _PLUGIN_NOT_RUNNING_MESSAGE_EN
+    assert exc_info.value.details.get("message_key") == "plugins.hostedUi.pluginNotRunning"
 
 
-@pytest.mark.parametrize(
-    ("locale", "expected_key"),
-    [
-        ("zh-CN", "zh-CN"),
-        ("zh-Hans", "zh-CN"),
-        ("zh", "zh-CN"),
-        ("zh-TW", "zh-TW"),
-        ("zh-HK", "zh-TW"),
-        ("zh-MO", "zh-TW"),
-        ("zh-Hant", "zh-TW"),
-        ("zh-Hant-TW", "zh-TW"),
-        ("zh_Hant", "zh-TW"),
-        ("ja-JP", "ja"),
-        ("ko", "ko"),
-        ("es-ES", "es"),
-        ("pt-BR", "pt"),
-        ("ru", "ru"),
-        ("en-US", "en"),
-        ("fr-FR", "en"),
-        (None, "en"),
-        ("", "en"),
-    ],
-)
-def test_hosted_plugin_not_running_message_locale_mapping(locale, expected_key) -> None:
-    assert _hosted_plugin_not_running_message(locale) == _PLUGIN_NOT_RUNNING_MESSAGES[expected_key]
+def test_plugin_not_running_message_exists_in_all_plugin_manager_locales() -> None:
+    from pathlib import Path
+
+    locales_dir = (
+        Path(__file__).resolve().parents[4]
+        / "frontend"
+        / "plugin-manager"
+        / "src"
+        / "i18n"
+        / "locales"
+    )
+    for lang in ("zh-CN", "zh-TW", "en-US", "ja", "ko", "ru", "es", "pt"):
+        text = (locales_dir / f"{lang}.ts").read_text(encoding="utf-8")
+        assert "pluginNotRunning:" in text, lang
 
 
 def test_surface_source_excludes_entry_from_dependency_byte_budget(tmp_path, monkeypatch) -> None:
