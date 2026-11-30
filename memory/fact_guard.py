@@ -336,10 +336,7 @@ _ENGLISH_ROLEPLAY_ASSERTION_KEEP_RE = re.compile(
     + rf"(?:role[\s-]*play(?:s|ing)?|cosplay(?:s|ing)?)\s+as\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
     rf"(?:\s+(?:named|called)\s+[A-Za-z][A-Za-z0-9_'-]*)?"
     rf"(?:\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,)?"
-    rf"\s+(?:is|was|are|were|makes|made|seems|seemed|feels|felt|looks|looked|"
-    rf"sounds|sounded|appears|appeared|becomes|became|gets|got|remains|"
-    rf"remained|stays|stayed|turns|turned|helps|helped|means|meant)"
-    rf"\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"\s+{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
 _ENGLISH_PRETEND_THAT_ASSERTION_KEEP_RE = re.compile(
@@ -390,9 +387,7 @@ _ENGLISH_AS_IF_ACTIVITY_KEEP_RE = re.compile(
     rf"(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,?\s*and\s+"
     rf"(?:(?:very|so|quite|rather|extremely|really|too)\s+)?"
     rf"(?:[A-Za-z][A-Za-z0-9_'-]*ly\s+)*[A-Za-z][A-Za-z0-9_'-]*ing\b[^.,;:!?]{{0,60}}?\s+"
-    rf"(?:is|makes|made|seems|seemed|feels|felt|looks|looked|sounds|sounded|"
-    rf"appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|"
-    rf"turns|turned|helps|helped|means|meant)\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    rf"{_ENGLISH_STATEMENT_PREDICATE}[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
     re.IGNORECASE,
 )
 

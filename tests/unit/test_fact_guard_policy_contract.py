@@ -61,6 +61,14 @@ DROP_CASES = [
         "Act as if I were a cat, not a dog, can you meow, please?",
     ),
     (
+        "english_as_if_activity_modal_inversion_request",
+        "Acting as if I were a cat and meowing can you meow, please.",
+    ),
+    (
+        "english_roleplay_modal_inversion_request",
+        "Roleplay as a cat can you meow, please.",
+    ),
+    (
         "english_as_if_copula_inversion_request",
         "Act as if I were a cat, not a dog, are you listening, please?",
     ),
@@ -97,11 +105,19 @@ KEEP_CASES = [
     ("cjk_ordinary_preference", "用户喜欢喝咖啡"),
     ("cjk_plain_plan_with_time", "明天用户要去跑步"),
     ("english_activity_assertion", "Roleplay as a cat is fun."),
+    (
+        "english_roleplay_modal_activity_assertion",
+        "Roleplay as a cat can help Alex relax.",
+    ),
     ("cjk_polite_activity_assertion", "幫忙扮演公主是小明最喜歡的活動"),
     ("cjk_modal_habit_assertion", "能扮演公主是小明的特点"),
     (
         "english_as_if_activity_assertion",
         "Acting as if I were a cat and meowing is fun.",
+    ),
+    (
+        "english_as_if_modal_activity_assertion",
+        "Acting as if I were a cat and meowing can help Alex relax.",
     ),
     (
         "english_as_if_adverb_activity_assertion",
