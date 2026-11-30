@@ -1498,8 +1498,11 @@
         return !!result && (result.reason === 'numeric_base_revision_mismatch'
             || result.reason === 'numeric_base_lifecycle_revision_mismatch');
     }
-    async function requestEnd() {
+    async function requestEnd(options) {
         if (!state.active || endConfirmationPending) return false;
+        // The GAL curtain asks the player in the window that is actually on top
+        // and hands over the answer; this runtime then skips its own dialog.
+        var preConfirmed = !!(options && options.confirmed === true);
         if (state.sessionStatus === 'ended' || state.phase === 'ended') {
             return returnToSelector(state.pendingEnd, 'natural-ending-return');
         }
@@ -1516,7 +1519,7 @@
         var confirmed = false;
         var preparedSelector = null;
         try {
-            confirmed = await confirmEnd(function () {
+            confirmed = preConfirmed || await confirmEnd(function () {
                 // 必须在确认按钮的原始点击事件里取得窗口句柄；等待结束接口后再打开会被桌面窗口策略拦截。
                 if (isSameSession()) preparedSelector = openSelector();
             });

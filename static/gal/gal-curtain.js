@@ -361,15 +361,26 @@
 
   // ✕：请剧场正式结束这一场（和对话框里的「结束演绎」同一条路）；剧场跑在别的窗口时经频道转过去
   var endChan = null;
-  try { endChan = new BroadcastChannel('neko-gal-curtain-end'); endChan.onmessage = function () { localEnd(); }; } catch (e) { endChan = null; }
-  function localEnd() {
+  try { endChan = new BroadcastChannel('neko-gal-curtain-end'); endChan.onmessage = function (ev) { localEnd((ev.data || {}).confirmed); }; } catch (e) { endChan = null; }
+  function localEnd(confirmed) {
     var rt = global.nekoTheaterRuntime;
-    if (rt && rt.isActive && rt.isActive() && rt.requestEnd) { try { rt.requestEnd(); } catch (e) { } return true; }
+    if (rt && rt.isActive && rt.isActive() && rt.requestEnd) { try { rt.requestEnd(confirmed ? { confirmed: true } : undefined); } catch (e) { } return true; }
     return false;
   }
+  // ✕：确认框就在点 ✕ 的这个窗口里弹（桌宠窗口在最上面，别的窗口弹的框点不到），确认后再让剧场结束
+  function askEnd() {
+    var msg = (typeof global.t === 'function' && global.t('theater.endConfirm')) || '确定结束当前演绎吗？';
+    if (msg === 'theater.endConfirm') msg = '确定结束当前演绎吗？';
+    if (typeof global.showConfirm === 'function') {
+      return Promise.resolve(global.showConfirm(msg, '结束演绎', { okText: '确认', cancelText: '取消', danger: true, skin: 'theater' }));
+    }
+    return Promise.resolve(global.confirm(msg));
+  }
   function requestEnd() {
-    if (!localEnd() && endChan) { try { endChan.postMessage({ t: 'end' }); } catch (e) { } }
-    chatToFront();
+    askEnd().then(function (ok) {
+      if (!ok) return;
+      if (!localEnd(true) && endChan) { try { endChan.postMessage({ t: 'end', confirmed: true }); } catch (e) { } }
+    });
   }
 
   // ---------------------------------------------------------------- 接主程序剧场
