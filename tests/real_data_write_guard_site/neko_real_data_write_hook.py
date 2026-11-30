@@ -230,18 +230,20 @@ def _open_targets(args):
 def _sqlite_query_opens_no_file_for_writing(query: str) -> bool:
     """Whether the parameters of a file URI say read-only or in-memory, and nothing else.
 
-    Whole parameters, not substrings ("xmode=ro" is another parameter). Every
-    "mode" given has to say so: which of several SQLite follows is not
-    something to guess here. "immutable=1" alone is not enough, the default
-    flags still create a missing file.
+    Whole parameters, not substrings ("xmode=ro" is another parameter), split
+    on the raw separators before anything is decoded, as SQLite does:
+    "mode%3Dro" is one parameter named "mode=ro" with no value. Every "mode"
+    given has to say so: which of several SQLite follows is not something to
+    guess here. "immutable=1" alone is not enough, the default flags still
+    create a missing file.
     """
     modes = []
     for parameter in query.split("&"):
+        name, _, value = parameter.partition("=")
         if "%" in parameter:
             from urllib.parse import unquote
 
-            parameter = unquote(parameter)
-        name, _, value = parameter.partition("=")
+            name, value = unquote(name), unquote(value)
         if name == "mode":
             modes.append(value)
     return bool(modes) and all(mode in ("ro", "memory") for mode in modes)

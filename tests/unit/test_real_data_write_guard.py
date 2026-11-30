@@ -224,6 +224,15 @@ _WRITES = {
     "sqlite3.connect uri, read-only only in another parameter": lambda root, out: sqlite3.connect(
         (root / "new.db").as_uri() + "?xmode=ro", uri=True
     ),
+    "sqlite3.connect uri, read-only inside an encoded name": lambda root, out: sqlite3.connect(
+        (root / "new.db").as_uri() + "?mode%3Dro", uri=True
+    ),
+    "sqlite3.connect uri, in-memory inside an encoded name": lambda root, out: sqlite3.connect(
+        (root / "new.db").as_uri() + "?mode%3Dmemory", uri=True
+    ),
+    "sqlite3.connect uri, an encoded separator in the value": lambda root, out: sqlite3.connect(
+        (root / "new.db").as_uri() + "?cache=private%26mode=ro", uri=True
+    ),
     "sqlite3.connect uri, two modes": lambda root, out: sqlite3.connect(
         (root / "new.db").as_uri() + "?mode=ro&mode=rwc", uri=True
     ),
@@ -285,7 +294,7 @@ def test_reading_under_a_guarded_root_is_not_refused(stand_in_root):
     assert (stand_in_root / "memory").is_dir()
     os.stat(stand_in_root / "characters.json")
     shutil.copyfile(stand_in_root / "characters.json", stand_in_root.parent / "copy.json")
-    for parameters in ("?mode=ro", "?cache=private&mode=ro", "?mode=ro#fragment"):
+    for parameters in ("?mode=ro", "?cache=private&mode=ro", "?mode=ro#fragment", "?m%6Fde=r%6F"):
         database = sqlite3.connect((stand_in_root / "memory" / "facts.db").as_uri() + parameters, uri=True)
         try:
             assert database.execute("select count(*) from facts").fetchone() == (0,)
