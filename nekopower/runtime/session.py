@@ -646,7 +646,7 @@ class TaskAgentSession(SessionInbox):
         self._managed_context_recorded = False
         self._managed_context_flushed = False
         self._managed_marker_entry_id: str | None = None
-        self._expected_task_board_token: str | None = None
+        self._task_board_epoch: int = 0
         self._readable_roots: tuple[Path, ...] = ()
         self._withheld_tools: frozenset[str] = frozenset()
         self._tool_by_name: dict[str, AgentTool] = {}
@@ -1071,8 +1071,10 @@ class TaskAgentSession(SessionInbox):
         self.transcript = Transcript(self.harness.message_list, new_entry_id)
         if state is not None:
             self._restore(state)
-            if self.tasks is not None and not self.tasks.shared and self._expected_task_board_token is not None:
-                await asyncio.to_thread(self.tasks.reconcile_board_token, self._expected_task_board_token)
+            if self.tasks is not None and not self.tasks.shared:
+                self._task_board_epoch = await asyncio.to_thread(
+                    self.tasks.reconcile_board_epoch, self._task_board_epoch
+                )
         else:
             self._recorder.link(SessionInfoEntry(cwd=str(workdir)))
         self.harness.subscribe(self._on_harness_event)
@@ -1269,8 +1271,9 @@ class TaskAgentSession(SessionInbox):
                 elif custom.data.get("managed") is False and isinstance(custom.data.get("compaction_id"), str):
                     unmanaged_compaction_ids.add(custom.data["compaction_id"])
             elif custom.namespace == TASK_BOARD_NAMESPACE:
-                raw_token = custom.data.get("board_token")
-                self._expected_task_board_token = raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else None
+                raw_epoch = custom.data.get("board_epoch")
+                if isinstance(raw_epoch, int) and not isinstance(raw_epoch, bool) and raw_epoch > self._task_board_epoch:
+                    self._task_board_epoch = raw_epoch
             elif custom.namespace == fork.FORK_NAMESPACE:
                 # Everything before this was said in another session, and
                 # copied: its to-do list, plan, and goal were that one's. (The
@@ -1278,7 +1281,7 @@ class TaskAgentSession(SessionInbox):
                 self.todos.restore(None)
                 self.goals.restore(None)
                 self.plan.clear()
-                self._expected_task_board_token = None
+                self._task_board_epoch = 0
         if not self._persisted_managed_context:
             from nekopower.runtime.execution import EXECUTION_TOOLS
 
@@ -1692,7 +1695,9 @@ class TaskAgentSession(SessionInbox):
                 continue
             if message.custom_type == _RUNTIME_CONTEXT_NOTICE:
                 if isinstance(message.details, dict) and "tasks_emitted" in message.details:
-                    restored = ("(restored)",) if bool(message.details["tasks_emitted"]) else ()
+                    flag = message.details["tasks_emitted"]
+                    if flag is not None:
+                        restored = ("(restored)",) if bool(flag) else ()
                     continue
                 text = message.text
                 if not text:
@@ -1929,6 +1934,7 @@ class TaskAgentSession(SessionInbox):
                         total_tokens=usage.total_tokens,
                         context_tokens=0 if answered_by_fallback else prompt_tokens + usage.output,
                         context_window=self._window,
+                        fallback=answered_by_fallback,
                         prefix_changed=self._last_request_prefix_changed,
                         request_started_at=self._last_request_started_at,
                     )
@@ -3362,7 +3368,7 @@ class TaskAgentSession(SessionInbox):
             if emitted_tasks:
                 self._last_emitted_tasks = tasks_key
             return
-        notice_details: dict[str, Any] | None = {"tasks_emitted": bool(open_tasks)} if emitted_tasks else None
+        notice_details: dict[str, Any] = {"tasks_emitted": bool(open_tasks) if emitted_tasks else None}
         message = CustomMessage(
             custom_type=_RUNTIME_CONTEXT_NOTICE,
             content=text,
@@ -4174,10 +4180,11 @@ class TaskAgentSession(SessionInbox):
                 prior_open = self.tasks.open_summary(max_tokens=128)
                 if prior_open:
                     self._last_emitted_tasks = tuple(prior_open)
-            board_token = new_entry_id()
-            self._expected_task_board_token = board_token
-            epoch = self.tasks.clear_in_memory(board_token=board_token)
-            self._recorder.link(CustomEntry(namespace=TASK_BOARD_NAMESPACE, data={"board_token": board_token}))
+            self._task_board_epoch = max(self._task_board_epoch, self.tasks.board_epoch()) + 1
+            epoch = self.tasks.clear_in_memory(board_epoch=self._task_board_epoch)
+            self._recorder.link(
+                CustomEntry(namespace=TASK_BOARD_NAMESPACE, data={"board_epoch": self._task_board_epoch})
+            )
             self._schedule_task_clear(epoch)
         self._last_sent_prefix_sig = None
         self._last_request_prefix_changed = False

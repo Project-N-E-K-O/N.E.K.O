@@ -916,7 +916,9 @@ _RATE_LIMIT_ERROR_CODES = frozenset(
     }
 )
 _BILLING_ERROR_RE = re.compile(
-    r"\b(?:insufficient[_\s-]?(?:quota|balance|credit|funds)|payment[_\s-]?required|"
+    r"\b(?:insufficient[_\s-]?(?:quota|balance|credit|funds)|"
+    r"payment[_\s-]+(?:required|declined|failed|method[_\s-]+(?:was[_\s-]+)?(?:declined|rejected|failed|expired|invalid|required))|"
+    r"card[_\s-]+(?:was[_\s-]+)?(?:declined|rejected|expired)|"
     r"billing[_\s-]+(?:hard[_\s-]+limit|limit[_\s-]+(?:reached|exceeded)|not[_\s-]+active|disabled|suspended|error|failed|issue|required|quota)|"
     r"credit[_\s-]?balance|(?:monthly|account|plan|subscription|billing)[_\s-]+quota[_\s-]+(?:exhausted|exceeded|depleted|reached))\b",
     re.IGNORECASE,
@@ -959,10 +961,10 @@ def _is_billing_or_quota_exhaustion(exc: BaseException | str, text: str) -> bool
     """Return True when a failure reflects account billing/quota exhaustion rather than short-term throttling."""
     if _has_structured_billing_code(exc):
         return True
-    if _has_structured_rate_limit_code(exc):
-        return False
     if _BILLING_ERROR_RE.search(text):
         return True
+    if _has_structured_rate_limit_code(exc):
+        return False
     if _GENERIC_QUOTA_EXHAUSTED_RE.search(text):
         return not (_SHORT_TERM_LIMIT_PATTERNS.search(text) or _RATE_LIMIT_ERROR_RE.search(text))
     return model_failure_kind(text) == MODEL_QUOTA_USED_UP
@@ -2414,7 +2416,7 @@ class LLMClientProvider:
                                 fb_max_tokens = prepared.max_tokens
                                 fb_estimated = prepared.estimated_tokens
                                 fb_compacted = prepared.compacted
-                        elif window_shrunk:
+                        else:
                             fb_client = await self._get_fallback_client()
                             if signal is not None and signal.is_cancelled():
                                 raise _Aborted
@@ -2468,13 +2470,6 @@ class LLMClientProvider:
                                     fb_max_tokens = min(fb_max_tokens, room)
                                     fb_payload[3]["max_completion_tokens"] = fb_max_tokens
                                     prefetched_wire = fb_payload
-                        else:
-                            fb_allowance = output_allowance(fb.context_window, fb.max_output_tokens)
-                            fb_max_tokens = (
-                                min(fb_max_tokens, fb_allowance)
-                                if fb_max_tokens is not None
-                                else fb_allowance
-                            )
 
                         if not fb_blocked_post_prepare:
                             next_client = fb_client if fb_client is not None else await self._get_fallback_client()

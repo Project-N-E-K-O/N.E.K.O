@@ -4111,6 +4111,32 @@ async def test_managed_marker_requeues_before_derived_assistant_reply_and_fallba
         sess1._record(reply)
         await sess1._recorder.flush()
         assert sess1._managed_context_flushed is True
+        # Verify on disk that BOTH the managed marker and derived AssistantMessage persisted,
+        # and the managed marker precedes the AssistantMessage.
+        persisted_entries = await sess1._recorder.read_all()
+        marker_idx = next(
+            (
+                i
+                for i, e in enumerate(persisted_entries)
+                if getattr(e, "type", None) == "custom"
+                and getattr(e, "namespace", None) == "nekopower.managed_context"
+                and isinstance(getattr(e, "data", None), dict)
+                and e.data.get("managed") is True
+            ),
+            None,
+        )
+        reply_idx = next(
+            (
+                i
+                for i, e in enumerate(persisted_entries)
+                if getattr(e, "type", None) == "message"
+                and isinstance(getattr(e, "message", None), AssistantMessage)
+                and "TOP_SECRET_VALUE" in e.message.text
+            ),
+            None,
+        )
+        assert marker_idx is not None and reply_idx is not None
+        assert marker_idx < reply_idx
     finally:
         await sess1.close()
 
@@ -4131,7 +4157,8 @@ async def test_managed_marker_requeues_before_derived_assistant_reply_and_fallba
     finally:
         await sess1_re.close()
 
-    # 2. Fallback reply emits UsageEvent with context_tokens=0 while keeping billing counts intact.
+    # 2. Fallback reply emits UsageEvent with context_tokens=0 and fallback=True,
+    #    and host billing_usage._on_usage excludes fallback events from primary cache-TTL learning.
     dir2 = tmp_path / "fallback_usage"
     dir2.mkdir()
     spec2 = make_spec(dir2, model=primary_cfg)
@@ -4169,8 +4196,144 @@ async def test_managed_marker_requeues_before_derived_assistant_reply_and_fallba
         assert usage_events[0]["input"] == 500
         assert usage_events[0]["output"] == 120
         assert usage_events[0]["context_tokens"] == 0
+        assert usage_events[0]["fallback"] is True
     finally:
         await sess2.close()
+
+    # Verify host billing_usage._on_usage records billing but does NOT call observe_cache_usage
+    # or mutate _last_cache_request_at / _last_request_at for fallback usage events.
+    from types import SimpleNamespace
+
+    from nekopower.host.task_agents.billing_usage import BillingUsageMixin
+
+    observed_cache: list[tuple[Any, ...]] = []
+    noted_usage: list[dict[str, Any]] = []
+
+    class _FakeCapabilities:
+        async def observe_cache_usage(self, *args: Any, **kwargs: Any) -> None:
+            observed_cache.append((args, kwargs))
+
+    class _FakeHost(BillingUsageMixin):
+        def __init__(self) -> None:
+            self._last_request_at: dict[str, float] = {}
+            self._last_cache_request_at: dict[str, tuple[float, float, str]] = {}
+            self._model_capabilities = _FakeCapabilities()
+            self._ledger = SimpleNamespace(_clock=lambda: 1_700_000_000.0)
+            self._meter = None
+
+        async def _note_usage(self, sid: str, cid: str, event: dict[str, Any]) -> None:
+            noted_usage.append(dict(event))
+
+    fake_host = _FakeHost()
+    fake_session = SimpleNamespace(
+        session_id="s-fb",
+        commission_id="c-fb",
+        carries_on_for=None,
+        model=("http://primary.test/v1", "primary-64k"),
+        free=False,
+        closing=False,
+        prepaid_requests=0,
+    )
+    await fake_host._on_usage(
+        fake_session,  # type: ignore[arg-type]
+        {
+            "input": 500,
+            "output": 120,
+            "cache_read": 400,
+            "cache_write": 0,
+            "total_tokens": 620,
+            "context_tokens": 0,
+            "fallback": True,
+        },
+    )
+    assert len(noted_usage) == 1
+    assert observed_cache == []
+    assert fake_host._last_cache_request_at == {}
+    assert fake_host._last_request_at == {}
+
+
+async def test_billing_429_payment_declined_rate_limit_monthly_quota_and_same_window_room_clamp(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Payment-declined 429 and rate_limit_error+Monthly quota block fallback; equal-window fallback clamps to input room."""
+    from nekopower.runtime.model import classify_model_error
+
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
+
+    class _Typed429(Exception):
+        def __init__(self, msg: str, *, error_type: str | None = None) -> None:
+            super().__init__(msg)
+            self.status_code = 429
+            self.type = error_type
+
+    payment_exc = _Typed429("Billing: your payment method was declined")
+    monthly_exc = _Typed429("Monthly quota exhausted", error_type="rate_limit_error")
+    assert classify_model_error(payment_exc) == "billing"
+    assert classify_model_error(monthly_exc) == "billing"
+
+    for blocked_exc in (payment_exc, monthly_exc):
+        fb = ScriptedLLM([[say("must not run"), finish()]])
+        prov = LLMClientProvider(
+            ModelConfig(
+                model="primary-m",
+                base_url="http://primary.test/v1",
+                fallback_model=ModelConfig(model="fb-m", base_url="http://fb.test/v1"),
+            ),
+            client_factory=lambda exc=blocked_exc: _async_return(ScriptedLLM([[exc]])),
+            fallback_client_factory=lambda f=fb: _async_return(f),
+        )
+        evs = [
+            ev
+            async for ev in prov.stream_response(
+                model="primary-m",
+                system="sys",
+                messages=[UserMessage(content="hi")],
+                tools=[],
+            )
+        ]
+        assert any(isinstance(ev, AssistantErrorEvent) for ev in evs)
+        assert len(fb.requests) == 0
+
+    # Equal 4,096 windows with ~3,200-token multi-turn input: room is < 1,024 so fallback clamps max_completion_tokens to room.
+    part_input = ("alpha beta gamma delta epsilon zeta eta theta " * 175).strip()
+    fb_room = ScriptedLLM([[say("clamped to room"), finish()]])
+    prov_room = LLMClientProvider(
+        ModelConfig(
+            model="p-4k",
+            base_url="http://primary.test/v1",
+            context_window=4_096,
+            max_output_tokens=8_192,
+            fallback_model=ModelConfig(
+                model="fb-4k",
+                base_url="http://fb.test/v1",
+                context_window=4_096,
+                max_output_tokens=8_192,
+            ),
+        ),
+        client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "unavailable")]])),
+        fallback_client_factory=lambda: _async_return(fb_room),
+    )
+    evs_room = [
+        ev
+        async for ev in prov_room.stream_response(
+            model="p-4k",
+            system="sys",
+            messages=[
+                UserMessage(content=part_input),
+                AssistantMessage(model="p-4k", content=[TextContent(text=part_input)], stop_reason="stop"),
+            ],
+            tools=[],
+            max_tokens=None,
+        )
+    ]
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "clamped to room" for ev in evs_room)
+    assert len(fb_room.requests) == 1
+    sent_cap = fb_room.overrides[0].get("max_completion_tokens")
+    assert sent_cap is not None and 256 <= sent_cap < 1_024
+    assert prov_room.last_fallback_info is not None
+    assert prov_room.last_fallback_info.estimated_tokens is not None
+    assert prov_room.last_fallback_info.estimated_tokens + sent_cap + 256 <= 4_096
+
 
 
 

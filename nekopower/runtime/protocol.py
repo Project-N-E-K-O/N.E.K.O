@@ -492,6 +492,10 @@ class UsageEvent(_SessionEvent):
     # True for zero-tool ephemeral side-question requests (LOOP-19/20): counted
     # in the ledger and metered upfront without consuming main-run wind-up turns.
     ephemeral: bool = False
+    # True when this turn was answered by the opt-in fallback model (LOOP-13):
+    # counted for billing/quota, but excluded from primary context_tokens and
+    # primary prompt-cache TTL learning.
+    fallback: bool = Field(default=False, exclude_if=lambda value: not value)
     # True when the prompt prefix (system prompt, tool set, or compacted head)
     # changed since the prior main request, so a cache miss does not indicate
     # provider cache TTL expiry.

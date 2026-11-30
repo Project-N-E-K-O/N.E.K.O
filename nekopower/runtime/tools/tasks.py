@@ -302,11 +302,11 @@ class TaskDagState:
         *,
         highest_id: int = 0,
         tasks: dict[str, TaskItem] | None = None,
-        board_token: str | None = None,
+        board_epoch: int = 0,
     ) -> None:
         self.highest_id: int = max(0, int(highest_id))
         self.tasks: dict[str, TaskItem] = dict(tasks or {})
-        self.board_token: str | None = str(board_token).strip() or None if board_token is not None else None
+        self.board_epoch: int = max(0, int(board_epoch))
         _normalize_graph(self.tasks)
         for tid in self.tasks:
             if tid.isdigit():
@@ -319,8 +319,8 @@ class TaskDagState:
             "highest_id": self.highest_id,
             "tasks": ordered,
         }
-        if self.board_token is not None:
-            payload["board_token"] = self.board_token
+        if self.board_epoch > 0:
+            payload["board_epoch"] = self.board_epoch
         return payload
 
     @classmethod
@@ -333,16 +333,16 @@ class TaskDagState:
         raw_tasks = data.get("tasks", [])
         if not isinstance(raw_tasks, list):
             raise ValueError("tasks must be a list")
-        raw_token = data.get("board_token")
-        if raw_token is not None and not isinstance(raw_token, str):
-            raise ValueError("board_token must be a string")
+        raw_epoch = data.get("board_epoch", 0)
+        if isinstance(raw_epoch, bool) or not isinstance(raw_epoch, int) or raw_epoch < 0:
+            raise ValueError("board_epoch must be a non-negative integer")
         tasks: dict[str, TaskItem] = {}
         for entry in raw_tasks:
             if not isinstance(entry, Mapping):
                 raise ValueError("each task entry must be an object")
             item = TaskItem.from_json(entry)
             tasks[item.id] = item
-        state = cls(highest_id=raw_highest, tasks=tasks, board_token=raw_token)
+        state = cls(highest_id=raw_highest, tasks=tasks, board_epoch=raw_epoch)
         cycle = _find_cycle(state.tasks)
         if cycle is not None:
             chain = " -> ".join(f"#{node}" for node in cycle)
@@ -353,7 +353,7 @@ class TaskDagState:
         return TaskDagState(
             highest_id=self.highest_id,
             tasks=copy.deepcopy(self.tasks),
-            board_token=self.board_token,
+            board_epoch=self.board_epoch,
         )
 
     def open_tasks(self) -> list[TaskItem]:
@@ -560,7 +560,8 @@ class TaskDagStore:
         self._stamp: tuple[int, int] | None = None
         self._clear_epoch: int = 0
         self._pending_disk_clear: bool = False
-        self._pending_board_token: str | None = None
+        self._pending_board_epoch: int = 0
+        self._min_board_epoch: int = 0
 
     @contextmanager
     def _locked(self, *, exclusive: bool) -> Iterator[None]:
@@ -630,7 +631,12 @@ class TaskDagStore:
         state: TaskDagState,
         *,
         cleared_epoch: int | None = None,
+        expected_clear_epoch: int | None = None,
     ) -> None:
+        if expected_clear_epoch is not None and not self.shared:
+            with self._mem_lock:
+                if self._clear_epoch != expected_clear_epoch:
+                    raise ToolAborted()
         stamp: tuple[int, int] | None = None
         if self.path is not None:
             from utils.file_utils import atomic_write_json
@@ -645,11 +651,18 @@ class TaskDagStore:
                     self._pending_disk_clear = False
                     self._state = state
                     self._stamp = stamp
-            elif not self._pending_disk_clear:
+            elif not self._pending_disk_clear and (
+                expected_clear_epoch is None or self._clear_epoch == expected_clear_epoch
+            ):
                 self._state = state
                 self._stamp = stamp
 
-    def _flush_pending_clear_unlocked(self, *, expected_epoch: int | None = None) -> TaskDagState | None:
+    def _flush_pending_clear_unlocked(
+        self,
+        *,
+        expected_epoch: int | None = None,
+        abort_on_stale: bool = False,
+    ) -> TaskDagState | None:
         """Apply any pending private-board clear to disk before reading or mutating.
 
         Caller must hold ``self._locked(exclusive=True)``. Returns the cleared
@@ -658,27 +671,34 @@ class TaskDagStore:
         if self.path is None or self.shared:
             return None
         with self._mem_lock:
-            if not self._pending_disk_clear:
-                return None
             if expected_epoch is not None and self._clear_epoch != expected_epoch:
+                if abort_on_stale:
+                    raise ToolAborted()
+                return None
+            if not self._pending_disk_clear:
                 return None
             cleared_epoch = self._clear_epoch
             mem_highest = self._state.highest_id
-            pending_token = self._pending_board_token
+            pending_board_epoch = max(self._pending_board_epoch, self._min_board_epoch)
         try:
             existing, _stamp = self._read_disk_unlocked()
             highest = max(existing.highest_id, mem_highest)
         except (TaskStoreCorruptError, ToolError):
             highest = mem_highest
-        cleared = TaskDagState(highest_id=highest, board_token=pending_token)
-        self._write_disk_unlocked(cleared, cleared_epoch=cleared_epoch)
+        cleared = TaskDagState(highest_id=highest, board_epoch=pending_board_epoch)
+        self._write_disk_unlocked(
+            cleared,
+            cleared_epoch=cleared_epoch,
+            expected_clear_epoch=cleared_epoch,
+        )
         return cleared
 
     def _read_current_state(self) -> TaskDagState:
-        """Return latest state under lock, flushing any pending clear before reading disk."""
+        """Return latest state under lock, flushing any pending clear or stale epoch before reading disk."""
         while True:
             with self._mem_lock:
                 needs_clear = self._pending_disk_clear
+                min_epoch = self._min_board_epoch
             if needs_clear:
                 with self._locked(exclusive=True):
                     flushed = self._flush_pending_clear_unlocked()
@@ -689,12 +709,20 @@ class TaskDagStore:
                     if self._pending_disk_clear:
                         continue
                 state, stamp = self._read_disk_unlocked()
+                if not self.shared and min_epoch > 0 and state.board_epoch < min_epoch:
+                    break
                 with self._mem_lock:
                     if self._pending_disk_clear:
                         continue
                     self._state = state
                     self._stamp = stamp
+                    if not self.shared and state.board_epoch > self._min_board_epoch:
+                        self._min_board_epoch = state.board_epoch
                 return state
+        # Disk held an older private-board epoch than required; reconcile under exclusive lock.
+        self.reconcile_board_epoch(min_epoch)
+        with self._mem_lock:
+            return self._state.clone()
 
     def load(self) -> None:
         """Load state from disk on session startup, recovering gracefully from corruption."""
@@ -739,46 +767,88 @@ class TaskDagStore:
         self.load()
         return True
 
-    def board_token(self) -> str | None:
-        """Return the current private-board commission ownership token, if any."""
+    def board_epoch(self) -> int:
+        """Return the current monotonic private-board commission epoch."""
         with self._mem_lock:
-            return self._state.board_token
+            return max(self._state.board_epoch, self._min_board_epoch)
 
     def clear_epoch(self) -> int:
         """Return the current private-board clear epoch."""
         with self._mem_lock:
             return self._clear_epoch
 
-    def clear_in_memory(self, *, board_token: str | None = None) -> int:
+    def clear_in_memory(self, *, board_epoch: int | None = None) -> int:
         """Drop in-memory tasks immediately (for private commission reset) and return a clear epoch."""
-        clean_token = str(board_token).strip() or None if board_token is not None else None
         with self._mem_lock:
             self._clear_epoch += 1
             epoch = self._clear_epoch
-            self._state = TaskDagState(highest_id=self._state.highest_id, board_token=clean_token)
-            self._pending_board_token = clean_token
+            next_board_epoch = (
+                max(0, int(board_epoch))
+                if board_epoch is not None
+                else max(self._state.board_epoch, self._min_board_epoch)
+            )
+            self._state = TaskDagState(highest_id=self._state.highest_id, board_epoch=next_board_epoch)
+            self._pending_board_epoch = next_board_epoch
+            if next_board_epoch > self._min_board_epoch:
+                self._min_board_epoch = next_board_epoch
             if self.path is not None and not self.shared:
                 self._pending_disk_clear = True
             return epoch
 
-    def reconcile_board_token(self, expected_token: str | None) -> bool:
-        """Discard stale private-board tasks on restart when disk ownership token mismatches. Blocking."""
-        clean_expected = str(expected_token).strip() or None if expected_token is not None else None
-        if self.shared or clean_expected is None:
-            return False
+    def reconcile_board_epoch(self, expected_board_epoch: int) -> int:
+        """Reconcile private-board ownership epoch directly against disk under exclusive lock. Blocking.
+
+        - If disk epoch >= ``expected_board_epoch``, keeps disk tasks (protecting valid
+          newer-commission tasks if a transcript marker write was lost) and returns the disk epoch.
+        - If disk epoch < ``expected_board_epoch``, clears stale old-commission tasks on disk and
+          in memory to ``expected_board_epoch``.
+        - If reading disk fails transiently, retains ``_min_board_epoch`` for deferred verification
+          without wiping a potentially valid board on disk.
+        """
+        target_epoch = max(0, int(expected_board_epoch))
+        if self.shared:
+            return target_epoch
         with self._mem_lock:
-            if self._state.board_token == clean_expected:
-                return False
-        epoch = self.clear_in_memory(board_token=clean_expected)
+            if target_epoch > self._min_board_epoch:
+                self._min_board_epoch = target_epoch
+            if self.path is None:
+                if self._state.board_epoch < target_epoch:
+                    self._state = TaskDagState(highest_id=self._state.highest_id, board_epoch=target_epoch)
+                return max(self._state.board_epoch, target_epoch)
         try:
-            self.persist_clear(epoch)
+            with self._locked(exclusive=True):
+                try:
+                    existing, stamp = self._read_disk_unlocked()
+                except TaskStoreCorruptError:
+                    existing, stamp = TaskDagState(), None
+                if target_epoch == 0 or existing.board_epoch >= target_epoch:
+                    resolved = max(existing.board_epoch, target_epoch)
+                    with self._mem_lock:
+                        self._state = existing
+                        self._stamp = stamp
+                        self._pending_disk_clear = False
+                        if resolved > self._min_board_epoch:
+                            self._min_board_epoch = resolved
+                    return resolved
+                with self._mem_lock:
+                    self._clear_epoch += 1
+                    cleared_epoch = self._clear_epoch
+                    highest = max(existing.highest_id, self._state.highest_id)
+                    self._pending_board_epoch = target_epoch
+                cleared = TaskDagState(highest_id=highest, board_epoch=target_epoch)
+                self._write_disk_unlocked(
+                    cleared,
+                    cleared_epoch=cleared_epoch,
+                    expected_clear_epoch=cleared_epoch,
+                )
+                return target_epoch
         except (OSError, ToolError) as exc:
             logger.warning(
-                "persisting reconciled task board clear for %s failed (%s); keeping empty in-memory board",
+                "reconciling task board epoch for %s failed (%s); keeping verification pending without wiping disk",
                 self.path,
                 exc,
             )
-        return True
+            return target_epoch
 
     def persist_clear(self, epoch: int) -> None:
         """Persist an earlier ``clear_in_memory`` to disk if still pending. Blocking."""
@@ -864,12 +934,20 @@ class TaskDagStore:
                 with self._mem_lock:
                     if self._clear_epoch != expected_clear_epoch:
                         raise ToolAborted()
-            flushed = self._flush_pending_clear_unlocked()
+            flushed = self._flush_pending_clear_unlocked(
+                expected_epoch=expected_clear_epoch,
+                abort_on_stale=expected_clear_epoch is not None,
+            )
             if flushed is not None:
                 state = flushed
             else:
                 state, read_stamp = self._read_disk_unlocked()
-                self._publish_state_unlocked(state, read_stamp)
+                with self._mem_lock:
+                    min_epoch = self._min_board_epoch
+                if not self.shared and min_epoch > 0 and state.board_epoch < min_epoch:
+                    state = TaskDagState(highest_id=state.highest_id, board_epoch=min_epoch)
+                else:
+                    self._publish_state_unlocked(state, read_stamp)
             if len(state.tasks) >= TASK_DAG_MAX_TASKS:
                 raise ToolError(
                     f"task board already has {len(state.tasks)} tasks (limit {TASK_DAG_MAX_TASKS}); "
@@ -878,6 +956,14 @@ class TaskDagStore:
             for ref in (*block_ids, *blocked_by_ids):
                 if ref not in state.tasks:
                     raise ToolError(f"referenced task #{ref} does not exist")
+            if actor is not None:
+                for ref in block_ids:
+                    other = state.tasks[ref]
+                    if other.owner and other.owner != actor:
+                        raise ToolError(
+                            f'task #{ref} is owned by "{other.owner}"; you ("{actor}") may not block '
+                            "another member's task"
+                        )
             overlap = set(block_ids) & set(blocked_by_ids)
             if overlap:
                 bad = sorted(overlap, key=_task_sort_key)[0]
@@ -909,7 +995,7 @@ class TaskDagStore:
                 chain = " -> ".join(f"#{node}" for node in cycle)
                 raise ToolError(f"dependency cycle detected: {chain}")
 
-            self._write_disk_unlocked(candidate)
+            self._write_disk_unlocked(candidate, expected_clear_epoch=expected_clear_epoch)
             created = copy.deepcopy(candidate.tasks[new_id])
         if self._on_change is not None:
             self._on_change()
@@ -982,12 +1068,20 @@ class TaskDagStore:
                 with self._mem_lock:
                     if self._clear_epoch != expected_clear_epoch:
                         raise ToolAborted()
-            flushed = self._flush_pending_clear_unlocked()
+            flushed = self._flush_pending_clear_unlocked(
+                expected_epoch=expected_clear_epoch,
+                abort_on_stale=expected_clear_epoch is not None,
+            )
             if flushed is not None:
                 state = flushed
             else:
                 state, read_stamp = self._read_disk_unlocked()
-                self._publish_state_unlocked(state, read_stamp)
+                with self._mem_lock:
+                    min_epoch = self._min_board_epoch
+                if not self.shared and min_epoch > 0 and state.board_epoch < min_epoch:
+                    state = TaskDagState(highest_id=state.highest_id, board_epoch=min_epoch)
+                else:
+                    self._publish_state_unlocked(state, read_stamp)
             existing = state.tasks.get(tid)
             if existing is None:
                 raise ToolError(f"task #{tid} not found")
@@ -1006,6 +1100,13 @@ class TaskDagStore:
             target = candidate.tasks[tid]
 
             if status == "deleted":
+                if actor is not None:
+                    for other in candidate.tasks.values():
+                        if other.id != tid and tid in other.blocked_by and other.owner and other.owner != actor:
+                            raise ToolError(
+                                f'task #{other.id} is owned by "{other.owner}" and blocked by #{tid}; '
+                                f'you ("{actor}") may not delete a task blocking another member\'s task'
+                            )
                 deleted = copy.deepcopy(target)
                 deleted.status = "deleted"
                 del candidate.tasks[tid]
@@ -1022,7 +1123,7 @@ class TaskDagStore:
                     and other.status == "pending"
                     and not _open_blockers(candidate.tasks, other)
                 ]
-                self._write_disk_unlocked(candidate)
+                self._write_disk_unlocked(candidate, expected_clear_epoch=expected_clear_epoch)
                 result_item = deleted
             else:
                 if clean_subject is not None:
@@ -1091,7 +1192,7 @@ class TaskDagStore:
                     and not _open_blockers(candidate.tasks, other)
                 ]
 
-                self._write_disk_unlocked(candidate)
+                self._write_disk_unlocked(candidate, expected_clear_epoch=expected_clear_epoch)
                 result_item = copy.deepcopy(candidate.tasks[tid])
 
         if self._on_change is not None:

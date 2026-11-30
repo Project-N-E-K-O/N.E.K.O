@@ -1185,10 +1185,17 @@ def test_shared_board_dependency_edges_reject_other_owners_without_mutating_disk
     assert reloaded.open_tasks()[1].blocked_by == []
     assert reloaded.open_tasks()[0].blocks == []
 
-    # Leader (actor=None) creates an edge Alice -> Bob; Alice still cannot remove Bob's edge.
+    # Alice cannot block Bob's task via task_create(blocks=...) either.
+    with pytest.raises(ToolError, match='owned by "bob"'):
+        store.create(subject="Alice blocker", owner="alice", actor="alice", blocks=[t_bob.id])
+
+    # Leader (actor=None) creates an edge Alice -> Bob; Alice cannot remove Bob's edge
+    # AND cannot delete her own task while it blocks Bob's task.
     store.update(task_id=t_alice.id, add_blocks=[t_bob.id])
     with pytest.raises(ToolError, match='owned by "bob"'):
         store.update(task_id=t_alice.id, actor="alice", remove_blocks=[t_bob.id])
+    with pytest.raises(ToolError, match='owned by "bob"'):
+        store.update(task_id=t_alice.id, actor="alice", status="deleted")
     store.update(task_id=t_alice.id, remove_blocks=[t_bob.id])
     store.update(task_id=t_bob.id, add_blocks=[t_alice.id])
     with pytest.raises(ToolError, match='owned by "bob"'):
@@ -1242,6 +1249,17 @@ async def test_reopened_multiline_todo_failed_clear_readonly_nudge_and_abort_dur
     sess1_re, ev1_re = await open_session(spec1, llm1_re)
     try:
         assert sess1_re._last_emitted_tasks, "structured notice details must preserve emitted tasks across multiline todos"
+        # An omitted-task-board runtime notice (details={"tasks_emitted": None}) containing a
+        # multiline todo with "Task board: (none)" must NOT overwrite prior emitted task state.
+        sess1_re.harness.message_list.append(
+            CustomMessage(
+                custom_type="notice:runtime_context",
+                content="<runtime_context>\nTodo list:\n- [in_progress] Foo\nTask board: (none)\n</runtime_context>",
+                display=False,
+                details={"tasks_emitted": None},
+            )
+        )
+        assert sess1_re._restore_emitted_tasks_from_history()
         # Also verify legacy untagged notice fallback handles multiline todo before real Task board header.
         sess1_re.harness.message_list.append(
             CustomMessage(
@@ -1254,13 +1272,22 @@ async def test_reopened_multiline_todo_failed_clear_readonly_nudge_and_abort_dur
             )
         )
         assert sess1_re._restore_emitted_tasks_from_history() == ("#1 [pending] Real open task [ready]",)
+        before_count = len(sess1_re.harness.message_list)
         sess1_re.prompt("new commission", opening=True, human=True)
         await ev1_re.wait_ended()
-        assert "Task board: (none)" in json.dumps(llm1_re.requests[-1])
+        new_notices = [
+            m
+            for m in sess1_re.harness.message_list[before_count:]
+            if isinstance(m, CustomMessage) and m.custom_type == "notice:runtime_context"
+        ]
+        assert len(new_notices) == 1
+        assert new_notices[0].details == {"tasks_emitted": False}
+        assert "Task board: (none)" in new_notices[0].text
     finally:
         await sess1_re.close()
 
-    # 2. Failed private board clear on new commission cannot resurrect stale tasks after restart.
+    # 2. Failed private board clear on new commission (both background persist_clear AND refresh_if_changed)
+    #    leaves stale tasks on disk, yet restart reconciliation wipes them via board_epoch.
     d2 = tmp_path / "failed_clear_restart"
     d2.mkdir()
     spec2 = make_spec(d2, top_level=True)
@@ -1275,15 +1302,19 @@ async def test_reopened_multiline_todo_failed_clear_readonly_nudge_and_abort_dur
         await ev2.wait_ended()
         assert sess2.tasks is not None and len(sess2.tasks.open_tasks()) == 1
 
-        def _fail_clear(_epoch: int) -> None:
-            raise OSError("simulated disk error on clear")
+        def _fail_flush(*_args: Any, **_kwargs: Any) -> Any:
+            raise OSError("simulated persistent disk error on clear")
 
-        monkeypatch.setattr(sess2.tasks, "persist_clear", _fail_clear)
+        monkeypatch.setattr(sess2.tasks, "_flush_pending_clear_unlocked", _fail_flush)
         mark2 = len(ev2.events)
         sess2.prompt("commission 2", opening=True, human=True)
         await ev2.wait_ended(start=mark2)
     finally:
         await sess2.close()
+
+    # Verify stale commission 1 task is STILL on disk before restart!
+    disk_before_restart = json.loads((Path(spec2.session_dir) / TASKS_FILENAME).read_text(encoding="utf-8"))
+    assert [t["subject"] for t in disk_before_restart["tasks"]] == ["Stale commission 1 task"]
 
     # Reopen in a fresh session instance (simulating process restart): stale tasks.json must be wiped.
     sess2_re, _ev2_re = await open_session(spec2, ScriptedLLM([]))
@@ -1292,6 +1323,37 @@ async def test_reopened_multiline_todo_failed_clear_readonly_nudge_and_abort_dur
         assert sess2_re.tasks.open_tasks() == []
     finally:
         await sess2_re.close()
+
+    # 2b. Newer valid tasks on disk (board_epoch=2) are preserved even if transcript only recorded epoch=1,
+    #     stale expected_clear_epoch writes are rejected, and read failures in reconcile_board_epoch do not wipe disk.
+    d2b = tmp_path / "epoch_safety"
+    d2b.mkdir()
+    p2b = d2b / "tasks.json"
+    store_b = TaskDagStore(p2b, shared=False)
+    ep1 = store_b.clear_in_memory(board_epoch=1)
+    store_b.persist_clear(ep1)
+    store_b.create(subject="Commission 1", expected_clear_epoch=ep1)
+    ep2 = store_b.clear_in_memory(board_epoch=2)
+    # Stale epoch-1 write MUST be aborted and MUST NOT flush epoch-2 clear or write into epoch-2 board.
+    from nekopower.runtime.tools.base import ToolAborted
+
+    with pytest.raises(ToolAborted):
+        store_b.create(subject="Stale commission 1 write", expected_clear_epoch=ep1)
+    store_b.create(subject="Valid commission 2 task", expected_clear_epoch=ep2)
+
+    # Reconciling against older transcript epoch=1 MUST preserve newer epoch=2 tasks on disk.
+    reopen_b = TaskDagStore(p2b, shared=False)
+    assert reopen_b.reconcile_board_epoch(1) == 2
+    assert [t.subject for t in reopen_b.open_tasks()] == ["Valid commission 2 task"]
+
+    # Transient read error during reconcile_board_epoch MUST NOT wipe valid disk board.
+    reopen_err = TaskDagStore(p2b, shared=False)
+    orig_read = reopen_err._read_disk_unlocked
+    monkeypatch.setattr(reopen_err, "_read_disk_unlocked", lambda: (_ for _ in ()).throw(OSError("lock busy")))
+    assert reopen_err.reconcile_board_epoch(2) == 2
+    monkeypatch.setattr(reopen_err, "_read_disk_unlocked", orig_read)
+    reopen_err.load()
+    assert [t.subject for t in reopen_err.open_tasks()] == ["Valid commission 2 task"]
 
     # 3. Read-only team member with disabled task_update is NOT nudged to call task_update.
     monkeypatch.setattr(settings, "TASK_AGENT_TODO_NUDGE_TURNS", 1)

@@ -876,7 +876,8 @@ class BillingUsageMixin:
         last unit still completes.
         """
         is_ephemeral = bool(event.get("ephemeral"))
-        if not event.get("summary") and not is_ephemeral:
+        is_fallback = bool(event.get("fallback"))
+        if not event.get("summary") and not is_ephemeral and not is_fallback:
             # A copy begins its requests as the session it was copied from
             # does: what a provider keeps of the one is the other's too.
             from config.nekopower_settings import TASK_AGENT_FORK_CONTINUE_HOT_SECONDS
