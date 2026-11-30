@@ -62,8 +62,8 @@ _CJK_ROLE_NOUN = (
 )
 _CJK_BARE_ROLE = (
     rf"是(?:一[只个名位条头]|"
-    rf"[我你他她它](?:(?:的)?{_CJK_ROLE_NOUN}|(?=$|[^\u4e00-\u9fff]))|"
-    rf"{_CJK_ROLE_NOUN})"
+    rf"[我你他她它](?:(?:家)?(?:的)?{_CJK_ROLE_NOUN}(?=$|[^\u4e00-\u9fff])|(?=$|[^\u4e00-\u9fff]))|"
+    rf"{_CJK_ROLE_NOUN}(?:(?:的)?{_CJK_ROLE_NOUN})?(?=$|[^\u4e00-\u9fff]))"
 )
 _CJK_HYPOTHESIS_RE = re.compile(
     rf"{_CJK_PREFIX}"
@@ -134,7 +134,7 @@ _ENGLISH_RE = re.compile(
     r"|in\s+character|roleplay\s+as|role-play\s+as"
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
-    r"|pretend(?:ing)?\s+(?:that|to\s+be\s+(?:a|an|the)\b|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels)\b)"
+    r"|pretend(?:ing)?\s+(?:that|to\s+be\s+(?:a|an|the)\b|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
