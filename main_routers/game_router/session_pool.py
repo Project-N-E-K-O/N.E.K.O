@@ -310,6 +310,11 @@ async def _build_and_register_game_session(
 
     set_call_type("game_chat")
 
+    # Live minigame turns rebuild sliding-window recent history and send disposable
+    # event JSON each turn, so disable cache_conversation to avoid 125% BP2 writes
+    # on un-reusable payloads while keeping BP1 on the stable game system prompt.
+    # Postgame builds a private one-shot session closed after 1 turn, so leave
+    # explicit caching off entirely.
     session = OmniOfflineClient(
         base_url=char_info['base_url'],
         api_key=char_info['api_key'],
@@ -318,6 +323,8 @@ async def _build_and_register_game_session(
         max_response_length=100,  # Keep game dialogue short
         lanlan_name=char_info['lanlan_name'],
         master_name=char_info['master_name'],
+        explicit_cache=(postgame_snapshot is None),
+        cache_conversation=False,
     )
 
     if postgame_snapshot is not None:

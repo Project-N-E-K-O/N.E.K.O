@@ -279,8 +279,8 @@ class _StreamingMixin:
                 timeout=DIALOG_LLM_STREAM_TIMEOUT_SECONDS,  # hang-guard; generous so normal/long replies aren't truncated
                 keepalive_expiry=DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS,
                 provider_type=provider_type,
-                explicit_cache=True,
-                cache_conversation=True,
+                explicit_cache=bool(getattr(self, "_explicit_cache", True)),
+                cache_conversation=bool(getattr(self, "_cache_conversation", True)),
             )
             # Nothing below awaits until the swap, so this answer still holds
             # when the new client goes in.

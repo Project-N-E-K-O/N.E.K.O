@@ -1077,13 +1077,21 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
 }
 
 
-def resolve_cache_provider(base_url: str | None) -> CacheProviderConfig | None:
-    """Identify the provider by hostname (keeping substring fallback for non-body-flag relays)."""
+def _resolve_cache_provider_with_match(
+    base_url: str | None,
+) -> tuple[CacheProviderConfig | None, bool]:
+    """Return ``(provider, host_matched)`` for ``base_url``.
+
+    Host/workspace matches set ``host_matched=True`` so explicit body-level
+    ``cache_control`` only fires on verified endpoints, while legacy substring
+    fallback still preserves headers, token limits, and thinking budgets on
+    path-encoded relays across all providers.
+    """
     if not base_url:
-        return None
+        return None, False
     stripped = base_url.strip()
     if not stripped:
-        return None
+        return None, False
     try:
         parsed = urlsplit(stripped)
         host = (parsed.hostname or "").lower()
@@ -1101,28 +1109,32 @@ def resolve_cache_provider(base_url: str | None) -> CacheProviderConfig | None:
                     (host == pat_host or host.endswith("." + pat_host))
                     and (path == pat_prefix or path.startswith(pat_prefix + "/"))
                 ):
-                    return provider
+                    return provider, True
             elif host == pattern or host.endswith("." + pattern):
-                return provider
+                return provider, True
         if host.endswith(".maas.aliyuncs.com"):
             labels = host[: -len(".maas.aliyuncs.com")].split(".")
             if len(labels) == 2 and all(labels):
                 region = labels[1]
                 if region.startswith("us-"):
-                    return CACHE_PROVIDERS["qwen_us"]
+                    return CACHE_PROVIDERS["qwen_us"], True
                 if region.startswith("cn-") and region != "cn-hongkong":
-                    return CACHE_PROVIDERS["qwen"]
-                return CACHE_PROVIDERS["qwen_intl"]
-    # Keep substring matching only for providers without requires_body_flag so
-    # path-encoded relays preserve token-cap / header settings while body-flag
-    # providers never fire accidentally on URL path decoys.
+                    return CACHE_PROVIDERS["qwen"], True
+                return CACHE_PROVIDERS["qwen_intl"], True
+    # Legacy substring fallback for path-encoded relays / malformed URLs: keeps
+    # session headers, token_limit_field, and memory_thinking_extra_body intact
+    # while leaving host_matched=False so explicit cache_control never fires.
     lower_url = stripped.lower()
     for provider in CACHE_PROVIDERS.values():
-        if provider.requires_body_flag:
-            continue
         if provider.base_url_pattern.lower() in lower_url:
-            return provider
-    return None
+            return provider, False
+    return None, False
+
+
+def resolve_cache_provider(base_url: str | None) -> CacheProviderConfig | None:
+    """Identify the provider by hostname or legacy URL substring fallback."""
+    provider, _ = _resolve_cache_provider_with_match(base_url)
+    return provider
 
 
 def get_cache_kwargs(base_url: str | None, model: str | None = None) -> dict[str, Any]:
@@ -1136,16 +1148,17 @@ def get_cache_kwargs(base_url: str | None, model: str | None = None) -> dict[str
         ``x-opencode-session``).
       - ``requires_body_flag`` + optional model allowlist/excludes → advertise
         explicit body-level ``cache_control: {"type": "ephemeral"}`` support
-        for ``model`` (e.g. Qwen models on DashScope OpenAI-compatible endpoints
-        or Anthropic-compat gateways). ``create_chat_llm`` activates this
-        capability on ``ChatOpenAI`` only when a caller opts in via
-        ``explicit_cache=True`` / ``cache_conversation=True`` so one-shot calls
-        keep platform implicit caching without paying explicit write surcharges.
+        for ``model`` when ``base_url`` matched by hostname (e.g. Qwen models
+        on DashScope OpenAI-compatible endpoints or Anthropic-compat gateways).
+        ``create_chat_llm`` activates this capability on ``ChatOpenAI`` only
+        when a caller opts in via ``explicit_cache=True`` /
+        ``cache_conversation=True`` so one-shot calls keep platform implicit
+        caching without paying explicit write surcharges.
 
     Returns:
         {"default_headers": dict, "enable_cache_control": bool}
     """
-    provider = resolve_cache_provider(base_url)
+    provider, host_matched = _resolve_cache_provider_with_match(base_url)
     if provider is None:
         return {"default_headers": {}, "enable_cache_control": False}
     headers: dict[str, str] = {}
@@ -1153,7 +1166,7 @@ def get_cache_kwargs(base_url: str | None, model: str | None = None) -> dict[str
         headers[provider.header_name] = provider.header_value or ""
     return {
         "default_headers": headers,
-        "enable_cache_control": provider.supports_body_cache_for_model(model),
+        "enable_cache_control": host_matched and provider.supports_body_cache_for_model(model),
     }
 
 

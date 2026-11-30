@@ -80,29 +80,55 @@ def test_non_dashscope_providers_keep_body_flag_disabled() -> None:
 
 
 def test_resolve_cache_provider_hostname_and_workspace_domains() -> None:
-    """resolve_cache_provider matches hostnames, keeps non-body-flag relay fallback, and survives bad URLs."""
-    from config.providers import get_token_limit_field, resolve_cache_provider
+    """resolve_cache_provider matches hostnames and relay fallbacks while body cache stays host-only."""
+    from config.providers import (
+        get_cache_kwargs,
+        get_token_limit_field,
+        memory_thinking_extra_body,
+        resolve_cache_provider,
+    )
 
-    cn_ws = resolve_cache_provider("https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1")
-    intl_ws = resolve_cache_provider("https://ws123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1")
-    hk_ws = resolve_cache_provider("https://ws123.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1")
-    us_ws = resolve_cache_provider("https://ws123.us-east-1.maas.aliyuncs.com/compatible-mode/v1")
-    opencode = resolve_cache_provider("https://opencode.ai/inference/go/openai/v1")
+    cn_ws_url = "https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1"
+    intl_ws_url = "https://ws123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1"
+    hk_ws_url = "https://ws123.cn-hongkong.maas.aliyuncs.com/compatible-mode/v1"
+    us_ws_url = "https://ws123.us-east-1.maas.aliyuncs.com/compatible-mode/v1"
+    opencode_url = "https://opencode.ai/inference/go/openai/v1"
+
+    cn_ws = resolve_cache_provider(cn_ws_url)
+    intl_ws = resolve_cache_provider(intl_ws_url)
+    hk_ws = resolve_cache_provider(hk_ws_url)
+    us_ws = resolve_cache_provider(us_ws_url)
+    opencode = resolve_cache_provider(opencode_url)
 
     assert cn_ws is not None and cn_ws.provider_id == "qwen"
     assert intl_ws is not None and intl_ws.provider_id == "qwen_intl"
     assert hk_ws is not None and hk_ws.provider_id == "qwen_intl"
     assert us_ws is not None and us_ws.provider_id == "qwen_us"
     assert opencode is not None and opencode.provider_id == "opencode_go"
+    assert get_cache_kwargs(cn_ws_url, model="qwen3.8-flash")["enable_cache_control"] is True
+    assert get_cache_kwargs(intl_ws_url, model="qwen3.8-flash")["enable_cache_control"] is True
 
-    # Non-workspace maas host shapes and body-flag path decoys must NOT match.
+    # Non-workspace maas host shapes must NOT match.
     assert resolve_cache_provider("https://foo.maas.aliyuncs.com/v1") is None
     assert resolve_cache_provider("https://a.b.cn-beijing.maas.aliyuncs.com/v1") is None
-    assert resolve_cache_provider("https://proxy.example.com/dashscope.aliyuncs.com/v1") is None
     assert resolve_cache_provider("https://proxy.example.com/ws123.cn-beijing.maas.aliyuncs.com/v1") is None
-    assert resolve_cache_provider("https://proxy.example.com/api.anthropic.com/v1") is None
 
-    # Non-body-flag path-encoded relays keep substring fallback (token limit field, headers, thinking dialect).
+    # Path-encoded relays preserve header / token-limit / thinking settings across ALL providers,
+    # while host_matched=False keeps body-level enable_cache_control disabled.
+    relay_dashscope = "https://relay.example.com/dashscope.aliyuncs.com/compatible-mode/v1"
+    resolved_relay_ds = resolve_cache_provider(relay_dashscope)
+    assert resolved_relay_ds is not None and resolved_relay_ds.provider_id == "qwen"
+    assert memory_thinking_extra_body(relay_dashscope, 8192) is not None
+    relay_ds_kw = get_cache_kwargs(relay_dashscope, model="qwen3.8-flash")
+    assert relay_ds_kw["default_headers"] == {"x-dashscope-session-cache": "enable"}
+    assert relay_ds_kw["enable_cache_control"] is False
+
+    relay_anthropic = "https://proxy.example.com/api.anthropic.com/v1"
+    resolved_relay_anth = resolve_cache_provider(relay_anthropic)
+    assert resolved_relay_anth is not None and resolved_relay_anth.provider_id == "anthropic"
+    assert get_token_limit_field(relay_anthropic) == "max_tokens"
+    assert get_cache_kwargs(relay_anthropic)["enable_cache_control"] is False
+
     relay_ds_url = "https://relay.example.com/api.deepseek.com/v1"
     relay_ds = resolve_cache_provider(relay_ds_url)
     assert relay_ds is not None and relay_ds.provider_id == "deepseek"
@@ -111,9 +137,13 @@ def test_resolve_cache_provider_hostname_and_workspace_domains() -> None:
     relay_opencode = resolve_cache_provider("https://relay.example.com/opencode.ai/inference/go/v1")
     assert relay_opencode is not None and relay_opencode.provider_id == "opencode_go"
 
-    # Malformed IPv6 URLs must not raise ValueError from urlsplit().
+    # Malformed IPv6 URLs must not raise ValueError from urlsplit(), and must not enable body cache.
     assert resolve_cache_provider("http://[fe80::1/v1") is None
-    assert resolve_cache_provider("http://[fe80::1/dashscope.aliyuncs.com/v1") is None
+    malformed_qwen = resolve_cache_provider("http://[fe80::1/dashscope.aliyuncs.com/v1")
+    assert malformed_qwen is not None and malformed_qwen.provider_id == "qwen"
+    assert get_cache_kwargs("http://[fe80::1/dashscope.aliyuncs.com/v1", model="qwen3.8-flash")[
+        "enable_cache_control"
+    ] is False
     malformed_ds = resolve_cache_provider("http://[fe80::1/api.deepseek.com/v1")
     assert malformed_ds is not None and malformed_ds.provider_id == "deepseek"
 
@@ -770,6 +800,82 @@ async def test_visit_one_shot_turn_without_history_skips_bp2_on_disposable_user(
         }
     finally:
         await close_visit_session(session)
+
+
+@pytest.mark.asyncio
+async def test_game_session_disables_bp2_on_events_and_skips_explicit_cache_on_postgame(monkeypatch) -> None:
+    """Mini-game sessions keep BP1 without rolling BP2 writes, and postgame skips explicit cache."""
+    from main_routers.game_router._runtime_chat import _reset_game_session_text_history_for_turn
+    from main_routers.game_router.session_pool import _build_and_register_game_session, _game_sessions
+    from utils.llm_client import LLMStreamChunk
+
+    dashscope_url = "https://dashscope.aliyuncs.com/compatible-mode/v1"
+    char_info = {
+        "lanlan_name": "XiaoLan",
+        "lanlan_prompt": "Cheerful catgirl.",
+        "master_name": "Master",
+        "model": "qwen3.8-flash",
+        "base_url": dashscope_url,
+        "api_key": "k",
+        "user_language": "zh",
+        "user_language_full": "zh-CN",
+    }
+    live_key = "XiaoLan:custom_test:live_cache_test"
+    postgame_key = "XiaoLan:custom_test:live_cache_test::postgame::00000000000000000000000000000000"
+    live_entry = None
+    postgame_entry = None
+    try:
+        # 1) Live minigame session: BP1 only (cache_conversation=False) so rebuilt recent history
+        #    and disposable event JSON never incur 125% rolling BP2 cache creation charges.
+        live_entry = await _build_and_register_game_session(
+            live_key, "custom_test", "live_cache_test", char_info
+        )
+        live_session = live_entry["session"]
+        assert live_session.llm.enable_cache_control is True
+        assert live_session.llm.cache_conversation is False
+
+        live_session._publish_provider_frames = MagicMock()
+        live_session._fire_bus_task = lambda coro: coro.close()
+        recorded_requests: list[list] = []
+
+        async def _fake_astream(messages, **_overrides):
+            recorded_requests.append(live_session.llm._params(messages)["messages"])
+            yield LLMStreamChunk(content="Nice shot!", finish_reason="stop")
+
+        monkeypatch.setattr(live_session.llm, "astream", _fake_astream)
+        _reset_game_session_text_history_for_turn(
+            live_entry,
+            {"game_dialog_log": [{"type": "user", "text": "nice shot"}, {"type": "assistant", "line": "yay!"}]},
+        )
+        await live_session.stream_text('{"event": "goal"}')
+        assert len(recorded_requests) == 1
+        wire = recorded_requests[0]
+        assert wire[0]["role"] == "system"
+        assert wire[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+        assert len(wire) >= 3
+        assert all(isinstance(msg["content"], str) for msg in wire[1:])
+        assert wire[-1] == {"role": "user", "content": '{"event": "goal"}'}
+
+        # 2) Private postgame session: one-shot turn leaves explicit caching disabled altogether.
+        postgame_entry = await _build_and_register_game_session(
+            postgame_key,
+            "custom_test",
+            "live_cache_test::postgame::00000000000000000000000000000000",
+            char_info,
+            postgame_snapshot={"pre_game_context": None, "game_context": None, "mode": "spectator"},
+        )
+        postgame_session = postgame_entry["session"]
+        assert postgame_session.llm.enable_cache_control is False
+        assert postgame_session.llm.cache_conversation is False
+        postgame_wire = postgame_session.llm._params(postgame_session._conversation_history)["messages"]
+        assert isinstance(postgame_wire[0]["content"], str)
+    finally:
+        _game_sessions.pop(live_key, None)
+        _game_sessions.pop(postgame_key, None)
+        if live_entry is not None:
+            await live_entry["session"].close()
+        if postgame_entry is not None:
+            await postgame_entry["session"].close()
 
 
 # ---------------------------------------------------------------------------
