@@ -19,10 +19,20 @@ The pytest process puts this directory first on ``PYTHONPATH``
 way the guard reaches it. Nothing else lives in this directory, so having it
 on the path changes no other import.
 
-A child started with its own ``PYTHONPATH``, with ``-I`` / ``-E`` / ``-S``, or
-with a ``sitecustomize`` of its own ahead of this one never gets here; it is
-not guarded and nothing fails because of it.
+Python imports one ``sitecustomize``, the first on the path, and this one
+being first would hide any other: one a test wrote for its child, or one the
+interpreter ships. So after arming the guard this file runs the next
+``sitecustomize.py`` found in a directory on the path, as a module of that
+name, the way Python would have. (Only a plain file in a directory; one
+inside a zip or present as bytecode alone is not found.)
+
+A child started with a ``PYTHONPATH`` that drops this directory, with ``-I`` /
+``-E`` / ``-S``, or with another ``sitecustomize`` ahead of this one never
+gets here; it is not guarded and nothing fails because of it.
 """
+
+import os
+import sys
 
 try:
     import neko_real_data_write_hook as _neko_real_data_write_hook
@@ -30,3 +40,33 @@ try:
     _neko_real_data_write_hook.install_in_child()
 except Exception:  # noqa: BLE001 - the interpreter being started must start whatever happens here
     pass
+
+
+def _the_next_sitecustomize():
+    here = os.path.dirname(os.path.abspath(__file__))
+    for entry in sys.path:
+        if not isinstance(entry, str) or not entry:
+            continue
+        candidate = os.path.join(entry, "sitecustomize.py")
+        try:
+            if os.path.samefile(entry, here) or not os.path.isfile(candidate):
+                continue
+        except OSError:
+            continue
+        return candidate
+    return None
+
+
+def _run_the_next_sitecustomize():
+    path = _the_next_sitecustomize()
+    if path is None:
+        return
+    with open(path, "rb") as handle:
+        source = handle.read()
+    module = type(sys)("sitecustomize")
+    module.__file__ = path
+    # An error in it is the error Python would have reported for it: let it out.
+    exec(compile(source, path, "exec"), module.__dict__)
+
+
+_run_the_next_sitecustomize()

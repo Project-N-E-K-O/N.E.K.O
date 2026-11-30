@@ -543,6 +543,7 @@ def test_child_process_env_carries_the_guard_whatever_the_base_holds(stand_in_ro
         entries = env["PYTHONPATH"].split(os.pathsep)
         assert os.path.samefile(entries[0], site_dir)
         assert entries[1:] == [entry for entry in base.get("PYTHONPATH", "").split(os.pathsep) if entry]
+        assert not any(os.path.samefile(entry, site_dir) for entry in entries[1:] if os.path.exists(entry))
 
     env = process_isolation.child_process_env(tmp_path / "runtime", own_path)
     env[core.ROOTS_ENV] = core.encode_roots([core.normalize(stand_in_root)])
@@ -550,6 +551,38 @@ def test_child_process_env_carries_the_guard_whatever_the_base_holds(stand_in_ro
 
     assert verdict == "refused"
     assert _one_record()["in_test_process"] is False
+
+
+_CHILD_WRITE_AND_MARKER = _CHILD_WRITE + """
+print("marker", os.environ.get("NEKO_TEST_OTHER_SITECUSTOMIZE"))
+"""
+
+
+def test_a_sitecustomize_of_the_callers_runs_as_well_as_the_guards(stand_in_root, tmp_path):
+    # Python imports one sitecustomize. The guard's goes first and then runs
+    # the next one, so a test that gives its child one keeps it and the child
+    # is guarded: wherever the caller put the guard's directory, or left it out.
+    site_dir = str(Path(real_data_write_guard.__file__).resolve().parent / "real_data_write_guard_site")
+    theirs = tmp_path / "their-site"
+    theirs.mkdir()
+    (theirs / "sitecustomize.py").write_text(
+        "import os\nos.environ['NEKO_TEST_OTHER_SITECUSTOMIZE'] = __name__ + ':' + os.path.basename(os.path.dirname(__file__))\n",
+        encoding="utf-8",
+    )
+    target = stand_in_root / "child.txt"
+
+    for python_path in (str(theirs), os.pathsep.join([str(theirs), site_dir]), os.pathsep.join([site_dir, str(theirs)])):
+        env = process_isolation.child_process_env(tmp_path / "runtime", dict(os.environ, PYTHONPATH=python_path))
+        first, *rest = env["PYTHONPATH"].split(os.pathsep)
+        assert os.path.samefile(first, site_dir) and rest == [str(theirs)], python_path
+        env[core.ROOTS_ENV] = core.encode_roots([core.normalize(stand_in_root)])
+
+        printed = _child(_CHILD_WRITE_AND_MARKER, str(target), env=env, cwd=tmp_path)
+
+        assert printed[0] == "refused", python_path
+        assert printed[2:] == ["marker", "sitecustomize:their-site"], python_path
+        assert not target.exists()
+        assert _one_record()["path"] == core.normalize(target)
 
 
 _ARMED_WITHOUT_PYTEST = """

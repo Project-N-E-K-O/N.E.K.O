@@ -66,7 +66,9 @@ is guarded when it inherits the environment, is given one built from
 ``tests.process_isolation.child_process_env`` (which carries the guard
 whatever it is based on) -- but not when the test builds an environment by
 hand that replaces ``PYTHONPATH``, starts the child with ``-I`` / ``-E`` /
-``-S``, puts a ``sitecustomize`` of its own first, or the child is not Python.
+``-S``, puts a ``sitecustomize`` of its own ahead of the guard's, or the child
+is not Python. (The guard's ``sitecustomize`` runs the next one on the path
+after arming, so being first hides nobody else's.)
 Writes made by native code without an audited Python call are not seen
 either. ``child_process_env`` is still how a child is pointed at a temporary
 root; the guard only catches the child that was not.

@@ -533,9 +533,16 @@ def carry_into(environ):
         return environ
     environ[ROOTS_ENV] = encode_roots(_roots)
     environ[REPORT_DIR_ENV] = _report_dir
-    paths = [entry for entry in environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
-    if _SITE_DIR not in paths:
-        environ["PYTHONPATH"] = os.pathsep.join([_SITE_DIR] + paths)
+    # First, also when it is there already but behind something: Python runs
+    # one sitecustomize, the first it finds. The one in this directory runs
+    # the next one on the path afterwards, so nothing of the caller's is lost.
+    here = os.path.normcase(_SITE_DIR)
+    others = [
+        entry
+        for entry in environ.get("PYTHONPATH", "").split(os.pathsep)
+        if entry and os.path.normcase(os.path.abspath(entry)) != here
+    ]
+    environ["PYTHONPATH"] = os.pathsep.join([_SITE_DIR] + others)
     return environ
 
 
