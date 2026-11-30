@@ -183,7 +183,7 @@ def current_catgirl_snapshot_generation() -> int:
     return int(getattr(character_config_mutation_lock, 'generation', 0))
 
 
-async def read_current_catgirl_snapshot(read, name_from):
+async def read_current_catgirl_snapshot(read, name_from, *, require_settled_registry=False):
     """Read config paired with committed identity and the mutation generation that produced it."""
     lock = character_config_mutation_lock
     data = None
@@ -209,7 +209,12 @@ async def read_current_catgirl_snapshot(read, name_from):
         if after and before != after:
             saw_newer_publication = True
             continue
+        if data is None:
+            return None, _catgirl_switch_revision_target, after, last_generation
         if crossed_mutation:
+            if require_settled_registry:
+                # The committed current name does not certify the other entries.
+                return None, _catgirl_switch_revision_target, after, last_generation
             if after:
                 return data, _catgirl_switch_revision_target, after, last_generation
             # A fresh process has no committed revision yet. Never let a read
@@ -218,7 +223,10 @@ async def read_current_catgirl_snapshot(read, name_from):
             continue
         name = name_from(data)
         if saw_newer_publication and after and name != _catgirl_switch_revision_target:
-            return data, _catgirl_switch_revision_target, after, last_generation
+            return (
+                None if require_settled_registry else data,
+                _catgirl_switch_revision_target, after, last_generation,
+            )
         return data, name, ensure_current_catgirl_switch_revision(name), last_generation
 
     return None, _catgirl_switch_revision_target, _catgirl_switch_revision, last_generation

@@ -475,13 +475,24 @@ class CharactersMixin:
 
     # --- Character metadata helpers ---
 
-    def get_character_data(self, *, lang: str | None = None):
+    def get_character_data(self, *, lang: str | None = None, require_authoritative=False):
         """Get character base data and related paths.
 
         ``lang`` renders the synthetic rename-fact fields in that language
         instead of the process language (see ``_build_ai_context_fields``).
         """
-        character_data = self.load_characters()
+        if require_authoritative:
+            character_data = self.load_characters(require_authoritative=True)
+            profiles = character_data.get('猫娘')
+            current_name = character_data.get('当前猫娘')
+            if (
+                not isinstance(profiles, dict)
+                or not isinstance(current_name, str)
+                or not isinstance(profiles.get(current_name), dict)
+            ):
+                raise ValueError('character_config_not_authoritative')
+        else:
+            character_data = self.load_characters()
         defaults = self.get_default_characters()
 
         raw_catgirls = character_data.get('猫娘')
@@ -562,7 +573,9 @@ class CharactersMixin:
             recent_log,
         )
 
-    async def aget_character_data(self, *, lang: str | None = None):
+    async def aget_character_data(self, *, lang: str | None = None, require_authoritative=False):
+        if require_authoritative:
+            return await asyncio.to_thread(self.get_character_data, lang=lang, require_authoritative=True)
         return await asyncio.to_thread(self.get_character_data, lang=lang)
 
     def _read_durable_prompt_locale(self, name: str) -> str | None:

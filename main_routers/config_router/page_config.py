@@ -244,29 +244,36 @@ async def get_page_config(response: Response, lanlan_name: str = "", model_boot:
 
         # Retrieve character data.
         _config_manager = get_config_manager()
+
+        async def read_authoritative_character_data():
+            try:
+                return await _config_manager.aget_character_data(require_authoritative=True)
+            except (OSError, ValueError):
+                # A fallback identity must not outrank the last real switch.
+                return None
+
         # The heavy lifecycle lock can span a remote memory reload. Pair each
-        # read with the committed identity without waiting for that operation.
+        # ordinary GET with the committed identity without waiting for that operation.
         her_name = ""
         current_switch_revision = 0
         for attempt in range(3):
             data, her_name, current_switch_revision, snapshot_generation = await read_current_catgirl_snapshot(
-                _config_manager.aget_character_data, lambda value: value[1],
+                read_authoritative_character_data, lambda value: value[1],
+                require_settled_registry=bool(lanlan_name),
             )
-            if data is None:
-                if model_boot and attempt == 1:
-                    await wait_for_current_catgirl_snapshot_settlement(snapshot_generation)
-                continue
-            master_name, observed_name, master_basic_config, lanlan_basic_config = data[:4]
-            if (lanlan_name and lanlan_name != her_name) or her_name == observed_name or her_name in lanlan_basic_config:
-                break
-            if model_boot and attempt == 1:
-                # Only the renderer/bootstrap request waits for the writer that
-                # produced this inconsistent snapshot. Token/CSRF consumers of
-                # page_config remain non-blocking during a slow rename.
+            if data is not None:
+                master_name, observed_name, master_basic_config, lanlan_basic_config = data[:4]
+                if lanlan_name:
+                    if lanlan_name in lanlan_basic_config:
+                        break
+                elif her_name == observed_name or her_name in lanlan_basic_config:
+                    break
+            if (model_boot or lanlan_name) and attempt == 1:
+                # Renderer requests may wait for the observed writer. Token
+                # consumers using the unqualified GET remain non-blocking.
                 await wait_for_current_catgirl_snapshot_settlement(snapshot_generation)
         else:
-            # A provisional rename may have already removed A from disk. Do not
-            # present another character's assets as A before it actually commits.
+            # Do not present another character's assets as the requested role.
             return {
                 "success": False,
                 "error": "Current character configuration is changing",

@@ -4,6 +4,7 @@ import asyncio
 import copy
 import importlib
 import json
+from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import AsyncMock
 
@@ -11,6 +12,8 @@ import pytest
 
 from main_routers.characters_router import crud
 from utils.character_memory import _CharacterConfigMutationLock
+from utils.cloudsave_runtime import bootstrap_local_cloudsave_environment
+from utils.config_manager import ConfigManager
 
 
 async def _wait_for_test_start(started: asyncio.Event, task: asyncio.Task, timeout: float = 1.0):
@@ -140,14 +143,103 @@ async def test_page_config_returns_committed_identity_while_lifecycle_mutation_i
 
     monkeypatch.setattr(page_config, 'resolve_live2d_model_snapshot', model)
     async with lock:
-        page, preview = await asyncio.wait_for(asyncio.gather(
-            page_config.get_page_config(SimpleNamespace(headers={})),
-            page_config.get_page_config(SimpleNamespace(headers={}), lanlan_name='B'),
-        ), timeout=1)
+        page = await asyncio.wait_for(page_config.get_page_config(SimpleNamespace(headers={})), timeout=1)
 
     assert (page['lanlan_name'], page['switch_revision'], page['model_path']) == ('C', 7654, '/C')
-    assert (preview['lanlan_name'], preview['switch_revision'], preview['model_path']) == ('B', 0, '/B')
     assert crud._catgirl_switch_revision_target == 'C'
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("commit_rename", [False, True])
+async def test_named_page_preview_reads_only_settled_registry(monkeypatch, commit_rename):
+    page = importlib.import_module('main_routers.config_router.page_config')
+    lock = _CharacterConfigMutationLock()
+    waiting = asyncio.Event()
+    active_name = 'A'
+    profiles = {'A': {}, 'Preview': {}}
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', lock)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision', 82)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision_target', 'A')
+
+    async def read(**_kwargs):
+        return ('master', active_name, {}, copy.deepcopy(profiles), {}, {}, {}, {}, {})
+
+    async def wait_for_release(generation):
+        waiting.set()
+        await original_wait(generation)
+
+    async def model(name, _item, _characters):
+        return SimpleNamespace(body=json.dumps({'model_info': {'path': '/' + name}}).encode())
+
+    original_wait = lock.wait_for_release
+    monkeypatch.setattr(lock, 'wait_for_release', wait_for_release)
+    monkeypatch.setattr(page, 'get_config_manager', lambda: SimpleNamespace(aget_character_data=read))
+    monkeypatch.setattr(page, 'resolve_live2d_model_snapshot', model)
+
+    async with lock:
+        # Renaming a non-current profile does not advance the global switch revision.
+        profiles['Renamed'] = profiles.pop('Preview')
+        preview = asyncio.create_task(page.get_page_config(SimpleNamespace(headers={}), lanlan_name='Renamed'))
+        await _wait_for_test_start(waiting, preview)
+        assert not preview.done(), 'an unsaved rename cannot bind a named preview'
+        if not commit_rename:
+            profiles['Preview'] = profiles.pop('Renamed')
+
+    result = await asyncio.wait_for(preview, timeout=1)
+    assert result['success'] is commit_rename
+    assert result['model_path'] == ('/Renamed' if commit_rename else '')
+    if commit_rename:
+        assert (result['lanlan_name'], result['switch_revision']) == ('Renamed', 0)
+    else:
+        valid = await page.get_page_config(SimpleNamespace(headers={}), lanlan_name='Preview')
+        assert (valid['success'], valid['lanlan_name'], valid['switch_revision'], valid['model_path']) == (True, 'Preview', 0, '/Preview')
+    assert crud._catgirl_switch_revision == 82
+
+
+@pytest.mark.asyncio
+@pytest.mark.parametrize("bad_read", ["[]", '{"猫娘": {}, "当前猫娘": "A"}', "missing"])
+async def test_default_read_cannot_publish_switch_revision(tmp_path, monkeypatch, bad_read):
+    page = importlib.import_module('main_routers.config_router.page_config')
+    monkeypatch.setattr(ConfigManager, "_get_documents_directory", lambda *_: tmp_path)
+    monkeypatch.setattr(ConfigManager, "_get_standard_data_directory_candidates", lambda *_: [tmp_path])
+    monkeypatch.setattr(ConfigManager, "get_legacy_app_root_candidates", lambda *_: [])
+    monkeypatch.setattr(ConfigManager, "_get_project_root", lambda *_: tmp_path)
+    manager = ConfigManager("N.E.K.O")
+    bootstrap_local_cloudsave_environment(manager)
+    path = Path(manager.get_runtime_config_path("characters.json"))
+    path.parent.mkdir(parents=True, exist_ok=True)
+    source = json.dumps({'当前猫娘': 'A', '猫娘': {'A': {'_reserved': {'character_uid': 'a' * 32}}}}, ensure_ascii=False)
+    path.write_text(source, encoding="utf-8")
+    monkeypatch.setattr(page, 'get_config_manager', lambda: manager)
+    monkeypatch.setattr(crud, 'character_config_mutation_lock', _CharacterConfigMutationLock())
+    monkeypatch.setattr(crud, '_catgirl_switch_revision', 0)
+    monkeypatch.setattr(crud, '_catgirl_switch_revision_target', '')
+    monkeypatch.setattr(page, 'resolve_live2d_model_snapshot', AsyncMock(return_value=SimpleNamespace(
+        body=b'{"model_info":{"path":"/A.model3.json"}}',
+    )))
+
+    first = await page.get_page_config(SimpleNamespace(headers={}))
+    prior = first['switch_revision']
+    assert first['success'] and first['lanlan_name'] == 'A' and prior > 0
+    if bad_read == 'missing':
+        path.unlink()
+    else:
+        path.write_text(bad_read, encoding='utf-8')
+
+    failed = await page.get_page_config(SimpleNamespace(headers={}), model_boot=True)
+    assert (failed['success'], failed['lanlan_name'], failed['switch_revision'], failed['model_path']) == (False, 'A', prior, '')
+    assert failed['autostart_csrf_token']
+    assert (crud._catgirl_switch_revision_target, crud._catgirl_switch_revision) == ('A', prior)
+    if bad_read == 'missing':
+        assert not path.exists()
+    else:
+        assert path.read_text(encoding='utf-8') == bad_read
+
+    path.write_text(source, encoding='utf-8')
+    restored = await page.get_page_config(SimpleNamespace(headers={}))
+    assert (restored['success'], restored['lanlan_name'], restored['switch_revision'], restored['model_path']) == (
+        True, 'A', prior, '/A.model3.json',
+    )
 
 
 @pytest.mark.asyncio
@@ -165,7 +257,7 @@ async def test_page_snapshot_rereads_config_after_revision_changes_during_read(m
         }
         return ('master', 'B', {}, {'B': role}, {}, {}, {}, {}, {})
 
-    async def character_data():
+    async def character_data(**_kwargs):
         nonlocal reads
         reads += 1
         if reads == 1:
@@ -224,7 +316,7 @@ async def test_page_config_uses_the_live2d_asset_from_its_committed_identity_sna
     registry = {'A': {'model_type': 'live2d', 'live2d': paths['oldcard']},
                 'D': {'model_type': 'live2d', 'live2d': paths['newcard']}}
 
-    async def page_read():
+    async def page_read(**_kwargs):
         return ('master', 'A', {}, copy.deepcopy(registry), {}, {}, {}, {}, {})
 
     async def model_read():
