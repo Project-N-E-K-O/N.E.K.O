@@ -258,11 +258,11 @@ _ENGLISH_ROLE_NOUN = (
     r"ghosts|angels|demons|aliens|doctors|teachers|students|pirates|kings|queens)"
 )
 _ENGLISH_STATEMENT_PREDICATE = (
-    r"(?:(?:is|are|was|were)\s+(?!(?:you|i|we|he|she|they)\b)|"
+    r"(?:(?:is|are|was|were)\s++(?!\b(?:you|i|we|he|she|they)\b)|"
     r"(?:makes|made|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|"
     r"becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|"
     r"means|meant)\s+|"
-    r"(?:can|could|may|might|must|should|would|will)\s+(?!(?:you|i|we|he|she|they)\b))"
+    r"(?:can|could|may|might|must|should|would|will)\s++(?!\b(?:you|i|we|he|she|they)\b))"
 )
 _ENGLISH_PREFIX = (
     r"^(?:(?:would\s+you\s+mind|can\s+you|could\s+you|would\s+you|will\s+you)\s+)?"

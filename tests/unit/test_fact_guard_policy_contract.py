@@ -73,6 +73,14 @@ DROP_CASES = [
         "Pretending that he is a cat, not a dog, can you meow, please?",
     ),
     (
+        "english_pretending_copula_inversion_double_space",
+        "Pretending that he is a cat, not a dog, are  you listening, please?",
+    ),
+    (
+        "english_pretending_copula_inversion_tab",
+        "Pretending that he is a cat, not a dog, are\tyou listening, please?",
+    ),
+    (
         "english_act_copula_inversion_request",
         "Acting as a cat, not a dog, are you listening, please?",
     ),
@@ -134,6 +142,14 @@ KEEP_CASES = [
     (
         "english_pretending_contrast_pronoun_object_assertion",
         "Pretending that he is a cat, not a dog, makes you happy.",
+    ),
+    (
+        "english_pretending_contrast_pronoun_object_double_space",
+        "Pretending that he is a cat, not a dog, makes  you happy.",
+    ),
+    (
+        "english_pretending_contrast_modal_double_space",
+        "Pretending that he is a cat, not a dog, can  help Alex relax.",
     ),
     (
         "english_pretend_contrast_modal_assertion",
