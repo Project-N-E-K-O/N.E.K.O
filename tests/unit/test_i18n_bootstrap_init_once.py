@@ -205,13 +205,14 @@ def _at(report, ms):
 
 @pytest.mark.unit
 def test_slow_first_init_is_not_initialized_twice(node_path):
-    report = _run(node_path, backendDelay=12_000, checkpoints=[10_500, 30_000])
+    report = _run(node_path, backendDelay=12_000, checkpoints=[10_500, 31_000])
     # At 10.5s the safety net only hands out a temporary fallback t(): it does
     # not announce it (waiters treat the first localechange as final) and
     # leaves window.i18n undefined (callers call .on/.t on any window.i18n).
     assert _at(report, 10_500) == {"t": "probe", "reads": 1, "localeChanges": 0, "i18n": "undefined"}
-    # The first initialization then completes, replaces it and announces once.
-    assert _at(report, 30_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1, "i18n": "i18next"}
+    # The first initialization then completes, replaces it and announces once;
+    # the 30s final deadline does not fire afterwards.
+    assert _at(report, 31_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1, "i18n": "i18next"}
     assert report["hasBundle"] is True
     assert report["i18nErrors"] == []
     assert report["unhandled"] == []
@@ -219,9 +220,9 @@ def test_slow_first_init_is_not_initialized_twice(node_path):
 
 @pytest.mark.unit
 def test_fast_init_is_untouched_by_the_safety_net(node_path):
-    report = _run(node_path, backendDelay=300, checkpoints=[1_000, 30_000])
+    report = _run(node_path, backendDelay=300, checkpoints=[1_000, 31_000])
     assert _at(report, 1_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1, "i18n": "i18next"}
-    assert _at(report, 30_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1, "i18n": "i18next"}
+    assert _at(report, 31_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 1, "i18n": "i18next"}
     assert report["i18nErrors"] == []
 
 
@@ -230,9 +231,9 @@ def test_missing_backend_falls_through_to_manual_loading(node_path):
     # The backend is there for the dependency check but gone when initI18next
     # looks again, so initI18next has to run manual loading itself without
     # being stopped by its own one-shot claim.
-    report = _run(node_path, backendVanishes=True, checkpoints=[1_000, 30_000])
+    report = _run(node_path, backendVanishes=True, checkpoints=[1_000, 31_000])
     assert _at(report, 1_000) == {"t": "manual-zh-CN", "reads": 0, "localeChanges": 1, "i18n": "i18next"}
-    assert _at(report, 30_000) == {"t": "manual-zh-CN", "reads": 0, "localeChanges": 1, "i18n": "i18next"}
+    assert _at(report, 31_000) == {"t": "manual-zh-CN", "reads": 0, "localeChanges": 1, "i18n": "i18next"}
     assert report["i18nErrors"] == []
 
 
@@ -241,8 +242,31 @@ def test_language_lookup_failure_ends_in_a_final_fallback(node_path):
     # getInitialLanguage writes localStorage; with storage disabled it throws.
     # The claimed initialization must end in the final fallback right away
     # instead of dying as an unhandled rejection.
-    report = _run(node_path, storageThrows=True, backendDelay=300, checkpoints=[1_000, 30_000])
+    report = _run(node_path, storageThrows=True, backendDelay=300, checkpoints=[1_000, 31_000])
     assert _at(report, 1_000) == {"t": "probe", "reads": 0, "localeChanges": 1, "i18n": "plain"}
-    assert _at(report, 30_000) == {"t": "probe", "reads": 0, "localeChanges": 1, "i18n": "plain"}
+    assert _at(report, 31_000) == {"t": "probe", "reads": 0, "localeChanges": 1, "i18n": "plain"}
     assert report["i18nErrors"] == ["[i18n] Fatal error during initialization"]
     assert report["unhandled"] == []
+
+
+@pytest.mark.unit
+def test_hung_request_ends_in_a_final_fallback_at_30s(node_path):
+    # The locale request never answers (the HTTP backend has no timeout).
+    # Before 30s only the temporary t() exists and nothing is announced; at
+    # 30s the final fallback is exported and announced once, so waiters that
+    # only listen for one localechange (toast.html) stop waiting.
+    report = _run(node_path, backendDelay=10**9, checkpoints=[29_000, 30_500, 600_000])
+    assert _at(report, 29_000) == {"t": "probe", "reads": 1, "localeChanges": 0, "i18n": "undefined"}
+    assert _at(report, 30_500) == {"t": "probe", "reads": 1, "localeChanges": 1, "i18n": "plain"}
+    assert _at(report, 600_000) == {"t": "probe", "reads": 1, "localeChanges": 1, "i18n": "plain"}
+    assert report["i18nErrors"] == [
+        "[i18n] Initialization did not finish within 30s, using fallback functions"
+    ]
+
+
+@pytest.mark.unit
+def test_resources_after_the_deadline_still_replace_the_fallback(node_path):
+    report = _run(node_path, backendDelay=40_000, checkpoints=[30_500, 41_000])
+    assert _at(report, 30_500) == {"t": "probe", "reads": 1, "localeChanges": 1, "i18n": "plain"}
+    assert _at(report, 41_000) == {"t": "translated-zh-CN", "reads": 1, "localeChanges": 2, "i18n": "i18next"}
+    assert report["hasBundle"] is True

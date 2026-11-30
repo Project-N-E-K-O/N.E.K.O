@@ -434,6 +434,10 @@
         return true;
     }
 
+    // 是否已到终态：正常函数已导出（exportNormalFunctions），或已导出最终回退。
+    // 10 秒安全网的临时回退不算终态；30 秒最终期限只在还没到终态时生效。
+    let i18nInitSettled = false;
+
     // ==================== CDN 动态加载 ====================
 
     /**
@@ -586,6 +590,15 @@
                 }
             }
         }, 10000);
+
+        // 最终期限：30 秒后仍未到终态（比如翻译文件请求一直不返回，backend 没有超时），
+        // 走最终回退并派发 localechange，让只等这一次信号的地方（toast.html 排队的提示等）
+        // 不再无限等待。之后如果资源到了，finalizeInit 仍会换成正常函数。
+        setTimeout(function () {
+            if (i18nInitSettled) return;
+            console.error('[i18n] Initialization did not finish within 30s, using fallback functions');
+            exportFallbackFunctions();
+        }, 30000);
     }
 
     // 诊断函数
@@ -787,6 +800,7 @@
         };
 
         if (temporary) return;
+        i18nInitSettled = true;
 
         window.i18n = {
             isInitialized: false,
@@ -966,6 +980,7 @@
      * 导出正常函数（初始化成功后使用）
      */
     function exportNormalFunctions() {
+        i18nInitSettled = true;
         // 导出翻译函数
         window.t = function (key, params = {}) {
             if (!key) return '';
