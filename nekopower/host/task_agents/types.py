@@ -377,6 +377,10 @@ class _Session:
     # Set when the session is closed before its work was given: what was
     # passed on for that work is kept when the session is released.
     keep_notes: bool = False
+    # How often everything had been stopped when this place was taken
+    # (``TaskAgentManager.forget_failed_starts``): a start of it that fails
+    # after another stop is not noted as one that failed in its session.
+    stops_seen: int = 0
     # What this start is to send that came from the user: what an earlier
     # failed start kept, the sentence it was given, what was passed on
     # while it was set up. Sending is not taking: it stays until an event
