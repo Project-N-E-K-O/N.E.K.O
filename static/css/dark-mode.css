@@ -9,6 +9,50 @@
    - placeholder 文本遵循 WCAG 2.1 AA（≥4.5:1）
    ============================================= */
 
+/* ===== NTS 窗口饰件 Token 契约 · 切片 #1（主题工坊方向库 V3 · WH-0 饰件套件）=====
+   色值/圆角/阴影/字号的唯一来源：皮肤覆写只动本块变量，不动组件选择器。
+   范围 = 窗口控制组等饰件层；聊天区（#chat-* / .message* / #textInputBox）与
+   toast 贴图、角色精灵（材质轴）不在本契约内。 */
+:root {
+  --nts-chrome-bg: #F2F6FB;
+  --nts-chrome-surface: #FFFFFF;
+  --nts-chrome-surface-2: #E8EEF7;
+  --nts-chrome-border: #122C4424;
+  --nts-chrome-ink: #1D3448;
+  --nts-chrome-ink-sub: #587087;
+  --nts-accent: #40C5F1;
+  --nts-accent-on: #06202E;
+  --nts-accent-ink: #2470B4;
+  --nts-accent-soft: #2470B41A;
+  --nts-danger: #C03A35;
+  --nts-danger-soft: #C03A3533;
+  --nts-radius-chrome: 12px;
+  --nts-radius-control: 8px;
+  --nts-radius-pill: 999px;
+  --nts-shadow-1: 0 1px 2px rgba(18, 44, 68, 0.10);
+  --nts-shadow-2: 0 8px 24px rgba(18, 44, 68, 0.14);
+  --nts-font-xs: 11px;
+  --nts-font-sm: 12px;
+  --nts-font-md: 14px;
+  --nts-font-lg: 16px;
+  --nts-font-xl: 20px;
+}
+
+[data-theme="dark"] {
+  --nts-chrome-bg: #0E1216;
+  --nts-chrome-surface: #181D23;
+  --nts-chrome-surface-2: #20262E;
+  --nts-chrome-border: #FFFFFF29;
+  --nts-chrome-ink: #E5EBF2;
+  --nts-chrome-ink-sub: #9DABB9;
+  --nts-accent-ink: #5AA9E6;
+  --nts-accent-soft: #5AA9E61A;
+  --nts-danger: #FF5252;
+  --nts-danger-soft: #FF525240;
+  --nts-shadow-1: 0 1px 2px rgba(0, 0, 0, 0.50);
+  --nts-shadow-2: 0 8px 24px rgba(0, 0, 0, 0.60);
+}
+
 /* ===== 主题过渡动画（仅在切换时由 JS 添加 .theme-transitioning 类触发） ===== */
 @media (prefers-reduced-motion: no-preference) {
 
