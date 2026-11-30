@@ -16,6 +16,60 @@ if TYPE_CHECKING:
     from openai import AsyncOpenAI
 
 
+# The OpenAI SDK detects the platform for its ``X-Stainless-OS`` header on a
+# client's first request, in a worker thread it starts from the caller's
+# request (``AsyncAPIClient.request`` -> ``asyncify(get_platform)``). On Linux
+# that runs ``uname`` and reads the os-release files. Done there, the plugin
+# process's system audit would count those reads and that program start as
+# the plugin's own, though the plugin never asked for them. So the SDK runs
+# the detection itself, once per process, and hands the result to each client.
+_UNDETECTED = object()
+_platform: object = _UNDETECTED
+
+
+def _detect_platform() -> object | None:
+    """Run the OpenAI SDK's platform detection (blocking; in a worker thread).
+
+    ``openai._base_client.get_platform`` and ``AsyncAPIClient._platform`` are
+    private (checked against openai 2.x). If a later release renames them,
+    still warm the caches of what the detection reads (``platform`` and
+    ``distro`` keep their results), so the SDK's own detection does no new
+    I/O; the client then simply detects again, harmlessly.
+    """
+    try:
+        from openai import _base_client
+
+        detect = getattr(_base_client, "get_platform", None)
+        if callable(detect):
+            return detect()
+    except Exception:
+        pass  # fall back to warming the caches below
+    try:
+        import platform
+
+        platform.platform()
+        if platform.system().lower() == "linux":
+            import distro
+
+            distro.id()
+    except Exception:
+        pass  # nothing more to warm: the SDK detects on its own
+    return None
+
+
+async def _prime_platform(client: AsyncOpenAI) -> None:
+    """Give ``client`` the platform detected by SDK code, if it needs one."""
+    global _platform
+    if getattr(client, "_platform", _UNDETECTED) is not None:
+        return  # already known, or an SDK version without this attribute
+    detected = _platform
+    if detected is _UNDETECTED:
+        detected = await asyncio.to_thread(_detect_platform)
+        _platform = detected
+    if detected is not None and client._platform is None:
+        client._platform = detected
+
+
 class _TrackedStream(httpx.AsyncByteStream):
     def __init__(self, stream: httpx.AsyncByteStream, client: _GatewayHttpClient):
         self._stream = stream
@@ -147,7 +201,8 @@ class PluginModels:
                     ),
                 )
                 self._clients[loop] = client
-            return client
+        await _prime_platform(client)
+        return client
 
     async def aclose(self) -> None:
         """Release this loop's client without disabling later lifecycle loops."""

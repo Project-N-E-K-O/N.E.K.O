@@ -1119,6 +1119,56 @@ elif mode == "threads":
         await asyncio.to_thread(open, os.path.join(outside, "a.tothread"), "w")
         await asyncio.get_running_loop().run_in_executor(None, open, os.path.join(outside, "r.executor"), "w")
     asyncio.run(plugin_main())
+elif mode in ("models", "models_fallback"):
+    # A plugin calling its model through ctx.models (the gateway mocked), then
+    # making uses of its own, which must still be recorded.
+    import asyncio
+    from types import SimpleNamespace
+    import httpx
+    from openai import _base_client
+    from plugin.sdk.shared.core import models as sdk_models
+
+    def respond(request):
+        return httpx.Response(200, json={{
+            "id": "c", "object": "chat.completion", "created": 1, "model": "analysis",
+            "choices": [{{"index": 0, "message": {{"role": "assistant", "content": "ok"}},
+                          "finish_reason": "stop"}}]}})
+
+    init = sdk_models._GatewayHttpClient.__init__
+    sdk_models._GatewayHttpClient.__init__ = (
+        lambda self, **kwargs: init(self, **kwargs, transport=httpx.MockTransport(respond)))
+
+    async def plugin_main():
+        models = sdk_models.PluginModels(SimpleNamespace(
+            _model_gateway_base_url="http://127.0.0.1:9/v1", _model_gateway_token="token"))
+        if mode == "models_fallback":
+            # An openai release where the private detector is gone: the SDK
+            # can only warm the caches, and the client detects on its own.
+            detect = _base_client.get_platform
+            del _base_client.get_platform
+            try:
+                client = await models.get_client()
+            finally:
+                _base_client.get_platform = detect
+            result["platform"] = client._platform
+        else:
+            client = await models.get_client()
+            result["platform"] = str(client._platform)
+        reply = await client.chat.completions.create(
+            model="analysis", messages=[{{"role": "user", "content": "hi"}}])
+        result["reply"] = reply.choices[0].message.content
+        await models.aclose()
+
+    asyncio.run(plugin_main())
+    auditor.flush()
+    result["model_records"] = [item for message in sent for item in message["items"]]
+    del sent[:]
+    open(os.path.join(outside, "w.txt"), "w").close()
+    open(os.path.join(outside, "w.txt")).close()
+    subprocess.run([sys.executable, "-c", "pass"], check=True)
+    async def plugin_thread_uses():
+        await asyncio.to_thread(open, os.path.join(outside, "a.tothread"), "w")
+    asyncio.run(plugin_thread_uses())
 elif mode == "refuse":
     try:
         open(os.path.join(outside, "x.txt"), "w")
@@ -1193,6 +1243,28 @@ def test_real_hook_attributes_threads_the_plugin_starts(tmp_path):
     flags = {r["target"].rsplit(".", 1)[-1]: r["flags"] for r in result["records"] if r["event"] == "open"}
     assert flags == {"thr": ["plugin_thread"], "pool": ["plugin_thread"], "host": ["unattributed"],
                      "tothread": ["plugin_thread"], "executor": ["plugin_thread"]}
+
+
+@pytest.mark.parametrize("mode", ["models", "models_fallback"])
+def test_real_hook_does_not_count_the_model_client_s_platform_detection(tmp_path, mode):
+    # The OpenAI SDK detects the platform on a client's first request (on
+    # Linux: runs uname, reads os-release; on Windows: platform.uname()).
+    # That is the SDK's work, not the plugin's: no record. The plugin's own
+    # uses after it, including from a thread it starts, are still recorded.
+    result = _run_driver(tmp_path, mode)
+    assert result["errors"] == 0
+    assert result["model_records"] == []
+    assert result["reply"] == "ok"
+    if mode == "models":
+        assert result["platform"] not in (None, "None")
+    else:
+        assert result["platform"] is None  # the client detected on its own
+    seen = {(r["permission"], r["event"], r["target"].rsplit("/", 1)[-1], tuple(r["flags"]))
+            for r in result["records"]}
+    assert (FS_WRITE, "open", "*.txt", ()) in seen
+    assert (FS_READ, "open", "*.txt", ()) in seen
+    assert (PROCESS_SPAWN, "subprocess.Popen", Path(sys.executable).name, ()) in seen
+    assert (FS_WRITE, "open", "*.tothread", ("plugin_thread",)) in seen
 
 
 def test_real_hook_refuses_when_switched_on(tmp_path):
