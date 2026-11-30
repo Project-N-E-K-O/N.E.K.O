@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -39,6 +40,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger("nekopower.host.task_agents")
 
 LEAD_NAME = "lead"
+_VOICE_ASR_TOLERANCE_NOTE = (
+    "[Voice-transcribed request: minor homophones or missing punctuation may come from "
+    "speech recognition; infer intended local paths or commands carefully.]"
+)
 WEB_SEARCH_PLUGIN_ID = "web_search"
 WEB_SEARCH_ENTRY_ID = "search"
 _WEB_SEARCH_PARALLEL = 3
@@ -1018,6 +1023,25 @@ def answer_words(answer: dict[str, Any]) -> str:
     return "; ".join([*labels, *([said] if said else [])])
 
 
+def _label_in_reply(label: str, lowered_reply: str) -> bool:
+    """Match an option ``label`` against ``lowered_reply`` with ASCII word boundaries.
+
+    Prevents short ASCII tokens such as ``"no"`` or ``"1"`` from false-matching
+    inside longer words or numbers (e.g. ``"node"`` or ``"10"``), while keeping
+    natural substring matching for CJK labels that do not use whitespace boundaries.
+    """
+    needle = label.strip().lower()
+    if not needle:
+        return False
+    left_ascii = needle[0].isascii() and (needle[0].isalnum() or needle[0] == "_")
+    right_ascii = needle[-1].isascii() and (needle[-1].isalnum() or needle[-1] == "_")
+    if not left_ascii and not right_ascii:
+        return needle in lowered_reply
+    prefix = r"(?<![a-z0-9_])" if left_ascii else ""
+    suffix = r"(?![a-z0-9_])" if right_ascii else ""
+    return re.search(f"{prefix}{re.escape(needle)}{suffix}", lowered_reply) is not None
+
+
 def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict[str, Any]:
     """Turn the user's reply into the answer shape ``ask_user_question`` expects.
 
@@ -1055,7 +1079,7 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
             wanted = {str(each).strip() for each in mine} if isinstance(mine, list) else set()
             chosen = [label for label in labels if label.strip() in wanted]
         else:
-            chosen = [label for label in labels if label.lower() in lowered]
+            chosen = [label for label in labels if _label_in_reply(label, lowered)]
         if not question.get("multi_select"):
             chosen = chosen[:1]
         answers.append({"id": str(question.get("id", index)), "selected": chosen, "custom": text})

@@ -346,6 +346,51 @@ def render_question(title: str, question: dict[str, Any], lang: str) -> str:
     return truncate_to_tokens(text, QUESTION_TEXT_MAX_TOKENS)
 
 
+def level_up_line(reached: dict[str, Any], lang: str) -> str:
+    """Return the sentence that tells her a task agent reached a level: who, as the user calls it, and which."""
+    from config.prompts._locale import normalize_prompt_locale
+    from config.prompts.prompts_nekopower_brain import LEVEL_UP_TEXT, ROLE_NAMES
+    from config.prompts.prompts_sys import _loc
+    from nekopower.host.decision import quote_data
+
+    lang = normalize_prompt_locale(lang)
+    preset = str(reached.get("preset") or "")
+    who = _loc(ROLE_NAMES, lang).get(preset, preset or "familiar")
+    if reached.get("title"):
+        # Quoted as the rest of what the host did not write: nothing in a title ends the sentence.
+        who = f"{who} {quote_data(str(reached['title']))}"
+    return _loc(LEVEL_UP_TEXT, lang).format(who=who, level=int(reached["level"]))
+
+
+def with_level_up(kind: str, payload: dict[str, Any], reached: dict[str, Any]) -> dict[str, Any]:
+    """Return the report of a commission that was done with one more sentence: its task agent reached a level.
+
+    Of a ``task_result`` only, and from level ``growth.TOLD_FROM`` on
+    (the level every task agent reaches with its first commission is
+    put on record and shown, and not said). At the end of what she is
+    handed (``summary``, and ``detail`` where it has one), which stay
+    within the limit they had: the result gives way, not the sentence.
+    What a page shows of the result (``text``) is left as it is; pages
+    show the level with the task. Runs on the ledger's thread
+    (``Ledger.transition``).
+    """
+    from nekopower.host.growth import TOLD_FROM
+
+    if kind != KIND_TASK_RESULT or int(reached["level"]) < TOLD_FROM:
+        return payload
+    from config import TASK_LARGE_DETAIL_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+    from utils.tokenize import count_tokens, truncate_to_tokens
+
+    line = level_up_line(reached, str(reached.get("lang") or "en"))
+    room = count_tokens(line) + 1
+    told = dict(payload)
+    for name, limit in (("summary", TASK_SUMMARY_MAX_TOKENS), ("detail", TASK_LARGE_DETAIL_MAX_TOKENS)):
+        said = str(told.get(name) or "")
+        if said:
+            told[name] = truncate_to_tokens(said, max(limit - room, 0)) + "\n" + line
+    return told
+
+
 class Reporter:
     """Stores reports in the outbox and nudges the sender."""
 
@@ -473,10 +518,12 @@ class Reporter:
         Same as ``Ledger.transition`` otherwise. ``report`` is what
         ``task_result_report`` built, or None to report nothing. When the
         change is refused nothing is stored, and the sender is nudged only
-        when a row was stored.
+        when a row was stored. Where the change brought the commission's
+        task agent to a level, the report says so (``with_level_up``).
         """
         moved = await self._ledger.transition(
-            commission_id, status, reason=reason, outbox=[report] if report is not None else (), **values
+            commission_id, status, reason=reason, outbox=[report] if report is not None else (),
+            leveled=with_level_up, **values
         )
         if moved.outbox_ids and self._sender is not None:
             self._sender.kick()

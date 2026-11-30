@@ -102,6 +102,7 @@ class OutputBuffer:
         self._spill_file = None
         self._spill_written = 0
         self.total = 0
+        self.last_fed_at: float = 0.0
         self.spill_path: Path | None = None
         self.spill_truncated: bool = False
 
@@ -119,10 +120,18 @@ class OutputBuffer:
             self._write_spill(data)
             self._tail += data
             self.total += len(data)
+            self.last_fed_at = time.monotonic()
             overflow = len(self._tail) - self._max_bytes
             if overflow > 0:
                 del self._tail[:overflow]
                 self._start += overflow
+
+    def tail_preview(self, max_bytes: int = 256) -> str:
+        """Return the last ``max_bytes`` of buffered output decoded as UTF-8."""
+        with self._lock:
+            if not self._tail:
+                return ""
+            return bytes(self._tail[-max_bytes:]).decode("utf-8", errors="replace")
 
     def _open_spill(self) -> None:
         path = self._reserve_spill()

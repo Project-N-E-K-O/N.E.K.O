@@ -1741,6 +1741,75 @@ window.AgentHUD._syncTaskAskNotice = function (card, taskId) {
 };
 
 // 差异更新已有任务卡片（避免全量 DOM 重建触发 backdrop-filter 重合成导致模型闪烁）
+// 办这件事的使魔（task.familiar：后端从台账里数出来的职能、名片标题、等级，和办完这件事时
+// 是不是升了级）。没有它的任务（插件、还没分到使魔的委托）照旧只写「使魔」，不显示等级。
+window.AgentHUD._familiarName = function (task) {
+    const base = window.t ? window.t('agent.taskHud.typeTaskAgent') : '使魔';
+    const familiar = task && task.familiar;
+    if (!familiar || typeof familiar !== 'object') return base;
+    let role = '';
+    const preset = String(familiar.preset || '');
+    if (window.t && /^[a-z_]+$/.test(preset)) {
+        const key = 'agent.taskHud.roles.' + preset;
+        const said = window.t(key);
+        if (said && said !== key) role = said;
+    }
+    role = role || base;
+    const title = String(familiar.title || '').trim();
+    return title ? role + ' "' + title + '"' : role;
+};
+
+// 等级标签上的字：平时是「Lv.5」（它现在的等级）；办完这件事升了级的那张卡写「升级 Lv.6」，
+// 写的是这件事让它升到的那一级（familiar.reached），不是它后来又升到的等级。没有等级时为空。
+window.AgentHUD._familiarLevelText = function (task) {
+    const familiar = task && task.familiar;
+    const level = familiar && typeof familiar === 'object' ? Number(familiar.level) : NaN;
+    if (!Number.isInteger(level) || level < 1) return '';
+    if (familiar.leveled && task.status === 'completed') {
+        const up = window.t ? window.t('agent.taskHud.levelUp') : '';
+        const reached = Number(familiar.reached);
+        return (up && up !== 'agent.taskHud.levelUp' ? up : '升级') + ' Lv.' + (Number.isInteger(reached) && reached >= 1 ? reached : level);
+    }
+    return 'Lv.' + level;
+};
+
+window.AgentHUD._syncTaskFamiliar = function (headerLeft, task) {
+    if (!headerLeft || !task || (task.type || task.source) !== 'task_agent') return;
+    const nameSpan = headerLeft.querySelector('.task-type-name');
+    const name = this._familiarName(task);
+    if (nameSpan && nameSpan.textContent !== name) {
+        nameSpan.textContent = name;
+        if (nameSpan.parentNode) nameSpan.parentNode.title = name;
+    }
+    const text = this._familiarLevelText(task);
+    let chip = headerLeft.querySelector('.task-familiar-level');
+    if (!text) {
+        if (chip) chip.remove();
+        return;
+    }
+    if (!chip) {
+        chip = document.createElement('span');
+        chip.className = 'task-familiar-level';
+        Object.assign(chip.style, {
+            fontSize: '11px',
+            fontWeight: '600',
+            padding: '1px 6px',
+            borderRadius: '10px',
+            whiteSpace: 'nowrap',
+            flexShrink: '0'
+        });
+        // 放在名字后面、状态徽标前面。
+        const badge = headerLeft.querySelector('.task-status-badge');
+        headerLeft.insertBefore(chip, badge || null);
+    }
+    const leveled = text.indexOf('Lv.') > 0;
+    if (chip.textContent !== text) chip.textContent = text;
+    chip.style.color = leveled ? 'var(--neko-popup-success, #16a34a)' : 'var(--neko-popup-text-sub, #666)';
+    chip.style.background = leveled
+        ? 'var(--neko-popup-success-bg, rgba(22, 163, 74, 0.1))'
+        : 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))';
+};
+
 window.AgentHUD._updateTaskCard = function (card, task) {
     const isRunning = task.status === 'running';
     // waiting_user：等用户回话，仍在办；blocked：卡住了，已结束。
@@ -1822,6 +1891,7 @@ window.AgentHUD._updateTaskCard = function (card, task) {
 
     this._syncTaskDescriptionRow(card, task, isRunning);
     this._syncTaskAsk(card, task);
+    this._syncTaskFamiliar(card.querySelector('.task-card-header-left'), task);
 
     // Handle progress row: add if now running but missing, remove if no longer running
     const progressRow = card.querySelector('.task-progress-row');
@@ -1991,8 +2061,8 @@ window.AgentHUD._createTaskCard = function (task) {
         // 优先级：plugin_name > plugin_id > 翻译文本
         typeName = params.plugin_name || params.plugin_id || (window.t ? window.t('agent.taskHud.typeUserPlugin') : '用户插件');
     } else if (rawTypeName === 'task_agent') {
-        // 后端的 task_agent 在界面上叫「使魔」。
-        typeName = window.t ? window.t('agent.taskHud.typeTaskAgent') : '使魔';
+        // 后端的 task_agent 在界面上叫「使魔」；知道是哪一只时说它的职能和名片标题。
+        typeName = this._familiarName(task);
     } else if (rawTypeName === 'task') {
         // 刚登记、还没决定谁来办的委托。
         typeName = window.t ? window.t('agent.taskHud.typeTask') : '委托';
@@ -2013,6 +2083,7 @@ window.AgentHUD._createTaskCard = function (task) {
     const iconSpan = document.createElement('span');
     iconSpan.textContent = typeIcon + ' ';
     const nameSpan = document.createElement('span');
+    nameSpan.className = 'task-type-name';
     nameSpan.textContent = typeName;
     Object.assign(nameSpan.style, {
         color: 'var(--neko-popup-text-sub, #666)',
@@ -2037,8 +2108,10 @@ window.AgentHUD._createTaskCard = function (task) {
 
     const headerLeft = document.createElement('div');
     Object.assign(headerLeft.style, { display: 'flex', alignItems: 'center', gap: '6px', minWidth: '0', flex: '1', overflow: 'hidden' });
+    headerLeft.className = 'task-card-header-left';
     headerLeft.appendChild(typeLabel);
     headerLeft.appendChild(statusBadge);
+    this._syncTaskFamiliar(headerLeft, task);
 
     const taskCancelBtn = document.createElement('div');
     taskCancelBtn.className = 'task-card-cancel';
