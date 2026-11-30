@@ -5409,7 +5409,9 @@ describe('App', () => {
     expect(JSON.parse(window.localStorage.getItem(ACTIVE_AVATAR_TOOLS_STORAGE_KEY) || '[]')).toContain('rps');
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    const cancelTool = screen.getByRole('button', { name: '取消道具' });
+    expect(cancelTool).toHaveAttribute('data-neko-tooltip', '取消道具');
+    fireEvent.click(cancelTool);
     await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
       active: false,
       toolId: null,
@@ -5662,7 +5664,7 @@ describe('App', () => {
       // The avatar-tool button first exits the active interaction. Opening it
       // again exposes the equipped-tool manager, matching the actual UI flow.
       await openCompactInputTools();
-      fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+      fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
       await waitFor(() => expect(onAvatarToolStateChange).toHaveBeenLastCalledWith(expect.objectContaining({
         active: false,
         toolId: null,
@@ -7651,6 +7653,39 @@ describe('App', () => {
     expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
   });
 
+  it.each(['browser pointer events', 'desktop pointer samples'])('retains focus in transient compact tools with %s', pointerSource => {
+    const { arrow, arrowCenterX, fan, buttonRects, movePointer, enterArrow } = renderCompactToolHoverLayout(651);
+    const [, second] = buttonRects;
+    const sample = (clientX: number, clientY: number) => {
+      if (pointerSource === 'desktop pointer samples') {
+        fireEvent(window, new CustomEvent('neko:desktop-compact-hover-pointer', { detail: { clientX, clientY } }));
+      } else {
+        movePointer(clientX, clientY);
+      }
+    };
+
+    enterArrow();
+    const firstTool = fan.querySelector<HTMLButtonElement>('[data-compact-tool-id="import"]')!;
+    const secondTool = fan.querySelector<HTMLButtonElement>('[data-compact-tool-id="screenshot"]')!;
+    act(() => firstTool.focus());
+    sample(arrowCenterX, second().bottom + 13);
+    expect(firstTool).toHaveFocus();
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+    act(() => secondTool.focus());
+    expect(secondTool).toHaveFocus();
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+    sample(arrowCenterX, second().top + second().height / 2);
+    act(() => arrow.focus());
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'true');
+
+    act(() => firstTool.focus());
+    sample(arrowCenterX, second().bottom + 13);
+    act(() => arrow.focus());
+    expect(fan).toHaveAttribute('data-compact-input-tool-fan-open', 'false');
+  });
+
   it('uses native pointer samples to close transient compact tools across transparent areas without affecting pinned tools', () => {
     document.body.classList.add('electron-chat-window', 'neko-electron-runtime', 'subtitle-web-host');
     try {
@@ -8697,7 +8732,7 @@ describe('App', () => {
     expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull();
 
     await openCompactInputTools();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
 
     expect(queryAvatarToolVisualOverlay()).toBeNull();
     expect(screen.queryByRole('group', { name: 'Avatar quick tools' })).toBeNull();
@@ -9009,7 +9044,7 @@ describe('App', () => {
 
     await openCompactInputTools();
     onAvatarToolStateChange.mockClear();
-    fireEvent.click(screen.getByRole('button', { name: 'Avatar tools' }));
+    fireEvent.click(screen.getByRole('button', { name: '取消道具' }));
 
     expect(onAvatarToolStateChange).toHaveBeenCalledWith(expect.objectContaining({
       active: false,

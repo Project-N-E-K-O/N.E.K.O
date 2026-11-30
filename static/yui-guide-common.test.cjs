@@ -2064,7 +2064,7 @@ test('director delegates avatar floating scene operations through OperationRegis
     assert.match(operationRegistryBlock, /return true;\s*\}\s*\}\s*return \{/);
 });
 
-test('day2 Galgame guide drag follows the compact tool wheel arc and holds the target after day swap', () => {
+test('day2 Galgame guide clicks the compact tool directly and holds the target for choices', () => {
     const source = readDirectorSource(path.join(repoRoot, 'static'));
     const overlaySource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/overlay.js'), 'utf8');
     const day2GuideSource = fs.readFileSync(path.join(repoRoot, 'static', 'tutorial/yui-guide/days/day2-screen-voice-guide.js'), 'utf8');
@@ -2075,11 +2075,7 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         'utf8'
     );
     const block = source.split('        async runDay3GalgameWheelDragScene(scene, primaryTarget) {')[1].split(
-        '        async resolveDay3GalgameWheelSlotTarget',
-        1
-    )[0];
-    const localDragBlock = block.split('            const movePromise = this.cursor.moveCursorAlongPoints(arcPoints, {')[1].split(
-        '            }).then((moved) => {',
+        '        async resolveAvatarFloatingTarget',
         1
     )[0];
     const pcOverlayMoveBlock = overlaySource.split('        moveCursorTo(x, y, options) {')[1].split(
@@ -2115,16 +2111,9 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
         1
     )[0];
 
-    assert.doesNotMatch(block, /const dragDeltaY = -100;/);
-    assert.doesNotMatch(block, /deltaY: dragDeltaY/);
-    assert.match(block, /const dragArcFraction = 1 \/ 5;/);
-    assert.match(block, /buildDay3GalgameWheelArcPoints/);
-    assert.match(block, /const dragRotateDirection = -1;/);
-    assert.match(block, /arcExternalizedChatCursor\('galgame'/);
-    assert.match(block, /effect:\s*'click'/);
-    assert.match(block, /effectDurationMs: dragSettleWaitMs/);
-    assert.match(block, /setExternalizedChatCursorEffect\('galgame', 'click'/);
-    assert.match(block, /durationMs:\s*0/);
+    assert.match(block, /setCompactToolFanOpen\(true,[\s\S]*?resolveAvatarFloatingTarget\(scene, 'primary'\)[\s\S]*?moveCursorToElement\(target,[\s\S]*?cursor\.click\(/);
+    assert.match(block, /setExternalizedChatCursorEffect\('galgame', 'move'\)[\s\S]*?waitForExternalizedChatCursorMove\(sceneId, 1800\)[\s\S]*?setExternalizedChatCursorEffect\('galgame', 'click'/);
+    assert.doesNotMatch(block, /rotateCompactToolWheelForGuide|moveCursorAlongPoints|arcExternalizedChatCursor/);
     assert.doesNotMatch(externalizedSetCursorBlock, /isStaleYuiGuideChatCursorCommandForActiveArc/);
     assert.doesNotMatch(externalizedSetCursorBlock, /cancelYuiGuideChatCursorArcForCommand/);
     assert.doesNotMatch(appInterpageSource, /function isStaleYuiGuideChatCursorCommandForActiveArc/);
@@ -2152,7 +2141,6 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
     assert.match(externalizedArcBlock, /arcRequestToken !== yuiGuideChatCursorArcRequestToken[\s\S]*cursorRequestToken !== yuiGuideChatCursorRequestToken/);
     assert.match(externalizedArcBlock, /window\.setTimeout\(function \(\) \{[\s\S]*rememberYuiGuideChatCursorScreenPoint\(finalScreenPoint/);
     assert.doesNotMatch(appInterpageSource, /yuiGuideChatCursorActiveArcTimestamp/);
-    assert.match(block, /moveCursorAlongPoints\(arcPoints/);
     assert.match(
         pcOverlayMoveBlock,
         /const forcePcOverlayCursorOnly = normalizedOptions\.forcePcOverlay === true[\s\S]*typeof this\.overlayRenderer\.pcOverlayBridge\.moveCursorOnlyTo === 'function';/
@@ -2176,10 +2164,6 @@ test('day2 Galgame guide drag follows the compact tool wheel arc and holds the t
     assert.match(
         clearExternalizedGuideTargetBlock,
         /this\.setHomePcCursorOutputSuppressedForExternalizedChat\(false\);/
-    );
-    assert.equal(
-        [...block.matchAll(/rotateCompactToolWheelForGuide\(dragRotateDirection,\s*1,\s*rotateReason\)/g)].length,
-        2
     );
     assert.match(day2ChoicesBlock, /target:\s*'chat-galgame'/);
     assert.match(day2ChoicesBlock, /cursorTarget:\s*'chat-galgame'/);
@@ -3196,14 +3180,6 @@ test('director consumes phase two target registry and chat adapter boundaries', 
         1
     )[0];
     const toolFanBlock = source.split('        setCompactToolFanOpen(open, reason) {')[1].split(
-        '        rotateCompactToolWheelForGuide',
-        1
-    )[0];
-    const rotateBlock = source.split('        rotateCompactToolWheelForGuide(direction, stepCount, reason) {')[1].split(
-        '        setCompactToolWheelIndexForGuide',
-        1
-    )[0];
-    const wheelIndexBlock = source.split('        setCompactToolWheelIndexForGuide(index, reason) {')[1].split(
         '        setCompactHistoryOpen',
         1
     )[0];
@@ -3233,10 +3209,6 @@ test('director consumes phase two target registry and chat adapter boundaries', 
     assert.match(toolFanBlock, /this\.chatWindowAdapter\.setCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(toolFanBlock, /this\.interactionTakeover\.setExternalizedChatCompactToolFanOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(toolFanBlock, /this\.resolveAvatarFloatingSelector\('chat-tool-toggle'\)/);
-    assert.match(rotateBlock, /this\.chatWindowAdapter\.rotateCompactToolWheel\(\s*normalizedDirection,\s*normalizedStepCount,\s*reason \|\| 'avatar-floating-guide'\s*\)/);
-    assert.doesNotMatch(rotateBlock, /window\.reactChatWindowHost/);
-    assert.match(wheelIndexBlock, /this\.chatWindowAdapter\.setCompactToolWheelIndex\(\s*normalizedIndex,\s*reason \|\| 'avatar-floating-guide'\s*\)/);
-    assert.doesNotMatch(wheelIndexBlock, /window\.reactChatWindowHost/);
     assert.match(historyBlock, /this\.chatWindowAdapter\.setCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.interactionTakeover\.setExternalizedChatCompactHistoryOpen\(desiredOpen,\s*actionReason\)/);
     assert.match(historyBlock, /this\.resolveAvatarFloatingSelector\('chat-history-handle'\)/);

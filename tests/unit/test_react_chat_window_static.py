@@ -1296,6 +1296,7 @@ const shell = element(30, 10, 130, 45, { 'data-compact-below-stack-height': '147
 const rowScrollport = element(30, 64, 130, 38);
 const row = element(30, 64, 130, 38, {
     'data-compact-geometry-item': 'toolFan',
+    'data-compact-geometry-owner': 'surface',
     'data-compact-tool-layout': 'row',
     'data-compact-input-tool-fan-open': 'true'
 });
@@ -1303,17 +1304,25 @@ const leftButton = element(9, 64, 38, 38, { 'data-compact-tool-id': 'import' });
 const rightButton = element(143, 64, 38, 38, { 'data-compact-tool-id': 'galgame' });
 const clippedButton = element(200, 64, 38, 38, { 'data-compact-tool-id': 'export' });
 const quickbarButton = element(12, 2, 38, 38);
-row.querySelector = () => rowScrollport;
-row.querySelectorAll = () => [leftButton, rightButton, clippedButton, quickbarButton];
+row.querySelector = selector => selector === '.compact-input-tool-row-scroll' ? rowScrollport : null;
+row.querySelectorAll = selector => {
+    const selectors = selector.split(',').map(part => part.trim());
+    const buttons = selectors.includes('[data-compact-tool-id]') ? [leftButton, rightButton, clippedButton] : [];
+    if (selectors.includes('.avatar-tool-quickbar .composer-icon-button')) buttons.push(quickbarButton);
+    return buttons;
+};
 const choices = element(30, 110, 130, 44, {
     'data-compact-geometry-item': 'choice',
-    'data-compact-geometry-hit-scope': 'children',
+    'data-compact-geometry-owner': 'surface',
     'data-choice-layer-open': 'true',
     'data-compact-tool-layout': 'row'
 });
-const partiallyVisibleChoice = element(32, 134, 126, 38, { 'data-compact-hit-region-id': 'choice:a' });
-const hiddenChoice = element(32, 176, 126, 38, { 'data-compact-hit-region-id': 'choice:b' });
-choices.querySelectorAll = selector => selector === '.mini-game-invite' ? [] : [partiallyVisibleChoice, hiddenChoice];
+const visibleChoice = element(32, 116, 126, 16);
+const partiallyVisibleChoice = element(32, 134, 126, 38);
+const hiddenChoice = element(32, 176, 126, 38);
+choices.querySelectorAll = selector => selector === '.composer-galgame-option'
+    ? [visibleChoice, partiallyVisibleChoice, hiddenChoice]
+    : [];
 const root = { contains: () => true, querySelector: () => shell };
 const parts = {
     isHomeCompactMinimizeBallRoute: () => true,
@@ -1342,9 +1351,12 @@ assert.equal(geometryById.get('toolFan:item:galgame').hitRect.right, 160);
 assert.equal(geometryById.has('toolFan:item:export'), false);
 assert.equal(geometryById.has('toolFan:native'), false);
 assert.equal(geometryById.get('toolFan:avatarToolChoice:3').hitRect.left, 12);
-assert.equal(geometryById.get('choice:a').hitRect.bottom, 154);
-assert.equal(geometryById.get('choice:native').nativeRect.bottom, 154);
-assert.equal(geometryById.has('choice:b'), false);
+const choiceItems = geometry.surfaceItems.filter(item => item.kind === 'choice');
+assert.deepEqual(Array.from(choiceItems, item => item.id), ['choice']);
+const choice = choiceItems[0];
+for (const rect of [choice.hitRect, choice.nativeRect]) {
+    assert.deepEqual({ ...rect }, { left: 32, top: 116, right: 158, bottom: 154, width: 126, height: 38 });
+}
 """
     result = run_node_script(
         node_path,

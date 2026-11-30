@@ -2939,7 +2939,8 @@ function CompactChatApp({
 
   const closeCompactToolRowAfterHoverExit = useCallback(() => {
     resetCompactInputToolFanHoverBlock();
-    if (compactInputToolFanOpenIntentRef.current === 'hover') {
+    if (compactInputToolFanOpenIntentRef.current === 'hover'
+      && !compactInputToolFanRef.current?.contains(document.activeElement)) {
       closeCompactInputToolFan();
     }
   }, [closeCompactInputToolFan, resetCompactInputToolFanHoverBlock]);
@@ -3319,7 +3320,9 @@ function CompactChatApp({
         || compactToolOriginDragRef.current || compactSurfaceResizeStateRef.current) return;
       const point = (event as CustomEvent<{ clientX: number; clientY: number }>).detail;
       if (!point || !Number.isFinite(point.clientX) || !Number.isFinite(point.clientY)) return;
-      if (!isCompactInputToolPointerInHoverRegion(point.clientX, point.clientY)) {
+      if (isCompactInputToolPointerInHoverRegion(point.clientX, point.clientY)) {
+        compactInputToolFanHoverInsideRef.current = true;
+      } else {
         closeCompactToolRowAfterHoverExit();
       }
     };
@@ -3946,7 +3949,9 @@ function CompactChatApp({
     </button>
   );
 
-  const compactAvatarButtonLabel = i18n('chat.avatarToolsButtonAriaLabel', 'Avatar tools');
+  const compactAvatarButtonLabel = activeToolItem
+    ? clearAvatarToolAriaLabel
+    : i18n('chat.avatarToolsButtonAriaLabel', 'Avatar tools');
 
   const compactToolButtonRegion = (id: string, label: string) => ({
     'data-compact-tool-id': id,
@@ -3978,6 +3983,12 @@ function CompactChatApp({
       data-compact-input-tool-fan-interactive={compactInputToolFanOpen ? 'true' : 'false'}
       onPointerEnter={handleCompactInputToolHoverEnter}
       onPointerLeave={handleCompactInputToolHoverLeave}
+      onBlur={(event) => {
+        if (event.relatedTarget instanceof Node && event.currentTarget.contains(event.relatedTarget)) return;
+        if (compactInputToolFanOpenIntentRef.current === 'hover' && !compactInputToolFanHoverInsideRef.current) {
+          closeCompactInputToolFan();
+        }
+      }}
     >
       <div
         ref={compactToolRowScrollRef}
@@ -4044,7 +4055,7 @@ function CompactChatApp({
               aria-controls={toolMenuOpen ? 'composer-avatar-tool-quickbar' : undefined}
               aria-expanded={toolMenuOpen}
               disabled={compactToolActionsDisabled}
-              {...compactToolButtonRegion('avatar', activeToolItem ? clearAvatarToolAriaLabel : compactAvatarButtonLabel)}
+              {...compactToolButtonRegion('avatar', compactAvatarButtonLabel)}
               onClick={runCompactToolAction(() => {
                 if (activeToolItem) {
                   clearActiveAvatarToolAndCloseCompactFan();
