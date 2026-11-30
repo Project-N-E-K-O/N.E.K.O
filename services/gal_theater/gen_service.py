@@ -2,7 +2,7 @@
 """S2 生成服务：本地 HTTP 服务，把「一句描述」变成可安装的剧本包。
 
 运行在源码副本的 .venv 中（工坊依赖 pydantic 等源码侧模块）：
-  D:\\ruanjian\\N.E.K.O\\_zeroenv\\ci\\neko\\.venv\\Scripts\\python.exe gen_service.py ^
+  python gen_service.py ^
       --allow-model-calls --max-calls-per-job 20
 
 安全与额度约定：

@@ -27,10 +27,10 @@ APP = _env('NEKO_GAL_APP', os.path.join(HOME, 'yui_demo'))
 DATA = _env('NEKO_GAL_DATA', os.path.join(HOME, 'gen_workspace'))
 STATIC_VN = os.path.join(APP, 'static', 'vn')
 ASSETS = os.path.join(STATIC_VN, 'assets')
-NEKO_SRC = _env('NEKO_GAL_NEKO_SRC', r'D:\ruanjian\N.E.K.O\_zeroenv\ci\neko')
+NEKO_SRC = _env('NEKO_GAL_NEKO_SRC', os.path.dirname(os.path.dirname(_HERE)))   # 主程序源码根（services/gal_theater 的上两级）
 UPSTREAM = _env('NEKO_GAL_UPSTREAM', 'http://127.0.0.1:48911')
 # 主程序的用户存储根（config/characters.json、记忆；只读）
-USER_ROOT = _env('NEKO_GAL_USER_ROOT', r'D:\ruanjian\N.E.K.O')
+USER_ROOT = _env('NEKO_GAL_USER_ROOT', '')   # 由主程序路由传入（ConfigManager.app_docs_dir）
 # 生成的背景 / 插图、角色三视图：属于用户数据。URL 仍是 /static/vn/assets/gen|cast/…（桥按这两个目录托管）
 GEN_IMG = _env('NEKO_GAL_GEN_IMG', os.path.join(ASSETS, 'gen'))
 CAST_IMG = _env('NEKO_GAL_CAST_IMG', os.path.join(ASSETS, 'cast'))
@@ -39,11 +39,13 @@ PRESETS = os.path.join(HOME, 'presets', 'catalog.json')
 PYENV = _env('NEKO_GAL_PYENV', os.path.join(HOME, 'pyenv', 'Scripts', 'python.exe'))
 TOOLS = _HERE
 
-ACE_PY = _env('NEKO_GAL_ACE_PY', r'E:/NekoMusicSynth/envs/ddsp/Scripts/python.exe')
-ACE_PLUGIN_DIR = _env('NEKO_GAL_ACE_PLUGIN', r'D:\ruanjian\N.E.K.O\.neko-plugin-installations\plugins\music_synth')
-ACE_WORKER = os.path.join(ACE_PLUGIN_DIR, 'workers', 'ace_worker.py')
-ACE_ROOT = _env('NEKO_GAL_ACE_ROOT', 'E:/NekoMusicSynth/acestep')
-ACE_WORK = _env('NEKO_GAL_ACE_WORK', r'E:\NekoMusicSynth\work\vn_scene_bgm')
+# 场景配乐用「为她而唱」插件（music_synth）的 ACE-Step 环境；没装插件时这些为空，配乐生成自动关闭。
+# 路由（gal_theater_router）会在主程序的插件目录里找插件，把这几项通过环境变量传进来。
+ACE_PY = _env('NEKO_GAL_ACE_PY', '')
+ACE_PLUGIN_DIR = _env('NEKO_GAL_ACE_PLUGIN', '')
+ACE_WORKER = os.path.join(ACE_PLUGIN_DIR, 'workers', 'ace_worker.py') if ACE_PLUGIN_DIR else ''
+ACE_ROOT = _env('NEKO_GAL_ACE_ROOT', '')
+ACE_WORK = _env('NEKO_GAL_ACE_WORK', os.path.join(DATA, 'scene_bgm'))
 
 
 def use_system_proxy():

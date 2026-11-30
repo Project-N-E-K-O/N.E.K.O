@@ -400,7 +400,7 @@ def main(argv=None):
     import argparse
     ap = argparse.ArgumentParser(description='提炼当前猫娘的可用记忆')
     ap.add_argument('description', nargs='?', default='', help='用户描述')
-    ap.add_argument('--root', default=os.environ.get('NEKO_GAL_USER_ROOT') or r'D:\ruanjian\N.E.K.O')
+    ap.add_argument('--root', default=os.environ.get('NEKO_GAL_USER_ROOT') or '.')
     ap.add_argument('--max-chars', type=int, default=3000)
     ap.add_argument('--quiet', action='store_true')
     args = ap.parse_args(argv)

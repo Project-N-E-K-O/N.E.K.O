@@ -1,14 +1,14 @@
 # -*- coding: utf-8 -*-
-"""小剧场 GAL：主程序内置部分（页面、同源接口、生成服务托管）。
+"""小剧场 GAL 幕布：主程序内置部分（同源接口、媒体目录、生成服务托管）。
 
-主程序的小剧场（Numeric v2：剧本、会话、输入框、记忆归档）是底层，这里一行不改它，只在旁边加：
-  · 页面  GET /gal                    剧本工作台 / 剧本演出 / 互动剧场（GAL 画面），静态文件在 static/gal、static/vn
-  · 媒体  /static/vn/assets/gen|cast/ 生成的背景、插图、角色三视图（实际存在用户数据目录 <存储根>/theater/gal/images，不进程序目录；
-                                      地址和外置版一样，已经保存的剧本里的图片地址不用改）
-  · 接口  /theater-gen/*              转给生成服务（写剧本、自由对话、出图、语音预热、存档进度）
-          /theater-bridge/*           转给主程序自己的 /api/theater-numeric/*（页面同源，令牌由服务端补，不下发给页面）
+主程序的小剧场（Numeric v2：剧本、会话、输入框、记忆归档）是底层，这里一行不改它的判定，只在旁边加：
+  · 媒体  /static/vn/assets/gen|cast/ 生成的背景、插图（实际存在用户数据目录 <存储根>/theater/gal/images，不进程序目录）
+  · 接口  /theater-gen/*              转给生成服务（场景背景 / 插图 / 配乐、素材来源）
+          /theater-bridge/*           转给主程序自己的 /api/theater-numeric/*（同源，令牌由服务端补，不下发给页面）
+  · 页面  GET /gal                    独立 GAL 工作台页面（本 PR 不带页面文件，访问返回 404）
+桌宠页面里的幕布（static/gal/gal-curtain.js）和走位（static/gal/gal-stage.js）通过 /theater-gen/* 取素材。
 生成服务（services/gal_theater/gen_service.py）运行时会改自己进程的存储根环境变量，所以单独一个子进程、只听 127.0.0.1；
-第一次有人访问 /gal 或 /theater-gen/* 时才拉起，主程序退出时一起结束。
+第一次有人访问 /theater-gen/* 时才拉起，主程序退出时一起结束。
 
 在 web_app.py 里只需要：
     from main_routers.gal_theater_router import register_gal_theater
@@ -63,6 +63,35 @@ def _user_root() -> str:
         return str(getattr(cm, 'app_docs_dir', '') or '')
     except Exception:  # noqa: BLE001
         return ''
+
+
+def _music_synth_env() -> dict:
+    """「为她而唱」插件（music_synth）装了的话，把它的 ACE-Step 环境告诉生成服务（场景配乐用）。
+    插件目录在用户存储根的 .neko-plugin-installations/plugins/music_synth，路径设置在它自己的 data/config.json
+    （compute_root / envs_dir）；没装、没设好就什么也不传，生成服务会把配乐来源标成不可用。"""
+    root = _user_root()
+    if not root:
+        return {}
+    plugin = Path(root) / '.neko-plugin-installations' / 'plugins' / 'music_synth'
+    if not (plugin / 'workers' / 'ace_worker.py').is_file():
+        return {}
+    cfg = {}
+    for p in (Path(root) / 'plugins' / 'music_synth' / 'data' / 'config.json', plugin / 'data' / 'config.json'):
+        try:
+            import json as _json
+            cfg = _json.loads(p.read_text(encoding='utf-8')) or {}
+            break
+        except Exception:  # noqa: BLE001
+            continue
+    compute = str(cfg.get('compute_root') or '').strip()
+    if not compute:
+        return {}
+    envs = Path(str(cfg.get('envs_dir') or '').strip() or (Path(compute) / 'envs'))
+    py = Path(str(cfg.get('synth_python') or '').strip() or (envs / 'ddsp' / 'Scripts' / 'python.exe'))
+    ace = Path(compute) / 'acestep'
+    if not py.is_file() or not ace.is_dir():
+        return {}
+    return {'NEKO_GAL_ACE_PLUGIN': str(plugin), 'NEKO_GAL_ACE_PY': str(py), 'NEKO_GAL_ACE_ROOT': ace.as_posix()}
 
 
 def _dirs():
@@ -138,6 +167,7 @@ def ensure_service():
             'NEKO_GAL_HOST_TOKEN': _HOST_TOKEN,
             'NEKO_GAL_UPSTREAM': 'http://127.0.0.1:%s' % (os.environ.get('MAIN_SERVER_PORT') or '48911'),
         })
+        env.update(_music_synth_env())
         log = open(d['root'] / 'gen_service.log', 'ab')
         flags = getattr(subprocess, 'CREATE_NO_WINDOW', 0)
         _proc = subprocess.Popen([sys.executable, '-I', str(_SERVICE_DIR / 'gen_service.py'), '--port', str(GEN_PORT),
