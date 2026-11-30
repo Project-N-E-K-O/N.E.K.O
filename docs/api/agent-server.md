@@ -4,7 +4,7 @@
 
 **Configuration:** `TOOL_SERVER_PORT`
 
-The agent server is an internal loopback service. It owns the NekoPower host (task brain, task agents, capability gateway), the task view shown in the HUD, the built-in keyboard-and-mouse and browser tools, and the embedded plugin service. The main server exposes the supported browser-facing subset under `/api/agent`; callers outside the local process group should use that proxy instead of these routes.
+The agent server is an internal loopback service. It owns the NekoPower host (task brain, task agents, capability gateway), the task view shown in the HUD, the built-in keyboard-and-mouse and dual-track browser tools, and the embedded plugin service. The main server exposes the supported browser-facing subset under `/api/agent`; callers outside the local process group should use that proxy instead of these routes.
 
 The agent server also exchanges asynchronous session and task events with the main server over ZeroMQ. HTTP is therefore the control/query plane, while ZeroMQ is the event plane; the service does not use ZeroMQ *instead of* HTTP.
 
@@ -14,18 +14,20 @@ The agent server also exchanges asynchronous session and task events with the ma
 |---|---|---|
 | `GET` | `/health` | N.E.K.O health fingerprint plus current agent flags |
 | `GET` | `/agent/flags` | Current master/sub-feature flags |
-| `POST` | `/agent/flags` | Partially update `computer_use_enabled`, `browser_use_enabled`, `user_plugin_enabled` |
+| `POST` | `/agent/flags` | Partially update `computer_use_enabled`, `browser_use_enabled`, `headless_browser_enabled`, `user_plugin_enabled` |
 | `GET` | `/agent/state` | Authoritative revision, flags, capabilities, notification, and active tasks |
 | `POST` | `/agent/command` | `set_agent_enabled`, `set_flag`, `set_task_hud_visible`, or `refresh_state` command |
 | `GET` | `/computer_use/availability` | Keyboard-and-mouse readiness and reasons |
-| `GET` | `/browser_use/availability` | Browser readiness and reasons |
-| `GET` | `/builtin/activity` | Which commission occupies the keyboard and mouse, and which the browser, right now |
-| `POST` | `/builtin/stop` | Stop the commission that occupies the keyboard and mouse or the browser |
+| `GET` | `/browser_use/availability` | Visible browser readiness and reasons |
+| `GET` | `/headless_browser/availability` | Silent headless browser readiness and reasons |
+| `GET` | `/builtin/activity` | Which commission(s) occupy the keyboard and mouse or visible browser right now (omits `headless_browser`) |
+| `POST` | `/builtin/stop` | Stop the commission(s) occupying `keyboard_mouse`, `browser`, or `headless_browser` (or all three when `group` is omitted) |
 | `GET` | `/builtin/browser/settings` | Which browser the browser tools use and how, with the browsers found on this machine |
 | `POST` | `/builtin/browser/settings` | Change those settings |
 | `POST` | `/nekopower/dispatch` | Hand one sentence of the main dialogue to the task brain; returns the receipt of its first round |
 | `POST` | `/nekopower/query` | Ask what is under way or whether something can be done; no model is called |
 | `GET` | `/nekopower/brief` | One line per task under way, for a new dialogue session's opening prompt |
+| `POST` | `/nekopower/system_resume` | Notify schedulers and reset stale external HTTP pools after OS wake/unlock; does not lazily construct the host |
 | `GET` | `/tasks` | List tasks under way and those that ended in the last five minutes |
 | `GET` | `/tasks/{task_id}` | Read one task; unknown task returns `404` |
 | `POST` | `/tasks/{task_id}/cancel` | Stop one task; unknown task returns `404`, an already ended one returns `success: false` with its `status` |
@@ -39,7 +41,7 @@ The task object returned by `/tasks` is described under "Task object" in [Agent 
 
 ## NekoPower routes
 
-These three routes are called by the main server on the same machine, on behalf of the main dialogue model. They are not proxied to the browser.
+The first three routes are called by the main server on the same machine on behalf of the main dialogue model and are not proxied to the browser; `POST /nekopower/system_resume` is called by the local main server proxy (`POST /api/agent/system_resume`) when the OS resumes from sleep or unlock.
 
 ### `POST /nekopower/dispatch`
 
@@ -55,24 +57,28 @@ Body: `{"text":"...","lanlan_name":"...","language":"..."}`; `lanlan_name` is re
 
 Query: `lanlan_name`, optional `language`. Returns `{"success":true,"lines":[...]}`, one line per commission of that character that is queued, being worked on, or waiting for the user. The list is empty when the master switch is off.
 
+### `POST /nekopower/system_resume`
+
+Body: optional `{"buffer_seconds": <number>}` (clamped to `0..600`; non-numeric values or booleans return `400`). Notifies active wake and Cron schedulers that the OS resumed from sleep/lock and resets the shared external HTTP client pool so subsequent outbound calls open fresh sockets. Uses `peek_host()`, so it never lazily builds the host if none is active: returns `{"success":true,"host_active":true,...}` when the host is initialized or `{"success":true,"host_active":false}` otherwise.
+
 ## Built-in tool routes
 
-These routes concern the keyboard-and-mouse tools and the browser tools that task agents call. The main server proxies all of them under `/api/agent`.
+These routes concern the keyboard-and-mouse tools, visible browser tools, and silent headless browser tools that task agents call. The main server proxies all of them under `/api/agent`.
 
-### `GET /computer_use/availability` and `GET /browser_use/availability`
+### `GET /computer_use/availability`, `GET /browser_use/availability`, and `GET /headless_browser/availability`
 
-Both answer `{"enabled":true,"ready":true|false,"reasons":[...],"provider":"nekopower"}`; the keyboard-and-mouse answer also carries `model`. While the agent model is not configured, the answer is only `{"ready":false,"reasons":[...]}`.
+All three answer `{"enabled":true,"ready":true|false,"reasons":[...],"provider":"nekopower"}`; the keyboard-and-mouse answer also carries `model`. While the agent model is not configured, the answer is only `{"ready":false,"reasons":[...]}`.
 
 - Keyboard and mouse are ready when the agent model is configured (address, model and key filled in) and input can be sent on this machine. The model is not sent any request to find this out: a key that is wrong, or an account with no quota left, shows when a task agent first uses the model, and that task fails with the reason. When input cannot be sent, `reasons` carries one of the `AGENT_PYAUTOGUI_*` codes, for example `AGENT_PYAUTOGUI_DISPLAY_UNAVAILABLE` on a machine without a display.
-- The browser is ready when the agent model is configured and a usable browser is installed; as above, the model is not asked anything for it. No browser comes with the application; when no Chrome, Edge, Brave, or Chromium is found, `reasons` is `["AGENT_BROWSER_NOT_FOUND"]`, and when the search itself fails, `["AGENT_BROWSER_CHECK_FAILED"]`. The search is a few file checks and its answer is kept for 30 seconds.
+- Both browser tracks (`browser_use` and `headless_browser`) are ready when the agent model is configured and a usable browser is installed; as above, the model is not asked anything for it. No browser comes with the application; when no Chrome, Edge, Brave, or Chromium is found, `reasons` is `["AGENT_BROWSER_NOT_FOUND"]`, and when the search itself fails, `["AGENT_BROWSER_CHECK_FAILED"]`. The search is a few file checks and its answer is kept for 30 seconds.
 
 ### `GET /builtin/activity`
 
-Returns `{"activity":[...]}` with one item for each group that a commission occupies right now, and an empty list when neither is in use. An item is `{"group":"keyboard_mouse"|"browser","state":"started","commission_id":"...","window":null}`. For the browser, `window` is `{"browser":"...","pid":...,"window_id":...,"bounds":{...}}` once the window being driven is known; `pid` is the browser process the window belongs to, as the browser itself reports it; when the browser does not report it, it is the process the application started, or `null` when there is none. For the keyboard and mouse `window` is always `null`, since the whole desktop is meant. The items have the shape of the `builtin_activity` events, so a display that starts late can catch up.
+Returns `{"activity":[...]}` with one item per active occupation of `keyboard_mouse` or visible `browser`, and an empty list when neither is in use (`headless_browser` runs silently with no overlay banner and is intentionally omitted). An item is `{"group":"keyboard_mouse"|"browser","state":"started","commission_id":"...","window":null}`. For the visible browser, `window` is `{"browser":"...","pid":...,"window_id":...,"bounds":{...}}` once the window being driven is known; `pid` is the browser process the window belongs to, as the browser itself reports it; when the browser does not report it, it is the process the application started, or `null` when there is none. For the keyboard and mouse `window` is always `null`, since the whole desktop is meant. The items have the shape of the `builtin_activity` events, so a display that starts late can catch up.
 
 ### `POST /builtin/stop`
 
-Body: optional `{"group":"keyboard_mouse"}` or `{"group":"browser"}`; without `group` both are stopped. An unknown group returns `400`. The response is `{"success":true,"stopped":["<commission id>", ...]}`, and the list is empty when nothing was occupied. Stopping does what `POST /tasks/{task_id}/cancel` does for that commission: the status is written first, the call under way is cancelled, and the desktop or the browser is freed.
+Body: optional `{"group":"keyboard_mouse"}`, `{"group":"browser"}`, or `{"group":"headless_browser"}`; without `group`, all three groups are stopped. An unknown group returns `400`. The response is `{"success":true,"stopped":["<commission id>", ...]}`, and the list is empty when nothing was occupied. Stopping does what `POST /tasks/{task_id}/cancel` does for that commission: the status is written first, the call under way is cancelled, and the desktop or the browser is freed.
 
 The body may also carry `commission_id`, the commission the stop is meant for (the `builtin_activity` events carry it). With it, a group is stopped only when that commission is the one occupying it. A group occupied by another commission is left alone, and the response then has `not_stopped`: `[{"group":"browser","commission_id":"<the commission occupying it>"}, ...]`, an empty list when there is none. A stop request can be delayed on its way; by the time it arrives, the commission it was meant for may have ended and another may be using the group, and `commission_id` keeps that one from being stopped by mistake. Without `commission_id`, or with it set to `null`, the behaviour and the response are unchanged. Any other value that is not a non-empty string (an empty string, a number, a list) returns `400`.
 
@@ -100,7 +106,7 @@ Addresses are loopback-only and can be overridden by the corresponding `NEKO_ZMQ
 | Task and status events | `tcp://127.0.0.1:48962` | PUSH/PULL | Agent → Main |
 | Reliable turn-check queue | `tcp://127.0.0.1:48963` | PUSH/PULL | Main → Agent |
 
-Events include session lifecycle/intent-restore signals, turn-check requests and their acknowledgements, task updates, task results, proactive messages, agent status snapshots, and `builtin_activity` (a commission began or stopped occupying the keyboard and mouse or the browser). Reports about a commission are stored in the host's outbox before they are sent and are retried until the bridge takes them. Event payloads are internal and versioned with the main/agent pair; they are not a public plugin wire protocol.
+Events include session lifecycle/intent-restore signals, turn-check requests and their acknowledgements, task updates, task results, proactive messages, agent status snapshots, and `builtin_activity` (a commission began or stopped occupying the keyboard and mouse or the visible browser). Reports about a commission are stored in the host's outbox before they are sent and are retried until the bridge takes them. Event payloads are internal and versioned with the main/agent pair; they are not a public plugin wire protocol.
 
 ## What carries out the work
 
@@ -109,7 +115,7 @@ Events include session lifecycle/intent-restore signals, turn-check requests and
 | Plugin entries | Called directly by the task brain when one entry can finish the task, through the plugin service's `/runs` protocol |
 | Task agents | Execution sessions for tasks that need several steps (shown to the user as familiars); they run in the built-in agent runtime (`nekopower/runtime/`) |
 | Capability gateway | Loopback MCP service through which task agents call plugin entries, MCP tools, and the built-in tools |
-| Keyboard-and-mouse, browser | Two groups of built-in tools (`nekopower/builtin/`) that a task agent calls one step at a time from its own loop: `computer` for the keyboard and mouse, and fifteen `browser_*` tools that drive a browser installed on this machine over its debugging protocol. Only task agents can call them |
+| Keyboard-and-mouse, dual-track browsers | Three groups of built-in tools (`nekopower/builtin/`) that a task agent calls one step at a time from its own loop: `computer` for the keyboard and mouse (with Windows UIA `ui_tree`/`uid` and `region` screenshot cropping), seventeen `browser_*` tools for the visible browser, and seventeen `headless_*` tools for the silent headless browser over the debugging protocol. Only task agents can call them |
 
 MCP servers are configured in the `mcp_adapter` plugin under `plugin/plugins/mcp_adapter/`; the gateway serves their tools to task agents.
 
