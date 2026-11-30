@@ -725,7 +725,7 @@
     renderHeadState();
   }
 
-  /** Save the current five sections as a custom preset (submitted with "apply materials"; the backend merges by name). */
+  /** Save the current five sections (effective values for the active light/dark mode) as a custom preset. */
   function saveCurrentAsPreset() {
     var input = byId('mt-preset-name');
     var name = String((input && input.value) || '').trim().slice(0, 40);
@@ -742,8 +742,10 @@
       copy[section] = {};
       Object.keys(PARAMS).forEach(function (key) {
         if (PARAMS[key].section !== section) return;
-        if (CURRENT[section] && HAS.call(CURRENT[section], key)) {
-          copy[section][key] = CURRENT[section][key];
+        var hasDark = MODE === 'dark' && CURRENT.dark && CURRENT.dark[section] && HAS.call(CURRENT.dark[section], key);
+        var hasLight = CURRENT[section] && HAS.call(CURRENT[section], key);
+        if (hasDark || hasLight) {
+          copy[section][key] = readValue(section, key);
         }
       });
     });

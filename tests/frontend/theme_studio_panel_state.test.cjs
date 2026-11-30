@@ -2159,14 +2159,92 @@ test('loader self-upgrade reload defers on React streaming/sending and compact p
   assert.equal(reloadCalls, 0);
   assert.equal(sessionMap.size, 0);
 
-  // 4. Once messages are settled (sent / preview false), the next tick reloads and records the guard.
+  // 4. Live microphone / voice session flags defer reload even when text messages are settled.
   activeNodes = [
     { id: 'react-chat-window-root' },
     { attrs: { 'data-message-status': 'sent' } },
     { attrs: { 'data-compact-preview-streaming': 'false' } },
   ];
+  const liveMicStates = [
+    () => { win.isRecording = true; win.isMicStarting = false; win.appState = null; },
+    () => { win.isRecording = false; win.isMicStarting = true; win.appState = null; },
+    () => { win.isRecording = false; win.isMicStarting = false; win.appState = { isRecording: true }; },
+    () => { win.isRecording = false; win.isMicStarting = false; win.appState = { voiceStartPending: true }; },
+    () => { win.isRecording = false; win.isMicStarting = false; win.appState = { voiceChatActive: true }; },
+    () => { win.isRecording = false; win.isMicStarting = false; win.appState = { stream: { id: 'live-stream' } }; },
+    () => { win.isRecording = false; win.isMicStarting = false; win.appState = { gameVoiceSttListening: true }; },
+    () => { win.isRecording = false; win.isMicStarting = false; win.appState = { gameVoiceSttCapturing: true }; },
+  ];
+  for (const enterState of liveMicStates) {
+    enterState();
+    fakeNow += 61000;
+    pollFn();
+    assert.equal(reloadCalls, 0);
+    assert.equal(sessionMap.size, 0);
+  }
+
+  // 5. Once messages are settled and live mic flags are off, the next tick reloads and records the guard.
+  win.isRecording = false;
+  win.isMicStarting = false;
+  win.appState = {
+    isRecording: false,
+    voiceChatActive: false,
+    voiceStartPending: false,
+    stream: null,
+    gameVoiceSttListening: false,
+    gameVoiceSttCapturing: false,
+  };
   fakeNow += 61000;
   pollFn();
   assert.equal(reloadCalls, 1);
   assert.equal(sessionMap.size, 1);
+});
+
+test('saving a material preset in dark mode captures dark overrides and reapplies them cleanly', async () => {
+  const initial = makeBaseMaterials(22, {});
+  const harness = createStudioHarness(initial);
+  await harness.bootMaterials();
+  const { NekoMaterials } = harness.window;
+  NekoMaterials.sync({ enabled: true, materials: JSON.parse(JSON.stringify(initial)) });
+
+  // Switch the material editor into dark mode and override blur 22 -> 37.
+  const modeSelect = harness.document.getElementById('mt-mode');
+  assert.ok(modeSelect, 'expected #mt-mode light/dark selector in materials header');
+  modeSelect.value = 'dark';
+  modeSelect.dispatchEvent({ type: 'change' });
+
+  const nav = harness.document.getElementById('mt-tabs');
+  nav.children.find((b) => b.textContent === '基础材质').click();
+  const pane = harness.document.getElementById('mt-pane');
+  const blurRange = harness.findDescendants(
+    pane,
+    (n) => n.tagName === 'INPUT' && n.getAttribute('type') === 'range',
+  )[0];
+  assert.ok(blurRange, 'expected blur range slider');
+  blurRange.value = '37';
+  blurRange.dispatchEvent({ type: 'input' });
+
+  assert.equal(NekoMaterials.snapshot().global.blur, 22);
+  assert.equal(NekoMaterials.snapshot().dark.global.blur, 37);
+
+  // Save as custom preset while still in dark mode.
+  nav.children.find((b) => b.textContent === '预设与画质').click();
+  const nameInput = harness.document.getElementById('mt-preset-name');
+  assert.ok(nameInput, 'expected #mt-preset-name input');
+  nameInput.value = 'DarkGlass';
+  const saveBtn = harness.findDescendants(
+    pane,
+    (n) => n.tagName === 'BUTTON' && n.textContent === '存为预设',
+  )[0];
+  assert.ok(saveBtn, 'expected save preset button');
+  saveBtn.click();
+
+  const afterSave = NekoMaterials.snapshot();
+  assert.equal(afterSave.custom_presets.DarkGlass.global.blur, 37);
+
+  // Applying the saved preset card clears dark overrides while keeping the saved dark blur (37), not 22.
+  NekoMaterials.applyPreset('DarkGlass');
+  const afterApply = NekoMaterials.snapshot();
+  assert.equal(afterApply.global.blur, 37);
+  assert.deepEqual(afterApply.dark, {});
 });

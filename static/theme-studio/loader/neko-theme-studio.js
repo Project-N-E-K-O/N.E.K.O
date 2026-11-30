@@ -205,7 +205,9 @@
   //          capsule drift in engines without typed custom properties.
   //   1.6.60 Defer self-upgrade reloads when React chat bubbles are streaming/sending
   //          (data-message-status) or the compact capsule preview is streaming.
-  var SCRIPT_VERSION = '1.6.60';
+  //   1.6.61 Defer self-upgrade reloads while a live microphone / voice session is
+  //          active or starting (window.isRecording / isMicStarting / window.appState).
+  var SCRIPT_VERSION = '1.6.61';
 
   // Allowed colour value shapes. Deliberately conservative: only plain colours, so
   // arbitrary CSS can never be injected into a variable.
@@ -2574,6 +2576,26 @@
         // audio composer and on the compact surface frame.
         if (document.querySelector('[data-audio-message-active="true"]')) {
           log('self-upgrade deferred: a voice message is being recorded or previewed');
+          return;
+        }
+        // Live voice / microphone sessions do not set data-audio-message-active
+        // (that attribute only marks the React voice-message composer). Defer
+        // reloads while capture is live or starting (app-audio-capture.js /
+        // app-chat-sync.js).
+        var appState = window.appState;
+        if (
+          window.isRecording === true ||
+          window.isMicStarting === true ||
+          (appState && (
+            appState.isRecording === true ||
+            appState.voiceChatActive === true ||
+            appState.voiceStartPending === true ||
+            !!appState.stream ||
+            appState.gameVoiceSttListening === true ||
+            appState.gameVoiceSttCapturing === true
+          ))
+        ) {
+          log('self-upgrade deferred: a live microphone session is active or starting');
           return;
         }
         // Queued images / screenshots are kept in the legacy #screenshots-list
