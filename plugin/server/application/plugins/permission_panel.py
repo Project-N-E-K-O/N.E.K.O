@@ -657,8 +657,9 @@ def _all_rows(index: UsageIndex) -> list[tuple[_PluginInputs, list[dict]]]:
     out = []
     for plugin_id, meta in sorted(_plugin_metas().items()):
         inputs = _inputs(plugin_id, meta, budget=budget)
-        # No reason text leaves the pending list or the privacy page, so no
-        # language is looked up for them.
+        # No reason text leaves the pending list or the privacy page: the app
+        # language is not looked up, and reasons resolve with the fixed
+        # fallback (``resolve_text`` with no locale) only to be dropped.
         out.append((inputs, _rows(inputs, index, checks_off, now, None)))
     return out
 

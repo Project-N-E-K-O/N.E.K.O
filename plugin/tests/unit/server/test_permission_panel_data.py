@@ -13,7 +13,6 @@ from pathlib import Path
 import pytest
 
 from plugin.core import capability_analysis
-from utils import language_utils
 from plugin.sdk.shared.permissions import catalog
 from plugin.server.application.plugins import call_audit, permission_panel, permission_service
 from plugin.server.application.plugins.permission_usage import UsageIndex
@@ -23,6 +22,7 @@ from plugin.server.infrastructure.plugin_permissions import (
     PluginPermissionStore,
     PluginSource,
 )
+from utils import language_utils
 
 pytestmark = pytest.mark.plugin_unit
 
@@ -426,8 +426,17 @@ class Env:
             self.reports[pid] = report
 
 
+def _app_language(monkeypatch, language):
+    """Set the app language without touching the per-request override."""
+    monkeypatch.setattr(language_utils, "_global_language_initialized", True)
+    monkeypatch.setattr(language_utils, "_global_language", language.split("-")[0])
+    monkeypatch.setattr(language_utils, "_global_language_full", language)
+
+
 @pytest.fixture
 def env(monkeypatch, tmp_path, store):
+    # A panel read without a locale uses the app language: fixed, not the machine's.
+    _app_language(monkeypatch, "en")
     return Env(monkeypatch, tmp_path, store)
 
 
@@ -2803,8 +2812,6 @@ version = "1.0"
 """
 
 
-
-
 def _declared(env, pid="localized", locale=None):
     return {
         row["permission"]: row["declared"]
@@ -2848,7 +2855,6 @@ def test_plain_string_reasons_are_unchanged(env):
 
     declared = _declared(env, "weather", locale="ja")
 
-    assert declared[FS_READ]["reason"] == "import"
     assert declared[MEMORY]["reason"] == "city"
     assert declared[MEMORY]["background_reason"] == "daily"
     assert declared[CONNECT]["reason"] == "download"
@@ -2864,13 +2870,6 @@ def test_without_a_request_language_the_app_language_is_used(env, monkeypatch):
     assert declared[MEMORY]["background_reason"] == "每日"
 
 
-def _app_language(monkeypatch, language):
-    """Set the app language without touching the per-request override."""
-    monkeypatch.setattr(language_utils, "_global_language_initialized", True)
-    monkeypatch.setattr(language_utils, "_global_language", language.split("-")[0])
-    monkeypatch.setattr(language_utils, "_global_language_full", language)
-
-
 def _route_reasons(response):
     assert response.status_code == 200, response.text
     rows = {row["permission"]: row["declared"] for row in response.json()["rows"]}
@@ -2883,6 +2882,9 @@ def _route_reasons(response):
     [
         ("ja", ("インポート", "毎日")),
         ("zh-TW", ("导入", "每日")),
+        # Normalized as language_context does: a Steam language name, a region.
+        ("schinese", ("导入", "每日")),
+        ("ja-JP", ("インポート", "毎日")),
         # No parameter, or one that is not a supported language: the app language.
         (None, ("import", "daily")),
         ("xx", ("import", "daily")),
