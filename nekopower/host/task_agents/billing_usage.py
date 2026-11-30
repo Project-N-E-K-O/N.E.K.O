@@ -585,7 +585,8 @@ class BillingUsageMixin:
         otherwise (including for non-free sessions, absent token meters, or
         meter failures so accounting errors never interrupt active work).
         """
-        if not free or self._token_meter is None:
+        token_meter = getattr(self, "_token_meter", None)
+        if not free or token_meter is None:
             return True
 
         def _nonneg(name: str) -> int:
@@ -600,7 +601,7 @@ class BillingUsageMixin:
         if input_tokens == 0 and output_tokens == 0:
             return True
         try:
-            still_ok = await self._token_meter(key, input_tokens, output_tokens)
+            still_ok = await token_meter(key, input_tokens, output_tokens)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a meter that cannot record does not stop the work
@@ -1179,12 +1180,14 @@ class BillingUsageMixin:
                 # whose commission ended meanwhile: what it may use is
                 # looked at as for any.)
         caught_up = False
+        token_meter = getattr(self, "_token_meter", None)
+        quota_check = getattr(self, "_quota_check", None)
         if (
             commission_id is not None
             and session is not None
             and not session.closing
             and session.free
-            and (self._token_meter is not None or self._quota_check is not None or self._quota_out)
+            and (token_meter is not None or quota_check is not None or getattr(self, "_quota_out", False))
         ):
             # Flush pending usage events from the previous turn so daily token
             # exhaustion stops the next model request before it hits upstream.
@@ -1197,21 +1200,23 @@ class BillingUsageMixin:
                 and session.prepaid_requests == 0
             ):
                 now = self._ledger._clock()
-                quota_blocked = self._quota_out and now < self._quota_asked_again_at
-                if not quota_blocked and self._quota_check is not None:
+                quota_blocked = bool(getattr(self, "_quota_out", False)) and now < self._quota_asked_again_at
+                if not quota_blocked and quota_check is not None:
                     # Refresh shared daily quota state (off-loop) so exhaustion
                     # from sibling surfaces (plugin gateway / card assist) stops
                     # the next turn before it hits upstream.
                     try:
-                        still_ok = bool(await self._quota_check(commission_id))
+                        still_ok = bool(await quota_check(commission_id))
                     except asyncio.CancelledError:
                         raise
                     except Exception:  # noqa: BLE001 - a quota refresh failure must not interrupt active work
                         logger.warning("checking shared free quota before next turn failed", exc_info=True)
                         still_ok = True
-                    self._note_quota(still_ok, asked_again=self._quota_out)
+                    self._note_quota(still_ok, asked_again=bool(getattr(self, "_quota_out", False)))
                     now = self._ledger._clock()
-                    quota_blocked = not still_ok or (self._quota_out and now < self._quota_asked_again_at)
+                    quota_blocked = not still_ok or (
+                        bool(getattr(self, "_quota_out", False)) and now < self._quota_asked_again_at
+                    )
                 if (
                     quota_blocked
                     and self._sessions.get(commission_id) is session
