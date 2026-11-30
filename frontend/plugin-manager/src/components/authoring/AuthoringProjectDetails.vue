@@ -148,6 +148,7 @@ import { ElMessage } from 'element-plus'
 import { Download, Edit } from '@element-plus/icons-vue'
 import { buildPluginCli, downloadPluginPackage } from '@/api/pluginCli'
 import {
+  listPluginProjects,
   setPluginProjectDevelopment,
   updatePluginProjectMetadata,
   type AuthoringProject,
@@ -227,12 +228,29 @@ async function buildPackage() {
   }
 }
 
+/**
+ * Whether the plugin runs right now: the listed state may be stale (started or
+ * stopped elsewhere since), and it decides which notice follows the switch.
+ * Falls back to the listed state when the list cannot be read.
+ */
+async function isRunningNow(): Promise<boolean> {
+  try {
+    const current = (await listPluginProjects()).find(
+      (project) => project.project_id === props.project.project_id
+    )
+    if (current) return current.running
+  } catch {
+    // Keep the listed state.
+  }
+  return props.project.running
+}
+
 /** Turn the development state on or off; the server reloads a running plugin once. */
 async function setDevelopment(value: string | number | boolean) {
   if (switchingDevelopment.value) return
   switchingDevelopment.value = true
   try {
-    const wasRunning = props.project.running
+    const wasRunning = await isRunningNow()
     const updated = await setPluginProjectDevelopment(props.project.project_id, value === true)
     emit('updated', updated)
     // The server reloads a running plugin; one that is no longer running did not come back.

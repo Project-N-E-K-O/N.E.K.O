@@ -601,6 +601,42 @@ describe('authoring workbench backed by the server project list', () => {
     expect(document.body.textContent).toContain(en.inDevelopmentReloadFailed)
   })
 
+  it('picks the notice from whether the plugin runs now, not from the listed state', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: false }])
+    const container = await mount()
+    // Started elsewhere after the list was read.
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: true,
+      in_development: true,
+    })
+    const toggle = container.querySelector(
+      '[data-testid="authoring-in-development-switch"]'
+    ) as HTMLElement
+    toggle.click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloaded)
+  })
+
+  it('reports a failed reload of a plugin started after the list was read', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: false }])
+    const container = await mount()
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: false,
+      in_development: true,
+    })
+    ;(container.querySelector('[data-testid="authoring-in-development-switch"]') as HTMLElement).click()
+    await settle()
+    expect(api.setPluginProjectDevelopment).toHaveBeenCalledWith('p1', true)
+    expect(document.body.textContent).toContain(en.inDevelopmentReloadFailed)
+  })
+
   it('reads the publish status only when its tab opens and lists the steps', async () => {
     api.route.query = { project: 'p1' }
     api.listPluginProjects.mockResolvedValue([listed])
