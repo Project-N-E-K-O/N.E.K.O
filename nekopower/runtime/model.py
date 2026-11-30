@@ -40,6 +40,7 @@ from __future__ import annotations
 
 import asyncio
 import contextlib
+from dataclasses import dataclass
 import hashlib
 import json
 import logging
@@ -144,6 +145,10 @@ _STATED_WINDOW_RANGE = (1_024, 10_000_000)
 class ContextOverflowError(Exception):
     """The provider refused the request because the input exceeds its window."""
 
+    def __init__(self, message: str, *, from_fallback: bool = False) -> None:
+        super().__init__(message)
+        self.from_fallback: bool = from_fallback
+
 
 class RequestRefusedError(Exception):
     """The provider refused the request outright, in words that say nothing recognized about its length.
@@ -153,9 +158,16 @@ class RequestRefusedError(Exception):
     is for the session to judge, which knows how long it was.
     """
 
-    def __init__(self, message: str, *, error_kind: ErrorKind | None = None) -> None:
+    def __init__(
+        self,
+        message: str,
+        *,
+        error_kind: ErrorKind | None = None,
+        from_fallback: bool = False,
+    ) -> None:
         super().__init__(message)
         self.error_kind: ErrorKind | None = error_kind
+        self.from_fallback: bool = from_fallback
 
 
 class ModelRequestError(Exception):
@@ -168,7 +180,7 @@ OVERFLOW_STATUSES = (400, 413, 422)
 
 def is_context_overflow(error: BaseException) -> bool:
     """Recognize a provider's "input too long" rejection from its message."""
-    status = getattr(error, "status_code", None)
+    status = _extract_status_code(error)
     if status is not None and status not in OVERFLOW_STATUSES:
         return False
     return says_context_overflow(str(error))
@@ -194,7 +206,7 @@ _FORBIDDEN_PATTERNS = re.compile(r"\b403\b|permissiondeniederror", re.IGNORECASE
 # What it says when the account behind the key has no quota or balance left:
 # words that only an account with nothing left is answered with.
 _ACCOUNT_EMPTY_PATTERNS = re.compile(
-    r"insufficient[_ ](?:quota|balance|credits?|funds)|exceeded_current_quota|"
+    r"insufficient_quota|insufficient[_ ](?:balance|credits?|funds)|exceeded_current_quota|"
     r"out of credits?|credit balance is too low|"
     r"\barrearage\b|\boverdue\b|余额不足|欠费",
     re.IGNORECASE,
@@ -205,7 +217,7 @@ _ACCOUNT_EMPTY_PATTERNS = re.compile(
 # ``insufficient_quota`` when the account is empty, Gemini with a wait when
 # a per-minute limit was reached.)
 _QUOTA_WORDS_PATTERNS = re.compile(
-    r"quota (?:has been )?exceeded|exceeded (?:your |the )?(?:current )?quota|out of quota|额度(?:已)?(?:用尽|用完|不足)",
+    r"insufficient\s+quota|quota (?:has been )?exceeded|exceeded (?:your |the )?(?:current )?quota|out of quota|额度(?:已)?(?:用尽|用完|不足)",
     re.IGNORECASE,
 )
 # A limit that waiting lifts: per second, minute or hour, a rate limit, a
@@ -367,9 +379,14 @@ def _is_transient_stream_drop(exc: BaseException) -> bool:
 
 
 def _is_overloaded_529(exc: BaseException) -> bool:
-    """Whether ``exc`` is an HTTP 529 overloaded refusal."""
-    if getattr(exc, "status_code", None) == 529:
-        return True
+    """Whether ``exc`` is an HTTP 529 overloaded refusal (or 500/503 proxy-wrapped overload)."""
+    code = _extract_status_code(exc)
+    if code is not None:
+        if code == 529:
+            return True
+        if code in (500, 503):
+            return bool(_OVERLOADED_529_PATTERNS.search(str(exc)))
+        return False
     return bool(_OVERLOADED_529_PATTERNS.search(str(exc)))
 
 
@@ -930,10 +947,82 @@ _AUTH_ERROR_RE = re.compile(
     r"\b(?:invalid[_\s-]?api[_\s-]?key|unauthorized|authentication|forbidden|permission[_\s-]?denied)\b",
     re.IGNORECASE,
 )
+_BILLING_ERROR_CODES = frozenset(
+    {
+        "insufficient_quota",
+        "exceeded_current_quota",
+        "billing_hard_limit_reached",
+        "billing_not_active",
+        "insufficient_balance",
+        "credit_balance_too_low",
+        "quota_exhausted",
+        "monthly_quota_exceeded",
+    }
+)
+_RATE_LIMIT_ERROR_CODES = frozenset(
+    {
+        "rate_limit_exceeded",
+        "rate_limit_error",
+        "too_many_requests",
+        "requests_per_minute_limit_exceeded",
+        "tokens_per_minute_limit_exceeded",
+    }
+)
 _BILLING_ERROR_RE = re.compile(
-    r"\b(?:insufficient[_\s-]?(?:quota|balance|credit|funds)|billing|payment[_\s-]?required|credit[_\s-]?balance)\b",
+    r"\b(?:insufficient_quota|insufficient[_\s-]?(?:balance|credit|funds)|"
+    r"payment[_\s-]+(?:required|declined|failed|method[_\s-]+(?:was[_\s-]+)?(?:declined|rejected|failed|expired|invalid|required))|"
+    r"card[_\s-]+(?:was[_\s-]+)?(?:declined|rejected|expired)|"
+    r"billing[_\s-]+(?:hard[_\s-]+limit|limit[_\s-]+(?:reached|exceeded)|not[_\s-]+active|disabled|suspended|error|failed|issue|required|quota)|"
+    r"(?:low|zero|no|empty|insufficient|negative)[_\s-]+credit[_\s-]?balance|"
+    r"credit[_\s-]?balance[_\s-]+(?:is[_\s-]+)?(?:too[_\s-]+low|exhausted|depleted|insufficient|zero|empty|exceeded)|"
+    r"(?:monthly|account|plan|subscription|billing)[_\s-]+quota[_\s-]+(?:exhausted|exceeded|depleted|reached))\b",
     re.IGNORECASE,
 )
+_GENERIC_QUOTA_EXHAUSTED_RE = re.compile(
+    r"\b(?:insufficient[\s-]+quota|quota[_\s-]+(?:exhausted|depleted))\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_structured_error_codes(exc: BaseException | str) -> tuple[str, ...]:
+    """Extract normalized structured error code/type strings from an SDK exception."""
+    if isinstance(exc, str):
+        return ()
+    candidates: list[object] = [
+        getattr(exc, "code", None),
+        getattr(exc, "error_code", None),
+        getattr(exc, "type", None),
+    ]
+    body = getattr(exc, "body", None)
+    if isinstance(body, dict):
+        candidates.extend([body.get("code"), body.get("type")])
+        nested = body.get("error")
+        if isinstance(nested, dict):
+            candidates.extend([nested.get("code"), nested.get("type")])
+    return tuple(raw.strip().lower() for raw in candidates if isinstance(raw, str) and raw.strip())
+
+
+def _has_structured_billing_code(exc: BaseException | str) -> bool:
+    """Check structured SDK error attributes/payloads for billing or quota exhaustion codes."""
+    return any(code in _BILLING_ERROR_CODES for code in _extract_structured_error_codes(exc))
+
+
+def _has_structured_rate_limit_code(exc: BaseException | str) -> bool:
+    """Check structured SDK error attributes/payloads for explicit short-term rate-limit codes."""
+    return any(code in _RATE_LIMIT_ERROR_CODES for code in _extract_structured_error_codes(exc))
+
+
+def _is_billing_or_quota_exhaustion(exc: BaseException | str, text: str) -> bool:
+    """Return True when a failure reflects account billing/quota exhaustion rather than short-term throttling."""
+    if _has_structured_billing_code(exc):
+        return True
+    if _BILLING_ERROR_RE.search(text) or _ACCOUNT_EMPTY_PATTERNS.search(text):
+        return True
+    if _has_structured_rate_limit_code(exc):
+        return False
+    if _GENERIC_QUOTA_EXHAUSTED_RE.search(text):
+        return not (_SHORT_TERM_LIMIT_PATTERNS.search(text) or _RATE_LIMIT_ERROR_RE.search(text))
+    return model_failure_kind(text) == MODEL_QUOTA_USED_UP
 _RATE_LIMIT_ERROR_RE = re.compile(
     r"\b(?:rate[_\s-]?limit|too\s+many\s+requests|requests\s+per\s+(?:minute|second|day)|tpm|rpm)\b",
     re.IGNORECASE,
@@ -972,18 +1061,18 @@ def classify_model_error(exc: BaseException | str, status_code: int | None = Non
     if code == 402:
         return "billing"
     if code == 429:
-        if _BILLING_ERROR_RE.search(text):
+        if _is_billing_or_quota_exhaustion(exc, text):
             return "billing"
         return "rate_limit"
     if code in (500, 502, 503, 504, 529):
         return "server_error"
     if code in (400, 404, 422):
-        if _BILLING_ERROR_RE.search(text):
+        if _is_billing_or_quota_exhaustion(exc, text):
             return "billing"
         if _AUTH_ERROR_RE.search(text):
             return "auth"
         return "invalid_request"
-    if _BILLING_ERROR_RE.search(text):
+    if _is_billing_or_quota_exhaustion(exc, text):
         return "billing"
     if _AUTH_ERROR_RE.search(text):
         return "auth"
@@ -992,6 +1081,149 @@ def classify_model_error(exc: BaseException | str, status_code: int | None = Non
     if isinstance(exc, (_StreamIdleTimeoutError, TimeoutError, ConnectionError)) or _SERVER_ERROR_RE.search(text):
         return "server_error"
     return "unknown"
+
+
+@dataclass(frozen=True, slots=True)
+class ModelFallbackInfo:
+    """Structured metadata emitted when a request falls back to ``fallback_model``."""
+
+    from_model: str
+    to_model: str
+    reason: str
+    status_code: int | None
+    from_context_window: int
+    to_context_window: int
+    window_shrunk: bool
+    estimated_tokens: int | None = None
+    compacted: bool = False
+    adjusted_max_tokens: int | None = None
+
+
+@dataclass(frozen=True, slots=True)
+class FallbackPreparation:
+    """Adjusted request payload prepared before a single-hop availability fallback."""
+
+    messages: Sequence[AgentMessage]
+    system: str
+    tools: Sequence[AgentTool]
+    max_tokens: int | None = None
+    estimated_tokens: int | None = None
+    compacted: bool = False
+    abort_reason: str | None = None
+
+
+FallbackPreparer = Callable[
+    [ModelConfig, str, int | None, int | None],
+    Awaitable[FallbackPreparation],
+]
+
+_URL_SCHEME_RE = re.compile(r"[A-Za-z][A-Za-z0-9+.-]*")
+
+
+def _normalize_model_base_url(base_url: Any) -> str:
+    """Normalize a model endpoint URL matching ``model_capabilities.model_key``."""
+    address = str(base_url or "").strip().rstrip("/")
+    scheme, separator, rest = address.partition("://")
+    if not separator or not _URL_SCHEME_RE.fullmatch(scheme):
+        scheme, separator, rest = "", "", address
+    ends = [at for at in (rest.find(mark) for mark in "/?#") if at != -1]
+    end = min(ends) if ends else len(rest)
+    authority, after = rest[:end], rest[end:]
+    credentials, at, host = authority.rpartition("@")
+    return f"{scheme.lower()}{separator}{credentials}{at}{host.lower()}{after}"
+
+
+def is_same_model_target(primary: ModelConfig, fallback: ModelConfig) -> bool:
+    """Return True when ``fallback`` resolves to the same runtime target as ``primary``."""
+    primary_provider = (primary.provider_type or "openai-compatible").strip().lower()
+    fallback_provider = (fallback.provider_type or "openai-compatible").strip().lower()
+    return (
+        primary_provider == fallback_provider
+        and _normalize_model_base_url(primary.base_url) == _normalize_model_base_url(fallback.base_url)
+        and str(primary.model or "").strip() == str(fallback.model or "").strip()
+    )
+
+
+_FALLBACK_SERVER_STATUSES = frozenset({500, 502, 503, 504})
+_FALLBACK_SERVER_5XX_RE = re.compile(
+    r"\b(?:500|502|503|504|529|overloaded(?:_error)?|service[_\s-]?unavailable|"
+    r"bad[_\s-]?gateway|gateway[_\s-]?timeout|internal[_\s-]?server[_\s-]?error)\b",
+    re.IGNORECASE,
+)
+
+
+def _extract_status_code(exc: BaseException) -> int | None:
+    raw_code = getattr(exc, "status_code", None)
+    if isinstance(raw_code, int) and not isinstance(raw_code, bool):
+        return raw_code
+    response = getattr(exc, "response", None)
+    resp_code = getattr(response, "status_code", None)
+    if isinstance(resp_code, int) and not isinstance(resp_code, bool):
+        return resp_code
+    return None
+
+
+def _fallback_eligibility(exc: BaseException) -> tuple[bool, str, int | None]:
+    """Return ``(eligible, reason, status_code)`` for single-hop availability fallback.
+
+    Only non-billing/non-quota HTTP 429 (``rate_limit``), 529 (``overloaded``),
+    and 500/502/503/504 (``server_error``) qualify. When an HTTP status code is
+    present on the exception or its response, eligibility follows that code
+    rather than free-form message substrings.
+    """
+    code = _extract_status_code(exc)
+    kind = classify_model_error(exc, status_code=code)
+    if kind in ("auth", "billing", "invalid_request", "context_overflow"):
+        return False, kind, code
+    if code == 529 or (code is None and _is_overloaded_529(exc)):
+        return True, "overloaded", 529
+    if code == 429 or (code is None and kind == "rate_limit"):
+        return True, "rate_limit", code
+    if code in _FALLBACK_SERVER_STATUSES:
+        return True, "server_error", code
+    if code is None and kind == "server_error" and _FALLBACK_SERVER_5XX_RE.search(str(exc)):
+        return True, "server_error", code
+    return False, kind, code
+
+
+def _scrub_wire_images(value: Any) -> tuple[Any, int]:
+    """Return a copy of wire JSON with encoded image blocks stripped and the image count."""
+    if isinstance(value, list):
+        cleaned_list: list[Any] = []
+        images = 0
+        for item in value:
+            if isinstance(item, dict) and item.get("type") in ("image_url", "image"):
+                images += 1
+                continue
+            cleaned_item, sub_images = _scrub_wire_images(item)
+            cleaned_list.append(cleaned_item)
+            images += sub_images
+        return cleaned_list, images
+    if isinstance(value, dict):
+        cleaned_dict: dict[str, Any] = {}
+        images = 0
+        for key, item in value.items():
+            cleaned_item, sub_images = _scrub_wire_images(item)
+            cleaned_dict[key] = cleaned_item
+            images += sub_images
+        return cleaned_dict, images
+    return value, 0
+
+
+def _estimate_wire_tokens(
+    wire: list[dict[str, Any]],
+    wire_tools: list[dict[str, Any]] | None,
+    *,
+    image_tokens: int = 1_500,
+) -> int:
+    """Estimate token size of an already-built wire payload (called off the event loop)."""
+    from utils.tokenize import count_tokens
+
+    scrubbed_wire, image_count = _scrub_wire_images(wire)
+    total = count_tokens(json.dumps(scrubbed_wire, ensure_ascii=False)) + image_count * image_tokens
+    if wire_tools:
+        total += count_tokens(json.dumps(wire_tools, ensure_ascii=False))
+    return total
 
 
 class _ThinkTagSplitter:
@@ -1066,6 +1298,10 @@ class _ResponseBuilder:
         self._splitter = _ThinkTagSplitter()
         self._open: str | None = None
         self._tool_slots: dict[int, dict[str, Any]] = {}
+        self._emitted_tool_indices: dict[int, int] = {}
+        self._next_emit_index = 0
+        self._max_emitted_tool_index: int | None = None
+        self._next_tool_position = 0
 
     # -- text and thinking ----------------------------------------------------
 
@@ -1136,10 +1372,109 @@ class _ResponseBuilder:
         finish = getattr(chunk, "finish_reason", None)
         if finish:
             self.finish_reason = str(finish)
+            if self.finish_reason != "length" and self._tool_slots:
+                events.extend(self._emit_ready_tool_prefix())
         usage = getattr(chunk, "usage_metadata", None)
         if isinstance(usage, dict) and usage:
             self.partial.usage = usage_from_metadata(usage)
         return events
+
+    def _emit_ready_tool_prefix(self, *, before_index: int | None = None) -> list[AssistantMessageEvent]:
+        """Emit a contiguous prefix of complete tool slots in strict ascending slot-index order.
+
+        Stops immediately at the lowest un-emitted expected slot index that is
+        missing or incomplete so interleaved fragments can never reorder tool
+        calls or let a later read overtake an earlier mutating call. Supports
+        sparse/non-zero content-block indices on Anthropic streams and once
+        ``finish_reason`` arrives (``before_index is None``).
+        """
+        events: list[AssistantMessageEvent] = []
+        allow_empty_args = before_index is None
+        sparse_indices = before_index is None or self.partial.provider == "anthropic"
+        if sparse_indices:
+            for idx in sorted(self._tool_slots):
+                if before_index is not None and idx >= before_index:
+                    break
+                if idx in self._emitted_tool_indices:
+                    continue
+                if self._max_emitted_tool_index is not None and idx < self._max_emitted_tool_index:
+                    break
+                emitted = self._emit_complete_tool_slot(idx, allow_empty_args=allow_empty_args)
+                if not emitted:
+                    break
+                self._max_emitted_tool_index = idx
+                self._next_emit_index = max(self._next_emit_index, idx + 1)
+                events.extend(emitted)
+            return events
+        while True:
+            idx = self._next_emit_index
+            if before_index is not None and idx >= before_index:
+                break
+            if idx not in self._tool_slots:
+                break
+            emitted = self._emit_complete_tool_slot(idx, allow_empty_args=allow_empty_args)
+            if not emitted:
+                break
+            self._max_emitted_tool_index = idx
+            self._next_emit_index += 1
+            events.extend(emitted)
+        return events
+
+    def _emit_complete_tool_slot(
+        self, index: int, *, allow_empty_args: bool = False
+    ) -> list[AssistantMessageEvent]:
+        """Finalize and emit ``ToolCallEndEvent`` for one complete tool slot during streaming."""
+        if index in self._emitted_tool_indices:
+            return []
+        slot = self._tool_slots.get(index)
+        if slot is None or not slot["name"]:
+            return []
+        raw = slot["arguments"]
+        if not raw.strip():
+            if not allow_empty_args:
+                return []
+            parsed: Any = {}
+        else:
+            try:
+                parsed = json.loads(raw)
+            except ValueError:
+                return []
+        if not isinstance(parsed, dict):
+            return []
+        extra = slot["extra_content"]
+        events = self._close_open_block()
+        position = self._next_tool_position
+        self._next_tool_position += 1
+        call = ToolCall(
+            id=slot["id"] or f"call_{position}",
+            name=slot["name"],
+            arguments=parsed,
+            thought_signature=json.dumps(extra, ensure_ascii=False) if extra else None,
+        )
+        content_index = len(self.partial.content)
+        self.partial.content.append(call)
+        self._emitted_tool_indices[index] = content_index
+        events.append(
+            ToolCallEndEvent(
+                content_index=content_index,
+                tool_call=call,
+                partial=self.partial,
+            )
+        )
+        return events
+
+    def discard_tool_calls(self) -> list[str]:
+        """Drop all tracked tool slots and any early-emitted tool blocks on partial-text salvage."""
+        names = [str(slot["name"]) for slot in self._tool_slots.values() if slot.get("name")]
+        if self._emitted_tool_indices:
+            self.partial.content = [
+                block for block in self.partial.content if not isinstance(block, ToolCall)
+            ]
+            self._emitted_tool_indices.clear()
+        self._next_emit_index = 0
+        self._max_emitted_tool_index = None
+        self._tool_slots.clear()
+        return names
 
     def _tool_fragment(self, fragment: dict[str, Any]) -> list[AssistantMessageEvent]:
         index = int(fragment.get("index", 0) or 0)
@@ -1147,7 +1482,8 @@ class _ResponseBuilder:
         events: list[AssistantMessageEvent] = []
         if slot is None:
             events.extend(self._close_open_block())
-            slot = {"id": "", "name": "", "arguments": "", "extra_content": None}
+            events.extend(self._emit_ready_tool_prefix(before_index=index))
+            slot = {"id": "", "name": "", "arguments": "", "extra_content": None, "dirty": False}
             self._tool_slots[index] = slot
             self.emitted_output = True
             events.append(
@@ -1155,15 +1491,21 @@ class _ResponseBuilder:
             )
         if fragment.get("id"):
             slot["id"] = str(fragment["id"])
+            if index in self._emitted_tool_indices:
+                slot["dirty"] = True
         function = fragment.get("function") or {}
         if function.get("name"):
             slot["name"] = str(function["name"])
+            if index in self._emitted_tool_indices:
+                slot["dirty"] = True
         arguments = function.get("arguments")
         if arguments:
             slot["arguments"] += str(arguments)
+            if index in self._emitted_tool_indices:
+                slot["dirty"] = True
             events.append(
                 ToolCallDeltaEvent(
-                    content_index=len(self.partial.content),
+                    content_index=self._emitted_tool_indices.get(index, len(self.partial.content)),
                     delta=str(arguments),
                     partial=self.partial,
                 )
@@ -1171,6 +1513,8 @@ class _ResponseBuilder:
         extra = fragment.get("extra_content")
         if isinstance(extra, dict) and extra:
             slot["extra_content"] = _merge(slot["extra_content"], extra)
+            if index in self._emitted_tool_indices:
+                slot["dirty"] = True
         return events
 
     def has_complete_tool_calls(self) -> bool:
@@ -1332,7 +1676,44 @@ class _ResponseBuilder:
         events.extend(self._append("text", visible))
         events.extend(self._close_open_block())
         truncated = self.finish_reason == "length"
-        for position, index in enumerate(sorted(self._tool_slots)):
+        removed_content_indices: set[int] = set()
+        for index in sorted(self._tool_slots):
+            if index not in self._emitted_tool_indices:
+                continue
+            slot = self._tool_slots[index]
+            if not slot.get("dirty"):
+                continue
+            content_idx = self._emitted_tool_indices[index]
+            raw = slot["arguments"]
+            try:
+                parsed = json.loads(raw) if raw.strip() else {}
+            except ValueError:
+                parsed = None
+            if not isinstance(parsed, dict):
+                if truncated:
+                    # Apply the same output-limit truncation rule as un-emitted tool calls.
+                    self.dropped_truncated_tools.append(slot["name"])
+                    removed_content_indices.add(content_idx)
+                    continue
+                parsed = {INVALID_ARGUMENTS_KEY: raw}
+            extra = slot["extra_content"]
+            prev = self.partial.content[content_idx]
+            prev_id = prev.id if isinstance(prev, ToolCall) else f"call_{index}"
+            self.partial.content[content_idx] = ToolCall(
+                id=slot["id"] or prev_id,
+                name=slot["name"],
+                arguments=parsed,
+                thought_signature=json.dumps(extra, ensure_ascii=False) if extra else None,
+            )
+        if removed_content_indices:
+            self.partial.content = [
+                block
+                for idx, block in enumerate(self.partial.content)
+                if idx not in removed_content_indices
+            ]
+        for index in sorted(self._tool_slots):
+            if index in self._emitted_tool_indices:
+                continue
             slot = self._tool_slots[index]
             if not slot["name"]:
                 # A fragment without a name is a streaming glitch; sending it back
@@ -1353,6 +1734,8 @@ class _ResponseBuilder:
                     continue
                 parsed = {INVALID_ARGUMENTS_KEY: raw}
             extra = slot["extra_content"]
+            position = self._next_tool_position
+            self._next_tool_position += 1
             call = ToolCall(
                 id=slot["id"] or f"call_{position}",
                 name=slot["name"],
@@ -1384,6 +1767,9 @@ class _ResponseBuilder:
             self._append("tagged", thinking)
             self._append("text", visible)
             self._close_open_block()
+        # Strip any early-emitted ToolCall blocks so failed or aborted turns never
+        # replay orphaned tool_use blocks (or missing Anthropic thinking signatures).
+        self.dropped_truncated_tools.extend(self.discard_tool_calls())
         self.partial.stop_reason = reason  # type: ignore[assignment]
         self.partial.error_message = message
         return AssistantErrorEvent(reason=reason, error=self.partial, error_kind=error_kind)  # type: ignore[arg-type]
@@ -1437,23 +1823,38 @@ class LLMClientProvider:
         config: ModelConfig,
         *,
         client_factory: ClientFactory | None = None,
+        fallback_client_factory: ClientFactory | None = None,
         on_images_refused: Callable[[str, bool], None] | None = None,
+        on_model_fallback: Callable[[ModelFallbackInfo], None] | None = None,
+        prepare_fallback: FallbackPreparer | None = None,
+        allow_fallback: Callable[[ModelConfig], bool] | None = None,
     ) -> None:
         self._config = config
         self._client_factory = client_factory
+        self._fallback_client_factory = fallback_client_factory
         self._client: Any = None
+        self._fallback_client: Any = None
         self._client_lock = asyncio.Lock()
         self._draining_clients: dict[asyncio.Task[None], Any] = {}
         self._supports_images = bool(config.supports_images)
+        self._fallback_supports_images = (
+            bool(config.fallback_model.supports_images) if config.fallback_model is not None else False
+        )
         self.on_images_refused = on_images_refused
-        # Pictures the provider would not take, by ``_image_key``.
+        self.on_model_fallback = on_model_fallback
+        self.prepare_fallback = prepare_fallback
+        self.allow_fallback = allow_fallback
+        # Pictures each model would not take, by ``_image_key``. Kept separate
+        # so a fallback model's refusal never hides images from the primary.
         self._withheld: set[str] = set()
+        self._fallback_withheld: set[str] = set()
         self._picture_refusals = 0
         # Per-request diagnostics inspected by ``TaskAgentSession._finish_turn``
         # for targeted cutoff and malformed-tool-call nudges.
         self.last_dropped_truncated_tools: tuple[str, ...] = ()
         self.last_dropped_unnamed_tool_calls = False
         self.last_error_kind: ErrorKind | None = None
+        self.last_fallback_info: ModelFallbackInfo | None = None
 
     @property
     def config(self) -> ModelConfig:
@@ -1474,20 +1875,41 @@ class LLMClientProvider:
         except Exception:  # noqa: BLE001 - remembering it is best effort
             logger.debug("reporting that the model takes no pictures failed", exc_info=True)
 
+    def _notify_model_fallback(self, info: ModelFallbackInfo) -> None:
+        callback = self.on_model_fallback
+        if callback is None:
+            return
+        try:
+            callback(info)
+        except Exception:  # noqa: BLE001 - fallback notification is best effort
+            logger.debug("reporting model fallback failed", exc_info=True)
+
     async def _get_client(self) -> Any:
         async with self._client_lock:
             if self._client is None:
                 if self._client_factory is not None:
                     self._client = await self._client_factory()
                 else:
-                    self._client = await self._create_client()
+                    self._client = await self._create_client(self._config)
             return self._client
 
-    async def _create_client(self) -> Any:
+    async def _get_fallback_client(self) -> Any:
+        fallback = self._config.fallback_model
+        if fallback is None:
+            raise RuntimeError("fallback_model is not configured")
+        async with self._client_lock:
+            if self._fallback_client is None:
+                if self._fallback_client_factory is not None:
+                    self._fallback_client = await self._fallback_client_factory()
+                else:
+                    self._fallback_client = await self._create_client(fallback)
+            return self._fallback_client
+
+    async def _create_client(self, target: ModelConfig | None = None) -> Any:
         from utils.http.pool_utils import DEFAULT_HTTP_KEEPALIVE_EXPIRY_SECONDS
         from utils.llm_client import create_chat_llm_async
 
-        config = self._config
+        config = target if target is not None else self._config
         extra: dict[str, Any] = {}
         if config.extra_body is not None:
             extra["extra_body"] = config.extra_body
@@ -1516,6 +1938,7 @@ class LLMClientProvider:
 
     async def aclose(self) -> None:
         client, self._client = self._client, None
+        fb_client, self._fallback_client = self._fallback_client, None
         draining = list(self._draining_clients.items())
         self._draining_clients.clear()
         for task, _old in draining:
@@ -1527,6 +1950,8 @@ class LLMClientProvider:
             await self._close_one_client(old_client)
         if client is not None:
             await self._close_one_client(client)
+        if fb_client is not None:
+            await self._close_one_client(fb_client)
 
     async def reset_client(self, *, grace_seconds: float = 10.0) -> None:
         """Detach the cached HTTP client so the next request opens fresh sockets.
@@ -1537,22 +1962,26 @@ class LLMClientProvider:
         """
         async with self._client_lock:
             client, self._client = self._client, None
-        if client is None:
+            fb_client, self._fallback_client = self._fallback_client, None
+        detached = [c for c in (client, fb_client) if c is not None]
+        if not detached:
             return
         if grace_seconds <= 0.0:
-            await self._close_one_client(client)
+            for item in detached:
+                await self._close_one_client(item)
             return
 
-        async def _drain_and_close() -> None:
-            try:
-                await asyncio.sleep(grace_seconds)
-                await self._close_one_client(client)
-            except asyncio.CancelledError:
-                return
+        for item in detached:
+            async def _drain_and_close(target_client: Any = item) -> None:
+                try:
+                    await asyncio.sleep(grace_seconds)
+                    await self._close_one_client(target_client)
+                except asyncio.CancelledError:
+                    return
 
-        task = asyncio.create_task(_drain_and_close())
-        self._draining_clients[task] = client
-        task.add_done_callback(lambda t: self._draining_clients.pop(t, None))
+            task = asyncio.create_task(_drain_and_close())
+            self._draining_clients[task] = item
+            task.add_done_callback(lambda t: self._draining_clients.pop(t, None))
 
     def stream_response(
         self,
@@ -1564,11 +1993,21 @@ class LLMClientProvider:
         signal: CancellationToken | None = None,
         session_id: str | None = None,
         max_tokens: int | None = None,
+        allow_session_compact: bool = False,
     ) -> AsyncIterator[AssistantMessageEvent]:
         # ``max_tokens``: the output to ask for, when that is less than the
         # model is configured for (a session in a small window).
         del session_id
-        return self._stream(model, system, messages, tools, signal, max_tokens)
+        return self._stream(
+            model,
+            system,
+            messages,
+            tools,
+            signal,
+            max_tokens,
+            allow_session_compact=allow_session_compact,
+            track_fallback_state=True,
+        )
 
     async def complete(
         self,
@@ -1581,6 +2020,7 @@ class LLMClientProvider:
         skip_cache_write: bool = False,
         strip_images: bool = False,
         tool_choice: str | None = None,
+        use_fallback: bool = False,
     ) -> AssistantMessage:
         """Run one request to completion and return the assistant message.
 
@@ -1600,6 +2040,9 @@ class LLMClientProvider:
                 skip_cache_write=skip_cache_write,
                 strip_images=strip_images,
                 tool_choice=tool_choice,
+                use_fallback=use_fallback,
+                allow_session_compact=False,
+                track_fallback_state=False,
             )
         ) as events:
             async for event in events:
@@ -1625,6 +2068,9 @@ class LLMClientProvider:
         skip_cache_write: bool = False,
         strip_images: bool = False,
         tool_choice: str | None = None,
+        use_fallback: bool = False,
+        allow_session_compact: bool = False,
+        track_fallback_state: bool = False,
     ) -> AsyncIterator[AssistantMessageEvent]:
         from config.nekopower_settings import (
             TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS,
@@ -1632,10 +2078,25 @@ class LLMClientProvider:
         )
 
         config = self._config
+        used_fallback = bool(use_fallback and config.fallback_model is not None)
+        if used_fallback and config.fallback_model is not None:
+            if self.allow_fallback is not None and not self.allow_fallback(config.fallback_model):
+                raise ModelRequestError(
+                    f"fallback model {config.fallback_model.model} blocked: "
+                    "session holds managed content authorized only for the primary model recipient"
+                )
+        active_config = config.fallback_model if used_fallback and config.fallback_model is not None else config
+        active_model = active_config.model if used_fallback else model
+        active_system = system
+        active_messages = messages
+        active_tools = tools
+        active_max_tokens = max_tokens
         self.last_dropped_truncated_tools = ()
         self.last_dropped_unnamed_tool_calls = False
         self.last_error_kind = None
-        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
+        if track_fallback_state and not use_fallback:
+            self.last_fallback_info = None
+        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
         yield AssistantStartEvent(partial=builder.partial)
         iterator: Any = None
         pending: asyncio.Future[Any] | None = None
@@ -1654,61 +2115,188 @@ class LLMClientProvider:
                 except Exception:  # noqa: BLE001 - best effort; the request is over either way
                     logger.debug("closing the model stream failed", exc_info=True)
 
+        request_emitted_output = False
         try:
-            client = await self._get_client()
-            anthropic = (
-                getattr(client, "wire_dialect", None) == "anthropic"
-                or type(client).__name__ == "ChatAnthropic"
-            )
-            part_cap = min(WIRE_TEXT_PART_MAX_TOKENS, max(1_000, config.context_window // 2))
-            wire_tools = to_wire_tools(tools) or None
-            overrides: dict[str, Any] = {"tools": wire_tools}
-            if tool_choice and wire_tools:
-                overrides["tool_choice"] = tool_choice
-            if max_tokens is not None:
-                overrides["max_completion_tokens"] = max_tokens
-            if skip_cache_write:
-                overrides["skip_cache_write"] = True
+            client = await (self._get_fallback_client() if used_fallback else self._get_client())
+            if used_fallback and self.allow_fallback is not None and not self.allow_fallback(active_config):
+                raise ModelRequestError(
+                    f"fallback model {active_config.model} blocked: "
+                    "session holds managed content authorized only for the primary model recipient"
+                )
             stream_retries = 0
             max_stream_retries = max(0, int(TASK_AGENT_STREAM_MAX_RETRIES))
             idle_timeout = float(TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS)
-            first_chunk_timeout = (
-                max(idle_timeout, float(config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
-            )
+            wire_text_part_cap = WIRE_TEXT_PART_MAX_TOKENS
             loop = asyncio.get_running_loop()
-            while True:
-                effective_supports_images = self._supports_images and not strip_images
+
+            async def _build_wire_payload(
+                target_client: Any,
+                target_config: ModelConfig,
+                target_messages: Sequence[AgentMessage],
+                target_system: str,
+                target_tools: Sequence[AgentTool],
+                target_max_tokens: int | None,
+                target_used_fallback: bool,
+            ) -> tuple[
+                bool,
+                list[dict[str, Any]],
+                list[dict[str, Any]] | None,
+                dict[str, Any],
+                float,
+                list[str],
+                set[str],
+                bool,
+                set[str],
+            ]:
+                is_anthropic = (
+                    getattr(target_client, "wire_dialect", None) == "anthropic"
+                    or type(target_client).__name__ == "ChatAnthropic"
+                )
+                part_cap = min(wire_text_part_cap, max(1_000, target_config.context_window // 2))
+                built_wire_tools = to_wire_tools(target_tools) or None
+                built_overrides: dict[str, Any] = {"tools": built_wire_tools}
+                if tool_choice and built_wire_tools:
+                    built_overrides["tool_choice"] = tool_choice
+                if target_max_tokens is not None:
+                    built_overrides["max_completion_tokens"] = target_max_tokens
+                if skip_cache_write:
+                    built_overrides["skip_cache_write"] = True
+                built_first_timeout = (
+                    max(idle_timeout, float(target_config.request_timeout_seconds)) if idle_timeout > 0 else 0.0
+                )
+                eff_supports_images = (
+                    (self._fallback_supports_images if target_used_fallback else self._supports_images)
+                    and not strip_images
+                )
+                withheld_set = self._fallback_withheld if target_used_fallback else self._withheld
                 # The pictures this request carries, oldest first, as far as they are sent at all.
-                carried_ordered = (
+                ordered = (
                     [
                         key
-                        for key in await asyncio.to_thread(_ordered_image_keys, list(messages))
-                        if key not in self._withheld
+                        for key in await asyncio.to_thread(_ordered_image_keys, list(target_messages))
+                        if key not in withheld_set
                     ]
-                    if effective_supports_images
+                    if eff_supports_images
                     else []
                 )
-                carried = set(carried_ordered)
-                with_images = bool(carried)
-                merge_users = (
-                    not anthropic
+                carried_set = set(ordered)
+                has_images = bool(carried_set)
+                should_merge_users = (
+                    not is_anthropic
                     and (
-                        getattr(client, "wire_dialect", None) == "openai"
-                        or type(client).__name__ == "ChatOpenAI"
+                        getattr(target_client, "wire_dialect", None) == "openai"
+                        or type(target_client).__name__ == "ChatOpenAI"
                     )
                 )
-                wire = await asyncio.to_thread(
+                built_wire = await asyncio.to_thread(
                     to_wire_messages,
-                    system,
-                    list(messages),
-                    anthropic=anthropic,
-                    supports_images=effective_supports_images,
+                    target_system,
+                    list(target_messages),
+                    anthropic=is_anthropic,
+                    supports_images=eff_supports_images,
                     part_max_tokens=part_cap,
-                    withheld=frozenset(self._withheld),
-                    merge_consecutive_users=merge_users,
+                    withheld=frozenset(withheld_set),
+                    merge_consecutive_users=should_merge_users,
                 )
+                return (
+                    is_anthropic,
+                    built_wire,
+                    built_wire_tools,
+                    built_overrides,
+                    built_first_timeout,
+                    ordered,
+                    carried_set,
+                    has_images,
+                    withheld_set,
+                )
+
+            prefetched_wire: (
+                tuple[
+                    bool,
+                    list[dict[str, Any]],
+                    list[dict[str, Any]] | None,
+                    dict[str, Any],
+                    float,
+                    list[str],
+                    set[str],
+                    bool,
+                    set[str],
+                ]
+                | None
+            ) = None
+            pending_fallback_info: ModelFallbackInfo | None = None
+            pending_fallback_origin_exc: Exception | None = None
+            while True:
+                if prefetched_wire is not None:
+                    (
+                        anthropic,
+                        wire,
+                        wire_tools,
+                        overrides,
+                        first_chunk_timeout,
+                        carried_ordered,
+                        carried,
+                        with_images,
+                        active_withheld,
+                    ) = prefetched_wire
+                    prefetched_wire = None
+                else:
+                    (
+                        anthropic,
+                        wire,
+                        wire_tools,
+                        overrides,
+                        first_chunk_timeout,
+                        carried_ordered,
+                        carried,
+                        with_images,
+                        active_withheld,
+                    ) = await _build_wire_payload(
+                        client,
+                        active_config,
+                        active_messages,
+                        active_system,
+                        active_tools,
+                        active_max_tokens,
+                        used_fallback,
+                    )
                 if signal is not None and signal.is_cancelled():
                     raise _Aborted
+                if used_fallback and self.allow_fallback is not None and not self.allow_fallback(active_config):
+                    logger.warning(
+                        "model availability fallback blocked before dispatch (%s -> %s): "
+                        "session holds managed content authorized only for the primary model recipient",
+                        model,
+                        active_config.model,
+                    )
+                    origin_exc = pending_fallback_origin_exc
+                    if origin_exc is not None:
+                        used_fallback = False
+                        active_config = config
+                        active_model = model
+                        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
+                        raise origin_exc
+                    raise ModelRequestError(
+                        f"fallback model {active_config.model} blocked: "
+                        "session holds managed content authorized only for the primary model recipient"
+                    )
+                if pending_fallback_info is not None:
+                    info = pending_fallback_info
+                    pending_fallback_info = None
+                    pending_fallback_origin_exc = None
+                    if track_fallback_state:
+                        self.last_fallback_info = info
+                    logger.warning(
+                        "model availability fallback: %s -> %s (reason=%s, status=%s, window_shrunk=%s, compacted=%s, max_tokens=%s)",
+                        info.from_model,
+                        info.to_model,
+                        info.reason,
+                        info.status_code,
+                        info.window_shrunk,
+                        info.compacted,
+                        info.adjusted_max_tokens,
+                    )
+                    self._notify_model_fallback(info)
                 iterator = client.astream(wire, **overrides).__aiter__()
                 try:
                     last_activity = loop.time()
@@ -1739,6 +2327,8 @@ class LLMClientProvider:
                         last_activity = loop.time()
                         for event in builder.feed(chunk):
                             yield event
+                        if builder.emitted_output:
+                            request_emitted_output = True
                         if signal is not None and signal.is_cancelled():
                             raise _Aborted
                     break
@@ -1747,13 +2337,18 @@ class LLMClientProvider:
                 except asyncio.CancelledError:
                     raise
                 except Exception as exc:  # noqa: BLE001 - classified below; re-raised unless handled
-                    kind = image_refusal(exc) if with_images and not builder.emitted_output else None
+                    any_emitted = request_emitted_output or builder.emitted_output
+                    kind = image_refusal(exc) if with_images and not any_emitted else None
                     if kind is not None:
                         if kind == REFUSAL_OF_THE_MODEL:
                             # The model takes no pictures. Sent once more without
                             # them, and without them from here on.
                             logger.warning("the model takes no pictures; sending the request without them: %s", exc)
-                            self._images_refused(str(exc), about_model=True)
+                            if used_fallback:
+                                # Never attribute the fallback model's refusal to the primary model.
+                                self._fallback_supports_images = False
+                            else:
+                                self._images_refused(str(exc), about_model=True)
                         elif len(carried_ordered) > 1:
                             # Multi-image refusal (often 413 / per-request image payload cap):
                             # strip the oldest image(s) first while keeping the latest screenshot,
@@ -1766,31 +2361,38 @@ class LLMClientProvider:
                                 drop_count,
                                 exc,
                             )
-                            self._withheld.update(dropped)
+                            active_withheld.update(dropped)
                         else:
                             # It would not take this single image. Sent once more without
                             # it; it is not sent again, later ones are.
                             logger.warning("the provider refused the pictures of a request; sending it without them: %s", exc)
-                            self._withheld |= carried
-                            self._picture_refusals += 1
-                            if self._picture_refusals >= PICTURE_REFUSALS_BEFORE_GOING_WITHOUT:
-                                self._images_refused(str(exc), about_model=False)
+                            active_withheld |= carried
+                            if not used_fallback:
+                                self._picture_refusals += 1
+                                if self._picture_refusals >= PICTURE_REFUSALS_BEFORE_GOING_WITHOUT:
+                                    self._images_refused(str(exc), about_model=False)
                         await _close_stream()
-                        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
+                        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                         continue
 
                     # Streaming endpoint returned HTTP 404 before any output: try
                     # one-shot non-streaming fallback if the client supports it.
+                    non_stream_failed = False
                     if (
-                        not builder.emitted_output
-                        and getattr(exc, "status_code", None) == 404
+                        not any_emitted
+                        and _extract_status_code(exc) == 404
                         and callable(getattr(client, "ainvoke_raw", None))
                     ):
                         logger.warning("streaming endpoint returned 404; falling back once to non-streaming call")
                         await _close_stream()
-                        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
+                        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                         if signal is not None and signal.is_cancelled():
                             raise _Aborted
+                        if used_fallback and self.allow_fallback is not None and not self.allow_fallback(active_config):
+                            raise ModelRequestError(
+                                f"fallback model {active_config.model} blocked: "
+                                "session holds managed content authorized only for the primary model recipient"
+                            )
                         pending = asyncio.ensure_future(client.ainvoke_raw(wire, **overrides))
                         while True:
                             done, _waiting = await asyncio.wait({pending}, timeout=_CANCEL_POLL_SECONDS)
@@ -1800,19 +2402,29 @@ class LLMClientProvider:
                                 raise _Aborted
                         try:
                             raw_resp = pending.result()
+                        except (_Aborted, asyncio.CancelledError):
+                            raise
+                        except Exception as raw_exc:  # noqa: BLE001 - route terminal error into fallback eligibility
+                            exc = raw_exc
+                            non_stream_failed = True
                         finally:
                             pending = None
-                        if signal is not None and signal.is_cancelled():
-                            raise _Aborted
-                        for event in builder.feed_raw_response(raw_resp):
-                            yield event
-                        break
+                        if not non_stream_failed:
+                            if signal is not None and signal.is_cancelled():
+                                raise _Aborted
+                            for event in builder.feed_raw_response(raw_resp):
+                                yield event
+                            if builder.emitted_output:
+                                request_emitted_output = True
+                            break
+                        any_emitted = request_emitted_output or builder.emitted_output
 
                     # Pre-output HTTP 529 overloaded, idle stream timeout, or transient transport
                     # drop after stream activity (e.g. Anthropic thinking/ping keepalive chunks):
                     # retry with backoff since no visible text or tool calls were emitted yet.
                     if (
-                        not builder.emitted_output
+                        not non_stream_failed
+                        and not any_emitted
                         and (
                             _is_overloaded_529(exc)
                             or isinstance(exc, _StreamIdleTimeoutError)
@@ -1830,14 +2442,173 @@ class LLMClientProvider:
                             delay,
                         )
                         await _close_stream()
-                        if self._client_factory is None and (
+                        active_factory = self._fallback_client_factory if used_fallback else self._client_factory
+                        if active_factory is None and (
                             isinstance(exc, _StreamIdleTimeoutError) or _is_transient_stream_drop(exc)
                         ):
                             await self.reset_client()
-                            client = await self._get_client()
-                        builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
+                            client = await (self._get_fallback_client() if used_fallback else self._get_client())
+                        builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                         await _sleep_cancellable(delay, signal)
                         continue
+
+                    # LOOP-13: single-hop availability fallback after primary pre-output retries
+                    # exhaust on HTTP 429 (rate_limit), 529 (overloaded), or 500/502/503/504.
+                    fb_eligible, fb_reason, fb_status = (
+                        _fallback_eligibility(exc)
+                        if (
+                            not used_fallback
+                            and not any_emitted
+                            and config.fallback_model is not None
+                            and not is_same_model_target(config, config.fallback_model)
+                        )
+                        else (False, "", None)
+                    )
+                    if fb_eligible and config.fallback_model is not None:
+                        fb = config.fallback_model
+                        if self.allow_fallback is not None and not self.allow_fallback(fb):
+                            logger.warning(
+                                "model availability fallback blocked (%s -> %s, reason=%s): "
+                                "session holds managed content authorized only for the primary model recipient",
+                                model,
+                                fb.model,
+                                fb_reason,
+                            )
+                            fb_eligible = False
+                    if fb_eligible and config.fallback_model is not None:
+                        from nekopower.runtime.context import output_allowance
+
+                        fb = config.fallback_model
+                        window_shrunk = fb.context_window < config.context_window
+                        await _close_stream()
+                        if signal is not None and signal.is_cancelled():
+                            raise _Aborted
+                        fb_compacted = False
+                        fb_estimated: int | None = None
+                        fb_max_tokens: int | None = active_max_tokens
+                        fb_client: Any = None
+                        fb_blocked_post_prepare = False
+                        if allow_session_compact and self.prepare_fallback is not None:
+                            prepared = await self.prepare_fallback(fb, fb_reason, fb_status, active_max_tokens)
+                            if signal is not None and signal.is_cancelled():
+                                raise _Aborted
+                            if self.allow_fallback is not None and not self.allow_fallback(fb):
+                                logger.warning(
+                                    "model availability fallback blocked after prepare (%s -> %s, reason=%s): "
+                                    "session holds managed content authorized only for the primary model recipient",
+                                    model,
+                                    fb.model,
+                                    fb_reason,
+                                )
+                                fb_blocked_post_prepare = True
+                            elif prepared.abort_reason:
+                                raise ContextOverflowError(prepared.abort_reason, from_fallback=True) from exc
+                            else:
+                                active_messages = prepared.messages
+                                active_system = prepared.system
+                                active_tools = prepared.tools
+                                fb_max_tokens = prepared.max_tokens
+                                fb_estimated = prepared.estimated_tokens
+                                fb_compacted = prepared.compacted
+                        else:
+                            fb_client = await self._get_fallback_client()
+                            if signal is not None and signal.is_cancelled():
+                                raise _Aborted
+                            if self.allow_fallback is not None and not self.allow_fallback(fb):
+                                logger.warning(
+                                    "model availability fallback blocked after client ready (%s -> %s, reason=%s): "
+                                    "session holds managed content authorized only for the primary model recipient",
+                                    model,
+                                    fb.model,
+                                    fb_reason,
+                                )
+                                fb_blocked_post_prepare = True
+                            else:
+                                fb_allowance = output_allowance(fb.context_window, fb.max_output_tokens)
+                                fb_max_tokens = (
+                                    min(fb_max_tokens, fb_allowance)
+                                    if fb_max_tokens is not None
+                                    else fb_allowance
+                                )
+                                fb_payload = await _build_wire_payload(
+                                    fb_client,
+                                    fb,
+                                    active_messages,
+                                    active_system,
+                                    active_tools,
+                                    fb_max_tokens,
+                                    True,
+                                )
+                                fb_estimated = await asyncio.to_thread(
+                                    _estimate_wire_tokens, fb_payload[1], fb_payload[2]
+                                )
+                                if signal is not None and signal.is_cancelled():
+                                    raise _Aborted
+                                if self.allow_fallback is not None and not self.allow_fallback(fb):
+                                    logger.warning(
+                                        "model availability fallback blocked after payload build (%s -> %s, reason=%s): "
+                                        "session holds managed content authorized only for the primary model recipient",
+                                        model,
+                                        fb.model,
+                                        fb_reason,
+                                    )
+                                    fb_blocked_post_prepare = True
+                                else:
+                                    room = fb.context_window - fb_estimated - 256
+                                    min_room = (
+                                        min(256, fb_max_tokens)
+                                        if (fb_max_tokens is not None and fb_max_tokens > 0)
+                                        else 256
+                                    )
+                                    if room < min_room:
+                                        raise ContextOverflowError(
+                                            f"fallback model {fb.model} context window ({fb.context_window}) "
+                                            f"is too small for the current request (~{fb_estimated} tokens)",
+                                            from_fallback=True,
+                                        ) from exc
+                                    fb_max_tokens = min(fb_max_tokens, room) if fb_max_tokens is not None else room
+                                    fb_payload[3]["max_completion_tokens"] = fb_max_tokens
+                                    prefetched_wire = fb_payload
+
+                        if not fb_blocked_post_prepare:
+                            next_client = fb_client if fb_client is not None else await self._get_fallback_client()
+                            if signal is not None and signal.is_cancelled():
+                                raise _Aborted
+                            if self.allow_fallback is not None and not self.allow_fallback(fb):
+                                logger.warning(
+                                    "model availability fallback blocked after client ready (%s -> %s, reason=%s): "
+                                    "session holds managed content authorized only for the primary model recipient",
+                                    model,
+                                    fb.model,
+                                    fb_reason,
+                                )
+                            else:
+                                used_fallback = True
+                                active_config = fb
+                                active_model = fb.model
+                                active_max_tokens = fb_max_tokens
+                                stream_retries = 0
+                                client = next_client
+                                builder = _ResponseBuilder(
+                                    active_model, active_config.provider_type or "openai-compatible"
+                                )
+                                pending_fallback_info = ModelFallbackInfo(
+                                    from_model=model,
+                                    to_model=fb.model,
+                                    reason=fb_reason,
+                                    status_code=fb_status,
+                                    from_context_window=config.context_window,
+                                    to_context_window=fb.context_window,
+                                    window_shrunk=window_shrunk,
+                                    estimated_tokens=fb_estimated,
+                                    compacted=fb_compacted,
+                                    adjusted_max_tokens=fb_max_tokens,
+                                )
+                                pending_fallback_origin_exc = exc
+                                continue
+
+                    if non_stream_failed:
+                        raise exc
 
                     # 5-state mid-stream recovery on transient drop or stall.
                     if builder.emitted_output and _is_transient_stream_drop(exc):
@@ -1858,12 +2629,8 @@ class LLMClientProvider:
                         if builder.has_salvageable_text() or builder.emitted_text:
                             # Discard any incomplete tool call slots that trailed already-streamed
                             # visible text so we neither execute partial tools nor re-emit duplicate text.
-                            dropped_tools = False
-                            for slot in builder._tool_slots.values():
-                                dropped_tools = True
-                                if slot.get("name"):
-                                    builder.dropped_truncated_tools.append(str(slot["name"]))
-                            builder._tool_slots.clear()
+                            dropped_tools = bool(builder._tool_slots)
+                            builder.dropped_truncated_tools.extend(builder.discard_tool_calls())
                             if builder.finish_reason is None or dropped_tools:
                                 logger.warning(
                                     "stream dropped after partial visible text; salvaging as length cutoff: %s", exc
@@ -1876,7 +2643,11 @@ class LLMClientProvider:
                                     exc,
                                 )
                             break
-                        if not builder.emitted_text and stream_retries < max_stream_retries:
+                        if (
+                            not builder.emitted_text
+                            and not builder._emitted_tool_indices
+                            and stream_retries < max_stream_retries
+                        ):
                             delay = _retry_delay(stream_retries, exc)
                             stream_retries += 1
                             logger.warning(
@@ -1886,7 +2657,7 @@ class LLMClientProvider:
                                 max_stream_retries,
                                 delay,
                             )
-                            builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
+                            builder = _ResponseBuilder(active_model, active_config.provider_type or "openai-compatible")
                             await _sleep_cancellable(delay, signal)
                             continue
                     raise
@@ -1899,15 +2670,27 @@ class LLMClientProvider:
             yield builder.fail("aborted", "Operation aborted")
         except asyncio.CancelledError:
             raise
+        except ContextOverflowError:
+            self.last_error_kind = "context_overflow"
+            raise
+        except ModelRequestError as exc:
+            if use_fallback:
+                raise
+            self.last_error_kind = "unknown"
+            logger.warning("model request failed (fallback blocked): %s", exc)
+            yield builder.fail("error", f"{type(exc).__name__}: {exc}", error_kind="unknown")
         except Exception as exc:  # noqa: BLE001 - reported to the loop as a failed response
             kind = classify_model_error(exc)
             self.last_error_kind = kind
-            if not builder.emitted_output and is_context_overflow(exc):
+            any_emitted = request_emitted_output or builder.emitted_output
+            if not any_emitted and is_context_overflow(exc):
                 self.last_error_kind = "context_overflow"
-                raise ContextOverflowError(str(exc)) from exc
-            if not builder.emitted_output and getattr(exc, "status_code", None) in OVERFLOW_STATUSES:
+                raise ContextOverflowError(str(exc), from_fallback=used_fallback) from exc
+            if not any_emitted and _extract_status_code(exc) in OVERFLOW_STATUSES:
                 # Told as it would be reported, for whoever does report it.
-                raise RequestRefusedError(f"{type(exc).__name__}: {exc}", error_kind=kind) from exc
+                raise RequestRefusedError(
+                    f"{type(exc).__name__}: {exc}", error_kind=kind, from_fallback=used_fallback
+                ) from exc
             logger.warning("model request failed (%s): %s", kind, exc)
             yield builder.fail("error", f"{type(exc).__name__}: {exc}", error_kind=kind)
         finally:

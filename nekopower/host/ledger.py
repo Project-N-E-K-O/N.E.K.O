@@ -3996,12 +3996,32 @@ class Ledger:
                     continue
                 commission = min(under, key=rank)
                 in_hand[session.id] = commission
-                calls = conn.execute(
-                    "SELECT payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
-                    "ORDER BY seq DESC LIMIT ?) WHERE type = 'tool_start' ORDER BY seq DESC",
+                raw_events = conn.execute(
+                    "SELECT type, payload FROM (SELECT seq, type, payload FROM events WHERE commission_id = ? "
+                    "ORDER BY seq DESC LIMIT ?) WHERE type IN ('tool_start', 'tool_end') ORDER BY seq DESC",
                     (commission.id, int(events_each)),
                 ).fetchall()
-                tool_calls[commission.id] = tuple(_load(row["payload"]) for row in calls)
+                end_errors: dict[str, bool] = {}
+                started_calls: list[dict[str, Any]] = []
+                for row in raw_events:
+                    payload = _load(row["payload"])
+                    if not isinstance(payload, dict):
+                        continue
+                    if row["type"] == "tool_end":
+                        call_id = str(payload.get("tool_call_id") or "")
+                        if call_id and call_id not in end_errors:
+                            end_errors[call_id] = bool(payload.get("is_error"))
+                    elif row["type"] == "tool_start":
+                        call_id = str(payload.get("tool_call_id") or "")
+                        if call_id:
+                            payload = dict(payload)
+                            if call_id in end_errors:
+                                payload["_settled"] = True
+                                payload["_is_error"] = end_errors[call_id]
+                            else:
+                                payload["_settled"] = False
+                        started_calls.append(payload)
+                tool_calls[commission.id] = tuple(started_calls)
             done = conn.execute(
                 "SELECT project, COUNT(*) AS done FROM commissions WHERE status = 'done' AND parent_id IS NULL "
                 f"AND project IS NOT NULL AND ended_at >= ?{who} GROUP BY project",

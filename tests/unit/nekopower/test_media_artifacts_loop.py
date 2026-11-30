@@ -286,12 +286,18 @@ def _make_png_dimension_bomb(width: int = 14_000, height: int = 14_000) -> bytes
     return b"\x89PNG\r\n\x1a\n" + _chunk(b"IHDR", ihdr) + _chunk(b"IEND", b"")
 
 
-def test_collect_and_read_catch_pillow_decompression_bomb_error_cleanly(tmp_path: Path) -> None:
-    """A 14,000x14,000 PNG header raising Pillow DecompressionBombError is rejected cleanly without crashing."""
+def test_collect_and_read_catch_pillow_decompression_bomb_error_cleanly(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """A 16,000x16,000 PNG header raising Pillow DecompressionBombError is rejected cleanly without crashing."""
+    # Isolate against other tests in the same xdist worker that mutate global PIL Image.MAX_IMAGE_PIXELS
+    # (for example cards.py raising it to 100_000_000, whose 2x error threshold is 200_000_000).
+    monkeypatch.setattr(Image, "MAX_IMAGE_PIXELS", 89_478_485)
     work_dir = tmp_path / "work"
     work_dir.mkdir()
 
-    bomb_bytes = _make_png_dimension_bomb(14_000, 14_000)
+    bomb_bytes = _make_png_dimension_bomb(16_000, 16_000)
     assert len(bomb_bytes) < 128
 
     # Confirm the fixture genuinely triggers Pillow's DecompressionBombError before testing our handler.
@@ -317,8 +323,8 @@ def test_collect_and_read_catch_pillow_decompression_bomb_error_cleanly(tmp_path
         "alt": "bomb",
         "size_bytes": len(bomb_bytes),
         "sha256": hashlib.sha256(bomb_bytes).hexdigest(),
-        "width": 14_000,
-        "height": 14_000,
+        "width": 16_000,
+        "height": 16_000,
     }
     assert read_validated_media_artifact(forged_entry, allowed_roots=[work_dir]) is None
 

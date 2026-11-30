@@ -530,7 +530,7 @@ class IdleCompactMixin:
             marked = True
             if not await self._ledger.begin_compacting(session_id):
                 return False
-            model = await self._model_of(config)
+            model = await self._model_without_fallback(config)
             # What the session may do, as when it is started for a commission: its token for
             # the gateway calls nothing where its preset is without the tool that calls, and
             # is not left to the list of its tools to see to.
@@ -873,6 +873,20 @@ class IdleCompactMixin:
                     break
         return candidates[0] if candidates else None
 
+    async def _model_without_fallback(self, config: dict[str, Any]) -> Any:
+        """Build a ``ModelConfig`` without attaching ``fallback_model`` for internal compaction sessions."""
+        import inspect
+
+        sig = inspect.signature(self._model_of)
+        if "resolve_fallback" in sig.parameters or any(
+            param.kind == inspect.Parameter.VAR_KEYWORD for param in sig.parameters.values()
+        ):
+            return await self._model_of(config, resolve_fallback=False)
+        model = await self._model_of(config)
+        if getattr(model, "fallback_model", None) is not None and hasattr(model, "model_copy"):
+            return model.model_copy(update={"fallback_model": None})
+        return model
+
     async def _maybe_precompact_for_model_switch(
         self,
         commission: Any,
@@ -916,7 +930,7 @@ class IdleCompactMixin:
             prev_choice = await self._resolve_model_by_ident(prev_ident)
             if prev_choice is None or not prev_choice.config or not prev_choice.config.get("model"):
                 return False
-            prev_model = await self._model_of(prev_choice.config)
+            prev_model = await self._model_without_fallback(prev_choice.config)
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - best-effort pre-compaction must never block opening the new model

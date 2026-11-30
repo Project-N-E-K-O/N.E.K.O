@@ -1245,3 +1245,75 @@ async def test_idle_compact_end_service_meters_residual_free_usage_once_and_skip
         assert recorded_free == [("comm-free", 500, 80)]
     finally:
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_on_usage_fallback_uses_fallback_free_flag_for_both_request_and_token_metering(tmp_path):
+    """Fallback turns must meter against free request+token quotas iff session.fallback_free is True."""
+    from nekopower.host.task_agents.types import _Session
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    req_calls: list[str] = []
+    tok_calls: list[tuple[str, int, int]] = []
+
+    async def req_meter(cid: str) -> bool:
+        req_calls.append(cid)
+        return True
+
+    async def tok_meter(cid: str, in_tok: int, out_tok: int) -> bool:
+        tok_calls.append((cid, in_tok, out_tok))
+        return True
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_meter=req_meter,
+        task_agent_token_meter=tok_meter,
+    )
+    try:
+        # 1) Free primary falling back to a PAID model must NOT meter free requests or tokens.
+        s_free_paid_fb = _Session(
+            commission_id="comm-free-paid-fb",
+            session_id="sess-free-paid-fb",
+            free=True,
+            fallback_free=False,
+        )
+        await host.task_agents._on_usage(
+            s_free_paid_fb,
+            {"type": "usage", "fallback": True, "input": 4_000, "cache_write": 500, "cache_read": 8_000, "output": 900},
+        )
+        assert req_calls == []
+        assert tok_calls == []
+
+        # 2) Paid primary falling back to a FREE model: primary is skipped, fallback meters both request & billable tokens.
+        s_paid_free_fb = _Session(
+            commission_id="comm-paid-free-fb",
+            session_id="sess-paid-free-fb",
+            free=False,
+            fallback_free=True,
+        )
+        await host.task_agents._on_usage(
+            s_paid_free_fb,
+            {"type": "usage", "fallback": False, "input": 3_000, "output": 500},
+        )
+        assert req_calls == []
+        assert tok_calls == []
+
+        await host.task_agents._on_usage(
+            s_paid_free_fb,
+            {"type": "usage", "fallback": True, "input": 500, "cache_write": 200, "cache_read": 9_000, "output": 120},
+        )
+        assert req_calls == ["comm-paid-free-fb"]
+        assert tok_calls == [("comm-paid-free-fb", 700, 120)]
+
+        # 3) Closing session with a late free fallback usage event still records billable tokens.
+        s_paid_free_fb.closing = True
+        await host.task_agents._on_usage(
+            s_paid_free_fb,
+            {"type": "usage", "fallback": True, "input": 300, "cache_read": 1_000, "output": 40},
+        )
+        assert req_calls == ["comm-paid-free-fb"]
+        assert tok_calls == [("comm-paid-free-fb", 700, 120), ("comm-paid-free-fb", 300, 40)]
+    finally:
+        await host.shutdown()
