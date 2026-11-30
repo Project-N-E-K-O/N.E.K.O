@@ -811,6 +811,22 @@ def test_spoken_delivery_handles_nested_fences_and_preserves_substantive_detail(
     assert "Tomorrow Beijing: rain, 5 to 12 degrees." in fenced_voice
     assert "```" not in fenced_voice
 
+    # A substantive detail shortened below len(summary) after path/fence cleanup must still be kept.
+    shortened_path_cb = {
+        "origin": "task_result",
+        "status": "completed",
+        "source_kind": "agent",
+        "source_name": "task_agent",
+        "summary": "The requested report has been saved.",
+        "detail": "```\nC:\\Users\\alice\\Documents\\reports\\report.pdf\n```",
+    }
+    shortened_voice = _build_callback_instruction(
+        [shortened_path_cb], lang="en", lanlan_name="Lan", master_name="Master", passive=False, spoken=True
+    )
+    assert "The requested report has been saved." in shortened_voice
+    assert "report.pdf" in shortened_voice
+    assert "C:\\Users\\alice" not in shortened_voice
+
     # Summary already containing detail is not duplicated.
     redundant_cb = {
         **weather_cb,
@@ -967,6 +983,52 @@ async def test_session_wakes_rechecks_resume_buffer_mid_flush_and_scopes_collaps
         await wakes.flush()
         assert len(handed_batches) == 1
         assert {w.note for w in handed_batches[0]} == {"fresh-1", "fresh-2"}
+
+        # Mixed pre-resume backlog + multiple post-cutoff same-note timers: only backlog duplicates collapse,
+        # never post-cutoff timers.
+        handed_batches.clear()
+        resume_t = wall[0]
+        wakes.notify_system_resume(buffer_seconds=10.0)
+        b1, _ = await ledger.wake_add(
+            session_id="sess-mixed",
+            commission_id=c1.id,
+            due_at=resume_t - 50.0,
+            note="poll",
+            pending_max=10,
+            daily_max=100,
+        )
+        b2, _ = await ledger.wake_add(
+            session_id="sess-mixed",
+            commission_id=c1.id,
+            due_at=resume_t - 10.0,
+            note="poll",
+            pending_max=10,
+            daily_max=100,
+        )
+        p1, _ = await ledger.wake_add(
+            session_id="sess-mixed",
+            commission_id=c1.id,
+            due_at=resume_t + 30.0,
+            note="poll",
+            pending_max=10,
+            daily_max=100,
+        )
+        p2, _ = await ledger.wake_add(
+            session_id="sess-mixed",
+            commission_id=c1.id,
+            due_at=resume_t + 60.0,
+            note="poll",
+            pending_max=10,
+            daily_max=100,
+        )
+        assert b1 and b2 and p1 and p2
+        wall[0] = resume_t + 100.0
+        mono[0] += 100.0
+        await wakes.flush()
+        assert len(handed_batches) == 1
+        delivered_ids = {w.id for w in handed_batches[0]}
+        assert b1.id not in delivered_ids
+        assert {b2.id, p1.id, p2.id} <= delivered_ids
     finally:
         await ledger.close()
 

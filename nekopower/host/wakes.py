@@ -395,15 +395,13 @@ class SessionWakes:
                             note_key = " ".join((timer.note or "").split())
                             by_note.setdefault(note_key, []).append(timer)
                         for same_note in by_note.values():
-                            if len(same_note) <= 1:
+                            backlog = [
+                                w for w in same_note if 0.0 < w.due_at <= resume_cutoff
+                            ]
+                            if len(backlog) <= 1:
                                 continue
-                            ordered = sorted(same_note, key=lambda w: (w.due_at, w.id))
-                            oldest_due = ordered[0].due_at
-                            if (
-                                oldest_due > 0.0
-                                and oldest_due <= resume_cutoff
-                                and (now - oldest_due) > WAKE_COALESCE_MAX_SECONDS
-                            ):
+                            ordered = sorted(backlog, key=lambda w: (w.due_at, w.id))
+                            if (now - ordered[0].due_at) > WAKE_COALESCE_MAX_SECONDS:
                                 superseded_ids.extend(w.id for w in ordered[:-1])
                 if expired_ids:
                     await self._ledger.wakes_void(expired_ids, "expired past catch-up window")

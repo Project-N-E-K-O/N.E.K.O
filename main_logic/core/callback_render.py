@@ -260,7 +260,7 @@ def _render_callback_inner_item(
     Plugin-supplied ``summary``/``detail`` may contain ``{MASTER_NAME}`` /
     ``{LANLAN_NAME}`` placeholders; see :func:`apply_role_placeholders`.
     """
-    summary = apply_role_placeholders(
+    raw_summary = apply_role_placeholders(
         (cb.get("summary") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
     )
@@ -268,6 +268,7 @@ def _render_callback_inner_item(
         (cb.get("detail") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
     )
+    summary = raw_summary
     detail = raw_detail
     spoken_task = spoken and cb.get("origin") == "task_result"
     if spoken_task:
@@ -285,7 +286,11 @@ def _render_callback_inner_item(
         bool(summary)
         and bool(detail)
         and detail != summary
-        and len(detail) > len(summary)
+        and (
+            (len(detail) > len(summary) or len(raw_detail) > len(raw_summary))
+            if spoken_task
+            else len(detail) > len(summary)
+        )
     )
     if include_detail and spoken_task:
         if detail in summary or _is_technical_log_detail(raw_detail, detail):
