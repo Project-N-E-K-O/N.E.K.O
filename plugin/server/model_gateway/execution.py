@@ -355,6 +355,49 @@ class ModelExecutor:
             # Each owned execution task reaches this once, including cancellation.
             await self._finalize_after_attempts(call.after_attempt, pending_after_attempts, request)
 
+    async def _run_pending_after_attempts(
+        self,
+        after_attempt: Callable[[str, ModelSlot, dict | None], Awaitable[None]],
+        pending_after_attempts: list[tuple[str, ModelSlot, dict]],
+    ) -> None:
+        """Drain and execute pending post-attempt quota hooks in an independent shielded task."""
+        batch = list(pending_after_attempts)
+        pending_after_attempts.clear()
+        if not batch:
+            return
+
+        async def _run_after_attempts() -> None:
+            for attempt_slot_id, attempt_slot, usage_snapshot in batch:
+                try:
+                    async with asyncio.timeout(_AFTER_ATTEMPT_TIMEOUT_SECONDS):
+                        await after_attempt(attempt_slot_id, attempt_slot, usage_snapshot)
+                except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - accounting must never alter model outcomes
+                    if isinstance(exc, asyncio.CancelledError):
+                        inner_task = asyncio.current_task()
+                        if inner_task is not None and inner_task.cancelling() > 0:
+                            raise
+                    logger.warning("Plugin free quota token recording failed ({})", type(exc).__name__)
+
+        # Run post-attempt quota accounting in an independent task outside
+        # ``async with deadline`` and ``self._semaphore`` (or before fallback)
+        # so neither the model timeout nor native ``task.cancel()`` can drop
+        # token metering.
+        accounting_task = asyncio.create_task(_run_after_attempts())
+        current_task = asyncio.current_task()
+        cancelled_during_accounting = False
+        while not accounting_task.done():
+            try:
+                await asyncio.shield(accounting_task)
+            except asyncio.CancelledError:
+                if current_task is None or current_task.cancelling() > 0:
+                    cancelled_during_accounting = True
+                elif accounting_task.cancelled():
+                    break
+        with suppress(asyncio.CancelledError):
+            accounting_task.result()
+        if cancelled_during_accounting:
+            raise asyncio.CancelledError
+
     async def _finalize_after_attempts(
         self,
         after_attempt: Callable[[str, ModelSlot, dict | None], Awaitable[None]] | None,
@@ -367,44 +410,11 @@ class ModelExecutor:
         never returns from a ``try`` whose ``finally`` directly contains a ``while``
         loop (which Nuitka 4.3 miscompiles to return ``None``).
         """
-        if after_attempt is None or not pending_after_attempts:
-            self._enqueue_record(request)
-            return
-
-        async def _run_after_attempts() -> None:
-            for attempt_slot_id, attempt_slot, usage_snapshot in pending_after_attempts:
-                try:
-                    async with asyncio.timeout(_AFTER_ATTEMPT_TIMEOUT_SECONDS):
-                        await after_attempt(attempt_slot_id, attempt_slot, usage_snapshot)
-                except (Exception, asyncio.CancelledError) as exc:  # noqa: BLE001 - accounting must never alter model outcomes
-                    if isinstance(exc, asyncio.CancelledError):
-                        inner_task = asyncio.current_task()
-                        if inner_task is not None and inner_task.cancelling() > 0:
-                            raise
-                    logger.warning("Plugin free quota token recording failed ({})", type(exc).__name__)
-
-        # Run post-attempt quota accounting in an independent task outside
-        # ``async with deadline`` and ``self._semaphore`` so neither the
-        # model timeout nor native ``task.cancel()`` can drop token
-        # metering or skip enqueuing the usage record.
-        accounting_task = asyncio.create_task(_run_after_attempts())
-        current_task = asyncio.current_task()
-        cancelled_during_accounting = False
         try:
-            while not accounting_task.done():
-                try:
-                    await asyncio.shield(accounting_task)
-                except asyncio.CancelledError:
-                    if current_task is None or current_task.cancelling() > 0:
-                        cancelled_during_accounting = True
-                    elif accounting_task.cancelled():
-                        break
-            with suppress(asyncio.CancelledError):
-                accounting_task.result()
+            if after_attempt is not None and pending_after_attempts:
+                await self._run_pending_after_attempts(after_attempt, pending_after_attempts)
         finally:
             self._enqueue_record(request)
-        if cancelled_during_accounting:
-            raise asyncio.CancelledError
 
     async def _attempts(self, call, body, attempts, deadline, stream, started, pending_after_attempts):
         slot_id, slot = call.slot_id, call.slot
@@ -437,6 +447,10 @@ class ModelExecutor:
                     raise
                 if stream is not None:
                     stream.discard_pending()
+                # Settle usage reported by the failed primary attempt before
+                # checking/reserving quota for the fallback slot.
+                if call.after_attempt is not None and pending_after_attempts:
+                    await self._run_pending_after_attempts(call.after_attempt, pending_after_attempts)
                 # Materialize a host-follow backup only now: its configuration
                 # problems must not have rejected the healthy primary earlier.
                 from plugin.server.infrastructure.host_model_slots import resolve_host_slot

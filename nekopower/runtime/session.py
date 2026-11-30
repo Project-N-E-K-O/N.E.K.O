@@ -3186,6 +3186,12 @@ class TaskAgentSession(SessionInbox):
         request = [*messages, UserMessage(content=instruction)]
         repaired = list(repair_tool_history(tuple(request)).messages)
         signal = self.harness.current_signal
+        fallback_flag: list[bool] = []
+        complete_extra: dict[str, Any] = {}
+        if self._summarize_with_fallback:
+            complete_extra["use_fallback"] = True
+        if isinstance(self._model, LLMClientProvider):
+            complete_extra["used_fallback_out"] = fallback_flag
         try:
             reply = await self._model.complete(
                 system=self._system,
@@ -3199,7 +3205,7 @@ class TaskAgentSession(SessionInbox):
                 signal=signal,
                 skip_cache_write=True,
                 strip_images=True,
-                **({"use_fallback": True} if self._summarize_with_fallback else {}),
+                **complete_extra,
             )
         except (ModelRequestError, RequestRefusedError, ContextOverflowError) as exc:
             if signal is not None and signal.is_cancelled():
@@ -3213,7 +3219,12 @@ class TaskAgentSession(SessionInbox):
                 # and overwrite the primary model's learned context window.
                 raise ModelRequestError(str(exc)) from exc
             raise
-        self._tell_summary_usage(reply.usage)
+        summary_fallback = (
+            bool(fallback_flag[-1])
+            if fallback_flag
+            else bool(self._summarize_with_fallback and self.spec.model.fallback_model is not None)
+        )
+        self._tell_summary_usage(reply.usage, fallback=summary_fallback)
         if reply.stop_reason == "toolUse":
             # It called a tool instead of writing the summary (the request
             # offers the tools, as every request of the session does).
@@ -3226,7 +3237,7 @@ class TaskAgentSession(SessionInbox):
             raise SummaryCutShort(reply.text)
         return reply.text, reply.usage
 
-    def _tell_summary_usage(self, usage: Usage | None) -> None:
+    def _tell_summary_usage(self, usage: Usage | None, *, fallback: bool = False) -> None:
         """Tell what a request that sums the conversation up used, whether or not its summary is taken."""
         if usage is not None and (usage.input + usage.cache_read + usage.cache_write or usage.output):
             # The request that wrote the summary is one the session made:
@@ -3243,6 +3254,7 @@ class TaskAgentSession(SessionInbox):
                     total_tokens=usage.total_tokens,
                     context_window=self._window,
                     summary=True,
+                    fallback=fallback,
                 )
             )
 
@@ -4406,6 +4418,10 @@ class TaskAgentSession(SessionInbox):
             snapshot.append(UserMessage(content=ephemeral_prompt))
             repaired = _provider_context(snapshot)
             ephem_started_at = time.time()
+            ephem_fallback_flag: list[bool] = []
+            ephem_extra: dict[str, Any] = {}
+            if isinstance(self._model, LLMClientProvider):
+                ephem_extra["used_fallback_out"] = ephem_fallback_flag
             reply = await self._model.complete(
                 system=self._system,
                 messages=repaired,
@@ -4414,6 +4430,7 @@ class TaskAgentSession(SessionInbox):
                 max_tokens=min(self._max_output, 1_024),
                 signal=token,
                 skip_cache_write=True,
+                **ephem_extra,
             )
             if reply.usage is not None:
                 # Report side-question usage so ledger and request quota count it
@@ -4429,6 +4446,7 @@ class TaskAgentSession(SessionInbox):
                         context_tokens=0,
                         summary=False,
                         ephemeral=True,
+                        fallback=bool(ephem_fallback_flag[-1]) if ephem_fallback_flag else False,
                         request_started_at=ephem_started_at,
                     )
                 )

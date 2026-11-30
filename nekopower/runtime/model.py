@@ -2021,6 +2021,7 @@ class LLMClientProvider:
         strip_images: bool = False,
         tool_choice: str | None = None,
         use_fallback: bool = False,
+        used_fallback_out: list[bool] | None = None,
     ) -> AssistantMessage:
         """Run one request to completion and return the assistant message.
 
@@ -2043,6 +2044,7 @@ class LLMClientProvider:
                 use_fallback=use_fallback,
                 allow_session_compact=False,
                 track_fallback_state=False,
+                used_fallback_out=used_fallback_out,
             )
         ) as events:
             async for event in events:
@@ -2071,6 +2073,7 @@ class LLMClientProvider:
         use_fallback: bool = False,
         allow_session_compact: bool = False,
         track_fallback_state: bool = False,
+        used_fallback_out: list[bool] | None = None,
     ) -> AsyncIterator[AssistantMessageEvent]:
         from config.nekopower_settings import (
             TASK_AGENT_STREAM_IDLE_TIMEOUT_SECONDS,
@@ -2661,6 +2664,8 @@ class LLMClientProvider:
                             await _sleep_cancellable(delay, signal)
                             continue
                     raise
+            if used_fallback_out is not None:
+                used_fallback_out.append(bool(used_fallback))
             finished = builder.finish()
             self.last_dropped_truncated_tools = tuple(builder.dropped_truncated_tools)
             self.last_dropped_unnamed_tool_calls = builder.dropped_unnamed_tool_calls

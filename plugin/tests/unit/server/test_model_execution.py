@@ -845,3 +845,63 @@ async def test_native_cancel_racing_after_attempt_completion_still_propagates_ca
     assert len(recorder.requests) == 1
     assert recorder.requests[0]["status"] == "success"
     assert recorder.requests[0]["attempts"][0]["usage"]["prompt_tokens"] == 900
+
+
+async def test_failed_primary_usage_is_settled_before_fallback_quota_check():
+    """Usage reported by a failed primary attempt must settle before a free fallback checks quota."""
+    events: list[str] = []
+    tokens_used = 0
+    token_limit = 1_500
+    after_calls: list[tuple[str, dict]] = []
+    upstream_calls: list[str] = []
+
+    async def before_attempt(slot_id, _slot):
+        events.append(f"before:{slot_id}")
+        if tokens_used >= token_limit:
+            raise ModelGatewayError("agent_quota_exceeded", "Free agent daily quota exceeded", 429)
+
+    async def after_attempt(slot_id, _slot, usage):
+        nonlocal tokens_used
+        events.append(f"after:{slot_id}")
+        after_calls.append((slot_id, dict(usage)))
+        tokens_used += int(usage.get("prompt_tokens", 0))
+
+    async def primary_fails_with_usage(model_slot, _body, observation):
+        upstream_calls.append(model_slot.model)
+        observation.upstream_started = True
+        if model_slot.model == "primary":
+            observation.observe(
+                {"prompt_tokens": 2_000, "completion_tokens": 100, "total_tokens": 2_100},
+                reported=True,
+            )
+            raise ModelGatewayError("upstream_error", "primary failed after reporting usage", 502)
+        return {"choices": [{"message": {"content": "fallback should not run"}}]}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=primary_fails_with_usage), recorder)
+    primary_id = "slot_" + "a" * 32
+    fallback_id = "slot_" + "b" * 32
+    model_call = ResolvedModelCall(
+        "alpha",
+        "analysis",
+        primary_id,
+        slot("primary"),
+        fallback_id,
+        slot("backup"),
+        before_attempt=before_attempt,
+        after_attempt=after_attempt,
+    )
+    with pytest.raises(ModelGatewayError) as exc_info:
+        await executor.complete(model_call, body())
+    await executor.aclose()
+
+    assert exc_info.value.code == "agent_quota_exceeded"
+    assert exc_info.value.status_code == 429
+    # Primary's after_attempt settled BEFORE fallback's before_attempt ran, and never double-ran.
+    assert events == [f"before:{primary_id}", f"after:{primary_id}", f"before:{fallback_id}"]
+    assert upstream_calls == ["primary"]
+    assert after_calls == [
+        (primary_id, {"prompt_tokens": 2_000, "completion_tokens": 100, "total_tokens": 2_100}),
+    ]
+    assert len(recorder.requests) == 1
+    assert recorder.requests[0]["error_code"] == "agent_quota_exceeded"
