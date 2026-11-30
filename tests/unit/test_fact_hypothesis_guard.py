@@ -5,11 +5,13 @@ The design contract is deliberately narrow:
 
 1. A fact whose **leading** frame is hypothetical or role-play never enters
    ``facts.json``.
-2. A conditional tail inside an asserted fact is not discarded; it can encode
-   a real constraint.
+2. A third-person conditional head or tail inside an asserted fact is not
+   discarded; it can encode a real constraint. First/second-person conditionals
+   are treated as quoted hypotheticals.
 3. Ordinary preferences that merely mention role-play (a genre, a game) are
    still facts.
 """
+
 from __future__ import annotations
 
 import logging
@@ -26,16 +28,19 @@ from memory.fact_guard import is_hypothetical_statement
     [
         "假设我喜欢猫",
         "假如主人讨厌下雨",
-        "如果明天有空，用户会去图书馆",
-        "如果用户是猫是用户最喜欢的电影",
+        "如果我明天有空，我会去图书馆",
+        "假如用户是猫是用户最喜欢的电影",
         "若有一天用户变成猫，用户就能听懂猫叫",
         "假如明天是用户最喜欢的歌手的生日，用户会去见他",
-        "用户说如果考试不及格就重考",
         "用户说：“假设我喜欢猫”",
-        "用户表示，如果考试不及格就重考",
+        "小明说假设我喜欢猫",
         "用户说：“角色扮演：我现在是一只猫”",
         "就当我已经毕业了",
         "假装我们认识很多年",
+        "假装自己是猫",
+        "想象一下自己是一只猫",
+        "幻想自己是猫",
+        "假如爱是用户喜欢的歌手",
         "角色扮演：我现在是一只猫",
         "角色扮演中，我是主人",
         "剧本里主人是我哥哥",
@@ -50,7 +55,10 @@ from memory.fact_guard import is_hypothetical_statement
         "What if the master is a wizard?",
         "In character, the neko is a knight.",
         "Roleplay as a pirate captain.",
+        "Pretending to be a cat is fun.",
+        "Pretend that nothing happened.",
         "Предположим, я люблю кофе.",
+        "Если я кот, я буду спать весь день.",
         "Juego de rol: ahora soy un gato.",
         "Juego de rol en el que soy un gato.",
         "Juego de rol donde soy un gato.",
@@ -58,6 +66,8 @@ from memory.fact_guard import is_hypothetical_statement
         "가정하면 나는 고양이다",
         "가정해 보자, 나는 고양이다.",
         "가정한다면 나는 고양이다.",
+        "もし私が猫なら、ずっと眠る。",
+        "만약 내가 고양이라면 잠만 잘 거야.",
         "ロールプレイで私は猫",
         "역할극에서 나는 고양이",
     ],
@@ -107,6 +117,28 @@ def test_explicit_hypothetical_or_roleplay_is_rejected(text):
         "역할극은 사용자가 가장 좋아하는 장르",
         "기억에서 사라진 사실",
         "用户说明天要去跑步",
+        "如果明天有空，用户会去图书馆",
+        "用户说如果考试不及格就重考",
+        "用户表示，如果考试不及格就重考",
+        "如果小明感到焦虑，提醒他深呼吸",
+        "如果下雨，小明就不出门",
+        "要是小明喝咖啡会失眠",
+        "If Alex eats peanuts, he gets hives.",
+        "もし雨なら、ユーザーは家にいる",
+        "만약 비가 오면 사용자는 집에 있는다",
+        "Если идет дождь, пользователь остается дома",
+        "假如爱有天意是小明最喜欢的电影",
+        "如果爱是小明喜欢的歌",
+        "小明说如果考试不及格就重考",
+        "若叶睦是小明最喜欢的角色",
+        "若菜是小明的妹妹",
+        "就当前工作而言，小明更喜欢远程办公",
+        "假装睡觉是小明的习惯",
+        "想象中的朋友陪小明长大",
+        "幻想水浒传是小明最喜欢的游戏",
+        "梦到蛇让小明很害怕",
+        "Если честно, Алекс любит кофе",
+        "Pretending to be fine is hard for Alex",
     ],
 )
 def test_asserted_fact_is_kept(text):
@@ -148,7 +180,7 @@ async def test_apersist_only_hypotheticals_returns_empty():
     with patch.object(fs, "aload_facts", AsyncMock(return_value=[])):
         created = await fs._apersist_new_facts(
             "悠怡",
-            [{"text": "如果用户是猫", "importance": 7, "entity": "master"}],
+            [{"text": "如果我是一只猫", "importance": 7, "entity": "master"}],
         )
 
     assert created == []

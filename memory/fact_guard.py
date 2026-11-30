@@ -20,35 +20,49 @@ can still turn a hypothetical line or a role-play line into a normal fact.
 Facts feed reflections and the persona, so a leaked hypothetical is not just
 noise: it becomes a durable claim about the user or the character.
 
-This module is the last write-side line of defence. It only rejects an
-**explicit, sentence-initial** hypothetical or role-play frame. A conditional
-tail ("... if ...") is deliberately left alone: it can encode a real
-constraint, and the prompt owns that semantic judgment.
+This module is the last write-side line of defence. It rejects explicit
+sentence-initial hypothetical or role-play frames, and quoted first/second
+person conditionals. A third-person conditional is treated as a real
+constraint or habit: extracted facts use the master's name, not the speaker's
+pronoun, and the prompt owns the remaining semantic judgment.
 """
+
 from __future__ import annotations
 
 import re
 
 __all__ = ["is_hypothetical_statement"]
 
-# Sentence-initial framing, optionally preceded by a reporting phrase such as
-# "用户说如果……".  A bare subject is deliberately not accepted: "用户如果对
-# 花生过敏" / "用户梦到……" / "用户假装……" describe real facts, not hypotheses.
-_CJK_SUBJECT = r"(?:用户|主人|玩家|对方|发言人|master|user|他|她)"
+# A master name can be any short noun-like span before a reporting verb.
+# Keeping it generic matters because facts use the real name, not "用户".
+_CJK_NAME = r"[^，。；;：:,\s]{1,16}?"
 _CJK_REPORTING = r"(?:说|表示|提到|称|问)"
-_CJK_PREFIX = (
-    rf"^(?:(?:{_CJK_SUBJECT})?\s*{_CJK_REPORTING}\s*[：:，,]?\s*[“\"'「『]?\s*)?"
-)
+_CJK_PREFIX = rf"^(?:(?:{_CJK_NAME})\s*{_CJK_REPORTING}\s*[：:，,]?\s*[“\"'「『]?\s*)?"
 
+# Explicit hypothetical / role-play cues.  These are rejected regardless of
+# whether the sentence uses the master's real name; the reporting-verb prefix
+# only handles the quoted form ("小明说假设……").
 _CJK_HYPOTHESIS_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
     r"假设(?!检验|测试)"
-    r"|假如|假使|如果|要是|倘若|若(?!干|い|者|虫|無|无|有(?:所?思))"
-    r"|就当|假装"
-    r"|设想|想象(?!力|小说|小說|作品|文学|文學)"
-    r"|幻想(?!乡|鄉|郷|小说|小說|作品|文学|文學)"
-    r"|梦到"
+    r"|假如|假使"
+    r"|就当(?!前|时|地|天|下)"
+    r"|假装(?=(?:自己|[我你他她它]|我们|你们|他们|这|那))"
+    r"|设想(?=(?:一下|自己|[我你他她它]|我们|你们|他们))"
+    r"|想象(?=(?:一下|自己|[我你他她它]|我们|你们|他们))"
+    r"|幻想(?=(?:一下|自己|[我你他她它]|我们|你们|他们))"
+    r")"
+)
+
+# Plain conditionals are kept for third-person habits and care instructions.
+# Reject only the quoted first/second-person form, plus 若有一天-style
+# counterfactuals.
+_CJK_CONDITIONAL_RE = re.compile(
+    rf"{_CJK_PREFIX}"
+    r"(?:"
+    r"(?:如果|要是|倘若)\s*(?:我|你|您|俺|咱|我们|你们|咱们)"
+    r"|若(?=是|要|我|你|您|他|她|它|有一天)"
     r")"
 )
 
@@ -64,46 +78,50 @@ _CJK_ROLEPLAY_RE = re.compile(
 
 # A work title can itself begin with 假如/如果 (假如爱有天意, 如果爱).  Keep the
 # narrow case where the rest of the sentence is a preference predicate about a
-# work; a title starting with a pronoun is not exempted, so a real hypothetical
-# about the user still falls through to the guards below.
+# work; the subject after 是 may be the master's real name, not just 用户.
 _CJK_TITLE_PREFERENCE_RE = re.compile(
     r"^(?:假如|如果|要是|倘若|若)"
     r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后)"
     r"[^，。；;,!?！？\n]{1,40}?"
-    r"(?:是|为)(?:用户|主人|我)?(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
+    r"(?:是|为)(?:[^，。；;：:,\s]{1,12})?(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
     r"(?:电影|歌曲|书|小说|作品|剧|动漫|游戏|动画|歌)(?:之一)?"
     r"(?=$|[，。；;！？!?、\s])"
 )
 
-# English framing.  "roleplay as" / "in character" are role-play cues;
-# bare "roleplay" is not rejected because it can be a genuine genre preference.
+# English framing.  A plain "if" is kept for third-person habits; only
+# first/second-person "If I/you/we..." is a quoted hypothetical.  "pretend"
+# and "pretending" need a clause-like continuation, so "Pretending to be fine
+# is hard" stays a real fact, while "Pretend to be a cat" is rejected.
 _ENGLISH_RE = re.compile(
-    r"^(?:(?:(?:the|a)\s+)?(?:user|master|speaker|i|he|she|they)\s*"
+    r"^(?:(?:(?:the|a)\s+)?(?:[A-Za-z][A-Za-z0-9_'-]{0,24}|i|he|she|they)\s*"
     r"(?:said|says|mentioned|asked|thought)\s*[：:,]?\s*[“\"']?\s*)?"
     r"(?:"
     r"i\s+suppose\b"
-    r"|if|suppose|supposing|pretend|pretending"
+    r"|suppose\b|supposing\b"
     r"|imagine\s+(?:that|if|i|you|he|she|they|we|it|this|what|how|a|an|the|being)\b"
     r"|imagining\b"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"
     r"|in\s+character|roleplay\s+as|role-play\s+as"
     r"|jokingly|as\s+a\s+joke"
+    r"|if\s+(?:i|you|we)\b"
+    r"|pretend(?:ing)?\s+(?:that|to\s+be\s+(?:a|an|the)\b|i|you|we|he|she|they)"
     r")\b",
     re.IGNORECASE,
 )
 
-# Other supported locales: only unambiguous sentence-initial cues.  Unlike the
-# CJK/English patterns above these are intentionally coarse, because the guard
-# must not require a full parser for every language to be useful.  Role-play
-# words need an explicit frame ("role-play: ..." / "role-play as ..."), not a
-# bare genre name such as "role-play is my favorite genre".
+# Other supported locales: only explicit hypothesis/role-play cues, or a
+# first/second-person conditional.  A plain third-person conditional such as
+# もし雨なら / 만약 비가 오면 / Если идет дождь stays a real habit.
 _OTHER_LOCALE_RE = re.compile(
     r"^(?:"
-    r"もし|仮に|仮定(?!法)|想像(?!力|小説|作品|文学)|妄想"
+    r"仮に|仮定(?!法)|想像(?!力|小説|作品|文学)|妄想"
     r"|ロールプレイ(?:[：:]|で|の中|として|中)"
-    r"|만약|가정(?:[：:]|하(?:면|자|고|여|여서|는|ㄴ|ㄹ)|해(?:\s*보자)?|한(?:다면|다)|이라면|일\s*때)|만일|상상(?!력|소설|작품)"
+    r"|もし\s*(?:私|僕|俺|わたし|ぼく|おれ|あなた|君|お前)"
+    r"|만약\s*(?:내가|나는|너|당신|우리)"
+    r"|가정(?:하면|해(?:\s*보자)?|한다면|한다|하자|하고|하여|여|는|ㄴ|ㄹ)"
+    r"|만일|상상(?!력|소설|작품)"
     r"|역할극(?:[：:]|에서|중|으로)"
-    r"|если\b|предположим\b|допустим\b|представь\b|вообрази\b"
+    r"|если\s*(?:я|ты|вы|мы)\b|предположим\b|допустим\b|представь\b|вообрази\b"
     r"|supongamos\b|imagina\b"
     r"|juego\s+de\s+rol(?:[：:]|\s+en\s+el\s+que|\s+donde)"
     r"|suponha\b|hipotétic"
@@ -117,9 +135,9 @@ def is_hypothetical_statement(text: str) -> bool:
 
     The check is intentionally conservative.  It only looks at the start of
     the fact (after optional quotes) and leaves a conditional clause in the
-    middle of the sentence untouched.  That keeps a real constraint such as
-    "the user is allergic to peanuts; if eating out, remind them" from being
-    discarded.
+    middle of the sentence untouched.  A third-person ``if`` is kept because
+    it normally encodes a real habit or care instruction; a first/second-person
+    ``if`` is treated as a quoted hypothetical.
     """
     if not isinstance(text, str):
         return False
@@ -130,6 +148,7 @@ def is_hypothetical_statement(text: str) -> bool:
         return False
     return bool(
         _CJK_HYPOTHESIS_RE.match(candidate)
+        or _CJK_CONDITIONAL_RE.match(candidate)
         or _CJK_ROLEPLAY_RE.match(candidate)
         or _ENGLISH_RE.match(candidate)
         or _OTHER_LOCALE_RE.match(candidate)
