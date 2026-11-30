@@ -242,6 +242,7 @@ def _inject_cache_control(
 
     ephemeral = ephemeral_indices or set()
     split_sys = split_system_indices or set()
+    conv_end = len(messages) - 1 if skip_cache_write else len(messages)
     out: list | None = None
 
     if system_end is not None:
@@ -257,13 +258,11 @@ def _inject_cache_control(
         if cache_conversation:
             user_indices = [
                 i
-                for i in range(system_end + 1, len(messages))
+                for i in range(system_end + 1, conv_end)
                 if i not in ephemeral
                 and isinstance(messages[i], dict)
                 and messages[i].get("role") == "user"
             ]
-            if skip_cache_write:
-                user_indices = user_indices[:-1]
             for idx in reversed(user_indices):
                 msg = messages[idx]
                 if _has_cache_control_at_target(msg):
@@ -277,13 +276,11 @@ def _inject_cache_control(
         elif rolling_tail:
             non_system = [
                 i
-                for i in range(system_end + 1, len(messages))
+                for i in range(system_end + 1, conv_end)
                 if i not in ephemeral
                 and isinstance(messages[i], dict)
                 and messages[i].get("role") != "system"
             ]
-            if skip_cache_write:
-                non_system = non_system[:-1]
             for idx in reversed(non_system):
                 base = out if out is not None else messages
                 marked_tail = _attach_cache_control(base[idx])
@@ -299,10 +296,8 @@ def _inject_cache_control(
                     break
         return messages if out is None else out
 
-    eligible = [i for i in range(len(messages)) if i not in ephemeral]
-    if skip_cache_write and len(eligible) < 2:
-        # One-shot request with no leading system block and no reusable
-        # history: do not stamp a cache-write breakpoint on the lone message.
+    eligible = [i for i in range(conv_end) if i not in ephemeral]
+    if not eligible:
         return messages
 
     if cache_conversation:
@@ -312,8 +307,6 @@ def _inject_cache_control(
             for i in eligible
             if isinstance(messages[i], dict) and messages[i].get("role") == "user"
         ]
-        if skip_cache_write:
-            user_candidates = user_candidates[:-1]
         for idx in reversed(user_candidates):
             msg = messages[idx]
             if _has_cache_control_at_target(msg):
@@ -326,10 +319,9 @@ def _inject_cache_control(
                 marked_conv = True
                 break
         if not marked_conv:
-            fallback_candidates = eligible[:-1] if skip_cache_write else eligible
-            for idx in reversed(fallback_candidates):
+            for idx in reversed(eligible):
                 msg = messages[idx]
-                if not isinstance(msg, dict):
+                if not isinstance(msg, dict) or msg.get("role") in ("assistant", "tool"):
                     continue
                 if _has_cache_control_at_target(msg):
                     break
@@ -341,9 +333,7 @@ def _inject_cache_control(
         return messages if out is None else out
 
     if rolling_tail:
-        if not eligible:
-            return messages
-        fallback_idx = eligible[-2] if skip_cache_write else eligible[-1]
+        fallback_idx = eligible[-1]
         chosen = messages[fallback_idx]
         if not isinstance(chosen, dict):
             return messages
@@ -354,10 +344,13 @@ def _inject_cache_control(
         out[fallback_idx] = marked
         return out
 
-    candidates = eligible[:-1] if skip_cache_write else eligible
-    for idx in reversed(candidates):
+    for idx in reversed(eligible):
         chosen = messages[idx]
         if not isinstance(chosen, dict):
+            return messages
+        if chosen.get("role") == "tool":
+            continue
+        if _has_cache_control_at_target(chosen):
             return messages
         marked = _attach_cache_control(chosen)
         if marked is None:

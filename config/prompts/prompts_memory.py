@@ -1326,11 +1326,14 @@ def find_static_prefix_end(prompt: str) -> int | None:
     """
     if not isinstance(prompt, str) or not prompt:
         return None
+    earliest: int | None = None
     for pattern in _INNER_THOUGHTS_HEADER_PATTERNS:
         match = pattern.search(prompt)
-        if match and match.start() > 0:
-            return match.start()
-    return None
+        if match is not None and (earliest is None or match.start() < earliest):
+            earliest = match.start()
+    if earliest is None or earliest <= 0:
+        return None
+    return earliest
 
 
 # =====================================================================

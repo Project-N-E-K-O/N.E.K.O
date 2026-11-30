@@ -708,8 +708,10 @@ class CacheProviderConfig:
     requires_header: bool
     # Whether request body needs body-level cache markers (Anthropic-style
     # cache_control: {"type": "ephemeral"}). Independent of requires_header:
-    # providers may need neither, either one, or both. get_cache_kwargs uses this
-    # to pass enable_cache_control=True to ChatOpenAI, consumed by _params().
+    # providers may need neither, either one, or both. get_cache_kwargs reports
+    # this provider/model capability as enable_cache_control, while
+    # create_chat_llm activates it on ChatOpenAI only when callers opt in via
+    # explicit_cache=True or cache_conversation=True.
     #
     # Warning: never enable this for Anthropic's own OpenAI-compatible endpoint (api.anthropic.com via OpenAI
     # SDK; see utils.llm_client.create_chat_llm's anthropic branch): that compatibility
@@ -738,6 +740,27 @@ class CacheProviderConfig:
     # Memory-system thinking-enabled calls use this extra_body to reduce thinking (endpoint dialect; see
     # observations above memory_thinking_extra_body); None = native thinking.
     memory_thinking_extra_body: dict | None = None
+    body_flag_model_prefixes: tuple[str, ...] = ()
+    body_flag_model_excludes: tuple[str, ...] = ()
+
+    def supports_body_cache_for_model(self, model: str | None) -> bool:
+        """Return whether body-level cache_control is safe/supported for ``model``."""
+        if not self.requires_body_flag:
+            return False
+        if not model or (not self.body_flag_model_prefixes and not self.body_flag_model_excludes):
+            return True
+        normalized = model.strip().lower()
+        if not normalized:
+            return False
+        if self.body_flag_model_prefixes and not any(
+            normalized.startswith(prefix) for prefix in self.body_flag_model_prefixes
+        ):
+            return False
+        if self.body_flag_model_excludes and any(
+            token in normalized for token in self.body_flag_model_excludes
+        ):
+            return False
+        return True
 
     # Support dictionary-style config["xxx"] access in tests.
     def __getitem__(self, key: str) -> Any:
@@ -747,23 +770,41 @@ class CacheProviderConfig:
         return getattr(self, key, default)
 
 
+_DASHSCOPE_EXPLICIT_CACHE_PREFIXES: tuple[str, ...] = ("qwen",)
+_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES: tuple[str, ...] = (
+    "long",
+    "ocr",
+    "audio",
+    "tts",
+    "asr",
+    "-mt",
+)
+
+
 CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
-    # qwen_intl / qwen_us / qwen_coding_intl / qwen_token_plan* must precede qwen:
-    # resolve_cache_provider matches substrings in dict order, so regional and
-    # subscription domains must first match their own configuration.
+    # qwen_intl / qwen_us / qwen_coding_intl must precede qwen so regional and
+    # coding hostnames match their own entries before dashscope.aliyuncs.com;
+    # qwen_token_plan* use maas.aliyuncs.com and sit alongside them for grouping.
     #
-    # DashScope implicit cache hit rate is very low in practice, so all DashScope
+    # DashScope implicit cache hit rate is very low in practice, so DashScope
     # OpenAI-compatible entries advertise requires_body_flag=True for explicit
-    # cache_control: {"type": "ephemeral"} breakpoints. create_chat_llm activates
+    # cache_control: {"type": "ephemeral"} breakpoints, further gated by
+    # body_flag_model_prefixes/excludes. create_chat_llm activates
     # enable_cache_control only for multi-turn opt-in callers (explicit_cache=True)
     # so one-shot calls do not pay DashScope's 125% cache-creation surcharge.
     #
-    # Live China Mainland verification (2026-11-28, dashscope.aliyuncs.com):
+    # Live China Mainland verification (2026-11-28 & 2026-11-30, dashscope.aliyuncs.com):
     #   - qwen3.8-flash: explicit cache_control hits ~100% of marked prefix (vs
     #     ~67% implicit); DashScope applies breakpoints at message boundaries, so
     #     static and dynamic system text must split into separate system messages.
     #   - qwen3.8-omni-flash: accepts cache_control (HTTP 200) and falls back to
     #     implicit caching with no creation surcharge.
+    #   - qwen3-vl-plus, kimi-k3.1-pro, deepseek-v4.1-flash, glm-5.3, MiniMax-M2.5:
+    #     dual system + array content + cache_control return HTTP 200 (2026-11-30);
+    #     third-party SKUs stay off the qwen allowlist until multi-turn billing/hit
+    #     behavior is verified.
+    #   - qwen-long: dual plain system returns HTTP 200, but array content blocks
+    #     return HTTP 400 (Input should be a valid string); excluded explicitly.
     #   - x-dashscope-session-cache: enable is a verified no-op on Chat Completions
     #     (both implicit and explicit) and is retained here for compatibility.
     "qwen_intl": CacheProviderConfig(
@@ -775,6 +816,8 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         cache_mode="session",
         requires_header=True,
         requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
         header_name="x-dashscope-session-cache",
         header_value="enable",
         min_cache_tokens=1024,
@@ -792,6 +835,8 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         cache_mode="session",
         requires_header=True,
         requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
         header_name="x-dashscope-session-cache",
         header_value="enable",
         min_cache_tokens=1024,
@@ -809,6 +854,8 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         cache_mode="session",
         requires_header=True,
         requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
         header_name="x-dashscope-session-cache",
         header_value="enable",
         min_cache_tokens=1024,
@@ -826,6 +873,8 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         cache_mode="session",
         requires_header=True,
         requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
         header_name="x-dashscope-session-cache",
         header_value="enable",
         min_cache_tokens=1024,
@@ -843,6 +892,8 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         cache_mode="session",
         requires_header=True,
         requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
         header_name="x-dashscope-session-cache",
         header_value="enable",
         min_cache_tokens=1024,
@@ -860,6 +911,8 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
         cache_mode="session",
         requires_header=True,
         requires_body_flag=True,
+        body_flag_model_prefixes=_DASHSCOPE_EXPLICIT_CACHE_PREFIXES,
+        body_flag_model_excludes=_DASHSCOPE_EXPLICIT_CACHE_EXCLUDES,
         header_name="x-dashscope-session-cache",
         header_value="enable",
         min_cache_tokens=1024,
@@ -1023,16 +1076,37 @@ CACHE_PROVIDERS: dict[str, CacheProviderConfig] = {
 
 
 def resolve_cache_provider(base_url: str | None) -> CacheProviderConfig | None:
-    """Identify the provider by base_url substring matching."""
+    """Identify the provider by request hostname (with scheme-less substring fallback)."""
     if not base_url:
         return None
+    parsed = urlsplit(base_url.strip())
+    host = (parsed.hostname or "").lower()
+    path = (parsed.path or "").lower()
+    lower_url = base_url.lower()
     for provider in CACHE_PROVIDERS.values():
-        if provider.base_url_pattern in base_url:
+        pattern = provider.base_url_pattern.lower()
+        if "/" in pattern:
+            if host:
+                pat_host, _, pat_path = pattern.partition("/")
+                pat_prefix = "/" + pat_path
+                if (
+                    (host == pat_host or host.endswith("." + pat_host))
+                    and (path == pat_prefix or path.startswith(pat_prefix + "/"))
+                ):
+                    return provider
+            elif pattern in lower_url:
+                return provider
+        elif host:
+            if host == pattern or host.endswith("." + pattern):
+                return provider
+        elif pattern in lower_url:
             return provider
+    if host.endswith(".maas.aliyuncs.com"):
+        return CACHE_PROVIDERS["qwen"] if ".cn-" in host else CACHE_PROVIDERS["qwen_intl"]
     return None
 
 
-def get_cache_kwargs(base_url: str | None) -> dict[str, Any]:
+def get_cache_kwargs(base_url: str | None, model: str | None = None) -> dict[str, Any]:
     """Return the cache-related kwargs for constructing an LLM client.
 
     Two *orthogonal* cache-engagement mechanisms, keyed off the resolved
@@ -1041,13 +1115,13 @@ def get_cache_kwargs(base_url: str | None) -> dict[str, Any]:
       - ``requires_header`` → inject the provider's session-cache header
         (e.g. DashScope ``x-dashscope-session-cache: enable`` or OpenCode Go
         ``x-opencode-session``).
-      - ``requires_body_flag`` → advertise explicit body-level
-        ``cache_control: {"type": "ephemeral"}`` support (e.g. DashScope
-        OpenAI-compatible endpoints or Anthropic-compat gateways).
-        ``create_chat_llm`` activates this capability on ``ChatOpenAI`` only
-        when a caller opts in via ``explicit_cache=True`` /
-        ``cache_conversation=True`` so one-shot calls keep platform implicit
-        caching without paying explicit write surcharges.
+      - ``requires_body_flag`` + optional model allowlist/excludes → advertise
+        explicit body-level ``cache_control: {"type": "ephemeral"}`` support
+        for ``model`` (e.g. Qwen models on DashScope OpenAI-compatible endpoints
+        or Anthropic-compat gateways). ``create_chat_llm`` activates this
+        capability on ``ChatOpenAI`` only when a caller opts in via
+        ``explicit_cache=True`` / ``cache_conversation=True`` so one-shot calls
+        keep platform implicit caching without paying explicit write surcharges.
 
     Returns:
         {"default_headers": dict, "enable_cache_control": bool}
@@ -1060,7 +1134,7 @@ def get_cache_kwargs(base_url: str | None) -> dict[str, Any]:
         headers[provider.header_name] = provider.header_value or ""
     return {
         "default_headers": headers,
-        "enable_cache_control": provider.requires_body_flag,
+        "enable_cache_control": provider.supports_body_cache_for_model(model),
     }
 
 

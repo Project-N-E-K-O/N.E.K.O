@@ -68,6 +68,64 @@ def test_non_dashscope_providers_keep_body_flag_disabled() -> None:
             assert kw["enable_cache_control"] is False
 
 
+def test_resolve_cache_provider_hostname_and_workspace_domains() -> None:
+    """resolve_cache_provider matches hostnames (incl. *.maas.aliyuncs.com) and ignores path decoys."""
+    from config.providers import resolve_cache_provider
+
+    cn_ws = resolve_cache_provider("https://ws123.cn-beijing.maas.aliyuncs.com/compatible-mode/v1")
+    intl_ws = resolve_cache_provider("https://ws123.ap-southeast-1.maas.aliyuncs.com/compatible-mode/v1")
+    opencode = resolve_cache_provider("https://opencode.ai/inference/go/openai/v1")
+    decoy_dashscope = resolve_cache_provider("https://proxy.example.com/dashscope.aliyuncs.com/v1")
+    decoy_maas = resolve_cache_provider("https://proxy.example.com/ws123.cn-beijing.maas.aliyuncs.com/v1")
+    decoy_opencode = resolve_cache_provider("https://proxy.example.com/opencode.ai/inference/go/v1")
+
+    assert cn_ws is not None and cn_ws.provider_id == "qwen"
+    assert intl_ws is not None and intl_ws.provider_id == "qwen_intl"
+    assert opencode is not None and opencode.provider_id == "opencode_go"
+    assert decoy_dashscope is None
+    assert decoy_maas is None
+    assert decoy_opencode is None
+
+
+@pytest.mark.parametrize(
+    ("model", "expected"),
+    [
+        ("qwen3.8-flash", True),
+        ("qwen3.8-omni-flash", True),
+        ("qwen3-vl-plus", True),
+        ("qwen4-max", True),
+        ("qwen-long", False),
+        ("qwen-max-longcontext", False),
+        ("qwen-vl-ocr", False),
+        ("deepseek-v4.1-flash", False),
+        ("kimi-k3.1-pro", False),
+        ("glm-5.3", False),
+        ("MiniMax-M2.5", False),
+    ],
+)
+def test_dashscope_model_name_gating_allows_qwen_and_blocks_incompatible(model: str, expected: bool) -> None:
+    """DashScope body cache gating enables Qwen chat/VL models and excludes qwen-long/third-party SKUs."""
+    from utils.llm_client import create_chat_llm
+
+    for url in (
+        "https://dashscope.aliyuncs.com/compatible-mode/v1",
+        "https://token-plan.cn-beijing.maas.aliyuncs.com/compatible-mode/v1",
+        "https://coding-intl.dashscope.aliyuncs.com/v1",
+    ):
+        client = create_chat_llm(
+            model,
+            url,
+            "k",
+            explicit_cache=True,
+            cache_conversation=True,
+        )
+        try:
+            assert client.enable_cache_control is expected, (model, url)
+            assert client.cache_conversation is expected, (model, url)
+        finally:
+            client.close()
+
+
 # ---------------------------------------------------------------------------
 # 2. create_chat_llm opt-in gating
 # ---------------------------------------------------------------------------
@@ -345,6 +403,56 @@ def test_cache_conversation_honors_skip_cache_write_override() -> None:
     assert isinstance(wire[3]["content"], str)
 
 
+def test_inject_cache_control_skips_ephemeral_bp1_and_non_user_fallbacks() -> None:
+    """Ephemeral system is skipped for BP1; fallbacks avoid mutating tool/assistant or dropping history."""
+    from utils.llm_client import _inject_cache_control
+
+    # Ephemeral leading system must never receive BP1 (regardless of cache_conversation).
+    ephem_sys = [{"role": "system", "content": "transient sys"}, {"role": "user", "content": "hello"}]
+    res_sys_off = _inject_cache_control(ephem_sys, cache_conversation=False, ephemeral_indices={0})
+    assert res_sys_off[0]["content"] == "transient sys"
+    assert res_sys_off[1]["content"] == "hello"
+    res_sys_on = _inject_cache_control(ephem_sys, cache_conversation=True, ephemeral_indices={0})
+    assert res_sys_on[0]["content"] == "transient sys"
+    assert res_sys_on[1]["content"][0] == {
+        "type": "text",
+        "text": "hello",
+        "cache_control": {"type": "ephemeral"},
+    }
+
+    # No-leading-system fallbacks must not rewrite tool/assistant strings when cache_conversation=True.
+    user_ephem_tool = [
+        {"role": "user", "content": "ephemeral prompt"},
+        {"role": "tool", "tool_call_id": "c1", "content": "raw tool output"},
+    ]
+    assert _inject_cache_control(user_ephem_tool, cache_conversation=True, ephemeral_indices={0}) is user_ephem_tool
+    assert _inject_cache_control(user_ephem_tool, cache_conversation=False, ephemeral_indices={0}) is user_ephem_tool
+
+    img_user_asst_tool = [
+        {"role": "user", "content": [{"type": "image_url", "image_url": {"url": "https://img"}}]},
+        {"role": "assistant", "content": "calling tool"},
+        {"role": "tool", "tool_call_id": "c2", "content": "done"},
+    ]
+    assert _inject_cache_control(img_user_asst_tool, cache_conversation=True) is img_user_asst_tool
+
+    # skip_cache_write with an already-ephemeral tail user still preserves BP2 on history_user.
+    with_ephem_tail = [
+        {"role": "system", "content": "sys"},
+        {"role": "user", "content": "history user"},
+        {"role": "user", "content": "ephemeral tail"},
+    ]
+    preserved = _inject_cache_control(
+        with_ephem_tail, cache_conversation=True, skip_cache_write=True, ephemeral_indices={2}
+    )
+    assert preserved[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
+    assert preserved[1]["content"][0] == {
+        "type": "text",
+        "text": "history user",
+        "cache_control": {"type": "ephemeral"},
+    }
+    assert preserved[2]["content"] == "ephemeral tail"
+
+
 # ---------------------------------------------------------------------------
 # 4. find_static_prefix_end and OmniOfflineClient wiring
 # ---------------------------------------------------------------------------
@@ -379,6 +487,21 @@ def test_find_static_prefix_end_matches_all_eight_locales(locale: str, name: str
     assert find_static_prefix_end("") is None
     assert find_static_prefix_end("No inner thoughts marker here") is None
     assert find_static_prefix_end(dynamic_part) is None
+
+
+def test_find_static_prefix_end_picks_earliest_locale_and_ignores_offset_zero() -> None:
+    """find_static_prefix_end chooses the earliest header offset and returns None if that is 0."""
+    from config.prompts.prompts_memory import INNER_THOUGHTS_HEADER, find_static_prefix_end
+
+    en_header = INNER_THOUGHTS_HEADER["en"].format(name="XiaoLan")
+    zh_header = INNER_THOUGHTS_HEADER["zh"].format(name="XiaoLan")
+
+    prefix = "Stable instructions"
+    prompt_en_first = f"{prefix}{en_header}Context\nQuoted: {zh_header}later"
+    assert find_static_prefix_end(prompt_en_first) == len(prefix)
+
+    prompt_zero_then_zh = f"{en_header}Context\nQuoted: {zh_header}later"
+    assert find_static_prefix_end(prompt_zero_then_zh) is None
 
 
 @pytest.mark.asyncio
@@ -557,8 +680,8 @@ async def test_nekopower_runtime_provider_opts_in_and_parses_dashscope_cache_wri
 # ---------------------------------------------------------------------------
 
 
-def test_dsh_forward_prepare_request_injects_dual_breakpoints_only_for_dashscope() -> None:
-    """prepare_request injects dual cache_control markers on DashScope URLs and leaves others untouched."""
+def test_dsh_forward_prepare_request_preserves_headers_without_body_injection() -> None:
+    """prepare_request keeps DashScope headers and developer->system normalization without body mutation."""
     from nekopower.dsh.forward import prepare_request
     from nekopower.runtime.protocol import ModelConfig
 
@@ -587,25 +710,20 @@ def test_dsh_forward_prepare_request_injects_dual_breakpoints_only_for_dashscope
             ModelConfig(model="qwen3.8-flash", base_url=url, api_key="k"),
         )
         assert headers["x-dashscope-session-cache"] == "enable"
-        assert body["messages"][0] == {
-            "role": "system",
-            "content": [{"type": "text", "text": "System rules", "cache_control": {"type": "ephemeral"}}],
-        }
-        assert body["messages"][1] == {
-            "role": "user",
-            "content": [{"type": "text", "text": "Step 1", "cache_control": {"type": "ephemeral"}}],
-        }
+        assert body["messages"][0] == {"role": "system", "content": "System rules"}
+        assert body["messages"][1] == {"role": "user", "content": "Step 1"}
         assert body["messages"][2]["content"] == ""
         assert body["messages"][3]["content"] == "file body"
 
-    for url in (
-        "https://api.deepseek.com/v1",
-        "https://api.openai.com/v1",
-        "http://127.0.0.1:11434/v1",
+    for url, model in (
+        ("https://api.anthropic.com/v1", "claude-sonnet-4-6"),
+        ("https://api.deepseek.com/v1", "m"),
+        ("https://api.openai.com/v1", "m"),
+        ("http://127.0.0.1:11434/v1", "m"),
     ):
         _url, _headers, body = prepare_request(
             payload,
-            ModelConfig(model="m", base_url=url, api_key="k"),
+            ModelConfig(model=model, base_url=url, api_key="k"),
         )
         assert body["messages"][0] == {"role": "system", "content": "System rules"}
         assert body["messages"][1] == {"role": "user", "content": "Step 1"}
@@ -618,7 +736,7 @@ def test_dsh_forward_prepare_request_injects_dual_breakpoints_only_for_dashscope
 
 @pytest.mark.asyncio
 async def test_theater_prompt_cache_marks_transient_message_and_actor_opts_in(monkeypatch) -> None:
-    """cache_ordered_messages marks transient HumanMessage as ephemeral and NumericV2Actor opts in."""
+    """cache_ordered_messages isolates transient turns and Actor sets explicit_cache only when ordered & non-suggestion."""
     from services.theater import numeric_v2_actor as actor_mod
     from services.theater.numeric_v2_prompt_cache import cache_ordered_messages
     from services.theater.numeric_v2_prompt_mark import theater_system_message
@@ -635,21 +753,18 @@ async def test_theater_prompt_cache_marks_transient_message_and_actor_opts_in(mo
     )
     assert ordered[-1].metadata.get(CACHE_EPHEMERAL_KEY) is True
 
+    # BP1-only client (matching NumericV2Actor's configuration) leaves user messages untouched.
     client = ChatOpenAI(
         model="qwen3.8-flash",
         base_url="https://dashscope.aliyuncs.com/compatible-mode/v1",
         api_key="k",
         enable_cache_control=True,
-        cache_conversation=True,
+        cache_conversation=False,
     )
     try:
         wire = client._params(ordered)["messages"]
         assert wire[0]["content"][0]["cache_control"] == {"type": "ephemeral"}
-        assert wire[1]["content"][0] == {
-            "type": "text",
-            "text": "Hello there",
-            "cache_control": {"type": "ephemeral"},
-        }
+        assert wire[1]["content"] == "Hello there"
         assert isinstance(wire[2]["content"], str)
     finally:
         client.close()
@@ -680,19 +795,42 @@ async def test_theater_prompt_cache_marks_transient_message_and_actor_opts_in(mo
         "provider_type": "openai_compatible",
     }))
     monkeypatch.setattr(actor_mod, "_ensure_actor_messages_fit", lambda msgs, **_kw: msgs)
-    monkeypatch.setattr(actor_mod, "optimized_turn_enabled", lambda: False)
     monkeypatch.setattr(actor_mod, "create_chat_llm_async", _fake_create_chat_llm_async)
     monkeypatch.setattr(actor_mod, "invoke_with_usage", _stop_invoke)
 
     actor = actor_mod.NumericV2Actor.__new__(actor_mod.NumericV2Actor)
     actor.config_manager = object()
     actor.provider_call_count = 0
-    with pytest.raises(_StopAfterCreate):
-        await actor._invoke([{"role": "system", "content": "sys"}, {"role": "user", "content": "hi"}])
 
-    assert len(captured) == 1
-    assert captured[0]["explicit_cache"] is True
-    assert captured[0]["cache_conversation"] is True
+    sample_msgs = [
+        theater_system_message("Static rules"),
+        HumanMessage(content="hi"),
+    ]
+
+    # 1) Optimized cache-ordered normal turn: BP1 only (explicit_cache=True, no cache_conversation).
+    monkeypatch.setattr(actor_mod, "optimized_turn_enabled", lambda: True)
+    with pytest.raises(_StopAfterCreate):
+        await actor._invoke(sample_msgs)
+    assert captured[-1]["explicit_cache"] is True
+    assert not captured[-1].get("cache_conversation", False)
+
+    # 2) Suggestion / transition-suggestion one-shot fills stay on implicit cache even when optimized_turn is enabled.
+    with pytest.raises(_StopAfterCreate):
+        await actor._invoke(sample_msgs, suggestions_only=True)
+    assert captured[-1]["explicit_cache"] is False
+    assert not captured[-1].get("cache_conversation", False)
+
+    with pytest.raises(_StopAfterCreate):
+        await actor._invoke(sample_msgs, transition_suggestions_only=True)
+    assert captured[-1]["explicit_cache"] is False
+    assert not captured[-1].get("cache_conversation", False)
+
+    # 3) When optimized_turn is disabled, Actor keeps implicit caching too.
+    monkeypatch.setattr(actor_mod, "optimized_turn_enabled", lambda: False)
+    with pytest.raises(_StopAfterCreate):
+        await actor._invoke(sample_msgs)
+    assert captured[-1]["explicit_cache"] is False
+    assert not captured[-1].get("cache_conversation", False)
 
 
 # ---------------------------------------------------------------------------
@@ -703,6 +841,7 @@ async def test_theater_prompt_cache_marks_transient_message_and_actor_opts_in(mo
 def test_token_tracker_records_merges_and_validates_cache_creation_tokens(tmp_path, monkeypatch) -> None:
     """TokenTracker extracts, accumulates, and stays backward-compatible with legacy stats."""
     from utils import token_tracker as tt
+    from utils.token_tracker import recording as recording_mod
     from utils.token_tracker._shared import _merge_day_stats
     from utils.token_tracker.reporting import _is_valid_day_stats
 
@@ -743,6 +882,17 @@ def test_token_tracker_records_merges_and_validates_cache_creation_tokens(tmp_pa
         cache_creation_tokens=400,
     )
 
+    # Pin date and monotonically increasing timestamps before any record() call so
+    # Windows coarse timer resolution and midnight rollover never collide in _dedupe_records.
+    class _FixedDate(date):
+        @classmethod
+        def today(cls) -> date:
+            return date(2026, 11, 29)
+
+    ticks = iter([1_700_000_001.0 + i for i in range(16)])
+    monkeypatch.setattr(recording_mod, "date", _FixedDate)
+    monkeypatch.setattr(recording_mod, "time", SimpleNamespace(time=lambda: next(ticks)))
+
     # Full TokenTracker persistence & merging.
     monkeypatch.setattr(tt, "get_config_manager", lambda: SimpleNamespace(config_dir=tmp_path))
     tracker = tt.TokenTracker()
@@ -766,7 +916,7 @@ def test_token_tracker_records_merges_and_validates_cache_creation_tokens(tmp_pa
         cache_creation_tokens=100,
     )
 
-    today_key = date.today().isoformat()
+    today_key = "2026-11-29"
     today_stats = tracker.get_today_stats()["stats"]
     assert today_stats["cached_tokens"] == 2400
     assert today_stats["cache_creation_tokens"] == 500

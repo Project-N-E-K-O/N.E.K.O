@@ -92,7 +92,7 @@ def create_chat_llm(
 
     is_anthropic = _is_anthropic_endpoint(base_url, provider_type)
 
-    cache_kw = get_cache_kwargs(base_url)
+    cache_kw = get_cache_kwargs(base_url, model=model)
 
     if extra_body is _SENTINEL:
         resolved = get_extra_body(model, base_url)
