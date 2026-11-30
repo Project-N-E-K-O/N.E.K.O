@@ -59,9 +59,11 @@ from nekopower.runtime.loop.provider_events import (
 from nekopower.runtime.loop.tools import AgentTool, AgentToolResult
 from nekopower.runtime.loop.types import JSONValue
 from nekopower.runtime.model import (
+    _IMAGE_WITHHELD,
     ContextOverflowError,
     LLMClientProvider,
     ModelFallbackInfo,
+    ModelRequestError,
     _ResponseBuilder,
 )
 from nekopower.runtime.protocol import (
@@ -1821,3 +1823,313 @@ async def test_manager_on_model_fallback_logs_without_leaking_credentials(
         await manager._on_model_fallback(fake_session, event)
     assert any("from primary-x to fallback-y" in rec.message for rec in caplog.records)
     assert all("sk-must-never-appear-in-logs" not in rec.message for rec in caplog.records)
+
+
+async def test_session_fallback_during_ephemeral_and_summarize_preserves_request_and_caps(
+    tmp_path: Path,
+) -> None:
+    from config.prompts import prompts_nekopower as texts
+
+    primary_cfg = ModelConfig(
+        model="big-primary",
+        base_url="http://primary.test/v1",
+        api_key="sk-primary",
+        context_window=64_000,
+        max_output_tokens=8_192,
+        fallback_model=ModelConfig(
+            model="mid-fallback",
+            base_url="http://fallback.test/v1",
+            api_key="sk-fallback",
+            context_window=32_000,
+            max_output_tokens=4_096,
+        ),
+    )
+    spec = make_spec(tmp_path, model=primary_cfg)
+    primary_llm = ScriptedLLM(
+        [
+            [say("Main turn answer."), finish()],
+            # _run_ephemeral primary fails with 503 -> falls back.
+            [_HttpError(503, "Service Unavailable")],
+            # _summarize primary fails with 503 -> falls back.
+            [_HttpError(503, "Service Unavailable")],
+            # _summarize primary fails with 503 -> fallback overflows -> must NOT shrink primary window.
+            [_HttpError(503, "Service Unavailable")],
+        ]
+    )
+    fallback_llm = ScriptedLLM(
+        [
+            [say("4 (side answer)"), finish()],
+            [say("<summary>Concise fallback summary.</summary>"), finish()],
+            [_HttpError(400, "maximum context length is 4096 tokens")],
+        ]
+    )
+    recorder = Recorder()
+
+    async def p_factory() -> ScriptedLLM:
+        return primary_llm
+
+    async def f_factory() -> ScriptedLLM:
+        return fallback_llm
+
+    provider = LLMClientProvider(
+        spec.model,
+        client_factory=p_factory,
+        fallback_client_factory=f_factory,
+    )
+    session = await TaskAgentSession.open(spec, NoHost(), recorder, model=provider)
+    try:
+        session.prompt("Main question about widgets")
+        ended = await recorder.wait_ended()
+        assert ended["reason"] == "completed"
+        history_len_before = len(session.harness.message_list)
+
+        # 1. Fallback during _run_ephemeral() preserves the side question, tool_choice="none",
+        # and the 1024-token cap without replacing messages with harness.message_list.
+        mark = len(recorder.events)
+        session.ask_ephemeral("ephem-1", "Side question: what is 2+2?")
+        ephem_ev = await recorder.wait_for(
+            lambda e: e.get("type") == "ephemeral_answer" and e.get("ask_id") == "ephem-1",
+            start=mark,
+        )
+        assert ephem_ev["answer"] == "4 (side answer)"
+        assert ephem_ev["error"] is None
+        ephem_req = fallback_llm.requests[0]
+        ephem_user_texts = [
+            m.get("content", "")
+            for m in ephem_req
+            if m.get("role") == "user" and isinstance(m.get("content"), str)
+        ]
+        assert any("Side question: what is 2+2?" in text for text in ephem_user_texts)
+        assert fallback_llm.overrides[0].get("max_completion_tokens") == 1_024
+        assert fallback_llm.overrides[0].get("tool_choice") == "none"
+        assert len(session.harness.message_list) == history_len_before
+        assert provider.last_fallback_info is None
+
+        # 2. Fallback during _summarize() preserves the compaction prompt and max_tokens cap.
+        summary_text, _usage = await session._summarize(
+            list(session.harness.message_list),
+            max_tokens=512,
+            no_tools=True,
+        )
+        assert summary_text == "<summary>Concise fallback summary.</summary>"
+        sum_req = fallback_llm.requests[1]
+        sum_user_texts = [
+            m.get("content", "")
+            for m in sum_req
+            if m.get("role") == "user" and isinstance(m.get("content"), str)
+        ]
+        assert any(texts.COMPACTION_INSTRUCTION in text for text in sum_user_texts)
+        assert fallback_llm.overrides[1].get("max_completion_tokens") == 512
+        assert fallback_llm.overrides[1].get("tool_choice") == "none"
+        assert session._compactions == 0
+
+        # 3. Overflow on a fallback _summarize() surfaces as ModelRequestError (never shrinks primary window).
+        with pytest.raises(ModelRequestError, match="4096"):
+            await session._summarize(list(session.harness.message_list), max_tokens=512)
+        assert session._window == 64_000
+        assert recorder.of("model_capability") == []
+    finally:
+        await session.close()
+
+
+async def test_response_builder_and_loop_preserve_order_across_interleaved_tool_fragments() -> None:
+    # 1. Interleaved fragments: write@0 (incomplete) -> read@1 (complete) -> read@2 (complete) -> write@0 (finishes).
+    builder = _ResponseBuilder("fake-model", "openai-compatible")
+    c0_part1 = LLMStreamChunk(
+        content="",
+        tool_call_deltas=[
+            {"index": 0, "id": "w0", "type": "function", "function": {"name": "write", "arguments": '{"file_path":"a.txt",'}}
+        ],
+    )
+    c1_full = call("read", {"file_path": "a.txt"}, "r1", index=1)
+    c2_full = call("read", {"file_path": "b.txt"}, "r2", index=2)
+    c0_part2 = LLMStreamChunk(
+        content="",
+        tool_call_deltas=[
+            {"index": 0, "function": {"arguments": '"content":"updated"}'}}
+        ],
+    )
+
+    assert not any(isinstance(e, ToolCallEndEvent) for e in builder.feed(c0_part1))
+    assert not any(isinstance(e, ToolCallEndEvent) for e in builder.feed(c1_full))
+    # Must NOT skip incomplete slot 0 to emit slot 1 when slot 2 opens!
+    assert not any(isinstance(e, ToolCallEndEvent) for e in builder.feed(c2_full))
+    builder.feed(c0_part2)
+    ends_on_finish = [e for e in builder.feed(finish("tool_calls")) if isinstance(e, ToolCallEndEvent)]
+    assert [e.tool_call.id for e in ends_on_finish] == ["w0", "r1", "r2"]
+    done = [e for e in builder.finish() if isinstance(e, AssistantDoneEvent)][0]
+    assert [(tc.id, tc.name) for tc in done.message.tool_calls] == [
+        ("w0", "write"),
+        ("r1", "read"),
+        ("r2", "read"),
+    ]
+
+    # 2. Header-only interleaved write@0 (empty args) + complete read@1 + write@0 args -> strict [write, read].
+    builder2 = _ResponseBuilder("fake-model", "openai-compatible")
+    h0 = LLMStreamChunk(
+        content="",
+        tool_call_deltas=[{"index": 0, "id": "w0", "type": "function", "function": {"name": "write", "arguments": ""}}],
+    )
+    assert not any(isinstance(e, ToolCallEndEvent) for e in builder2.feed(h0))
+    assert not any(isinstance(e, ToolCallEndEvent) for e in builder2.feed(c1_full))
+    builder2.feed(
+        LLMStreamChunk(
+            content="",
+            tool_call_deltas=[{"index": 0, "function": {"arguments": '{"file_path":"a.txt","content":"x"}'}}],
+        )
+    )
+    builder2.feed(finish("tool_calls"))
+    done2 = [e for e in builder2.finish() if isinstance(e, AssistantDoneEvent)][0]
+    assert [(tc.id, tc.arguments) for tc in done2.message.tool_calls] == [
+        ("w0", {"file_path": "a.txt", "content": "x"}),
+        ("r1", {"file_path": "a.txt"}),
+    ]
+
+    # 3. End-to-end through LLMClientProvider + run_agent_loop: read@1 and read@2 MUST NOT bypass write@0 barrier!
+    exec_log: list[str] = []
+    done_streaming = False
+
+    async def write_fn(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        exec_log.append(f"write:{tool_call_id}")
+        return AgentToolResult(content="wrote")
+
+    async def read_fn(tool_call_id, arguments, signal=None, on_update=None):  # noqa: ANN001, ANN202
+        assert done_streaming is True, f"{tool_call_id} bypassed write@0 barrier during streaming!"
+        exec_log.append(f"read:{tool_call_id}")
+        return AgentToolResult(content=f"read:{tool_call_id}")
+
+    async def mark_stream_done() -> None:
+        nonlocal done_streaming
+        await asyncio.sleep(0.02)
+        assert exec_log == []
+        done_streaming = True
+
+    llm = ScriptedLLM(
+        [
+            [c0_part1, c1_full, c2_full, mark_stream_done, c0_part2, finish("tool_calls")],
+            [say("done"), finish()],
+        ]
+    )
+
+    async def llm_factory() -> ScriptedLLM:
+        return llm
+
+    provider = LLMClientProvider(ModelConfig(model="fake-model"), client_factory=llm_factory)
+    messages: list[AgentMessage] = []
+    _ = [
+        ev
+        async for ev in run_agent_loop(
+            provider=provider,  # type: ignore[arg-type]
+            model="fake-model",
+            system="",
+            messages=messages,
+            tools=[
+                _pre_tool("write", write_fn, parallel=False, stream_pre_dispatch=False),
+                _pre_tool("read", read_fn, parallel=True, stream_pre_dispatch=True),
+            ],
+            prompts=[UserMessage(content="go")],
+            can_pre_dispatch=lambda c: c.name == "read",
+        )
+    ]
+    assert exec_log[0] == "write:w0"
+    assert set(exec_log[1:]) == {"read:r1", "read:r2"}
+    result_ids = [m.tool_call_id for m in messages if isinstance(m, ToolResultMessage)]
+    assert result_ids == ["w0", "r1", "r2"]
+
+
+async def test_fallback_image_refusal_does_not_withhold_image_from_primary() -> None:
+    # Single-image and multi-image 413 payload refusals on fallback MUST stay scoped
+    # to fallback so a subsequent recovered primary turn still receives the images.
+    primary_llm = ScriptedLLM(
+        [
+            # Turn 1 (single image): primary 503 -> fallback rejects image with 413, retries without it.
+            [_HttpError(503, "Service Unavailable")],
+            # Turn 2 (same single image): primary recovers and MUST receive the actual image!
+            [say("primary saw single image"), finish()],
+            # Turn 3 (multi-image): primary 503 -> fallback rejects multi-image with 413, sheds oldest.
+            [_HttpError(503, "Service Unavailable")],
+            # Turn 4 (same multi-image): primary recovers and MUST receive BOTH images!
+            [say("primary saw both images"), finish()],
+        ]
+    )
+    fallback_llm = ScriptedLLM(
+        [
+            [_HttpError(413, "image payload too large")],
+            [say("fallback single without image"), finish()],
+            [_HttpError(413, "image payload too large")],
+            [say("fallback multi shed oldest"), finish()],
+        ]
+    )
+
+    async def p_factory() -> ScriptedLLM:
+        return primary_llm
+
+    async def f_factory() -> ScriptedLLM:
+        return fallback_llm
+
+    provider = LLMClientProvider(
+        ModelConfig(
+            model="vision-primary",
+            supports_images=True,
+            fallback_model=ModelConfig(
+                model="vision-fallback",
+                base_url="http://fb.test/v1",
+                supports_images=True,
+            ),
+        ),
+        client_factory=p_factory,
+        fallback_client_factory=f_factory,
+    )
+
+    img_single = ImageContent(data="U0lOR0xF", mime_type="image/png")
+    single_msg = UserMessage(content=[img_single])
+
+    # Turn 1: fallback withholds img_single for fallback only.
+    ev1 = [
+        ev
+        async for ev in provider.stream_response(
+            model="vision-primary", system="SYSTEM", messages=[single_msg], tools=[]
+        )
+    ]
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "fallback single without image" for ev in ev1)
+    assert _IMAGE_WITHHELD in str(fallback_llm.requests[1])
+    assert provider._withheld == set()
+    assert len(provider._fallback_withheld) == 1
+
+    # Turn 2: recovered primary still sends the real image block, NOT _IMAGE_WITHHELD!
+    ev2 = [
+        ev
+        async for ev in provider.stream_response(
+            model="vision-primary", system="SYSTEM", messages=[single_msg], tools=[]
+        )
+    ]
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "primary saw single image" for ev in ev2)
+    recovered_single_wire = primary_llm.requests[1]
+    assert _IMAGE_WITHHELD not in str(recovered_single_wire)
+    assert "data:image/png;base64,U0lOR0xF" in str(recovered_single_wire)
+
+    # Turn 3 & 4: multi-image 413 shedding on fallback also stays isolated from primary.
+    img_old = ImageContent(data="T0xE", mime_type="image/png")
+    img_new = ImageContent(data="TkVX", mime_type="image/png")
+    multi_msg = UserMessage(content=[img_old, img_new])
+
+    ev3 = [
+        ev
+        async for ev in provider.stream_response(
+            model="vision-primary", system="SYSTEM", messages=[multi_msg], tools=[]
+        )
+    ]
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "fallback multi shed oldest" for ev in ev3)
+    assert provider._withheld == set()
+
+    ev4 = [
+        ev
+        async for ev in provider.stream_response(
+            model="vision-primary", system="SYSTEM", messages=[multi_msg], tools=[]
+        )
+    ]
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "primary saw both images" for ev in ev4)
+    recovered_multi_wire = primary_llm.requests[3]
+    assert _IMAGE_WITHHELD not in str(recovered_multi_wire)
+    assert "data:image/png;base64,T0xE" in str(recovered_multi_wire)
+    assert "data:image/png;base64,TkVX" in str(recovered_multi_wire)
