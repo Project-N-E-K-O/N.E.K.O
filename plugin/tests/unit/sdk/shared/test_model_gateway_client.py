@@ -435,3 +435,53 @@ def test_get_client_rechecks_after_priming_suspends(undetected, monkeypatch) -> 
 
     asyncio.run(released())
     asyncio.run(closed())
+
+
+def test_a_detection_that_warmed_nothing_is_not_cached(undetected, monkeypatch) -> None:
+    import platform
+
+    from openai import _base_client
+
+    calls: list[int] = []
+
+    def fail(*args, **kwargs):
+        calls.append(1)
+        raise OSError("unreadable")
+
+    monkeypatch.setattr(_base_client, "get_platform", fail)
+    monkeypatch.setattr(platform, "platform", fail)
+
+    async def get():
+        models = _models()
+        client = await models.get_client()
+        await models.aclose()
+        return client
+
+    assert asyncio.run(get())._platform is None
+    assert undetected._detected_platform is undetected._UNDETECTED
+    asyncio.run(get())
+    assert len(calls) == 4  # tried again for the next client
+
+
+def test_get_client_rechecks_after_every_suspending_priming(undetected, monkeypatch) -> None:
+    # The first priming fails after suspending while the client is released;
+    # the new client's priming suspends again while the capability closes.
+    models = _models()
+    attempts: list[int] = []
+
+    async def flaky(fn, /, *args, **kwargs):
+        attempts.append(1)
+        if len(attempts) == 1:
+            await models.aclose()
+            raise RuntimeError("cannot schedule new futures after shutdown")
+        models.close()
+        return "Linux"
+
+    async def main() -> None:
+        monkeypatch.setattr(undetected.asyncio, "to_thread", flaky)
+        with pytest.raises(CapabilityUnavailableError):
+            await models.get_client()
+        await models.aclose()
+
+    asyncio.run(main())
+    assert len(attempts) == 2

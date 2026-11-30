@@ -30,7 +30,7 @@ _UNDETECTED = object()
 _detected_platform: object = _UNDETECTED  # per process, read by _prime_platform
 
 
-def _detect_platform() -> object | None:
+def _detect_platform() -> object:
     """Run the OpenAI SDK's platform detection (blocking; in a worker thread).
 
     ``openai._base_client.get_platform`` and ``AsyncAPIClient._platform`` are
@@ -39,6 +39,9 @@ def _detect_platform() -> object | None:
     (``platform`` and ``distro`` keep their results), so the client's own
     detection does no new I/O. If it renames the attribute, ``_prime_platform``
     still runs this, for the warm caches alone.
+
+    Returns the platform, None when only the caches were warmed, or
+    ``_UNDETECTED`` when the warming failed too (not cached: tried again).
     """
     try:
         from openai import _base_client
@@ -57,7 +60,7 @@ def _detect_platform() -> object | None:
 
             distro.id()
     except Exception:
-        pass  # nothing more to warm: the SDK detects on its own
+        return _UNDETECTED  # nothing warmed: a later client tries again
     return None
 
 
@@ -79,6 +82,8 @@ async def _prime_platform(client: AsyncOpenAI) -> None:
             # E.g. the default executor is already shut down: leave the
             # client to detect on its own; a later client tries again.
             return
+        if detected is _UNDETECTED:
+            return  # the detection failed: not cached, tried again
         _detected_platform = detected
     if detected is not None and getattr(client, "_platform", _UNDETECTED) is None:
         client._platform = detected
@@ -176,14 +181,14 @@ class PluginModels:
         ``CapabilityUnavailableError``. No IPC requests are necessary.
         """
         loop = asyncio.get_running_loop()
-        client = self._current_client(loop)
-        await _prime_platform(client)
-        # Priming suspends on the first call in a process: the context may have
-        # been closed (raises here) or this loop's client released meanwhile.
-        current = self._current_client(loop)
-        if current is not client:
-            await _prime_platform(current)  # already detected: no suspension
-        return current
+        while True:
+            client = self._current_client(loop)
+            await _prime_platform(client)
+            # Priming may suspend (until the platform is detected): the context
+            # may have been closed (raises here) or this loop's client released
+            # meanwhile; then prime the new client before returning it.
+            if self._current_client(loop) is client:
+                return client
 
     def _current_client(self, loop: asyncio.AbstractEventLoop) -> AsyncOpenAI:
         """This loop's client, created if needed; raises when unavailable."""
