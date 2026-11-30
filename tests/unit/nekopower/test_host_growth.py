@@ -454,8 +454,11 @@ def test_the_report_of_what_reached_a_level_says_so_at_its_end():
     told = with_level_up(KIND_TASK_RESULT, _report(), reached)
     line = "顺带一提：办这件事的侦察猫 \"links\"刚升到 6 级。"
     assert told["summary"] == f"The cart is fixed.\n{line}" and told["detail"] == told["summary"]
-    # What a page shows of the result is as it was; pages are told of the level apart.
-    assert told["text"] == "The cart is fixed." and told["level_up"] == {"level": 6, "was": 5}
+    # What a page shows of the result is as it was, and nothing else of the report changes.
+    assert told["text"] == "The cart is fixed." and set(told) == set(_report())
+    # The level every task agent reaches with the first commission it does is not said.
+    assert with_level_up(KIND_TASK_RESULT, _report(), {**reached, "level": 2, "was": 1}) == _report()
+    assert with_level_up(KIND_TASK_RESULT, _report(), {**reached, "level": 3, "was": 2}) != _report()
     # One with no title is called by what it is; a language there is no sentence in is told in English.
     assert level_up_line({"preset": "worker", "level": 2}, "en") == "By the way: Helper cat, who did this, just reached level 2."
     assert level_up_line({"preset": "worker", "level": 2}, "xx").startswith("By the way: ")
@@ -502,8 +505,10 @@ async def test_she_is_told_with_the_report_of_the_commission_that_brought_the_le
         )
         stored.append(json.loads(row["payload"]))
     said = 'By the way: Scout cat "links", who did this, just reached level {}.'
-    assert [item["summary"] for item in stored] == [f"Done.\n{said.format(2)}", "Done.", f"Done.\n{said.format(3)}"]
-    assert [item.get("level_up") for item in stored] == [{"level": 2, "was": 1}, None, {"level": 3, "was": 2}]
+    # Level 2, which the first one brings, is on record and not said; level 3 is said, once.
+    assert [item["summary"] for item in stored] == ["Done.", "Done.", f"Done.\n{said.format(3)}"]
+    assert [item["detail"] for item in stored] == [item["summary"] for item in stored]
+    assert [item["level"] for item in await _level_ups(ledger, member)] == [2, 3]
     # A move that is refused stores nothing and reaches nothing.
     refused = await reporter.transition(commission.id, "done", report=report)
     assert not refused.applied and refused.level_up is None and refused.outbox_ids == ()

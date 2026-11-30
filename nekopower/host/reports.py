@@ -365,14 +365,18 @@ def level_up_line(reached: dict[str, Any], lang: str) -> str:
 def with_level_up(kind: str, payload: dict[str, Any], reached: dict[str, Any]) -> dict[str, Any]:
     """Return the report of a commission that was done with one more sentence: its task agent reached a level.
 
-    Of a ``task_result`` only, and at the end of what she is handed
-    (``summary``, and ``detail`` where it has one), which stay within
-    the limit they had: the result gives way, not the sentence. What a
-    page shows of the result (``text``) is left as it is; pages are
-    told of the level with the task (``level_up``). Runs on the
-    ledger's thread (``Ledger.transition``).
+    Of a ``task_result`` only, and from level ``growth.TOLD_FROM`` on
+    (the level every task agent reaches with its first commission is
+    put on record and shown, and not said). At the end of what she is
+    handed (``summary``, and ``detail`` where it has one), which stay
+    within the limit they had: the result gives way, not the sentence.
+    What a page shows of the result (``text``) is left as it is; pages
+    show the level with the task. Runs on the ledger's thread
+    (``Ledger.transition``).
     """
-    if kind != KIND_TASK_RESULT:
+    from nekopower.host.growth import TOLD_FROM
+
+    if kind != KIND_TASK_RESULT or int(reached["level"]) < TOLD_FROM:
         return payload
     from config import TASK_LARGE_DETAIL_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
     from utils.tokenize import count_tokens, truncate_to_tokens
@@ -384,7 +388,6 @@ def with_level_up(kind: str, payload: dict[str, Any], reached: dict[str, Any]) -
         said = str(told.get(name) or "")
         if said:
             told[name] = truncate_to_tokens(said, max(limit - room, 0)) + "\n" + line
-    told["level_up"] = {"level": int(reached["level"]), "was": int(reached["was"])}
     return told
 
 

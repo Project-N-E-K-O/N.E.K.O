@@ -84,6 +84,10 @@ AGENT_OF_SESSION = (
 
 # Fewer commissions than this say nothing of how it works: the share is not told.
 MIN_SAMPLE = 3
+# From which level on she is told that one was reached (``reports.with_level_up``). Not the
+# one below: every task agent reaches level 2 with the first commission it does, and one made
+# for a single commission does little more, so nearly every such report would say so.
+TOLD_FROM = 3
 # The kinds of question that are a task agent's own (``question_kind`` of a ``status`` event):
 # what it asked with its tool, and a report that asks. Not a request for approval, nor what the
 # host asks of its own accord.
