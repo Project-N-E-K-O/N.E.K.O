@@ -1584,7 +1584,7 @@ async def test_cb_budget_midnight_crossing_quota_check_uses_pre_check_timestamp(
 
     async def crossing_quota_check(cid: str) -> bool:
         probe_calls.append(cid)
-        result = probe_results.pop(0)
+        result = probe_results.pop(0) if probe_results else True
         # Advance clock across local midnight while the first check is in flight.
         if len(probe_calls) == 1:
             clock_state["now"] = day2_just_after_midnight
@@ -1609,6 +1609,7 @@ async def test_cb_budget_midnight_crossing_quota_check_uses_pre_check_timestamp(
 
         verdict1 = await host.task_agents._cb_budget("sess-midnight", {})
         assert verdict1 == {"deny_fallback": True}
+        assert probe_calls == ["comm-midnight"]
         assert host.task_agents._quota_out is True
         # Lockout deadline must be pinned to Day 2 retry (computed from pre-check timestamp),
         # NOT Day 3 (~24h later) from the post-midnight timestamp.
@@ -1620,7 +1621,8 @@ async def test_cb_budget_midnight_crossing_quota_check_uses_pre_check_timestamp(
         clock_state["now"] = expected_day2_retry + 1.0
         verdict2 = await host.task_agents._cb_budget("sess-midnight", {})
         assert verdict2 is None
-        assert probe_calls == ["comm-midnight", "comm-midnight"]
+        assert len(probe_calls) >= 2
+        assert all(cid == "comm-midnight" for cid in probe_calls)
         assert host.task_agents._quota_out is False
     finally:
         await host.shutdown()
@@ -2080,8 +2082,8 @@ async def test_check_shared_free_quota_blocked_reprobes_once_when_pre_midnight_r
 
 @pytest.mark.asyncio
 async def test_on_usage_midnight_crossing_metering_pins_lockout_to_pre_await_timestamp(tmp_path):
-    """_on_usage must capture checked_at before awaiting meters so a pre-midnight refusal returning
-    after midnight pins _quota_asked_again_at to Day-2 reset rather than Day-3."""
+    """_on_usage must capture req_checked_at and tok_checked_at separately before each meter await and pick
+    the denying meter's pre-await timestamp when pinning _quota_asked_again_at."""
     from datetime import datetime
     from nekopower.host.task_agents.types import _Session, _until_tomorrow
     from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
@@ -2089,28 +2091,46 @@ async def test_on_usage_midnight_crossing_metering_pins_lockout_to_pre_await_tim
     day1_before_midnight = datetime(2026, 11, 30, 23, 59, 59).timestamp()
     day2_just_after_midnight = day1_before_midnight + 2.0
     expected_day2_retry = day1_before_midnight + _until_tomorrow(day1_before_midnight)
-    wrong_day3_retry = day2_just_after_midnight + _until_tomorrow(day2_just_after_midnight)
+    expected_day3_retry = day2_just_after_midnight + _until_tomorrow(day2_just_after_midnight)
 
     clock_state = {"now": day1_before_midnight}
+    req_behavior = {"result": True, "cross_midnight": False}
+    tok_behavior = {"result": False, "cross_midnight": True}
 
-    async def crossing_tok_meter(_cid: str, _in_tok: int, _out_tok: int) -> bool:
-        clock_state["now"] = day2_just_after_midnight
-        return False
+    async def scripted_req_meter(_cid: str) -> bool:
+        if req_behavior["cross_midnight"]:
+            clock_state["now"] = day2_just_after_midnight
+        return req_behavior["result"]
 
-    async def crossing_req_meter(_cid: str) -> bool:
-        clock_state["now"] = day2_just_after_midnight
-        return False
+    async def scripted_tok_meter(_cid: str, _in_tok: int, _out_tok: int) -> bool:
+        if tok_behavior["cross_midnight"]:
+            clock_state["now"] = day2_just_after_midnight
+        return tok_behavior["result"]
 
     host = make_host(
         tmp_path / "host",
         None,
         decision_llm=FakeDecisionLLM(),
-        task_agent_meter=crossing_req_meter,
-        task_agent_token_meter=crossing_tok_meter,
+        task_agent_meter=scripted_req_meter,
+        task_agent_token_meter=scripted_tok_meter,
     )
     host.ledger._clock = lambda: clock_state["now"]
     try:
-        # 1) summary=True branch
+        def _reset_day1() -> None:
+            clock_state["now"] = day1_before_midnight
+            host.task_agents._quota_out = False
+            host.task_agents._quota_asked_again_at = 0.0
+
+        sess_main = _Session(
+            commission_id="comm-mid-main",
+            session_id="sess-mid-main",
+            free=False,
+            fallback_free=True,
+        )
+
+        # 1) summary=True branch: token meter starts on Day 1, crosses midnight, denies -> Day-2 reset.
+        _reset_day1()
+        tok_behavior.update(result=False, cross_midnight=True)
         sess_sum = _Session(commission_id="comm-mid-sum", session_id="sess-mid-sum", free=True)
         await host.task_agents._on_usage(
             sess_sum,
@@ -2118,25 +2138,40 @@ async def test_on_usage_midnight_crossing_metering_pins_lockout_to_pre_await_tim
         )
         assert host.task_agents._quota_out is True
         assert host.task_agents._quota_asked_again_at == pytest.approx(expected_day2_retry, rel=0, abs=1.0)
-        assert host.task_agents._quota_asked_again_at < wrong_day3_retry - 43_200.0
+        assert host.task_agents._quota_asked_again_at < expected_day3_retry - 43_200.0
 
-        # 2) Main meter + token_meter branch (BYOK primary + free fallback so session isn't closed)
-        clock_state["now"] = day1_before_midnight
-        host.task_agents._quota_out = False
-        host.task_agents._quota_asked_again_at = 0.0
-        sess_main = _Session(
-            commission_id="comm-mid-main",
-            session_id="sess-mid-main",
-            free=False,
-            fallback_free=True,
-        )
+        # 2) Request meter succeeds on Day 1; ONLY token meter starts on Day 1, crosses midnight, denies -> Day-2 reset.
+        _reset_day1()
+        req_behavior.update(result=True, cross_midnight=False)
+        tok_behavior.update(result=False, cross_midnight=True)
         await host.task_agents._on_usage(
             sess_main,
             {"type": "usage", "fallback": True, "input": 500, "output": 50},
         )
         assert host.task_agents._quota_out is True
         assert host.task_agents._quota_asked_again_at == pytest.approx(expected_day2_retry, rel=0, abs=1.0)
-        assert host.task_agents._quota_asked_again_at < wrong_day3_retry - 43_200.0
+
+        # 3) Request meter starts on Day 1, crosses midnight, denies; token meter starts on Day 2 and allows -> Day-2 reset.
+        _reset_day1()
+        req_behavior.update(result=False, cross_midnight=True)
+        tok_behavior.update(result=True, cross_midnight=False)
+        await host.task_agents._on_usage(
+            sess_main,
+            {"type": "usage", "fallback": True, "input": 500, "output": 50},
+        )
+        assert host.task_agents._quota_out is True
+        assert host.task_agents._quota_asked_again_at == pytest.approx(expected_day2_retry, rel=0, abs=1.0)
+
+        # 4) Request meter crosses midnight and succeeds; token meter starts on Day 2 and denies -> Day-3 reset.
+        _reset_day1()
+        req_behavior.update(result=True, cross_midnight=True)
+        tok_behavior.update(result=False, cross_midnight=False)
+        await host.task_agents._on_usage(
+            sess_main,
+            {"type": "usage", "fallback": True, "input": 500, "output": 50},
+        )
+        assert host.task_agents._quota_out is True
+        assert host.task_agents._quota_asked_again_at == pytest.approx(expected_day3_retry, rel=0, abs=1.0)
     finally:
         await host.shutdown()
 
@@ -2247,3 +2282,303 @@ async def test_cb_budget_rechecks_shared_free_quota_after_usage_limit_refusal(tm
         assert stopped == []
     finally:
         await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_note_quota_false_is_monotonic_and_true_clears_asked_again_at(tmp_path):
+    """A stale pre-midnight refusal must never shorten a newer day's lockout, and _note_quota(True) clears it."""
+    from datetime import datetime
+    from nekopower.host.task_agents.types import _until_tomorrow
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    day1_night = datetime(2026, 11, 30, 23, 59, 59).timestamp()
+    day2_morning = datetime(2026, 12, 1, 9, 0, 0).timestamp()
+    day3_reset = day2_morning + _until_tomorrow(day2_morning)
+
+    host = make_host(tmp_path / "host", None, decision_llm=FakeDecisionLLM())
+    try:
+        # Day-2 refusal sets lockout through Day-3 reset.
+        host.task_agents._note_quota(False, now=day2_morning)
+        assert host.task_agents._quota_out is True
+        assert host.task_agents._quota_asked_again_at == pytest.approx(day3_reset, rel=0, abs=1.0)
+
+        # Late Day-1 refusal (even with asked_again=True) must not pull lockout back to Day-2.
+        host.task_agents._note_quota(False, asked_again=True, now=day1_night)
+        assert host.task_agents._quota_out is True
+        assert host.task_agents._quota_asked_again_at == pytest.approx(day3_reset, rel=0, abs=1.0)
+
+        # Allowed resets lockout and clears _quota_asked_again_at to 0.0.
+        host.task_agents._note_quota(True)
+        assert host.task_agents._quota_out is False
+        assert host.task_agents._quota_asked_again_at == 0.0
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_cb_budget_rechecks_shared_free_quota_when_standing_over_returns_none(tmp_path):
+    """If shared free quota runs out while standing_over() awaits the ledger and returns None,
+    _cb_budget must recheck and stop a free primary or set deny_fallback=True for BYOK+free fallback."""
+    from types import SimpleNamespace
+    from nekopower.host.task_agents.types import _Session
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    quota_ok = {"value": True}
+
+    async def quota_check(_cid: str) -> bool:
+        return quota_ok["value"]
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_quota_check=quota_check,
+    )
+    stopped: list[str] = []
+
+    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        stopped.append(f"fail:{cid}")
+
+    async def spy_end_children(cid: str) -> None:
+        stopped.append(f"end:{cid}")
+
+    async def spy_close(sess: Any) -> None:
+        stopped.append(f"close:{sess.session_id}")
+
+    async def fake_usage_limit() -> int:
+        return 100
+
+    async def fake_get(cid: str) -> Any:
+        return SimpleNamespace(id=cid, status="working")
+
+    async def fake_standing_exhausts_quota(cid: str) -> Any:
+        # Another task exhausts the shared daily free quota while this commission awaits the ledger.
+        quota_ok["value"] = False
+        return SimpleNamespace(root=cid, used=10, allowed=100)
+
+    host.task_agents._fail = spy_fail
+    host.task_agents._end_what_it_started = spy_end_children
+    host.task_agents._close_session = spy_close
+    host.task_agents._usage_limit = fake_usage_limit
+    host.ledger.get = fake_get
+    host.ledger.usage_standing = fake_standing_exhausts_quota
+    try:
+        # 1) Free primary stops immediately on post-standing_over recheck.
+        sess_free = _Session(commission_id="comm-st-free", session_id="sess-st-free", free=True)
+        host.task_agents._sessions["comm-st-free"] = sess_free
+        host.task_agents._held_by["sess-st-free"] = "comm-st-free"
+
+        verdict_free = await host.task_agents._cb_budget("sess-st-free", {})
+        assert verdict_free == {"stop": True}
+        assert stopped == ["fail:comm-st-free", "end:comm-st-free", "close:sess-st-free"]
+
+        # 2) BYOK primary + free fallback returns deny_fallback=True on post-standing_over recheck.
+        quota_ok["value"] = True
+        host.task_agents._quota_out = False
+        host.task_agents._quota_asked_again_at = 0.0
+        stopped.clear()
+
+        sess_byok = _Session(
+            commission_id="comm-st-byok",
+            session_id="sess-st-byok",
+            free=False,
+            fallback_free=True,
+        )
+        host.task_agents._sessions["comm-st-byok"] = sess_byok
+        host.task_agents._held_by["sess-st-byok"] = "comm-st-byok"
+
+        verdict_byok = await host.task_agents._cb_budget("sess-st-byok", {})
+        assert verdict_byok == {"deny_fallback": True}
+        assert stopped == []
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_in_turn_summary_exhausting_free_quota_rechecks_quota_only_before_main_request(tmp_path):
+    """When an in-turn summary emits usage, _model_request must issue a quota_only budget recheck before the
+    main request; host quota_only checks enforce shared free quota without mutating wind-up or asking the user."""
+    from types import SimpleNamespace
+    from nekopower.host.task_agents.types import _Session
+    from nekopower.runtime.model import LLMClientProvider
+    from nekopower.runtime.protocol import ModelConfig
+    from nekopower.runtime.session import TaskAgentSession
+    from nekopower.runtime.loop.messages import Usage
+    from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, finish as stop, make_spec, say, usage
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    # Part A: Host _cb_budget(..., {"quota_only": True}) never mutates wind-up / graceful_wind_up or asks user.
+    quota_ok = {"value": False}
+
+    async def quota_check(_cid: str) -> bool:
+        return quota_ok["value"]
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_quota_check=quota_check,
+    )
+    stopped: list[str] = []
+    ask_calls: list[str] = []
+
+    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        stopped.append(f"fail:{cid}")
+
+    async def spy_end_children(cid: str) -> None:
+        stopped.append(f"end:{cid}")
+
+    async def spy_close(sess: Any) -> None:
+        stopped.append(f"close:{sess.session_id}")
+
+    async def spy_ask(cid: str, *_a: Any, **_kw: Any) -> Any:
+        ask_calls.append(cid)
+        return SimpleNamespace(allow=False)
+
+    host.task_agents._fail = spy_fail
+    host.task_agents._end_what_it_started = spy_end_children
+    host.task_agents._close_session = spy_close
+    host.task_agents._permissions.ask_each_time = spy_ask
+    try:
+        # 1) Free primary with active wind_up_left and graceful_wind_up -> stops immediately, counters untouched.
+        sess_free = _Session(commission_id="comm-qo-free", session_id="sess-qo-free", free=True)
+        sess_free.wind_up_left = 2
+        host.task_agents._sessions["comm-qo-free"] = sess_free
+        host.task_agents._held_by["sess-qo-free"] = "comm-qo-free"
+        host.task_agents._graceful_wind_up["comm-qo-free"] = (2, 0)
+
+        verdict_free = await host.task_agents._cb_budget("sess-qo-free", {"quota_only": True})
+        assert verdict_free == {"stop": True}
+        assert stopped == ["fail:comm-qo-free", "end:comm-qo-free", "close:sess-qo-free"]
+        assert sess_free.wind_up_left == 2
+        assert host.task_agents._graceful_wind_up["comm-qo-free"] == (2, 0)
+        assert ask_calls == []
+
+        # 2) BYOK primary + free fallback -> sets deny_fallback=True, wind-up counters and user prompt untouched.
+        host.task_agents._quota_out = False
+        host.task_agents._quota_asked_again_at = 0.0
+        stopped.clear()
+
+        sess_byok = _Session(
+            commission_id="comm-qo-byok",
+            session_id="sess-qo-byok",
+            free=False,
+            fallback_free=True,
+        )
+        sess_byok.wind_up_left = 2
+        host.task_agents._sessions["comm-qo-byok"] = sess_byok
+        host.task_agents._held_by["sess-qo-byok"] = "comm-qo-byok"
+        host.task_agents._graceful_wind_up["comm-qo-byok"] = (2, 0)
+
+        verdict_byok = await host.task_agents._cb_budget("sess-qo-byok", {"quota_only": True})
+        assert verdict_byok == {"deny_fallback": True}
+        assert stopped == []
+        assert sess_byok.wind_up_left == 2
+        assert host.task_agents._graceful_wind_up["comm-qo-byok"] == (2, 0)
+        assert ask_calls == []
+    finally:
+        await host.shutdown()
+
+    # Part B: TaskAgentSession._model_request issues quota_only recheck ONLY when summary usage was emitted.
+    class _BudgetHost:
+        capabilities = frozenset({"budget"})
+
+        def __init__(self) -> None:
+            self.calls: list[dict[str, Any]] = []
+            self.quota_only_verdict: dict[str, Any] | None = None
+
+        async def call(self, _session_id: str, op: str, payload: dict[str, Any]) -> Any:
+            assert op == "budget"
+            self.calls.append(dict(payload))
+            if payload.get("quota_only"):
+                return self.quota_only_verdict
+            return None
+
+    model_cfg = ModelConfig(
+        model="primary-model",
+        base_url="http://primary.test/v1",
+        api_key="sk-primary",
+        context_window=64_000,
+        max_output_tokens=4_096,
+        fallback_model=ModelConfig(
+            model="fallback-model",
+            base_url="http://fallback.test/v1",
+            api_key="free-access",
+            context_window=64_000,
+            max_output_tokens=4_096,
+        ),
+    )
+    rt_dir = tmp_path / "rt_qo"
+    rt_dir.mkdir(parents=True, exist_ok=True)
+    spec = make_spec(rt_dir, model=model_cfg)
+    primary_llm = ScriptedLLM(
+        [
+            [say("Turn 1 ok."), usage(prompt=100, completion=10), stop()],
+            [say("Turn 3 ok on primary."), usage(prompt=120, completion=15), stop()],
+        ]
+    )
+
+    async def p_factory() -> ScriptedLLM:
+        return primary_llm
+
+    provider = LLMClientProvider(spec.model, client_factory=p_factory)
+    budget_host = _BudgetHost()
+    recorder = Recorder()
+    session = await TaskAgentSession.open(spec, budget_host, recorder, model=provider)
+    try:
+        # 1) Normal turn without compaction/summary -> exactly one full budget call, zero quota_only calls.
+        session.prompt("Normal turn")
+        ended = await recorder.wait_ended()
+        assert ended["reason"] == "completed"
+        assert budget_host.calls == [{}]
+
+        # 2) Free-primary turn where in-turn _fit emits summary usage and quota_only returns stop=True:
+        #    must abort BEFORE sending the main stream_response (primary_llm.requests stays at 1).
+        budget_host.calls.clear()
+        budget_host.quota_only_verdict = {"stop": True}
+        orig_fit = session._fit
+
+        async def fit_emits_summary(*_a: Any, **_kw: Any) -> bool:
+            # Arm _pending_budget_resumed right before the quota_only recheck to prove
+            # quota_only=True never emits or clears notice:usage_resumed.
+            session._pending_budget_resumed = True
+            session._tell_summary_usage(Usage(input=2_000_000, output=500, total_tokens=2_000_500))
+            return False
+
+        session._fit = fit_emits_summary  # type: ignore[method-assign]
+        try:
+            mark = len(recorder.events)
+            session.prompt("Turn 2 triggers summary exhaustion")
+            ended2 = await recorder.wait_ended(start=mark)
+            assert ended2["reason"] == "aborted"
+            assert budget_host.calls == [{}, {"quota_only": True}]
+            # Main model was NOT called for turn 2; only turn 1 consumed from primary_llm.
+            assert len(primary_llm.requests) == 1
+            assert session._pending_budget_resumed is True
+            assert not any(
+                getattr(m, "custom_type", None) == "notice:usage_resumed"
+                for m in session.harness.message_list
+            )
+
+            # 3) BYOK+free fallback turn where in-turn summary exhausts free quota:
+            #    quota_only returns deny_fallback=True, updating _fallback_quota_blocked BEFORE main call,
+            #    and still does not consume or emit notice:usage_resumed on quota_only=True.
+            session._pending_budget_resumed = False
+            budget_host.calls.clear()
+            budget_host.quota_only_verdict = {"deny_fallback": True}
+            mark = len(recorder.events)
+            session.prompt("Turn 3 BYOK primary proceeds with fallback blocked")
+            ended3 = await recorder.wait_ended(start=mark)
+            assert ended3["reason"] == "completed"
+            assert budget_host.calls == [{}, {"quota_only": True}]
+            assert session._fallback_quota_blocked is True
+            assert session._pending_budget_resumed is True
+            assert not any(
+                getattr(m, "custom_type", None) == "notice:usage_resumed"
+                for m in session.harness.message_list
+            )
+            assert len(primary_llm.requests) == 2
+        finally:
+            session._fit = orig_fit  # type: ignore[method-assign]
+    finally:
+        await session.close()

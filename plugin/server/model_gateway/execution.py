@@ -334,13 +334,14 @@ class ModelExecutor:
                 raise ModelGatewayError("model_gateway_busy", "Plugin model gateway request capacity is full", 429)
             self._admitted += 1
             admitted = True
-            deadline = asyncio.timeout_at(call.deadline if call.deadline is not None else started + call.slot.timeout_seconds)
+            remaining_budget = max(
+                0.0,
+                (call.deadline - started) if call.deadline is not None else call.slot.timeout_seconds,
+            )
             try:
-                async with deadline:
-                    async with self._semaphore:
-                        result = await self._attempts(
-                            call, body, attempts, deadline, stream, started, pending_after_attempts,
-                        )
+                result = await self._attempts(
+                    call, body, attempts, remaining_budget, stream, started, pending_after_attempts,
+                )
             except TimeoutError as exc:
                 raise _timeout_error() from exc
             return result
@@ -379,9 +380,10 @@ class ModelExecutor:
                     logger.warning("Plugin free quota token recording failed ({})", type(exc).__name__)
 
         # Run post-attempt quota accounting in an independent task outside
-        # ``async with deadline`` and ``self._semaphore`` (or before fallback)
-        # so neither the model timeout nor native ``task.cancel()`` can drop
-        # token metering.
+        # ``async with deadline`` and ``self._semaphore`` so neither the model
+        # timeout nor native ``task.cancel()`` can drop token metering, and slow
+        # accounting never consumes the fallback timeout budget or blocks other
+        # requests waiting for a concurrency slot.
         accounting_task = asyncio.create_task(_run_after_attempts())
         current_task = asyncio.current_task()
         cancelled_during_accounting = False
@@ -416,7 +418,8 @@ class ModelExecutor:
         finally:
             self._enqueue_record(request)
 
-    async def _attempts(self, call, body, attempts, deadline, stream, started, pending_after_attempts):
+    async def _attempts(self, call, body, attempts, remaining_budget, stream, started, pending_after_attempts):
+        loop = asyncio.get_running_loop()
         slot_id, slot = call.slot_id, call.slot
 
         async def before_attempt(attempt_slot_id: str, attempt_slot: ModelSlot) -> None:
@@ -429,40 +432,56 @@ class ModelExecutor:
                 await call.before_attempt(attempt_slot_id, attempt_slot)
             _warn_dropped_fields(call, body)
 
-        primary_cutoff = None
-        if call.fallback_slot is not None and call.fallback_slot_id is not None:
-            primary_cutoff = started + (deadline.when() - started) * _PRIMARY_BUDGET_SHARE
+        has_fallback = call.fallback_slot is not None and call.fallback_slot_id is not None
+        primary_budget_share = remaining_budget * _PRIMARY_BUDGET_SHARE if has_fallback else None
         for index in range(2):
+            if index == 1 and remaining_budget <= 0:
+                raise _timeout_error()
+            attempt_deadline_at = (
+                (started + remaining_budget) if index == 0 else (loop.time() + remaining_budget)
+            )
+            deadline = asyncio.timeout_at(attempt_deadline_at)
+            primary_cutoff = (
+                (started + primary_budget_share) if (index == 0 and primary_budget_share is not None) else None
+            )
             try:
-                return await self._attempt(
-                    slot_id, slot, body, attempts, deadline, stream, primary_cutoff if index == 0 else None,
-                    before_attempt, pending_after_attempts,
-                )
+                async with deadline:
+                    async with self._semaphore:
+                        if index == 1:
+                            # Materialize a host-follow backup only now: its configuration
+                            # problems must not have rejected the healthy primary earlier.
+                            from plugin.server.infrastructure.host_model_slots import resolve_host_slot
+
+                            fallback = await asyncio.to_thread(resolve_host_slot, call.fallback_slot)
+                            if not set(slot.capabilities).issubset(fallback.capabilities):
+                                raise ModelGatewayError(
+                                    "model_capability_mismatch",
+                                    "Fallback slot does not meet the bound slot capabilities",
+                                    409,
+                                    "model",
+                                ) from None
+                            # The lower service prepares the original request again against
+                            # the fallback slot, including protocol-specific validation.
+                            slot_id, slot = call.fallback_slot_id, fallback.model_copy(deep=True)
+                        return await self._attempt(
+                            slot_id, slot, body, attempts, deadline, stream, primary_cutoff,
+                            before_attempt, pending_after_attempts,
+                        )
             except ModelGatewayError as exc:
                 if (
                     index != 0 or exc.code not in _FALLBACK_ERRORS
-                    or call.fallback_slot is None or call.fallback_slot_id is None
+                    or not has_fallback
                     or (stream is not None and stream.delivered)
                 ):
                     raise
                 if stream is not None:
                     stream.discard_pending()
-                # Settle usage reported by the failed primary attempt before
+                remaining_budget = max(0.0, attempt_deadline_at - loop.time())
+                # Settle usage reported by the failed primary attempt outside
+                # both ``self._semaphore`` and the model timeout budget before
                 # checking/reserving quota for the fallback slot.
                 if call.after_attempt is not None and pending_after_attempts:
                     await self._run_pending_after_attempts(call.after_attempt, pending_after_attempts)
-                # Materialize a host-follow backup only now: its configuration
-                # problems must not have rejected the healthy primary earlier.
-                from plugin.server.infrastructure.host_model_slots import resolve_host_slot
-
-                fallback = await asyncio.to_thread(resolve_host_slot, call.fallback_slot)
-                if not set(slot.capabilities).issubset(fallback.capabilities):
-                    raise ModelGatewayError(
-                        "model_capability_mismatch", "Fallback slot does not meet the bound slot capabilities", 409, "model",
-                    ) from None
-                # The lower service prepares the original request again against
-                # the fallback slot, including protocol-specific validation.
-                slot_id, slot = call.fallback_slot_id, fallback.model_copy(deep=True)
         return None
 
     async def _attempt(
