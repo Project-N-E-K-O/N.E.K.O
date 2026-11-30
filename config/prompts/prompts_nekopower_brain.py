@@ -779,12 +779,25 @@ TASK_AGENT_FAILED_WHY = {
     ),
 }
 TASK_AGENT_FAILED_ERROR = " Error: {detail}"
+# Follows what she is told of a commission that could not start, where it was
+# filed for a note another session wrote and never took that note: the note
+# waits again and the host files another commission for it later by itself
+# (``TaskAgentManager._start_failed``), so that she neither dispatches it again
+# nor takes every such failure for a new one, and can tell the user how to
+# have it stopped.
+TASK_AGENT_FAILED_NOTE_AGAIN = (
+    " It was filed for a note from another session; the host tries that note again later by itself, "
+    "so do not dispatch it again. Stopping all the work drops the note."
+)
 
 # What the HUD shows, as it is written, of a commission of hers that could not
 # start (``start``), stopped on an error (``run``), or failed because the
 # provider refused the model's API key (``model_key``) or the account has no
 # quota or balance left (``model_quota``); she is told
-# TASK_AGENT_FAILED_NOTICE instead. When the error itself is known it follows
+# TASK_AGENT_FAILED_NOTICE instead. ``again`` follows a failed start of a
+# commission filed for another session's note that never took the note (see
+# TASK_AGENT_FAILED_NOTE_AGAIN): the note is tried again by itself, and the
+# user is told how to have that stopped. When the error itself is known it follows
 # as ``error`` (str.format, detail), as it came, untranslated; ``error``
 # carries its own leading space where the language puts one between
 # sentences. The ledger keeps the English reason.
@@ -793,42 +806,50 @@ TASK_AGENT_FAILED_TEXTS = {
            "run": "使魔办到一半出错停下了。",
            "model_key": "使魔所用模型的 API Key 被服务商拒绝了（可能填错、过期，或没有这个模型的权限），请到 API 设置里检查这个模型的 Key。",
            "model_quota": "使魔所用模型的服务商额度或余额已经用完，充值或换一个 API 后再试。",
-           "error": "报错：{detail}"},
+           "error": "报错：{detail}",
+           "again": "这条消息稍后会自动再试；不想再试的话，说一声「全部停下」。"},
     'zh-TW': {"start": "使魔沒能開工。",
               "run": "使魔辦到一半出錯停下了。",
               "model_key": "使魔所用模型的 API Key 被服務商拒絕了（可能填錯、過期，或沒有這個模型的權限），請到 API 設定裡檢查這個模型的 Key。",
               "model_quota": "使魔所用模型的服務商額度或餘額已經用完，儲值或換一個 API 後再試。",
-              "error": "錯誤訊息：{detail}"},
+              "error": "錯誤訊息：{detail}",
+              "again": "這則訊息稍後會自動再試；不想再試的話，說一聲「全部停下」。"},
     'en': {"start": "The familiar could not start on it.",
            "run": "The familiar stopped on an error partway through.",
            "model_key": "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.",
            "model_quota": "The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.",
-           "error": " Error: {detail}"},
+           "error": " Error: {detail}",
+           "again": ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".'},
     'ja': {"start": "使い魔が作業を始められませんでした。",
            "run": "使い魔が途中でエラーになり止まりました。",
            "model_key": "使い魔が使ったモデルの API キーがサービス側に拒否されました（入力ミス、期限切れ、またはこのモデルの利用権限がない可能性があります）。API 設定でこのモデルのキーを確認してください。",
            "model_quota": "使い魔が使ったモデルのサービスの利用枠または残高が尽きました。チャージするか別の API に切り替えてから、もう一度お試しください。",
-           "error": "エラー：{detail}"},
+           "error": "エラー：{detail}",
+           "again": "このメッセージはあとで自動的にもう一度試されます。やめたいときは「全部止めて」と言ってください。"},
     'ko': {"start": "사역마가 일을 시작하지 못했습니다.",
            "run": "사역마가 도중에 오류로 멈췄습니다.",
            "model_key": "사역마가 사용한 모델의 API 키가 서비스 제공자에게 거부되었습니다(잘못 입력했거나 만료되었거나 이 모델을 쓸 권한이 없을 수 있습니다). API 설정에서 이 모델의 키를 확인해 주세요.",
            "model_quota": "사역마가 사용한 모델 서비스의 할당량 또는 잔액이 소진되었습니다. 충전하거나 다른 API로 바꾼 뒤 다시 시도해 주세요.",
-           "error": " 오류: {detail}"},
+           "error": " 오류: {detail}",
+           "again": ' 이 메시지는 나중에 자동으로 다시 시도됩니다. 그만두려면 "전부 멈춰"라고 말해 주세요.'},
     'ru': {"start": "Фамильяр не смог начать работу.",
            "run": "Фамильяр остановился на полпути из-за ошибки.",
            "model_key": "Провайдер отклонил API-ключ модели, которой пользовался фамильяр: он может быть неверным, просроченным или без доступа к этой модели. Проверьте ключ этой модели в настройках API.",
            "model_quota": "У провайдера модели, которой пользовался фамильяр, закончилась квота или баланс. Пополните его или переключитесь на другой API и попробуйте снова.",
-           "error": " Ошибка: {detail}"},
+           "error": " Ошибка: {detail}",
+           "again": " Позже это сообщение будет передано ещё раз автоматически; чтобы прекратить, скажите «останови всё»."},
     'es': {"start": "El familiar no pudo empezar.",
            "run": "El familiar se detuvo a mitad por un error.",
            "model_key": "El proveedor rechazó la clave API del modelo que usó el familiar: puede ser incorrecta, haber caducado o no tener acceso a este modelo. Revisa la clave de ese modelo en los ajustes de API.",
            "model_quota": "El proveedor del modelo que usó el familiar indica que se agotó la cuota o el saldo. Recárgalo o cambia a otra API y vuelve a intentarlo.",
-           "error": " Error: {detail}"},
+           "error": " Error: {detail}",
+           "again": " El mensaje se volverá a intentar más tarde por sí solo; para evitarlo, di «detén todo»."},
     'pt': {"start": "O familiar não conseguiu começar.",
            "run": "O familiar parou no meio por um erro.",
            "model_key": "O provedor recusou a chave de API do modelo que o familiar usou: pode estar errada, expirada ou sem acesso a este modelo. Verifique a chave desse modelo nas configurações de API.",
            "model_quota": "O provedor do modelo que o familiar usou informa que a cota ou o saldo acabou. Recarregue ou mude para outra API e tente de novo.",
-           "error": " Erro: {detail}"},
+           "error": " Erro: {detail}",
+           "again": " A mensagem será tentada de novo mais tarde, sozinha; para parar, diga «pare tudo»."},
 }
 
 # What she is told came of a commission that used as much as one commission

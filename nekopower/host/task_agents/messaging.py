@@ -322,6 +322,8 @@ class MessagingMixin:
             return
         # Taken, so it is not refused any more.
         _not_refused(session, number)
+        # And its session starts again: what waits for it is filed for without a pause.
+        self._starts_failed.pop(session.session_id, None)
         if session.started_as is not None and number >= session.started_as_with:
             # The text that tells it of a change of its preset is in its conversation: it knows
             # itself as that preset from here on, whatever becomes of the run that took it.
@@ -863,6 +865,11 @@ class MessagingMixin:
         if stopped():
             # A stop of everything is dropping these this moment.
             return Handover("held", WAKE_HELD_RETRY_SECONDS)
+        wait = self._wait_after_failed_starts(target.id)
+        if wait > 0.0:
+            # A start in it failed a moment ago, and what it was to bring waits again: not filed
+            # anew at once (``_start_failed``). Before a request is counted for it.
+            return Handover("held", wait)
         counted_for = self._session_mark(target.id)
         held = await self._may_start(target.id, mark=counted_for, session=target)
         if held is not None:
@@ -902,6 +909,12 @@ class MessagingMixin:
             # Switched off while this waited: nothing is filed now. (The
             # request counted for the session stays counted, for then.)
             return Handover("held", WAKE_HELD_RETRY_SECONDS)
+        wait = self._wait_after_failed_starts(target.id)
+        if wait > 0.0:
+            # A start in it failed while this waited (a commission of the user's, say): nothing
+            # is filed now. (The request counted for the session stays counted, for then. One
+            # that fails while the write below is under way is not seen here.)
+            return Handover("held", wait)
         # Filed and given its notes together, or not at all: a commission
         # without its notes would wait for nobody, and the notes would have
         # another one filed for them.

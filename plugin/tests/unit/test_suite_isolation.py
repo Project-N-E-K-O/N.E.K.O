@@ -57,6 +57,18 @@ def test_logs_do_not_fall_back_to_the_real_documents_tree():
     assert RobustLoggerConfig._get_documents_directory(None) == process_isolation.TEST_LOG_ROOT
 
 
+def test_a_log_directory_resolved_without_a_writer_does_not_fall_back_to_the_real_documents_tree(monkeypatch):
+    # The plugin call audit and the plugin log readers resolve it this way, and the
+    # audit opens its files there. Every test here runs with a selected root set
+    # (conftest's autouse fixture), which answers first; without it the Documents
+    # fallback must still be the test root.
+    from utils.logging_layout import resolve_log_directory
+
+    monkeypatch.delenv("NEKO_STORAGE_SELECTED_ROOT", raising=False)
+
+    assert resolve_log_directory(log_subdir="plugin_call_audit").is_relative_to(process_isolation.TEST_LOG_ROOT)
+
+
 def test_the_storage_root_env_guard_wraps_every_test(request):
     hook = request.config.pluginmanager.hook
     for name in ("pytest_runtest_setup", "pytest_runtest_teardown", "pytest_sessionstart"):
