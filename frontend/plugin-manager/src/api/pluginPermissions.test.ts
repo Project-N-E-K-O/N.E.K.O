@@ -1,6 +1,10 @@
 import { beforeEach, describe, expect, it, vi } from 'vitest'
 
-const { getMock, putMock, delMock } = vi.hoisted(() => ({ getMock: vi.fn(), putMock: vi.fn(), delMock: vi.fn() }))
+const { getMock, putMock, delMock } = vi.hoisted(() => ({
+  getMock: vi.fn(),
+  putMock: vi.fn(),
+  delMock: vi.fn(),
+}))
 const appLocale = vi.hoisted(() => ({ value: 'ja' }))
 
 vi.mock('./index', () => ({ get: getMock, put: putMock, del: delMock }))
@@ -35,11 +39,11 @@ describe('permission requests carry the UI language', () => {
     expect(putMock).toHaveBeenCalledWith(
       '/plugin-permissions/plugins/my%20plugin/permissions/system.fs%3Aread',
       { state: 'granted', condition: 'anytime' },
-      localized('ja'),
+      localized('ja')
     )
     expect(delMock).toHaveBeenCalledWith(
       '/plugin-permissions/plugins/my%20plugin/permissions/system.fs%3Aread',
-      localized('ja'),
+      localized('ja')
     )
   })
 
