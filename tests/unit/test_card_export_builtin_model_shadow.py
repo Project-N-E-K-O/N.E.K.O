@@ -194,8 +194,11 @@ def _make_png_header(width: int, height: int) -> bytes:
 
 
 @pytest.mark.asyncio
-async def test_portrait_export_does_not_mutate_pil_max_image_pixels_and_rejects_oversize(tmp_path):
+async def test_portrait_export_does_not_mutate_pil_max_image_pixels_and_rejects_oversize(
+    tmp_path, monkeypatch,
+):
     """Portrait validation enforces its pixel cap without mutating Pillow's global MAX_IMAGE_PIXELS."""
+    import json
     from types import SimpleNamespace
     from PIL import Image
     from main_routers.characters_router import cards
@@ -210,15 +213,27 @@ async def test_portrait_export_does_not_mutate_pil_max_image_pixels_and_rejects_
         assert Image.MAX_IMAGE_PIXELS == before
 
         # A 10,001 x 10,001 header (~100.02M pixels) exceeds _MAX_PORTRAIT_IMAGE_PIXELS
-        # while staying below Pillow's default 2x DecompressionBombError threshold (~178.9M).
-        oversize = _FakeUpload("huge.png", _make_png_header(10_001, 10_001))
-        rejected = await cards.export_catgirl_with_portrait(
-            "Exported", portrait=oversize, include_model=False,
+        # while staying below Pillow's default 2x DecompressionBombError threshold (~178.9M),
+        # and must fail at the pixel check before verify() touches missing IDAT chunks.
+        oversize_header = _FakeUpload("huge.png", _make_png_header(10_001, 10_001))
+        rejected_header = await cards.export_catgirl_with_portrait(
+            "Exported", portrait=oversize_header, include_model=False,
         )
-        assert rejected.status_code == 400
+        assert rejected_header.status_code == 400
+        assert "dimensions exceed allowed limit" in json.loads(rejected_header.body)["error"]
+        assert Image.MAX_IMAGE_PIXELS == before
+
+        # Send a complete valid 64x64 PNG (4,096 pixels) under a lowered pixel cap so the
+        # endpoint returns 200 if the dimension check is ever removed, proving regression coverage.
+        monkeypatch.setattr(cards, "_MAX_PORTRAIT_IMAGE_PIXELS", 1_000)
+        rejected_valid = await cards.export_catgirl_with_portrait(
+            "Exported", portrait=_portrait(), include_model=False,
+        )
+        assert rejected_valid.status_code == 400
+        assert "dimensions exceed allowed limit" in json.loads(rejected_valid.body)["error"]
         assert Image.MAX_IMAGE_PIXELS == before
 
     with pytest.raises(ValueError, match="dimensions exceed allowed limit"):
-        cards._check_portrait_image_dimensions(SimpleNamespace(size=(10_001, 10_001)))
+        cards._check_portrait_image_dimensions(SimpleNamespace(size=(1_001, 1)))
     with pytest.raises(ValueError, match="dimensions exceed allowed limit"):
         cards._check_portrait_image_dimensions(SimpleNamespace(size=(0, 100)))
