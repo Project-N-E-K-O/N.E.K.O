@@ -803,6 +803,7 @@ const messages: PowerMessages = {
       },
     },
     tools: { hand_over: '다른 사역마에게 넘기기', start_team: '팀 꾸리기', plugin_run: '플러그인 시작·다시 로드', plugin_check: '플러그인 검사', plugin_dev_mode: '플러그인 개발 중 전환', plugin_try: '플러그인 입구 시험' },
+    permissionsMore: '{n}개 더 있어요. 플러그인 관리에서 확인하세요',
     beside: {
       heading: '냥파워가 물어봐요',
       question: '바쁜 사역마는 다른 일을 하고 있고, 새로 온 일은 그것과 상관없어 보여요. 사역마를 하나 더 불러서 자기 사본에서 동시에 하게 할까요?',
@@ -827,6 +828,7 @@ const messages: PowerMessages = {
       plugin_dependencies: '플러그인의 Python 패키지 설치',
     },
     facts: {
+      permissions: '아직 정하지 않은 권한',
       project: '프로젝트',
       cwd: '디렉터리', title: '할 일', capability: '기능', content_to: '보낼 곳', used: '지금까지 사용', more: '추가 요청', key: '서버',
       preset: '역할',

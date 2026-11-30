@@ -803,6 +803,7 @@ const messages: PowerMessages = {
       },
     },
     tools: { hand_over: '交給另一隻使魔', start_team: '組隊', plugin_run: '啟動或重新載入外掛', plugin_check: '檢查外掛', plugin_dev_mode: '切換外掛的開發中', plugin_try: '試跑外掛的入口' },
+    permissionsMore: '還有 {n} 項，詳見外掛管理',
     beside: {
       heading: '喵能力在問你',
       question: '正忙的那隻手上有活，新來的這件事看起來和它不相干。要不要另開一隻使魔，在自己的副本裡同時做？',
@@ -827,6 +828,7 @@ const messages: PowerMessages = {
       plugin_dependencies: '安裝外掛的 Python 相依套件',
     },
     facts: {
+      permissions: '還沒決定的權限',
       project: '專案',
       cwd: '在目錄', title: '做什麼', capability: '能力', content_to: '傳給', used: '已經用了', more: '想再用', key: '伺服器',
       preset: '職能',

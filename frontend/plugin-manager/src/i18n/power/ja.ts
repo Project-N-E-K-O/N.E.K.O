@@ -803,6 +803,7 @@ const messages: PowerMessages = {
       },
     },
     tools: { hand_over: '別の使い魔に任せる', start_team: 'チームを組む', plugin_run: 'プラグインを起動・再読み込み', plugin_check: 'プラグインをチェック', plugin_dev_mode: 'プラグインの開発中を切り替え', plugin_try: 'プラグインのエントリを試す' },
+    permissionsMore: 'ほか {n} 件。プラグイン管理で確認できます',
     beside: {
       heading: 'にゃんパワーからの確認',
       question: '作業中の使い魔は別の用事をしていて、新しく来た用事はそれと関係なさそうです。使い魔をもう一体呼んで、専用のコピーで同時に進めますか？',
@@ -827,6 +828,7 @@ const messages: PowerMessages = {
       plugin_dependencies: 'プラグインの Python パッケージをインストール',
     },
     facts: {
+      permissions: 'まだ決めていない権限',
       project: 'プロジェクト',
       cwd: 'ディレクトリ', title: '内容', capability: '機能', content_to: '送り先', used: 'これまでの使用量', more: '追加で使いたい量', key: 'サーバー',
       preset: '役割',

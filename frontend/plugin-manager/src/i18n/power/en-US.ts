@@ -810,6 +810,7 @@ const messages = {
       },
     },
     tools: { hand_over: 'Hand over to another familiar', start_team: 'Form a team', plugin_run: 'Start or reload the plugin', plugin_check: 'Check the plugin', plugin_dev_mode: 'Switch the plugin\'s development mode', plugin_try: 'Try an entry of the plugin' },
+    permissionsMore: '{n} more; see the plugin manager',
     beside: {
       heading: 'NekoPower asks you',
       question: 'The busy one is at something else, and what came looks unrelated to it. Start another familiar to do it at the same time, in a copy of its own?',
@@ -834,6 +835,7 @@ const messages = {
       plugin_dependencies: 'Install a plugin\'s Python packages',
     },
     facts: {
+      permissions: 'Permissions not decided yet',
       project: 'Project',
       cwd: 'In folder', title: 'What', capability: 'Ability', content_to: 'Sent to', used: 'Used so far', more: 'Asks for', key: 'Server',
       preset: 'Kind',

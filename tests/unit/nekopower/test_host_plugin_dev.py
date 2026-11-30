@@ -111,6 +111,9 @@ class FakeWorkbench:
         self.calls.append(("stop", plugin_id))
         return {}
 
+    async def undecided_permissions(self, plugin_id: str) -> list[dict[str, Any]]:
+        return list(getattr(self, "undecided", {}).get(plugin_id, []))
+
     async def dependencies(self, plugin_id: str, **_: Any) -> dict[str, Any]:
         return {"plugin_id": plugin_id, "state": None, "pending": plugin_id in self.pending}
 
@@ -912,3 +915,65 @@ async def test_a_check_whose_record_cannot_be_written_fails_and_does_not_hang(se
         assert not any(call[0] == "precheck" for call in setup.bench.calls)
     finally:
         await ledger.close()
+
+
+
+# -- the maintainers' choice D: the question about starting names the permissions not decided -----
+
+
+async def test_the_question_about_starting_names_the_permissions_not_decided_and_is_as_it_was_without(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.add("plain", setup.mine / "plain", "Weather")
+    network = {"id": "system.network:connect", "declared": True, "reason": "fetch the weather"}
+    setup.bench.undecided = {"weather_now": [network]}
+    await _do(setup, "plugin_run", plugin_id="weather_now")
+    await _do(setup, "plugin_run", plugin_id="plain")
+    told, plain = setup.asker.asked
+    assert told.detail["permissions"] == [network] and "permissions_more" not in told.detail
+    assert plain.detail == {"tool": "plugin_run", "title": "plain", "project": "Weather"}
+    # Told only: nothing decided, and it started as the answer said.
+    assert [call for call in setup.bench.calls if call[0] == "reload"] == [("reload", "weather_now"), ("reload", "plain")]
+
+
+async def test_many_permissions_are_cut_with_how_many_more_and_a_read_that_fails_leaves_the_question_as_it_was(setup):
+    from nekopower.host import plugin_dev
+
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    many = [{"id": f"p{index}", "declared": False, "reason": ""} for index in range(plugin_dev.PERMISSIONS_TOLD + 3)]
+    setup.bench.undecided = {"weather_now": many}
+    setup.asker.answer = "once"
+    await _do(setup, "plugin_run", plugin_id="weather_now")
+    asked = setup.asker.asked[-1].detail
+    assert len(asked["permissions"]) == plugin_dev.PERMISSIONS_TOLD and asked["permissions_more"] == 3
+
+    async def unreadable(plugin_id: str) -> list[dict[str, Any]]:
+        raise WorkbenchError("down", code="unreachable")
+
+    setup.bench.undecided_permissions = unreadable  # type: ignore[method-assign]
+    await _do(setup, "plugin_run", plugin_id="weather_now")
+    assert "permissions" not in setup.asker.asked[-1].detail
+
+
+async def test_the_workbench_reads_a_plugin_s_undecided_permissions_from_the_pending_list_with_their_reasons():
+    def handler(request: httpx.Request) -> httpx.Response:
+        if request.url.path == "/plugin-permissions/pending":
+            return httpx.Response(200, json={
+                "to_confirm": [{"plugin_id": "weather_now", "items": ["system.network:connect"]}],
+                "upgraded": [{"plugin_id": "other", "items": ["x"]}],
+                "inferred": [{"plugin_id": "weather_now", "permission": "system.fs:write"}],
+                "first_use": [],
+            })
+        assert request.url.path == "/plugin-permissions/plugins/weather_now/panel"
+        return httpx.Response(200, json={"rows": [
+            {"permission": "system.network:connect", "declared": {"level": "ask", "reason": "fetch the weather"}},
+            {"permission": "system.fs:write", "declared": None},
+        ]})
+
+    def factory(**kwargs: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
+
+    bench = Workbench(base_url="http://127.0.0.1:1", client_factory=factory)
+    assert await bench.undecided_permissions("weather_now") == [
+        {"id": "system.network:connect", "declared": True, "reason": "fetch the weather"},
+        {"id": "system.fs:write", "declared": False, "reason": ""},
+    ]

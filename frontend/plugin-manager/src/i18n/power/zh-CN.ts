@@ -803,6 +803,7 @@ const messages: PowerMessages = {
       },
     },
     tools: { hand_over: '交给另一只使魔', start_team: '组队', plugin_run: '启动或重载插件', plugin_check: '检查插件', plugin_dev_mode: '切换插件的开发中', plugin_try: '试跑插件的入口' },
+    permissionsMore: '还有 {n} 项，详见插件管理',
     beside: {
       heading: '喵能力在问你',
       question: '正忙的那只手上有活，新来的这件事看起来和它不相干。要不要另开一只使魔，在自己的副本里同时干？',
@@ -827,6 +828,7 @@ const messages: PowerMessages = {
       plugin_dependencies: '安装插件的 Python 依赖',
     },
     facts: {
+      permissions: '还没决定的权限',
       project: '项目',
       cwd: '在目录', title: '做什么', capability: '能力', content_to: '发给', used: '已经用了', more: '想再用', key: '服务',
       preset: '职能',

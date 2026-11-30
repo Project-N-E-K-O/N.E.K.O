@@ -76,6 +76,8 @@ KIT_GUIDES = ("AGENTS.md", ".agents/skills/neko-plugin/SKILL.md")
 # call is answered as failed and the next one finds the install under way.)
 DEPENDENCY_WAIT_SECONDS = 40.0
 DEPENDENCY_POLL_SECONDS = 1.0
+# How many of a plugin's undecided permissions the question about starting it names.
+PERMISSIONS_TOLD = 8
 # How long a call waits for a precheck before it says to call again; within what dsh gives a call.
 CHECK_WAIT_SECONDS = 40.0
 # The precheck runs the Market CI gates (``NEKO_PLUGIN_PRECHECK_BUDGET``, 600 s).
@@ -189,6 +191,41 @@ class Workbench:
 
     async def reload(self, plugin_id: str) -> Any:
         return await self._request("POST", f"/plugin/{plugin_id}/reload")
+
+    async def undecided_permissions(self, plugin_id: str) -> list[dict[str, Any]]:
+        """The plugin's permissions the user has not decided, as the plugin manager's start dialog lists them.
+
+        From ``GET /plugin-permissions/pending`` (what is to confirm, asked
+        for more after an update, or inferred from the scan for one that
+        declares nothing), each with the reason its plugin.toml gives
+        (``GET /plugin-permissions/plugins/{id}/panel``). Read only:
+        nothing is decided here.
+        """
+        pending = await self._request("GET", "/plugin-permissions/pending")
+        wanted: list[str] = []
+        if isinstance(pending, dict):
+            for group in ("to_confirm", "upgraded"):
+                for item in pending.get(group) or []:
+                    if isinstance(item, dict) and item.get("plugin_id") == plugin_id:
+                        wanted.extend(str(one) for one in item.get("items") or [])
+            for item in pending.get("inferred") or []:
+                if isinstance(item, dict) and item.get("plugin_id") == plugin_id and item.get("permission"):
+                    wanted.append(str(item["permission"]))
+        wanted = list(dict.fromkeys(wanted))
+        if not wanted:
+            return []
+        panel = await self._request("GET", f"/plugin-permissions/plugins/{plugin_id}/panel")
+        rows = {
+            str(row.get("permission")): row
+            for row in (panel.get("rows") if isinstance(panel, dict) else None) or []
+            if isinstance(row, dict)
+        }
+        listed = []
+        for permission in wanted:
+            declared = (rows.get(permission) or {}).get("declared")
+            reason = declared.get("reason") if isinstance(declared, dict) else None
+            listed.append({"id": permission, "declared": isinstance(declared, dict), "reason": str(reason or "")})
+        return listed
 
     async def stop(self, plugin_id: str) -> Any:
         return await self._request("POST", f"/plugin/{plugin_id}/stop")
@@ -693,7 +730,9 @@ class PluginDesk:
         from nekopower.host.permissions import GrantScope
 
         plugin_id = str(record.get("plugin_id"))
-        detail = {"tool": tool, "title": plugin_id, "project": project}
+        detail: dict[str, Any] = {"tool": tool, "title": plugin_id, "project": project}
+        if tool == "plugin_run":
+            detail.update(await self._permissions_to_tell(plugin_id))
         # Scoped and held, as a plugin entry's call is: what it does is done only while the approval holds.
         return await self._decide(
             commission,
@@ -704,6 +743,28 @@ class PluginDesk:
             ahead=ahead,
             category=PLUGIN_RUN,
         )
+
+    async def _permissions_to_tell(self, plugin_id: str) -> dict[str, Any]:
+        """What the plugin may use that the user has not decided, for the question about starting it.
+
+        Told only (the maintainers' choice, 2026-11-30): nothing is
+        decided or written back, and it starts as the answer says. Plugin
+        permissions are recorded and not enforced as yet
+        (``capability_gate.REFUSES_CALLS``); the user decides them in the
+        plugin manager. At most ``PERMISSIONS_TOLD`` are named, with how
+        many more there are. Not read, it is not told: the question is
+        asked as it was.
+        """
+        try:
+            undecided = await self.workbench.undecided_permissions(plugin_id)
+        except WorkbenchError:
+            return {}
+        if not undecided:
+            return {}
+        told: dict[str, Any] = {"permissions": undecided[:PERMISSIONS_TOLD]}
+        if len(undecided) > PERMISSIONS_TOLD:
+            told["permissions_more"] = len(undecided) - PERMISSIONS_TOLD
+        return told
 
     async def _clear_try(self, commission: Any, plugin_id: str, entry_id: str, *, ahead: bool) -> PermissionDecision:
         """Ask as the gateway asks for a call of a plugin entry (``CapabilityGateway._permit``)."""

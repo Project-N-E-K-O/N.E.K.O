@@ -803,6 +803,7 @@ const messages: PowerMessages = {
       },
     },
     tools: { hand_over: 'Pasarlo a otro familiar', start_team: 'Formar un equipo', plugin_run: 'Iniciar o recargar el plugin', plugin_check: 'Comprobar el plugin', plugin_dev_mode: 'Cambiar el modo de desarrollo del plugin', plugin_try: 'Probar una entrada del plugin' },
+    permissionsMore: '{n} más; consúltalos en el gestor de plugins',
     beside: {
       heading: 'NekoPower te pregunta',
       question: 'El que está ocupado hace otra cosa, y lo que llegó no parece tener que ver con ello. ¿Llamar a otro familiar que lo haga a la vez, en su propia copia?',
@@ -827,6 +828,7 @@ const messages: PowerMessages = {
       plugin_dependencies: 'Instalar los paquetes de Python de un plugin',
     },
     facts: {
+      permissions: 'Permisos aún sin decidir',
       project: 'Proyecto',
       cwd: 'En la carpeta', title: 'Qué', capability: 'Capacidad', content_to: 'Destinatario', used: 'Usado hasta ahora', more: 'Pide además', key: 'Servidor',
       preset: 'Rol',

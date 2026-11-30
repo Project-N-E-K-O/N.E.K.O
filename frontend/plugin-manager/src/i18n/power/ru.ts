@@ -803,6 +803,7 @@ const messages: PowerMessages = {
       },
     },
     tools: { hand_over: 'Передать другому фамильяру', start_team: 'Собрать команду', plugin_run: 'Запустить или перезагрузить плагин', plugin_check: 'Проверить плагин', plugin_dev_mode: 'Переключить режим разработки плагина', plugin_try: 'Попробовать вход плагина' },
+    permissionsMore: 'Ещё {n}; подробнее в менеджере плагинов',
     beside: {
       heading: 'NekoPower спрашивает',
       question: 'Занятый фамильяр делает другое, а новое дело, похоже, с этим не связано. Позвать ещё одного фамильяра, чтобы он делал это одновременно, в собственной копии?',
@@ -827,6 +828,7 @@ const messages: PowerMessages = {
       plugin_dependencies: 'Установить пакеты Python плагина',
     },
     facts: {
+      permissions: 'Ещё не решённые разрешения',
       project: 'Проект',
       cwd: 'В папке', title: 'Что', capability: 'Возможность', content_to: 'Кому', used: 'Уже израсходовано', more: 'Просит ещё', key: 'Сервер',
       preset: 'Роль',
