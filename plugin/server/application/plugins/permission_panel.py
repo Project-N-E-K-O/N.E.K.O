@@ -685,6 +685,26 @@ def _incomplete(plugins: list[tuple[_PluginInputs, list[dict]]]) -> list[str]:
     return [inputs.plugin_id for inputs, _rows in plugins if not inputs.manifest_known]
 
 
+def _inferred_rows(inputs: _PluginInputs, rows: list[dict]) -> list[dict]:
+    """Undecided items the scan found for a plugin with no declaration of its own."""
+    if inputs.declarations.status == "declared":
+        return []
+    return [row for row in rows if row["state"] == "undecided" and row["reconcile"] == RECONCILE_UNDECLARED]
+
+
+def _inferred_high(plugins: list[tuple[_PluginInputs, list[dict]]]) -> list[dict]:
+    """The high-tier inferred items, by plugin: a plugin that declares nothing
+    is asked about these before a manual start too. They stay in ``inferred``;
+    this list is for the start dialog only and is not counted on the privacy
+    page."""
+    out = []
+    for inputs, rows in plugins:
+        items = [row["permission"] for row in _inferred_rows(inputs, rows) if row["tier"] == TIER_HIGH]
+        if items:
+            out.append({"plugin_id": inputs.plugin_id, "items": items})
+    return out
+
+
 def _pending(plugins: list[tuple[_PluginInputs, list[dict]]], index: UsageIndex) -> dict:
     to_confirm, upgraded, inferred, first_use = [], [], [], []
     records = {inputs.plugin_id: inputs.record for inputs, _rows in plugins}
@@ -709,8 +729,7 @@ def _pending(plugins: list[tuple[_PluginInputs, list[dict]]], index: UsageIndex)
             # items, collected for the user rather than asked one by one.
             inferred.extend(
                 {"plugin_id": inputs.plugin_id, "permission": row["permission"]}
-                for row in rows
-                if row["state"] == "undecided" and row["reconcile"] == RECONCILE_UNDECLARED
+                for row in _inferred_rows(inputs, rows)
             )
         else:
             items = [row["permission"] for row in rows if _needs_decision(row)]
@@ -749,9 +768,14 @@ def _pending(plugins: list[tuple[_PluginInputs, list[dict]]], index: UsageIndex)
 
 
 def pending(*, index: UsageIndex = usage_index) -> dict:
-    """The "needs you" list of the privacy page."""
+    """The "needs you" list of the privacy page, and what a manual start asks
+    about (``inferred_high`` besides ``to_confirm`` and ``upgraded``)."""
     plugins = _all_rows(index)
-    return {**_pending(plugins, index), "incomplete": _incomplete(plugins)}
+    return {
+        **_pending(plugins, index),
+        "inferred_high": _inferred_high(plugins),
+        "incomplete": _incomplete(plugins),
+    }
 
 
 def _can_use(row: dict) -> bool:

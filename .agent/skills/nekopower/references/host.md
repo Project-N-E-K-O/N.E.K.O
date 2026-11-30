@@ -41,7 +41,12 @@
 
 **看着像 bug、其实是有意的**（同类评审意见再来先对照，理由在 12.5 节）：
 
-- 每件委托最多复盘一次，失败也不重试；「没办成」的先等 24 小时，其间被接着办完就在办完时复盘。
+- 每件委托最多复盘一次，非瞬态失败直接落终态不重试；遇 429 / 5xx / 超时 / 连接错误等瞬态故障时进入 5 分钟冷却（`SPACE_REVIEW_TRANSIENT_BACKOFF_SECONDS = 300.0`）并推迟重试 1 次（`SPACE_REVIEW_TRANSIENT_MAX_ATTEMPTS = 2`），仍失败再落终态 `failed`（`#4245` MEM-09）；「没办成」的委托先等 24 小时，其间被接着办完就在办完时复盘。
+- **空间记忆增强不变式（`#4245` MEM-01～20）**：
+  - `AGENTS.md` 是只读权威来源，整理时带入对账（可产生 `outdated(by="rules")` 或 `rule_conflict` frontmatter），宿主永不改写 `AGENTS.md`；规则变更时即使仅 1 条活条目也触发对账。
+  - 压缩后经内部回调 `refresh_space_brief` 刷新 `system.json` 里的规则与索引，并重读压缩前最近读过的至多 5 个关键文件；复用会话检测到 `AGENTS.md` / `MEMORY.md` 变更时在开场消息注入 `<space_rules_updated>` / `<space_updates>` 而不重写 `system.json` 破坏缓存。
+  - **外部输入污点降级（MEM-08）**：接触过 `web_search` / `web_fetch` / `browser_*` / `headless_*` / 外部 `capability_call` / `mcp__*` 的委托，提交 `scope="global"` 或缺本地工作区文件证据的 `verified` 项目笔记会被强制降级为 `pending`，且禁止 `supersedes` / `forget`。
+  - `confidence="verified"` 的 `note_lesson` 支持显式 `supersedes`（每件委托最多 2 条，保留磁盘文件供审计，绝不写入 `notes.json["removed"]`）；`MEMORY.md` 溢出截断时走零 LLM `prefetch_overflow()` 按词法召回并按会话去重；读取空间 `.md` 只写 `usage.json` 遥测，不碰条目 `.md` 正文与 mtime；整理支持多日期分节的局部淘汰 `drop_section`，解析失败最多重试 1 次（`SPACE_CONSOLIDATE_MAX_PARSE_FAILURES = 2`）；`PREFERENCE_TEXT_MAX_TOKENS = 100`。
 - 手写的条目（开头没有 `texts` 行）不补摘要：手写正文里哪几段各是一条经验说不清，只补一部分会让没补到的段落以后被重复加。同一条界线：手写的条目也不写依据、次数、状态（`evidence`、`seen`、`status`），它算生效、不会过期。
 - 还没生效的经验（猜的只被一件委托交过、看到过却没有存在的依据）是「待定」条目：一个文件，开头标 `status: pending` 和一句怎样确认的话，不进任何索引。状态四种：生效、待定、过期、被用户删掉不再收（owner 2026-11-18 定的，原来三种）。每层最多 30 条、最多等 90 天，到期或被挤掉的直接删文件、不记进「不再收」；被用户在控制台删掉的照样记。用户手写的文件写了 `status: pending` 不认。一条经验生效时，同标题的待定条目只在「这条是核对过的」或「交它的委托以前没见过那个待定条目」时跟着生效；使魔核实以后用原标题按「核对过」再交一次就是这条路。
 - 工作目录和项目工作目录之外的依据路径，只有用户把「读工作目录外的文件」设成一律允许（权限里 `outside_read` 是 `allow`）时宿主才去查它在不在；没设时不查：查了就等于替使魔绕过「读工作目录外要问」探到文件存不存在。条目记着哪些依据在外面（`evidence_outside`）；设置改回去以后这些算「判断不了」，条目不因此过期。
@@ -68,8 +73,16 @@
 
 ## 权限
 
-四个选项是 `permissions.py` 的 `CHOICES`（始终允许、仅本会话、本次、拒绝），含义和例外在设计稿 10.1、6.10 节。改权限相关代码时记住三条：
+五种配置模式是 `permissions.py` 的 `MODES`（`auto`、`first_ask`、`always_ask`、`allow`、`deny`，默认均为 `auto`，按 `AUTO_POLICY` 折算），四个选项是 `CHOICES`（始终允许、仅本会话、本次、拒绝），含义和例外在设计稿 10.1、6.10 节。改权限相关代码时记住几条：
 
 - 代码里没定义过的类别按「每次都问」，不会默认放行；权限文件在但读不出来时全部按禁止。
-- 键鼠的「本次允许」放行到 task agent 这一轮跑完，不是一次调用（它的工具是一次点击这样的小步）。浏览器的「本次允许」放行到整件委托结束（含续跑和同队子使魔）：批准后同一件委托内不再重复询问（含「每次都问」），拒绝不会留下授权，后续调用仍会再问（手动关掉浏览器后的重新打开仍照常再问）；默认 `auto` 模式下已打开或已接管的可见窗口复用不重问（无头模式仍按每件委托询问）。
-- 「用户关掉浏览器后要不要重新打开」这个提问不属于任何权限类别：每次都问，只有本次允许和拒绝，答案不保存，对「浏览器」选过始终允许也照样问。
+- 键鼠（`keyboard_mouse`）的「本次允许」放行到 task agent 这一轮跑完（`RUN_SCOPED_CATEGORIES`）。日常浏览器（`browser`）与静默无头浏览器（`headless_browser`）均为委托级授权（`COMMISSION_SCOPED_CATEGORIES`）：批准后同一件委托（含续跑和同队子使魔）内不再重复询问（含「每次都问」），拒绝不留授权；仅日常 `browser` 在默认 `auto` 模式下复用已打开或已接管的可见窗口时不重问，但若该委托或其祖先链收到过其他会话写入的文本（`received_external_input` / 血缘上的 `external` 标记），该委托原有会话/本轮授权会被清除并与旧团队授权隔离，且 `_has_external_input` 会阻止仅凭已开窗口复用跳过询问——在没有其他有效授权（如该类已设为 `allow`，或收到外部输入后重新批准）时，下一次调用会重新询问；`headless_browser` 没有可见窗口（在 `auto` / `first_ask` / `always_ask` 下每件新委托询问一次，除非设为 `allow`）。
+- 「用户关掉浏览器后要不要重新打开」（`browser_reopen`）和「使魔编制调整 / 规则请求配老大」（`staffing`）不属于权限页可放行的类别：一律 `ask_each_time`，只有本次允许和拒绝，答案不保存。`staffing` 另有 24h 被拒冷却、单委托同种 1 次、单项目每天最多 6 次限制；`open_session`（召唤新长期成员或组队）已不再区分只读与会写，经 `_may_open` 走 `PermissionGate.check` 默认询问一次，但遵循权限页配置（设为 `allow` 时不问直接放行，设为 `deny` 时直接拒绝）。
+- **适度安全底线（`#4227`）**：高破坏性 / 远端管道执行命令（如 `rm -rf /`、`curl ... | bash`、`git push --force`、`git reset --hard`）与敏感路径写（`.git/hooks`、`~/.ssh`、`~/.aws`、`~/.gnupg`）强制 `ask_each_time`，不会因宽泛 `"allow"` 静默放行（仍尊重 `"deny"`）。
+
+## 角色、工作副本、内置 Cron 与休眠恢复
+
+- **长期使魔、编制与等级（`#4241` / `#4258` / `#4262` / `#4266`）**：`agents` 表与 `agent_events` 表承载长期使魔（老大、成员、散活），台账当前 v14；等级与成长（`nekopower/host/growth.py`）实时从台账计算不落库，3 级起在办完汇报末尾附升级提示，使魔自身不知道自己几级。
+- **工作副本扩展（`#4199`）**：`nekopower/host/worktrees.py` 与 `_copy_trees.py` 底层支持远端默认分支起点（`RemoteDefaultBranch`，目前仅 `WorktreeManager` 内部能力，普通委托仍从项目当前目录起建）、分支/草稿 PR 交付（`BranchCommit` / `PullRequest`）、被忽略依赖目录的尽力链接（Windows `_winapi.CreateJunction` / POSIX symlink，**无写保护**，工作树内写入透传原依赖目录，建链失败跳过该目录；快照/扫描经 `active_links` / `active_dep_links` 排除，冲突强制检出前经 `unlink_dependencies` 摘除并事后尽力重建，删除工作副本前经 `unlink_dependencies` / `remove_tree_safe` 先摘链接再删目录以免误删原目录）以及非 git 目录副本（`kind="copy"`，元数据在同级 `.nekopower-copies/`，不向用户项目目录写元数据；普通符号链接按原目标字符串 `os.symlink` 复建，指向原项目的绝对路径符号链接写入时可能绕过合并直改原文件）。
+- **内置周期 Cron 与休眠恢复（`#4245` / `#4264`）**：`nekopower/host/cron.py` 把任务存进 `ledger.db` 的 `cron_jobs` 表（上限 50 个、默认 7 天过期、默认 `delivery="passive"`、按 `job_id` 确定性抖动 ≤ 30s），仅在进程内存调度、不设硬件休眠唤醒定时器。`POST /nekopower/system_resume` 必须用 `peek_host()`（绝不懒构造宿主），为 `SessionWakes` 与 `CronScheduler` 施加 60 秒唤醒稳定缓冲（休眠积压只补跑最近 1 次）并重置外部 HTTP 客户端连接池。
+- **自学习缓存 TTL 与空闲压缩（`#4224` / `#4259`）**：`model_capabilities.py` 维护双向 `[ttl_low, ttl_high]` 自学习缓存窗口；空闲压缩仅面向 `_IDLE_COMPACT_KINDS = {"project", "line"}`（不再压缩一次性 `"single"` 会话），且受 `TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE = True` 门控，优先在缓存过期前生成 `precompact.json` sidecar。

@@ -36,6 +36,7 @@ is not written at all when the change is refused.
 
 from __future__ import annotations
 
+import uuid
 from typing import Any
 
 from nekopower.host.ledger import Commission, Ledger, Transition
@@ -421,6 +422,8 @@ class Reporter:
         result_kind: str = "task_result",
         expires_in_s: float | None = None,
         visibility: list[str] | None = None,
+        media_artifacts: list[dict[str, Any]] | None = None,
+        output_hint: str = "",
     ) -> tuple[str, dict[str, Any]] | None:
         """Build the ``(kind, payload)`` row that reports how a commission ended.
 
@@ -458,6 +461,11 @@ class Reporter:
         }
         if visibility is not None:
             payload["visibility"] = list(visibility)
+        if media_artifacts:
+            payload["media_artifacts"] = list(media_artifacts)
+            payload["report_id"] = uuid.uuid4().hex
+            if output_hint:
+                payload["output_hint"] = str(output_hint)
         return KIND_TASK_RESULT, payload
 
     async def task_result(
@@ -477,6 +485,8 @@ class Reporter:
         result_kind: str = "task_result",
         expires_in_s: float | None = None,
         visibility: list[str] | None = None,
+        media_artifacts: list[dict[str, Any]] | None = None,
+        output_hint: str = "",
     ) -> int | None:
         """Report how a commission ended. Nothing is stored for a silent one.
 
@@ -498,6 +508,8 @@ class Reporter:
             result_kind=result_kind,
             expires_in_s=expires_in_s,
             visibility=visibility,
+            media_artifacts=media_artifacts,
+            output_hint=output_hint,
         )
         if report is None:
             return None

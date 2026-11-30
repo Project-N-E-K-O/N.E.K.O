@@ -163,6 +163,9 @@ const messages: PluginConsentMessages = {
       later: "等它用到时，会在「待你处理」里请你决定：{names}",
       notStart: "不启动",
     },
+    inferred: {
+      intro: "这个插件没有可用的权限声明。扫描推测它会用到下面这些高危险权限，请逐项决定。之后随时可以在「权限」页改。",
+    },
     upgrade: {
       title: "「{name}」还有权限没决定",
       intro: "下面这些权限还没决定，请逐项决定。",
