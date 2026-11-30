@@ -1658,7 +1658,7 @@
                     this.activeLayeredEmotionIndex = null;
                     this.cancelReviewedRequests();
                     this.applyReviewedPlaybackOptions(options, true);
-                    if (this.isSpeaking) {
+                    if (this.isSpeaking && !this.layeredSlotStack().includes(this._trackedPlayback?.reviewedSlot)) {
                         const home = this.layeredSlotHomeIndex;
                         this.syncLayeredSpeechSlot();
                         this.layeredSlotHomeIndex = home;
@@ -1782,7 +1782,8 @@
                 });
                 // A state-event listener may have accepted a newer direct request synchronously.
                 if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
-                if (idleIndices.includes(index) && !restoresEmotion && this.isSpeaking && !this.hasPendingReviewedAction()) {
+                if (idleIndices.includes(index) && !restoresEmotion && this.isSpeaking && !this.hasPendingReviewedAction()
+                    && !this.layeredSlotStack().includes(this._trackedPlayback?.reviewedSlot)) {
                     const home = this.layeredSlotHomeIndex;
                     this.syncLayeredSpeechSlot();
                     this.layeredSlotHomeIndex = home;
@@ -5602,6 +5603,13 @@
                     }
                     if (homePolicy) this.applyReviewedPlaybackOptions({ reviewedHomePolicy: homePolicy });
                     this._reviewedSlotHomePolicy = null;
+                    if (this.isSpeaking && !this.layeredEmotionHeld()) {
+                        const home = this.layeredSlotHomeIndex;
+                        const speech = this.syncLayeredSpeechSlot();
+                        this.layeredSlotHomeIndex = home;
+                        this._reviewedSlotHomePolicy = null;
+                        if (speech) return true;
+                    }
                 }
                 if (!top && this.hasReviewedActions() && this.hasPendingReviewedAction()
                     && this._trackedPlayback?.reviewedSlot) this._reviewedSlotNeedsSync = this.layeredMetadata;

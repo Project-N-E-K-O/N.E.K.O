@@ -50,7 +50,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 55 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 59 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -270,9 +270,26 @@ app.whenReady().then(async () => {
             }
             results.push({emotionPriorityExpiry:expiry,speechReconciled:true,queuedActionRetained:true});m.dispose();
         }
+        for(const playback of ['once','loop'])for(const expiry of ['natural','deadline']){
+            m=await create('/fixture');m.config.state_priority='emotion';
+            const shared=m.layeredStateIndex;m.layeredMetadata.state_catalog.find(row=>row.state_index===shared).name='click';
+            m.layeredMetadata.tracked_animations[${a}].playback='once';
+            m.setEmotion('happy',expiry==='deadline'?{durationMs:150}:{});await wait(()=>m.layeredStateIndex===${a});
+            m.layeredMetadata.tracked_animations[shared].playback=playback;m.setSpeaking(true);
+            m.handleClick({target:null,preventDefault(){},stopPropagation(){}});
+            await wait(()=>m.layeredStateIndex===shared&&m._trackedPlayback.reviewedSlot?.kind==='click');
+            const body=m._trackedPlayback,clock=m.layeredAnimationStart,slot=body.reviewedSlot;
+            await new Promise(resolve=>setTimeout(resolve,30));
+            check(m.isSpeaking&&m._trackedPlayback===body&&body.reviewedSlot===slot&&m.layeredAnimationStart===clock,'speech stole the shared click before completion');
+            m.layeredAnimationStart=performance.now()-body.data.duration_ms-10;
+            await wait(()=>m.layeredStateIndex===${talking}&&m._trackedPlayback.reviewedSlot?.kind==='talking');
+            check(!m.layeredSlotStack().some(item=>item.kind==='click'),'completed shared click still owns a slot');
+            m.setSpeaking(false);await wait(()=>m.layeredStateIndex===shared&&!m.layeredSlotStack().length);
+            results.push({sharedIdleClick:playback,emotionExpiry:expiry,clockPreserved:true,speechResumedAfterRelease:true});m.dispose();
+        }
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 55);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 59);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();

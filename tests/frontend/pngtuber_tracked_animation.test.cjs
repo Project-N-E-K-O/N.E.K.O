@@ -785,6 +785,65 @@ function reviewedFixture(options = {}) {
 }
 const flushReviewed=()=>new Promise(resolve=>setImmediate(resolve));
 
+for(const shared of [true,false])for(const playback of ['once','loop'])for(const expiry of ['natural','deadline'])test(`shared click review: ${playback} click owns playback until completion (shared=${shared}, ${expiry})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';m.layeredMetadata.reviewed_actions.groups.happy=[2];
+ const click=shared?0:3;m.layeredMetadata.state_catalog[click].name='click';
+ m.layeredMetadata.tracked_animations[4].playback='loop';m.setEmotion('happy',expiry==='deadline'?{durationMs:500}:{});await flushReviewed();assert.equal(m.layeredStateIndex,2);
+ m.layeredMetadata.tracked_animations[click].playback=playback;m.setSpeaking(true);
+ m.handleClick(avatarClickEvent());const queued=m._reviewedQueued;assert.equal(queued.index,click);
+ const expiryAt=m.layeredAnimationStart+(expiry==='deadline'?501:2001);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;
+ f.advance(expiryAt);m.reviewedPlaybackTick(expiryAt);await flushReviewed();
+ assert.equal(m.layeredStateIndex,click);const body=m._trackedPlayback,clock=m.layeredAnimationStart,token=m._reviewedRequest;
+ assert.equal(body.reviewedSlot,queued.options.reviewedSlot);assert.equal(body.reviewedSlot.kind,'click');assert.equal(m.isSpeaking,true);
+ f.advance(clock+body.data.duration_ms-1);m.reviewedPlaybackTick(clock+body.data.duration_ms-1);await flushReviewed();
+ assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,clock);assert.equal(m._reviewedRequest,token);
+ body.lastIndex=body.data.frames.length-1;f.advance(clock+body.data.duration_ms+1);m.reviewedPlaybackTick(clock+body.data.duration_ms+1);await flushReviewed();
+ assert.ok(!m.layeredSlotStack().some(slot=>slot.kind==='click'));
+ if(expiry==='natural'){
+  const at=m.layeredAnimationStart+m._trackedPlayback.data.duration_ms+1;
+  m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;f.advance(at);m.reviewedPlaybackTick(at);await flushReviewed();
+ }
+ assert.equal(m.layeredStateIndex,4,'ongoing speech resumes once the click and finite home have finished');
+ assert.equal(m._trackedPlayback.reviewedSlot.kind,'talking');
+ m.setSpeaking(false);f.advance(m.layeredAnimationStart+500);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+});
+
+for(const playback of ['once','loop'])test(`shared click review: repeating a shared ${playback} click keeps its new clock`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';m.layeredMetadata.state_catalog[0].name='click';
+ m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.setEmotion('happy',{durationMs:500});await flushReviewed();assert.equal(m.layeredStateIndex,2);m.layeredMetadata.tracked_animations[0].playback=playback;m.setSpeaking(true);m.handleClick(avatarClickEvent());
+ f.advance(601);m.reviewedPlaybackTick(601);await flushReviewed();assert.equal(m.layeredStateIndex,0);
+ f.advance(800);m.handleClick(avatarClickEvent());await flushReviewed();assert.equal(m.layeredAnimationStart,800);assert.equal(m._trackedPlayback.reviewedSlot.kind,'click');
+ f.advance(1000);m.reviewedPlaybackTick(1000);await flushReviewed();assert.equal(m.layeredStateIndex,0);assert.equal(m.layeredAnimationStart,800);
+});
+
+for(const next of ['speech-end','queued-action'])test(`shared click review: committed click yields only at the expected handoff (${next})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.state_catalog[0].name='click';
+ m.layeredMetadata.tracked_animations[4].playback='loop';m.setEmotion('happy',{durationMs:500});await flushReviewed();m.setSpeaking(true);m.handleClick(avatarClickEvent());
+ f.advance(601);m.reviewedPlaybackTick(601);await flushReviewed();const body=m._trackedPlayback,clock=m.layeredAnimationStart;assert.equal(body.reviewedSlot.kind,'click');
+ f.advance(800);
+ if(next==='speech-end')m.setSpeaking(false);
+ else {body.data.playback='once';m.layeredMetadata.tracked_animations[5].playback='loop';m.playLayeredAnimation(6);assert.equal(m._reviewedQueued.index,5);}
+ f.advance(1000);m.reviewedPlaybackTick(1000);await flushReviewed();assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,clock);
+ body.lastIndex=body.data.frames.length-1;f.advance(clock+body.data.duration_ms+1);m.reviewedPlaybackTick(clock+body.data.duration_ms+1);await flushReviewed();
+ assert.equal(m.layeredStateIndex,next==='speech-end'?0:5);assert.ok(!m.layeredSlotStack().some(slot=>slot.kind==='click'));
+});
+
+for(const playback of ['once','loop'])test(`shared click review: already-idle return does not steal an owned ${playback} click`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';m.layeredMetadata.reviewed_actions.groups.happy=[2];m.layeredMetadata.state_catalog[0].name='click';
+ m.layeredMetadata.tracked_animations[4].playback='loop';m.setEmotion('happy',{durationMs:500});await flushReviewed();m.layeredMetadata.tracked_animations[0].playback=playback;
+ m.setSpeaking(true);m.handleClick(avatarClickEvent());f.advance(601);m.reviewedPlaybackTick(601);await flushReviewed();const body=m._trackedPlayback,clock=m.layeredAnimationStart,slot=body.reviewedSlot;
+ m.requestReviewedState(0,{force:true,returnToIdle:true});await flushReviewed();
+ assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,clock);assert.equal(body.reviewedSlot,slot);assert.equal(slot.kind,'click');assert.equal(m.layeredStateIndex,0);
+});
+
+test('shared click review: a released stale slot does not block ordinary idle speech recovery',async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='emotion';m.layeredMetadata.tracked_animations[4].playback='loop';
+ m._trackedPlayback.reviewedSlot={kind:'click',index:0};m.isSpeaking=true;
+ m.requestReviewedState(0,{force:true,returnToIdle:true});await flushReviewed();
+ assert.equal(m.layeredStateIndex,4);assert.equal(m._trackedPlayback.reviewedSlot.kind,'talking');
+});
+
 for(const [name,start,end,overlap,elapsed,expected] of [
  ['cropped-tail',0,1910,0,1900,[20,0,1,2,3,4]],
  ['natural-end',0,2000,0,1900,[20,0,1,2,3,4]],
