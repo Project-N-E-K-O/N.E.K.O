@@ -100,10 +100,12 @@ def apply_role_placeholders(
 
 _FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
 _WIN_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/\\])[A-Za-z]:\\(?:[^\\\s\"'`,;()<>]+\\){2,}([^\\\s\"'`,;()<>]+)")
-_POSIX_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/])/(?:[^/\s\"'`,;()<>]+/){2,}([^/\s\"'`,;()<>]+)")
+_POSIX_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/~.-])(?:~|\.\.?)?/(?:[^/\s\"'`,;()<>]+/){2,}([^/\s\"'`,;()<>]+)")
 _LONG_URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+(?::\d+)?)/[^\s)\"'>]+")
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*\n]+)\*\*")
+_SPOKEN_FENCE_MAX_LINES = 4
+_SPOKEN_FENCE_MAX_CHARS = 240
 _TECH_LOG_CUE_RE = re.compile(
     r"(?im)"
     r"(?:Traceback \(most recent call last\):|"
@@ -148,6 +150,93 @@ def _strip_fenced_code_blocks(text: str) -> tuple[str, bool]:
     return "\n".join(kept).strip(), had_fence
 
 
+def _unwrap_fenced_blocks_for_spoken(text: str) -> str:
+    """Unwrap CommonMark fenced blocks for spoken prompts, preserving concise content.
+
+    Because this output is fed to the voice LLM (which summarizes it naturally)
+    rather than directly to raw TTS, short fenced results such as a brief
+    lead-in followed by a fenced summary block must keep their inner content
+    with fence markers removed. Long code/log dumps are trimmed to a short
+    preview, and raw tracebacks/log dumps are omitted when prose already
+    surrounds them.
+    """
+    lines = text.splitlines()
+    segments: list[tuple[bool, list[str]]] = []
+    prose_buf: list[str] = []
+    block_buf: list[str] = []
+    fence_char = ""
+    fence_len = 0
+
+    for line in lines:
+        if not fence_char:
+            m = _FENCE_OPEN_RE.match(line)
+            if m:
+                marker, info = m.group(1), m.group(2)
+                if marker[0] == "`" and "`" in info:
+                    prose_buf.append(line)
+                    continue
+                if prose_buf:
+                    segments.append((False, prose_buf))
+                    prose_buf = []
+                fence_char = marker[0]
+                fence_len = len(marker)
+                block_buf = []
+                continue
+            prose_buf.append(line)
+        else:
+            stripped = line.lstrip(" \t")
+            indent = len(line) - len(stripped)
+            if indent <= 3 and stripped.startswith(fence_char * fence_len):
+                rest = stripped.lstrip(fence_char)
+                if not rest.strip(" \t"):
+                    segments.append((True, block_buf))
+                    block_buf = []
+                    fence_char = ""
+                    fence_len = 0
+                    continue
+            block_buf.append(line)
+
+    if fence_char:
+        segments.append((True, block_buf))
+    if prose_buf:
+        segments.append((False, prose_buf))
+
+    has_prose = any(not is_block and any(ln.strip() for ln in seg) for is_block, seg in segments)
+    out_lines: list[str] = []
+    for is_block, seg in segments:
+        if not is_block:
+            out_lines.extend(seg)
+            continue
+        raw_block = "\n".join(seg)
+        # Drop any nested fence delimiter lines when unwrapping an outer fence (e.g. ```` wrapping ```).
+        content_lines = [ln.strip() for ln in seg if ln.strip() and not _FENCE_OPEN_RE.match(ln)]
+        if not content_lines:
+            continue
+        is_log_or_trace = bool(_TECH_LOG_CUE_RE.search(raw_block)) or (
+            sum(1 for ln in content_lines if _LOG_LINE_RE.match(ln)) >= 2
+        )
+        if has_prose and is_log_or_trace:
+            continue
+        joined = "\n".join(content_lines)
+        if len(content_lines) <= _SPOKEN_FENCE_MAX_LINES and len(joined) <= _SPOKEN_FENCE_MAX_CHARS:
+            out_lines.extend(content_lines)
+        else:
+            preview: list[str] = []
+            used = 0
+            for ln in content_lines[: max(1, _SPOKEN_FENCE_MAX_LINES - 1)]:
+                if used + len(ln) > _SPOKEN_FENCE_MAX_CHARS:
+                    remaining = _SPOKEN_FENCE_MAX_CHARS - used
+                    if remaining > 16:
+                        preview.append(ln[:remaining].rstrip())
+                    break
+                preview.append(ln)
+                used += len(ln) + 1
+            if preview:
+                preview[-1] = preview[-1] + " ..."
+                out_lines.extend(preview)
+    return "\n".join(out_lines).strip()
+
+
 def _is_technical_log_detail(raw_detail: str, simplified_detail: str) -> bool:
     """Return True when ``raw_detail`` is unmistakably a raw technical log, traceback, or code-only dump."""
     if not raw_detail:
@@ -166,27 +255,19 @@ def _is_technical_log_detail(raw_detail: str, simplified_detail: str) -> bool:
 def simplify_for_spoken_delivery(text: str) -> str:
     """Reduce raw technical artifacts in task results for natural voice/TTS delivery.
 
-    Leaves ordinary conversational prose untouched while stripping fenced code
-    blocks (when prose already exists), shortening deep local filesystem paths
-    to their filename, shortening long URLs to their host, and removing inline
-    markdown formatting markers.
+    Leaves ordinary conversational prose untouched while unwrapping fenced code
+    blocks (preserving concise substantive content, trimming long code/logs,
+    and omitting tracebacks when prose exists), shortening deep local
+    filesystem paths to their filename, shortening long URLs to their host, and
+    removing inline markdown formatting markers.
     """
     if not text:
         return text
     cleaned = text
     if "```" in cleaned or "~~~" in cleaned:
-        without_fences, had_fence = _strip_fenced_code_blocks(cleaned)
-        if had_fence:
-            if without_fences:
-                cleaned = without_fences
-            else:
-                # Code-only payload: keep the first non-empty line without fence markers.
-                lines = [
-                    line.strip()
-                    for line in cleaned.splitlines()
-                    if line.strip() and not _FENCE_OPEN_RE.match(line)
-                ]
-                cleaned = lines[0] if lines else cleaned
+        unwrapped = _unwrap_fenced_blocks_for_spoken(cleaned)
+        if unwrapped:
+            cleaned = unwrapped
     cleaned = _WIN_DEEP_PATH_RE.sub(r"\1", cleaned)
     cleaned = _POSIX_DEEP_PATH_RE.sub(r"\1", cleaned)
     cleaned = _LONG_URL_RE.sub(lambda m: m.group(1) if len(m.group(0)) > 48 else m.group(0), cleaned)

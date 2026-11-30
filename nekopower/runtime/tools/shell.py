@@ -279,13 +279,11 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         )
         workdir = resolve_workdir(args.get("workdir"))
         background = args.get("run_in_background") is True
-        if background:
-            duplicate = registry.find_duplicate_background(kind, command, str(workdir))
-            if duplicate is not None:
-                raise ToolError(
-                    f"an identical background {kind} command is already running as {duplicate.id}; "
-                    "inspect it with job_output or stop it with job_kill before starting another"
-                )
+        duplicate = (
+            registry.find_duplicate_background(kind, command, str(workdir))
+            if background
+            else None
+        )
         registry.ensure_capacity()
         if call.cancelled():
             raise ToolAborted
@@ -332,7 +330,13 @@ def build_shell_tool(ctx: ToolContext, schemas: dict[str, dict[str, Any]]) -> li
         if background:
             if output is not None:
                 output.retained = True
-            return f"started background job {job.id}"
+            launched = f"started background job {job.id}"
+            if duplicate is not None:
+                launched += (
+                    f"\n[Warning: an identical background {kind} command is already running as {duplicate.id}; "
+                    "if this duplicate was unintentional, inspect it with job_output or stop one with job_kill.]"
+                )
+            return launched
 
         progress = _ProgressFeed(job, call)
         outcome = await registry.wait(job, timeout_ms / 1000, call, on_tick=progress.tick)

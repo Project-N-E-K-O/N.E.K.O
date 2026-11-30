@@ -1029,13 +1029,12 @@ async def nekopower_brief(lanlan_name: str, language: Optional[str] = None):
 
 @app.post("/nekopower/system_resume")
 async def nekopower_system_resume(payload: Optional[Dict[str, Any]] = None):
-    """Notify schedulers and HTTP pools that the OS just resumed from sleep/lock.
+    """Notify schedulers and external HTTP pool that the OS just resumed from sleep/lock.
 
-    Never builds the host lazily if it is not yet initialized; resets shared
-    HTTP pools unconditionally so subsequent calls avoid stale sockets.
+    Never builds the host lazily if it is not yet initialized; detaches the
+    shared external HTTP pool so subsequent outbound calls open fresh sockets.
     """
     from utils.http.external_client import areset_external_http_client
-    from utils.http.internal_client import areset_internal_http_client
 
     raw_buf = (payload or {}).get("buffer_seconds") if isinstance(payload, dict) else None
     buffer_seconds: Optional[float] = None
@@ -1049,7 +1048,6 @@ async def nekopower_system_resume(payload: Optional[Dict[str, Any]] = None):
         info = await host.notify_system_resume(buffer_seconds=buffer_seconds)
         return {"success": True, "host_active": True, **info}
     await areset_external_http_client()
-    await areset_internal_http_client()
     return {"success": True, "host_active": False}
 
 

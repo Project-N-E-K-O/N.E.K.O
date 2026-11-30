@@ -127,21 +127,33 @@ def test_simplify_for_spoken_delivery_cleans_paths_urls_fences_and_preserves_pro
     technical = (
         "已更新 `C:\\Users\\alice\\Documents\\project\\report.pdf` 和 "
         "`/Users/alice/workspace/app/main.py`，"
+        "以及 ~/Documents/Projects/notes.md 和 ./src/app/util.py，"
         "详情见 https://docs.example.com/v2/really/long/reference/path?token=abcdef123456 。\n"
-        "```python\nprint('debug traceback')\n```\n"
+        "```python\nTraceback (most recent call last):\n  File \"app.py\", line 1\nRuntimeError: debug\n```\n"
         "**全部测试通过**"
     )
     spoken = simplify_for_spoken_delivery(technical)
     assert "report.pdf" in spoken
     assert "main.py" in spoken
+    assert "notes.md" in spoken
+    assert "~notes.md" not in spoken
+    assert "util.py" in spoken
+    assert ".util.py" not in spoken
     assert "C:\\Users\\alice" not in spoken
     assert "/Users/alice/workspace" not in spoken
     assert "docs.example.com" in spoken
     assert "token=abcdef123456" not in spoken
-    assert "debug traceback" not in spoken
+    assert "Traceback" not in spoken
     assert "`" not in spoken
     assert "**" not in spoken
     assert "全部测试通过" in spoken
+
+    # Concise result placed inside a fenced block after a lead-in line MUST be kept (without fence markers).
+    lead_in_fenced = "查询结果如下：\n```\n明天北京小雨 5~12℃\n```"
+    spoken_lead = simplify_for_spoken_delivery(lead_in_fenced)
+    assert "查询结果如下：" in spoken_lead
+    assert "明天北京小雨 5~12℃" in spoken_lead
+    assert "```" not in spoken_lead
 
     code_only = "```bash\npytest -q\n```"
     assert simplify_for_spoken_delivery(code_only) == "pytest -q"
@@ -231,10 +243,9 @@ async def test_voice_dispatch_adds_asr_tolerance_note_only_for_voice_commissions
 
 
 @pytest.mark.asyncio
-async def test_session_wakes_sleep_jump_offline_defer_and_timer_catchup_latest(tmp_path: Path):
+async def test_session_wakes_sleep_jump_buffers_and_collapses_only_same_note_timers(tmp_path: Path):
     wall = [1_000_000.0]
     mono = [100.0]
-    online = [True]
     ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
     try:
         handed_batches: list[list[Any]] = []
@@ -252,8 +263,6 @@ async def test_session_wakes_sleep_jump_offline_defer_and_timer_catchup_latest(t
             monotonic=lambda: mono[0],
             sleep_detect_seconds=30.0,
             resume_buffer_seconds=60.0,
-            offline_retry_seconds=15.0,
-            is_online=lambda: online[0],
         )
 
         # Create a working commission so ledger.wake_add accepts timer rows for it.
@@ -271,8 +280,8 @@ async def test_session_wakes_sleep_jump_offline_defer_and_timer_catchup_latest(t
         await wakes.flush()
         assert not wakes.in_resume_buffer()
 
-        # Schedule an 8-day-old stale timer wake (both created_at and due_at 8 days ago)
-        # plus three recent timer wakes that stack during sleep.
+        # Schedule an 8-day-old stale timer wake, three identical-note periodic
+        # timers that stack during sleep, and one distinct-note timer.
         stale_ts = wall[0] - 8 * 86400.0
         import sqlite3
 
@@ -283,20 +292,28 @@ async def test_session_wakes_sleep_jump_offline_defer_and_timer_catchup_latest(t
                 ("sess-1", commission.id, stale_ts, stale_ts),
             )
             raw_conn.commit()
-        for due_at, note in (
-            (wall[0] + 60.0, "t1"),
-            (wall[0] + 300.0, "t2"),
-            (wall[0] + 600.0, "t3-latest"),
-        ):
+        same_note_ids: list[int] = []
+        for due_at in (wall[0] + 60.0, wall[0] + 300.0, wall[0] + 600.0):
             req, refusal = await ledger.wake_add(
                 session_id="sess-1",
                 commission_id=commission.id,
                 due_at=due_at,
-                note=note,
+                note="poll-build",
                 pending_max=10,
                 daily_max=300,
             )
             assert req is not None and not refusal
+            same_note_ids.append(req.id)
+
+        distinct_req, refusal = await ledger.wake_add(
+            session_id="sess-1",
+            commission_id=commission.id,
+            due_at=wall[0] + 180.0,
+            note="send-weekly-report",
+            pending_max=10,
+            daily_max=300,
+        )
+        assert distinct_req is not None and not refusal
 
         # Also enqueue an external (non-timer) wake on the same group to verify non-timer wakes are never collapsed.
         with sqlite3.connect(tmp_path / "ledger.db") as raw_conn:
@@ -316,20 +333,19 @@ async def test_session_wakes_sleep_jump_offline_defer_and_timer_catchup_latest(t
         assert handed_batches == []
         assert again == pytest.approx(wall[0] + 60.0)
 
-        # Advance past 60s settle buffer, but report offline: must still defer cleanly.
+        # Advance past 60s settle buffer: identical-note timers collapse to latest
+        # while distinct-note timer and external wake are both preserved!
         wall[0] += 65.0
         mono[0] += 65.0
-        online[0] = False
-        again_offline = await wakes.flush()
-        assert handed_batches == []
-        assert again_offline == pytest.approx(wall[0] + 15.0)
-
-        # Network returns: only latest timer (t3-latest) + non-timer external wake are handed over; stale & older timers voided.
-        online[0] = True
         await wakes.flush()
         assert len(handed_batches) == 1
+        delivered_ids = {w.id for w in handed_batches[0]}
         delivered_notes = {w.note for w in handed_batches[0]}
-        assert delivered_notes == {"t3-latest", "peer-event"}
+        assert same_note_ids[-1] in delivered_ids
+        assert same_note_ids[0] not in delivered_ids
+        assert same_note_ids[1] not in delivered_ids
+        assert distinct_req.id in delivered_ids
+        assert delivered_notes == {"poll-build", "send-weekly-report", "peer-event"}
 
         # Explicit notify_system_resume activates settle buffer immediately.
         rem = wakes.notify_system_resume(buffer_seconds=45.0)
@@ -340,10 +356,80 @@ async def test_session_wakes_sleep_jump_offline_defer_and_timer_catchup_latest(t
 
 
 @pytest.mark.asyncio
-async def test_cron_scheduler_notify_resume_and_offline_defer(tmp_path: Path):
+async def test_session_wakes_preserves_distinct_timers_while_session_is_held(tmp_path: Path):
+    wall = [1_500_000.0]
+    mono = [50.0]
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    try:
+        handed_batches: list[list[Any]] = []
+        hold_mode = [True]
+
+        class _BusyThenFreeTaskAgents:
+            async def hand_over(self, session_id: str, commission_id: str | None, batch: list[Any], *, still_wanted):
+                if hold_mode[0]:
+                    return SimpleNamespace(outcome="held", retry_in=150.0)
+                handed_batches.append(list(batch))
+                await ledger.wakes_void([w.id for w in batch], "handled-in-test")
+                return SimpleNamespace(outcome="handed", retry_in=0.0)
+
+        wakes = SessionWakes(
+            ledger,
+            _BusyThenFreeTaskAgents(),
+            clock=lambda: wall[0],
+            monotonic=lambda: mono[0],
+        )
+        commission, _ = await ledger.create(
+            lanlan_name="Lan", title="work", dispatch_text="work", source="dispatch", route="task_agent"
+        )
+        await ledger.transition(commission.id, "working")
+        await wakes.flush()
+
+        # Two distinct timers due while session is busy (held for > 120s).
+        req_a, err_a = await ledger.wake_add(
+            session_id="sess-held",
+            commission_id=commission.id,
+            due_at=wall[0] + 10.0,
+            note="check build",
+            pending_max=10,
+            daily_max=100,
+        )
+        req_b, err_b = await ledger.wake_add(
+            session_id="sess-held",
+            commission_id=commission.id,
+            due_at=wall[0] + 70.0,
+            note="send weekly report",
+            pending_max=10,
+            daily_max=100,
+        )
+        assert req_a is not None and not err_a and req_b is not None and not err_b
+
+        # First flush marks group held for 150s.
+        wall[0] += 25.0
+        mono[0] += 25.0
+        await wakes.flush()
+        assert handed_batches == []
+
+        # Flush again while still held (after both timers are due and >120s late): nothing voided.
+        wall[0] += 130.0
+        mono[0] += 130.0
+        await wakes.flush()
+        assert handed_batches == []
+
+        # Hold expires and session becomes free: BOTH distinct timers are delivered.
+        hold_mode[0] = False
+        wall[0] += 30.0
+        mono[0] += 30.0
+        await wakes.flush()
+        assert len(handed_batches) == 1
+        assert {w.note for w in handed_batches[0]} == {"check build", "send weekly report"}
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_cron_scheduler_notify_resume_buffers_due_jobs(tmp_path: Path):
     wall = [1_700_000_000.0]
     mono = [50.0]
-    online = [False]
     dispatched: list[str] = []
     ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
     sched: CronScheduler | None = None
@@ -358,8 +444,6 @@ async def test_cron_scheduler_notify_resume_and_offline_defer(tmp_path: Path):
             clock=lambda: wall[0],
             monotonic=lambda: mono[0],
             resume_buffer_seconds=60.0,
-            offline_retry_seconds=20.0,
-            is_online=lambda: online[0],
         )
         job = await sched.create_job(
             name="hourly check",
@@ -368,15 +452,9 @@ async def test_cron_scheduler_notify_resume_and_offline_defer(tmp_path: Path):
             lanlan_name="Lan",
             jitter_seconds=0.0,
         )
-        # Advance past first due time while offline.
+        # Advance past first due time, then trigger explicit system resume buffer.
         wall[0] += 120.0
         mono[0] += 120.0
-        wait = await sched.tick()
-        assert dispatched == []
-        assert wait == pytest.approx(20.0)
-
-        # Explicit system resume arms 60s settle buffer even after network comes back.
-        online[0] = True
         rem = sched.notify_system_resume(buffer_seconds=60.0)
         assert rem == pytest.approx(60.0)
         assert sched.in_resume_buffer()
@@ -396,23 +474,25 @@ async def test_cron_scheduler_notify_resume_and_offline_defer(tmp_path: Path):
 
 
 @pytest.mark.asyncio
-async def test_http_client_pool_resets_replace_pooled_clients():
-    from utils.http.external_client import areset_external_http_client, get_external_http_client
-    from utils.http.internal_client import areset_internal_http_client, get_internal_http_client
+async def test_http_client_pool_reset_detaches_and_drains_old_client():
+    from utils.http.external_client import (
+        aclose_external_http_client,
+        areset_external_http_client,
+        get_external_http_client,
+    )
 
+    await aclose_external_http_client()
     ext1 = get_external_http_client()
-    await areset_external_http_client()
-    assert ext1.is_closed
+    # Deferred grace reset detaches ext1 immediately without aborting in-flight requests.
+    await areset_external_http_client(grace_seconds=0.05)
+    assert not ext1.is_closed
     ext2 = get_external_http_client()
     assert ext2 is not ext1
-    await areset_external_http_client()
-
-    int1 = get_internal_http_client()
-    await areset_internal_http_client()
-    assert int1.is_closed
-    int2 = get_internal_http_client()
-    assert int2 is not int1
-    await areset_internal_http_client()
+    await asyncio.sleep(0.08)
+    assert ext1.is_closed
+    assert not ext2.is_closed
+    await aclose_external_http_client()
+    assert ext2.is_closed
 
 
 # ---------------------------------------------------------------------------
@@ -533,9 +613,12 @@ async def test_model_provider_strips_oldest_images_on_multi_image_413_without_bl
     assert provider._picture_refusals == 0
     assert refused_events == []
 
-    await provider.reset_client()
-    assert fake.closed is True
+    # Deferred reset detaches client immediately while keeping old client open during grace.
+    await provider.reset_client(grace_seconds=0.05)
     assert provider._client is None
+    assert fake.closed is False
+    await provider.aclose()
+    assert fake.closed is True
 
 
 # ---------------------------------------------------------------------------
@@ -580,6 +663,11 @@ async def test_jobs_duplicate_guard_interactive_stall_and_anti_spin():
         warn = detect_interactive_stall(job1, now=proc1.stdout.last_fed_at + 50.0, stall_seconds=45.0)
         assert warn is not None
         assert "interactive prompt" in warn
+
+        # Word-boundary guard: "Spin:" must NOT match "pin:".
+        proc_spin = _FakeProcess(stdout_bytes=b"Spin: ")
+        job_spin = registry.start("pwsh", "echo spin", proc_spin, foreground=False, workdir="C:\\repo")
+        assert detect_interactive_stall(job_spin, now=proc_spin.stdout.last_fed_at + 50.0, stall_seconds=45.0) is None
 
         # Anti-spin polling reminder after 3 consecutive empty non-waiting polls.
         schemas = {
@@ -641,12 +729,17 @@ def test_build_answers_uses_word_boundaries_for_ascii_and_substrings_for_cjk():
 @pytest.mark.asyncio
 async def test_system_resume_route_does_not_lazily_build_host_and_notifies_active_host(monkeypatch):
     from app.agent_server import api_runtime
-    from utils.http.external_client import get_external_http_client
+    from utils.http.external_client import aclose_external_http_client, get_external_http_client
 
+    await aclose_external_http_client()
     ext1 = get_external_http_client()
     monkeypatch.setattr(api_runtime, "peek_host", lambda: None)
     resp_idle = await api_runtime.nekopower_system_resume({"buffer_seconds": 30})
     assert resp_idle == {"success": True, "host_active": False}
+    # Shared external client was detached so next caller gets a fresh pool.
+    ext2 = get_external_http_client()
+    assert ext2 is not ext1
+    await aclose_external_http_client()
     assert ext1.is_closed
 
     called: list[float | None] = []
@@ -664,22 +757,27 @@ async def test_system_resume_route_does_not_lazily_build_host_and_notifies_activ
 
 
 # ---------------------------------------------------------------------------
-# Round-1 review regression tests
+# Round-1 / Round-2 review regression tests
 # ---------------------------------------------------------------------------
 
 
 def test_spoken_delivery_handles_nested_fences_and_preserves_substantive_detail():
-    nested = (
+    nested_long = (
         "说明：\n"
         "````markdown\n"
         "```python\n"
-        "print('debug')\n"
+        "line1\n"
+        "line2\n"
+        "line3\n"
+        "line4\n"
+        "line5\n"
         "```\n"
         "````\n"
         "完成。"
     )
-    simplified = simplify_for_spoken_delivery(nested)
-    assert "print('debug')" not in simplified
+    simplified = simplify_for_spoken_delivery(nested_long)
+    assert "```" not in simplified
+    assert "line5" not in simplified
     assert "说明：" in simplified
     assert "完成。" in simplified
 
@@ -720,6 +818,9 @@ def test_normalize_command_key_preserves_quoted_whitespace_and_newlines():
         "sleep 120; printf '%s' 'a b'"
     )
     assert _normalize_command_key("echo a\necho b") != _normalize_command_key("echo a echo b")
+    assert _normalize_command_key('sleep 120; printf \'%s\' "$(printf "%s" "a  b")"') != _normalize_command_key(
+        'sleep 120; printf \'%s\' "$(printf "%s" "a b")"'
+    )
 
 
 def test_ordered_image_keys_keeps_latest_duplicate_image():

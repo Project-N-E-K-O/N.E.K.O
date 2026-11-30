@@ -38,7 +38,6 @@ from then on nothing read before it starts a commission.
 from __future__ import annotations
 
 import asyncio
-import inspect
 import logging
 import threading
 import time
@@ -65,8 +64,6 @@ class SessionWakes:
         monotonic: Callable[[], float] | None = None,
         sleep_detect_seconds: float | None = None,
         resume_buffer_seconds: float | None = None,
-        offline_retry_seconds: float | None = None,
-        is_online: Callable[[], Any] | None = None,
     ) -> None:
         self._ledger = ledger
         self._task_agents = task_agents
@@ -85,8 +82,6 @@ class SessionWakes:
             self._mono = _default_monotonic
         self._sleep_detect = sleep_detect_seconds
         self._resume_buffer = resume_buffer_seconds
-        self._offline_retry = offline_retry_seconds
-        self._is_online = is_online
         self._last_wall: float | None = None
         self._last_mono: float | None = None
         self._last_clock_fn: Any = None
@@ -164,13 +159,6 @@ class SessionWakes:
 
         return WAKE_SLEEP_RESUME_BUFFER_SECONDS
 
-    def _offline_retry_duration(self) -> float:
-        if self._offline_retry is not None:
-            return self._offline_retry
-        from config.nekopower_settings import WAKE_OFFLINE_RETRY_SECONDS
-
-        return WAKE_OFFLINE_RETRY_SECONDS
-
     def _sample_mono(self, wall_now: float) -> float:
         if self._explicit_mono or self._clock is time.time:
             return float(self._mono())
@@ -225,20 +213,6 @@ class SessionWakes:
     def in_resume_buffer(self) -> bool:
         """Return whether wake handovers are currently deferred inside a post-sleep settling buffer."""
         return self._observe_clocks()[2] > 0.0
-
-    async def _check_online(self) -> bool:
-        if self._is_online is None:
-            return True
-        try:
-            res = self._is_online()
-            if inspect.isawaitable(res):
-                res = await res
-            return bool(res)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - connectivity probe failure fails open to avoid stranding wakes
-            logger.debug("connectivity probe failed in SessionWakes; proceeding", exc_info=True)
-            return True
 
     def kick(self) -> None:
         """Note that something may be due, or that what was held may go now. Starts the loop on first use."""
@@ -333,7 +307,6 @@ class SessionWakes:
             WAKE_COALESCE_SECONDS,
             WAKE_DUE_PAGE_ROWS,
             WAKE_FAILED_RETRY_MAX_SECONDS,
-            WAKE_LATE_NOTICE_SECONDS,
         )
 
         while self._drop_upto is not None:
@@ -370,8 +343,6 @@ class SessionWakes:
             if len(page) < WAKE_DUE_PAGE_ROWS:
                 break
             last = (page[-1].due_at, page[-1].id)
-        if due and not await self._check_online():
-            return now + max(0.05, self._offline_retry_duration())
         groups: dict[tuple[str, str | None], list[WakeRequest]] = {}
         for wake in due:
             groups.setdefault((wake.session_id, wake.commission_id), []).append(wake)
@@ -394,10 +365,15 @@ class SessionWakes:
             chk_now, _chk_mono, rem_buf = self._observe_clocks()
             if rem_buf > 0.0:
                 return chk_now + rem_buf
-            # Catch up at most the latest missed self-scheduled timer wake per
-            # session/commission after sleep or long downtime, and drop timers
-            # older than the catch-up lookback window. Non-timer wakes (messages
-            # from other sessions, external events) are never collapsed.
+            held = self._held_until.get(key)
+            if held is not None and held > now:
+                later(held)
+                continue
+            # Drop timers older than the catch-up lookback window, and collapse
+            # ONLY duplicate same-note self-scheduled timers that stacked inside
+            # a genuine sleep/resume backlog (keeping distinct reminders and all
+            # non-timer wakes intact). Checked after ``_held_until`` so a busy
+            # session never loses queued timers while waiting.
             timers = [w for w in wakes if w.reason == "timer"]
             if timers:
                 expired_ids = [
@@ -411,19 +387,24 @@ class SessionWakes:
                 live_timers = [w for w in timers if w.id not in expired_set]
                 superseded_ids: list[int] = []
                 if len(live_timers) > 1:
-                    ordered_timers = sorted(live_timers, key=lambda w: (w.due_at, w.id))
-                    oldest_due = ordered_timers[0].due_at
-                    oldest_lag = now - oldest_due
                     with self._clock_lock:
                         resume_cutoff = self._resume_catchup_until_wall
-                    in_resume_backlog = resume_cutoff > 0.0 and oldest_due > 0.0 and oldest_due <= resume_cutoff
-                    collapse_threshold = (
-                        WAKE_COALESCE_MAX_SECONDS
-                        if in_resume_backlog
-                        else WAKE_LATE_NOTICE_SECONDS
-                    )
-                    if oldest_lag > collapse_threshold:
-                        superseded_ids = [w.id for w in ordered_timers[:-1]]
+                    if resume_cutoff > 0.0:
+                        by_note: dict[str, list[WakeRequest]] = {}
+                        for timer in live_timers:
+                            note_key = " ".join((timer.note or "").split())
+                            by_note.setdefault(note_key, []).append(timer)
+                        for same_note in by_note.values():
+                            if len(same_note) <= 1:
+                                continue
+                            ordered = sorted(same_note, key=lambda w: (w.due_at, w.id))
+                            oldest_due = ordered[0].due_at
+                            if (
+                                oldest_due > 0.0
+                                and oldest_due <= resume_cutoff
+                                and (now - oldest_due) > WAKE_COALESCE_MAX_SECONDS
+                            ):
+                                superseded_ids.extend(w.id for w in ordered[:-1])
                 if expired_ids:
                     await self._ledger.wakes_void(expired_ids, "expired past catch-up window")
                 if superseded_ids:
@@ -433,10 +414,6 @@ class SessionWakes:
                     wakes = [w for w in wakes if w.id not in dropped]
                     if not wakes:
                         continue
-            held = self._held_until.get(key)
-            if held is not None and held > now:
-                later(held)
-                continue
             # What comes together starts one turn: wait a moment for more,
             # counted from the last that came, and not for ever.
             ready = min(

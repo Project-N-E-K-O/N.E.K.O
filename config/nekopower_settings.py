@@ -1489,10 +1489,6 @@ WAKE_SLEEP_RESUME_BUFFER_SECONDS = 60.0
 """Grace period after OS sleep resume before due session wakes fire, giving
 network interfaces and proxies time to settle."""
 
-WAKE_OFFLINE_RETRY_SECONDS = 30.0
-"""Retry delay when a configured connectivity probe reports offline while
-session wakes are due."""
-
 WAKE_CATCHUP_WINDOW_SECONDS = 7 * 24 * 3600.0
 """Lookback horizon for missed self-scheduled timer wakes; older overdue timer
 wakes are voided instead of firing stale patrols."""
@@ -1944,10 +1940,6 @@ additional missed ticks are collapsed and skipped to the next future run."""
 CRON_POLL_FALLBACK_SECONDS = 60.0
 """Maximum sleep interval of the Cron scheduler loop when waiting for a future
 fire time so OS sleep-resume drift is detected promptly."""
-
-CRON_OFFLINE_RETRY_SECONDS = 30.0
-"""Retry delay when a configured connectivity probe reports offline while
-Cron jobs are due."""
 
 CRON_PROMPT_MAX_TOKENS = 500
 """Cap on the instruction prompt stored with a Cron job."""

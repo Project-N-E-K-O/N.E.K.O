@@ -2682,9 +2682,8 @@ class NekoPowerHost:
         return self._shutdown_task is not None and self._shutdown_task.done()
 
     async def notify_system_resume(self, *, buffer_seconds: float | None = None) -> dict[str, Any]:
-        """Handle an OS wake/resume notification: arm settle buffers and reset stale HTTP pools."""
+        """Handle an OS wake/resume notification: arm settle buffers and refresh the external HTTP pool."""
         from utils.http.external_client import areset_external_http_client
-        from utils.http.internal_client import areset_internal_http_client
 
         wakes_buf = self.wakes.notify_system_resume(buffer_seconds=buffer_seconds)
         cron_buf = self.cron.notify_system_resume(buffer_seconds=buffer_seconds)
@@ -2692,10 +2691,6 @@ class NekoPowerHost:
             await areset_external_http_client()
         except Exception:  # noqa: BLE001 - best-effort pool reset
             logger.debug("resetting external HTTP pool on system resume failed", exc_info=True)
-        try:
-            await areset_internal_http_client()
-        except Exception:  # noqa: BLE001 - best-effort pool reset
-            logger.debug("resetting internal HTTP pool on system resume failed", exc_info=True)
         return {
             "ok": True,
             "wakes_buffer_seconds": wakes_buf,

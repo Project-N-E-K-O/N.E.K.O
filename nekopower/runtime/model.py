@@ -1386,6 +1386,7 @@ class LLMClientProvider:
         self._client_factory = client_factory
         self._client: Any = None
         self._client_lock = asyncio.Lock()
+        self._draining_clients: dict[asyncio.Task[None], Any] = {}
         self._supports_images = bool(config.supports_images)
         self.on_images_refused = on_images_refused
         # Pictures the provider would not take, by ``_image_key``.
@@ -1448,25 +1449,53 @@ class LLMClientProvider:
             **extra,
         )
 
-    async def aclose(self) -> None:
-        client, self._client = self._client, None
+    async def _close_one_client(self, client: Any) -> None:
         close = getattr(client, "aclose", None)
         if close is not None:
             try:
                 await close()
-            except Exception:  # noqa: BLE001 - closing a client must not fail a shutdown
+            except Exception:  # noqa: BLE001 - closing a client must not fail a shutdown or reset
                 logger.debug("closing the model client failed", exc_info=True)
 
-    async def reset_client(self) -> None:
-        """Close and discard the cached HTTP client so the next request opens fresh sockets."""
+    async def aclose(self) -> None:
+        client, self._client = self._client, None
+        draining = list(self._draining_clients.items())
+        self._draining_clients.clear()
+        for task, _old in draining:
+            if not task.done():
+                task.cancel()
+        if draining:
+            await asyncio.gather(*(task for task, _ in draining), return_exceptions=True)
+        for _task, old_client in draining:
+            await self._close_one_client(old_client)
+        if client is not None:
+            await self._close_one_client(client)
+
+    async def reset_client(self, *, grace_seconds: float = 10.0) -> None:
+        """Detach the cached HTTP client so the next request opens fresh sockets.
+
+        Defers closing the replaced client by ``grace_seconds`` so concurrent
+        calls sharing this provider (e.g. side-question ``complete()``) are not
+        aborted mid-flight. Pass ``grace_seconds=0`` to close immediately.
+        """
         async with self._client_lock:
             client, self._client = self._client, None
-        close = getattr(client, "aclose", None)
-        if close is not None:
+        if client is None:
+            return
+        if grace_seconds <= 0.0:
+            await self._close_one_client(client)
+            return
+
+        async def _drain_and_close() -> None:
             try:
-                await close()
-            except Exception:  # noqa: BLE001 - best-effort reset
-                logger.debug("resetting the model client failed", exc_info=True)
+                await asyncio.sleep(grace_seconds)
+                await self._close_one_client(client)
+            except asyncio.CancelledError:
+                return
+
+        task = asyncio.create_task(_drain_and_close())
+        self._draining_clients[task] = client
+        task.add_done_callback(lambda t: self._draining_clients.pop(t, None))
 
     def stream_response(
         self,

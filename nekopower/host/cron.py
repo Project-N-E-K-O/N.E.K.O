@@ -37,7 +37,6 @@ import calendar
 import contextlib
 import ctypes
 import hashlib
-import inspect
 import logging
 import math
 import sys
@@ -540,8 +539,6 @@ class CronScheduler:
         poll_fallback_seconds: float | None = None,
         on_active: Callable[[], None] | None = None,
         has_queued: Callable[[], bool] | None = None,
-        is_online: Callable[[], Any] | None = None,
-        offline_retry_seconds: float | None = None,
     ) -> None:
         self._ledger = ledger
         self._dispatch = dispatch
@@ -553,8 +550,6 @@ class CronScheduler:
         self._poll_fallback = poll_fallback_seconds
         self._on_active = on_active
         self._has_queued = has_queued if has_queued is not None else (lambda: False)
-        self._is_online = is_online
-        self._offline_retry = offline_retry_seconds
         self._wake = asyncio.Event()
         self._tick_lock = asyncio.Lock()
         self._task: asyncio.Task[None] | None = None
@@ -980,27 +975,6 @@ class CronScheduler:
             self._wake.set()
         return remaining
 
-    def _offline_retry_interval(self) -> float:
-        if self._offline_retry is not None:
-            return self._offline_retry
-        from config.nekopower_settings import CRON_OFFLINE_RETRY_SECONDS
-
-        return CRON_OFFLINE_RETRY_SECONDS
-
-    async def _check_online(self) -> bool:
-        if self._is_online is None:
-            return True
-        try:
-            res = self._is_online()
-            if inspect.isawaitable(res):
-                res = await res
-            return bool(res)
-        except asyncio.CancelledError:
-            raise
-        except Exception:  # noqa: BLE001 - connectivity probe failure fails open
-            logger.debug("connectivity probe failed in CronScheduler; proceeding", exc_info=True)
-            return True
-
     async def tick(self) -> float | None:
         """Run one scheduling pass. Returns seconds until next check, or None when idle."""
         async with self._tick_lock:
@@ -1030,8 +1004,6 @@ class CronScheduler:
             self._on_active()
 
         due_jobs = await self._ledger.cron_due(wall_now)
-        if due_jobs and not await self._check_online():
-            return max(0.05, self._offline_retry_interval())
         for job in due_jobs:
             if self._closed or self._holds > 0 or not self._enabled():
                 return self._poll_interval()

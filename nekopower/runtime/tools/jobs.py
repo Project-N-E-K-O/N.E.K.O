@@ -178,13 +178,13 @@ _INTERACTIVE_PROMPT_RE = re.compile(
     r"(?:"
     r"\[(?:y/n|n/y|yes/no|no/yes)\]"
     r"|\((?:y/n|n/y|yes/no|no/yes)\)"
-    r"|(?:password|passphrase|pin|passcode)\s*(?:for\b[^:\n]*)?:\s*$"
-    r"|press\s+any\s+key\b"
-    r"|continue\?\s*$"
-    r"|are\s+you\s+sure\b[^?\n]*\?\s*$"
-    r"|proceed\?\s*$"
-    r"|overwrite\b[^?\n]*\?\s*$"
-    r"|enter\s+(?:password|passphrase|value|choice|your\s+\w+)[^:\n]*:\s*$"
+    r"|\b(?:password|passphrase|pin|passcode)\s*(?:for\b[^:\n]*)?:\s*$"
+    r"|\bpress\s+any\s+key\b"
+    r"|\bcontinue\?\s*$"
+    r"|\bare\s+you\s+sure\b[^?\n]*\?\s*$"
+    r"|\bproceed\?\s*$"
+    r"|\boverwrite\b[^?\n]*\?\s*$"
+    r"|\benter\s+(?:password|passphrase|value|choice|your\s+\w+)[^:\n]*:\s*$"
     r")",
     re.IGNORECASE,
 )
@@ -235,7 +235,7 @@ def detect_interactive_stall(
 def _normalize_command_key(command: str) -> str:
     """Normalize unquoted horizontal whitespace while preserving quotes, escapes, and newlines."""
     raw = str(command or "").replace("\r\n", "\n").replace("\r", "\n")
-    if "<<" in raw or "`" in raw:
+    if "<<" in raw or "`" in raw or "$(" in raw:
         return raw.strip()
     out: list[str] = []
     in_single = False
