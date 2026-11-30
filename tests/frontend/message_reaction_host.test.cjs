@@ -111,6 +111,26 @@ test('history restore only marks replies from the snapshot read', () => {
   assert.equal(withLiveReply.events.at(-1).detail.message.unread, true);
 });
 
+test('a restored reply replaces an existing preview without showing a new-message indicator', () => {
+  const { I, events } = fixture({ withPreview: true });
+  I.handleMinimizedChatMessageChange({ key: 'turn:old-turn', text: 'Existing reply' });
+  assert.equal(events.at(-1).detail.message.unread, true);
+
+  I.restoreChatHistory({ updatedAt: 50, messages: [message('saved', { role: 'assistant', turnId: 'saved-turn' })] });
+  I.handleMinimizedChatMessageChange({ key: 'turn:old-turn', text: 'Existing reply, continued' });
+  assert.equal(events.at(-1).detail.message.unread, true);
+  I.handleMinimizedChatMessageChange({ key: 'turn:saved-turn', text: 'Restored reply' });
+  assert.equal(events.at(-1).detail.message.unread, false);
+});
+
+test('restoring the same preview keeps its existing unread state', () => {
+  const { I, events } = fixture({ withPreview: true });
+  I.handleMinimizedChatMessageChange({ key: 'turn:live-turn', text: 'Live reply' });
+  I.restoreChatHistory({ updatedAt: 50, messages: [message('live', { role: 'assistant', turnId: 'live-turn' })] });
+  I.handleMinimizedChatMessageChange({ key: 'turn:live-turn', text: 'Live reply, continued' });
+  assert.equal(events.at(-1).detail.message.unread, true);
+});
+
 test('desktop history restore keeps the destination streaming bubble and newer local messages', () => {
   const { I, window, events } = fixture({ withAdapter: true });
   const live = message('local-reply', {

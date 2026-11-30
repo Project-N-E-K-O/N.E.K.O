@@ -196,9 +196,11 @@
     window.addEventListener('react-chat-window:closed', closePreview);
     window.addEventListener('react-chat-window:minimized-message-preview-read', event => markRead(event.detail?.key));
     window.addEventListener('react-chat-window:messages-replaced', event => {
-        restoredReplyKeys = event.detail?.historyRestore === true && !message
+        restoredReplyKeys = event.detail?.historyRestore === true
             ? new Set(event.detail.restoredReplyKeys)
             : null;
+        // A snapshot can include the reply already shown as unread.
+        if (message) restoredReplyKeys?.delete(message.key);
     });
     window.addEventListener('react-chat-window:messages-cleared', () => { restoredReplyKeys = null; });
     window.addEventListener('localechange', () => I.syncMinimizedChatMessage());
@@ -256,8 +258,8 @@
 
     I.handleMinimizedChatMessageChange = function (next) {
         message = next;
-        if (message && restoredReplyKeys) {
-            if (restoredReplyKeys.has(message.key)) readKey = message.key;
+        if (message && restoredReplyKeys?.has(message.key)) {
+            readKey = message.key;
             restoredReplyKeys = null;
         }
         I.syncMinimizedChatMessage();
