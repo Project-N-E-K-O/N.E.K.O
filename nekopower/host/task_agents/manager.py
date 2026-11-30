@@ -4108,9 +4108,20 @@ class TaskAgentManager(
                 found = "".join(session.findings).strip()
                 await self._hand_back_or_later(session, said=f"{found}\n{text}".strip() if found else text)
             return
+        raw_artifacts = event.get("artifacts")
+        report_artifacts = (
+            [str(item).strip() for item in raw_artifacts if isinstance(item, str) and item.strip()]
+            if isinstance(raw_artifacts, list)
+            else []
+        )
+        sent_before = session.sent
         await self._takes_its_question_back(session, status)
         if target == "done" and await self._lands_first(
-            session, text=text, reason=f"the task agent reported {status}", delivery=event.get("delivery")
+            session,
+            text=text,
+            reason=f"the task agent reported {status}",
+            delivery=event.get("delivery"),
+            artifacts=report_artifacts,
         ):
             # Worked on in a git worktree: what it changed is landed in its
             # project's directory first, and the commission is done then.
@@ -4122,6 +4133,8 @@ class TaskAgentManager(
             text=text,
             suggested_delivery=event.get("delivery"),
             result_summary=self._summary(text),
+            report_artifacts=report_artifacts,
+            unless=(lambda: session.sent != sent_before) if target == "done" else None,
         )
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
@@ -5060,6 +5073,126 @@ class TaskAgentManager(
             return 0.0
         return max(failed[1] - asyncio.get_running_loop().time(), 0.0)
 
+    async def _collect_report_media_artifacts(
+        self,
+        commission: Commission,
+        *,
+        text: str,
+        explicit_paths: Sequence[str] = (),
+        extra_allowed_roots: Sequence[str] = (),
+        ephemeral_roots: Sequence[str] = (),
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Collect validated local image artifacts for a finished commission report."""
+        explicit = [str(item).strip() for item in explicit_paths if isinstance(item, str) and item.strip()]
+        if not explicit and "![" not in (text or ""):
+            return [], ""
+        from pathlib import Path
+
+        from nekopower.host.media_artifacts import acollect_media_artifacts
+
+        async def _best_effort_ledger_read(label: str, reader: Callable[[], Awaitable[Any]]) -> Any:
+            for attempt in range(2):
+                try:
+                    return await reader()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - best-effort root lookup; fall back to commission paths
+                    if attempt == 0:
+                        await asyncio.sleep(0.05)
+                        continue
+                    logger.warning(
+                        "reading %s for commission %s media artifacts failed; continuing with fallback roots",
+                        label,
+                        commission.id,
+                        exc_info=True,
+                    )
+            return None
+
+        try:
+            roots: list[Path] = []
+            ephemeral: list[Path] = [Path(item) for item in ephemeral_roots if isinstance(item, str) and item.strip()]
+            durable_outputs: Path | None = None
+            has_session_dir = False
+            has_workdir = False
+            if commission.session_dir:
+                durable_outputs = Path(commission.session_dir) / "outputs"
+                roots.append(durable_outputs)
+                has_session_dir = True
+            if commission.workdir:
+                roots.append(Path(commission.workdir))
+                has_workdir = True
+            if commission.session_id:
+                kept_session = await _best_effort_ledger_read(
+                    "session", lambda: self._ledger.get_session(commission.session_id)
+                )
+                if kept_session is not None:
+                    if kept_session.session_dir:
+                        sess_outputs = Path(kept_session.session_dir) / "outputs"
+                        if durable_outputs is None:
+                            durable_outputs = sess_outputs
+                        roots.append(sess_outputs)
+                        has_session_dir = True
+                    if kept_session.workdir:
+                        roots.append(Path(kept_session.workdir))
+                        has_workdir = True
+
+            for item in extra_allowed_roots:
+                if isinstance(item, str) and item.strip():
+                    roots.append(Path(item))
+
+            tree_of = getattr(self, "_tree_of", None)
+            if isinstance(tree_of, dict):
+                tree_id = tree_of.get(commission.id)
+                if tree_id:
+                    row = await _best_effort_ledger_read("tree", lambda: self._ledger.get_tree(tree_id))
+                    if row is not None:
+                        # Authorize only the project's workdir inside the worktree (never the whole
+                        # repository root ``row.path``, which may hold unrelated sibling directories).
+                        # Keep both paths in ``ephemeral`` so authorized worktree artifacts are staged.
+                        if row.workdir:
+                            roots.append(Path(row.workdir))
+                            ephemeral.append(Path(row.workdir))
+                        if row.path:
+                            ephemeral.append(Path(row.path))
+
+            if not has_session_dir or not has_workdir:
+                def _host_fallback_roots() -> tuple[Path | None, list[Path]]:
+                    extra: list[Path] = []
+                    fallback_outputs: Path | None = None
+                    with contextlib.suppress(ValueError):
+                        # Invalid commission/project path tokens: skip derived fallback roots.
+                        if not has_session_dir:
+                            fallback_outputs = self._paths.session_dir(commission.id, commission.project) / "outputs"
+                            extra.append(fallback_outputs)
+                        if not has_workdir:
+                            extra.append(self._paths.work_dir(commission.id, commission.project))
+                    return fallback_outputs, extra
+
+                fallback_outputs, fallback_extra = await asyncio.to_thread(_host_fallback_roots)
+                if durable_outputs is None:
+                    durable_outputs = fallback_outputs
+                roots.extend(fallback_extra)
+
+            stage_dir = (durable_outputs / ".report_media") if durable_outputs is not None else None
+            collected = await acollect_media_artifacts(
+                explicit_paths=explicit,
+                text=text,
+                allowed_roots=roots,
+                ephemeral_roots=ephemeral,
+                stage_dir=stage_dir,
+                stage_root=durable_outputs,
+            )
+            return collected.to_payload_list(), collected.output_hint
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - media collection must never abort terminal status + text report
+            logger.warning(
+                "collecting report media artifacts for commission %s failed; continuing without media",
+                commission.id,
+                exc_info=True,
+            )
+            return [], ""
+
     async def _end(
         self,
         commission_id: str,
@@ -5071,6 +5204,9 @@ class TaskAgentManager(
         ui_notice: dict[str, Any] | None = None,
         quiet: bool = False,
         suggested_delivery: Any = None,
+        report_artifacts: Sequence[str] = (),
+        report_allowed_roots: Sequence[str] = (),
+        ephemeral_roots: Sequence[str] = (),
         unless: Callable[[], bool] | None = None,
         hold: bool = False,
         **values: Any,
@@ -5120,6 +5256,29 @@ class TaskAgentManager(
             )
             if quiet and delivery != "silent":
                 delivery = "passive"
+            media_artifacts: list[dict[str, Any]] = []
+            output_hint = ""
+            if not quiet and delivery != "silent":
+                from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
+
+                try:
+                    async with asyncio.timeout(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS):
+                        media_artifacts, output_hint = await self._collect_report_media_artifacts(
+                            commission,
+                            text=text,
+                            explicit_paths=report_artifacts,
+                            extra_allowed_roots=report_allowed_roots,
+                            ephemeral_roots=ephemeral_roots,
+                        )
+                except TimeoutError:
+                    logger.warning(
+                        "collecting report media artifacts for commission %s timed out after %.1fs; continuing without media",
+                        commission_id,
+                        TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
+                    )
+                    media_artifacts, output_hint = [], ""
+                if unless is not None and unless():
+                    return False
             report = self._reporter.task_result_report(
                 commission,
                 channel=CHANNEL_TASK_AGENT,
@@ -5134,6 +5293,8 @@ class TaskAgentManager(
                 source_name=commission.title,
                 delivery_mode=delivery,
                 visibility=[] if quiet else None,
+                media_artifacts=media_artifacts or None,
+                output_hint=output_hint,
             )
         # Capture external taint before transition notifies _on_commission_change
         # (which clears the child's own commission-level taint entry on done/cancelled).
