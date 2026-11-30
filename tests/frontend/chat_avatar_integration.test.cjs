@@ -1109,3 +1109,86 @@ test('retired websocket still forwards stamped character-switch control frames',
 // This suite is loaded by the existing pytest integration gate.
 require("./chat_avatar_bc_scope.test.cjs");
 require("./chat_avatar_follower_storage.test.cjs");
+
+for (const outcome of ['save retake', 'save original', 'cancel', 'reload during encoding']) {
+    test('Pet manual crop handles a model reload and ' + outcome, async () => {
+        const h = popupHarness(), pet = h.window, core = pet.appChatAvatar;
+        const first = 'data:image/png;base64,OLD', fresh = 'data:image/png;base64,NEW';
+        const values = new Map([['neko_avatar:A', JSON.stringify({
+            dataUrl:first, modelType:'live2d', cacheKey:'live2d:model-a',
+        })]]);
+        let input, captures = 0;
+        const encode = deferred();
+        const methods = {
+            hidden:true, style:{}, classList:{add(){},remove(){},contains(){return false;}},
+            querySelector:() => null, addEventListener(){}, focus(){},
+        };
+        function element() {
+            const ls = new Map();
+            return Object.assign({},methods,{
+                style:{}, disabled:false, addEventListener(k,f) { ls.set(k,f); },
+                removeEventListener(k) { ls.delete(k); }, setAttribute(){},
+                click() { return ls.get('click')?.(); },
+            });
+        }
+        const ids = ['chat-avatar-preview-popup','avatar-cropper-wrap','avatar-cropper-img','avatar-cropper-mask',
+            'avatar-cropper-box','avatar-cropper-retake','avatar-cropper-cancel','avatar-cropper-save',
+            'chat-avatar-preview-status','chat-avatar-preview-note','chat-avatar-preview-image',
+            'chat-avatar-preview-image-shell','chat-avatar-preview-placeholder'];
+        for (const id of ids) h.elements.set(id,element());
+        h.elements.get('chat-avatar-preview-image').removeAttribute = () => {};
+        h.context.document.removeEventListener = () => {};
+        h.context.getComputedStyle = () => ({gap:'0'});
+        h.context.localStorage = {
+            getItem:k => values.get(k) ?? null, setItem:(k,v) => values.set(k,v), removeItem:k => values.delete(k),
+        };
+        h.context.Image = class {
+            naturalWidth = 120;
+            naturalHeight = 120;
+            set src(value) {
+                input = value;
+                const duringSave = outcome === 'reload during encoding' && ++this.constructor.reads === 3;
+                (duringSave ? encode.promise : Promise.resolve()).then(() => this.onload());
+            }
+            static reads = 0;
+        };
+        h.context.document.createElement = tag => {
+            assert.equal(tag,'canvas');
+            return {
+                getContext:() => ({beginPath(){},roundRect(){},closePath(){},clip(){},fillRect(){},drawImage(){},moveTo(){},lineTo(){},arcTo(){},quadraticCurveTo(){}}),
+                toDataURL:() => input + '-cropped',
+            };
+        };
+        pet.location.pathname = '/';
+        pet.innerWidth = 1024; pet.innerHeight = 768;
+        pet.requestAnimationFrame = h.context.requestAnimationFrame = f => { f(); return 1; };
+        pet.cubism4Model = 'model-a';
+        pet.avatarPortrait.capture = async () => {
+            const img = ++captures === 1 ? first : fresh;
+            return {dataUrl:img,sourceDataUrl:img,modelType:'live2d'};
+        };
+        pet.appChatAvatarState.initialize = () => {};
+        core.init();
+        const startingTimers = [...h.timers.values()].filter(t => t.delay === 180).length;
+        const showing = core.showPopup(null,{forceRefresh:true,manualCrop:true,showCard:false});
+        await new Promise(setImmediate);
+        assert.equal(h.dom.chatAvatarPreviewStatus.textContent,'chat.avatarCropperTitle');
+        pet.dispatchEvent({type:'vrm-model-loaded'});
+        if (outcome === 'save retake' || outcome === 'reload during encoding') {
+            await h.elements.get('avatar-cropper-retake').click();
+            assert.equal(h.elements.get('avatar-cropper-img').src,fresh);
+        }
+        h.elements.get(outcome === 'cancel' ? 'avatar-cropper-cancel' : 'avatar-cropper-save').click();
+        if (outcome === 'reload during encoding') {
+            await new Promise(setImmediate);
+            pet.dispatchEvent({type:'vrm-model-loaded'});
+            encode.resolve();
+        }
+        await showing;
+        const disk = JSON.parse(values.get('neko_avatar:A'));
+        const retryCount = [...h.timers.values()].filter(t => t.delay === 180).length - startingTimers;
+        assert.equal(disk.dataUrl,outcome === 'save retake' ? fresh + '-cropped' : first);
+        assert.equal(retryCount,outcome === 'cancel' ? 1 : 0,'cancel clears the cache and retries; saved portraits never need an extra capture');
+        if (outcome === 'cancel') assert.equal(h.dom.chatAvatarPreviewNote.textContent,'chat.avatarPreviewCropCancelled');
+    });
+}

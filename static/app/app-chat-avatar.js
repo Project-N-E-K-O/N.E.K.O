@@ -1475,9 +1475,11 @@
                 { background: !activeCaptureCardVisible });
         }
 
-        function isStaleCropCapture() {
+        function isStaleCropCapture(revision = cardDropModelRevision, retry = false) {
             if (token !== activeCaptureToken) return true;
-            if (captureRevision === cardDropModelRevision && isCaptureRoleCurrent(captureIdentity)) return false;
+            const roleCurrent = isCaptureRoleCurrent(captureIdentity);
+            if (revision === cardDropModelRevision && roleCurrent) return false;
+            if (retry && roleCurrent) pendingAutoCapture = true;
             settleStaleFollowerCapture();
             return true;
         }
@@ -1536,7 +1538,7 @@
 
             if (manualCrop && result.sourceDataUrl) {
                 var srcDims = await measureImageDataUrl(result.sourceDataUrl);
-                if (isStaleCropCapture()) return;
+                if (isStaleCropCapture(captureRevision)) return;
                 setLoadingState(false);
                 var defRect = result.cropRectPixels || null;
 
@@ -1576,12 +1578,15 @@
                 if (isStaleCropCapture()) return;
 
                 if (userCrop) {
+                    // The cropper may have replaced the opening capture with a current retake.
+                    const cropRevision = userCrop.modelRevision || captureRevision;
+                    if (isStaleCropCapture(cropRevision, true)) return;
                     var croppedDataUrl = await cropSourceToAvatar(userCrop.sourceDataUrl, userCrop.cropRect);
-                    if (isStaleCropCapture()) return;
+                    if (isStaleCropCapture(cropRevision, true)) return;
                     applyPreviewResult(
                         { dataUrl: croppedDataUrl, modelType: userCrop.modelType || result.modelType },
                         userCrop.cacheKey || cacheKey,
-                        userCrop.modelRevision || captureRevision,
+                        cropRevision,
                         captureIdentity
                     );
                 } else {
