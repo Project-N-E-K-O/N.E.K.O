@@ -1106,3 +1106,22 @@ async def test_in_a_live_host_two_runs_asked_ahead_in_dsh_take_their_own_answers
     release.set()
     await wait_status(host, commission.id, "done")
     await let_go(host)
+
+
+async def test_a_plugin_bound_elsewhere_while_the_user_was_asked_is_not_started_checked_or_switched(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather", running=True)
+    record = setup.bench.records[0]
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        setup.asker.asked.append(ask)
+        # Meanwhile, someone binds it to another project.
+        record["familiar_project"] = "Mail"
+        return "once"
+
+    setup.gate.set_asker(asker)
+    for tool, extra in (("plugin_run", {}), ("plugin_check", {}), ("plugin_dev_mode", {"on": True})):
+        record["familiar_project"], record["binding"] = "Weather", "valid"
+        with pytest.raises(RuntimeError, match="belongs to another project"):
+            await _do(setup, tool, plugin_id="weather_now", **extra)
+    assert not any(call[0] in ("reload", "precheck", "dev") for call in setup.bench.calls)
+    assert not setup.gate._loans

@@ -170,7 +170,9 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   // nothing from then on.
   const composing = useRef(false);
   useEffect(() => { composing.current = false; }, [block.state]);
-  const [wholeOpen, setWholeOpen] = useState(false);
+  // Shown whole from the start where "once" alone allows all of it: the Python packages a
+  // familiar's plugin locks, asked about each time (one approval installs every one of them).
+  const [wholeOpen, setWholeOpen] = useState(() => (block.question as { category?: unknown }).category === 'plugin_dependencies');
   const [settling, setSettling] = useState(settle);
   useEffect(() => {
     if (!settle) return;

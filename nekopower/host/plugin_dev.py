@@ -610,6 +610,12 @@ class PluginDesk:
                 async with self._effect(commission, "plugin_check", plugin_id) as refused:
                     refused.rests_on(decision)
                 raise RuntimeError(f"not checked: {decision.reason or 'declined'}")
+            try:
+                # Looked at again once the user answered: it may have been bound elsewhere meanwhile.
+                await self._own(project, plugin_id)
+            except BaseException:
+                self._permissions.release_grant(decision.grant_id)
+                raise
 
             async def checked() -> Any:
                 # On record for as long as the check runs; the approval is the task's to let go of.
@@ -649,6 +655,8 @@ class PluginDesk:
                 if not decision.allow:
                     raise RuntimeError(f"not switched (it would reload the running plugin): {decision.reason or 'declined'}")
                 effect.still()
+                # Looked at again once the user answered: it may have been bound elsewhere meanwhile.
+                record = await self._own(project, plugin_id)
             return await self._switch(record, on, plugin_id, mode)
 
     async def _switch(self, record: dict[str, Any], on: bool, plugin_id: str, mode: str) -> str:
@@ -820,6 +828,8 @@ class PluginDesk:
                 raise RuntimeError(f"not started: {decision.reason or 'declined'}")
             try:
                 effect.still()
+                # Looked at again once the user answered: it may have been bound elsewhere meanwhile.
+                await self._own(project, plugin_id)
                 await self.workbench.reload(plugin_id)
             except WorkbenchError as exc:
                 if exc.code != DEPENDENCIES_PENDING:
@@ -827,8 +837,9 @@ class PluginDesk:
                 installed = await self._install_dependencies(commission, plugin_id, running=effect)
                 if installed is not None:
                     return installed
-                # (The packages took a while: the approval is looked at again before it starts.)
+                # (The packages took a while: the approval and the binding are looked at again.)
                 effect.still()
+                await self._own(project, plugin_id)
                 await self.workbench.reload(plugin_id)
         return (
             f"{plugin_id} is running with its current code. Try an entry with plugin_try; after changing its code, "
@@ -959,6 +970,8 @@ class PluginDesk:
             raise RuntimeError(f"not called: {decision.reason or 'declined'}")
         given = arguments.get("arguments")
         try:
+            # Looked at again once the user answered: it may have been bound elsewhere meanwhile.
+            await self._own(project, plugin_id)
             outcome = await audited_run_entry(
                 self._ledger, self._runner,
                 commission_id=commission.id,
