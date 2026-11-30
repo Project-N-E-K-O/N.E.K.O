@@ -81,6 +81,7 @@ class Wiring:
         monkeypatch.setattr(nekopower_mount, "_updates_worker", None)
         nekopower_mount.hud.clear()
         nekopower_mount._asked.clear()
+        nekopower_mount._familiar_unread.clear()
         api_runtime._turn_checks_seen.clear()
         mount.reset_for_tests()
         mount.configure(
@@ -3228,6 +3229,20 @@ async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_a
     assert wiring.mount_module._filled_from is host
     assert wiring.mount_module.hud.get(rows[0].id)["familiar"] is None
     assert wiring.mount_module.hud.get(rows[1].id)["familiar"]["preset"] == "scout"
+    # A page that asks for the tasks while it still fails changes nothing, and builds nothing anew.
+    await wiring.mount_module.restore_hud()
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"] is None
+    assert wiring.mount_module._familiar_unread == {rows[0].id}
+    # Once it can be read, the next page that asks is told, with nothing of the task changing.
+    failing.clear()
+    await wiring.mount_module.restore_hud()
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
+    assert wiring.mount_module._familiar_unread == set() and wiring.updates(rows[0].id) == []
+    # A reading that fails as the task changes is tried again the same way.
+    failing.append(rows[0].id)
+    await host.ledger.transition(rows[0].id, "queued")
+    await wait_until(lambda: bool(wiring.updates(rows[0].id)), what="the change")
+    assert wiring.mount_module._familiar_unread == {rows[0].id}
     # It is read anew with the next change of the task.
     failing.clear()
     await host.ledger.transition(rows[0].id, "working")

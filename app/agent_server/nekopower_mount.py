@@ -328,18 +328,44 @@ async def _send_updates() -> None:
             _updates.task_done()
 
 
+# The tasks whose familiar could not be read (the reading failed, which is not the same as
+# nobody working on it): read again when a page next asks for the tasks, whether or not
+# anything of the task changes meanwhile.
+_familiar_unread: set[str] = set()
+
+
 async def _familiar_of(commission_id: str) -> Optional[Dict[str, Any]]:
-    """Return who works on a commission, for its card; None where nobody is known to, or the reading fails."""
+    """Return who works on a commission, for its card; None where nobody is known to, or the reading fails.
+
+    A reading that fails is kept for another try (``_familiar_unread``).
+    """
     host = peek_host()
     if host is None:
         return None
     try:
-        return await host.familiar_of(commission_id)
+        found = await host.familiar_of(commission_id)
     except asyncio.CancelledError:
         raise
     except Exception:
+        _familiar_unread.add(commission_id)
         logger.debug("[Agent] reading the familiar of task %s failed", commission_id, exc_info=True)
         return None
+    _familiar_unread.discard(commission_id)
+    return found
+
+
+async def _read_familiars_again() -> None:
+    """Read who works on each task whose reading failed before; one that fails again waits for the next time."""
+    for task_id in sorted(_familiar_unread):
+        kept = hud._tasks.get(task_id)
+        if kept is None or kept.get("type") != "task_agent":
+            # Gone from view, or no familiar's any more: nothing to show it with.
+            _familiar_unread.discard(task_id)
+            continue
+        found = await _familiar_of(task_id)
+        kept = hud._tasks.get(task_id)
+        if task_id not in _familiar_unread and kept is not None:
+            kept["familiar"] = found
 
 
 def _queue_update(task: Dict[str, Any]) -> None:
@@ -788,6 +814,9 @@ async def restore_hud() -> None:
     """
     host = peek_host()
     if host is not None and _filled_from is host:
+        if _familiar_unread:
+            # Nothing is built or restored a second time: only what could not be read is read.
+            await _read_familiars_again()
         return
     if not nekopower_on():
         return
@@ -930,6 +959,7 @@ async def shutdown_nekopower_host() -> None:
     _restore_failed_at = None
     hud.clear()
     _asked.clear()
+    _familiar_unread.clear()
 
 
 _lingering: "set[asyncio.Future[Any]]" = set()
