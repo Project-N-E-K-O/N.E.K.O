@@ -31,9 +31,12 @@ from config import nekopower_settings as settings
 from config.prompts import prompts_nekopower as texts
 from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
 from nekopower.host.board import doing_of
-from nekopower.runtime.host import HostCallbacks
-from nekopower.runtime.tools.base import ToolError
-from nekopower.runtime.tools.tasks import TASKS_FILENAME, TaskDagStore, TaskStoreCorruptError
+from nekopower.runtime.host import HostCallbacks, NoHost
+from nekopower.runtime.protocol import RuntimeLimits
+from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext, ToolError
+from nekopower.runtime.tools.goal import GoalState
+from nekopower.runtime.tools.jobs import JobRegistry
+from nekopower.runtime.tools.tasks import TASKS_FILENAME, TaskDagStore, TaskStoreCorruptError, build_task_tools
 from nekopower.runtime.tools.todo import TodoState
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, more, open_session, say
 from tests.unit.nekopower.test_host_tree_work import (  # noqa: F401 - fixtures used by name
@@ -287,6 +290,113 @@ def test_open_summary_respects_token_budget_cap(tmp_path: Path) -> None:
     assert lines
     assert lines[-1].startswith("... (+") and "more_tools task_list" in lines[-1]
     assert count_tokens("\n".join(lines)) <= budget + 25
+
+
+async def test_diskless_store_does_not_deadlock_sync_or_through_build_task_tools(tmp_path: Path) -> None:
+    # Direct synchronous lifecycle on TaskDagStore(None).
+    store = TaskDagStore(None)
+    store.load()
+    t1 = store.create(subject="Step A", active_form="Doing A")
+    t2 = store.create(subject="Step B", blocked_by=[t1.id])
+    assert (t1.id, t2.id) == ("1", "2")
+    assert "#1 [pending] Step A [ready]" in store.list_tasks()
+    assert "Subject: Step B" in store.get_task(t2.id)
+
+    updated, unblocked = store.update(task_id=t1.id, status="completed")
+    assert updated.status == "completed" and unblocked == [t2.id]
+    deleted, _ = store.update(task_id=t2.id, status="deleted")
+    assert deleted.status == "deleted"
+    store.clear()
+    t3 = store.create(subject="Step C")
+    assert t3.id == "3"
+
+    # Async tool invocation via build_task_tools when ToolContext has no session_dir
+    # (exercises _resolve_store() fallback to TaskDagStore(None) + asyncio.to_thread).
+    ctx = ToolContext(
+        session_id="diskless",
+        workdir=tmp_path,
+        spill=SpillStore(tmp_path / "outputs"),
+        host=NoHost(),
+        limits=RuntimeLimits(),
+        supports_images=False,
+        platform="linux",
+        inbox=SessionInbox(),
+        jobs=JobRegistry(lambda _n: None),
+        todos=TodoState(),
+        goals=GoalState(default_rounds=5, max_rounds=10),
+        emit_report=lambda _p: None,
+        top_level=True,
+        session_dir=None,
+    )
+    by_name = {tool.name: tool for tool in build_task_tools(ctx)}
+    assert ctx.tasks is not None and ctx.tasks.path is None
+
+    async def _call(tool_name: str, args: dict[str, Any]) -> str:
+        res = await asyncio.wait_for(by_name[tool_name].execute(f"call-{tool_name}", args), timeout=5.0)
+        return res.text
+
+    created_text = await _call("task_create", {"subject": "In-memory item", "active_form": "Running in-memory"})
+    assert "#1 [pending] In-memory item" in created_text
+    updated_text = await _call("task_update", {"task_id": "1", "status": "in_progress"})
+    assert "#1 [in_progress] In-memory item" in updated_text
+    listed_text = await _call("task_list", {})
+    assert "#1 [in_progress] In-memory item" in listed_text
+    got_text = await _call("task_get", {"task_id": "1"})
+    assert "Task #1 [in_progress]" in got_text
+
+
+def test_pending_commission_clear_serialized_before_subsequent_mutation_and_reads(tmp_path: Path) -> None:
+    path = tmp_path / TASKS_FILENAME
+    store = TaskDagStore(path, shared=False)
+    old1 = store.create(subject="Previous commission task 1")
+    old2 = store.create(subject="Previous commission task 2", blocked_by=[old1.id])
+    assert (old1.id, old2.id) == ("1", "2")
+
+    # 1. Exact race sequence: clear_in_memory() -> create() -> delayed persist_clear(epoch).
+    epoch = store.clear_in_memory()
+    assert len(json.loads(path.read_text(encoding="utf-8"))["tasks"]) == 2
+    new_task = store.create(subject="New commission task")
+    assert new_task.id == "3"
+    # Delayed persist_clear(epoch) must be an idempotent no-op that preserves #3.
+    store.persist_clear(epoch)
+
+    reloaded = TaskDagStore(path, shared=False)
+    reloaded.load()
+    snap = reloaded.snapshot()
+    assert snap.highest_id == 3
+    assert list(snap.tasks) == ["3"]
+    assert snap.tasks["3"].subject == "New commission task"
+
+    # 2. Failed create linking to a cleared task must reject (not read stale disk state).
+    epoch_bad = store.clear_in_memory()
+    with pytest.raises(ToolError, match="#3 does not exist"):
+        store.create(subject="Should not link to cleared task", blocked_by=["3"])
+    store.persist_clear(epoch_bad)
+    assert json.loads(path.read_text(encoding="utf-8"))["tasks"] == []
+
+    # 3. Direct reads/updates/load right after clear_in_memory() (before persist_clear) see empty board.
+    t4 = store.create(subject="Transient task")
+    assert t4.id == "4"
+    epoch_read = store.clear_in_memory()
+    assert store.list_tasks() == "(no tasks)"
+    with pytest.raises(ToolError, match="task #4 not found"):
+        store.get_task("4")
+    with pytest.raises(ToolError, match="task #4 not found"):
+        store.update(task_id="4", status="completed")
+    assert store.refresh_if_changed() is False
+    store.persist_clear(epoch_read)
+    disk_after = json.loads(path.read_text(encoding="utf-8"))
+    assert disk_after["tasks"] == [] and disk_after["highest_id"] == 4
+
+    # 4. load() right after clear_in_memory() flushes instead of resurrecting stale disk tasks.
+    t5 = store.create(subject="Before reload")
+    assert t5.id == "5"
+    epoch_load = store.clear_in_memory()
+    store.load()
+    assert store.open_tasks() == []
+    store.persist_clear(epoch_load)
+    disk_reloaded = json.loads(path.read_text(encoding="utf-8"))
+    assert disk_reloaded["tasks"] == [] and disk_reloaded["highest_id"] == 5
 
 
 # ---------------------------------------------------------------------------

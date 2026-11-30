@@ -480,15 +480,20 @@ class TaskDagStore:
         )
         self.shared: bool = shared
         self._on_change = on_change
+        # Separate operation lock for diskless stores so ``_locked`` never
+        # contends with or re-enters ``_mem_lock`` (strict order: outer op/file
+        # lock -> inner ``_mem_lock``).
+        self._op_lock = threading.Lock()
         self._mem_lock = threading.Lock()
         self._state = TaskDagState()
         self._stamp: tuple[int, int] | None = None
         self._clear_epoch: int = 0
+        self._pending_disk_clear: bool = False
 
     @contextmanager
     def _locked(self, *, exclusive: bool) -> Iterator[None]:
         if self.path is None or self.lock_path is None:
-            with self._mem_lock:
+            with self._op_lock:
                 yield
             return
         with _path_lock(self.lock_path):
@@ -519,7 +524,8 @@ class TaskDagStore:
 
     def _read_disk_unlocked(self) -> TaskDagState:
         if self.path is None:
-            return self._state.clone()
+            with self._mem_lock:
+                return self._state.clone()
         self._check_not_symlink()
         try:
             raw_text = self.path.read_text(encoding="utf-8")
@@ -539,7 +545,12 @@ class TaskDagStore:
         self._stamp = self._file_stamp()
         return state
 
-    def _write_disk_unlocked(self, state: TaskDagState) -> None:
+    def _write_disk_unlocked(
+        self,
+        state: TaskDagState,
+        *,
+        cleared_epoch: int | None = None,
+    ) -> None:
         if self.path is not None:
             from utils.file_utils import atomic_write_json
 
@@ -548,17 +559,64 @@ class TaskDagStore:
             atomic_write_json(self.path, state.to_json(), ensure_ascii=False, indent=2)
             self._stamp = self._file_stamp()
         with self._mem_lock:
-            self._state = state
+            if cleared_epoch is not None:
+                if self._clear_epoch == cleared_epoch:
+                    self._pending_disk_clear = False
+                    self._state = state
+            elif not self._pending_disk_clear:
+                self._state = state
+
+    def _flush_pending_clear_unlocked(self, *, expected_epoch: int | None = None) -> TaskDagState | None:
+        """Apply any pending private-board clear to disk before reading or mutating.
+
+        Caller must hold ``self._locked(exclusive=True)``. Returns the cleared
+        ``TaskDagState`` if a clear was applied, or ``None`` if nothing was pending.
+        """
+        if self.path is None or self.shared:
+            return None
+        with self._mem_lock:
+            if not self._pending_disk_clear:
+                return None
+            if expected_epoch is not None and self._clear_epoch != expected_epoch:
+                return None
+            cleared_epoch = self._clear_epoch
+            mem_highest = self._state.highest_id
+        try:
+            existing = self._read_disk_unlocked()
+            highest = max(existing.highest_id, mem_highest)
+        except (TaskStoreCorruptError, ToolError):
+            highest = mem_highest
+        cleared = TaskDagState(highest_id=highest)
+        self._write_disk_unlocked(cleared, cleared_epoch=cleared_epoch)
+        return cleared
+
+    def _read_current_state(self) -> TaskDagState:
+        """Return latest state under lock, flushing any pending clear before reading disk."""
+        while True:
+            with self._mem_lock:
+                needs_clear = self._pending_disk_clear
+            if needs_clear:
+                with self._locked(exclusive=True):
+                    flushed = self._flush_pending_clear_unlocked()
+                    if flushed is not None:
+                        return flushed
+            with self._locked(exclusive=False):
+                with self._mem_lock:
+                    if self._pending_disk_clear:
+                        continue
+                state = self._read_disk_unlocked()
+                with self._mem_lock:
+                    if self._pending_disk_clear:
+                        continue
+                    self._state = state
+                return state
 
     def load(self) -> None:
         """Load state from disk on session startup, recovering gracefully from corruption."""
         if self.path is None:
             return
         try:
-            with self._locked(exclusive=False):
-                loaded = self._read_disk_unlocked()
-            with self._mem_lock:
-                self._state = loaded
+            self._read_current_state()
         except (TaskStoreCorruptError, ToolError, OSError) as exc:
             logger.warning("task board %s could not be loaded (%s); starting empty", self.path, exc)
             with self._mem_lock:
@@ -572,6 +630,12 @@ class TaskDagStore:
         """Reload from disk only when the file's mtime/size stamp changed. Blocking."""
         if self.path is None:
             return False
+        with self._mem_lock:
+            needs_clear = self._pending_disk_clear
+        if needs_clear:
+            with self._locked(exclusive=True):
+                self._flush_pending_clear_unlocked()
+            return False
         current_stamp = self._file_stamp()
         if current_stamp == self._stamp:
             return False
@@ -584,37 +648,30 @@ class TaskDagStore:
             self._clear_epoch += 1
             epoch = self._clear_epoch
             self._state = TaskDagState(highest_id=self._state.highest_id)
+            if self.path is not None and not self.shared:
+                self._pending_disk_clear = True
             return epoch
 
     def persist_clear(self, epoch: int) -> None:
-        """Persist an earlier ``clear_in_memory`` to disk if no newer mutation superseded it. Blocking."""
+        """Persist an earlier ``clear_in_memory`` to disk if still pending. Blocking."""
         if self.path is None or self.shared:
             return
         with self._locked(exclusive=True):
-            with self._mem_lock:
-                if epoch != self._clear_epoch:
-                    return
-                mem_highest = self._state.highest_id
-            try:
-                existing = self._read_disk_unlocked()
-                highest = max(existing.highest_id, mem_highest)
-            except (TaskStoreCorruptError, ToolError):
-                highest = mem_highest
-            cleared = TaskDagState(highest_id=highest)
-            self._write_disk_unlocked(cleared)
+            self._flush_pending_clear_unlocked(expected_epoch=epoch)
 
     def clear(self) -> None:
         """Clear all tasks while preserving the monotonic ``highest_id`` watermark. Blocking."""
         with self._locked(exclusive=True):
             with self._mem_lock:
                 self._clear_epoch += 1
+                cleared_epoch = self._clear_epoch
                 mem_highest = self._state.highest_id
             try:
                 existing = self._read_disk_unlocked()
                 highest = max(existing.highest_id, mem_highest)
             except (TaskStoreCorruptError, ToolError):
                 highest = mem_highest
-            self._write_disk_unlocked(TaskDagState(highest_id=highest))
+            self._write_disk_unlocked(TaskDagState(highest_id=highest), cleared_epoch=cleared_epoch)
         if self._on_change is not None:
             self._on_change()
 
@@ -674,7 +731,8 @@ class TaskDagStore:
         clean_meta = {k: v for k, v in raw_meta.items() if v is not None}
 
         with self._locked(exclusive=True):
-            state = self._read_disk_unlocked()
+            flushed = self._flush_pending_clear_unlocked()
+            state = flushed if flushed is not None else self._read_disk_unlocked()
             if len(state.tasks) >= TASK_DAG_MAX_TASKS:
                 raise ToolError(
                     f"task board already has {len(state.tasks)} tasks (limit {TASK_DAG_MAX_TASKS}); "
@@ -714,8 +772,6 @@ class TaskDagStore:
                 chain = " -> ".join(f"#{node}" for node in cycle)
                 raise ToolError(f"dependency cycle detected: {chain}")
 
-            with self._mem_lock:
-                self._clear_epoch += 1
             self._write_disk_unlocked(candidate)
             created = copy.deepcopy(candidate.tasks[new_id])
         if self._on_change is not None:
@@ -784,7 +840,8 @@ class TaskDagStore:
         clean_meta = _validate_metadata(metadata) if metadata is not None else None
 
         with self._locked(exclusive=True):
-            state = self._read_disk_unlocked()
+            flushed = self._flush_pending_clear_unlocked()
+            state = flushed if flushed is not None else self._read_disk_unlocked()
             existing = state.tasks.get(tid)
             if existing is None:
                 raise ToolError(f"task #{tid} not found")
@@ -819,8 +876,6 @@ class TaskDagStore:
                     and other.status == "pending"
                     and not _open_blockers(candidate.tasks, other)
                 ]
-                with self._mem_lock:
-                    self._clear_epoch += 1
                 self._write_disk_unlocked(candidate)
                 result_item = deleted
             else:
@@ -881,8 +936,6 @@ class TaskDagStore:
                     and not _open_blockers(candidate.tasks, other)
                 ]
 
-                with self._mem_lock:
-                    self._clear_epoch += 1
                 self._write_disk_unlocked(candidate)
                 result_item = copy.deepcopy(candidate.tasks[tid])
 
@@ -898,19 +951,13 @@ class TaskDagStore:
         include_completed: bool = True,
     ) -> str:
         """Reload latest tasks under lock and return formatted summary. Blocking."""
-        with self._locked(exclusive=False):
-            state = self._read_disk_unlocked()
-            with self._mem_lock:
-                self._state = state
-            return state.format_list(status=status, owner=owner, include_completed=include_completed)
+        state = self._read_current_state()
+        return state.format_list(status=status, owner=owner, include_completed=include_completed)
 
     def get_task(self, task_id: str) -> str:
         """Reload latest tasks under lock and return full details for one task. Blocking."""
-        with self._locked(exclusive=False):
-            state = self._read_disk_unlocked()
-            with self._mem_lock:
-                self._state = state
-            return state.format_get(task_id)
+        state = self._read_current_state()
+        return state.format_get(task_id)
 
 
 def _resolve_store(ctx: ToolContext) -> TaskDagStore:
