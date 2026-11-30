@@ -76,10 +76,11 @@ jobs:
     # PR CI spreads the same tests over the main job of unit-tests.yml (parallel,
     # about 28 minutes including dependency install) and the shards of
     # unit-test-shards.yml (6-10 minutes each), all at once; this job runs them
-    # in one job, one step after the other. Budget: checkout + dependency
-    # install about 5 minutes, parallel step limit 90, serial step about 4
-    # minutes (limit 20). 110 minutes covers a parallel step that hits its
-    # limit plus a normal serial step, so the serial step still reports.
+    # in one job, one step after the other. Budget (run 46330329363): setup
+    # up to the first pytest step about 1 minute, parallel step limit 90,
+    # serial step about 4 minutes (limit 20). 110 minutes covers a parallel
+    # step that hits its limit plus a normal serial step and a slower setup,
+    # so the serial step still reports.
     timeout-minutes: 110
     steps:
       - uses: actions/checkout@v5
@@ -137,7 +138,8 @@ jobs:
       # seed 已在上一步校验过是纯数字，这里仍经 env 传入，不在 run: 里插值。
 
       - name: Run unit test suite in a random order (parallel)
-        # Linux 4 worker 实测约 8 分钟；PR CI 同一批用例在 Windows 上合计约 30–40 分钟（含装依赖）。
+        # Linux 4 worker 实测约 8 分钟；PR CI 同一批用例在 Windows 上分散到多个 job 并行，合计约 30–40 分钟（含装依赖）。
+        # In this single job on Windows the same tests take far longer; see the time limit note below.
         # --max-worker-restart 0, as in unit-tests.yml: Windows has only
         # pytest-timeout's thread method, which ends the worker; without the
         # flag xdist re-queues the timed-out test with the rest of its file and
