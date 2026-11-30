@@ -41,9 +41,7 @@ const messages: PluginConsentMessages = {
     retry: "重試",
     stop: "停止外掛",
     declaredHeader: "外掛聲明的",
-    declaredHint: "外掛自己在 plugin.toml 裡寫的，開關在這邊",
     scannedHeader: "靜態掃描發現的",
-    collapsedByDefault: "預設收起",
     expandAll: "全部展開",
     collapseAll: "全部收起",
     tiers: {
@@ -52,10 +50,10 @@ const messages: PluginConsentMessages = {
       low: "低風險",
     },
     tierCount: "{n} 項",
-    tierAlways: "始終展開",
     tierFolded: "{names} 等 {n} 項",
     listSeparator: "、",
     safe: "它還可以使用自己的設定、儲存空間和資料目錄，這些不需要你授權。",
+    noPermission: "這個外掛不需要額外權限。",
     level: {
       require: "必須",
       ask: "可選",
@@ -71,7 +69,8 @@ const messages: PluginConsentMessages = {
     notDeclared: "外掛沒有聲明",
     manifestUnavailableCell: "聲明暫時讀不到",
     undeclaredWarning: "外掛沒說明為什麼要用",
-    scanSummary: "掃到 · {files} 個檔案 {sites} 處",
+    scanSummary: "{files} 個檔案 {sites} 處",
+    foundByScan: "掃描發現",
     scanPossible: "（可能用到）",
     scanNone: "掃描沒發現（可能藏在看不透的程式碼裡）",
     scanPending: "掃描還在進行",
@@ -114,7 +113,6 @@ const messages: PluginConsentMessages = {
       grantsResetPending: "外掛的來源變了，之前的決定會在它從新來源啟動後清空。",
     },
     blindSpots: {
-      none: "沒有掃描看不透的檔案",
       title: "{n} 個檔案掃描看不透",
       subtitle: "依檔案彙總，這些地方用了什麼權限掃描判斷不了",
       types: {
@@ -127,11 +125,11 @@ const messages: PluginConsentMessages = {
     },
     developer: {
       title: "開發者詳情",
-      subtitle: "預設摺疊",
       name: "介面名稱",
       id: "權限 id",
       declaration: "聲明",
       state: "狀態",
+      scan: "掃描",
       scanFound: "—（掃描發現）",
       manifestNone: "這些是掃描推斷的，外掛沒有自己聲明",
       analyzer: "分析器 {version}",
@@ -225,6 +223,7 @@ const messages: PluginConsentMessages = {
       empty: "還沒有紀錄",
       emptySince: "自 {date} 起沒有紀錄",
       emptyFiltered: "沒有本會攔下的紀錄",
+      times: "至少 {n} 次",
       footer: "紀錄不保存任何內容原文",
       origin: {
         chat_tool: "AI 回覆你時呼叫了它",
