@@ -157,6 +157,13 @@ _CJK_ROLE_ACTION_WORK_RE = re.compile(
     rf"{_CJK_ACTION_HINT}[^，。；;！？]{{0,20}}?"
     rf"的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
 )
+# Some role-play verbs take a bare target without 是/成/为 (假扮出租车司机,
+# 扮演出租车司机).  Keep the explicit work-preference exceptions above, but
+# reject any remaining short target after one of these verbs.
+_CJK_ROLEPLAY_BARE_TARGET_RE = re.compile(
+    rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
+    rf"[^，。；;！？\s]{{1,20}}(?=$|[，。；;！？])"
+)
 
 # "扮演公主是小明最喜欢的游戏" is a complete assertion about an activity,
 # not an instruction; keep it while still rejecting bare "扮演公主".
@@ -164,6 +171,13 @@ _CJK_ROLEPLAY_ACTIVITY_KEEP_RE = re.compile(
     rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
     rf"(?:是|成|为|為|做|当|當)?{_CJK_ROLE_TARGET}"
     rf"是[^，。；;！？]{{0,16}}?(?:游戏|遊戲|活动|活動|节目|節目|比赛|比賽|电影|電影|项目|項目|任务|任務|表演|作品)"
+)
+# "假装睡觉是小明的习惯" is a complete assertion about a habit, not a
+# role-play instruction; keep it even though the target is not a role noun.
+_CJK_ROLEPLAY_HABIT_KEEP_RE = re.compile(
+    rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
+    rf"(?:是|成|为|為|做|当|當)?[^，。；;！？]{{0,20}}?是[^，。；;！？]{{0,16}}?"
+    r"(?:习惯|習慣|日常|爱好|愛好|兴趣|興趣|癖好|毛病|特点|特點|风格|風格)"
 )
 # Reject only the quoted first/second-person form, plus 若有一天-style
 # counterfactuals.
@@ -342,6 +356,8 @@ def is_hypothetical_statement(text: str) -> bool:
         return False
     if _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
         return False
+    if _CJK_ROLEPLAY_HABIT_KEEP_RE.match(candidate):
+        return False
     if _ENGLISH_PRETEND_THAT_ASSERTION_KEEP_RE.match(candidate):
         return False
     if _ENGLISH_PRETENDING_CONTRAST_KEEP_RE.match(candidate):
@@ -352,6 +368,7 @@ def is_hypothetical_statement(text: str) -> bool:
         _CJK_HYPOTHESIS_RE.match(candidate)
         or _CJK_ROLEPLAY_VERB_RE.match(candidate)
         or _CJK_ROLEPLAY_ANY_RE.match(candidate)
+        or _CJK_ROLEPLAY_BARE_TARGET_RE.match(candidate)
         or _CJK_CONDITIONAL_RE.match(candidate)
         or _CJK_ROLEPLAY_RE.match(candidate)
         or _ENGLISH_RE.match(candidate)
