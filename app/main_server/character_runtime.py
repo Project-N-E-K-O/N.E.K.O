@@ -1894,6 +1894,8 @@ async def _handle_agent_event(event: dict):
                         "source": event.get("source", "brain"),
                         "status": event.get("status", "error"),
                     }
+                    if isinstance(event.get("ui_notice"), dict) and event["ui_notice"]:
+                        notif["ui_notice"] = event["ui_notice"]
                     err_msg = event.get("error_message") or ""
                     if err_msg:
                         notif["error_message"] = err_msg[
