@@ -488,7 +488,8 @@ const MODEL_MANAGER_CARD_MAKER_WINDOW_NAME = 'neko_card_maker';
 function openCardMakerFromModelManager(lanlanName, options = {}) {
     const params = new URLSearchParams({
         name: lanlanName,
-        mode: 'maker'
+        mode: 'maker',
+        source: 'model_manager'
     });
     if (options.fallbackDefaultOnClose) {
         params.set('fallback_default_on_close', '1');

@@ -266,6 +266,7 @@ test('F0052: openCardMakerFromModelManager passes navigateOnReuse:true and avoid
     });
     assert.equal(openCalls, 1);
     assert.equal(w1, fakeMakerWindow);
+    assert.equal(new URL(w1.location.href).searchParams.get('source'), 'model_manager');
 
     // Launch #2 while window is STILL open, with new fallbackToken 'tok-2'
     const w2 = mmCtx.openCardMakerFromModelManager('NekoA', {
