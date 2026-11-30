@@ -102,6 +102,21 @@
     safe(function () { M().end(); });
   }
 
+  // 守着画面：演出期间她的眼线如果被别的东西推出了屏幕（主程序重排模型、窗口变化等），拉回全身景别。
+  // 只在她该在画面上、没有整幅插图、没有动画在跑的时候检查。
+  setInterval(function () {
+    if (!S.began || !S.visible) return;
+    var c = document.getElementById('live2d-container');
+    if (c && c.style.visibility === 'hidden') return;
+    var st = safe(function () { return global.live2dManager.pixi_app.stage; }, null);
+    if (!st) return;
+    var eye = st.position.y / (global.innerHeight || 1);
+    if (eye > 0.9 || eye < -0.1 || st.alpha < 0.05 || !st.visible) {
+      S.fixes = (S.fixes || 0) + 1;
+      safe(function () { M().shot(SHOT, { duration: 500 }); });
+    }
+  }, 1500);
+
   global.addEventListener('neko:gal-stage', function (ev) {
     var d = (ev && ev.detail) || {};
     if (d.kind === 'begin') begin();
@@ -112,7 +127,7 @@
   });
 
   global.nekoGalStage = {
-    state: function () { return { began: S.began, visible: S.visible, lastEmo: S.lastEmo, env: S.env && { setting: S.env.setting, filter: S.env.filter, particles: S.env.particles }, motion: safe(function () { return M().state(); }, null) }; },
+    state: function () { return { fixes: S.fixes || 0, began: S.began, visible: S.visible, lastEmo: S.lastEmo, env: S.env && { setting: S.env.setting, filter: S.env.filter, particles: S.env.particles }, motion: safe(function () { return M().state(); }, null) }; },
     _debug: { begin: begin, line: line, scene: scene, end: end }
   };
 })(window);
