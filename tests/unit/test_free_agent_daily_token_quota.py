@@ -546,7 +546,7 @@ async def test_async_token_recording_offloads_via_to_thread_and_accumulates_conc
 
 
 @pytest.mark.asyncio
-async def test_character_runtime_broadcasts_reason_and_defaults_for_agent_quota_exceeded(monkeypatch):
+async def test_character_runtime_broadcasts_unified_payload_for_all_quota_exhaustion_reasons(monkeypatch):
     from app.main_server import character_runtime as cr
 
     sent: list[dict[str, Any]] = []
@@ -563,43 +563,44 @@ async def test_character_runtime_broadcasts_reason_and_defaults_for_agent_quota_
     await cr._handle_agent_event(
         {"event_type": "agent_quota_exceeded", "used": 1_010_000, "limit": 1_000_000, "reason": "output_tokens"}
     )
+    await cr._handle_agent_event(
+        {"event_type": "agent_quota_exceeded", "used": 500, "limit": 500, "reason": "requests"}
+    )
     await cr._handle_agent_event({"event_type": "agent_quota_exceeded", "used": 500, "limit": 500})
 
-    assert len(sent) == 3
+    assert len(sent) == 4
     payloads = [json.loads(item["message"]) for item in sent]
-    assert payloads[0] == {
-        "code": "AGENT_QUOTA_EXCEEDED",
-        "details": {"used": 2_050_000, "limit": 2_000_000, "reason": "input_tokens"},
-    }
-    assert payloads[1] == {
-        "code": "AGENT_QUOTA_EXCEEDED",
-        "details": {"used": 1_010_000, "limit": 1_000_000, "reason": "output_tokens"},
-    }
-    assert payloads[2] == {
-        "code": "AGENT_QUOTA_EXCEEDED",
-        "details": {"used": 500, "limit": 500, "reason": "requests"},
-    }
+    for payload in payloads:
+        assert payload == {"code": "AGENT_QUOTA_EXCEEDED"}
+        assert "details" not in payload
+        assert "reason" not in payload
 
 
-def test_all_eight_locales_have_aligned_quota_keys_and_translate_status_message():
+def test_all_eight_locales_have_unified_quota_copy_and_translate_status_message():
+    expected_copy = {
+        "zh-CN": "💥 喵能力模型今日免费额度已用完，请明日再试。",
+        "zh-TW": "💥 喵能力模型今日免費額度已用完，請明日再試。",
+        "en": "💥 Today's free NekoPower model quota has been used up. Please try again tomorrow.",
+        "ja": "💥 にゃんパワーモデルの本日の無料枠を使い切りました。明日お試しください。",
+        "ko": "💥 오늘의 냥파워 모델 무료 한도를 모두 사용했습니다. 내일 다시 시도해 주세요.",
+        "ru": "💥 Сегодняшний бесплатный лимит модели NekoPower исчерпан. Попробуйте завтра.",
+        "es": "💥 Se ha agotado la cuota gratuita de hoy del modelo NekoPower. Inténtelo de nuevo mañana.",
+        "pt": "💥 A cota gratuita de hoje do modelo NekoPower foi esgotada. Por favor, tente novamente amanhã.",
+    }
     line_counts = set()
     for lang in ALL_LOCALES:
         path = LOCALES_DIR / f"{lang}.json"
-        raw = path.read_text(encoding="utf-8")
+        raw_bytes = path.read_bytes()
+        assert b"\r\n" not in raw_bytes, f"{lang}.json must use LF line endings"
+        raw = raw_bytes.decode("utf-8")
         line_counts.add(len(raw.splitlines()))
         data = json.loads(raw)
         errors = data["errors"]
-        for key in (
-            "AGENT_QUOTA_EXCEEDED",
-            "AGENT_QUOTA_EXCEEDED_INPUT_TOKENS",
-            "AGENT_QUOTA_EXCEEDED_OUTPUT_TOKENS",
-        ):
-            val = errors[key]
-            assert isinstance(val, str) and val.strip()
-            assert "{{used}}" in val and "{{limit}}" in val
-        assert errors["AGENT_QUOTA_EXCEEDED"] != errors["AGENT_QUOTA_EXCEEDED_INPUT_TOKENS"]
-        assert errors["AGENT_QUOTA_EXCEEDED"] != errors["AGENT_QUOTA_EXCEEDED_OUTPUT_TOKENS"]
-        assert errors["AGENT_QUOTA_EXCEEDED_INPUT_TOKENS"] != errors["AGENT_QUOTA_EXCEEDED_OUTPUT_TOKENS"]
+        assert "AGENT_QUOTA_EXCEEDED_INPUT_TOKENS" not in errors
+        assert "AGENT_QUOTA_EXCEEDED_OUTPUT_TOKENS" not in errors
+        val = errors["AGENT_QUOTA_EXCEEDED"]
+        assert val == expected_copy[lang]
+        assert "{{used}}" not in val and "{{limit}}" not in val
     assert len(line_counts) == 1, f"Locale line counts diverged: {line_counts}"
 
     node = shutil.which("node")
@@ -637,32 +638,19 @@ function runWith(dict) {
   return vm.runInNewContext(snippet, ctx);
 }
 
-const zh = JSON.parse(fs.readFileSync(localesDir + '/zh-CN.json', 'utf8'));
-const en = JSON.parse(fs.readFileSync(localesDir + '/en.json', 'utf8'));
-const tZh = runWith(zh);
-const tEn = runWith(en);
 const allLangs = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 const perLocale = {};
 for (const lang of allLangs) {
   const dict = JSON.parse(fs.readFileSync(localesDir + '/' + lang + '.json', 'utf8'));
   const t = runWith(dict);
   perLocale[lang] = {
+    bare: t(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED' })),
     req: t(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 500, limit: 500, reason: 'requests' } })),
     in_tok: t(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 2000500, limit: 2000000, reason: 'input_tokens' } })),
     out_tok: t(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 1000250, limit: 1000000, reason: 'output_tokens' } })),
   };
 }
-const out = {
-  zh_req: tZh(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 500, limit: 500, reason: 'requests' } })),
-  zh_in: tZh(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 2000500, limit: 2000000, reason: 'input_tokens' } })),
-  zh_out: tZh(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 1000250, limit: 1000000, reason: 'output_tokens' } })),
-  zh_legacy_no_reason: tZh(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 500, limit: 500 } })),
-  zh_legacy_no_details: tZh(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED' })),
-  en_in: tEn(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 2000500, limit: 2000000, reason: 'input_tokens' } })),
-  en_out: tEn(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 1000250, limit: 1000000, reason: 'output_tokens' } })),
-  perLocale,
-};
-process.stdout.write(JSON.stringify(out));
+process.stdout.write(JSON.stringify({ perLocale }));
 """
     proc = subprocess.run(
         [node, "-e", script, str(LOCALES_DIR), str(REPO_ROOT / "static" / "i18n-i18next.js")],
@@ -672,20 +660,14 @@ process.stdout.write(JSON.stringify(out));
         check=True,
     )
     rendered = json.loads(proc.stdout)
-    assert "500/500" in rendered["zh_req"] and "试用次数" in rendered["zh_req"]
-    assert "2,000,500/2,000,000" in rendered["zh_in"] and "输入 Token" in rendered["zh_in"]
-    assert "1,000,250/1,000,000" in rendered["zh_out"] and "输出 Token" in rendered["zh_out"]
-    assert rendered["zh_legacy_no_reason"] == rendered["zh_req"]
-    assert "试用次数" in rendered["zh_legacy_no_details"]
-    assert "2,000,500/2,000,000" in rendered["en_in"] and "input token" in rendered["en_in"]
-    assert "1,000,250/1,000,000" in rendered["en_out"] and "output token" in rendered["en_out"]
     for lang in ALL_LOCALES:
         entry = rendered["perLocale"][lang]
-        assert "500/500" in entry["req"]
-        assert "2,000,500/2,000,000" in entry["in_tok"]
-        assert "1,000,250/1,000,000" in entry["out_tok"]
-        assert "{{" not in entry["req"] and "{{" not in entry["in_tok"] and "{{" not in entry["out_tok"]
-        assert len({entry["req"], entry["in_tok"], entry["out_tok"]}) == 3
+        for variant in ("bare", "req", "in_tok", "out_tok"):
+            assert entry[variant] == expected_copy[lang]
+            assert "500" not in entry[variant]
+            assert "2,000" not in entry[variant]
+            assert "1,000" not in entry[variant]
+            assert "{{" not in entry[variant]
 
 
 # ---------------------------------------------------------------------------

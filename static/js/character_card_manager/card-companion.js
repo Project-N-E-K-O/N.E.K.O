@@ -110,7 +110,6 @@ async function _cardAssistFetch(path, payload) {
         // 后端目前用 {success, error: "<machine_code>", message: "..."} 形状，
         // body.error 就是机器码；兼容性预留 body.code（其他接口可能这么写）。
         e.code = body && (body.code || body.error);
-        e.details = body && body.details;
         throw e;
     }
     return body;
@@ -1509,7 +1508,7 @@ function _companionAppendError(state, err) {
         msg = _cardAssistT('character.aiAssistApiMissing',
             '通用模型供应商尚未配置。请在「API Key 设置」里完成配置后再试。');
     } else if (err && err.code === 'AGENT_QUOTA_EXCEEDED' && typeof window.translateStatusMessage === 'function') {
-        msg = window.translateStatusMessage({ code: err.code, details: err.details || {} }) || msg;
+        msg = window.translateStatusMessage({ code: err.code }) || msg;
     }
     const bubble = document.createElement('div');
     bubble.className = 'card-companion-bubble-system card-companion-error';

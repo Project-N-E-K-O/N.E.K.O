@@ -1034,6 +1034,7 @@ async def test_host_follow_free_quota_exhaustion_rejects_before_upstream(http_cl
     response = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
     assert response.status_code == 429
     assert response.json()["error"]["code"] == "agent_quota_exceeded"
+    assert response.json()["error"]["message"] == "Free agent daily quota exceeded"
     assert setup_gateway.calls == []
 
 
@@ -1384,12 +1385,22 @@ async def test_free_plugin_gateway_nonstream_and_stream_record_tokens_excluding_
     assert (status2["used"], status2["input_tokens"], status2["output_tokens"]) == (2, 1_700, 350)
     assert status2["exceeded_reason"] == "input_tokens"
 
-    # 3) Next free call is rejected BEFORE upstream with 429 agent_quota_exceeded!
+    # 3) Next free call is rejected BEFORE upstream with unified 429 agent_quota_exceeded
+    # (never exposing quota dimension or counts).
     calls_before = len(setup_gateway.calls)
     resp3 = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
     assert resp3.status_code == 429
     assert resp3.json()["error"]["code"] == "agent_quota_exceeded"
-    assert "input token" in resp3.json()["error"]["message"].lower()
+    assert resp3.json()["error"]["message"] == "Free agent daily quota exceeded"
+    assert len(setup_gateway.calls) == calls_before
+
+    # 4) Output-token exhaustion produces the exact same unified 429 message as input-token and request exhaustion.
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 100_000)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 100)
+    resp4 = await http_client.post(PREFIX + "/chat/completions", headers=auth(setup_gateway), json=body())
+    assert resp4.status_code == 429
+    assert resp4.json()["error"]["code"] == "agent_quota_exceeded"
+    assert resp4.json()["error"]["message"] == "Free agent daily quota exceeded"
     assert len(setup_gateway.calls) == calls_before
 
 

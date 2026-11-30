@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // 合并主分支主题工坊与免费档 Agent Token 配额语言包后刷新缓存。
-    const LOCALE_VERSION = '2026-11-30-free-agent-token-quota-main-merge';
+    // 统一免费档喵能力模型每日额度用完提示文案后刷新缓存。
+    const LOCALE_VERSION = '2026-11-30-free-agent-quota-unified-copy';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -1227,31 +1227,7 @@
         // Support structured error objects: {"code": "XXX", "details": {...}}
         if (message && typeof message === 'object') {
             if (message.code && typeof message.code === 'string') {
-                let translationKey = `errors.${message.code}`;
-                const details = (message.details && typeof message.details === 'object')
-                    ? Object.assign({}, message.details)
-                    : {};
-                if (message.code === 'AGENT_QUOTA_EXCEEDED') {
-                    const reason = details.reason;
-                    let specificKey = null;
-                    if (reason === 'input_tokens') {
-                        specificKey = 'errors.AGENT_QUOTA_EXCEEDED_INPUT_TOKENS';
-                    } else if (reason === 'output_tokens') {
-                        specificKey = 'errors.AGENT_QUOTA_EXCEEDED_OUTPUT_TOKENS';
-                    }
-                    if (specificKey) {
-                        if (typeof details.used === 'number' && isFinite(details.used)) {
-                            details.used = details.used.toLocaleString('en-US');
-                        }
-                        if (typeof details.limit === 'number' && isFinite(details.limit)) {
-                            details.limit = details.limit.toLocaleString('en-US');
-                        }
-                        if (!i18next.exists || i18next.exists(specificKey)) {
-                            translationKey = specificKey;
-                        }
-                    }
-                }
-                return i18next.t(translationKey, details);
+                return i18next.t(`errors.${message.code}`, message.details || {});
             }
             if (message.message) {
                 message = message.message;

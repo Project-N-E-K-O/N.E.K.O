@@ -45,7 +45,7 @@ from plugin.sdk.shared.core.images import (
     MAX_SOURCE_IMAGE_PIXELS,
     normalize_image_to_jpeg,
 )
-from utils.config_manager import ConfigManager, get_reserved
+from utils.config_manager import get_reserved
 from utils.internal_http_client import get_internal_http_client
 from utils.screenshot_utils import normalize_image_for_model
 
@@ -1139,28 +1139,14 @@ async def _handle_agent_event(event: dict):
 
         # Free Agent daily quota exhausted: broadcast a global, character-independent status toast
         # to all connected sessions. config_manager already throttles this to at most once per 10 seconds.
-        # Frontend support exists: AGENT_QUOTA_EXCEEDED is in criticalErrorCodes and uses i18n text
-        # ({{used}}/{{limit}}) through showStatusToast.
+        # Frontend support exists: AGENT_QUOTA_EXCEEDED is in criticalErrorCodes and renders a single
+        # unified i18n message through showStatusToast without exposing quota dimension or counts.
         if event_type == "agent_quota_exceeded":
             import json as _json
 
-            reason = event.get("reason") or "requests"
-            default_limit = (
-                ConfigManager._free_agent_daily_input_token_limit
-                if reason == "input_tokens"
-                else ConfigManager._free_agent_daily_output_token_limit
-                if reason == "output_tokens"
-                else ConfigManager._free_agent_daily_limit
-            )
-            details = {
-                "used": event.get("used", 0),
-                "limit": event.get("limit", default_limit),
-                "reason": reason,
-            }
             status_message = _json.dumps(
                 {
                     "code": "AGENT_QUOTA_EXCEEDED",
-                    "details": details,
                 }
             )
             quota_payload = {"type": "status", "message": status_message}

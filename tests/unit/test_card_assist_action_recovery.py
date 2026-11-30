@@ -127,9 +127,13 @@ async def test_card_assist_quota_exceeded_skips_llm_call(monkeypatch):
     content, err = await car._invoke_assist_detailed("hello")
 
     assert content is None
-    assert err["error"] == "AGENT_QUOTA_EXCEEDED"
-    assert err["code"] == "AGENT_QUOTA_EXCEEDED"
-    assert err["details"] == {"used": 500, "limit": 500}
+    assert err == {
+        "success": False,
+        "error": "AGENT_QUOTA_EXCEEDED",
+        "code": "AGENT_QUOTA_EXCEEDED",
+        "message": "Free agent daily quota exceeded",
+    }
+    assert "details" not in err
     assert captured == {"ainvoke": 0, "closed": 1}
 
 
@@ -442,13 +446,28 @@ async def test_card_assist_free_agent_records_billable_tokens_and_enforces_token
     status = cm.get_agent_quota_status()
     assert (status["used"], status["input_tokens"], status["output_tokens"]) == (1, 1_200, 120)
 
-    # Call 2 is blocked BEFORE invoking the LLM because non-cached input tokens (1,200) >= 1,000 cap.
+    # Call 2 is blocked BEFORE invoking the LLM because non-cached input tokens (1,200) >= 1,000 cap,
+    # returning the same unified quota error without exposing dimension or counts.
     content2, err2 = await car._invoke_assist_detailed("hello again")
     assert content2 is None
     assert invocations == ["hello"]
-    assert err2["error"] == "AGENT_QUOTA_EXCEEDED"
-    assert err2["code"] == "AGENT_QUOTA_EXCEEDED"
-    assert err2["details"] == {"used": 1_200, "limit": 1_000, "reason": "input_tokens"}
+    expected_err = {
+        "success": False,
+        "error": "AGENT_QUOTA_EXCEEDED",
+        "code": "AGENT_QUOTA_EXCEEDED",
+        "message": "Free agent daily quota exceeded",
+    }
+    assert err2 == expected_err
+    assert "details" not in err2
+
+    # Output token exhaustion also produces the exact same unified error payload.
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 100_000)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 100)
+    content3, err3 = await car._invoke_assist_detailed("hello third")
+    assert content3 is None
+    assert invocations == ["hello"]
+    assert err3 == expected_err
+    assert "details" not in err3
 
 
 @pytest.mark.asyncio

@@ -311,22 +311,11 @@ async def _reserve_agent_quota_with_info(source: str) -> tuple[dict | None, dict
     info_dict = info if isinstance(info, dict) else {}
     if ok:
         return None, info_dict
-    reason = info_dict.get("exceeded_reason")
-    used = info_dict.get("exceeded_used")
-    limit = info_dict.get("exceeded_limit")
-    if used is None:
-        used = info_dict.get("used", 0)
-    if limit is None:
-        limit = info_dict.get("limit", 500)
-    details: dict[str, Any] = {"used": used, "limit": limit}
-    if reason:
-        details["reason"] = reason
     return {
         "success": False,
         "error": "AGENT_QUOTA_EXCEEDED",
         "code": "AGENT_QUOTA_EXCEEDED",
-        "message": "agent quota exceeded",
-        "details": details,
+        "message": "Free agent daily quota exceeded",
     }, info_dict
 
 

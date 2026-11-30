@@ -428,6 +428,10 @@ async def test_free_host_probe_quota_exhaustion_rejects_before_upstream(setup_pr
         response = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
     assert response.status_code == 429
     assert response.headers["X-Error-Code"] == "agent_quota_exceeded"
+    assert response.json()["detail"] == {
+        "code": "agent_quota_exceeded",
+        "message": "Free agent daily quota exceeded",
+    }
     assert not seen
 
 
@@ -470,4 +474,8 @@ async def test_free_host_probe_records_billable_tokens_and_blocks_when_token_quo
         second = await client.post(f"/api/model-config/slots/{SLOT_ID}/test")
         assert second.status_code == 429
         assert second.headers["X-Error-Code"] == "agent_quota_exceeded"
+        assert second.json()["detail"] == {
+            "code": "agent_quota_exceeded",
+            "message": "Free agent daily quota exceeded",
+        }
         assert len(seen) == 1

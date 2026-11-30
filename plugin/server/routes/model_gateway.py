@@ -128,24 +128,11 @@ def make_free_quota_hook(plugin_id: str, usage_id: str):
             return
         from utils.config_manager import get_config_manager
 
-        ok, info = await get_config_manager().aconsume_free_daily_quota(
+        ok, _info = await get_config_manager().aconsume_free_daily_quota(
             source=f"plugin:{plugin_id}:{usage_id}", units=1,
         )
         if not ok:
-            reason = info.get("exceeded_reason") or "requests"
-            used = info.get("exceeded_used")
-            limit = info.get("exceeded_limit")
-            if used is None:
-                used = info.get("used", 0)
-            if limit is None:
-                limit = info.get("limit", 500)
-            if reason == "input_tokens":
-                message = f"Free agent daily input token quota exceeded ({used}/{limit})"
-            elif reason == "output_tokens":
-                message = f"Free agent daily output token quota exceeded ({used}/{limit})"
-            else:
-                message = f"Free agent daily quota exceeded ({used}/{limit})"
-            raise ModelGatewayError("agent_quota_exceeded", message, 429)
+            raise ModelGatewayError("agent_quota_exceeded", "Free agent daily quota exceeded", 429)
 
     return before_attempt
 
