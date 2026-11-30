@@ -163,8 +163,9 @@ def validate_familiar(name: str | None, workdir: str | None) -> Familiar | None:
     """Check a familiar project given as a name and its directory; both or neither.
 
     The name is the familiar space's own: only empty names, overlong ones and
-    control characters are refused. The directory must be absolute and must
-    not climb with ``..``; it need not exist (a project may be set up later).
+    control characters are refused. The directory must be absolute, below a
+    root, free of control characters and must not climb with ``..``; it need
+    not exist (a project may be set up later).
     """
     if name is None and workdir is None:
         return None
@@ -177,8 +178,17 @@ def validate_familiar(name: str | None, workdir: str | None) -> Familiar | None:
         or any(ord(char) < 0x20 for char in name)
     ):
         raise _familiar_error(f"Familiar project name {name!r} is not usable")
-    directory = Path(workdir) if isinstance(workdir, str) and workdir else None
-    if directory is None or not directory.is_absolute() or ".." in directory.parts:
+    directory = (
+        Path(workdir)
+        if isinstance(workdir, str) and workdir and not any(ord(char) < 0x20 for char in workdir)
+        else None
+    )
+    if (
+        directory is None
+        or not directory.is_absolute()
+        or ".." in directory.parts
+        or directory == directory.parent
+    ):
         raise _familiar_error(f"Familiar project directory {workdir!r} must be an absolute path")
     return name, directory
 
@@ -202,7 +212,7 @@ def familiar_binding(record: store.ProjectRecord) -> FamiliarBinding | None:
     try:
         source = record.source_dir.resolve()
         workdir = record.familiar_workdir.resolve()
-    except (OSError, RuntimeError):
+    except (OSError, RuntimeError, ValueError):
         return "invalid"
     if _is_same_or_child(record.source_dir, record.familiar_workdir) and _is_same_or_child(
         source, workdir

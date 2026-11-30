@@ -6,7 +6,7 @@ import asyncio
 from typing import Literal
 
 from fastapi import APIRouter, HTTPException, Response
-from pydantic import BaseModel, ConfigDict, Field, StrictBool
+from pydantic import BaseModel, ConfigDict, Field, StrictBool, model_validator
 
 from plugin.neko_plugin_cli.core.project import PLUGIN_ID_PATTERN
 from plugin.server.application import plugin_projects as service
@@ -80,8 +80,16 @@ class FamiliarProjectRequest(BaseModel):
     """Name and directory of the familiar project, both or neither; ``null`` clears it."""
 
     model_config = ConfigDict(extra="forbid")
-    familiar_project: str | None
+    # Both default to null so a one-sided body reaches the service (400); an
+    # empty body is refused here, it must not clear the setting by accident.
+    familiar_project: str | None = None
     familiar_workdir: str | None = None
+
+    @model_validator(mode="after")
+    def _not_empty(self) -> "FamiliarProjectRequest":
+        if not self.model_fields_set:
+            raise ValueError("familiar_project and familiar_workdir are required")
+        return self
 
 
 class ProjectMetadataRequest(BaseModel):

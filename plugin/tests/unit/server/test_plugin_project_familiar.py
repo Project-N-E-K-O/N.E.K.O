@@ -184,6 +184,7 @@ def test_update_of_an_unknown_project_is_not_found():
         {"familiar_project": "weather"},
         {"familiar_workdir": "/w"},
         {"familiar_project": "weather", "familiar_workdir": "relative/w"},
+        {"familiar_project": "weather", "familiar_workdir": "/abs/a\u0000b"},
         {"unknown": True},
     ],
 )
@@ -193,6 +194,28 @@ def test_malformed_settings_are_refused_not_dropped(tmp_path, extra):
     with pytest.raises(ServerDomainError) as caught:
         store.list_records()
     assert caught.value.code == "PROJECT_STORE_INVALID"
+
+
+def test_an_unresolvable_familiar_workdir_reads_as_an_invalid_binding(tmp_path):
+    record = store.ProjectRecord(
+        "p1", tmp_path, "t", familiar_project="w", familiar_workdir=Path("/abs/a\x00b")
+    )
+
+    assert service.familiar_binding(record) == "invalid"
+
+
+def test_the_plugin_dev_directory_is_below_the_data_root(monkeypatch, tmp_path):
+    import types
+
+    import utils.config_manager as config_manager
+
+    monkeypatch.setattr(
+        config_manager,
+        "get_config_manager",
+        lambda *_a, **_kw: types.SimpleNamespace(app_docs_dir=str(tmp_path)),
+    )
+
+    assert config_manager.get_plugin_dev_directory() == tmp_path / "plugin_dev"
 
 
 def test_null_familiar_project_reads_as_none(tmp_path):
@@ -366,6 +389,10 @@ async def test_register_takes_the_settings_and_an_explicit_state_wins(plugin_dev
         {"familiar_project": "weather", "familiar_workdir": "relative/weather"},
         {"familiar_project": "weather", "familiar_workdir": "/abs/../weather"},
         {"familiar_project": "weather", "familiar_workdir": ""},
+        {"familiar_project": "weather", "familiar_workdir": "/abs/a\u0000b"},
+        {"familiar_project": "weather", "familiar_workdir": "/abs/a\nb"},
+        {"familiar_project": "weather", "familiar_workdir": "/"},
+        {"familiar_workdir": "/abs/weather"},
     ],
 )
 async def test_an_unusable_familiar_project_is_refused(tmp_path, familiar):

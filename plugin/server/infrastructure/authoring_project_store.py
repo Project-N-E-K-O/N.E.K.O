@@ -72,8 +72,12 @@ def _parse(data: object) -> list[ProjectRecord]:
         ):
             raise ValueError("familiar_project must be a non-empty string or null")
         raw_workdir = item.get("familiar_workdir")
-        if raw_workdir is not None and not (isinstance(raw_workdir, str) and raw_workdir):
-            raise ValueError("familiar_workdir must be a non-empty string or null")
+        if raw_workdir is not None and not (
+            isinstance(raw_workdir, str)
+            and raw_workdir
+            and not any(ord(char) < 0x20 for char in raw_workdir)
+        ):
+            raise ValueError("familiar_workdir must be a non-empty path or null")
         familiar_workdir = Path(raw_workdir) if raw_workdir is not None else None
         if familiar_workdir is not None and not familiar_workdir.is_absolute():
             raise ValueError("familiar_workdir must be absolute")
