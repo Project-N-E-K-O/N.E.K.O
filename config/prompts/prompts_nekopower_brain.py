@@ -974,6 +974,38 @@ PERMISSION_ALSO_NEW_TRAILING_FILLERS = {
     'pt': ("muito obrigado", "muito obrigada", "por favor", "obrigado", "obrigada"),
 }
 
+# Japanese u-row hiragana preceding sentence-final prohibitive ``な``
+# (e.g. ``全部消すな``, ``するな``, ``触るな``) without false-matching nouns such
+# as ``ひらがな``, ``みんな``, or ``はな``.
+PERMISSION_JA_PROHIBITIVE_U_ROW = "うくぐすつぬぶむる"
+PERMISSION_JA_PROHIBITIVE_PARTICLE = "な"
+PERMISSION_JA_PROHIBITIVE_TAIL_EMPHASIS = "よ"
+
+# Japanese sentence-final hesitation suffix ``かな`` (e.g. ``全部消すかな``,
+# ``消したかな``, ``消そうかな``, ``いいかな``) and common nouns ending in
+# ``かな`` that must never be rejected as hesitation.
+PERMISSION_JA_HESITATION_SUFFIX = "かな"
+PERMISSION_JA_HESITATION_EXCEPTIONS = ("さかな", "おさかな", "かたかな")
+
+# Sentence-final negation/prohibition suffixes for SOV languages (Japanese and
+# Korean) where negation appears at the end of a clause rather than the start.
+PERMISSION_SOV_NEGATION_SUFFIXES = (
+    # Japanese
+    "ないでください", "ないでね", "ないでよ", "やめてください", "ないで", "やめて", "ません", "ない", "禁止",
+    # Korean
+    "지 마세요", "지 말아요", "지 말아", "지 말고", "지 마", "지마", "안 돼요", "안돼요", "안 돼", "안돼", "금지",
+)
+
+# Explicit Japanese/Korean reminder sentence-final suffixes ("don't forget ...")
+# whitelisted only when an explicit additive bridge introduces the clause.
+PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES = (
+    # Japanese
+    "忘れないでください", "忘れないでね", "忘れないでよ", "忘れないで", "忘れずに", "忘れないように",
+    "わすれないでください", "わすれないでね", "わすれないでよ", "わすれないで", "わすれずに", "わすれないように",
+    # Korean
+    "잊지 마세요", "잊지 말아요", "잊지 말고", "잊지 마", "잊지마",
+)
+
 # Trailing sentence-final modal particles (CJK) that do not turn a pure
 # approval word into a substantive instruction (e.g. "可以呀", "好的呢").
 PERMISSION_TRAILING_PARTICLES = "啊呀吧呢哦啦嘛哈呐哟哒嗎嘛吧呢呀啊哦啦呦吶"

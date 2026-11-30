@@ -2529,6 +2529,24 @@ async def test_non_permission_answer_carries_also_new():
             "also deny",
             True,
         ),
+        (
+            "yes, and also clear all reminders, unless they are work-related",
+            "yes, and also clear all reminders, unless they are work-related",
+            "clear all reminders",
+            True,
+        ),
+        (
+            "はい、ついでに全部消すな",
+            "はい、ついでに全部消すな",
+            "全部消すな",
+            True,
+        ),
+        (
+            "Use the label ‘café’s draft, check the weather, sample’",
+            "Use the label ‘café’s draft, check the weather, sample’",
+            "check the weather",
+            True,
+        ),
     ],
 )
 async def test_also_new_is_dropped_when_ungrounded_in_user_words(
@@ -2638,3 +2656,80 @@ async def test_non_permission_bare_yes_or_no_preserves_also_new_deferred_when_un
             1,
             False,
         )
+
+
+async def test_shared_option_disambiguation_ignores_option_labels_inside_also_new():
+    q_csv = {
+        "kind": "questions",
+        "id": "q1",
+        "questions": [{"id": "fmt", "question": "Export format?", "options": [{"label": "CSV"}, {"label": "JSON"}]}],
+    }
+    q_xml = {
+        "kind": "questions",
+        "id": "q2",
+        "questions": [{"id": "fmt", "question": "Config format?", "options": [{"label": "XML"}, {"label": "JSON"}]}],
+    }
+    w1 = _waiting("c1", "export table", q_csv)
+    w2 = _waiting("c2", "write config", q_xml)
+
+    # "CSV" only appears inside ``also_new`` ("check CSV documentation"), NOT in the answer ("JSON").
+    # Must stay shared=True -> ambiguous with by_buttons=True and also_new_deferred=True.
+    llm1 = _reading({"does": "answer", "items": [1], "named": True, "also_new": "check CSV documentation"})
+    triage1, calls1, unread1 = await LexicalDecisionModel(llm1).read_under_way(
+        request(
+            "JSON; also check CSV documentation",
+            user_text="JSON; also check CSV documentation",
+            active=[w1, w2],
+            task_agent_available=True,
+        )
+    )
+    assert triage1 is not None
+    assert (triage1.kind, triage1.by_buttons, triage1.also_new, triage1.also_new_deferred, calls1, unread1) == (
+        "ambiguous",
+        True,
+        "",
+        True,
+        1,
+        False,
+    )
+
+    # Even if dispatch_text paraphrases also_new while user_text matches, rewritten dispatch_text
+    # must not leak the "CSV" option label into shared-option disambiguation.
+    llm2 = _reading({"does": "answer", "items": [1], "named": True, "also_new": "check CSV documentation"})
+    triage2, calls2, unread2 = await LexicalDecisionModel(llm2).read_under_way(
+        request(
+            "JSON and check CSV docs",
+            user_text="JSON; also check CSV documentation",
+            active=[w1, w2],
+            task_agent_available=True,
+        )
+    )
+    assert triage2 is not None
+    assert (triage2.kind, triage2.by_buttons, triage2.also_new, triage2.also_new_deferred, calls2, unread2) == (
+        "ambiguous",
+        True,
+        "",
+        True,
+        1,
+        False,
+    )
+
+    # Genuine unique option answer ("CSV") with unrelated also_new still disambiguates cleanly to c1.
+    llm3 = _reading({"does": "answer", "items": [1], "named": True, "also_new": "check weather"})
+    triage3, calls3, unread3 = await LexicalDecisionModel(llm3).read_under_way(
+        request(
+            "CSV; also check weather",
+            user_text="CSV; also check weather",
+            active=[w1, w2],
+            task_agent_available=True,
+        )
+    )
+    assert triage3 is not None
+    assert (triage3.kind, triage3.targets, triage3.also_new, triage3.also_new_deferred, calls3, unread3) == (
+        "answer",
+        ["c1"],
+        "check weather",
+        False,
+        1,
+        False,
+    )

@@ -305,19 +305,32 @@ def _short_ids(commissions: Sequence[Commission], *, min_len: int = _MIN_SHORT_I
     return result
 
 
-def whole_lines_within(lines: list[str], max_tokens: int, more: str) -> list[str]:
+def whole_lines_within(
+    lines: list[str],
+    max_tokens: int,
+    more: str,
+    *,
+    extra_omitted: int = 0,
+) -> list[str]:
     """Return the lines that fit in ``max_tokens`` whole, then a line saying how many are not listed.
 
     ``more`` is that last line, with ``{count}`` for the number of commission
-    lines (those that begin with ``- ``) left out. No line is cut short: half
+    lines (those that begin with ``- ``) left out plus ``extra_omitted`` items
+    already omitted before calling this helper. No line is cut short: half
     a line could be a question without the answers on offer. Lines that all
-    fit come back as they are.
+    fit come back as they are (with ``more`` appended when ``extra_omitted > 0``).
     """
     from utils.tokenize import count_tokens
 
-    if count_tokens("\n".join(lines)) <= max_tokens:
-        return lines
-    room = max_tokens - count_tokens(more.format(count=len(lines))) - 1
+    extra = max(0, int(extra_omitted))
+    if extra == 0:
+        if count_tokens("\n".join(lines)) <= max_tokens:
+            return lines
+    else:
+        with_extra = [*lines, more.format(count=extra)]
+        if count_tokens("\n".join(with_extra)) <= max_tokens:
+            return with_extra
+    room = max_tokens - count_tokens(more.format(count=len(lines) + extra)) - 1
     kept: list[str] = []
     used = 0
     for line in lines:
@@ -330,7 +343,7 @@ def whole_lines_within(lines: list[str], max_tokens: int, more: str) -> list[str
     while kept and not kept[-1].startswith("- "):
         # A heading whose lines were all left out says nothing.
         kept.pop()
-    return [*kept, more.format(count=left_out)]
+    return [*kept, more.format(count=left_out + extra)]
 
 
 def render_receipt(receipt: Receipt, lang: str) -> str:
@@ -2060,9 +2073,12 @@ class TaskBrain:
             for item in shown:
                 row = f"- [{shorts[item.id]}] {item.title} ({status_word(item.status, lang)})"
                 lines.append(truncate_to_tokens(row, QUERY_ROW_MAX_TOKENS))
-            if len(matches) > len(shown):
-                lines.append(words["more"].format(count=len(matches) - len(shown)))
-            fitted = whole_lines_within(lines, QUERY_RESULT_MAX_TOKENS, words["more"])
+            fitted = whole_lines_within(
+                lines,
+                QUERY_RESULT_MAX_TOKENS,
+                words["more"],
+                extra_omitted=len(matches) - len(shown),
+            )
             return QueryAnswer(
                 text=truncate_to_tokens("\n".join(fitted), QUERY_RESULT_MAX_TOKENS),
                 commissions=shown,

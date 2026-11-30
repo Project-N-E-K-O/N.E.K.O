@@ -24,6 +24,7 @@ import asyncio
 import logging
 import re
 import threading
+import unicodedata
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
 from typing import TYPE_CHECKING, Any, Protocol
@@ -1363,6 +1364,15 @@ def _find_word_bounded_spans(
     return spans
 
 
+def _is_apostrophe_letter(ch: str) -> bool:
+    """Return whether ``ch`` is a Latin or Cyrillic letter that can flank an inline apostrophe."""
+    if not ch.isalpha():
+        return False
+    if ch.isascii():
+        return True
+    return unicodedata.name(ch, "").startswith(("LATIN ", "CYRILLIC "))
+
+
 def _enclosure_depths(text: str) -> list[int]:
     """Return enclosure nesting depth before each character index (len ``len(text) + 1``).
 
@@ -1436,10 +1446,8 @@ def _enclosure_depths(text: str) -> list[int]:
                 ch == "’"
                 and idx > 0
                 and idx + 1 < length
-                and text[idx - 1].isascii()
-                and text[idx - 1].isalpha()
-                and text[idx + 1].isascii()
-                and text[idx + 1].isalpha()
+                and _is_apostrophe_letter(text[idx - 1])
+                and _is_apostrophe_letter(text[idx + 1])
             ):
                 # Contraction or possessive apostrophe inside curly single quotes, not a closing quote.
                 idx += 1
@@ -1928,6 +1936,51 @@ def _has_retraction_prefix(clause: str) -> bool:
     return False
 
 
+def _has_sov_negation_or_hesitation_suffix(clause: str) -> bool:
+    """Return whether an SOV clause ends with a Japanese/Korean prohibitive, negative, or hesitation suffix."""
+    from config.prompts.prompts_nekopower_brain import (
+        PERMISSION_JA_HESITATION_EXCEPTIONS,
+        PERMISSION_JA_HESITATION_SUFFIX,
+        PERMISSION_JA_PROHIBITIVE_PARTICLE,
+        PERMISSION_JA_PROHIBITIVE_TAIL_EMPHASIS,
+        PERMISSION_JA_PROHIBITIVE_U_ROW,
+        PERMISSION_SOV_NEGATION_SUFFIXES,
+    )
+
+    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return False
+    prohibitive_stem = cleaned
+    if (
+        len(prohibitive_stem) >= 3
+        and prohibitive_stem.endswith(PERMISSION_JA_PROHIBITIVE_PARTICLE + PERMISSION_JA_PROHIBITIVE_TAIL_EMPHASIS)
+    ):
+        prohibitive_stem = prohibitive_stem[: -len(PERMISSION_JA_PROHIBITIVE_TAIL_EMPHASIS)]
+    if (
+        len(prohibitive_stem) >= 2
+        and prohibitive_stem.endswith(PERMISSION_JA_PROHIBITIVE_PARTICLE)
+        and prohibitive_stem[-2] in PERMISSION_JA_PROHIBITIVE_U_ROW
+    ):
+        return True
+    if (
+        cleaned.endswith(PERMISSION_JA_HESITATION_SUFFIX)
+        and len(cleaned) > len(PERMISSION_JA_HESITATION_SUFFIX)
+        and not any(cleaned.endswith(exc) for exc in PERMISSION_JA_HESITATION_EXCEPTIONS)
+    ):
+        return True
+    return any(cleaned.endswith(suffix) for suffix in PERMISSION_SOV_NEGATION_SUFFIXES)
+
+
+def _is_sov_reminder_allow_suffix(clause: str) -> bool:
+    """Return whether ``clause`` ends with an explicit Japanese/Korean reminder suffix (don't forget)."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES
+
+    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return False
+    return any(cleaned.endswith(suffix) for suffix in PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES)
+
+
 def _permission_trailing_fillers() -> tuple[str, ...]:
     """Return casefolded trailing polite/modal fillers sorted longest-first."""
     from config.prompts.prompts_nekopower_brain import PERMISSION_ALSO_NEW_TRAILING_FILLERS
@@ -2046,35 +2099,17 @@ def _validate_also_new_span(
     if not _is_valid_also_new_right_boundary(after, preceded_by_space=after_preceded_by_space):
         return None
 
-    # Reject candidates retracted, denied, or narrowed by any following top-level
-    # clause (including clauses separated by inline bridges such as "and by the
-    # way"), e.g. "clear all reminders, if possible, no wait, only reminder 123",
-    # "clear all reminders, also never mind", "clear all reminders, also don't
-    # delete work ones".
+    # Structural whitelist invariant: when text follows the candidate span,
+    # only bare affirmative approval/scope words (e.g. "Use CSV; also check
+    # the weather, yes" or "also check the weather, yes") are allowed. Any
+    # substantive trailing clause (e.g. "unless they are work-related",
+    # "provided ...", "if ...", "only ...", "no", "never mind") rejects the
+    # truncated candidate so trailing conditions/exceptions are never silently
+    # dropped.
     if after:
         after_body = _trim_splice_left(tail_after)
-        for after_s, after_e in _expanded_top_level_clauses(after_body) if after_body else ():
-            next_clause = after_body[after_s:after_e]
-            if not _strip_denial_words(next_clause) or _has_retraction_prefix(next_clause):
-                return None
-            pre_stripped = _strip_non_additive_and_approval_prefixes(next_clause)
-            if pre_stripped:
-                next_unbridged, _next_bridged, next_has_additive = _strip_bridge_prefix_detailed(pre_stripped)
-                if not next_unbridged:
-                    if _has_negation_or_limit_prefix(pre_stripped):
-                        return None
-                    continue
-                if not _strip_denial_words(next_unbridged):
-                    return None
-                next_check = _strip_non_additive_and_approval_prefixes(next_unbridged)
-                if next_check:
-                    if not _strip_denial_words(next_check) or _has_retraction_prefix(next_check):
-                        return None
-                    if _has_negation_or_limit_prefix(next_check):
-                        if not (next_has_additive and _is_reminder_allow_prefix(next_check)):
-                            return None
-                elif _has_negation_or_limit_prefix(pre_stripped):
-                    return None
+        if after_body and _strip_permission_clauses_verbatim(after_body, denied=False):
+            return None
 
     # Left boundary: start of sentence, clause separator (including newline), leading bare approval,
     # or an explicit transition bridge (with embedded additive bridge allowed inline).
@@ -2164,6 +2199,9 @@ def _validate_also_new_span(
             return None
         if _has_negation_or_limit_prefix(check_part):
             if not (clause_has_additive and _is_reminder_allow_prefix(check_part)):
+                return None
+        if _has_sov_negation_or_hesitation_suffix(check_part):
+            if not (clause_has_additive and _is_sov_reminder_allow_suffix(check_part)):
                 return None
 
     return stripped_any_bridge, has_additive_bridge
@@ -2402,6 +2440,9 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
             continue
         if _has_negation_or_limit_prefix(check_body):
             if not (had_additive and _is_reminder_allow_prefix(check_body)):
+                continue
+        if _has_sov_negation_or_hesitation_suffix(check_body):
+            if not (had_additive and _is_sov_reminder_allow_suffix(check_body)):
                 continue
         visible = _strip_enclosed_text(unbridged)
         analyzed.append((s, e, similarity(visible, also_clean), had_additive))

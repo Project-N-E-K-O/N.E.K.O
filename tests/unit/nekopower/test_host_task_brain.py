@@ -3175,7 +3175,8 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     assert is_also_new_grounded("export columns name", "Use CSV; also export columns name,email") is False
     assert is_also_new_grounded("export columns name,email", "Use CSV; also export columns name,email") is True
     assert is_also_new_grounded("check the weather", "Use CSV; also check the weather, yes") is True
-    assert is_also_new_grounded("check the weather", "check the weather;Use CSV") is True
+    assert is_also_new_grounded("check the weather", "Use CSV;check the weather") is True
+    assert is_also_new_grounded("check the weather", "check the weather;Use CSV") is False
     # Any top-level clause inside also_new that is a bare approval or denial rejects the span.
     assert is_also_new_grounded("check the weather; yes", "Use CSV; also check the weather; yes") is False
     assert is_also_new_grounded("check the weather, no", "Use CSV; also check the weather, no") is False
@@ -3367,6 +3368,7 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         == 'answer is {"x": 1, "y": 2}'
     )
     assert strip_also_new_clause("Check the weather. Answer is -1", "check the weather") == "Answer is -1"
+    assert strip_also_new_clause("check the weather;Use CSV", "check the weather") == "Use CSV"
     assert strip_also_new_clause("Check the weather, .env", "check the weather") == ".env"
     # Separator dashes at splice edges are cleaned while single '-', attached '--', and CLI flags stay verbatim.
     assert strip_also_new_clause("Use CSV — and also check the weather", "check the weather") == "Use CSV"
@@ -4415,6 +4417,25 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
         ("全部消して", "はい、ついでに全部消して、やっぱりやめて"),
         ("全部消す", "はい、ついでに全部消すな"),
         ("全部消す", "はい、ついでに全部消すかな"),
+        ("全部消すな", "はい、ついでに全部消すな"),
+        ("全部消すなよ", "はい、ついでに全部消すなよ"),
+        ("するな", "はい、ついでにするな"),
+        ("触るな", "はい、ついでに触るな"),
+        ("全部消すかな", "はい、ついでに全部消すかな"),
+        ("消したかな", "はい、ついでに消したかな"),
+        ("消そうかな", "はい、ついでに消そうかな"),
+        ("いいかな", "はい、ついでにいいかな"),
+        ("バックアップは消さないで", "はい、ついでにバックアップは消さないで"),
+        ("バックアップは消さないでください", "はい、ついでにバックアップは消さないでください"),
+        ("削除しません", "はい、ついでに削除しません"),
+        ("削除禁止", "はい、ついでに削除禁止"),
+        ("백업은 지우지 마", "응, 겸사겸사 백업은 지우지 마"),
+        ("백업은 지우지마", "응, 겸사겸사 백업은 지우지마"),
+        ("백업은 지우지 마세요", "응, 겸사겸사 백업은 지우지 마세요"),
+        ("삭제하면 안 돼", "응, 겸사겸사 삭제하면 안 돼"),
+        ("clear all reminders", "yes, and also clear all reminders, unless they are work-related"),
+        ("clear all reminders", "yes, and also clear all reminders, provided they are older than a week"),
+        ("clear all reminders", "also clear all reminders, unless they are work-related, yes"),
         ("다 지워", "응, 겸사겸사 다 지워, 아니 잠깐"),
         ("удали всё", "да, заодно удали всё, постой, нет"),
         ("borra todo", "sí, además borra todo, mejor no"),
@@ -4423,14 +4444,46 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     for candidate, source in retracted_cases:
         assert is_also_new_grounded(candidate, source) is False, (candidate, source)
 
-    # Legitimate following affirmative tasks, reminders with additive bridge, or approval remain grounded.
-    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather; export log") is True
-    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather, yes") is True
-    assert is_also_new_grounded("check the weather", "also check the weather, yes") is True
+    # Structural whitelist: trailing substantive clauses reject truncated candidates, while
+    # retaining the full clause or having only bare affirmative approval after ``also_new`` passes.
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather; export log") is False
     assert (
         is_also_new_grounded("check email", "yes, and also check email, also don't forget to check the weather")
+        is False
+    )
+    assert (
+        is_also_new_grounded(
+            "clear all reminders, unless they are work-related",
+            "yes, and also clear all reminders, unless they are work-related",
+        )
         is True
     )
+    assert (
+        is_also_new_grounded(
+            "check email, also don't forget to check the weather",
+            "yes, and also check email, also don't forget to check the weather",
+        )
+        is True
+    )
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather, yes") is True
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather; yes") is True
+    assert is_also_new_grounded("check the weather", "also check the weather, yes") is True
+
+    # Affirmative SOV phrases, nouns ending in な/かな, and additive-bridged SOV reminders pass without false positives.
+    for valid_candidate, valid_source in [
+        ("全部消して", "はい、ついでに全部消して"),
+        ("ひらがな", "はい、ついでにひらがな"),
+        ("さかな", "はい、ついでにさかな"),
+        ("かたかな", "はい、ついでにかたかな"),
+        ("みんな", "はい、ついでにみんな"),
+        ("はな", "はい、ついでにはな"),
+        ("날씨 확인해 줘", "응, 겸사겸사 날씨 확인해 줘"),
+        ("天気を確認するのを忘れないで", "はい、ついでに天気を確認するのを忘れないで"),
+        ("날씨 확인하는 거 잊지 마", "응, 겸사겸사 날씨 확인하는 거 잊지 마"),
+    ]:
+        assert is_also_new_grounded(valid_candidate, valid_source) is True, (valid_candidate, valid_source)
+    # Without an explicit additive bridge, SOV reminder suffixes remain rejected.
+    assert is_also_new_grounded("天気を確認するのを忘れないで", "はい、天気を確認するのを忘れないで") is False
 
     # B2: Multi-clause ``also_new`` must check every top-level clause (including dash-separated) for negation/limit starters.
     assert (
@@ -4577,6 +4630,9 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     assert is_also_new_grounded("check the weather", nested_quotes) is False
     assert is_also_new_grounded("查一下天气", "把标签设为‘草稿，查一下天气，样例’") is False
     assert is_also_new_grounded("check the weather", "yes, keep the label ‘don’t delete, check the weather’") is False
+    assert is_also_new_grounded("check the weather", "Use the label ‘café’s draft, check the weather, sample’") is False
+    assert is_also_new_grounded("check café’s menu", "yes, and also check café’s menu") is True
+    assert is_also_new_grounded("날씨 확인", "‘초안’의, 겸사겸사 날씨 확인") is True
     assert is_also_new_grounded("don’t delete backups", "only the tmp dir, don’t delete backups") is False
     assert is_also_new_grounded("check tomorrow's weather", "yes, and also check tomorrow’s weather") is True
     assert (
@@ -4897,3 +4953,45 @@ async def test_also_new_direct_dispatch_deduplicates_against_live_active_commiss
     )
     assert receipt2.kind == "duplicate"
     assert receipt2.commission_id == receipt1.commission_id
+
+
+async def test_query_by_id_ambiguous_more_count_combines_pre_and_budget_omissions(
+    server, hosts, tmp_path, monkeypatch
+):
+    from config import nekopower_settings as settings
+    from nekopower.host.task_brain import whole_lines_within
+
+    # Direct unit test of whole_lines_within with extra_omitted: fits all vs budget-truncated.
+    sample_lines = ["Header line", "- item 1 long description", "- item 2 long description", "- item 3 long description"]
+    fit_all = whole_lines_within(sample_lines, 200, "...and {count} more.", extra_omitted=2)
+    assert fit_all == [*sample_lines, "...and 2 more."]
+    truncated = whole_lines_within(sample_lines, 22, "...and {count} more.", extra_omitted=2)
+    shown_items = sum(1 for line in truncated if line.startswith("- "))
+    assert shown_items < 3
+    assert truncated[0] == "Header line"
+    assert truncated[-1] == f"...and {(3 - shown_items) + 2} more."
+
+    # End-to-end _query_by_id: 9 matching commissions (> QUERY_LEDGER_ROWS=8 => 1 pre-omitted)
+    # under a tight QUERY_RESULT_MAX_TOKENS budget that drops additional rows must preserve the
+    # ambiguity header and report the combined omitted count (pre-omitted + budget-dropped).
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+    for idx in range(9):
+        await host.ledger.create(
+            id=f"abc123{idx:02d}zzzz",
+            lanlan_name="Lan",
+            title=f"Ambiguous background task number {idx} with extra descriptive details",
+            dispatch_text=f"Run task {idx}",
+            source="dispatch",
+            lang="en",
+        )
+    monkeypatch.setattr(settings, "QUERY_LEDGER_ROWS", 8)
+    monkeypatch.setattr(settings, "QUERY_RESULT_MAX_TOKENS", 95)
+
+    answer = await host.brain.query("", lanlan_name="Lan", lang="en", commission_id="abc123")
+    lines = [line for line in answer.text.splitlines() if line.strip()]
+    shown_rows = [line for line in lines if line.startswith("- ")]
+    assert 1 <= len(shown_rows) < 8
+    assert "abc123" in lines[0]
+    expected_omitted = 9 - len(shown_rows)
+    assert lines[-1].endswith(f"{expected_omitted} more.") or f"{expected_omitted}" in lines[-1]
+    assert len(answer.text.splitlines()) == len(shown_rows) + 2

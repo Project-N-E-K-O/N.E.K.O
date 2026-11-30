@@ -1469,7 +1469,29 @@ class LexicalDecisionModel:
                 for other_id, other in all_waiting.items():
                     if other_id != target.id:
                         elsewhere |= _offered(other.question() or {})
-                spoken = f"{request.user_text} {request.dispatch_text}".casefold()
+                if also_new:
+                    from nekopower.host.task_agents.types import strip_also_new_clause_with_match
+
+                    user_stripped, user_matched = (
+                        strip_also_new_clause_with_match(request.user_text, also_new)
+                        if request.user_text.strip()
+                        else ("", False)
+                    )
+                    dispatch_stripped, dispatch_matched = (
+                        strip_also_new_clause_with_match(request.dispatch_text, also_new)
+                        if request.dispatch_text.strip()
+                        else ("", False)
+                    )
+                    if user_matched:
+                        spoken = (
+                            f"{user_stripped} {dispatch_stripped}" if dispatch_matched else user_stripped
+                        ).casefold()
+                    elif dispatch_matched:
+                        spoken = dispatch_stripped.casefold()
+                    else:
+                        spoken = f"{request.user_text} {request.dispatch_text}".casefold()
+                else:
+                    spoken = f"{request.user_text} {request.dispatch_text}".casefold()
                 mentioned = {label for label in offered if _said(label, spoken)}
                 # (Requests for approval all offer the same answers: which of
                 # them, the rule for several of those below asks.)
