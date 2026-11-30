@@ -59,7 +59,8 @@ The guard is a deterministic write-side backstop, not a claim-type classifier. I
 | Explicit hypothetical, roleplay, invitation, or third-person roleplay frame (for example `如果我是猫`, `假装是骑士去保护公主`, `Let's pretend to be a cat.`, `He roleplays as a cat.`) | Drop |
 | Complete assertion about a work or activity (for example `假装是哥哥最喜欢的歌`, `Roleplay as a cat is fun.`) | Persist |
 | Title-shaped work preference (for example `假如爱有天意是用户最喜欢的电影`) | Persist |
-| Conditional about a third party or a real care instruction (for example `如果小明感到焦虑，提醒他深呼吸`) | Persist |
+| Conditional about a third party's real habit or a care instruction (for example `如果小明感到焦虑，提醒他深呼吸`) | Persist |
+| Hypothetical role about an unspecified third party (for example `如果一个人是猫`) | Drop |
 | Plain self-label or wish without an explicit frame (for example `I am a cat.`, `I wish I were a cat.`) | Outside this guard's scope |
 
 English, Chinese, and other-locale frames are covered by separate patterns; the table is a policy summary, not an exhaustive grammar. The acceptance tests live in `tests/unit/test_fact_hypothesis_guard.py`, and the compact table-driven contract is `tests/unit/test_fact_guard_policy_contract.py`. The guard has no dependency on extraction-side `claim_type` or import provenance.
