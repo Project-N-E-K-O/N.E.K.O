@@ -38,7 +38,7 @@ from config.prompts.prompts_nekopower import REPLY_LANGUAGE_SENTENCE
 from nekopower.host.conversation import ROLE_CHARACTER, ROLE_USER, RecentConversation, Turn, excerpt_lines
 from nekopower.host.reports import tokens_text
 from nekopower.host.task_agents import ForkRefused
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, more, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     fake_model,
@@ -235,7 +235,7 @@ async def test_a_session_is_copied_into_one_that_answers_from_what_the_other_kno
                     call("write", {"file_path": "notes.txt", "content": "x"}, "call-w"),
                     call("capability_call", {"name": "computer", "arguments": {"action": "type"}}, "call-c", index=1),
                     call("note_lesson", {"title": "photos", "body": "sorted by year"}, "call-n", index=2),
-                    call("schedule_wake", {"delay_seconds": 600, "note": "look again"}, "call-s", index=3),
+                    more("schedule_wake", {"delay_seconds": 600, "note": "look again"}, "call-s", index=3),
                     _used(1_200, 30),
                     finish("tool_calls"),
                 ],
@@ -290,8 +290,10 @@ async def test_a_session_is_copied_into_one_that_answers_from_what_the_other_kno
     assert {"write", "capability_call", "capability_search"} <= set(_tool_names(scripts["where does the sorting stand"].overrides[0]))
     ended = {event.payload["tool_name"]: event.payload for event in await _events(host, asked.id, "tool_end")}
     # (Nor does it set itself a wake, which would keep its commission under way.)
-    for withheld in ("write", "capability_call", "note_lesson", "schedule_wake"):
+    for withheld in ("write", "capability_call", "note_lesson"):
         assert ended[withheld]["is_error"] and f"{withheld} is not available right now" in ended[withheld]["text"]
+    # (Reached through more_tools, and not to be had there either: the same is said of it.)
+    assert ended["more_tools"]["is_error"] and "schedule_wake is not available right now" in ended["more_tools"]["text"]
     assert not (Path(copy.workdir) / "notes.txt").exists()
     # Nor does the gateway carry anything out for it, whatever a session is opened with.
     assert issued == [(first.id, False), (asked.id, True)]

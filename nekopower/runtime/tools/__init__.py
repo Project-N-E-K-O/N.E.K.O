@@ -20,9 +20,13 @@ package. ``build_tools`` returns exactly the tools a session offers its model:
 
 * always: ``read``, ``write``, ``edit``, ``glob``, ``grep``, the command tool
   (``pwsh`` on Windows, ``bash`` elsewhere), the three job tools,
-  ``web_fetch``, ``todo_write`` and the three goal tools;
+  ``web_fetch`` and ``todo_write``;
 * ``read_image`` when the model accepts images;
 * the host-backed tools whose callback the host injected.
+
+The three goal tools are built here and not offered by name: a top-level
+session reaches them through ``more_tools`` (the group ``goal``), which is
+there whenever a session has any group at all.
 """
 
 from __future__ import annotations
@@ -34,9 +38,7 @@ from nekopower.runtime.loop.tools import AgentTool
 from nekopower.runtime.tools.base import ToolContext
 
 # Tools the loop may run side by side when the model asks for several at once.
-PARALLEL_TOOLS: frozenset[str] = frozenset(
-    {"read", "glob", "grep", "read_image", "web_fetch", "web_search", "list_sessions", "read_session"}
-)
+PARALLEL_TOOLS: frozenset[str] = frozenset({"read", "glob", "grep", "read_image", "web_fetch", "web_search"})
 
 
 def tool_schemas() -> dict[str, dict[str, Any]]:
@@ -61,6 +63,9 @@ def build_tools(ctx: ToolContext, *, disabled: Iterable[str] = ()) -> list[Agent
     from nekopower.runtime.tools.web import build_web_tools
 
     schemas = tool_schemas()
+    hidden = set(disabled)
+    # A goal is a top-level session's: a task agent another one started can set none.
+    local = {"goal": build_goal_tools(ctx)} if ctx.top_level else {}
     tools: list[AgentTool] = [
         *build_fs_tools(ctx, schemas),
         *build_search_tools(ctx, schemas),
@@ -71,10 +76,8 @@ def build_tools(ctx: ToolContext, *, disabled: Iterable[str] = ()) -> list[Agent
         *build_plan_tools(ctx, schemas),
         *build_web_tools(ctx, schemas),
         *build_todo_tool(ctx, schemas),
-        *build_goal_tools(ctx, schemas),
-        *build_host_tools(ctx, schemas),
+        *build_host_tools(ctx, schemas, local=local, disabled=hidden),
     ]
-    hidden = set(disabled)
     offered = [tool for tool in tools if tool.name not in hidden]
     for tool in offered:
         expected = "parallel" if tool.name in PARALLEL_TOOLS else "sequential"

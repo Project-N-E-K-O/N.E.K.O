@@ -190,6 +190,8 @@ class DelegationMixin:
         ``payload`` is ``{"tool", "arguments"}``. ``hand`` hands the
         commission the caller is at over to a member of its project
         (``_cb_hand_over``, which a leader reaches by its own tool).
+        ``open`` opens a new member for a piece of work of its own
+        (``_staff_open``), which the user allows as any new member.
         The others change who works there: ``merge``, ``retire``,
         ``duty``, ``leader`` and, for a session of no project,
         ``project``. Each of those is put to the user first, every
@@ -225,6 +227,7 @@ class DelegationMixin:
         ):
             raise RuntimeError(texts.STAFF_NOT_FOR_THIS)
         carry_out = {
+            "open": self._staff_open,
             "merge": self._staff_merge,
             "retire": self._staff_retire,
             "duty": self._staff_duty,
@@ -234,6 +237,149 @@ class DelegationMixin:
         if carry_out is None:
             raise RuntimeError(f"no tool {tool!r} in the group staff")
         return await carry_out(commission, caller, arguments, ahead)
+
+    async def _staff_open(
+        self, commission: Commission, caller: Session, arguments: dict[str, Any], ahead: bool
+    ) -> dict[str, Any]:
+        """Open a new member of the caller's project for a piece of work of its own, the caller going on with its commission.
+
+        What the lasting layer has for "start another session on this,
+        and tell me when it is done". The caller keeps its commission
+        (``hand`` gives it away; a task agent started with ``subagent``
+        is gone when it hands back, where this one stays and takes
+        later work in its area). Put together from what is there:
+
+        * the member is made as one a commission is handed to is
+          (``_hand_over``): of the preset named, a worker when none is;
+          the user's to allow (``OPEN_SESSION``, asked first as shipped);
+          no more than a project may have; where it changes files, with
+          a place of its own to do so beside the others where one can be
+          made (``seat_of_new_member``), and else one at a time. One
+          at a time with a caller that changes files in the project's
+          directory itself (by its seat, or having had to do without a
+          worktree), it starts once the caller's turn is over: a
+          commission whose run ended to wait holds no place there. The
+          caller is told so;
+        * its work is the brief, written to it as a note
+          (``_cb_session_send``): a commission of its own is filed for
+          it, which it reports on as on any, and the note is framed as
+          no word of the user's and counted as every note is;
+        * the caller is woken once when that work is over
+          (``notify_when_done``), with what came of it.
+
+        What would refuse the note is looked at before the user is
+        asked, as far as it can be told then. ``ahead`` of the call
+        (``_rule_on_host_tool``) the user is asked and nothing is made.
+        """
+        from config import nekopower_settings as settings
+        from config.prompts import prompts_nekopower_brain as texts
+        from nekopower.host.templates import TemplateError, model_name
+        from utils.tokenize import acount_tokens
+
+        project = self._in_project(caller)
+        leads = caller.kind == "project"
+        brief = str(arguments.get("brief") or "").strip()
+        if not brief:
+            raise RuntimeError(texts.STAFF_OPEN_NO_BRIEF)
+        tokens = await acount_tokens(brief)
+        if tokens > settings.SESSION_MESSAGE_MAX_TOKENS:
+            raise RuntimeError(texts.STAFF_OPEN_TOO_LONG.format(tokens=tokens, limit=settings.SESSION_MESSAGE_MAX_TOKENS))
+        if int(commission.chain_depth or 0) + 1 > settings.SESSION_MESSAGE_MAX_DEPTH:
+            raise RuntimeError(texts.STAFF_OPEN_TOO_DEEP)
+        duty = " ".join(str(arguments.get("description") or "").split()) or commission.title
+        preset = await self._preset_wanted(commission, arguments.get("preset")) or "worker"
+        try:
+            template = await asyncio.to_thread(self.templates.resolve, preset, project)
+            if leads:
+                # A member a leader makes is the leader's, as one it hands a commission to.
+                template = template.under(await self._template_of(caller))
+        except TemplateError as exc:
+            raise RuntimeError(f"the preset {preset!r} cannot be used: {exc}") from exc
+
+        async def room() -> None:
+            members = await self._ledger.members(caller.lanlan_name, project)
+            taking = [member for member in members if await self._ledger.session_alive(member)]
+            if len(taking) >= settings.PROJECT_MEMBERS_MAX:
+                raise RuntimeError(
+                    texts.HAND_OVER_TOO_MANY_MEMBERS.format(
+                        most=settings.PROJECT_MEMBERS_MAX, names=", ".join(member.name for member in taking)
+                    )
+                )
+
+        await room()
+        seat = await self.seat_of_new_member(project) if template.changes_files else ""
+        # Whether it is to change files where the caller does, and so after the caller's turn.
+        # A caller that works in a worktree of its own is in nobody's way. One that changes
+        # files in the project's directory is (its seat, or it had to do without a worktree for
+        # this commission: told as where it is noted as one that writes there,
+        # ``_works_in_tree``): with a worktree of its own the new member works beside it;
+        # without one (it is to be the directory's own, or none would be made) it works there
+        # as well, one at a time. That is no reason not to open it: the caller ends its turn to
+        # wait, its commission rests and holds no place, and the member starts. It is told.
+        after_the_caller = (
+            template.changes_files
+            and not leads
+            and await self._changes_files_at_work(caller, commission.id)
+            and not await self._works_in_tree(caller)
+            and not (seat == "tree" and await self.tree_possible(project, await self._project_workdir(caller)))
+        )
+        detail = {"tool": "open", "title": f"{duty} <- {commission.title}", "preset": preset, "by": caller.name}
+        decision = await self._may_open(commission.id, detail, ahead=ahead)
+        if not decision.allow:
+            raise RuntimeError(texts.STAFF_OPEN_NOT_ALLOWED.format(reason=decision.reason or "declined"))
+        if ahead:
+            return {}
+        # The user may have taken a while: looked at once more.
+        live = self._sessions.get(commission.id)
+        stands = await self._ledger.get(commission.id)
+        if live is None or live.closing or live.handing_over is not None or stands is None or stands.status != "working":
+            raise RuntimeError(texts.STAFF_NOT_AT_WORK)
+        workdir = caller.workdir if leads else await self._project_workdir(caller)
+        async with self.families.placing:
+            # Counted once more as it is made, as where a commission is handed to a new member.
+            await room()
+            target = await self._ledger.create_session(
+                name=await self._ledger.member_name(caller.lanlan_name, project, f"{project}/{model_name(preset)}"),
+                lanlan_name=caller.lanlan_name,
+                kind="line",
+                project=project,
+                workdir=workdir,
+                parent_id=caller.id if leads else None,
+                preset=preset,
+                duty=duty,
+                seat=seat,
+            )
+        await self.settle_model(target)
+        try:
+            await self._ledger.append_event(
+                commission.id,
+                "member_opened",
+                {"session": target.id, "name": target.name, "preset": preset, "changes_files": bool(template.changes_files)},
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - the note is for the record; the member is there all the same
+            logger.warning("noting that a member was opened for commission %s failed", commission.id, exc_info=True)
+        send = self._session_action("message_session", self._cb_session_send)
+        try:
+            await send(caller.id, {"to": target.id, "message": brief, "notify_when_done": True})
+        except asyncio.CancelledError:
+            raise
+        except Exception as exc:  # noqa: BLE001 - the member is there; its opener is told why it has no work
+            # As a call that failed: nothing was set going that the caller could wait for, and a
+            # turn that ends with nothing said after it came to nothing (``_only_waiting_remains``
+            # of the runtime looks past calls that failed).
+            raise RuntimeError(texts.STAFF_OPENED_NOT_BRIEFED.format(name=target.name, reason=exc)) from exc
+        said = texts.STAFF_OPENED.format(name=target.name, hours=round(settings.SESSION_NOTICE_WAIT_SECONDS / 3600))
+        return {"message": said + (texts.STAFF_OPENED_AFTER_YOUR_TURN if after_the_caller else "")}
+
+    async def _changes_files_at_work(self, caller: Session, commission_id: str) -> bool:
+        """Whether a session can change files in the run it is at: by the tools that run was opened with, whatever its preset says by now."""
+        live = self._sessions.get(commission_id)
+        opened = live.changes_files if live is not None and live.session_id == caller.id else None
+        if opened is not None:
+            return bool(opened)
+        return bool((await self._template_of(caller)).changes_files)
 
     def _in_project(self, caller: Session) -> str:
         """Return the project a session leads or is a member of; raises for one of none."""
@@ -1595,10 +1741,6 @@ class DelegationMixin:
         message = str(payload.get("message") or "")
         if not await self.tell(target.id, message, human=False):
             raise RuntimeError(f"agent {payload.get('agent')!r} is not running ({target.status})")
-        if agent_name == LEAD_NAME:
-            caller = self._sessions.get(caller_id)
-            if caller is not None:
-                caller.last_message_to_lead = (message.strip(), asyncio.get_running_loop().time())
         return None
 
     async def _cb_subagent_interrupt(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:

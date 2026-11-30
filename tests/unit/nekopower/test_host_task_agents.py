@@ -17,6 +17,7 @@
 from __future__ import annotations
 
 import asyncio
+import copy
 import json
 from pathlib import Path
 from types import SimpleNamespace
@@ -31,7 +32,7 @@ from config.prompts.prompts_nekopower_brain import (
     TASK_AGENT_FAILED_TEXTS,
     TASK_AGENT_FAILED_WHY,
 )
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, more, say
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     fake_model,
@@ -85,6 +86,35 @@ def _gate() -> tuple[asyncio.Event, Any]:
         await release.wait()
 
     return release, wait
+
+
+class Parent(ScriptedLLM):
+    """A scripted model of a session that starts task agents and waits for them as it is told to: by ending its turn.
+
+    No tool waits for a task agent. What one hands back is brought to the session that started it
+    by the host: before its next request where it is in a run, and as what starts its next run
+    where it is idle. So after its first ``before`` turns (those that start them) this model ends
+    its turn, with nothing reported, for as long as fewer than ``back`` of them have handed back,
+    and goes on with its script once they have: whichever way the results came, and however early.
+
+    The requests it answered by ending its turn are in ``waits`` and not among ``requests``: how
+    many there are depends on how early a result came, and what a test reads is the turns of the
+    script.
+    """
+
+    def __init__(self, turns: list[list[Any]] | None = None, *, before: int = 1, back: int = 1) -> None:
+        super().__init__(turns)
+        self.before, self.back = before, back
+        self.waits: list[list[dict[str, Any]]] = []
+
+    async def astream(self, messages: list[dict[str, Any]], **overrides: Any):  # noqa: ANN201
+        if len(self.requests) >= self.before and json.dumps(messages).count("[child task agent ") < self.back:
+            self.waits.append(copy.deepcopy(messages))
+            for step in (say("waiting"), finish("stop")):
+                yield step
+            return
+        async for step in super().astream(messages, **overrides):
+            yield step
 
 
 # ---------------------------------------------------------------------------
@@ -2410,7 +2440,7 @@ async def test_a_child_that_fails_for_the_host_tells_its_parent_the_reason_on_re
         [
             [call("subagent", {"description": "count the files", "prompt": "Count the files in the folder."}), finish("tool_calls")],
             # Held until the child has failed, so its result is in the next request.
-            [parent_wait, call("list_agents", {}, "c2"), finish("tool_calls")],
+            [parent_wait, more("list_agents", {}, "c2"), finish("tool_calls")],
             _report("ready", "the count failed"),
         ]
     )
@@ -2447,12 +2477,13 @@ async def test_a_child_that_fails_for_the_host_tells_its_parent_the_reason_on_re
 
 
 async def test_child_task_agent_runs_under_its_parent_and_reports_back_to_it(hosts, tmp_path):
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             [call("subagent", {"description": "count the files", "prompt": "Count the files in the folder."}), finish("tool_calls")],
-            [call("list_agents", {}, "c2"), call("wait_agent", {"timeout_ms": 600_000}, "c3", index=1), finish("tool_calls")],
+            [more("list_agents", {}, "c2"), finish("tool_calls")],
             _report("ready", "there are 3 files"),
-        ]
+        ],
+        before=2,
     )
     child = ScriptedLLM([[say("3 files"), finish()]])
     specs: list[Any] = []
@@ -2474,7 +2505,7 @@ async def test_child_task_agent_runs_under_its_parent_and_reports_back_to_it(hos
     # The child got its part as its work and may not start task agents itself.
     child_spec = next(spec for spec in specs if not spec.top_level)
     assert sorted(child_spec.disabled_tools) == [
-        "ask_session", "hand_over", "message_session", "more_tools", "schedule_wake", "start_team", "subagent",
+        "ask_session", "hand_over", "message_session", "schedule_wake", "staff", "start_team", "subagent",
     ]
     assert child.requests[0][-1]["content"].startswith("Your part: count the files\nCount the files in the folder.")
     assert "another task agent" in child.requests[0][0]["content"]
@@ -2517,10 +2548,9 @@ async def test_what_a_task_agent_hands_to_one_it_starts_reaches_it_whole(hosts, 
     handed = f"Count the files in the folder. {steps} Last of all, answer with the word DONE."
     # Longer than what the opening message of one of her commissions is held to.
     assert count_tokens(handed) > 2 * TASK_AGENT_BRIEF_MAX_TOKENS
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             [call("subagent", {"description": "count the files", "prompt": handed}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
             _report("ready", "counted"),
         ]
     )
@@ -2541,10 +2571,9 @@ async def test_what_a_task_agent_hands_to_one_it_starts_reaches_it_whole(hosts, 
 async def test_child_task_agent_works_inside_its_parents_folder(hosts, tmp_path, where):
     outside = tmp_path / "elsewhere"
     cwd = str(outside) if where == "outside" else "part"
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             [call("subagent", {"description": "count", "prompt": "Count the files.", "cwd": cwd}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
             _report("ready", "counted"),
         ]
     )
@@ -2634,7 +2663,8 @@ async def test_stopping_a_commission_stops_its_child_task_agents(hosts, tmp_path
     parent = ScriptedLLM(
         [
             [call("subagent", {"description": "part one", "prompt": "Do part one."}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
+            # It ends its turn: what the task agent hands back would start its next one.
+            [say("Part one has started."), finish()],
             _report("ready", "done"),
         ]
     )
@@ -2662,7 +2692,8 @@ async def test_a_task_agent_that_cannot_be_closed_does_not_keep_its_parent_open(
     parent = ScriptedLLM(
         [
             [call("subagent", {"description": "part one", "prompt": "Do part one."}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
+            # It ends its turn: what the task agent hands back would start its next one.
+            [say("Part one has started."), finish()],
             _report("ready", "done"),
         ]
     )
@@ -2997,11 +3028,10 @@ async def test_a_result_for_a_parent_back_at_work_while_it_was_looked_up_is_stee
 async def test_parent_does_not_wait_for_a_child_that_reported_blocked(hosts, tmp_path, monkeypatch, ledger):
     from nekopower.host.ledger import ACTIVE_STATUSES
 
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             [call("subagent", {"description": "open the vault", "prompt": "Open the vault."}), finish("tool_calls")],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
-            # It ends with plain words rather than a closing report.
+            # Told that the child is stuck, it ends with plain words rather than a closing report.
             [say("The vault stays shut; everything else is done."), finish()],
         ]
     )

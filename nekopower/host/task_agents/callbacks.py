@@ -704,11 +704,18 @@ class CallbacksMixin:
                     pass
         if payload.get("tool") == "more_tools" and session_id in self._sessions:
             # A change to who works on a project that it proposes (the group ``staff``): the
-            # user is asked now, and the call is answered by what they said.
+            # user is asked now, and the call is answered by what they said. Nothing else
+            # that is reached through ``more_tools`` waits for the user.
+            from nekopower.runtime.tools.host_tools import on_demand_tools
+
             commission = await self._ledger.get(session_id)
             arguments = payload.get("arguments")
             wanted = arguments if isinstance(arguments, dict) else {}
-            if commission is not None and commission.session_id and wanted.get("tool"):
+            if (
+                commission is not None
+                and commission.session_id
+                and on_demand_tools().get(str(wanted.get("tool") or "").strip()) == "staff"
+            ):
                 try:
                     await self._cb_staff(
                         commission.session_id,
@@ -1012,9 +1019,10 @@ class CallbacksMixin:
         # The report arrives as an event as well; that is where it is acted on.
         # What it says the session takes from now on (``duty``) is no part of
         # that event: it is for the session's card, and written here.
-        # (A leader that says its commission is done while its team is at
-        # work is refused, and no event comes: ``_team_still_at_work``.)
-        await self._team_still_at_work(session_id, payload)
+        # (A session that says its commission is done while task agents it
+        # started for it are at work is refused, and no event comes:
+        # ``_agents_still_at_work``.)
+        await self._agents_still_at_work(session_id, payload)
         duty = payload.get("duty")
         if not isinstance(duty, str) or not duty.strip():
             return None

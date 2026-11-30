@@ -88,11 +88,16 @@ _ASK_NOT_ASKED_REASON = "not asked after all"
 # Not those that ended otherwise: their sessions are theirs to keep.
 _STOPPABLE_CHILD_STATUSES = ACTIVE_STATUSES | {"cancelled"}
 # Tools a task agent that another task agent started is not offered: it
-# starts none itself, writes to its own team only (and asks other sessions
-# nothing), and hands its result back when its part is done instead of
-# waiting to be woken. The same holds for a copy of a session that answers a
-# question (``_cb_session_ask``), which is started under the one that asked.
-_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "more_tools")
+# starts none itself, writes to no other session (and asks none anything),
+# hands its result back when its part is done instead of waiting to be
+# woken, and proposes no change to who works on a project (``staff``, a
+# group of ``more_tools``). The same holds for a copy of a session that
+# answers a question (``_cb_session_ask``), which is started under the one
+# that asked. What it keeps of ``more_tools`` is what finds and reads other
+# sessions. (Without ``subagent`` it has none of what looks after task
+# agents, and it says nothing to the one that started it before it hands
+# back: one result, at the end.)
+_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "staff")
 # How many copies of copies are followed back to the session they began with,
 # to open a copy by that one's preset.
 _COPY_CHAIN_MAX = 8
@@ -368,9 +373,6 @@ class _Session:
     # Model requests already counted against the quota before they were
     # sent; that many usage reports are not counted again.
     prepaid_requests: int = 0
-    # Last message text + timestamp sent by a child task agent directly to lead
-    # via ``send_message``, used to avoid duplicating the full body on completion.
-    last_message_to_lead: tuple[str, float] | None = None
     # Set when the session is closed before its work was given: what was
     # passed on for that work is kept when the session is released.
     keep_notes: bool = False

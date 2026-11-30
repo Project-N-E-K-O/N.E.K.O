@@ -197,6 +197,16 @@ def _step(call: dict[str, Any]) -> str:
     """Return a tool call in a few words: the tool, and what it was called on when its arguments say."""
     name = str(call.get("tool_name") or "")
     args = _arguments(call)
+    if name == "more_tools":
+        # A tool reached through ``more_tools`` is shown as the tool it is, with what it
+        # was called on; a group that is read, as that.
+        reached = args.get("tool")
+        if isinstance(reached, str) and reached.strip():
+            name = reached.strip()
+            given = args.get("arguments")
+            args = given if isinstance(given, dict) else {}
+        elif isinstance(args.get("group"), str) and args["group"].strip():
+            return f"{name}: {args['group'].strip()}"
     for key in _OBJECT_KEYS:
         value = args.get(key)
         if isinstance(value, str) and value.strip():

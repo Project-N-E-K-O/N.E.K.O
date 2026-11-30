@@ -34,6 +34,7 @@ from tests.unit.nekopower.host_fakes import (
     wait_status,
     wait_until,
 )
+from tests.unit.nekopower.test_host_task_agents import Parent
 
 SPACE_NOTE = "From the task agent space."
 
@@ -406,10 +407,9 @@ async def test_taking_up_a_commission_of_a_project_keeps_the_project_from_being_
 
 
 async def test_a_child_task_agent_is_of_its_parents_project_and_gets_its_notes(hosts, tmp_path):
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             _tool("subagent", {"description": "count the rows", "prompt": "Count the rows."}),
-            _tool("wait_agent", {}, "w1"),
             _report(),
         ]
     )
@@ -427,10 +427,9 @@ async def test_a_child_task_agent_is_of_its_parents_project_and_gets_its_notes(h
 
 
 async def test_a_child_of_a_daily_commission_stays_daily_whatever_its_words_name(hosts, tmp_path):
-    parent = ScriptedLLM(
+    parent = Parent(
         [
             _tool("subagent", {"description": "look at the budget app", "prompt": "Look at the budget app."}),
-            _tool("wait_agent", {}, "w1"),
             _report(),
         ]
     )

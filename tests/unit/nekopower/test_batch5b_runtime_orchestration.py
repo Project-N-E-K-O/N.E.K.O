@@ -59,7 +59,7 @@ from nekopower.runtime.protocol import GoalSpec, ModelConfig
 from nekopower.runtime.session import TRANSCRIPT_FILE
 from nekopower.runtime.tools.host_tools import render_answers
 from nekopower.runtime.tools.plan import PLAN_FILENAME
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, open_session, say, usage
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, more, open_session, say, usage
 from tests.unit.nekopower.host_fakes import (
     FakeDecisionLLM,
     fake_model,
@@ -603,7 +603,7 @@ async def test_multi08_plan_mode_write_lock_approval_disk_edit_and_clear_context
             # -> write plan.md (allowed!) -> submit for revision -> resubmit for approve_clear!
             [call("enter_plan_mode", {"reason": "complex refactor"}, "p1"), finish("tool_calls")],
             [call("write", {"file_path": "repo.txt", "content": "forbidden"}, "p2"), finish("tool_calls")],
-            [call("create_goal", {"objective": "sneaky goal"}, "p3"), finish("tool_calls")],
+            [more("create_goal", {"objective": "sneaky goal"}, "p3"), finish("tool_calls")],
             [call("write", {"file_path": plan_file, "content": "# Draft Plan\n1. Build\n"}, "p4"), finish("tool_calls")],
             [call("exit_plan_mode", {"summary": "v1"}, "p5"), finish("tool_calls")],
             # Still locked after revision rejection!
@@ -748,7 +748,7 @@ async def test_multi12_goal_stop_evaluator_rejects_premature_complete_then_allow
     def complete_call(cid: str):
         def _build() -> list[Any]:
             g = holder["session"].goals.current
-            return [call("update_goal", {"goal_id": g.id, "revision": g.revision, "action": "complete"}, cid), finish("tool_calls")]
+            return [more("update_goal", {"goal_id": g.id, "revision": g.revision, "action": "complete"}, cid), finish("tool_calls")]
         return _build
 
     llm = ScriptedLLM(
@@ -1567,6 +1567,19 @@ async def test_r2_hardening_cold_fork_limit_and_plan_delegation_lock(
         blocked, reason = await hook(ToolCall(id=f"c-{blocked_tool}", name=blocked_tool, arguments={}))
         assert blocked is True, f"{blocked_tool} must be locked during plan mode"
         assert reason and "plan mode is active" in reason
+    # They are reached through more_tools, and locked there as the tools they are; so is what
+    # changes who works on a project. What only reads (a session found or read, a group read,
+    # the task agents listed) is not.
+    for reached in ("send_message", "message_session", "schedule_wake", "hand", "open", "merge", "retire"):
+        blocked, reason = await hook(
+            ToolCall(id=f"m-{reached}", name="more_tools", arguments={"tool": reached, "arguments": {}})
+        )
+        assert blocked is True, f"{reached} must be locked through more_tools during plan mode"
+        assert reason and f"plan mode is active: {reached} is locked" in reason
+    for reads in ({"tool": "list_sessions", "arguments": {}}, {"tool": "read_session", "arguments": {"session": "x"}},
+                  {"tool": "list_agents", "arguments": {}}, {"group": "staff"}):
+        blocked, _reason = await hook(ToolCall(id="m-reads", name="more_tools", arguments=reads))
+        assert blocked is False
 
 
 async def test_r2_hardening_graceful_wind_up_lets_report_complete(monkeypatch: Any, tmp_path: Path) -> None:

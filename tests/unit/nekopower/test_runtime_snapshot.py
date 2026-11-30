@@ -46,7 +46,7 @@ from nekopower.runtime.snapshot import (
     read_snapshot,
     write_snapshot,
 )
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, open_session, say, usage
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, more, open_session, say, usage
 from utils.tokenize import count_tokens
 
 
@@ -195,7 +195,7 @@ async def test_a_session_keeps_what_it_was_opened_with_and_begins_its_requests_t
     assert _saved(spec) == saved
 
 
-async def test_a_snapshot_written_before_the_session_tools_is_put_together_anew_when_its_session_is_opened(
+async def test_a_snapshot_of_an_earlier_version_is_put_together_anew_when_its_session_is_opened(
     tmp_path: Path,
 ) -> None:
     from nekopower.runtime.host import HostCallbacks
@@ -211,12 +211,21 @@ async def test_a_snapshot_written_before_the_session_tools_is_put_together_anew_
     finally:
         await session.close()
     spec = make_spec(tmp_path)
-    # As a host of the version before left it: version 1, by its number and not by one counted
-    # from this version, and none of the tools that came with the next.
-    new = {"list_sessions", "read_session", "message_session", "schedule_wake"}
+    # As a host of the version before left it: version 4, by its number and not by one counted
+    # from this version, with the tools that reach other sessions offered by their own names
+    # and without the one they are reached through since.
+    old = {"list_sessions", "read_session", "message_session", "schedule_wake"}
     saved = _saved(spec)
-    assert new <= {tool["name"] for tool in saved["tools"]}
-    left = {**saved, "version": 1, "tools": [tool for tool in saved["tools"] if tool["name"] not in new]}
+    assert "more_tools" in {tool["name"] for tool in saved["tools"]}
+    assert not old & {tool["name"] for tool in saved["tools"]}
+    left = {
+        **saved,
+        "version": 4,
+        "tools": [
+            *(tool for tool in saved["tools"] if tool["name"] != "more_tools"),
+            *({"name": name, "description": "", "parameters": {"type": "object"}} for name in sorted(old)),
+        ],
+    }
     (Path(spec.session_dir) / SYSTEM_FILE).write_text(json.dumps(left), encoding="utf-8")
     assert read_snapshot(Path(spec.session_dir)) is None
 
@@ -224,10 +233,13 @@ async def test_a_snapshot_written_before_the_session_tools_is_put_together_anew_
     session, events = await open_session(spec, second_llm, host)
     try:
         await _ask(session, events, "Second commission.")
-        assert new <= set(_tool_names(second_llm.overrides[0]))
+        told = set(_tool_names(second_llm.overrides[0]))
+        # Told of its tools as they are now, from its first request: not of names that would
+        # be answered by a stand-in until its conversation is next summed up.
+        assert "more_tools" in told and not old & told
     finally:
         await session.close()
-    assert _saved(spec)["version"] > 1 and new <= {tool["name"] for tool in _saved(spec)["tools"]}
+    assert _saved(spec)["version"] > 4 and "more_tools" in {tool["name"] for tool in _saved(spec)["tools"]}
 
 
 async def test_the_goal_a_session_is_started_with_is_the_goal_of_the_commission_that_is_opened(tmp_path: Path) -> None:
@@ -240,7 +252,7 @@ async def test_the_goal_a_session_is_started_with_is_the_goal_of_the_commission_
 
     first_llm = ScriptedLLM(
         [
-            [call("create_goal", {"objective": "finish the export"}, "c1"), finish("tool_calls")],
+            [more("create_goal", {"objective": "finish the export"}, "c1"), finish("tool_calls")],
             [until_stopped, say("never said"), finish()],
         ]
     )
@@ -305,7 +317,7 @@ async def test_what_a_commission_left_unfinished_is_not_handed_to_the_next_one_o
     first_llm = ScriptedLLM(
         [
             [call("todo_write", {"todos": todos}, "c1"), finish("tool_calls")],
-            [call("create_goal", {"objective": "finish the export"}, "c2"), finish("tool_calls")],
+            [call("more_tools", {"tool": "create_goal", "arguments": {"objective": "finish the export"}}, "c2"), finish("tool_calls")],
             [until_stopped, say("never said"), finish()],
         ]
     )
@@ -324,7 +336,7 @@ async def test_what_a_commission_left_unfinished_is_not_handed_to_the_next_one_o
 
     llm = ScriptedLLM(
         [
-            [call("create_goal", {"objective": "draw the chart"}, "c3"), finish("tool_calls")],
+            [more("create_goal", {"objective": "draw the chart"}, "c3"), finish("tool_calls")],
             [say("Done."), finish()],
         ]
     )

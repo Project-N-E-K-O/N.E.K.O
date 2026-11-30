@@ -32,6 +32,7 @@ from typing import Any
 import pytest
 
 from config.prompts import prompts_nekopower_sessions as words
+from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
 from nekopower.host import records
 from nekopower.host.ledger import COMMISSION_OVER_REASON, Ledger, MessageLimits
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, say, usage
@@ -555,7 +556,7 @@ def test_a_frame_indents_every_line_so_none_of_them_is_a_marker():
 
 
 def _wake(note: str = "see whether the deployment is through", delay: int = 600) -> list[Any]:
-    return [call("schedule_wake", {"delay_seconds": delay, "note": note}), finish("tool_calls")]
+    return [call("more_tools", {"tool": "schedule_wake", "arguments": {"delay_seconds": delay, "note": note}}), finish("tool_calls")]
 
 
 async def test_a_task_agent_that_set_a_wake_rests_and_is_woken_with_its_note(hosts, tmp_path):
@@ -748,7 +749,8 @@ async def test_a_resting_commission_outlasts_the_host_and_is_woken_by_the_next(h
 
 
 def _write(to: str, message: str, **more: Any) -> list[Any]:
-    return [call("message_session", {"to": to, "message": message, **more}), finish("tool_calls")]
+    wanted = {"tool": "message_session", "arguments": {"to": to, "message": message, **more}}
+    return [call("more_tools", wanted), finish("tool_calls")]
 
 
 async def test_a_note_to_a_session_with_nothing_under_way_has_a_commission_filed_there(hosts, tmp_path):
@@ -1158,7 +1160,18 @@ async def test_a_task_agent_started_by_another_neither_writes_to_other_sessions_
     await wait_until(lambda: _events(host, child.id, "started"), what="the session of the child being opened")
     [started] = await _events(host, child.id, "started")
     assert not set(started.payload["tools"]) & {"subagent", "message_session", "schedule_wake"}
-    assert {"list_sessions", "read_session"} <= set(started.payload["tools"])
+    # (Those are reached through ``more_tools``. Of its groups it has the one that reaches other sessions,
+    # whose line says which of the tools it names are not for this session: the others find and read.)
+    assert "more_tools" in started.payload["tools"]
+    child_llm = scripts["build the docs folder"]
+    await wait_until(lambda: len(child_llm.overrides) >= 1, what="the first request of the child")
+    (reached,) = [
+        tool["function"]["description"] for tool in child_llm.overrides[0]["tools"] if tool["function"]["name"] == "more_tools"
+    ]
+    sessions = ON_DEMAND_GROUPS["sessions"]
+    without = ["message_session", "ask_session", "schedule_wake"]
+    assert reached.split("\n")[1:] == [f"- sessions: {sessions['line']} Not for this session: {', '.join(without)}."]
+    assert [name for name in sessions["tools"] if name not in without] == ["list_sessions", "read_session"]
     # It can look for sessions and read what they left; it is in no list itself.
     listed = (await host.task_agents._cb_session_list(child.session_id, {"page": 1}))["text"]
     assert f"[{other.session_id[:8]}]" in listed and child.session_id[:8] not in listed
