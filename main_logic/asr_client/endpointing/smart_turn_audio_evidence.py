@@ -393,6 +393,8 @@ class _WavSmartTurnAudioEvidenceRecorder:
         index_stream = None
         broken = False
         pending_index_compact = False
+        pending_quota_cleanup = False
+        pending_rollback_wav: Path | None = None
 
         def _close_index_stream() -> None:
             nonlocal index_stream
@@ -407,6 +409,45 @@ class _WavSmartTurnAudioEvidenceRecorder:
             surviving = {p.name for p in _iter_managed_run_wavs(self._run_dir)}
             if _compact_index_file(self._run_dir, keep_wav_names=surviving):
                 pending_index_compact = False
+
+        def _run_quota_enforcement(*, current_wav_path: Path | None) -> None:
+            nonlocal pending_index_compact, pending_quota_cleanup, pending_rollback_wav
+            incomplete = False
+
+            def _mark_incomplete() -> None:
+                nonlocal incomplete
+                incomplete = True
+
+            index_ok = _enforce_total_bytes_budget(
+                self._target_root,
+                current_run_dir=self._run_dir,
+                current_wav_path=current_wav_path,
+                max_total_bytes=self._max_total_bytes,
+                started_wall_time=self._started_wall_time,
+                on_before_index_rewrite=_close_index_stream,
+                on_quota_incomplete=_mark_incomplete,
+            )
+            if not index_ok:
+                pending_index_compact = True
+            if incomplete:
+                pending_quota_cleanup = True
+                if current_wav_path is not None and current_wav_path.exists():
+                    pending_rollback_wav = current_wav_path
+                else:
+                    pending_rollback_wav = None
+            else:
+                pending_quota_cleanup = False
+                pending_rollback_wav = None
+
+        def _retry_pending_quota_cleanup() -> None:
+            if not pending_quota_cleanup or not self._target_root.exists():
+                return
+            rollback_target = (
+                pending_rollback_wav
+                if pending_rollback_wav is not None and pending_rollback_wav.exists()
+                else None
+            )
+            _run_quota_enforcement(current_wav_path=rollback_target)
 
         try:
             while True:
@@ -429,21 +470,15 @@ class _WavSmartTurnAudioEvidenceRecorder:
                                 ):
                                     pending_index_compact = True
                                 _retry_pending_index_compact()
+                                _retry_pending_quota_cleanup()
                             turn_bytes = (
                                 _WAV_HEADER_BYTES
                                 + len(command.pcm16)
                                 + len((command.index_line + "\n").encode("utf-8"))
                             )
                             if turn_bytes > self._max_total_bytes:
-                                if self._target_root.exists() and not _enforce_total_bytes_budget(
-                                    self._target_root,
-                                    current_run_dir=self._run_dir,
-                                    current_wav_path=None,
-                                    max_total_bytes=self._max_total_bytes,
-                                    started_wall_time=self._started_wall_time,
-                                    on_before_index_rewrite=_close_index_stream,
-                                ):
-                                    pending_index_compact = True
+                                if self._target_root.exists():
+                                    _run_quota_enforcement(current_wav_path=None)
                                 continue
                             _ensure_private_dir(self._target_root)
                             _ensure_private_dir(self._run_dir)
@@ -458,39 +493,35 @@ class _WavSmartTurnAudioEvidenceRecorder:
                             index_stream.write(command.index_line)
                             index_stream.write("\n")
                             index_stream.flush()
-                            if not _enforce_total_bytes_budget(
-                                self._target_root,
-                                current_run_dir=self._run_dir,
-                                current_wav_path=command.wav_path,
-                                max_total_bytes=self._max_total_bytes,
-                                started_wall_time=self._started_wall_time,
-                                on_before_index_rewrite=_close_index_stream,
-                            ):
-                                pending_index_compact = True
+                            _run_quota_enforcement(current_wav_path=command.wav_path)
                     except Exception:
                         broken = True
                         _close_index_stream()
                     continue
-                if not broken:
-                    if self._target_root.exists():
-                        with _root_budget_lock(self._target_root):
-                            if pending_index_compact:
-                                try:
-                                    _retry_pending_index_compact()
-                                except Exception:
-                                    pass
+                if self._target_root.exists():
+                    with _root_budget_lock(self._target_root):
+                        if pending_quota_cleanup:
                             try:
-                                _retry_pending_closed_run_compactions(
-                                    self._target_root,
-                                    exclude=self._run_dir,
-                                )
+                                _retry_pending_quota_cleanup()
                             except Exception:
                                 pass
-                    elif pending_index_compact:
+                        if pending_index_compact:
+                            try:
+                                _retry_pending_index_compact()
+                            except Exception:
+                                pass
                         try:
-                            _retry_pending_index_compact()
+                            _retry_pending_closed_run_compactions(
+                                self._target_root,
+                                exclude=self._run_dir,
+                            )
                         except Exception:
                             pass
+                elif pending_index_compact:
+                    try:
+                        _retry_pending_index_compact()
+                    except Exception:
+                        pass
                 _close_index_stream()
                 _unregister_active_run_dir(self._active_run_key)
                 command.completed.set()
@@ -884,6 +915,7 @@ def _enforce_total_bytes_budget(
     max_total_bytes: int,
     started_wall_time: float | None = None,
     on_before_index_rewrite: Callable[[], None] | None = None,
+    on_quota_incomplete: Callable[[], None] | None = None,
 ) -> bool:
     with _root_budget_lock(target_root):
         total_bytes = _evidence_total_bytes(target_root)
@@ -978,12 +1010,14 @@ def _enforce_total_bytes_budget(
         wav_entries.sort()
 
         deleted_wav = False
+        unlink_failed = False
         for _, wav_name, wav_size, wav_file in wav_entries:
             if non_index_bytes + projected_index_bytes <= max_total_bytes:
                 break
             try:
                 wav_file.unlink()
             except OSError:
+                unlink_failed = True
                 continue
             deleted_wav = True
             non_index_bytes = max(0, non_index_bytes - wav_size)
@@ -993,20 +1027,29 @@ def _enforce_total_bytes_budget(
             surviving_names.discard(wav_name)
 
         rolled_back = False
-        if (
-            non_index_bytes + projected_index_bytes > max_total_bytes
-            and current_wav_path is not None
-            and current_wav_path.exists()
-        ):
-            live_total = _evidence_total_bytes(target_root)
-            live_index_bytes = _file_size_bytes(index_path) if index_exists else 0
-            live_non_index_bytes = max(0, live_total - live_index_bytes)
-            if live_non_index_bytes + projected_index_bytes > max_total_bytes:
-                try:
-                    current_wav_path.unlink()
-                    rolled_back = True
-                except OSError:
-                    pass
+        quota_incomplete = False
+        if non_index_bytes + projected_index_bytes > max_total_bytes:
+            if current_wav_path is not None and current_wav_path.exists():
+                live_total = _evidence_total_bytes(target_root)
+                live_index_bytes = _file_size_bytes(index_path) if index_exists else 0
+                live_non_index_bytes = max(0, live_total - live_index_bytes)
+                if live_non_index_bytes + projected_index_bytes > max_total_bytes:
+                    try:
+                        current_wav_path.unlink()
+                        rolled_back = True
+                    except OSError:
+                        quota_incomplete = True
+                if (
+                    unlink_failed
+                    and not quota_incomplete
+                    and (not rolled_back or _evidence_total_bytes(target_root) > max_total_bytes)
+                ):
+                    quota_incomplete = True
+            elif unlink_failed:
+                quota_incomplete = True
+
+        if quota_incomplete and on_quota_incomplete is not None:
+            on_quota_incomplete()
 
         if not index_exists:
             return True
