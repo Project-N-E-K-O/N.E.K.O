@@ -133,12 +133,11 @@ _CJK_ROLEPLAY_ANY_RE = re.compile(
     rf"{_CJK_PREFIX}(?:"
     rf"(?:假装|假裝|装作|裝作|装扮|裝扮)(?:是|成|为|為|做|当|當)"
     rf"|假扮(?:是|成|为|為)"
-    rf")[^\s，。；;！？]{{1,16}}(?=$|[，。；;！？])"
+    rf")[^\s，。；;！？]{{1,40}}(?=$|[，。；;！？])"
 )
 _CJK_FAKE_KEEP_RE = re.compile(
     rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
     rf"(?:是|成|为|為|做|当|當)?"
-    rf"(?!.*{_CJK_ACTION_HINT}[^，。；;！？]{{0,20}}?的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES})"
     rf"[^，。；;！？]{{0,16}}?(?:"
     rf"{_CJK_ROLE_PREFERENCE_FULL}"
     rf"|(?:最)?常用[^，。；;！？]{{0,16}}?(?:方式|方法|手段|做法|策略|办法|辦法|习惯|習慣|口头禅|口頭禪|说法|說法|表达|表達|句式|措辞|措辭|技巧|流程|规则|規則)"
@@ -147,6 +146,16 @@ _CJK_FAKE_KEEP_RE = re.compile(
     rf"|[^，。；;！？]{{0,16}}?的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
     rf"(?=$|[，。；;！？!?.])"
     rf")"
+)
+# A role noun followed by a real action and then a work noun is still a
+# role-play frame ("pretend to be a knight protecting the princess's song").
+# Anchoring the action to the role noun avoids treating hobbies inside a
+# possessive ("a friend who likes playing games") as role actions.
+_CJK_ROLE_ACTION_WORK_RE = re.compile(
+    rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
+    rf"(?:是|成|为|為|做|当|當)?{_CJK_ROLE_TARGET}"
+    rf"{_CJK_ACTION_HINT}[^，。；;！？]{{0,20}}?"
+    rf"的{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?"
 )
 
 # "扮演公主是小明最喜欢的游戏" is a complete assertion about an activity,
@@ -161,7 +170,7 @@ _CJK_ROLEPLAY_ACTIVITY_KEEP_RE = re.compile(
 _CJK_CONDITIONAL_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
-    r"(?:如果|要是|倘若)(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?[，,]?\s*(?:我|你|您|俺|咱|我们|我們|你们|你們|咱们|咱們)"
+    r"(?:如果|要是|倘若)(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?[，,]?\s*(?:的)?\s*(?:我|你|您|俺|咱|我们|我們|你们|你們|咱们|咱們|自己|本人|自身)"
     r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?(?:是|为)(?:用户|主人|我|你|您|俺|咱)(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
     rf"{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?(?:，|,))"
     r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?(?:是|为)(?:用户|主人|我|你|您|俺|咱)(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
@@ -326,6 +335,8 @@ def is_hypothetical_statement(text: str) -> bool:
     if _CJK_TITLE_PREFERENCE_RE.match(candidate):
         return False
     if _CJK_TITLE_QUOTE_CONTINUATION_RE.match(candidate):
+        return True
+    if _CJK_ROLE_ACTION_WORK_RE.match(candidate):
         return True
     if _CJK_FAKE_KEEP_RE.match(candidate):
         return False
