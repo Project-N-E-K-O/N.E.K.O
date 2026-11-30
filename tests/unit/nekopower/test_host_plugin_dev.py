@@ -552,3 +552,95 @@ async def test_one_that_works_elsewhere_is_told_to_hand_the_writing_over_and_one
         workdir=str(setup.mine), own_workdir=str(setup.mine),
     )
     assert "staff tool hand" not in inside and "AGENTS.md" in inside
+
+
+# -- review round 1: what runs the plugin's code is asked; dsh asks ahead; settings tightened ----
+
+
+async def test_a_check_runs_the_plugin_s_tests_so_it_is_asked_as_starting_it_is(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.asker.answer = "deny"
+    with pytest.raises(RuntimeError, match="not checked"):
+        await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert not any(call[0] == "precheck" for call in setup.bench.calls)
+    setup.asker.answer = "once"
+    assert '"ok": true' in await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert [(ask.category, ask.detail["tool"]) for ask in setup.asker.asked] == [(PLUGIN_RUN, "plugin_check")] * 2
+
+
+async def test_a_check_longer_than_a_call_waits_goes_on_and_the_next_call_takes_it_up(setup, monkeypatch):
+    import asyncio
+
+    from nekopower.host import plugin_dev
+
+    monkeypatch.setattr(plugin_dev, "CHECK_WAIT_SECONDS", 0.05)
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    release = asyncio.Event()
+
+    async def slow(project_id: str) -> Any:
+        setup.bench.calls.append(("precheck", project_id))
+        await release.wait()
+        return {"passed": True}
+
+    setup.bench.precheck = slow  # type: ignore[method-assign]
+    assert "still running" in await _do(setup, "plugin_check", plugin_id="weather_now")
+    assert "still running" in await _do(setup, "plugin_check", plugin_id="weather_now")
+    release.set()
+    assert '"passed": true' in await _do(setup, "plugin_check", plugin_id="weather_now")
+    # One check, asked about once.
+    assert [call for call in setup.bench.calls if call[0] == "precheck"] == [("precheck", "p-weather_now")]
+    assert len(setup.asker.asked) == 1
+
+
+async def test_switching_a_running_plugin_s_development_mode_reloads_it_so_it_is_asked_and_a_stopped_one_is_not(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather", running=True)
+    setup.bench.records[0]["in_development"] = True
+    setup.asker.answer = "deny"
+    with pytest.raises(RuntimeError, match="not switched"):
+        await _do(setup, "plugin_dev_mode", plugin_id="weather_now", on=False)
+    assert setup.bench.records[0]["in_development"] is True
+    setup.bench.records[0]["running"] = False
+    await _do(setup, "plugin_dev_mode", plugin_id="weather_now", on=False)
+    assert setup.bench.records[0]["in_development"] is False
+    assert [ask.detail["tool"] for ask in setup.asker.asked] == ["plugin_dev_mode"]
+
+
+async def test_trying_an_entry_is_asked_ahead_in_dsh_and_the_call_asks_nothing_again(setup, monkeypatch):
+    from nekopower.host import plugin_runs
+
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather", running=True)
+    assert await setup.store.set_mode("plugin_entry", "always_ask")
+
+    async def run(ledger: Any, runner: Any, **kwargs: Any) -> Any:
+        return types.SimpleNamespace(success=True, data={})
+
+    monkeypatch.setattr(plugin_runs, "audited_run_entry", run)
+    monkeypatch.setattr(plugin_runs, "describe_result", lambda entry, outcome, lang=None: "ran")
+
+    async def plugins() -> list[dict[str, Any]]:
+        return [{"id": "weather_now", "entries": [{"id": "today"}]}]
+
+    setup.desk._registry, setup.desk._runner = types.SimpleNamespace(plugins=plugins), object()
+    commission, arguments = _commission(), {"plugin_id": "weather_now", "entry": "today"}
+    await setup.desk.carry_out(commission, "plugin_try", arguments, project="Weather", workdir=str(setup.mine), ahead=True)
+    assert [ask.category for ask in setup.asker.asked] == ["plugin_entry"]
+    assert await setup.desk.carry_out(commission, "plugin_try", arguments, project="Weather", workdir=str(setup.mine)) == "ran"
+    assert len(setup.asker.asked) == 1
+
+
+async def test_an_answer_given_ahead_is_no_answer_once_the_settings_are_tightened(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    commission, arguments = _commission(), {"plugin_id": "weather_now"}
+    await setup.desk.carry_out(commission, "plugin_run", arguments, project="Weather", workdir=str(setup.mine), ahead=True)
+    assert await setup.store.set_mode(PLUGIN_RUN, "deny")
+    with pytest.raises(RuntimeError, match=DENIED_BY_SETTINGS):
+        await setup.desk.carry_out(commission, "plugin_run", arguments, project="Weather", workdir=str(setup.mine))
+    assert not any(call[0] == "reload" for call in setup.bench.calls)
+
+
+async def test_the_question_about_packages_names_the_plugin_and_its_packages_and_no_lock_digest(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    await _do(setup, "plugin_run", plugin_id="weather_now")
+    deps = setup.asker.asked[1]
+    assert set(deps.detail) == {"tool", "title"} and deps.detail["title"].startswith("weather_now: requests")

@@ -785,10 +785,23 @@ class DelegationMixin:
             "project": None, "member_id": name,
         }
         if plugin:
-            # What the user is asked names the plugin and the folder it becomes the project's.
-            detail["title"] = f"{description} (plugin {plugin})" if plugin != "new" else f"{description} (plugin_dev)"
+            # What the user is asked names the plugin and the folder that becomes the project's.
+            detail["title"] = (
+                f"{description} (plugin_dev)" if plugin == "new"
+                else f"{description} (plugin {plugin}; folder {adopted.get('source_dir') if adopted else ''})"
+            )
         if not await self._staff_allowed(commission, detail, ahead):
             return {}
+        if adopted is not None:
+            # Looked at again once the user answered: another project may have taken it meanwhile.
+            from nekopower.host.plugin_dev import WorkbenchError
+
+            try:
+                again = await self.plugin_desk._find(plugin)
+            except WorkbenchError as exc:
+                raise RuntimeError(f"the plugin workbench did not answer: {exc}") from None
+            if again is None or again.get("familiar_project"):
+                raise RuntimeError(f"the plugin {plugin!r} is not there any more, or another project took it meanwhile")
         # The name and what it is for, as whoever makes a project of loose task agents reads them
         # (``Families._family_name``): what was suggested last for one of its sessions.
         await self._ledger.append_event(commission.id, "project_suggested", {"name": name, "description": description})

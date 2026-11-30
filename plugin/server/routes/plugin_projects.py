@@ -230,22 +230,30 @@ class RemoveResponse(OkResponse):
     familiar_project_kept: str | None = None
 
 
-def _familiar_owner(project: object) -> str | None:
-    owner = getattr(project, "familiar_project", None)
-    return owner if isinstance(owner, str) and owner.strip() else None
+def _familiar_owner(record: object) -> str | None:
+    owner = getattr(record, "familiar_project", None)
+    return owner.strip() if isinstance(owner, str) and owner.strip() else None
+
+
+def _same_familiar(one: str, other: str) -> bool:
+    # Compared as the task agent space compares project names: case folded, white space removed.
+    return "".join(one.split()).casefold() == "".join(other.split()).casefold()
 
 
 @mutation_router.delete("/{project_id}", response_model=RemoveResponse)
 async def remove_plugin_project(project_id: str):
     # The familiar project it belongs to is archived with its last plugin (its experience is
     # kept; a commission that names it brings it back), through the console's own route.
-    projects = await _call(asyncio.to_thread(service.list_projects_sync))
-    removed = next((item for item in projects if item.project_id == project_id), None)
+    from plugin.server.infrastructure import authoring_project_store as store
+
+    removed = next((item for item in await asyncio.to_thread(store.list_records) if item.project_id == project_id), None)
     owner = _familiar_owner(removed)
     await _call(service.remove_project(project_id))
     if owner is None:
         return RemoveResponse()
-    if any(_familiar_owner(item) == owner for item in projects if item.project_id != project_id):
+    # What is left once it is gone, read again: another removal may have come in meanwhile.
+    left = await asyncio.to_thread(store.list_records)
+    if any((other := _familiar_owner(item)) is not None and _same_familiar(other, owner) for item in left):
         return RemoveResponse(familiar_project=owner, familiar_project_kept="other_plugins")
     from plugin.server.routes.console_proxy import archive_familiar_project
 

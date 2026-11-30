@@ -1355,9 +1355,10 @@ ON_DEMAND_GROUPS: dict[str, dict[str, Any]] = {
     },
     'plugins': {
         'line': (
-            'plugins of the user\'s plugin workbench that your project writes: list, create or adopt '
-            'one, check it, start or reload it, try an entry, switch its development mode. For work '
-            'that needs a plugin that is not there yet.'
+            'plugins of the user\'s plugin workbench that your project writes: list them '
+            '(plugin_list), make or take one (plugin_create, plugin_adopt), check it (plugin_check), '
+            'start or reload it (plugin_run), try an entry (plugin_try), switch its development mode '
+            '(plugin_dev_mode). For work that needs a plugin that is not there yet.'
         ),
         'guidance': (
             'A plugin of a project is an ordinary workbench project whose folder is in the project\'s '
@@ -1402,7 +1403,11 @@ ON_DEMAND_GROUPS: dict[str, dict[str, Any]] = {
                 },
             },
             'plugin_check': {
-                'description': 'Run the workbench\'s precheck (the Market CI gates) on one of your plugins; returns its report.',
+                'description': (
+                    'Run the workbench\'s precheck (the Market CI gates, its own tests included) on one of '
+                    'your plugins; returns its report. It runs the plugin\'s code: the user is asked as for '
+                    'plugin_run. When it says to call again, call again.'
+                ),
                 'parameters': {
                     'type': 'object',
                     'properties': {'plugin_id': {'type': 'string', 'description': _PLUGIN_OF_PROJECT}},
@@ -1437,7 +1442,8 @@ ON_DEMAND_GROUPS: dict[str, dict[str, Any]] = {
                 'description': (
                     'Switch the development mode of one of your plugins. On: the task brain and the main '
                     'conversation do not use it and it is not reloaded by itself. Turn it off when it is '
-                    'done and the user is to use it.'
+                    'done and the user is to use it. A running one is reloaded by the switch: the user is '
+                    'asked as for plugin_run.'
                 ),
                 'parameters': {
                     'type': 'object',

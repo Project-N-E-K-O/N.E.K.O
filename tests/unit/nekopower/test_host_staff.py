@@ -1583,14 +1583,14 @@ async def test_a_session_reads_what_the_tools_of_a_group_take_when_it_asks_and_n
 
     # Every request carries one definition: its head, and a line for each group the session has. (A
     # planner starts no task agents, so it has nothing that looks after them.) Measured: 255;
-    # 307 with the group plugins.
+    # 331 with the group plugins.
     import json
 
     head = NEKOPOWER_TOOL_SCHEMAS["more_tools"]
     (offered,) = [tool["function"] for tool in llm.overrides[0]["tools"] if tool["function"]["name"] == "more_tools"]
     definition = {"name": "more_tools", "description": offered["description"], "parameters": offered["parameters"]}
     assert set(head) == set(definition) and definition["parameters"] == head["parameters"]
-    assert count_tokens(json.dumps(definition, ensure_ascii=False)) <= 310
+    assert count_tokens(json.dumps(definition, ensure_ascii=False)) <= 335
     assert "more_tools" not in picks.specs[0].disabled_tools
     lines = definition["description"].split("\n")
     assert lines[0] == head["description"]
@@ -1599,10 +1599,10 @@ async def test_a_session_reads_what_the_tools_of_a_group_take_when_it_asks_and_n
         line == f"- {name}: {ON_DEMAND_GROUPS[name]['line']}"
         for line, name in zip(lines[1:], ("sessions", "goal", "staff", "plugins"))
     )
-    # With every group there is, as a session that starts task agents carries it. Measured: 345
+    # With every group there is, as a session that starts task agents carries it. Measured: 369
     # (293 before the group plugins).
     whole = more_tools_schema(head, {name: group["tools"] for name, group in ON_DEMAND_GROUPS.items()})
-    assert count_tokens(json.dumps(whole, ensure_ascii=False)) <= 350
+    assert count_tokens(json.dumps(whole, ensure_ascii=False)) <= 375
     assert list(ON_DEMAND_GROUPS) == ["sessions", "agents", "goal", "staff", "plugins"]
     assert {name: set(group["tools"]) for name, group in ON_DEMAND_GROUPS.items()} == {
         "sessions": {"list_sessions", "read_session", "message_session", "ask_session", "schedule_wake"},

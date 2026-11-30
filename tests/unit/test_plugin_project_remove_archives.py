@@ -23,12 +23,15 @@ def workbench(monkeypatch: pytest.MonkeyPatch) -> Any:
 
     async def remove(project_id: str) -> None:
         state.removed.append(project_id)
+        state.projects = [item for item in state.projects if item.project_id != project_id]
 
     async def archive(project: str) -> tuple[bool, str]:
         state.archived.append(project)
         return state.answer
 
-    monkeypatch.setattr(plugin_projects.service, "list_projects_sync", lambda: list(state.projects))
+    from plugin.server.infrastructure import authoring_project_store as store
+
+    monkeypatch.setattr(store, "list_records", lambda: list(state.projects))
     monkeypatch.setattr(plugin_projects.service, "remove_project", remove)
     monkeypatch.setattr(console_proxy, "archive_familiar_project", archive)
     return state
@@ -79,3 +82,13 @@ async def test_the_console_s_archive_route_is_asked_with_this_launch_s_token(mon
     assert seen[0].url.path == "/console/space/projects/archive"
     assert seen[0].headers[console_proxy.TOKEN_HEADER] == "tok"
     await client.aclose()
+
+
+async def test_what_is_left_is_read_after_the_removal_and_names_are_compared_as_the_space_compares_them(workbench):
+    workbench.projects = [_project("p1", "Weather"), _project("p2", "weather ")]
+    first = await plugin_projects.remove_plugin_project("p1")
+    assert first.familiar_project_kept == "other_plugins"
+    # Removed meanwhile by someone else: the next removal finds none left and archives.
+    workbench.projects = [_project("p3", "Weather")]
+    last = await plugin_projects.remove_plugin_project("p3")
+    assert last.familiar_project_archived is True and workbench.archived == ["Weather"]

@@ -239,6 +239,7 @@ class TaskAgentManager(
             ledger=ledger,
             runner=runner,
             registry=registry,
+            host_root=paths.root,
         )
         self._enabled = enabled
         self._max_concurrent = max_concurrent

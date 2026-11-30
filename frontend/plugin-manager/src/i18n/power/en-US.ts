@@ -278,7 +278,7 @@ const messages = {
         other: 'Tools brought by dsh plugins',
         open_session: 'A familiar summons a new familiar',
         open_beside: 'NekoPower starts another familiar',
-        plugin_run: 'Start or reload a plugin a familiar writes',
+        plugin_run: 'Run the code of a plugin a familiar writes',
       },
       notes: {
         browser: 'One approval covers the whole task (including follow-ups and its child familiars). On auto, an already-open visible window is reused without asking again; closing the browser asks before opening it again, and without a window each task asks.',
@@ -288,7 +288,7 @@ const messages = {
         other: 'Allowed without asking; can be set to ask every time or to deny.',
         open_session: 'Asked once before a boss cat or a member summons a new lasting member, or forms a team. Not asked for the helpers a familiar starts for one piece of work.',
         open_beside: 'In a project without a boss cat, before another one is started for something unrelated that came while a member is busy. Never allow: none is started; Always allow: started without asking.',
-        plugin_run: 'Before a familiar starts or reloads a plugin it writes in the plugin workbench. Only plugins of its own project; installing locked Python packages is asked every time.',
+        plugin_run: 'Before a familiar checks, starts or reloads a plugin it writes in the plugin workbench (a check runs its tests, and switching the development mode of a running one reloads it). Only plugins of its own project; installing locked Python packages is asked every time.',
       },
     },
     window: {
@@ -809,7 +809,7 @@ const messages = {
         busy: 'The familiar this would go to has several things waiting already.',
       },
     },
-    tools: { hand_over: 'Hand over to another familiar', start_team: 'Form a team' },
+    tools: { hand_over: 'Hand over to another familiar', start_team: 'Form a team', plugin_run: 'Start or reload the plugin', plugin_check: 'Check the plugin', plugin_dev_mode: 'Switch the plugin\'s development mode', plugin_try: 'Try an entry of the plugin' },
     beside: {
       heading: 'NekoPower asks you',
       question: 'The busy one is at something else, and what came looks unrelated to it. Start another familiar to do it at the same time, in a copy of its own?',
@@ -831,8 +831,10 @@ const messages = {
       enable_plugins: 'Turn on user plugins',
       session_action: 'Act on another familiar',
       staffing: 'Change who works on a project',
+      plugin_dependencies: 'Install a plugin\'s Python packages',
     },
     facts: {
+      project: 'Project',
       cwd: 'In folder', title: 'What', capability: 'Ability', content_to: 'Sent to', used: 'Used so far', more: 'Asks for', key: 'Server',
       preset: 'Kind',
       why: 'Why', by: 'Who summons',

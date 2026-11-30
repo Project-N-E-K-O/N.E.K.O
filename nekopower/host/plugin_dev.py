@@ -73,6 +73,8 @@ KIT_GUIDES = ("AGENTS.md", ".agents/skills/neko-plugin/SKILL.md")
 # call is answered as failed and the next one finds the install under way.)
 DEPENDENCY_WAIT_SECONDS = 40.0
 DEPENDENCY_POLL_SECONDS = 1.0
+# How long a call waits for a precheck before it says to call again; within what dsh gives a call.
+CHECK_WAIT_SECONDS = 40.0
 # The precheck runs the Market CI gates (``NEKO_PLUGIN_PRECHECK_BUDGET``, 600 s).
 _PRECHECK_TIMEOUT_SECONDS = 660.0
 _TIMEOUT_SECONDS = 60.0
@@ -247,6 +249,9 @@ class _Ruling:
     key: tuple[str, ...]
     decision: PermissionDecision
     until: float
+    # Whether the settings it was given under still hold (``PermissionGate.current_rules``);
+    # None for what no setting answers (the packages, asked each time).
+    holds: Callable[[], bool] | None = None
 
 
 class PluginDesk:
@@ -262,6 +267,7 @@ class PluginDesk:
         registry: Any = None,
         clock: Callable[[], float] | None = None,
         sleep: Callable[[float], Any] = asyncio.sleep,
+        host_root: Callable[[], Path] | None = None,
     ) -> None:
         self.workbench = workbench
         self._permissions = permissions
@@ -271,6 +277,11 @@ class PluginDesk:
         self._clock = clock
         self._sleep = sleep
         self._rulings: dict[str, list[_Ruling]] = {}
+        # The host's own folder, where no plugin is made (``HostPaths.root``).
+        self._host_root = host_root
+        # Prechecks under way, by workbench project: a call waits a while and, when one takes
+        # longer, the next call takes up the same one (a check runs for minutes at most).
+        self._checks: dict[str, asyncio.Task[Any]] = {}
 
     def _now(self) -> float:
         return self._clock() if self._clock is not None else asyncio.get_running_loop().time()
@@ -327,21 +338,60 @@ class PluginDesk:
         apart from the project's folder.
         """
         if ahead:
-            if tool == "plugin_run":
-                try:
-                    record = await self._own(project, arguments.get("plugin_id"))
-                    if (await self._clear_run(commission, record, project, ahead=True)).allow:
-                        plugin_id = str(record.get("plugin_id"))
-                        if (await self.workbench.dependencies(plugin_id)).get("pending"):
-                            await self._install_dependencies(commission, plugin_id, ahead=True)
-                except WorkbenchError:
-                    # The call says what the workbench says.
-                    pass
-                finally:
-                    # Each answer holds from the end of the whole look ahead, not from when it
-                    # was given: planning the packages after the first may take a while.
-                    self._renew(commission.id)
+            try:
+                await self._ask_ahead(commission, tool, arguments, project)
+            except WorkbenchError:
+                # The call says what the workbench says.
+                pass
+            finally:
+                # Each answer holds from the end of the whole look ahead, not from when it was
+                # given: planning the packages after the first may take a while.
+                self._renew(commission.id)
             return ""
+        # What was answered ahead and still holds as this call begins holds for the whole call
+        # (it may plan the packages again before it installs them); the call uses it up.
+        now = self._now()
+        held = [item for item in self._rulings.get(commission.id, []) if item.until > now]
+        for item in held:
+            item.until = float("inf")
+        try:
+            return await self._carry_out(commission, tool, arguments, project=project, workdir=workdir, own_workdir=own_workdir)
+        finally:
+            kept = [item for item in self._rulings.get(commission.id, []) if not any(item is mine for mine in held)]
+            if kept:
+                self._rulings[commission.id] = kept
+            else:
+                self._rulings.pop(commission.id, None)
+
+    async def _ask_ahead(self, commission: Any, tool: str, arguments: dict[str, Any], project: str) -> None:
+        """Ask now what the call of ``tool`` would ask the user, and keep the answers for it (dsh)."""
+        if tool not in ("plugin_run", "plugin_check", "plugin_dev_mode", "plugin_try"):
+            return
+        record = await self._own(project, arguments.get("plugin_id"))
+        plugin_id = str(record.get("plugin_id"))
+        if tool == "plugin_try":
+            await self._clear_try(commission, plugin_id, str(arguments.get("entry") or "").strip(), ahead=True)
+            return
+        if tool == "plugin_dev_mode" and not record.get("running"):
+            # Switching one that does not run reloads nothing: nothing is asked.
+            return
+        if tool == "plugin_check" and str(record.get("project_id")) in self._checks:
+            # The call takes up the check under way.
+            return
+        allowed = (await self._clear_run(commission, record, project, tool=tool, ahead=True)).allow
+        if allowed and tool == "plugin_run" and (await self.workbench.dependencies(plugin_id)).get("pending"):
+            await self._install_dependencies(commission, plugin_id, ahead=True)
+
+    async def _carry_out(
+        self,
+        commission: Any,
+        tool: str,
+        arguments: dict[str, Any],
+        *,
+        project: str,
+        workdir: str | None,
+        own_workdir: str | None,
+    ) -> str:
         try:
             if tool == "plugin_list":
                 return await self._list(project)
@@ -350,13 +400,13 @@ class PluginDesk:
             if tool == "plugin_adopt":
                 return await self._adopt(project, workdir, arguments)
             if tool == "plugin_check":
-                return await self._check(project, arguments)
+                return await self._check(commission, project, arguments)
             if tool == "plugin_run":
                 return await self._run(commission, project, arguments)
             if tool == "plugin_try":
                 return await self._try(commission, project, arguments)
             if tool == "plugin_dev_mode":
-                return await self._dev_mode(project, arguments)
+                return await self._dev_mode(commission, project, arguments)
         except WorkbenchError as exc:
             raise RuntimeError(f"the plugin workbench refused: {exc.code + ': ' if exc.code else ''}{exc}") from None
         raise RuntimeError(f"no tool {tool!r} in the group plugins")
@@ -377,7 +427,7 @@ class PluginDesk:
         folder = Path(workdir)
         try:
             # The host's own folder is refused by the plugin server too; said here as what to do.
-            folder.resolve().relative_to(HostPaths().root().resolve())
+            folder.resolve().relative_to((self._host_root or HostPaths().root)().resolve())
         except ValueError:
             pass
         else:
@@ -439,14 +489,39 @@ class PluginDesk:
             )
         return f"The plugin {plugin_id} is this project's now; its id and its development mode are as they were."
 
-    async def _check(self, project: str, arguments: dict[str, Any]) -> str:
+    async def _check(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
+        """Run the workbench's precheck; it runs the plugin's own tests, so it is asked as ``plugin_run``.
+
+        A check that takes longer than a call should wait (dsh gives one
+        under a minute) goes on, and the next call takes it up.
+        """
         record = await self._own(project, arguments.get("plugin_id"))
-        report = await self.workbench.precheck(str(record.get("project_id")))
+        project_id = str(record.get("project_id"))
+        check = self._checks.get(project_id)
+        if check is None:
+            decision = await self._clear_run(commission, record, project, tool="plugin_check", ahead=False)
+            if not decision.allow:
+                raise RuntimeError(f"not checked: {decision.reason or 'declined'}")
+            check = asyncio.ensure_future(self.workbench.precheck(project_id))
+            self._checks[project_id] = check
+            # (Its outcome is read by the call that takes it up; one nobody takes up is let go.)
+            check.add_done_callback(lambda task: task.cancelled() or task.exception())
+        await asyncio.wait({check}, timeout=CHECK_WAIT_SECONDS)
+        if not check.done():
+            return f"The check of {record.get('plugin_id')} is still running: call plugin_check again in a while for its report."
+        self._checks.pop(project_id, None)
+        report = check.result()
         return _cut(json.dumps(report, ensure_ascii=False) if not isinstance(report, str) else report)
 
-    async def _dev_mode(self, project: str, arguments: dict[str, Any]) -> str:
+    async def _dev_mode(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
         record = await self._own(project, arguments.get("plugin_id"))
         on = arguments.get("on") is True
+        if record.get("running") and bool(record.get("in_development")) != on:
+            # The plugin server reloads a running plugin whose development mode is switched: it
+            # starts the code as it now is, which is asked as ``plugin_run``.
+            decision = await self._clear_run(commission, record, project, tool="plugin_dev_mode", ahead=False)
+            if not decision.allow:
+                raise RuntimeError(f"not switched (it would reload the running plugin): {decision.reason or 'declined'}")
         await self.workbench.set_in_development(str(record.get("project_id")), on)
         return f"Development mode of {record.get('plugin_id')} is {'on' if on else 'off'}."
 
@@ -454,7 +529,11 @@ class PluginDesk:
 
     def _ruled(self, commission_id: str, key: tuple[str, ...]) -> PermissionDecision | None:
         now = self._now()
-        kept = [item for item in self._rulings.get(commission_id, []) if item.until > now]
+        # An answer given under settings that changed since is no answer any more: asked again.
+        kept = [
+            item for item in self._rulings.get(commission_id, [])
+            if item.until > now and (item.holds is None or item.holds())
+        ]
         found = next((item for item in kept if item.key == key), None)
         if found is not None:
             kept.remove(found)
@@ -464,10 +543,14 @@ class PluginDesk:
             self._rulings.pop(commission_id, None)
         return found.decision if found is not None else None
 
-    def _keep(self, commission_id: str, key: tuple[str, ...], decision: PermissionDecision) -> None:
+    def _keep(
+        self, commission_id: str, key: tuple[str, ...], decision: PermissionDecision, holds: Callable[[], bool] | None
+    ) -> None:
         from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
 
-        self._rulings.setdefault(commission_id, []).append(_Ruling(key, decision, self._now() + GATEWAY_CLEARED_CALL_SECONDS))
+        self._rulings.setdefault(commission_id, []).append(
+            _Ruling(key, decision, self._now() + GATEWAY_CLEARED_CALL_SECONDS, holds)
+        )
 
     def _renew(self, commission_id: str) -> None:
         from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
@@ -480,42 +563,57 @@ class PluginDesk:
         self._rulings.pop(commission_id, None)
 
     async def _decide(
-        self, commission: Any, key: tuple[str, ...], ask: Callable[[], Any], *, ahead: bool
+        self,
+        commission: Any,
+        key: tuple[str, ...],
+        ask: Callable[[], Any],
+        *,
+        ahead: bool,
+        category: str | None = None,
     ) -> PermissionDecision:
         decision = None if ahead else self._ruled(commission.id, key)
         if decision is None:
+            holds = self._permissions.current_rules(commission.id, category) if ahead and category else None
             decision = await ask()
             if ahead:
-                self._keep(commission.id, key, decision)
+                self._keep(commission.id, key, decision, holds)
         return decision
 
-    async def _clear_run(self, commission: Any, record: dict[str, Any], project: str, *, ahead: bool) -> PermissionDecision:
+    async def _clear_run(
+        self, commission: Any, record: dict[str, Any], project: str, *, tool: str = "plugin_run", ahead: bool
+    ) -> PermissionDecision:
+        """Ask whether the code of a plugin of the project may run: to start or reload it, or to check it."""
         plugin_id = str(record.get("plugin_id"))
-        detail = {"tool": "plugin_run", "title": plugin_id, "project": project}
+        detail = {"tool": tool, "title": plugin_id, "project": project}
         return await self._decide(
             commission,
-            ("run", plugin_id),
+            ("run", tool, plugin_id),
             lambda: self._permissions.check(commission.id, PLUGIN_RUN, detail=detail),
             ahead=ahead,
+            category=PLUGIN_RUN,
+        )
+
+    async def _clear_try(self, commission: Any, plugin_id: str, entry_id: str, *, ahead: bool) -> PermissionDecision:
+        """Ask as the gateway asks for a call of a plugin entry (``CapabilityGateway._permit``)."""
+        from nekopower.host.capabilities import KIND_PLUGIN_ENTRY
+        from nekopower.host.permissions import GrantScope
+
+        capability = f"plugin:{plugin_id}:{entry_id}"
+        return await self._decide(
+            commission,
+            ("try", plugin_id, entry_id),
+            lambda: self._permissions.check(
+                commission.id,
+                "plugin_entry",
+                scope=GrantScope(KIND_PLUGIN_ENTRY, capability),
+                hold_once=True,
+                detail={"tool": "plugin_try", "capability": capability, "title": f"{plugin_id}: {entry_id}"},
+            ),
+            ahead=ahead,
+            category="plugin_entry",
         )
 
     async def _run(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
-        # What was answered ahead and still holds as this call begins holds for the whole call
-        # (it plans the packages again before it installs them); the call uses it up.
-        now = self._now()
-        held = [item for item in self._rulings.get(commission.id, []) if item.until > now]
-        for item in held:
-            item.until = float("inf")
-        try:
-            return await self._run_held(commission, project, arguments)
-        finally:
-            kept = [item for item in self._rulings.get(commission.id, []) if item not in held]
-            if kept:
-                self._rulings[commission.id] = kept
-            else:
-                self._rulings.pop(commission.id, None)
-
-    async def _run_held(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
         record = await self._own(project, arguments.get("plugin_id"))
         plugin_id = str(record.get("plugin_id"))
         decision = await self._clear_run(commission, record, project, ahead=False)
@@ -573,7 +671,7 @@ class PluginDesk:
             return f"The plugin server is still working out which Python packages {plugin_id} needs: call plugin_run again shortly."
         lock = str(plan.get("lock_sha256") or "")
         line = _packages_line(plan)
-        detail = {"tool": "plugin_run", "title": f"{plugin_id}: {line}", "plugin": plugin_id, "lock_sha256": lock}
+        detail = {"tool": "plugin_run", "title": f"{plugin_id}: {line}"}
         decision = await self._decide(
             commission,
             ("dependencies", plugin_id, lock),
@@ -612,18 +710,7 @@ class PluginDesk:
         _plugin, entry = find_entry(await self._registry.plugins(), plugin_id, entry_id)
         if entry is None:
             raise RuntimeError(f"{plugin_id} has no entry {entry_id!r} that can be called")
-        from nekopower.host.capabilities import KIND_PLUGIN_ENTRY
-        from nekopower.host.permissions import GrantScope
-
-        capability = f"plugin:{plugin_id}:{entry_id}"
-        # Decided as the gateway decides a call of a plugin entry (``CapabilityGateway._permit``).
-        decision = await self._permissions.check(
-            commission.id,
-            "plugin_entry",
-            scope=GrantScope(KIND_PLUGIN_ENTRY, capability),
-            hold_once=True,
-            detail={"tool": "plugin_try", "capability": capability, "title": f"{plugin_id}: {entry_id}"},
-        )
+        decision = await self._clear_try(commission, plugin_id, entry_id, ahead=False)
         if not decision.allow:
             raise RuntimeError(f"not called: {decision.reason or 'declined'}")
         given = arguments.get("arguments")
