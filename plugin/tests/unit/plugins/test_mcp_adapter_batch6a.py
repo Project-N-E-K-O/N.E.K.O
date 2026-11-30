@@ -78,3 +78,47 @@ async def test_mcp_adapter_wait_if_connecting_and_list_tools_exposes_instruction
     listed = await MCPAdapterPlugin.list_tools(plugin)
     assert isinstance(listed, Ok)
     assert listed.value["server_instructions"] == {"docs": "Use ISO dates for queries."}
+
+
+@pytest.mark.asyncio
+async def test_mcp_client_reinitialize_http_session_updates_and_clears_instructions():
+    client = MCPClient(MCPServerConfig(name="docs", transport="http", url="http://127.0.0.1:9999/mcp"))
+    client.server_instructions = "Old instructions A"
+
+    responses = [
+        {"result": {"instructions": "New instructions B"}},
+        {"result": {}},
+    ]
+
+    class _FakeResp:
+        def __init__(self, payload):
+            self.status = 200
+            self.headers = {"mcp-session-id": "sid-2"}
+            self._payload = payload
+
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *args):
+            return False
+
+        async def text(self):
+            return ""
+
+    class _FakeSession:
+        def post(self, _url, *, json, headers, timeout):
+            if json.get("method") == "initialize":
+                return _FakeResp(responses.pop(0))
+            return _FakeResp({})
+
+    async def _read_payload(resp, expected_id=None):
+        return resp._payload
+
+    client._read_http_response_payload = _read_payload  # type: ignore[method-assign]
+
+    await client._reinitialize_http_session(_FakeSession(), timeout=5.0)
+    assert client.server_instructions == "New instructions B"
+
+    await client._reinitialize_http_session(_FakeSession(), timeout=5.0)
+    assert client.server_instructions == ""
+

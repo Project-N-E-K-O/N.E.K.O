@@ -568,18 +568,19 @@ def _image_keys(messages: Sequence[AgentMessage]) -> set[str]:
 
 
 def _ordered_image_keys(messages: Sequence[AgentMessage]) -> list[str]:
-    """Return distinct image keys in chronological (oldest-first) message order."""
+    """Return distinct image keys ordered by their last occurrence, oldest first."""
     ordered: list[str] = []
     seen: set[str] = set()
-    for message in messages:
+    for message in reversed(messages):
         content = getattr(message, "content", None)
         if isinstance(content, list):
-            for block in content:
+            for block in reversed(content):
                 if isinstance(block, ImageContent):
                     key = _image_key(block)
                     if key not in seen:
                         seen.add(key)
                         ordered.append(key)
+    ordered.reverse()
     return ordered
 
 

@@ -610,6 +610,7 @@ class TaskBrain:
         if not text:
             return Receipt(kind="nothing_active")
 
+        first_kwargs: dict[str, Any] = {"input_mode": input_mode} if input_mode else {}
         first = self._spawn(
             self._first_round(
                 text,
@@ -620,7 +621,7 @@ class TaskBrain:
                 source,
                 generation,
                 source_message_ref,
-                input_mode=input_mode,
+                **first_kwargs,
             )
         )
         done, _pending = await asyncio.wait({first}, timeout=DISPATCH_FIRST_ROUND_SECONDS)

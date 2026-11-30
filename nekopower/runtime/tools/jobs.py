@@ -233,7 +233,63 @@ def detect_interactive_stall(
 
 
 def _normalize_command_key(command: str) -> str:
-    return " ".join(str(command or "").split())
+    """Normalize unquoted horizontal whitespace while preserving quotes, escapes, and newlines."""
+    raw = str(command or "").replace("\r\n", "\n").replace("\r", "\n")
+    if "<<" in raw or "`" in raw:
+        return raw.strip()
+    out: list[str] = []
+    in_single = False
+    in_double = False
+    pending_space = False
+    i = 0
+    n = len(raw)
+    while i < n:
+        ch = raw[i]
+        if in_single:
+            out.append(ch)
+            if ch == "'":
+                in_single = False
+            i += 1
+            continue
+        if in_double:
+            if ch == "\\" and i + 1 < n:
+                out.append(ch)
+                out.append(raw[i + 1])
+                i += 2
+                continue
+            out.append(ch)
+            if ch == '"':
+                in_double = False
+            i += 1
+            continue
+        # Outside quotes.
+        if ch == "\\" and i + 1 < n:
+            if pending_space and out and out[-1] != "\n":
+                out.append(" ")
+            pending_space = False
+            out.append(ch)
+            out.append(raw[i + 1])
+            i += 2
+            continue
+        if ch in (" ", "\t"):
+            pending_space = True
+            i += 1
+            continue
+        if ch == "\n":
+            pending_space = False
+            out.append("\n")
+            i += 1
+            continue
+        if pending_space and out and out[-1] != "\n":
+            out.append(" ")
+        pending_space = False
+        if ch == "'":
+            in_single = True
+        elif ch == '"':
+            in_double = True
+        out.append(ch)
+        i += 1
+    return "".join(out).strip("\n")
 
 
 class JobRegistry:

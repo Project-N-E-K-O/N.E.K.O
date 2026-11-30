@@ -959,6 +959,7 @@ class MCPClient:
                 headers["mcp-session-id"] = session_id
         if "error" in init_result:
             raise Exception(f"Re-initialize failed: {init_result['error']}")
+        self._capture_initialize_instructions(init_result)
         notif_payload = {
             "jsonrpc": "2.0",
             "method": "notifications/initialized",

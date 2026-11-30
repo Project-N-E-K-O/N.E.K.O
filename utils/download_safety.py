@@ -40,8 +40,11 @@ _WINDOWS_RESERVED_NAMES: frozenset[str] = frozenset(
         "CONOUT$",
         *(f"COM{i}" for i in range(0, 10)),
         *(f"LPT{i}" for i in range(0, 10)),
+        *(f"COM{s}" for s in ("\u00b9", "\u00b2", "\u00b3")),
+        *(f"LPT{s}" for s in ("\u00b9", "\u00b2", "\u00b3")),
     }
 )
+_SAFE_DEFAULT_FILENAME = "download"
 _LOCAL_HOST_SUFFIXES: tuple[str, ...] = (
     ".localhost",
     ".local",
@@ -53,38 +56,111 @@ _ILLEGAL_FILENAME_CHARS_RE = re.compile(r'[<>:"/\\|?*\x00-\x1f\x7f]')
 _MAX_ZONE_URL_CHARS = 2048
 
 
+def _clean_single_segment(raw: str) -> str:
+    normalized = str(raw or "").replace("\\", "/")
+    # Take the last non-empty path segment so traversal prefixes are discarded.
+    segments = [seg for seg in normalized.split("/") if seg]
+    leaf = segments[-1] if segments else ""
+    cleaned = _ILLEGAL_FILENAME_CHARS_RE.sub("_", leaf).strip().rstrip(". ")
+    if not cleaned or cleaned in (".", "..") or set(cleaned) == {"."}:
+        return ""
+    return cleaned
+
+
+def _is_reserved_windows_name(name: str) -> bool:
+    stem, _dot, _rest = name.partition(".")
+    return stem.rstrip(" ").upper() in _WINDOWS_RESERVED_NAMES
+
+
+def _truncate_to_limits(text: str, *, max_chars: int, max_bytes: int) -> str:
+    out = text
+    if max_chars > 0 and len(out) > max_chars:
+        out = out[:max_chars]
+    if max_bytes > 0 and len(out.encode("utf-8")) > max_bytes:
+        encoded_len = 0
+        chars: list[str] = []
+        for ch in out:
+            ch_bytes = len(ch.encode("utf-8"))
+            if encoded_len + ch_bytes > max_bytes:
+                break
+            chars.append(ch)
+            encoded_len += ch_bytes
+        out = "".join(chars)
+    return out
+
+
+def _apply_filename_limits(name: str, *, max_chars: int, max_bytes: int) -> str:
+    needs_char_trim = max_chars > 0 and len(name) > max_chars
+    needs_byte_trim = max_bytes > 0 and len(name.encode("utf-8")) > max_bytes
+    if not needs_char_trim and not needs_byte_trim:
+        return name
+    root, ext = os.path.splitext(name)
+    ext_bytes = len(ext.encode("utf-8")) if ext else 0
+    ext_fits = (
+        bool(ext)
+        and (max_chars <= 0 or len(ext) < max_chars)
+        and (max_bytes <= 0 or ext_bytes < max_bytes)
+    )
+    if ext_fits:
+        root_max_chars = (max_chars - len(ext)) if max_chars > 0 else 0
+        root_max_bytes = (max_bytes - ext_bytes) if max_bytes > 0 else 0
+        trimmed_root = _truncate_to_limits(
+            root, max_chars=root_max_chars, max_bytes=root_max_bytes
+        ).rstrip(". ")
+        if trimmed_root and set(trimmed_root) != {"."}:
+            return trimmed_root + ext
+    return _truncate_to_limits(name, max_chars=max_chars, max_bytes=max_bytes).rstrip(". ")
+
+
 def sanitize_download_filename(
     name: str,
     *,
-    fallback: str = "download",
+    fallback: str = _SAFE_DEFAULT_FILENAME,
     max_length: int = 180,
+    max_bytes: int = 255,
 ) -> str:
     """Return a single-segment filename safe on Windows, macOS, and Linux.
 
     Strips directory components, traversal segments, control characters,
     Windows-forbidden characters, and trailing dots/spaces; prefixes Windows
-    reserved device names (such as ``CON``, ``NUL``, ``COM1``, ``LPT1``, with
-    or without extensions) with an underscore.
+    reserved device names (such as ``CON``, ``NUL``, ``COM1``, ``COM¹``,
+    ``LPT1``, with or without extensions) with an underscore; and enforces
+    both character and UTF-8 byte caps without splitting multi-byte characters.
     """
-    raw = str(name or "").replace("\\", "/")
-    # Take the last non-empty path segment so traversal prefixes are discarded.
-    segments = [seg for seg in raw.split("/") if seg]
-    leaf = segments[-1] if segments else ""
-    cleaned = _ILLEGAL_FILENAME_CHARS_RE.sub("_", leaf).strip()
-    cleaned = cleaned.rstrip(". ")
-    if not cleaned or cleaned in (".", "..") or set(cleaned) == {"."}:
-        cleaned = fallback
-    stem, dot, rest = cleaned.partition(".")
-    if stem.upper() in _WINDOWS_RESERVED_NAMES:
-        cleaned = f"_{stem}{dot}{rest}" if dot else f"_{stem}"
-    if max_length > 0 and len(cleaned) > max_length:
-        root, ext = os.path.splitext(cleaned)
-        if ext and len(ext) < max_length - 1:
-            cleaned = root[: max_length - len(ext)].rstrip(". ") + ext
-        else:
-            cleaned = cleaned[:max_length].rstrip(". ")
-        if not cleaned or cleaned in (".", ".."):
-            cleaned = fallback
+    safe_fallback = _clean_single_segment(fallback) or _SAFE_DEFAULT_FILENAME
+    cleaned = _clean_single_segment(name) or safe_fallback
+
+    if _is_reserved_windows_name(cleaned):
+        cleaned = f"_{cleaned}"
+
+    cleaned = _apply_filename_limits(cleaned, max_chars=max_length, max_bytes=max_bytes)
+
+    if cleaned and _is_reserved_windows_name(cleaned):
+        cleaned = _apply_filename_limits(f"_{cleaned}", max_chars=max_length, max_bytes=max_bytes)
+
+    if (
+        not cleaned
+        or cleaned in (".", "..")
+        or set(cleaned) == {"."}
+        or _is_reserved_windows_name(cleaned)
+    ):
+        candidate = safe_fallback
+        if _is_reserved_windows_name(candidate):
+            candidate = f"_{candidate}"
+        cleaned = _apply_filename_limits(candidate, max_chars=max_length, max_bytes=max_bytes)
+        if cleaned and _is_reserved_windows_name(cleaned):
+            cleaned = _apply_filename_limits(f"_{cleaned}", max_chars=max_length, max_bytes=max_bytes)
+
+    if (
+        not cleaned
+        or cleaned in (".", "..")
+        or set(cleaned) == {"."}
+        or _is_reserved_windows_name(cleaned)
+    ):
+        cleaned = _apply_filename_limits(_SAFE_DEFAULT_FILENAME, max_chars=max_length, max_bytes=max_bytes)
+        if not cleaned or _is_reserved_windows_name(cleaned):
+            cleaned = "_"
+
     return cleaned
 
 

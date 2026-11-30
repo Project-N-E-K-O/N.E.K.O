@@ -3133,7 +3133,8 @@ class TaskAgentManager(
             self._close_answer_receipts(session)
         self._candidates.pop(commission_id, None)
         self._excerpts.pop(commission_id, None)
-        self._voice_dispatched.discard(commission_id)
+        # Keep _voice_dispatched across transient slot discards (e.g. failed _start
+        # retried later via tell); cleared on terminal commission end or drop_excerpt.
         # What its opening message was to tell of copies: said with the next
         # one, should this one's not have been taken.
         self._forks_said.pop(commission_id, None)
@@ -3257,6 +3258,7 @@ class TaskAgentManager(
                 self._notes.pop(commission.id, None)
         if commission.status in ("done", "cancelled"):
             self._tainted_commissions.discard(commission.id)
+            self._voice_dispatched.discard(commission.id)
             self._pending_input_taint.pop(commission.id, None)
             self._pending_external_calls.pop(commission.id, None)
             self._pending_compaction_fp.pop(commission.id, None)
@@ -6507,6 +6509,7 @@ class TaskAgentManager(
                     await self._correct_undelivered_read(*correction)
             settling.add(self._spawn(correct_reads()))
         self._held_by.clear()
+        self._voice_dispatched.clear()
         unused_copies, self._unused_ask_copies = self._unused_ask_copies, {}
         for copy in unused_copies.values():
             settling.add(self._spawn(recorded("unused question copy " + copy.id, lambda copy=copy: self._discard_copy(copy))))

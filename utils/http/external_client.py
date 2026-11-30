@@ -85,15 +85,17 @@ def get_external_http_client() -> httpx.AsyncClient:
 async def aclose_external_http_client() -> None:
     """Call from the FastAPI shutdown hook to release the connection pool."""
     global _client
-    if _client is None:
+    client = _client
+    if client is None:
         return
-    if not _client.is_closed:
+    # Detach before awaiting close so a client created concurrently during close is not clobbered.
+    _client = None
+    if not client.is_closed:
         try:
-            await _client.aclose()
+            await client.aclose()
             logger.debug("[external_http_client] shared AsyncClient closed")
         except Exception as e:
             logger.debug(f"[external_http_client] close failed: {e}")
-    _client = None
 
 
 async def areset_external_http_client() -> None:

@@ -98,12 +98,69 @@ def apply_role_placeholders(
     return text
 
 
-_FENCED_CODE_RE = re.compile(r"```[^\n]*\n?[\s\S]*?```")
+_FENCE_OPEN_RE = re.compile(r"^[ \t]{0,3}(`{3,}|~{3,})(.*)$")
 _WIN_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/\\])[A-Za-z]:\\(?:[^\\\s\"'`,;()<>]+\\){2,}([^\\\s\"'`,;()<>]+)")
 _POSIX_DEEP_PATH_RE = re.compile(r"(?<![A-Za-z0-9_:/])/(?:[^/\s\"'`,;()<>]+/){2,}([^/\s\"'`,;()<>]+)")
 _LONG_URL_RE = re.compile(r"https?://([A-Za-z0-9.-]+(?::\d+)?)/[^\s)\"'>]+")
 _INLINE_CODE_RE = re.compile(r"`([^`\n]+)`")
 _BOLD_RE = re.compile(r"\*\*([^*\n]+)\*\*")
+_TECH_LOG_CUE_RE = re.compile(
+    r"(?im)"
+    r"(?:Traceback \(most recent call last\):|"
+    r"File \"[^\"]+\",\s*line \d+|"
+    r"^\s+at\s+\S+\s*\([^)]+:\d+:\d+\)|"
+    r"\b(?:full\s+log|stack\s*trace|traceback|stderr|stdout)\s*:)"
+)
+_LOG_LINE_RE = re.compile(
+    r"^(?:\[?\d{4}-\d{2}-\d{2}[ T]\d{2}:\d{2}:\d{2}|\[?(?:DEBUG|INFO|WARN(?:ING)?|ERROR|CRITICAL)\b)"
+)
+
+
+def _strip_fenced_code_blocks(text: str) -> tuple[str, bool]:
+    """Strip CommonMark fenced code blocks, matching closing fence char and length >= opener."""
+    lines = text.splitlines()
+    kept: list[str] = []
+    had_fence = False
+    fence_char = ""
+    fence_len = 0
+    for line in lines:
+        if not fence_char:
+            m = _FENCE_OPEN_RE.match(line)
+            if m:
+                marker, info = m.group(1), m.group(2)
+                # Backtick fence info strings cannot contain backticks (CommonMark).
+                if marker[0] == "`" and "`" in info:
+                    kept.append(line)
+                    continue
+                had_fence = True
+                fence_char = marker[0]
+                fence_len = len(marker)
+                continue
+            kept.append(line)
+        else:
+            stripped = line.lstrip(" \t")
+            indent = len(line) - len(stripped)
+            if indent <= 3 and stripped.startswith(fence_char * fence_len):
+                rest = stripped.lstrip(fence_char)
+                if not rest.strip(" \t"):
+                    fence_char = ""
+                    fence_len = 0
+    return "\n".join(kept).strip(), had_fence
+
+
+def _is_technical_log_detail(raw_detail: str, simplified_detail: str) -> bool:
+    """Return True when ``raw_detail`` is unmistakably a raw technical log, traceback, or code-only dump."""
+    if not raw_detail:
+        return False
+    if _TECH_LOG_CUE_RE.search(raw_detail):
+        return True
+    stripped, had_fence = _strip_fenced_code_blocks(raw_detail)
+    if had_fence and not stripped:
+        return True
+    log_lines = sum(1 for ln in simplified_detail.splitlines() if _LOG_LINE_RE.match(ln.strip()))
+    if log_lines >= 2:
+        return True
+    return False
 
 
 def simplify_for_spoken_delivery(text: str) -> str:
@@ -117,18 +174,19 @@ def simplify_for_spoken_delivery(text: str) -> str:
     if not text:
         return text
     cleaned = text
-    if "```" in cleaned:
-        without_fences = _FENCED_CODE_RE.sub(" ", cleaned).strip()
-        if without_fences:
-            cleaned = without_fences
-        else:
-            # Code-only payload: keep the first non-empty line without fence markers.
-            lines = [
-                line.strip()
-                for line in cleaned.splitlines()
-                if line.strip() and not line.strip().startswith("```")
-            ]
-            cleaned = lines[0] if lines else cleaned
+    if "```" in cleaned or "~~~" in cleaned:
+        without_fences, had_fence = _strip_fenced_code_blocks(cleaned)
+        if had_fence:
+            if without_fences:
+                cleaned = without_fences
+            else:
+                # Code-only payload: keep the first non-empty line without fence markers.
+                lines = [
+                    line.strip()
+                    for line in cleaned.splitlines()
+                    if line.strip() and not _FENCE_OPEN_RE.match(line)
+                ]
+                cleaned = lines[0] if lines else cleaned
     cleaned = _WIN_DEEP_PATH_RE.sub(r"\1", cleaned)
     cleaned = _POSIX_DEEP_PATH_RE.sub(r"\1", cleaned)
     cleaned = _LONG_URL_RE.sub(lambda m: m.group(1) if len(m.group(0)) > 48 else m.group(0), cleaned)
@@ -160,11 +218,13 @@ def _render_callback_inner_item(
         (cb.get("summary") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
     )
-    detail = apply_role_placeholders(
+    raw_detail = apply_role_placeholders(
         (cb.get("detail") or "").strip(),
         lanlan_name=lanlan_name, master_name=master_name,
     )
-    if spoken and cb.get("origin") == "task_result":
+    detail = raw_detail
+    spoken_task = spoken and cb.get("origin") == "task_result"
+    if spoken_task:
         if summary:
             summary = simplify_for_spoken_delivery(summary)
         if detail:
@@ -175,13 +235,16 @@ def _render_callback_inner_item(
     status = cb.get("status") or "completed"
     emoji = _STATUS_EMOJI.get(status, "•")
     line = f"{emoji} {text}"
-    if (
-        not (spoken and cb.get("origin") == "task_result")
-        and summary
-        and detail
+    include_detail = (
+        bool(summary)
+        and bool(detail)
         and detail != summary
         and len(detail) > len(summary)
-    ):
+    )
+    if include_detail and spoken_task:
+        if detail in summary or _is_technical_log_detail(raw_detail, detail):
+            include_detail = False
+    if include_detail:
         label = _loc(RESULT_PARSER_PHRASES["detail_result"], lang)
         line += f"\n{label}{detail}"
     return line

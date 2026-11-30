@@ -21,7 +21,6 @@ from __future__ import annotations
 
 import asyncio
 import sys
-import time
 from io import BytesIO
 from pathlib import Path
 from types import SimpleNamespace
@@ -43,7 +42,7 @@ from nekopower.host.wakes import SessionWakes
 from nekopower.runtime.loop.messages import ImageContent, TextContent, UserMessage
 from nekopower.runtime.model import LLMClientProvider, _ordered_image_keys
 from nekopower.runtime.protocol import ModelConfig
-from nekopower.runtime.tools.base import SpillStore, ToolError
+from nekopower.runtime.tools.base import SpillStore
 from nekopower.runtime.tools.jobs import JobRegistry, build_job_tools, detect_interactive_stall
 from nekopower.runtime.tools.procs import OutputBuffer
 from utils.download_safety import (
@@ -347,6 +346,7 @@ async def test_cron_scheduler_notify_resume_and_offline_defer(tmp_path: Path):
     online = [False]
     dispatched: list[str] = []
     ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    sched: CronScheduler | None = None
     try:
         async def _dispatch(job, missed, manual, still_wanted):
             dispatched.append(job.id)
@@ -390,6 +390,8 @@ async def test_cron_scheduler_notify_resume_and_offline_defer(tmp_path: Path):
         await sched.tick()
         assert dispatched == [job.id]
     finally:
+        if sched is not None:
+            await sched.close()
         await ledger.close()
 
 
@@ -659,4 +661,275 @@ async def test_system_resume_route_does_not_lazily_build_host_and_notifies_activ
     assert resp_active["success"] is True
     assert resp_active["host_active"] is True
     assert called == [45.0]
+
+
+# ---------------------------------------------------------------------------
+# Round-1 review regression tests
+# ---------------------------------------------------------------------------
+
+
+def test_spoken_delivery_handles_nested_fences_and_preserves_substantive_detail():
+    nested = (
+        "说明：\n"
+        "````markdown\n"
+        "```python\n"
+        "print('debug')\n"
+        "```\n"
+        "````\n"
+        "完成。"
+    )
+    simplified = simplify_for_spoken_delivery(nested)
+    assert "print('debug')" not in simplified
+    assert "说明：" in simplified
+    assert "完成。" in simplified
+
+    weather_cb = {
+        "origin": "task_result",
+        "status": "completed",
+        "source_kind": "agent",
+        "source_name": "task_agent",
+        "summary": "已完成天气查询",
+        "detail": "明天北京有雨，最低气温五度",
+    }
+    voice_rendered = _build_callback_instruction(
+        [weather_cb], lang="zh", lanlan_name="Lan", master_name="Master", passive=False, spoken=True
+    )
+    assert "已完成天气查询" in voice_rendered
+    assert "明天北京有雨，最低气温五度" in voice_rendered
+
+    # Summary already containing detail is not duplicated.
+    redundant_cb = {
+        **weather_cb,
+        "summary": "明天北京有雨，最低气温五度",
+        "detail": "明天北京有雨",
+    }
+    redundant_rendered = _build_callback_instruction(
+        [redundant_cb], lang="zh", lanlan_name="Lan", master_name="Master", passive=False, spoken=True
+    )
+    assert redundant_rendered.count("明天北京有雨") == 1
+
+
+def test_normalize_command_key_preserves_quoted_whitespace_and_newlines():
+    from nekopower.runtime.tools.jobs import _normalize_command_key
+
+    assert _normalize_command_key("npm   install") == _normalize_command_key("npm install")
+    assert _normalize_command_key('python worker.py --name "a  b"') != _normalize_command_key(
+        'python worker.py --name "a b"'
+    )
+    assert _normalize_command_key("sleep 120; printf '%s' 'a  b'") != _normalize_command_key(
+        "sleep 120; printf '%s' 'a b'"
+    )
+    assert _normalize_command_key("echo a\necho b") != _normalize_command_key("echo a echo b")
+
+
+def test_ordered_image_keys_keeps_latest_duplicate_image():
+    from nekopower.runtime.loop import ImageContent, UserMessage
+    from nekopower.runtime.model import _ordered_image_keys
+
+    img_a = ImageContent(data="AAAA", mime_type="image/jpeg")
+    img_b = ImageContent(data="BBBB", mime_type="image/jpeg")
+    msgs = [
+        UserMessage(content=[img_a]),
+        UserMessage(content=[img_b]),
+        UserMessage(content=[img_a]),
+    ]
+    keys = _ordered_image_keys(msgs)
+    assert len(keys) == 2
+    # B is oldest by last occurrence; A is kept as the newest screenshot.
+    assert keys[0] != keys[1]
+    from nekopower.runtime.model import _image_key
+
+    assert keys == [_image_key(img_b), _image_key(img_a)]
+
+
+def test_sanitize_download_filename_edge_cases():
+    # Windows superscript COM/LPT device names.
+    assert sanitize_download_filename("COM\u00b9.txt") == "_COM\u00b9.txt"
+    assert sanitize_download_filename("LPT\u00b2") == "_LPT\u00b2"
+    # Fallback itself is sanitized.
+    assert sanitize_download_filename("", fallback="../outside.txt") == "outside.txt"
+    assert sanitize_download_filename("", fallback="CON") == "_CON"
+    assert sanitize_download_filename("", fallback="///") == "download"
+    # UTF-8 byte cap <= 255 without splitting multibyte chars.
+    cjk_name = "中" * 100 + ".txt"
+    cjk_safe = sanitize_download_filename(cjk_name)
+    assert cjk_safe.endswith(".txt")
+    assert len(cjk_safe.encode("utf-8")) <= 255
+    # Post-truncation reserved device name check.
+    assert sanitize_download_filename("CONSOLE") == "CONSOLE"
+    short_con = sanitize_download_filename("CONSOLE", max_length=3)
+    assert len(short_con) <= 3
+    assert short_con.upper() != "CON"
+    short_con_ext = sanitize_download_filename("CONSOLE.txt", max_length=7)
+    assert len(short_con_ext) <= 7
+    assert short_con_ext.endswith(".txt")
+    assert short_con_ext.partition(".")[0].upper() != "CON"
+
+
+@pytest.mark.asyncio
+async def test_session_wakes_rechecks_resume_buffer_mid_flush_and_scopes_collapse(tmp_path: Path):
+    wall = [2_000_000.0]
+    mono = [200.0]
+    ledger = Ledger(tmp_path / "ledger.db", clock=lambda: wall[0])
+    try:
+        handed_sessions: list[str] = []
+        still_wanted_after_resume: list[bool] = []
+        wakes_ref: list[SessionWakes] = []
+
+        class _FakeTaskAgents:
+            async def hand_over(self, session_id: str, commission_id: str | None, batch: list[Any], *, still_wanted):
+                handed_sessions.append(session_id)
+                if session_id == "sess-a":
+                    wakes_ref[0].notify_system_resume(buffer_seconds=60.0)
+                    still_wanted_after_resume.append(bool(still_wanted()))
+                    return SimpleNamespace(outcome="unwanted", retry_in=0.0)
+                await ledger.wakes_void([w.id for w in batch], "handled-in-test")
+                return SimpleNamespace(outcome="handed", retry_in=0.0)
+
+        wakes = SessionWakes(
+            ledger,
+            _FakeTaskAgents(),
+            clock=lambda: wall[0],
+            monotonic=lambda: mono[0],
+            sleep_detect_seconds=30.0,
+            resume_buffer_seconds=60.0,
+        )
+        wakes_ref.append(wakes)
+
+        c1, _ = await ledger.create(
+            lanlan_name="Lan", title="t1", dispatch_text="t1", source="dispatch", route="task_agent"
+        )
+        c2, _ = await ledger.create(
+            lanlan_name="Lan", title="t2", dispatch_text="t2", source="dispatch", route="task_agent"
+        )
+        await ledger.transition(c1.id, "working")
+        await ledger.transition(c2.id, "working")
+        await wakes.flush()
+
+        for sid, cid in (("sess-a", c1.id), ("sess-b", c2.id)):
+            req, err = await ledger.wake_add(
+                session_id=sid, commission_id=cid, due_at=wall[0] - 20.0, note=sid, pending_max=10, daily_max=100
+            )
+            assert req is not None and not err
+
+        again = await wakes.flush()
+        assert handed_sessions == ["sess-a"]
+        assert still_wanted_after_resume == [False]
+        assert again == pytest.approx(wall[0] + 60.0)
+
+        # Hours after resume, two newly created timers delayed by 20s (< 60s normal threshold) are NOT collapsed.
+        wall[0] += 7200.0
+        mono[0] += 7200.0
+        handed_batches: list[list[Any]] = []
+
+        class _CollectTaskAgents:
+            async def hand_over(self, session_id: str, commission_id: str | None, batch: list[Any], *, still_wanted):
+                handed_batches.append(list(batch))
+                await ledger.wakes_void([w.id for w in batch], "handled-in-test")
+                return SimpleNamespace(outcome="handed", retry_in=0.0)
+
+        wakes._task_agents = _CollectTaskAgents()
+        # Drain the old resume-backlog wakes first.
+        await wakes.flush()
+        handed_batches.clear()
+
+        t_base = wall[0] + 10.0
+        for due_at, note in ((t_base, "fresh-1"), (t_base + 5.0, "fresh-2")):
+            req, err = await ledger.wake_add(
+                session_id="sess-fresh",
+                commission_id=c1.id,
+                due_at=due_at,
+                note=note,
+                pending_max=10,
+                daily_max=100,
+            )
+            assert req is not None and not err
+
+        wall[0] = t_base + 20.0
+        mono[0] += 30.0
+        await wakes.flush()
+        assert len(handed_batches) == 1
+        assert {w.note for w in handed_batches[0]} == {"fresh-1", "fresh-2"}
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_external_http_client_close_does_not_clobber_concurrent_new_client():
+    import utils.http.external_client as ext_mod
+
+    await ext_mod.aclose_external_http_client()
+    started = asyncio.Event()
+    release = asyncio.Event()
+    old_client = ext_mod.get_external_http_client()
+    orig_aclose = old_client.aclose
+
+    async def _slow_aclose():
+        started.set()
+        await release.wait()
+        await orig_aclose()
+
+    old_client.aclose = _slow_aclose  # type: ignore[method-assign]
+    close_task = asyncio.create_task(ext_mod.aclose_external_http_client())
+    await started.wait()
+
+    # Concurrent caller requests a new client while old_client is still closing.
+    new_client = ext_mod.get_external_http_client()
+    assert new_client is not old_client
+    release.set()
+    await close_task
+
+    assert ext_mod._client is new_client
+    assert not new_client.is_closed
+    await ext_mod.aclose_external_http_client()
+
+
+def test_voice_dispatched_survives_discard_until_terminal_commission_end():
+    from nekopower.host.task_agents.manager import TaskAgentManager
+
+    mgr = object.__new__(TaskAgentManager)
+    mgr._voice_dispatched = {"c-voice"}
+    mgr._sessions = {}
+    mgr._starting_workdirs = {}
+    mgr._candidates = {}
+    mgr._excerpts = {}
+    mgr._forks_said = {}
+    mgr._handed_said = {}
+    mgr._merged_said = {}
+    mgr._merged_ids = {}
+    mgr._open_rulings = {}
+    mgr._staff_rulings = {}
+    mgr._pending_space_fp = {}
+    mgr._pending_prefetched = {}
+    mgr._pending_compaction_fp = {}
+    mgr._pending_input_taint = {}
+    mgr._pending_external_calls = {}
+    mgr._pending_space_reads = {}
+    mgr._authorized_space_reads = {}
+    mgr._session_workdirs = {}
+    mgr._queued_wanted = {}
+    mgr._queued_ready = {}
+    mgr._deferred_queued = set()
+    mgr._gateway = None
+    mgr._session_of = {}
+    mgr._closed = True
+    mgr._cancel_control_calls = lambda _cid: None
+    mgr._drop_search_ruling = lambda _cid: None
+    mgr._side_said = {}
+    mgr._notes = {}
+    mgr._tainted_commissions = set()
+    mgr._held_by = {}
+    mgr._tree_commission_changed = lambda _c, _p: None
+
+    # Transient discard (e.g. start failure before opening) keeps voice origin mark.
+    mgr._discard("c-voice")
+    assert "c-voice" in mgr._voice_dispatched
+
+    # Terminal transition (done / cancelled) clears the voice origin mark.
+    mgr._on_commission_change(
+        SimpleNamespace(id="c-voice", status="done", route="task_agent", session_id=None),
+        "working",
+    )
+    assert "c-voice" not in mgr._voice_dispatched
+
 
