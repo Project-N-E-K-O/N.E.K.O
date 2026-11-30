@@ -1161,37 +1161,61 @@ async def test_missing_schedule_writes_once_and_applies_after_restore(tmp_path, 
     from datetime import datetime
     from unittest.mock import Mock
 
-    studio = ts_service.ThemeStudioService(data_dir=tmp_path)
-    studio._now = lambda: datetime(2026, 11, 28, 13)
-    theme = studio._save_library_item(name="Restore me", vars_map={"--nts-accent": "#123456"}, dark_map={})
-    theme_id = theme["id"]
-    saved = await studio.save_schedule(enabled=True, zones={"day": theme_id})
+    # Case 1: slot already applied X -> delete X -> user manually picks Z -> restore X.
+    # Restoring X must keep the user's manual Z until the next occurrence (action=unchanged),
+    # and missing ticks while X is deleted write schedule.json only once.
+    studio_mid = ts_service.ThemeStudioService(data_dir=tmp_path / "mid_slot")
+    studio_mid._now = lambda: datetime(2026, 11, 28, 13)
+    theme_x = studio_mid._save_library_item(name="Restore me", vars_map={"--nts-accent": "#123456"}, dark_map={})
+    theme_z = studio_mid._save_library_item(name="Manual pick", vars_map={"--nts-accent": "#abcdef"}, dark_map={})
+    saved = await studio_mid.save_schedule(enabled=True, zones={"day": theme_x["id"]})
     assert saved.ok and saved.value["applied"]["action"] == "applied"
-    assert (await studio.delete_theme(id=theme_id)).ok
+    assert (await studio_mid.delete_theme(id=theme_x["id"])).ok
+    assert (await studio_mid.apply_saved_theme(id=theme_z["id"])).ok
 
-    write = Mock(wraps=studio._save_schedule_unlocked)
-    log = Mock()
-    monkeypatch.setattr(studio, "_save_schedule_unlocked", write)
-    monkeypatch.setattr(studio, "_log", log)
-    assert studio._schedule_tick()["action"] == "missing"
-    assert (await studio.get_schedule()).ok
-    assert studio._schedule_tick()["action"] == "missing"
-    assert (await studio.get_schedule()).ok
-    assert write.call_count == 1
-    warning_messages = [args[1] for args, _ in log.call_args_list if args[0] == "warning"]
+    write_mid = Mock(wraps=studio_mid._save_schedule_unlocked)
+    log_mid = Mock()
+    monkeypatch.setattr(studio_mid, "_save_schedule_unlocked", write_mid)
+    monkeypatch.setattr(studio_mid, "_log", log_mid)
+    assert studio_mid._schedule_tick()["action"] == "missing"
+    assert (await studio_mid.get_schedule()).ok
+    assert studio_mid._schedule_tick()["action"] == "missing"
+    assert (await studio_mid.get_schedule()).ok
+    assert write_mid.call_count == 1
+    warning_messages = [args[1] for args, _ in log_mid.call_args_list if args[0] == "warning"]
     assert len(warning_messages) == len(set(warning_messages))
 
-    # Older builds stamped a missing theme as already applied to this occurrence.
-    # Restore must also recover when upgrading with that snapshot on disk.
-    schedule_path = studio._schedule_path()
-    legacy = json.loads(schedule_path.read_text(encoding="utf-8"))
-    legacy.update(
-        last_zone="day", last_day_kind="weekend", last_theme=theme_id,
-        last_date="2026-11-28", last_missing=f"weekend|day|{theme_id}",
+    assert (await studio_mid.restore_theme(id=theme_x["id"])).ok
+    assert studio_mid._schedule_tick()["action"] == "unchanged"
+    mid_theme = json.loads((studio_mid.data_dir / "theme.json").read_text(encoding="utf-8"))
+    assert mid_theme["name"] == "Manual pick"
+    assert mid_theme["vars"]["--nts-accent"] == "#abcdef"
+
+    # Case 2: delete X before the day slot starts -> enter day slot (missing writes once)
+    # -> restore X -> next tick applies X and then stays unchanged.
+    studio_pre = ts_service.ThemeStudioService(data_dir=tmp_path / "pre_slot")
+    now_box = {"now": datetime(2026, 11, 29, 8)}
+    studio_pre._now = lambda: now_box["now"]
+    pre_morning = studio_pre._save_library_item(name="Morning theme", vars_map={"--nts-accent": "#336699"}, dark_map={})
+    pre_day = studio_pre._save_library_item(name="Day restore", vars_map={"--nts-accent": "#654321"}, dark_map={})
+    saved_pre = await studio_pre.save_schedule(
+        enabled=True, zones={"morning": pre_morning["id"], "day": pre_day["id"]}
     )
-    schedule_path.write_text(json.dumps(legacy), encoding="utf-8")
-    assert (await studio.restore_theme(id=theme_id)).ok
-    assert studio._schedule_tick()["action"] == "applied"
-    assert studio._schedule_tick()["action"] == "unchanged"
-    assert write.call_count == 2
+    assert saved_pre.ok and saved_pre.value["applied"]["action"] == "applied"
+    assert (await studio_pre.delete_theme(id=pre_day["id"])).ok
+
+    now_box["now"] = datetime(2026, 11, 29, 13)
+    write_pre = Mock(wraps=studio_pre._save_schedule_unlocked)
+    monkeypatch.setattr(studio_pre, "_save_schedule_unlocked", write_pre)
+    assert studio_pre._schedule_tick()["action"] == "missing"
+    assert studio_pre._schedule_tick()["action"] == "missing"
+    assert write_pre.call_count == 1
+
+    assert (await studio_pre.restore_theme(id=pre_day["id"])).ok
+    assert studio_pre._schedule_tick()["action"] == "applied"
+    pre_theme = json.loads((studio_pre.data_dir / "theme.json").read_text(encoding="utf-8"))
+    assert pre_theme["name"] == "Day restore"
+    assert pre_theme["vars"]["--nts-accent"] == "#654321"
+    assert studio_pre._schedule_tick()["action"] == "unchanged"
+    assert write_pre.call_count == 2
 

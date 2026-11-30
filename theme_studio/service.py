@@ -3265,8 +3265,6 @@ class ThemeStudioService(NekoPluginBase):
             and schedule.get("last_theme") == theme_id
             and schedule.get("last_day_kind", "weekday") == day_kind
             and schedule.get("last_date", occurrence) == occurrence
-            # Older files also stamped last_theme when a missing theme could not be applied.
-            and schedule.get("last_missing") != f"{day_kind}|{zone}|{theme_id}"
         )
 
     def _schedule_tick(self, *, force: bool = False) -> dict[str, Any]:
