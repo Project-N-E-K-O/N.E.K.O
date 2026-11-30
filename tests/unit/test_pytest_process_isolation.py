@@ -128,6 +128,19 @@ def test_a_log_directory_resolved_without_a_writer_is_under_the_test_root():
         resolve_log_directory(log_subdir="../escape")
 
 
+def test_a_log_directory_resolved_without_a_writer_stays_under_the_test_root_when_nothing_is_usable(monkeypatch):
+    # The candidates after the Documents fallback (application directory, system
+    # data directory, home, temp) are the real machine's: with no candidate
+    # usable the answer is still the one under the test root.
+    from utils import logging_layout
+
+    monkeypatch.setattr(logging_layout, "_can_use", lambda directory: False)
+
+    resolved = logging_layout.resolve_log_directory(log_subdir="plugin_call_audit")
+
+    assert resolved.is_relative_to(process_isolation.TEST_LOG_ROOT)
+
+
 _CHILD_PROBE = """
 import json, sys
 sys.path.insert(0, sys.argv[1])

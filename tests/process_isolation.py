@@ -128,12 +128,20 @@ def isolate_test_process() -> None:
 
     # The same override for the resolution that runs without a writer. Replaced
     # as a whole rather than through ``documents_directory``: tests of that
-    # function call it directly and expect the platform's answer.
+    # function call it directly and expect the platform's answer. Only the
+    # candidates up to the one under the test root are offered (before it comes
+    # the selected root, where a test set one): with none of them usable the
+    # answer is still the one under the test root, never the application
+    # directory, the system data directory or the home directory.
     from utils import logging_layout
 
     def _resolve_log_directory(*, app_name=None, log_subdir=None, _root=TEST_LOG_ROOT):
-        candidates = logging_layout.log_directory_candidates(app_name, documents=_root)
-        return logging_layout.select_log_directory(candidates) / logging_layout.log_subdirectory(log_subdir)
+        offered = []
+        for candidate in logging_layout.log_directory_candidates(app_name, documents=_root):
+            offered.append(candidate)
+            if candidate.is_relative_to(_root):
+                break
+        return logging_layout.select_log_directory(offered) / logging_layout.log_subdirectory(log_subdir)
 
     logging_layout.resolve_log_directory = _resolve_log_directory
 

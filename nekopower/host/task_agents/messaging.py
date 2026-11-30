@@ -893,6 +893,12 @@ class MessagingMixin:
             # Switched off while this waited: nothing is filed now. (The
             # request counted for the session stays counted, for then.)
             return Handover("held", WAKE_HELD_RETRY_SECONDS)
+        wait = self._wait_after_failed_starts(target.id)
+        if wait > 0.0:
+            # A start in it failed while this waited (a commission of the user's, say): nothing
+            # is filed now. (The request counted for the session stays counted, for then. One
+            # that fails while the write below is under way is not seen here.)
+            return Handover("held", wait)
         # Filed and given its notes together, or not at all: a commission
         # without its notes would wait for nobody, and the notes would have
         # another one filed for them.

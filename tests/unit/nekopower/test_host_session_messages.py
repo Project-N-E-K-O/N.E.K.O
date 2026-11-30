@@ -891,6 +891,32 @@ async def test_a_commission_filed_for_a_note_that_cannot_start_is_not_filed_agai
     assert host.task_agents._starts_failed[built.session_id][0] == 1
 
 
+async def test_a_start_that_fails_while_a_note_is_about_to_be_filed_for_holds_it_back(hosts, tmp_path, monkeypatch):
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
+    host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [False])
+    agents = host.task_agents
+    may_start, asked = agents._may_start, []
+
+    async def a_start_fails_meanwhile(key: str, **more: Any) -> Any:
+        # As a commission of the user's in that session does, whose start fails while the
+        # one for the note is being prepared: after the first look at the pause.
+        held = await may_start(key, **more)
+        if key == built.session_id:
+            asked.append(key)
+            agents._start_failed(built.session_id)
+        return held
+
+    agents._may_start = a_start_fails_meanwhile
+    await _dispatch(host, "deploy the site")
+    await wait_until(lambda: bool(asked), what="the note being about to have a commission filed for it")
+    await _looked_at_again(host)
+
+    # Looked at once more before it is filed: nothing is, and the note waits.
+    assert await _filed_for_notes(host) == []
+    assert await _pending_ids(host, built.session_id) != []
+    assert len(asked) == 1
+
+
 async def test_a_note_whose_commission_could_not_start_has_one_filed_again_after_a_pause(hosts, tmp_path, monkeypatch):
     monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 0.05)
     failing = [True]
