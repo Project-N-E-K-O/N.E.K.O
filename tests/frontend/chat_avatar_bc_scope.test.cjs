@@ -1175,6 +1175,83 @@ for (const route of ['/chat', '/chat_full']) {
 }
 
 for (const route of ['/chat', '/chat_full']) {
+    for (const outcome of ['failure', 'watchdog', 'new attempt']) {
+        test(route + ' cold first refresh after rollback (' + outcome + ')', async () => {
+            windows.length = 0; queue.length = 0;
+            const failedRoster = hold(), nextRoster = hold(), named = hold();
+            let captures = 0;
+            const cards = {
+                A: {model_type: 'live2d', live2d: '/A.model3.json'},
+                B: {model_type: 'live2d', live2d: '/B.model3.json'},
+                C: {model_type: 'live2d', live2d: '/C.model3.json'},
+            };
+            const follower = fixture(route, 'live2d', {
+                cards,
+                beforeFirstCharacterRead: async () => {
+                    await failedRoster.promise;
+                    throw Error('controlled B roster failure');
+                },
+                onCharacterRead: index => index === 2 ? nextRoster.promise : undefined,
+                readPageConfig: name => name === 'A' ? named.promise : undefined,
+            });
+            const {window} = follower;
+            delete window.lanlan_config.switch_revision;
+            delete window.cubism4Model;
+            window.__NEKO_MULTI_WINDOW__ = true;
+            window.avatarPortrait = {capture: async () => {
+                captures++;
+                return {dataUrl: portraitA, modelType: 'vrm'};
+            }};
+            await queueSwitch(follower, 'B', 'A', 11);
+            await settleSwitch();
+            assert.equal(window.appState.isSwitchingCatgirl, true);
+            if (outcome === 'watchdog') follower.runWatchdog();
+            failedRoster.release();
+            await settleSwitch();
+            assert.equal(window.appState.isSwitchingCatgirl, false);
+            assert.equal(window.lanlan_config.lanlan_name, 'A');
+            assert.equal(window.lanlan_config.switch_revision, 0);
+            assert.deepEqual(follower.pageConfigReads, [], 'no refresh or lookup ran before rollback');
+
+            cards.A = {model_type: 'live3d', live3d_sub_type: 'vrm', vrm: '/A-restored.vrm'};
+            const popup = window.appChatAvatar.showPopup(null, {forceRefresh: true, showCard: false});
+            await settleSwitch();
+            assert.deepEqual(follower.pageConfigReads, ['A']);
+            if (outcome === 'new attempt') {
+                await queueSwitch(follower, 'C', 'A', 0);
+                await settleSwitch();
+                assert.equal(window.appState.isSwitchingCatgirl, true);
+                assert.equal(window.lanlan_config.switch_revision, 0, 'an unstamped takeover does not advance the page revision');
+                assert.equal(window.lanlan_config.lanlan_name, 'A', 'the old lookup resolves before the target changes');
+            }
+            named.release();
+            await popup;
+            await settleSwitch();
+
+            if (outcome === 'new attempt') {
+                assert.equal(captures, 0);
+                assert.equal(window.lanlan_config.model_type, 'live2d', 'the old lookup cannot change the newer attempt');
+                assert.equal(follower.dataUrl(), '');
+                nextRoster.release();
+                await settleSwitch();
+                assert.equal(window.lanlan_config.lanlan_name, 'C');
+                assert.deepEqual(follower.commits, ['C']);
+                assert.deepEqual(follower.effects, {clears: 1, reconnects: 1});
+            } else {
+                assert.equal(captures, 1, 'the first refresh of the restored role should capture once');
+                assert.equal(follower.dataUrl(), portraitA);
+                assert.equal(window.appChatAvatar.getCachedPreview()?.cacheKey, 'vrm:/A-restored.vrm');
+                assert.deepEqual(follower.commits, []);
+                assert.deepEqual(follower.effects, {clears: 0, reconnects: 0});
+            }
+            assert.equal(window.appState._latestCatgirlSwitchRevision, 11);
+            assert.deepEqual(committedRevisions(follower), []);
+            assert.deepEqual(follower.writes, []);
+        });
+    }
+}
+
+for (const route of ['/chat', '/chat_full']) {
     test(route + ' can refresh after the first committed lookup learns a different model type', async () => {
         windows.length = 0; queue.length = 0;
         const named = hold();
