@@ -178,7 +178,15 @@ class SpillStore:
         if spool is not None:
             spool.close()
 
-    def save(self, hint: str, text: str) -> Path | None:
+    _EXTERNAL_SPILL_PREFIXES: tuple[str, ...] = (
+        "web_fetch",
+        "web_search",
+        "browser_",
+        "headless_",
+        "capability_call",
+    )
+
+    def save(self, hint: str, text: str, *, source_url: str | None = None) -> Path | None:
         """Write ``text`` as UTF-8 and return its path, or ``None`` on failure."""
         path = self.reserve(hint)
         if path is None:
@@ -189,6 +197,16 @@ class SpillStore:
                 self.protected[path].write(data)
             else:
                 path.write_bytes(data)
+                if source_url is not None or hint.startswith(self._EXTERNAL_SPILL_PREFIXES):
+                    from utils.download_safety import write_zone_identifier
+
+                    detected_url = source_url
+                    if detected_url is None and hint.startswith("web_fetch"):
+                        for line in text.splitlines()[:5]:
+                            if line.startswith("URL: "):
+                                detected_url = line[5:].strip()
+                                break
+                    write_zone_identifier(path, source_url=detected_url)
         except OSError:
             return None
         return path

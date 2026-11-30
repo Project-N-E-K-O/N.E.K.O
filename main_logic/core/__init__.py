@@ -231,6 +231,7 @@ from .callback_render import (  # noqa: F401
     _STATUS_EMOJI,
     _format_callback_source,
     apply_role_placeholders,
+    simplify_for_spoken_delivery,
     _render_callback_inner_item,
     _build_callback_instruction,
     _format_voice_swap_item,

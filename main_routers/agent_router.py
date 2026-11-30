@@ -917,6 +917,28 @@ async def proxy_set_browser_settings(payload: dict = Body(...)):
         return JSONResponse({"success": False, "error": f"proxy error: {e}"}, status_code=502)
 
 
+@router.post('/system_resume')
+async def proxy_system_resume(payload: dict = Body(default={})):
+    """Forward OS sleep/resume signal to the agent server and reset stale external HTTP pools."""
+    from utils.http.external_client import areset_external_http_client
+
+    blocked = _remote_backend_block()
+    if blocked is not None:
+        return blocked
+    agent_info: dict = {}
+    try:
+        client = _get_http_client()
+        r = await client.post(f"{TOOL_SERVER_BASE}/nekopower/system_resume", json=payload or {}, timeout=3.0)
+        if r.is_success:
+            agent_info = r.json()
+        else:
+            agent_info = {"success": False, "status_code": r.status_code}
+    except Exception as e:
+        agent_info = {"success": False, "error": f"proxy error: {type(e).__name__}"}
+    await areset_external_http_client()
+    return {"success": True, "agent": agent_info}
+
+
 @router.post('/admin/control')
 async def proxy_admin_control(payload: dict = Body(...)):
     """Proxy admin control commands to tool server."""

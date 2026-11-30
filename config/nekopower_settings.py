@@ -1481,6 +1481,26 @@ WAKE_FAILED_RETRY_MAX_SECONDS = 3600.0
 """The longest pause between two tries to hand over something that failed
 for a reason of the host's own (it doubles from ``OUTBOX_RETRY_BASE_SECONDS``)."""
 
+WAKE_SLEEP_DETECT_SECONDS = 30.0
+"""Wall-clock vs monotonic-clock jump above which ``SessionWakes`` assumes the
+machine just resumed from sleep."""
+
+WAKE_SLEEP_RESUME_BUFFER_SECONDS = 60.0
+"""Grace period after OS sleep resume before due session wakes fire, giving
+network interfaces and proxies time to settle."""
+
+WAKE_CATCHUP_WINDOW_SECONDS = 7 * 24 * 3600.0
+"""Lookback horizon for missed self-scheduled timer wakes; older overdue timer
+wakes are voided instead of firing stale patrols."""
+
+JOB_INTERACTIVE_STALL_SECONDS = 45.0
+"""Silence threshold after which a running background command ending with an
+interactive prompt pattern emits a stall warning."""
+
+JOB_EMPTY_POLL_REMIND_THRESHOLD = 3
+"""Consecutive empty ``job_output`` polls on an active job before appending an
+anti-spin reminder."""
+
 REST_LOOK_RETRY_DELAYS: tuple[float, ...] = (0.2, 1.0)
 """The pauses before the ledger is asked again, after it could not be read,
 for what the end of a run means: how its commission stands, whether task
