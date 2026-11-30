@@ -764,6 +764,9 @@ class TaskDagStore:
                 with self._mem_lock:
                     if self._pending_disk_clear and not self.shared:
                         continue
+                    if not self.shared and self._min_board_epoch > 0 and state.board_epoch < self._min_board_epoch:
+                        min_epoch = self._min_board_epoch
+                        break
                     self._state = state
                     self._stamp = stamp
                     if not self.shared:

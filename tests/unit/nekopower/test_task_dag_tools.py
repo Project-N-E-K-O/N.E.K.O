@@ -1538,6 +1538,30 @@ async def test_reconcile_failures_hide_stale_tasks_concurrent_clear_and_leader_t
     disk_floor = json.loads(p_read_ok.read_text(encoding="utf-8"))
     assert [t["subject"] for t in disk_floor["tasks"]] == ["Valid commission 2 task"]
 
+    # _read_current_state() also re-checks _min_board_epoch inside _mem_lock before publishing
+    # so a floor bump after disk read routes to reconcile instead of returning lower-epoch tasks.
+    p_read_floor = tmp_path / "read_floor_bump" / "tasks.json"
+    seed_rf2 = TaskDagStore(p_read_floor, shared=False)
+    ef2 = seed_rf2.clear_in_memory(board_epoch=2)
+    seed_rf2.persist_clear(ef2)
+    seed_rf2.create(subject="Epoch 2 before bump", expected_clear_epoch=ef2)
+    store_rf2 = TaskDagStore(p_read_floor, shared=False)
+    orig_read_rf2 = store_rf2._read_disk_unlocked
+    bumped_once = [False]
+
+    def _read_then_bump_once() -> tuple[Any, Any]:
+        result = orig_read_rf2()
+        if not bumped_once[0]:
+            bumped_once[0] = True
+            with store_rf2._mem_lock:
+                store_rf2._min_board_epoch = 3
+        return result
+
+    monkeypatch.setattr(store_rf2, "_read_disk_unlocked", _read_then_bump_once)
+    state_rf2 = store_rf2._read_current_state()
+    assert state_rf2.board_epoch == 3
+    assert state_rf2.tasks == {}
+
     # 3. Concurrent clear_in_memory() during reconcile_board_epoch accept branch keeps _pending_disk_clear intact.
     p_race = tmp_path / "reconcile_race" / "tasks.json"
     seed_race = TaskDagStore(p_race, shared=False)

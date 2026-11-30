@@ -547,14 +547,12 @@ def build_host_tools(
             payload = {"parts": wanted, "inspect": args.get("inspect") is True}
             if ctx.tasks is not None and not ctx.tasks.shared:
                 # Require any deferred private-board clear or epoch reconciliation to finish
-                # before spawning teammates so stale prior-commission tasks cannot leak onto
-                # the shared board.
+                # before spawning teammates, then promote the board to shared mode BEFORE the
+                # host spawns the first member so even a partial-start exception or cancellation
+                # cannot leave the leader able to wipe tasks written by already-started members.
                 await asyncio.to_thread(ctx.tasks.ensure_ready_for_shared)
-            result = await ask_host("start_team", payload, call)
-            if ctx.tasks is not None and not ctx.tasks.shared:
-                # Teammates now share <leader_dir>/tasks.json; treat it as shared so the
-                # leader never wipes teammate tasks via private-board clears or epoch checks.
                 ctx.tasks.set_shared(True)
+            result = await ask_host("start_team", payload, call)
             return said(result, "message")
 
         tools.append(define_tool(schemas["start_team"], start_team))
