@@ -991,7 +991,8 @@ HOST_RESTART_FAILED_TEXT = {
 # fix: she can tell them what to do. In English, as the host tells a model what
 # happened; she tells the user in her own words. Rendered with str.format
 # (why); when the error itself is known, TASK_AGENT_FAILED_ERROR follows, the
-# error as it came. What the HUD shows is TASK_AGENT_FAILED_TEXTS.
+# error as it came. The HUD renders localized copy via ``ui_notice`` keys
+# (``agent.hudNotice.taskFailed.*``) with TASK_AGENT_FAILED_FALLBACK_EN fallback.
 #
 # The two for the quota name no period, price or plan: the quota is not hers
 # to look after, and nothing she did used it up. They are not said at once
@@ -1056,56 +1057,9 @@ TASK_AGENT_FAILED_NOTE_AGAIN = (
 # as ``error`` (str.format, detail), as it came, untranslated; ``error``
 # carries its own leading space where the language puts one between
 # sentences. The ledger keeps the English reason.
-TASK_AGENT_FAILED_TEXTS = {
-    'zh': {"start": "使魔没能开工。",
-           "run": "使魔办到一半出错停下了。",
-           "model_key": "使魔所用模型的 API Key 被服务商拒绝了（可能填错、过期，或没有这个模型的权限），请到 API 设置里检查这个模型的 Key。",
-           "model_quota": "使魔所用模型的服务商额度或余额已经用完，充值或换一个 API 后再试。",
-           "error": "报错：{detail}",
-           "again": "这条消息稍后会自动再试；不想再试的话，说一声「全部停下」。"},
-    'zh-TW': {"start": "使魔沒能開工。",
-              "run": "使魔辦到一半出錯停下了。",
-              "model_key": "使魔所用模型的 API Key 被服務商拒絕了（可能填錯、過期，或沒有這個模型的權限），請到 API 設定裡檢查這個模型的 Key。",
-              "model_quota": "使魔所用模型的服務商額度或餘額已經用完，儲值或換一個 API 後再試。",
-              "error": "錯誤訊息：{detail}",
-              "again": "這則訊息稍後會自動再試；不想再試的話，說一聲「全部停下」。"},
-    'en': {"start": "The familiar could not start on it.",
-           "run": "The familiar stopped on an error partway through.",
-           "model_key": "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.",
-           "model_quota": "The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.",
-           "error": " Error: {detail}",
-           "again": ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".'},
-    'ja': {"start": "使い魔が作業を始められませんでした。",
-           "run": "使い魔が途中でエラーになり止まりました。",
-           "model_key": "使い魔が使ったモデルの API キーがサービス側に拒否されました（入力ミス、期限切れ、またはこのモデルの利用権限がない可能性があります）。API 設定でこのモデルのキーを確認してください。",
-           "model_quota": "使い魔が使ったモデルのサービスの利用枠または残高が尽きました。チャージするか別の API に切り替えてから、もう一度お試しください。",
-           "error": "エラー：{detail}",
-           "again": "このメッセージはあとで自動的にもう一度試されます。やめたいときは「全部止めて」と言ってください。"},
-    'ko': {"start": "사역마가 일을 시작하지 못했습니다.",
-           "run": "사역마가 도중에 오류로 멈췄습니다.",
-           "model_key": "사역마가 사용한 모델의 API 키가 서비스 제공자에게 거부되었습니다(잘못 입력했거나 만료되었거나 이 모델을 쓸 권한이 없을 수 있습니다). API 설정에서 이 모델의 키를 확인해 주세요.",
-           "model_quota": "사역마가 사용한 모델 서비스의 할당량 또는 잔액이 소진되었습니다. 충전하거나 다른 API로 바꾼 뒤 다시 시도해 주세요.",
-           "error": " 오류: {detail}",
-           "again": ' 이 메시지는 나중에 자동으로 다시 시도됩니다. 그만두려면 "전부 멈춰"라고 말해 주세요.'},
-    'ru': {"start": "Фамильяр не смог начать работу.",
-           "run": "Фамильяр остановился на полпути из-за ошибки.",
-           "model_key": "Провайдер отклонил API-ключ модели, которой пользовался фамильяр: он может быть неверным, просроченным или без доступа к этой модели. Проверьте ключ этой модели в настройках API.",
-           "model_quota": "У провайдера модели, которой пользовался фамильяр, закончилась квота или баланс. Пополните его или переключитесь на другой API и попробуйте снова.",
-           "error": " Ошибка: {detail}",
-           "again": " Позже это сообщение будет передано ещё раз автоматически; чтобы прекратить, скажите «останови всё»."},
-    'es': {"start": "El familiar no pudo empezar.",
-           "run": "El familiar se detuvo a mitad por un error.",
-           "model_key": "El proveedor rechazó la clave API del modelo que usó el familiar: puede ser incorrecta, haber caducado o no tener acceso a este modelo. Revisa la clave de ese modelo en los ajustes de API.",
-           "model_quota": "El proveedor del modelo que usó el familiar indica que se agotó la cuota o el saldo. Recárgalo o cambia a otra API y vuelve a intentarlo.",
-           "error": " Error: {detail}",
-           "again": " El mensaje se volverá a intentar más tarde por sí solo; para evitarlo, di «detén todo»."},
-    'pt': {"start": "O familiar não conseguiu começar.",
-           "run": "O familiar parou no meio por um erro.",
-           "model_key": "O provedor recusou a chave de API do modelo que o familiar usou: pode estar errada, expirada ou sem acesso a este modelo. Verifique a chave desse modelo nas configurações de API.",
-           "model_quota": "O provedor do modelo que o familiar usou informa que a cota ou o saldo acabou. Recarregue ou mude para outra API e tente de novo.",
-           "error": " Erro: {detail}",
-           "again": " A mensagem será tentada de novo mais tarde, sozinha; para parar, diga «pare tudo»."},
-}
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.taskFailed.* and are selected via ui_notice on agent_notification.
+TASK_AGENT_FAILED_FALLBACK_EN: dict[str, str] = {'start': 'The familiar could not start on it.', 'run': 'The familiar stopped on an error partway through.', 'model_key': "The provider refused the API key of the model the familiar used: it may be wrong, expired, or not allowed to use this model. Check that model's key in the API settings.", 'model_quota': 'The provider of the model the familiar used says the quota or balance is used up. Top it up or switch to another API, then try again.', 'error': ' Error: {detail}', 'again': ' The note it was started for will be tried again later by itself; to stop that, say "stop everything".'}
 
 # What she is told came of a commission that used as much as one commission
 # may, was not allowed more by the user, and did not hand anything over in the
@@ -1127,46 +1081,9 @@ USAGE_LIMIT_STOPPED_TEXT = {
 # model: it is about how NekoPower is set, which no model has to know. It names
 # no place where the number is set: there is no screen for it.
 # Rendered with str.format (model, was, window).
-MODEL_WINDOW_REMINDER_TEXT = {
-    'zh': (
-        "「{model}」这个模型能接收的上下文比原先按的 {was} token 小，喵能力已经自动改成按 {window} token 来算了。"
-        "之后需要你自己把这个模型的上下文长度设好；目前还没有可以改这个数的界面。"
-    ),
-    'zh-TW': (
-        "「{model}」這個模型能接收的上下文比原先按的 {was} token 小，喵能力已經自動改成按 {window} token 來算了。"
-        "之後需要你自己把這個模型的上下文長度設好；目前還沒有可以改這個數的介面。"
-    ),
-    'en': (
-        "The model \"{model}\" takes less context than the {was} tokens it was counted with, so NekoPower now "
-        "counts with {window} tokens for it by itself. You will need to set this model's context length "
-        "yourself later; there is no screen for changing that number yet."
-    ),
-    'ja': (
-        "モデル「{model}」が受け取れるコンテキストは、これまで前提にしていた {was} token より小さいため、"
-        "にゃんパワーは自動的に {window} token として扱うようにしました。今後、このモデルのコンテキスト長はご自身で"
-        "設定する必要があります。この数値を変更する画面はまだありません。"
-    ),
-    'ko': (
-        "모델 \"{model}\"이(가) 받을 수 있는 컨텍스트가 지금까지 기준으로 삼던 {was} token보다 작아서, "
-        "냥파워가 자동으로 {window} token 기준으로 바꾸었습니다. 앞으로 이 모델의 컨텍스트 길이는 직접 "
-        "설정해야 합니다. 이 숫자를 바꾸는 화면은 아직 없습니다."
-    ),
-    'ru': (
-        "Модель «{model}» принимает меньше контекста, чем {was} токенов, из которых исходили до сих пор, "
-        "поэтому NekoPower сам перешёл на расчёт из {window} токенов. В дальнейшем длину контекста этой модели "
-        "нужно будет задать самостоятельно; экрана для изменения этого числа пока нет."
-    ),
-    'es': (
-        "El modelo «{model}» admite menos contexto que los {was} tokens con los que se contaba, así que "
-        "NekoPower ha pasado por sí mismo a contar con {window} tokens para él. Más adelante tendrás "
-        "que fijar por tu cuenta la longitud de contexto de este modelo; todavía no hay pantalla para cambiar ese número."
-    ),
-    'pt': (
-        "O modelo «{model}» aceita menos contexto do que os {was} tokens com que se contava, por isso o "
-        "NekoPower passou por si mesmo a contar com {window} tokens para ele. Mais tarde você terá de "
-        "definir por conta própria o comprimento de contexto deste modelo; ainda não há tela para alterar esse número."
-    ),
-}
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.modelWindowReminder and are selected via ui_notice.
+MODEL_WINDOW_REMINDER_FALLBACK_EN: str = 'The model "{model}" takes less context than the {was} tokens it was counted with, so NekoPower now counts with {window} tokens for it by itself. You will need to set this model\'s context length yourself later; there is no screen for changing that number yet.'
 
 # =====================================================================
 # ======= Turn check (what she said against what was done) =======
@@ -2556,133 +2473,15 @@ TREE_TRY_AGAIN = "The user asked for the changes of this commission to be merged
 # What the user is shown of a landing, after the result of its commission, in the language
 # of her dialogue: on the HUD, as the host wrote it. Rendered with str.format (files; more;
 # files; files, path).
-TREE_LANDED_TEXTS = {
-    'zh': {"landed": "已合回项目目录：{files}", "more": " 等另外 {more} 个",
-           "branch": "已提交到分支 {branch}（{commit}）：{files}",
-           "pr": "已推送到分支 {branch} 并创建 PR（{pr_url}）：{files}",
-           "outside": "\n其中在项目目录以外（仓库里别处）：{files}",
-           "skipped": "\n有文件没合回（太大，或者本身是一个仓库）：{files}。它们留在：{path}"},
-    'zh-TW': {"landed": "已合回專案目錄：{files}", "more": " 等另外 {more} 個",
-              "branch": "已提交到分支 {branch}（{commit}）：{files}",
-              "pr": "已推送到分支 {branch} 並建立 PR（{pr_url}）：{files}",
-              "outside": "\n其中在專案目錄以外（倉庫裡別處）：{files}",
-              "skipped": "\n有檔案沒合回（太大，或者本身是一個倉庫）：{files}。它們留在：{path}"},
-    'en': {"landed": "Merged into the project folder: {files}", "more": " and {more} more",
-           "branch": "Committed to branch {branch} ({commit}): {files}",
-           "pr": "Pushed branch {branch} and opened PR ({pr_url}): {files}",
-           "outside": "\nOf these, outside the project folder (elsewhere in its repository): {files}",
-           "skipped": "\nNot merged (too large, or a repository of their own): {files}. They are kept in: {path}"},
-    'ja': {"landed": "プロジェクトフォルダーに反映しました：{files}", "more": " ほか {more} 件",
-           "branch": "ブランチ {branch}（{commit}）にコミットしました：{files}",
-           "pr": "ブランチ {branch} をプッシュして PR を作成しました（{pr_url}）：{files}",
-           "outside": "\nこのうちプロジェクトフォルダーの外（リポジトリ内の別の場所）：{files}",
-           "skipped": "\n反映していないファイル（大きすぎるか、それ自体がリポジトリ）：{files}。ここに残してあります：{path}"},
-    'ko': {"landed": "프로젝트 폴더에 반영했습니다: {files}", "more": " 외 {more}개",
-           "branch": "브랜치 {branch}({commit})에 커밋했습니다: {files}",
-           "pr": "브랜치 {branch}를 푸시하고 PR을 열었습니다({pr_url}): {files}",
-           "outside": "\n이 중 프로젝트 폴더 밖(저장소의 다른 곳): {files}",
-           "skipped": "\n반영하지 않은 파일(너무 크거나 그 자체가 저장소): {files}. 여기에 남아 있습니다: {path}"},
-    'ru': {"landed": "Внесено в папку проекта: {files}", "more": " и ещё {more}",
-           "branch": "Закоммичено в ветку {branch} ({commit}): {files}",
-           "pr": "Отправлено в ветку {branch} и открыт PR ({pr_url}): {files}",
-           "outside": "\nИз них вне папки проекта (в другом месте репозитория): {files}",
-           "skipped": "\nНе внесено (слишком большие или сами являются репозиторием): {files}. Они лежат здесь: {path}"},
-    'es': {"landed": "Aplicado en la carpeta del proyecto: {files}", "more": " y {more} más",
-           "branch": "Confirmado en la rama {branch} ({commit}): {files}",
-           "pr": "Subido a la rama {branch} y abierto PR ({pr_url}): {files}",
-           "outside": "\nDe ellos, fuera de la carpeta del proyecto (en otra parte del repositorio): {files}",
-           "skipped": "\nSin aplicar (demasiado grandes, o son un repositorio propio): {files}. Quedan en: {path}"},
-    'pt': {"landed": "Aplicado na pasta do projeto: {files}", "more": " e mais {more}",
-           "branch": "Confirmado na branch {branch} ({commit}): {files}",
-           "pr": "Enviado para a branch {branch} e aberto PR ({pr_url}): {files}",
-           "outside": "\nDestes, fora da pasta do projeto (em outra parte do repositório): {files}",
-           "skipped": "\nNão aplicados (grandes demais, ou são um repositório próprio): {files}. Ficam em: {path}"},
-}
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.treeLanded.* and are selected via ui_notice.
+TREE_LANDED_FALLBACK_EN: dict[str, str] = {'landed': 'Merged into the project folder: {files}', 'more': ' and {more} more', 'branch': 'Committed to branch {branch} ({commit}): {files}', 'pr': 'Pushed branch {branch} and opened PR ({pr_url}): {files}', 'outside': '\nOf these, outside the project folder (elsewhere in its repository): {files}', 'skipped': '\nNot merged (too large, or a repository of their own): {files}. They are kept in: {path}', 'pendingKept': '{detail}; the worktree was kept.'}
 
 # What the user is shown of changes that were not merged, by reason, in the
 # language of her dialogue: on the HUD, as the host wrote it.
-TREE_NOT_LANDED_TEXTS = {
-    'zh': {"conflict": "这件事办完了，但改动和项目目录现在的内容撞了，使魔合了 {rounds} 轮没合上，还没有合回去。",
-           "failed": "这件事办完了，但改动没能写回项目目录。",
-           "inspection": "这件事办完了，但监工猫验收 {rounds} 轮都没过，改动还没有合回去。",
-           "ask": "这件事办完了，改动先留在副本里，等你说合回还是不要。",
-           "stopped": "这件事没办完就停了，已经改的内容留在副本里，没有合回去。",
-           "restart": "喵能力重启时这件事的改动还没合回去，留在副本里。",
-           "where": "改动在：{path}", "files": "撞了的文件：{files}",
-           "copies": "项目目录里有文件没能恢复原样，原件留在：{path}",
-           "choices": "可以在使魔的卡片上选：再试一次、不要了、我自己处理。",
-           "choices_ask": "可以在使魔的卡片上选：合回、不要了。"},
-    'zh-TW': {"conflict": "這件事辦完了，但改動和專案目錄現在的內容撞了，使魔合了 {rounds} 輪沒合上，還沒有合回去。",
-              "failed": "這件事辦完了，但改動沒能寫回專案目錄。",
-              "inspection": "這件事辦完了，但監工貓驗收 {rounds} 輪都沒過，改動還沒有合回去。",
-              "ask": "這件事辦完了，改動先留在副本裡，等你說合回還是不要。",
-              "stopped": "這件事沒辦完就停了，已經改的內容留在副本裡，沒有合回去。",
-              "restart": "喵能力重新啟動時這件事的改動還沒合回去，留在副本裡。",
-              "where": "改動在：{path}", "files": "撞了的檔案：{files}",
-              "copies": "專案目錄裡有檔案沒能恢復原樣，原件留在：{path}",
-              "choices": "可以在使魔的卡片上選：再試一次、不要了、我自己處理。",
-              "choices_ask": "可以在使魔的卡片上選：合回、不要了。"},
-    'en': {"conflict": "The work is done, but its changes clash with what is in the project folder now. The familiar tried {rounds} times to merge them and could not, so they are not merged yet.",
-           "failed": "The work is done, but its changes could not be written into the project folder.",
-           "inspection": "The work is done, but the inspector did not pass it in {rounds} rounds, so its changes are not merged yet.",
-           "ask": "The work is done. Its changes wait in a copy until you say whether to merge them.",
-           "stopped": "The work stopped before it was done. What was changed so far is kept in a copy and not merged.",
-           "restart": "NekoPower restarted before the changes of this task were merged. They are kept in a copy.",
-           "where": " The changes are in: {path}", "files": " Files that clash: {files}",
-           "copies": " Some files in the project folder could not be put back; the originals are in: {path}",
-           "choices": " On the familiar's card you can choose: try again, discard, or handle it yourself.",
-           "choices_ask": " On the familiar's card you can choose: merge, or discard."},
-    'ja': {"conflict": "作業は終わりましたが、変更がプロジェクトフォルダーの今の内容とぶつかりました。使い魔が {rounds} 回マージを試みても解決できず、まだ反映されていません。",
-           "failed": "作業は終わりましたが、変更をプロジェクトフォルダーに書き戻せませんでした。",
-           "inspection": "作業は終わりましたが、監督猫の検収が {rounds} 回とも通らず、変更はまだ反映されていません。",
-           "ask": "作業は終わりました。変更はコピーに置いたまま、反映するかどうかの指示を待っています。",
-           "stopped": "作業は終わる前に止まりました。それまでの変更はコピーに残してあり、反映されていません。",
-           "restart": "NekoPower の再起動時に、この作業の変更はまだ反映されていませんでした。コピーに残してあります。",
-           "where": "変更の場所：{path}", "files": "ぶつかったファイル：{files}",
-           "copies": "プロジェクトフォルダーの一部のファイルを元に戻せませんでした。元のファイルはここにあります：{path}",
-           "choices": "使い魔のカードで「もう一度試す」「破棄する」「自分で対応する」を選べます。",
-           "choices_ask": "使い魔のカードで「反映する」「破棄する」を選べます。"},
-    'ko': {"conflict": "작업은 끝났지만 변경 내용이 프로젝트 폴더의 현재 내용과 충돌했습니다. 사역마가 {rounds}번 병합을 시도했지만 해결하지 못해 아직 반영되지 않았습니다.",
-           "failed": "작업은 끝났지만 변경 내용을 프로젝트 폴더에 쓰지 못했습니다.",
-           "inspection": "작업은 끝났지만 감독 고양이의 검수를 {rounds}번 모두 통과하지 못해 변경 내용이 아직 반영되지 않았습니다.",
-           "ask": "작업이 끝났습니다. 변경 내용은 사본에 둔 채, 반영할지 말지 말씀해 주시기를 기다리고 있습니다.",
-           "stopped": "작업이 끝나기 전에 멈췄습니다. 그때까지의 변경 내용은 사본에 남아 있고 반영되지 않았습니다.",
-           "restart": "NekoPower가 다시 시작될 때 이 작업의 변경 내용이 아직 반영되지 않았습니다. 사본에 남아 있습니다.",
-           "where": " 변경 내용 위치: {path}", "files": " 충돌한 파일: {files}",
-           "copies": " 프로젝트 폴더의 일부 파일을 원래대로 되돌리지 못했습니다. 원본은 여기에 있습니다: {path}",
-           "choices": " 사역마 카드에서 다시 시도, 버리기, 직접 처리 중에서 고를 수 있습니다.",
-           "choices_ask": " 사역마 카드에서 반영 또는 버리기를 고를 수 있습니다."},
-    'ru': {"conflict": "Работа сделана, но изменения конфликтуют с тем, что сейчас лежит в папке проекта. Фамильяр {rounds} раза пытался их слить и не смог, поэтому они ещё не внесены.",
-           "failed": "Работа сделана, но изменения не удалось записать в папку проекта.",
-           "inspection": "Работа сделана, но инспектор не принял её за {rounds} захода, поэтому изменения ещё не внесены.",
-           "ask": "Работа сделана. Изменения лежат в копии и ждут, пока вы скажете, вносить их или нет.",
-           "stopped": "Работа остановилась, не дойдя до конца. То, что уже изменено, лежит в копии и не внесено.",
-           "restart": "NekoPower перезапустился до того, как изменения этой задачи были внесены. Они лежат в копии.",
-           "where": " Изменения здесь: {path}", "files": " Конфликтующие файлы: {files}",
-           "copies": " Некоторые файлы в папке проекта не удалось вернуть в прежний вид; оригиналы лежат здесь: {path}",
-           "choices": " На карточке фамильяра можно выбрать: попробовать ещё раз, отказаться или разобраться самому.",
-           "choices_ask": " На карточке фамильяра можно выбрать: внести или отказаться."},
-    'es': {"conflict": "El trabajo está hecho, pero sus cambios chocan con lo que hay ahora en la carpeta del proyecto. El familiar intentó fusionarlos {rounds} veces sin lograrlo, así que aún no están aplicados.",
-           "failed": "El trabajo está hecho, pero sus cambios no se pudieron escribir en la carpeta del proyecto.",
-           "inspection": "El trabajo está hecho, pero el inspector no lo aprobó en {rounds} rondas, así que sus cambios aún no están aplicados.",
-           "ask": "El trabajo está hecho. Sus cambios esperan en una copia hasta que digas si se aplican.",
-           "stopped": "El trabajo se detuvo antes de terminar. Lo cambiado hasta entonces queda en una copia, sin aplicar.",
-           "restart": "NekoPower se reinició antes de aplicar los cambios de esta tarea. Quedan en una copia.",
-           "where": " Los cambios están en: {path}", "files": " Archivos en conflicto: {files}",
-           "copies": " Algunos archivos de la carpeta del proyecto no se pudieron dejar como estaban; los originales están en: {path}",
-           "choices": " En la tarjeta del familiar puedes elegir: reintentar, descartar o encargarte tú.",
-           "choices_ask": " En la tarjeta del familiar puedes elegir: aplicar o descartar."},
-    'pt': {"conflict": "O trabalho está feito, mas as alterações conflitam com o que há agora na pasta do projeto. O familiar tentou mesclá-las {rounds} vezes sem conseguir, então ainda não foram aplicadas.",
-           "failed": "O trabalho está feito, mas as alterações não puderam ser gravadas na pasta do projeto.",
-           "inspection": "O trabalho está feito, mas o inspetor não o aprovou em {rounds} rodadas, então as alterações ainda não foram aplicadas.",
-           "ask": "O trabalho está feito. As alterações aguardam em uma cópia até você dizer se devem ser aplicadas.",
-           "stopped": "O trabalho parou antes de terminar. O que foi alterado até então fica em uma cópia, sem aplicar.",
-           "restart": "O NekoPower reiniciou antes de aplicar as alterações desta tarefa. Elas ficam em uma cópia.",
-           "where": " As alterações estão em: {path}", "files": " Arquivos em conflito: {files}",
-           "copies": " Alguns arquivos da pasta do projeto não puderam voltar ao que eram; os originais estão em: {path}",
-           "choices": " No cartão do familiar você pode escolher: tentar de novo, descartar ou cuidar disso você mesmo.",
-           "choices_ask": " No cartão do familiar você pode escolher: aplicar ou descartar."},
-}
+# English fallback for the HUD toast; localized strings live in static/locales/*.json
+# under agent.hudNotice.treeNotLanded.* and are selected via ui_notice.
+TREE_NOT_LANDED_FALLBACK_EN: dict[str, str] = {'conflict': 'The work is done, but its changes clash with what is in the project folder now. The familiar tried {rounds} times to merge them and could not, so they are not merged yet.', 'failed': 'The work is done, but its changes could not be written into the project folder.', 'inspection': 'The work is done, but the inspector did not pass it in {rounds} rounds, so its changes are not merged yet.', 'ask': 'The work is done. Its changes wait in a copy until you say whether to merge them.', 'stopped': 'The work stopped before it was done. What was changed so far is kept in a copy and not merged.', 'restart': 'NekoPower restarted before the changes of this task were merged. They are kept in a copy.', 'where': ' The changes are in: {path}', 'files': ' Files that clash: {files}', 'copies': ' Some files in the project folder could not be put back; the originals are in: {path}', 'choices': " On the familiar's card you can choose: try again, discard, or handle it yourself.", 'choices_ask': " On the familiar's card you can choose: merge, or discard."}
 
 # ---------------------------------------------------------------------------
 # An inspector the host starts before a landing (``tree_work.py``).

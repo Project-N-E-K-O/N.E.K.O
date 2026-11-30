@@ -2701,3 +2701,59 @@ test('applyTheme preserves local material preset draft and dirty state when back
   assert.equal(NekoMaterials.isDirty(), true);
   assert.ok(NekoMaterials.snapshot().custom_presets['PanelB-50']);
 });
+
+test('NekoMaterials.refreshTexts rebuilds mounted controls with late locale bundle while preserving drafts', async () => {
+  const initial = makeBaseMaterials(22);
+  const harness = createStudioHarness(initial);
+  await harness.bootMaterials();
+  const { NekoMaterials } = harness.window;
+  NekoMaterials.sync({ enabled: true, materials: JSON.parse(JSON.stringify(initial)) });
+
+  // Edit blur locally before the locale bundle finishes loading.
+  const navBefore = harness.document.getElementById('mt-tabs');
+  navBefore.children.find((b) => b.textContent === '基础材质').click();
+  const blurInput = harness.findDescendants(
+    harness.document.getElementById('mt-pane'),
+    (n) => n.tagName === 'INPUT' && n.getAttribute('type') === 'range',
+  )[0];
+  assert.ok(blurInput, 'expected blur range input');
+  blurInput.value = '31';
+  blurInput.dispatchEvent({ type: 'input' });
+  assert.equal(NekoMaterials.isDirty(), true);
+  assert.equal(NekoMaterials.snapshot().global.blur, 31);
+
+  // Simulate late i18n arrival (after whenI18nReady timed out and materials already mounted).
+  const dict = {
+    'themeStudio.materials.head.title': '高度なマテリアル',
+    'themeStudio.materials.nav.base': '基本マテリアル',
+    'themeStudio.materials.quality.balanced': 'バランス',
+    'themeStudio.materials.param.blur.label': 'ぼかし半径',
+  };
+  harness.window.i18n = { isInitialized: true };
+  harness.window.t = (key) => dict[key] || key;
+
+  NekoMaterials.refreshTexts();
+
+  const root = harness.document.getElementById('materials-root');
+  const titleEl = harness.findDescendants(root, (n) => n.className === 'mt-head-title')[0];
+  assert.ok(titleEl && titleEl.textContent.includes('高度なマテリアル'), 'expected rebuilt header title');
+  const qualitySel = harness.document.getElementById('mt-quality');
+  assert.ok(
+    qualitySel.children.some((opt) => (opt.getAttribute('value') || opt.value) === 'balanced' && opt.textContent === 'バランス'),
+    'expected rebuilt quality option label',
+  );
+  const navAfter = harness.document.getElementById('mt-tabs');
+  assert.ok(
+    navAfter.children.some((btn) => btn.textContent === '基本マテリアル'),
+    'expected rebuilt section tab label',
+  );
+  const paneAfter = harness.document.getElementById('mt-pane');
+  assert.ok(
+    harness.findDescendants(paneAfter, (n) => n.textContent === 'ぼかし半径').length > 0,
+    'expected rebuilt param label',
+  );
+
+  // Draft values and dirty state survive the rebuild.
+  assert.equal(NekoMaterials.isDirty(), true);
+  assert.equal(NekoMaterials.snapshot().global.blur, 31);
+});

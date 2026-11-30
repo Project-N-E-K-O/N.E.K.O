@@ -54,12 +54,43 @@ __all__ = [
 
 
 class SdkError(Exception):
-    """Business error; ``str(err)`` is the user-facing reason."""
+    """Business error; ``str(err)`` is the English fallback reason."""
 
-    def __init__(self, message: str = "", *, code: str = "sdk_error") -> None:
-        super().__init__(message)
-        self.message = message
+    def __init__(
+        self,
+        message: str | Exception = "",
+        *,
+        code: str = "sdk_error",
+        error_code: str | None = None,
+        error_params: dict[str, Any] | None = None,
+    ) -> None:
+        resolved_code = error_code
+        resolved_params = dict(error_params) if error_params else None
+        if isinstance(message, BaseException):
+            localized = getattr(message, "localized", None)
+            if localized is not None and resolved_code is None:
+                resolved_code = getattr(localized, "code", None)
+                resolved_params = dict(getattr(localized, "params", None) or {}) or None
+            if resolved_code is None:
+                resolved_code = getattr(message, "error_code", None)
+                existing_params = getattr(message, "error_params", None)
+                if isinstance(existing_params, dict) and existing_params:
+                    resolved_params = dict(existing_params)
+            text = str(message)
+        else:
+            if resolved_code is None:
+                msg_code = getattr(message, "code", None)
+                if isinstance(msg_code, str) and msg_code:
+                    resolved_code = msg_code
+                    msg_params = getattr(message, "params", None)
+                    if isinstance(msg_params, dict) and msg_params:
+                        resolved_params = dict(msg_params)
+            text = str(message)
+        super().__init__(text)
+        self.message = text
         self.code = code
+        self.error_code = resolved_code
+        self.error_params = resolved_params
 
     def __str__(self) -> str:  # pragma: no cover - readability only
         return self.message or self.code
@@ -98,7 +129,7 @@ class Err(_Result):
         if isinstance(error, str):
             error = SdkError(error)
         elif error is None:
-            from .i18n import msg  # local import: the compat layer stays dependency-free
+            from .messages import msg  # local import: the compat layer stays dependency-free
 
             error = SdkError(msg("core.unknownError"))
         super().__init__(value=None, error=error)

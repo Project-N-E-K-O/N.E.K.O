@@ -60,6 +60,26 @@ describe('what a NekoPower commission asks, as a card of the chat', () => {
     expect(askView({ ...handed, lines: { en: { line: '', line_cut: true } } }).line).toBe('交给另一只使魔：a long title');
   });
 
+  it('resolves title_key and question_key via frontend i18n with interpolation params', () => {
+    const dict: Record<string, (p?: Record<string, unknown>) => string> = {
+      'agent.ask.enableNekoPowerTitle': () => '打开喵能力',
+      'agent.ask.enableNekoPowerQuestion': (p) => `${String(p?.name ?? '')}想打开喵能力，同意吗？`,
+    };
+    vi.stubGlobal('t', (key: string, params?: Record<string, unknown>) => (dict[key] ? dict[key](params) : key));
+    const localizedConfirmation = {
+      kind: 'confirmation',
+      id: 'enable-1',
+      title_key: 'agent.ask.enableNekoPowerTitle',
+      question: 'Lan wants to switch NekoPower on.',
+      question_key: 'agent.ask.enableNekoPowerQuestion',
+      question_params: { name: 'Lan' },
+    };
+    expect(askView(localizedConfirmation).line).toBe('Lan想打开喵能力，同意吗？');
+    const { at } = show(ask(localizedConfirmation, { title: 'Switch NekoPower on' }));
+    expect(at('.nekopower-ask-head span').textContent).toBe('打开喵能力');
+    expect(at('.nekopower-ask-line').textContent).toBe('Lan想打开喵能力，同意吗？');
+  });
+
   it('reads the kinds of question, and when all of what it would do has to be opened first', () => {
     expect([permission, confirmation, oneQuestion, inWords].map(question => askView(question).shape))
       .toEqual(['permission', 'confirmation', 'questions', 'words']);

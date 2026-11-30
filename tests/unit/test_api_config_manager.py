@@ -2848,10 +2848,6 @@ class TestGptsovitsEnabledSaveMigration:
         assert direct_summary['is_custom'] is False
 
 
-if __name__ == '__main__':
-    pytest.main([__file__, '-v'])
-
-
 @pytest.mark.unit
 def test_chatgpt_slot_uses_oauth_without_borrowing_core_key(config_manager):
     _write_core_config(config_manager, {

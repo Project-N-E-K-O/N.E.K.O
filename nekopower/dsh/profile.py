@@ -739,19 +739,19 @@ def child_environment(
     """Return the environment of a dsh process.
 
     The host's environment, as the built-in runtime's commands get it
-    (so without the BLAS thread default the backend gave itself: dsh hands
-    this environment on to the commands it runs for the user), without what
-    would configure dsh or its vendor's services behind the host's back, and
-    with dsh's directories set to ours. ``path`` goes in front of the PATH
+    (without injected BLAS defaults or internal N.E.K.O. control secrets: dsh
+    hands this environment on to the commands it runs for the user), without
+    what would configure dsh or its vendor's services behind the host's back,
+    and with dsh's directories set to ours. ``path`` goes in front of the PATH
     (``DshLaunch.path``).
     """
-    # Imported here, as this package does with ``config`` everywhere: reading
-    # the profile should not load the whole configuration.
-    from config.native_runtime import env_for_user_programs
+    # Imported here, as this package does with ``config`` and runtime helpers
+    # everywhere: reading the profile should not load the whole configuration.
+    from nekopower.runtime.tools.procs import env_for_task_agent_subprocess
 
     environment = {
         name: value
-        for name, value in env_for_user_programs(base).items()
+        for name, value in env_for_task_agent_subprocess(base).items()
         if not name.upper().startswith(("DSH_", "DEEPSEEK_"))
     }
     environment.update(dsh_directories(home))

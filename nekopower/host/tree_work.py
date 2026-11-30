@@ -1964,7 +1964,7 @@ class TreeWork:
                 # More was said to it while checking delivery state: it is at work in its worktree.
                 await self._ledger.update_tree(row.id, state="active")
                 return "again"
-            told, shown = self._landed_texts(
+            told, shown, ui_notice = self._landed_texts(
                 row,
                 commission.lang,
                 files,
@@ -1979,6 +1979,20 @@ class TreeWork:
                 pending_note = f"{pending_detail}; the worktree was kept."
                 told = f"{told}\n\n{pending_note}" if told else pending_note
                 shown = f"{shown}\n\n{pending_note}" if shown else pending_note
+                pending_part = {
+                    "key": "agent.hudNotice.treeLanded.pendingKept",
+                    "params": {"detail": pending_detail},
+                    "fallback": pending_note,
+                }
+                if ui_notice is not None:
+                    ui_notice = {
+                        **ui_notice,
+                        "parts": [*ui_notice.get("parts", []), "\n\n", pending_part],
+                    }
+                else:
+                    ui_notice = {"parts": [pending_part]}
+            if ui_notice is not None and done.text:
+                ui_notice = {**ui_notice, "prefix_text": done.text, "joiner": "\n\n"}
             text = "\n\n".join(part for part in (done.text, told) if part)
             # Done first, and its worktree seen to after: what the user says to it while its
             # directory goes is a new commission's, and no run begins in it. Not done under a
@@ -1999,6 +2013,7 @@ class TreeWork:
                     ended = await self._end(
                         commission_id, "done", reason=done.reason, text=text,
                         shown="\n\n".join(part for part in (done.text, shown) if part) if shown else None,
+                        ui_notice=ui_notice,
                         suggested_delivery=done.delivery, result_summary=self._summary(text),
                         report_artifacts=done.artifacts,
                         report_allowed_roots=(row.workdir,) if row.workdir else (),
@@ -2161,8 +2176,8 @@ class TreeWork:
         branch: str = "",
         commit: str = "",
         pr_url: str = "",
-    ) -> tuple[str, str]:
-        """Return what is told of a landing after the result of its commission: to a model, and to the user in the language of the dialogue.
+    ) -> tuple[str, str, dict[str, Any] | None]:
+        """Return what is told of a landing: to a model, English HUD fallback, and structured UI notice.
 
         Which files it changed; which of them lie outside the project's
         directory (a worktree is of the whole repository: what a command
@@ -2172,33 +2187,89 @@ class TreeWork:
         """
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from nekopower.host.task_brain import _texts
 
+        del lang
         most, third = settings.TREE_FILES_LISTED, settings.LANDED_NOTE_MAX_TOKENS // 3
-        words = _texts(texts.TREE_LANDED_TEXTS, lang or "en")
+        words = texts.TREE_LANDED_FALLBACK_EN
         told = shown = ""
+        parts: list[dict[str, Any]] = []
         if files:
             rendered_files = files_text(files, more, settings.LANDED_NOTE_MAX_TOKENS)
-            listed = ", ".join(str(item["path"]) for item in files) + (words["more"].format(more=more) if more else "")
+            base_names = ", ".join(str(item["path"]) for item in files)
+            listed = base_names + (words["more"].format(more=more) if more else "")
+            files_param: Any = (
+                {
+                    "parts": [
+                        base_names,
+                        {
+                            "key": "agent.hudNotice.treeLanded.more",
+                            "params": {"more": more},
+                            "fallback": words["more"].format(more=more),
+                        },
+                    ]
+                }
+                if more
+                else base_names
+            )
             if pr_url:
                 told = texts.TREE_LANDED_PR.format(branch=branch, pr_url=pr_url, files=rendered_files)
                 shown = words["pr"].format(branch=branch, pr_url=pr_url, files=listed)
+                parts.append(
+                    {
+                        "key": "agent.hudNotice.treeLanded.pr",
+                        "params": {"branch": branch, "pr_url": pr_url, "files": files_param},
+                        "fallback": shown,
+                    }
+                )
             elif branch:
                 short_commit = commit[:10] if commit else ""
                 told = texts.TREE_LANDED_BRANCH.format(branch=branch, commit=short_commit, files=rendered_files)
                 shown = words["branch"].format(branch=branch, commit=short_commit, files=listed)
+                parts.append(
+                    {
+                        "key": "agent.hudNotice.treeLanded.branch",
+                        "params": {"branch": branch, "commit": short_commit, "files": files_param},
+                        "fallback": shown,
+                    }
+                )
             else:
                 told = texts.TREE_LANDED.format(project=row.project_dir, files=rendered_files)
                 shown = words["landed"].format(files=listed)
+                parts.append(
+                    {
+                        "key": "agent.hudNotice.treeLanded.landed",
+                        "params": {"files": files_param},
+                        "fallback": shown,
+                    }
+                )
         if outside:
             told += texts.TREE_LANDED_OUTSIDE.format(files=names_text(outside, most, third))
-            shown += words["outside"].format(files=", ".join(outside[:most]))
+            outside_names = ", ".join(outside[:most])
+            outside_text = words["outside"].format(files=outside_names)
+            shown += outside_text
+            parts.append(
+                {
+                    "key": "agent.hudNotice.treeLanded.outside",
+                    "params": {"files": outside_names},
+                    "fallback": outside_text,
+                }
+            )
         if skipped:
             told += (" " if told else "") + texts.TREE_LANDED_SKIPPED.format(
                 files=names_text(skipped, most, third), path=row.workdir
             )
-            shown += words["skipped"].format(files=", ".join(list(skipped)[:most]), path=row.workdir)
-        return told, shown.strip()
+            skipped_names = ", ".join(list(skipped)[:most])
+            skipped_text = words["skipped"].format(files=skipped_names, path=row.workdir)
+            shown += skipped_text
+            parts.append(
+                {
+                    "key": "agent.hudNotice.treeLanded.skipped",
+                    "params": {"files": skipped_names, "path": row.workdir},
+                    "fallback": skipped_text,
+                }
+            )
+        ui_notice = {"parts": parts} if parts else None
+        return told, shown.strip(), ui_notice
 
     async def _keep_for_skipped(self, row: Tree, skipped: Any, *, kept: bool = False) -> Tree:
         """Keep a worktree whose changes were landed but for files that are never carried over, for the user to see to.
@@ -2224,13 +2295,13 @@ class TreeWork:
     def _not_landed_texts(
         self, row: Tree, lang: str | None, reason: str, *, rounds: int = 0, detail: str = "",
         conflicts: Any = (), kept_copies: str = "",
-    ) -> tuple[str, str]:
-        """Return what is told of a worktree that was not landed: to a model, and to the user in the language of the dialogue."""
+    ) -> tuple[str, str, dict[str, Any]]:
+        """Return what is told of a worktree that was not landed: to a model, English HUD fallback, and UI notice."""
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts
-        from nekopower.host.task_brain import _texts
         from utils.tokenize import truncate_to_tokens
 
+        del lang
         why = texts.TREE_NOT_LANDED_WHY[reason].format(rounds=rounds, detail=detail or "no reason given")
         clashed = names_text(conflicts, settings.TREE_FILES_LISTED, settings.TREE_NOT_LANDED_MAX_TOKENS // 2) if conflicts else ""
         told = texts.TREE_NOT_LANDED.format(
@@ -2239,15 +2310,52 @@ class TreeWork:
         if reason == REASON_ASK:
             # Nothing went wrong: said so, lest whoever is told (a leader, of a part of its team) has it done again.
             told = texts.TREE_HELD.format(path=row.workdir)
-        words = _texts(texts.TREE_NOT_LANDED_TEXTS, lang or "en")
-        shown = words[reason].format(rounds=rounds) + words["where"].format(path=row.workdir)
+        words = texts.TREE_NOT_LANDED_FALLBACK_EN
+        reason_text = words[reason].format(rounds=rounds)
+        where_text = words["where"].format(path=row.workdir)
+        shown = reason_text + where_text
+        parts: list[dict[str, Any]] = [
+            {
+                "key": f"agent.hudNotice.treeNotLanded.{reason}",
+                "params": {"rounds": rounds},
+                "fallback": reason_text,
+            },
+            {
+                "key": "agent.hudNotice.treeNotLanded.where",
+                "params": {"path": row.workdir},
+                "fallback": where_text,
+            },
+        ]
         if clashed:
-            shown += words["files"].format(files=clashed)
+            files_text_en = words["files"].format(files=clashed)
+            shown += files_text_en
+            parts.append(
+                {
+                    "key": "agent.hudNotice.treeNotLanded.files",
+                    "params": {"files": clashed},
+                    "fallback": files_text_en,
+                }
+            )
         if kept_copies:
             told += texts.TREE_NOT_LANDED_COPIES.format(path=kept_copies)
-            shown += words["copies"].format(path=kept_copies)
-        shown += words["choices_ask" if reason == REASON_ASK else "choices"]
-        return truncate_to_tokens(told, settings.TREE_NOT_LANDED_MAX_TOKENS), shown
+            copies_text_en = words["copies"].format(path=kept_copies)
+            shown += copies_text_en
+            parts.append(
+                {
+                    "key": "agent.hudNotice.treeNotLanded.copies",
+                    "params": {"path": kept_copies},
+                    "fallback": copies_text_en,
+                }
+            )
+        choices_key = "choices_ask" if reason == REASON_ASK else "choices"
+        shown += words[choices_key]
+        parts.append(
+            {
+                "key": f"agent.hudNotice.treeNotLanded.{choices_key}",
+                "fallback": words[choices_key],
+            }
+        )
+        return truncate_to_tokens(told, settings.TREE_NOT_LANDED_MAX_TOKENS), shown, {"parts": parts}
 
     async def _not_landed(
         self, row: Tree, commission: Commission, done: _Done, reason: str, *, rounds: int = 0, detail: str = "",
@@ -2297,9 +2405,11 @@ class TreeWork:
                     left_changed=list(left_changed)[: settings.TREE_FILES_LISTED], kept_copies=kept_copies,
                 )
             await self._note_tree_event(commission.id, "landing_held" if reason == REASON_ASK else "not_landed", payload)
-            told, shown = self._not_landed_texts(
+            told, shown, ui_notice = self._not_landed_texts(
                 row, commission.lang, reason, rounds=rounds, detail=detail, conflicts=conflicts, kept_copies=kept_copies
             )
+            if done.text:
+                ui_notice = {**ui_notice, "prefix_text": done.text, "joiner": "\n\n"}
             said = "\n\n".join(part for part in (done.text, findings, told) if part)
             await self._end(
                 commission.id,
@@ -2307,6 +2417,7 @@ class TreeWork:
                 reason="what it changed was not landed in its project's directory",
                 text=said,
                 shown="\n\n".join(part for part in (done.text, shown) if part),
+                ui_notice=ui_notice,
                 suggested_delivery=done.delivery,
                 result_summary=self._summary(said),
                 report_artifacts=done.artifacts,
@@ -2413,9 +2524,15 @@ class TreeWork:
             commission.id, "not_landed", {"tree": row.id, "path": row.workdir, "reason": REASON_STOPPED}
         )
         if commission.parent_id is None:
-            _told, shown = self._not_landed_texts(row, commission.lang, REASON_STOPPED)
+            _told, shown, ui_notice = self._not_landed_texts(row, commission.lang, REASON_STOPPED)
             try:
-                await self._reporter.note(commission.lanlan_name, about="tree_not_landed", text=shown, commission=commission)
+                await self._reporter.note(
+                    commission.lanlan_name,
+                    about="tree_not_landed",
+                    text=shown,
+                    ui_notice=ui_notice,
+                    commission=commission,
+                )
             except asyncio.CancelledError:
                 raise
             except Exception:  # noqa: BLE001 - it is on the task agent's card all the same
@@ -3945,6 +4062,10 @@ class TreeWork:
         if ahead:
             return {}
         inspect = bool(payload.get("inspect"))
+        from nekopower.runtime.tools.tasks import TASKS_FILENAME
+
+        leader_dir = leader.session_dir or str(await asyncio.to_thread(self._session_dir_of, leader))
+        team_board_path = str(Path(leader_dir) / TASKS_FILENAME) if leader_dir else None
         taken: list[dict[str, Any]] = []
         refused: list[tuple[str, str]] = []
         # Stagger sibling members of the same preset behind the first member's
@@ -3962,6 +4083,8 @@ class TreeWork:
                     with contextlib.suppress(asyncio.TimeoutError):
                         await asyncio.wait_for(first_live.first_output.wait(), timeout=stagger_seconds)
             chosen: dict[str, Any] = {"team": True}
+            if team_board_path:
+                chosen["task_board_path"] = team_board_path
             if part["writes"]:
                 chosen["seat"] = "tree"
                 if inspect:

@@ -15,7 +15,6 @@ from PIL import Image
 import theme_studio
 from theme_studio import share_card
 from theme_studio import service as ts_service
-from theme_studio.i18n import reset_request_locale, set_request_locale
 
 
 @pytest.fixture
@@ -116,16 +115,44 @@ def test_share_card_renders_without_any_system_font(no_system_fonts):
 @pytest.mark.unit
 @pytest.mark.parametrize("locale", ["zh-CN", "ja", "ko", "ru", "en"])
 def test_share_card_non_latin_text_does_not_crash(locale):
-    token = set_request_locale(locale)
-    try:
-        payload = share_card.render_share_card(
-            "テーマ 테마 Тема 主題 ✨ \U0001f431",
-            {},
-            {"--nts-accent": "rgb(300, -4, 20)", "--nts-ai-bubble-text": "#eeeeeeaa"},
-        )
-    finally:
-        reset_request_locale(token)
+    import json
+    from pathlib import Path
+
+    root = Path(__file__).resolve().parents[2]
+    bundle = json.loads((root / "static" / "locales" / f"{locale}.json").read_text(encoding="utf-8"))
+    labels = bundle["themeStudio"]["shareCard"]
+    payload = share_card.render_share_card(
+        "テーマ 테마 Тема 主題 ✨ \U0001f431",
+        {},
+        {"--nts-accent": "rgb(300, -4, 20)", "--nts-ai-bubble-text": "#eeeeeeaa"},
+        labels=labels,
+    )
     assert _png(payload).size == (share_card.CARD_W, share_card.CARD_H)
+
+
+@pytest.mark.unit
+def test_export_share_card_accepts_frontend_localized_labels(studio):
+    result = theme_studio.run_entry_sync(
+        "export_share_card",
+        {
+            "theme_id": "amber-dusk-material",
+            "labels": {
+                "title": "主题工坊",
+                "base": "底色",
+                "panel": "面板",
+                "accent": "主色",
+                "user": "用户",
+                "assistant": "助手",
+                "rim": "边缘光",
+                "counts": "浅色 {{light}} · 深色 {{dark}}",
+                "noMaterial": "无材质",
+                "presets": {"frosted": "磨砂玻璃"},
+                "qualities": {"high": "高质量"},
+            },
+        },
+    )
+    assert result.ok, result.error
+    _assert_download(result.value)
 
 
 @pytest.mark.unit

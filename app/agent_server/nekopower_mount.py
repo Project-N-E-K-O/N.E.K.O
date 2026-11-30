@@ -461,6 +461,8 @@ async def send_report(item: Any) -> bool:
         "metadata": {"nekopower_kind": item.kind, "nekopower_reason": reason},
         "timestamp": _now_iso(),
     }
+    if isinstance(payload.get("ui_notice"), dict) and payload["ui_notice"]:
+        event["ui_notice"] = payload["ui_notice"]
     question = payload.get("card") or payload.get("question")
     if item.kind == "question" and task_id and isinstance(question, dict):
         # The parts of what is asked, for a card with the ways to answer; the

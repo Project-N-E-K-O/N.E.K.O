@@ -876,7 +876,8 @@ class BillingUsageMixin:
         last unit still completes.
         """
         is_ephemeral = bool(event.get("ephemeral"))
-        if not event.get("summary") and not is_ephemeral:
+        is_fallback = bool(event.get("fallback"))
+        if not event.get("summary") and not is_ephemeral and not is_fallback:
             # A copy begins its requests as the session it was copied from
             # does: what a provider keeps of the one is the other's too.
             from config.nekopower_settings import TASK_AGENT_FORK_CONTINUE_HOT_SECONDS
@@ -946,7 +947,8 @@ class BillingUsageMixin:
                 except Exception:  # noqa: BLE001 - TTL observation is best effort
                     logger.debug("observing prompt-cache TTL usage failed", exc_info=True)
         await self._note_usage(session.session_id, session.commission_id, event)
-        if self._meter is None or not session.free or session.closing or event.get("summary") or is_ephemeral:
+        uses_free_key = bool(getattr(session, "fallback_free", False)) if is_fallback else bool(session.free)
+        if self._meter is None or not uses_free_key or session.closing or event.get("summary") or is_ephemeral:
             return
         if session.prepaid_requests > 0:
             # Counted before it was sent.
