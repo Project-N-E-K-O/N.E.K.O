@@ -958,7 +958,169 @@ REPORT_DUTY_PARAMETER: dict[str, Any] = {
     ),
 }
 
+# ---------------------------------------------------------------------------
+# Tools a session is not offered with the others: needed only now and then,
+# they are reached through ``more_tools``, by group. Each group is one line
+# of that tool's description (above), and is read whole when a session asks
+# for it: what is said of the group, then each of its tools with what it
+# takes. Nothing of a group is in a request until then, and the list of a
+# session's tools stays as it is. The host carries a group's tools out (a
+# callback of the group's name, ``nekopower.runtime.host``).
+#
+# ``staff``: changes to who works on a project that a task agent proposes.
+# The lasting side of working together is the task agents' own layer
+# (sessions and members); a task agent started with ``subagent`` is one
+# piece of work and no member.
+# ---------------------------------------------------------------------------
+_STAFF_REASON = {
+    'type': 'string',
+    'description': 'One line the user reads, in the language the current commission names for the user: why.',
+}
+_STAFF_MEMBER = 'A member of your project, by its name or id as list_sessions shows it.'
+
+ON_DEMAND_GROUPS: dict[str, dict[str, Any]] = {
+    'staff': {
+        'guidance': (
+            'These change who works on a project. A project is served better by a few members that '
+            'know it than by many: propose a change when the work calls for it, not to tidy up. But '
+            'for handing a commission to a member that is there, the user is asked each time; what '
+            'they declined is not to be proposed again that day.'
+        ),
+        'tools': {
+            'hand': {
+                'description': (
+                    'Hand the commission you are at over to one task agent of your project, whole. It '
+                    'is that task agent\'s from then on: it does the work and reports the outcome to '
+                    'the user itself. After this returns, call no more tools and end your turn. To a '
+                    'member that is there, the one best placed to do it, or to a new one where it is '
+                    'in no member\'s area or yours is not the preset for it (you plan, and it is to be '
+                    'carried out). For a member of a project; its lead has hand_over.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'to': {'type': 'string', 'description': f'{_STAFF_MEMBER} Leave out to start a new one.'},
+                        'preset': {'type': 'string', 'description': 'Preset of a new task agent; worker when left out. Not used with `to`.'},
+                        'description': {
+                            'type': 'string',
+                            'description': (
+                                'One line on the kind of work this task agent takes, for its card, in the '
+                                'language the current commission names for the user.'
+                            ),
+                        },
+                        'brief': {
+                            'type': 'string',
+                            'description': (
+                                'What whoever takes it needs and does not know: what is wanted and why, '
+                                'what it covers, what it must not touch, which files or places matter, what '
+                                'you already found, how to tell that it is done. The commission itself is '
+                                'handed along; do not repeat it.'
+                            ),
+                        },
+                    },
+                    'required': ['description', 'brief'],
+                },
+            },
+            'merge': {
+                'description': (
+                    'Merge a member of your project into another. The one named by `member` is no task '
+                    'agent of its own from then on; the one named by `into` (you when left out) takes '
+                    'over what it did, what waited for it, and what its card said. For two whose areas '
+                    'have become one. Not one with a commission it began and has not finished.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'member': {'type': 'string', 'description': _STAFF_MEMBER},
+                        'into': {'type': 'string', 'description': f'{_STAFF_MEMBER} You when left out.'},
+                        'reason': _STAFF_REASON,
+                    },
+                    'required': ['member', 'reason'],
+                },
+            },
+            'retire': {
+                'description': (
+                    'Have a member of your project that has nothing under way take no more work. It '
+                    'is kept with all it did, and only the user recalls it. Not yourself, and not the '
+                    'lead.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {'member': {'type': 'string', 'description': _STAFF_MEMBER}, 'reason': _STAFF_REASON},
+                    'required': ['member', 'reason'],
+                },
+            },
+            'duty': {
+                'description': (
+                    'Give a member of your project another preset from its next start: what it may do '
+                    'and what it is told of its role. Yourself when `member` is left out. Not the lead, '
+                    'and not to the lead\'s preset.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'member': {'type': 'string', 'description': f'{_STAFF_MEMBER} You when left out.'},
+                        'preset': {'type': 'string', 'description': 'The preset it is given.'},
+                        'reason': _STAFF_REASON,
+                    },
+                    'required': ['preset', 'reason'],
+                },
+            },
+            'leader': {
+                'description': (
+                    'Ask for a lead for your project: one that knows the project, hands each '
+                    'commission to the member best placed to do it, and does none of the work. For a '
+                    'project with several members whose work is no longer easily told apart; every '
+                    'commission then costs the lead\'s requests as well. For a member of a project '
+                    'that has none.'
+                ),
+                'parameters': {'type': 'object', 'properties': {'reason': _STAFF_REASON}, 'required': ['reason']},
+            },
+            'project': {
+                'description': (
+                    'Make a project of the work this session does, for a session that belongs to none: '
+                    'it gets a folder of its own, you are its first member, and later commissions on '
+                    'it come to the project. For work that plainly lasts and will come back, not for '
+                    'one commission that is long.'
+                ),
+                'parameters': {
+                    'type': 'object',
+                    'properties': {
+                        'name': {'type': 'string', 'description': 'A short name for the project, as the user would call it.'},
+                        'description': {
+                            'type': 'string',
+                            'description': (
+                                'One line on what the project is for, in the language the current '
+                                'commission names for the user.'
+                            ),
+                        },
+                    },
+                    'required': ['name', 'description'],
+                },
+            },
+        },
+    },
+}
+
 NEKOPOWER_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
+    'more_tools': {
+        'name': 'more_tools',
+        'description': (
+            'Tools needed only now and then. Call with `group` alone to read how its tools are used, '
+            'then with `tool` and `arguments`.\n'
+            '- staff: who works on your project: hand your commission to another member or a new '
+            'one, merge or retire members, change a preset, ask for a lead, make a project of a '
+            'session\'s work.'
+        ),
+        'parameters': {
+            'type': 'object',
+            'properties': {
+                'group': {'type': 'string'},
+                'tool': {'type': 'string'},
+                'arguments': {'type': 'object'},
+            },
+        },
+    },
     'list_sessions': {
         'name': 'list_sessions',
         'description': (
@@ -1070,7 +1232,7 @@ NEKOPOWER_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             'once. You keep the commission: wait for them with wait_agent, read what each hands '
             'back, and report to the user once. Each one that changes files works in a directory of '
             'its own, and the host merges its changes into the project when it is done; the user is '
-            'asked once before such a team starts. Only for work that is wide and splits cleanly: '
+            'asked once before a team starts. Only for work that is wide and splits cleanly: '
             'parts that share no files and need nothing from each other. For one piece of work use '
             'hand_over.'
         ),
@@ -1079,7 +1241,7 @@ NEKOPOWER_TOOL_SCHEMAS: dict[str, dict[str, Any]] = {
             'properties': {
                 'parts': {
                     'type': 'array',
-                    'description': 'The parts, every one of them: whoever is asked to allow the team is shown those that change files.',
+                    'description': 'The parts, every one of them: whoever is asked to allow the team is shown them.',
                     'items': {
                         'type': 'object',
                         'properties': {

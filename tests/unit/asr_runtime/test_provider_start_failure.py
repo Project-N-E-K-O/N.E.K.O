@@ -1,6 +1,7 @@
 import asyncio
 from unittest.mock import AsyncMock, MagicMock, call
 import pytest
+from main_logic.asr_client import AsrConfigRead
 from main_logic.asr_client.runtime import AsrStartResult, AsrStartStatus
 from main_logic.voice_turn.contracts import SpeechActivityEvent
 import main_logic.core as core_module
@@ -86,7 +87,9 @@ async def test_soniox_connect_failure_retries_same_selection_before_audio(
     sessions[2].close.assert_not_awaited()
     for session in sessions:
         session.connect.assert_awaited_once_with()
-    primary_resolver.assert_called_once_with("gemini")
+    primary_resolver.assert_called_once_with(
+        "gemini", asr_config=AsrConfigRead(config={})
+    )
     forbidden_core_resolver.assert_not_called()
     save_settings.assert_not_called()
     assert built_selections == [soniox_selection] * 3

@@ -66,14 +66,20 @@ LOCALE_VERSION_PATTERN = re.compile(r"^\d{4}-\d{2}-\d{2}-[a-z0-9][a-z0-9._-]*$")
 # When incrementing LOCALE_VERSION, append old value here.
 RETIRED_LOCALE_VERSIONS = frozenset(
     {
+        "2026-11-30-pngtuber-builtin-label",
+        "2026-11-28-workshop-nekopower-locales-merge",
         "2026-11-29-pngtuber-review-fixes",
         "2026-11-29-pngtuber-downloads-main-merge",
         "2026-11-28-nekopower-no-capability-removed",
         "2026-11-29-pngtuber-downloads",
+        "2026-11-27-workshop-knowledge-merge",
+        "2026-11-27-model-workshop-main-merge",
         "2026-11-27-knowledge-nekopower-hints-merge",
         "2026-11-26-knowledge-audio-message-merge",
         "2026-11-26-nekopower-half-on-hints",
         "2026-11-26-sync-status-ask-badge-merge",
+        "2026-11-26-model-workshop-main-merge",
+        "2026-11-20-model-workshop-market-entry",
         "2026-11-26-sync-status-ask-cards-merge",
         "2026-11-26-compact-ball-ask-badge",
         "2026-11-26-sync-review-main-merge",
@@ -671,20 +677,6 @@ RETIRED_LOCALE_VERSIONS = frozenset(
         "2026-10-03-air-basketball-review-round2",
         "2026-10-01-theater-click-guide-memory-reactivation",
         "2026-11-23-knowledge-model-tiers-merge",
-        "2026-11-25-chat-audio-ui-main-merge",
-        "2026-11-25-chat-audio-ui-only",
-        "2026-11-25-bailian-api-host",
-        "2026-11-25-chat-audio-main-merge-2",
-        "2026-11-25-chat-audio-main-merge",
-        "2026-11-16-chat-audio-expired",
-        "2026-11-15-chat-audio-independent-asr",
-        "2026-11-15-chat-audio-main-rebase-4",
-        "2026-11-15-chat-audio-main-rebase-3",
-        "2026-11-14-chat-audio-theater-nekoclaw-merge",
-        "2026-11-15-chat-audio-main-rebase-2",
-        "2026-11-14-chat-audio-theater-nekoclaw-manual-unavailable",
-        "2026-11-15-chat-audio-main-rebase-1",
-        "2026-11-14-chat-audio-theater-nekoclaw-close-preview",
         "2026-11-11-chat-audio-messages",
         "2026-11-11-chat-audio-main-merge",
         "2026-11-12-chat-audio-atlascloud-main-merge",
@@ -702,7 +694,7 @@ RETIRED_LOCALE_VERSIONS = frozenset(
 #
 # Arrays expand by index too, so appending badminton.lines.* dialogue also fails:
 # stale caches yield undefined, equivalent to missing keys.
-LOCALE_KEY_SIGNATURE = "5bfa3b236cecfb9029cdc84f7c711c41d41565e52a510f9aa400c1d1d9e7a1fe"
+LOCALE_KEY_SIGNATURE = "ed7f6bd64727b211bcc3fc7ca4745d27c6e9f48b610d9c1a57587550fae8ae6d"
 
 
 _BUMP_INSTRUCTIONS = (

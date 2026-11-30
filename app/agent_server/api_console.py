@@ -989,6 +989,29 @@ def build_console_router(
             raise _refuse(400, "not_dismissable") from None
         return {"success": True, **dismissed}
 
+    @router.post("/familiars/{session_id}/merge")
+    async def merge_familiar(session_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Merge a member of a project into another one of it (``into``), as the user asks.
+
+        The one that stays takes over what the other did and what waited
+        for it; the other is no task agent of its own from then on.
+        """
+        into = text_of(payload or {}, "into", required=True)
+        if not into.strip():
+            raise _refuse(400, "not_mergeable")
+        host = await get_host()
+        try:
+            merged = await host.merge(session_id, into.strip())
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("at_work", "tree_not_landed", "ended"):
+                # As they stand they are not merged; they can be once that is seen to.
+                raise _refuse(409, code) from None
+            raise _refuse(400, "not_mergeable") from None
+        return {"success": True, **merged}
+
     @router.post("/familiars/{session_id}/recall")
     async def recall_familiar(session_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
         """Recall a shelved task agent, as the user asks: where it was, or into the project that is named."""
@@ -1003,10 +1026,37 @@ def build_console_router(
             raise _refuse(404, "no_project" if project and str(exc.args[0] if exc.args else "") == project.strip() else "no_familiar") from None
         except ValueError as exc:
             code = str(exc)
-            if code in ("project_archived", "too_many_members", "tree_not_landed", "at_work"):
+            if code in ("project_archived", "too_many_members", "tree_not_landed", "at_work", "leader_there"):
+                # (``leader_there``: the project it led has another leader by now.)
                 raise _refuse(409, code) from None
             raise _refuse(400, code if code in ("not_recallable", "bad_preset") else "not_recallable") from None
         return {"success": True, **recalled}
+
+    @router.post("/familiars/{session_id}/model")
+    async def set_familiar_model(session_id: str, payload: dict[str, Any] | None = None) -> dict[str, Any]:
+        """Set which model one task agent is sent to, as the user asks; ``{"slot": null}`` takes that away.
+
+        It holds from the task agent's next start, whatever preset it is
+        given later; ``at_work`` in the answer says a run of it is under
+        way, which goes on with the model it was opened with.
+        """
+        slot = (payload or {}).get("slot")
+        if slot is not None and (not isinstance(slot, str) or not slot.strip()):
+            raise _refuse(400, "bad_value")
+        host = await get_host()
+        try:
+            changed = await host.set_model(session_id, slot.strip() if isinstance(slot, str) else None)
+        except LookupError:
+            raise _refuse(404, "no_familiar") from None
+        except ValueError as exc:
+            code = str(exc)
+            if code in ("ended", "changed_meanwhile"):
+                raise _refuse(409, code) from None
+            if code in ("not_settable", "bad_value", "no_slots"):
+                raise _refuse(400, code) from None
+            # Why the slot will not do, as the settings of the presets say it (``/role-models``).
+            raise _refuse(400, code if code.replace("_", "").isalnum() else "bad_value") from None
+        return {"success": True, **changed}
 
     @router.get("/familiars/{session_id}/resume")
     async def get_resume(session_id: str, before: int | None = None, limit: int | None = None) -> dict[str, Any]:

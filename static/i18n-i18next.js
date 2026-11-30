@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // Refresh cached locale keys after merging upstream and PNGTuber downloads.
-    const LOCALE_VERSION = '2026-11-30-pngtuber-builtin-label';
+    // Refresh locale caches after combining upstream workshop and PNGTuber keys.
+    const LOCALE_VERSION = '2026-11-30-pngtuber-workshop-main-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

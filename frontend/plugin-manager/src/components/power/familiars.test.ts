@@ -18,6 +18,8 @@ const api = vi.hoisted(() => ({
   getTranscript: vi.fn(), getSessionUsage: vi.fn(),
   // Nobody is shelved, and nothing is on record, unless a test says so.
   getLibrary: vi.fn(), getResume: vi.fn(), dismissFamiliar: vi.fn(), recallFamiliar: vi.fn(), listProjects: vi.fn(),
+  // No slot of the model panel, and no question at no familiar, unless a test says so.
+  getRoleModels: vi.fn(), setFamiliarModel: vi.fn(), mergeFamiliar: vi.fn(), listCommissions: vi.fn(),
   consoleErrorCode: (error: unknown) => (error as { response?: { data?: { detail?: { code?: string } } } })?.response?.data?.detail?.code ?? null,
 }))
 vi.mock('@/api/console', () => api)
@@ -486,7 +488,7 @@ describe('a familiar up close', () => {
     await click(byTest('card-edit'))
     expect(api.getTemplates).toHaveBeenCalledWith('Ledger tool')
     // Not the leader's, and none that cannot be used.
-    const offered = () => [...document.querySelectorAll('.el-select-dropdown__item')]
+    const offered = () => [...document.querySelectorAll('.card-preset-options .el-select-dropdown__item')]
     expect(offered().map(item => item.textContent?.trim())).toEqual([words.home.presets.general, words.home.presets.scout, 'Translator'])
     expect(byTest('card-preset-widens')).toBeNull()
     // Nothing chosen: nothing is changed.
@@ -537,7 +539,7 @@ describe('a familiar up close', () => {
     const kind = (name: string, changes_files: boolean | null, valid = true) =>
       ({ name, label: '', description: '', avatar: name, source: 'builtin', valid, error: valid ? '' : 'bad', changes_files, needs_builtin: false })
     api.getTemplates.mockResolvedValue({ templates: [kind('general', true), kind('scout', false), kind('broken', null, false)] })
-    const offered = () => [...document.querySelectorAll('.el-select-dropdown__item')]
+    const offered = () => [...document.querySelectorAll('.card-preset-options .el-select-dropdown__item')]
     // Its template is wrong, or is not there at all: nothing says it changes files as it stands.
     for (const preset of ['broken', 'gone']) {
       await show([card({ kind: 'line', preset, leader: false })])
@@ -554,7 +556,7 @@ describe('a familiar up close', () => {
   it('offers and says nothing by the kinds read for another editor while its own are read', async () => {
     const kind = (name: string, changes_files: boolean) =>
       ({ name, label: '', description: '', avatar: name, source: 'builtin', valid: true, error: '', changes_files, needs_builtin: false })
-    const offered = () => [...new Set([...document.querySelectorAll('.el-select-dropdown__item')].map(item => item.textContent?.trim()))]
+    const offered = () => [...new Set([...document.querySelectorAll('.card-preset-options .el-select-dropdown__item')].map(item => item.textContent?.trim()))]
     const select = () => byTest('card-preset')?.querySelector('input') as HTMLInputElement | null
     // Read for one familiar: here its kind changes files.
     api.getTemplates.mockResolvedValueOnce({ templates: [kind('general', true), kind('scout', true), kind('planner', false)] })
@@ -578,7 +580,7 @@ describe('a familiar up close', () => {
     await flush()
     await flush()
     expect(select()?.disabled).toBe(false)
-    await click([...document.querySelectorAll('.el-select-dropdown__item')]
+    await click([...document.querySelectorAll('.card-preset-options .el-select-dropdown__item')]
       .filter(item => item.textContent?.trim() === words.home.presets.general).at(-1))
     expect(byTest('card-preset-widens')?.textContent).toBe(words.space.familiars.presetWidens)
   })
@@ -595,7 +597,7 @@ describe('a familiar up close', () => {
     await click([...document.querySelectorAll('.el-dialog__footer button')].find(button => button.textContent?.trim() === 'Cancel'))
     await click(byTest('card-edit'))
     await flush()
-    const offered = () => [...new Set([...document.querySelectorAll('.el-select-dropdown__item')].map(item => item.textContent?.trim()))].filter(Boolean)
+    const offered = () => [...new Set([...document.querySelectorAll('.card-preset-options .el-select-dropdown__item')].map(item => item.textContent?.trim()))].filter(Boolean)
     expect(offered()).toEqual([words.home.presets.general, words.home.presets.scout])
     // The first reading fails now: it is not this opening's, and takes nothing of it away.
     fail(new Error('gone'))
@@ -613,7 +615,7 @@ describe('a familiar up close', () => {
     api.writeCard.mockReturnValueOnce(new Promise(resolve => { written = resolve }))
     api.changeDuty.mockResolvedValue({ session_id: 's1', preset: 'general', was: 'scout', seat: '', changed: true, widened: true, at_work: false })
     const pick = (name: string) =>
-      click([...document.querySelectorAll('.el-select-dropdown__item')].filter(item => item.textContent?.trim() === name).at(-1))
+      click([...document.querySelectorAll('.card-preset-options .el-select-dropdown__item')].filter(item => item.textContent?.trim() === name).at(-1))
     const { state } = await show([
       card({ kind: 'line', preset: 'scout', leader: false }),
       card({ id: 's2', name: 'Other', title: 'Other one', kind: 'line', preset: 'scout', leader: false }),
@@ -658,7 +660,7 @@ describe('a familiar up close', () => {
     await show([card({ kind: 'line', preset: 'scout', leader: false })])
     await click(byTest('card-edit'))
     await type('card-title', 'Bookkeeper')
-    await click([...document.querySelectorAll('.el-select-dropdown__item')]
+    await click([...document.querySelectorAll('.card-preset-options .el-select-dropdown__item')]
       .filter(item => item.textContent?.trim() === words.home.presets.general).at(-1))
     await click(byTest('card-save'))
     expect(api.writeCard.mock.calls).toEqual([['s1', { title: 'Bookkeeper' }]])
@@ -813,8 +815,15 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     expect(byTest('familiar-dismiss-confirm')).toBeTruthy()
   })
 
-  it('offers to dismiss neither a leader nor one another familiar started', async () => {
-    await show([card(), card({ id: 's3', name: 'Look it up', kind: 'child', preset: 'scout', leader: false, parent: 's1' })], 's1')
+  it('offers to dismiss a leader, saying who has the work of its project then, and not one another familiar started', async () => {
+    const child = card({ id: 's3', name: 'Look it up', kind: 'child', preset: 'scout', leader: false, parent: 's1' })
+    const { state } = await show([card(), child], 's1')
+    await click(byTest('familiar-dismiss'))
+    expect(byTest('dismiss-leader')?.textContent).toBe(words.space.familiars.dismissLeaderText)
+    await click(byTest('familiar-dismiss-confirm'))
+    expect(api.dismissFamiliar).toHaveBeenCalledWith('s1')
+    state.props = { ...state.props, selectedId: 's3' }
+    await flush()
     expect(byTest('familiar-dismiss')).toBeNull()
   })
 
@@ -1238,5 +1247,121 @@ describe('dismissing a familiar, the library, and what one has done', () => {
     await click(byTest('familiar-dismiss'))
     expect(byTest('familiar-dismiss-confirm')).toBeTruthy()
     expect(byTest('dismiss-error')).toBeNull()
+  })
+
+  const slot = (slot_id: string, name: string, model: string | null) =>
+    ({ slot_id, name, source: 'panel', host_api: null, model, configured: true, free: false, error_code: null })
+  const models = () => [...document.querySelectorAll('.card-model-options .el-select-dropdown__item')]
+  const model = (name: string) => click(models().filter(item => item.textContent?.trim() === name).at(-1))
+
+  it('sets which model one familiar is sent to, whatever its kind, from the slots of the model panel', async () => {
+    api.getRoleModels.mockResolvedValue({ presets: [], slots: [slot('fast', 'Fast', 'small-1'), slot('strong', 'Strong', 'big-2')], slots_error: null })
+    api.setFamiliarModel.mockResolvedValue({ session_id: 's2', model_set: 'strong', was: null, model: 'big-2', changed: true, at_work: false })
+    api.listCommissions.mockResolvedValue({ commissions: [], more: false })
+    await show([card(), member()])
+    // Not set: it goes by its kind, and nothing on its card says otherwise.
+    expect(byTest('familiar-model-set')).toBeNull()
+    await click(byTest('card-edit'))
+    expect([...new Set(models().map(item => item.textContent?.trim()))])
+      .toEqual([words.space.familiars.modelByKind, 'Fast (small-1)', 'Strong (big-2)'])
+    // Nothing chosen: nothing is sent.
+    await click(byTest('card-save'))
+    expect(api.setFamiliarModel).not.toHaveBeenCalled()
+    await click(byTest('card-edit'))
+    await model('Strong (big-2)')
+    await click(byTest('card-save'))
+    expect(api.setFamiliarModel).toHaveBeenCalledWith('s2', 'strong')
+    expect(api.writeCard).not.toHaveBeenCalled()
+    expect(byTest('card-error')).toBeNull()
+  })
+
+  it('says on its card that a model is set for it, keeps a slot that is gone to be read, and takes the setting away', async () => {
+    api.getRoleModels.mockResolvedValue({ presets: [], slots: [slot('fast', 'Fast', 'small-1')], slots_error: null })
+    api.setFamiliarModel.mockRejectedValueOnce(refusal('changed_meanwhile', {}, 409))
+    api.listCommissions.mockResolvedValue({ commissions: [], more: false })
+    // A leader as well: its model is set like any other's.
+    await show([card({ model_set: 'old-slot' }), member()], 's1')
+    expect(byTest('familiar-model-set')?.textContent).toBe(words.space.familiars.modelSet)
+    await click(byTest('card-edit'))
+    expect([...new Set(models().map(item => item.textContent?.trim()))])
+      .toEqual([words.space.familiars.modelByKind, words.roles.goneSlot, 'Fast (small-1)'])
+    await model(words.space.familiars.modelByKind)
+    await click(byTest('card-save'))
+    expect(api.setFamiliarModel).toHaveBeenCalledWith('s1', null)
+    // Not taken: said in the editor, which stays open.
+    expect(byTest('card-error')?.textContent).toContain(words.errors.model_changed_meanwhile)
+    api.setFamiliarModel.mockResolvedValue({ session_id: 's1', model_set: null, was: 'old-slot', model: 'agent-model', changed: true, at_work: false })
+    await click(byTest('card-save'))
+    expect(api.setFamiliarModel).toHaveBeenCalledTimes(2)
+    expect(byTest('card-error')).toBeNull()
+  })
+
+  it('offers no model for one another familiar started', async () => {
+    api.getRoleModels.mockResolvedValue({ presets: [], slots: [slot('fast', 'Fast', 'small-1')], slots_error: null })
+    await show([card(), card({ id: 's3', name: 'Look it up', kind: 'child', preset: 'scout', leader: false, parent: 's1' })], 's3')
+    await click(byTest('card-edit'))
+    expect(byTest('card-model')).toBeNull()
+    expect(api.getRoleModels).not.toHaveBeenCalled()
+  })
+
+  it('merges a member into another of its project, shows that one then, and says why it was not', async () => {
+    api.listCommissions.mockResolvedValue({ commissions: [], more: false })
+    const other = member({ id: 's3', name: 'Ledger tool/other', agent_id: 's3' })
+    const idle = member({ id: 's4', name: 'Ledger tool/idle', agent_id: 's4', shelved: 'idle' })
+    api.mergeFamiliar.mockRejectedValueOnce(refusal('at_work', {}, 409))
+    await show([card(), member(), other, idle])
+    await click(byTest('familiar-merge'))
+    // Into a member that takes work: not the leader, not itself, not one that takes none.
+    expect([...new Set([...document.querySelectorAll('.merge-into-options .el-select-dropdown__item')].map(item => item.textContent?.trim()))])
+      .toEqual(['Ledger tool/other'])
+    await click(byTest('familiar-merge-confirm'))
+    expect(api.mergeFamiliar).toHaveBeenCalledWith('s2', 's3')
+    expect(byTest('merge-error')?.textContent).toContain(words.errors.merge_at_work)
+    expect(selected).not.toHaveBeenCalled()
+    api.mergeFamiliar.mockResolvedValue({ session_id: 's3', merged: 's2', name: 'Ledger tool/worker', commissions: [] })
+    await click(byTest('familiar-merge-confirm'))
+    expect(selected).toHaveBeenCalledWith('s3')
+    expect(byTest('merge-error')).toBeNull()
+  })
+
+  it('offers no merge to a leader, to the only member of a project, or among those of no project', async () => {
+    api.listCommissions.mockResolvedValue({ commissions: [], more: false })
+    const { state } = await show([card(), member()], 's1')
+    expect(byTest('familiar-merge')).toBeNull()
+    state.props = { ...state.props, selectedId: 's2' }
+    await flush()
+    expect(document.querySelector('[data-detail="s2"]')).toBeTruthy()
+    expect(byTest('familiar-merge')).toBeNull()
+  })
+
+  it('recalls a leader to lead its own project only, and says when another leads it by now', async () => {
+    api.getLibrary.mockResolvedValue({ familiars: [shelved({ kind: 'project', preset: 'boss', name: 'Ledger tool' })], total: 1 })
+    api.listProjects.mockResolvedValue({ projects: [{ name: 'Ledger tool' }, { name: 'Other' }] })
+    api.recallFamiliar.mockRejectedValue(refusal('leader_there', {}, 409))
+    api.listCommissions.mockResolvedValue({ commissions: [], more: false })
+    await show([member()])
+    await click(byTest('library-recall'))
+    expect(byTest('recall-leader')?.textContent).toBe(words.space.library.recallLeader)
+    expect(byTest('recall-where')).toBeNull()
+    await click(byTest('recall-confirm'))
+    expect(api.recallFamiliar).toHaveBeenCalledWith('s7', undefined)
+    expect(byTest('recall-error')?.textContent).toContain(words.errors.recall_leader_there)
+  })
+
+  it('says of what is on record of a familiar that a model was set for it, and that another was merged into it', async () => {
+    api.listCommissions.mockResolvedValue({ commissions: [], more: false })
+    api.getResume.mockResolvedValue(resume({ events: [
+      { at: 1_700_000_300, kind: 'merged', session_id: 's2', detail: { name: 'Ledger tool/old', commissions: 2, by: 'user' } },
+      { at: 1_700_000_200, kind: 'model_set', session_id: 's2', detail: { from: 'strong', to: '', by: 'user' } },
+      { at: 1_700_000_100, kind: 'model_set', session_id: 's2', detail: { from: '', to: 'strong', by: 'user' } },
+    ] }))
+    await show([card(), member()])
+    await click(document.querySelector('[data-view="resume"]'))
+    const said = [...document.querySelectorAll('[data-testid="resume-events"] li > span:first-child')].map(item => item.textContent)
+    expect(said).toEqual([
+      words.space.resume.kinds.merged.replace('{name}', 'Ledger tool/old'),
+      words.space.resume.kinds.model_cleared,
+      words.space.resume.kinds.model_set.replace('{slot}', 'strong'),
+    ])
   })
 })

@@ -49,6 +49,10 @@ from utils.frontend_utils import _resolve_workshop_search_dir
 from utils.url_utils import is_utf8_text
 from utils.logger_config import get_module_logger
 
+from services.model_workshop.runtime import filter_catalog as _filter_workshop_models
+from services.model_workshop.tasks import _drain_sync
+from services.model_workshop.paths import WorkshopError
+
 router = APIRouter(prefix="/api/model/vrm", tags=["vrm"])
 logger = get_module_logger(__name__, "Main")
 
@@ -129,7 +133,8 @@ async def _handle_vrm_file_upload(
                     "success": False,
                     "error": f"无效的模型名称: {model_name!r}"
                 })
-            builtin_dir = get_config_manager().project_root / 'static' / 'vrm'
+            config_mgr = get_config_manager()
+            builtin_dir = config_mgr.project_root / 'static' / 'vrm'
             if _vrm_model_stem_exists(model_name, (builtin_dir, target_dir)):
                 unreachable = _uncheckable_vrm_link_taking_name(model_name, (builtin_dir, target_dir), target_dir)
                 if unreachable is not None:
@@ -152,6 +157,13 @@ async def _handle_vrm_file_upload(
                 "success": False,
                 "error": path_error
             })
+        if allowed_extension == '.vrm':
+            from services.model_workshop.runtime import reject_managed_upload
+            try:
+                await _drain_sync(lambda: reject_managed_upload(config_mgr, target_file_path))
+            except WorkshopError as exc:
+                await file.close()
+                return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
         
         # Stream reads into writes without loading the entire file into memory.
         total_size = 0
@@ -426,7 +438,7 @@ async def get_vrm_models():
             logger.warning(f"跳过 {unchecked} 个无法检查类型的 VRM 模型路径")
         return JSONResponse(content={
             "success": True,
-            "models": models
+            "models": await _drain_sync(lambda: _filter_workshop_models(config_mgr, models))
         })
     except Exception as e:
         logger.error(f"获取VRM模型列表失败: {e}")
@@ -635,17 +647,24 @@ async def delete_vrm_model(request: Request):
         if not target.is_relative_to(vrm_dir.resolve()):
             return JSONResponse(status_code=400, content={"success": False, "error": "路径越界"})
         found = _file_check(target)
+        missing = not found
         if entry.is_symlink() and (found or _is_unverifiable_vrm_link(entry)):
             # Remove the link itself, never its target.
             target = entry
-        elif not found:
+            missing = False
+        if missing and entry.is_symlink():
             return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
-
+        if await _delete_managed_vrm(config_mgr, target, missing=missing):
+            return {"success": True, "deleted": True}
+        if missing:
+            return JSONResponse(status_code=404, content={"success": False, "error": "模型文件不存在"})
         target.unlink()
         await _cleanup_vrm_model_configs(target.stem)
         logger.info(f"已删除 VRM 模型: {target.name}")
 
         return JSONResponse(content={"success": True, "message": f"VRM 模型 {target.stem} 已删除"})
+    except WorkshopError as exc:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
     except Exception as e:
         logger.error(f"删除 VRM 模型失败: {e}", exc_info=True)
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
@@ -712,6 +731,38 @@ def _get_vrm_config_path(model_name: str, suffix: str, *, create_dir: bool) -> P
 def _get_emotion_config_path(model_name: str) -> Path | None:
     """Get the emotion config file path for a model."""
     return _get_vrm_config_path(model_name, "_emotion.json", create_dir=True)
+
+
+def _model_emotion_config_path(model_name, row, *, for_read=False):
+    """Use the canonical config name for aliases of a registered workshop VRM."""
+    if row is not None:
+        canonical_name = Path(row["local_entrypoint"]).stem
+        if canonical_name != model_name:
+            canonical = _get_emotion_config_path(canonical_name)
+            if not for_read or (canonical is not None and canonical.is_file()):
+                return canonical
+            # An older version may have saved a config under the alias alone.
+    return _get_emotion_config_path(model_name)
+
+
+def _read_emotion_config_path(model_name):
+    from services.model_workshop.runtime import snapshot
+
+    row = None
+    if _is_valid_vrm_model_name(model_name):
+        try:
+            config = get_config_manager()
+            vrm_dir = getattr(config, "vrm_dir", None)
+            local = _find_vrm_model_file(vrm_dir, model_name) if vrm_dir is not None else None
+            if local is not None and local.stem != model_name:
+                # Only local aliases need model lookup and the workshop registry.
+                selected, prefix = _get_model_path(model_name)
+                if prefix == VRM_USER_PATH and selected == local:
+                    row = snapshot(config).record_for(local)
+        except (OSError, ValueError, RuntimeError):
+            # Keep serving a readable legacy mapping if the alias cannot be resolved.
+            logger.debug("VRM alias lookup unavailable for %r", model_name, exc_info=True)
+    return _model_emotion_config_path(model_name, row, for_read=True)
 
 
 def _get_physics_config_path(model_name: str) -> Path | None:
@@ -970,6 +1021,59 @@ async def _cleanup_vrm_model_configs(model_name: str):
         logger.warning(f"删除模型配置失败: {e}")
 
 
+async def _delete_managed_vrm(config_mgr, target, *, missing=False):
+    """Keep the original deletion entry points, but fence all managed cleanup together."""
+    from services.model_workshop import runtime
+    captured = await _drain_sync(
+        lambda: runtime.snapshot_for_mutation(config_mgr).mutation_record_for(target, missing=missing)
+    )
+    if captured is None:
+        return False
+    model_name = target.stem
+    def targets():
+        return [(path, suffix) for suffix in ('_emotion.json', '_physics.json')
+                if (path := _get_vrm_config_path(model_name, suffix, create_dir=False)) is not None and path.is_file()]
+    # Steam discovery can wait for the main loop/network. Never hold the local
+    # lifecycle or storage fence while awaiting that independent service.
+    workshop = None
+    if await _drain_sync(targets):
+        try:
+            workshop = await get_subscribed_workshop_items()
+        except Exception:
+            # Match ordinary deletion: unavailable Steam discovery cannot
+            # prevent model removal, and uncertain shared mappings stay intact.
+            logger.warning("Steam discovery unavailable; preserving VRM mappings")
+    def auxiliary():
+        current = targets()
+        if not current:
+            return True
+        if not isinstance(workshop, dict) or not workshop.get('success'):
+            logger.warning("Steam ownership unknown; preserving shared VRM mappings")
+            return True  # Best-effort config cleanup, as in the original route.
+        directories = [config_mgr.project_root / 'static' / 'vrm', config_mgr.vrm_dir]
+        for item in workshop.get('items', []):
+            if item.get('installedFolder') and item.get('publishedFileId'):
+                folder = Path(item['installedFolder'])
+                if folder.is_dir():
+                    directories.append(folder)
+                    directories.extend(child for child in folder.iterdir() if child.is_dir())
+        complete = True
+        for config_path, suffix in current:
+            try:
+                shared = any(model.stem == model_name or (
+                    (other := config_path.parent / f"{model.stem}{suffix}").is_file() and other.samefile(config_path)
+                ) for directory in directories for model in _iter_vrm_model_files(directory))
+                if not shared:
+                    config_path.unlink()
+            except OSError:
+                complete = False
+        return complete
+    # Capture above the network await: an old request must not delete a new
+    # reinstall, including its associated emotion/physics configuration.
+    await _drain_sync(lambda: runtime.remove_managed_model(config_mgr, captured, auxiliary))
+    return True
+
+
 @router.delete('/model/{model_name}')
 async def delete_vrm_model(model_name: str):
     """Delete the specified user-imported VRM model."""
@@ -991,12 +1095,18 @@ async def delete_vrm_model(model_name: str):
             # Only when no checkable model matches; this is the link, not its target.
             vrm_path = _find_unverifiable_vrm_link(vrm_dir, model_name)
         if vrm_path is None:
+            if await _delete_managed_vrm(config_mgr, vrm_dir / f"{model_name}.vrm", missing=True):
+                return {"success": True, "deleted": True}
             return JSONResponse(status_code=404, content={"success": False, "error": f"未在用户目录中找到模型 {model_name}，可能是内置模型，无法删除"})
 
+        if await _delete_managed_vrm(config_mgr, vrm_path):
+            return {"success": True, "deleted": True}
         vrm_path.unlink()
         await _cleanup_vrm_model_configs(model_name)
         logger.info(f"已删除VRM模型: {model_name}")
         return {"success": True, "message": f"模型 {model_name} 已成功删除"}
+    except WorkshopError as exc:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
     except Exception as e:
         logger.error(f"删除VRM模型失败: {e}")
         return JSONResponse(status_code=500, content={"success": False, "error": str(e)})
@@ -1006,7 +1116,7 @@ async def delete_vrm_model(model_name: str):
 async def get_emotion_mapping(model_name: str):
     """Get the emotion mapping configuration of a VRM model."""
     try:
-        config_path = _get_emotion_config_path(model_name)
+        config_path = await _drain_sync(lambda: _read_emotion_config_path(model_name))
 
         # Check if model_name is invalid (returns None from _get_emotion_config_path)
         if config_path is None:
@@ -1114,23 +1224,35 @@ async def update_emotion_mapping(model_name: str, request: Request):
                 content={"success": False, "error": "无效的数据：规范化后无有效情感映射"}
             )
 
-        # Check model existence.
-        model_path, _ = _get_model_path(model_name)
+        from services.model_workshop.runtime import snapshot_for_mutation, write_managed_json
+
+        config = get_config_manager()
+
+        def select_model():
+            model_path, _ = _get_model_path(model_name)
+            if model_path is None:
+                return None, None, None
+            captured = snapshot_for_mutation(config).mutation_record_for(model_path)
+            return model_path, captured, _model_emotion_config_path(model_name, captured)
+
+        model_path, captured, config_path = await _drain_sync(select_model)
         if not model_path:
             return JSONResponse(
                 status_code=404,
                 content={"success": False, "error": "模型不存在"}
             )
 
-        # Save configuration
-        config_path = _get_emotion_config_path(model_name)
         if not config_path:
             return JSONResponse(
                 status_code=500,
                 content={"success": False, "error": "无法创建配置目录"}
             )
 
-        await atomic_write_json_async(config_path, normalized_data, ensure_ascii=False, indent=2)
+        # Serialize this existing local edit with managed delete/reinstall.
+        if not await _drain_sync(lambda: write_managed_json(
+            config, config_path, normalized_data, kind='vrm', model_path=model_path, captured=captured,
+        )):
+            await atomic_write_json_async(config_path, normalized_data, ensure_ascii=False, indent=2)
 
         logger.info(f"已保存VRM模型 {model_name} 的情感映射配置")
 
@@ -1141,6 +1263,8 @@ async def update_emotion_mapping(model_name: str, request: Request):
             status_code=400,
             content={"success": False, "error": "无效的JSON格式"}
         )
+    except WorkshopError as exc:
+        return JSONResponse(status_code=409, content={"success": False, "error_code": str(exc)})
     except Exception as e:
         logger.error(f"保存VRM情感映射配置失败: {e}")
         return JSONResponse(
@@ -1170,7 +1294,7 @@ async def get_model_expressions(model_name: str):
     ]
 
     try:
-        config_path = _get_emotion_config_path(model_name)
+        config_path = await _drain_sync(lambda: _read_emotion_config_path(model_name))
         if config_path and config_path.is_file():
             mapping = await read_json_async(config_path)
             expressions = common_expressions.copy()

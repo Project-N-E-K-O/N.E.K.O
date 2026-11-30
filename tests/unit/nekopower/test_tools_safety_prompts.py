@@ -784,7 +784,7 @@ async def test_moderate_safety_baseline_commands_sensitive_paths_and_desktop_gua
 
 
 # ---------------------------------------------------------------------------
-# Batch 4: CC-style prompts, tool schemas, budgets, watermarks, exclusions
+# Batch 4: prompts, tool schemas, budgets, watermarks, exclusions
 # ---------------------------------------------------------------------------
 
 

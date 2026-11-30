@@ -28,8 +28,10 @@ from typing import Any, Awaitable, Callable, ClassVar, Collection, Literal
 from websockets import exceptions as web_exceptions
 
 from main_logic.asr_client import (
+    AsrConfigRead,
     VoiceIdentityActivationResult,
     get_asr_core_capabilities,
+    read_asr_config,
 )
 from main_logic.asr_client.runtime import (
     ASR_CONNECT_TOTAL_BUDGET_SECONDS,
@@ -1339,6 +1341,16 @@ class AsrRuntimeMixin:
             normalize_independent_asr_provider_preference_handshake(value)
         )
 
+    @staticmethod
+    def _read_asr_config() -> AsrConfigRead:
+        """One read of the core config for this start (reads from disk).
+
+        The slot decision below and the provider resolver both use it, so a
+        start never acts on two reads that disagree.
+        """
+
+        return read_asr_config()
+
     async def _start_independent_asr_if_enabled(
         self,
         input_mode: str,
@@ -1434,6 +1446,22 @@ class AsrRuntimeMixin:
                 ),
             )
             return
+        # The speech-recognition slot (API settings) overrides the Core's ASR
+        # on every Core, the free Core included, and does not depend on the
+        # microphone panel's independent-ASR toggle: configuring it is the
+        # user's choice to route the microphone through it.
+        try:
+            asr_config = await asyncio.to_thread(self._read_asr_config)
+        except Exception:
+            asr_config = AsrConfigRead(config=None)
+        # Unknown is not "unset": while the config cannot be read a configured
+        # slot may exist, so treat it as active and never pick the native
+        # route. The same read goes to the provider resolver, which owns what
+        # may run then (only a route that keeps the audio on this machine)
+        # and fails the start otherwise; it never re-reads and finds "no slot".
+        asr_slot_active = asr_config.slot_may_override
+        if not core_start_is_current():
+            return
         try:
             # strict=True or this except branch is unreachable for the failure
             # it exists to catch: the plain read swallows every IO/JSON error
@@ -1446,52 +1474,63 @@ class AsrRuntimeMixin:
             # defaulting normally.
             settings = await _core_facade.aload_global_conversation_settings(strict=True)
         except Exception:
-            # Fail-closed is only the safe answer for a user who WANTS
-            # independent ASR: for them the persisted read is the authority and
-            # falling back to native would override their choice. A user whose
-            # frontend handshake says the feature is OFF has no such choice to
-            # protect, and this path runs for EVERY audio session -- so
-            # revoking here would kill the microphone of someone who never
-            # enabled the feature, over a settings file they may not even know
-            # exists. Before this PR that case simply used the native route;
-            # keep it that way. The handshake is read early because the
-            # unreadable settings cannot answer the question at all.
-            unreadable_handshake = (
-                self._independent_asr_handshake_override
-                if handshake_override is ...
-                else handshake_override
-            )
-            if not supports_independent_asr or unreadable_handshake is False:
+            if asr_slot_active:
+                # Routing an active slot does not depend on these preferences
+                # (it ignores the panel toggle and the local-ASR choice), so
+                # start it rather than taking the microphone away. Noise
+                # reduction still shapes the audio contract, so keep the DSP
+                # as it is: a default here could contradict the installed
+                # activation contract and close both routes.
+                settings = {
+                    "noiseReductionEnabled": self._voice_input_noise_reduction_enabled,
+                }
+            else:
+                # Fail-closed is only the safe answer for a user who WANTS
+                # independent ASR: for them the persisted read is the authority and
+                # falling back to native would override their choice. A user whose
+                # frontend handshake says the feature is OFF has no such choice to
+                # protect, and this path runs for EVERY audio session -- so
+                # revoking here would kill the microphone of someone who never
+                # enabled the feature, over a settings file they may not even know
+                # exists. Before this PR that case simply used the native route;
+                # keep it that way. The handshake is read early because the
+                # unreadable settings cannot answer the question at all.
+                unreadable_handshake = (
+                    self._independent_asr_handshake_override
+                    if handshake_override is ...
+                    else handshake_override
+                )
+                if not supports_independent_asr or unreadable_handshake is False:
+                    if not core_start_is_current():
+                        return
+                    # Same landing as the ordinary `not enabled` path below.
+                    self._set_microphone_route("native")
+                    await self._send_core_asr_status(
+                        AsrStatusEvent(
+                            code="ASR_INDEPENDENT_DISABLED",
+                            provider=core_type or "unknown",
+                            session_epoch=session_epoch,
+                        )
+                    )
+                    return
+                # The persisted choice cannot be read, but the handshake still
+                # requires independent ASR. Fail closed for raw visual delivery
+                # before any later failure handling or callback can run.
                 if not core_start_is_current():
                     return
-                # Same landing as the ordinary `not enabled` path below.
-                self._set_microphone_route("native")
-                await self._send_core_asr_status(
-                    AsrStatusEvent(
-                        code="ASR_INDEPENDENT_DISABLED",
+                self._visual_route_mode = "independent"
+                self._sync_realtime_visual_delivery_mode("independent")
+                await self._fail_closed_voice_route(
+                    "asr_settings_unreadable",
+                    operation_generation=operation_generation,
+                    still_current=core_start_is_current,
+                    status=AsrStatusEvent(
+                        code="ASR_INDEPENDENT_FAILED",
                         provider=core_type or "unknown",
                         session_epoch=session_epoch,
-                    )
+                    ),
                 )
                 return
-            # The persisted choice cannot be read, but the handshake still
-            # requires independent ASR. Fail closed for raw visual delivery
-            # before any later failure handling or callback can run.
-            if not core_start_is_current():
-                return
-            self._visual_route_mode = "independent"
-            self._sync_realtime_visual_delivery_mode("independent")
-            await self._fail_closed_voice_route(
-                "asr_settings_unreadable",
-                operation_generation=operation_generation,
-                still_current=core_start_is_current,
-                status=AsrStatusEvent(
-                    code="ASR_INDEPENDENT_FAILED",
-                    provider=core_type or "unknown",
-                    session_epoch=session_epoch,
-                ),
-            )
-            return
         if not core_start_is_current():
             return
         nr_enabled = settings.get("noiseReductionEnabled", True) is not False
@@ -1518,7 +1557,11 @@ class AsrRuntimeMixin:
             if handshake_override is ...
             else handshake_override
         )
-        if not supports_independent_asr:
+        if asr_slot_active:
+            # An active slot requires independent ASR regardless of the Core
+            # capability and the handshake; it never falls back to native.
+            enabled = True
+        elif not supports_independent_asr:
             # Some Core routes own speech recognition natively. Their route
             # capability takes precedence over both the persisted preference
             # and the per-session handshake, so a stale enabled toggle cannot
@@ -1637,6 +1680,8 @@ class AsrRuntimeMixin:
             # above already ran, so a Core without independent-ASR support
             # never reaches this preference.
             "provider_preference": provider_preference,
+            # The read the slot decision above was made on.
+            "asr_config": asr_config,
         }
         if self._speaker_shadow_factory is not None:
             start_kwargs["speaker_shadow_factory"] = self._speaker_shadow_factory

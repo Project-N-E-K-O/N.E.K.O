@@ -1,6 +1,6 @@
 <template>
   <div class="ask" data-testid="familiar-ask" :data-shape="shape">
-    <strong>{{ beside ? t('power.ask.beside.heading') : t('power.space.familiars.asks') }}</strong>
+    <strong>{{ fromHost ? t('power.ask.beside.heading') : t('power.space.familiars.asks') }}</strong>
     <!-- Its questions, each with what it offers to pick from; anything else it asks, as lines. -->
     <template v-if="shape === 'questions'">
       <div v-for="(item, index) in questions" :key="item.id" class="question" :data-question="item.id">
@@ -38,7 +38,7 @@
         <el-button
           v-for="option in ask.options"
           :key="option"
-          :type="option !== 'deny' ? 'primary' : beside ? 'info' : 'danger'"
+          :type="option !== 'deny' ? 'primary' : mild ? 'info' : 'danger'"
           plain
           :loading="busy === `choice:${option}`"
           :disabled="held"
@@ -73,7 +73,8 @@ import { useI18n } from 'vue-i18n'
 import type { BoardAsk } from '@/api/console'
 import { useEnterKey } from '@/utils/enterKey'
 import {
-  askFacts, askLines, askQuestions, askShape, askWarning, askWhole, besideHint, choiceLabel, confirmation, isBeside, useTookPlace,
+  askFacts, askLines, askQuestions, askShape, askWarning, askWhole, besideHint, choiceLabel, confirmation, isBeside, isHostAsk,
+  isStaffing, useTookPlace,
 } from './ask'
 import type { AskQuestion, GivenAnswer } from './ask'
 
@@ -114,6 +115,10 @@ const facts = computed(() => askFacts(props.ask, t, te))
 const warning = computed(() => askWarning(props.ask, t))
 // Whether another familiar is to do what waits for a busy one: refusing it is no danger, it only waits.
 const beside = computed(() => isBeside(props.ask))
+// NekoPower's own question, and no familiar's: of another beside a busy one, or of a leader for a project.
+const fromHost = computed(() => isHostAsk(props.ask))
+// Refusing it stops nothing: the work waits, or goes on as it would have.
+const mild = computed(() => beside.value || isStaffing(props.ask))
 const hint = computed(() => besideHint(props.ask, t, te))
 const shape = computed(() => askShape(props.ask))
 const questions = computed(() => askQuestions(props.ask))
