@@ -862,7 +862,7 @@ the most, and the time is mostly a runtime process coming up."""
 TASK_AGENT_FORK_WITHHELD_TOOLS = (
     "write", "edit", "bash", "pwsh", "monitor", "enter_plan_mode", "exit_plan_mode",
     "subagent", "capability_call", "note_lesson",
-    "message_session", "schedule_wake", "ask_session", "staff",
+    "message_session", "schedule_wake", "ask_session", "staff", "plugins",
 )
 """The tools a session that is a copy of another is opened without. It has
 the working directory of the session it was copied from, which may be at

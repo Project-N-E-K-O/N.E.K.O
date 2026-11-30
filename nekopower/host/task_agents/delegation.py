@@ -238,6 +238,51 @@ class DelegationMixin:
             raise RuntimeError(f"no tool {tool!r} in the group staff")
         return await carry_out(commission, caller, arguments, ahead)
 
+    # -- the plugins a project writes in the plugin workbench ---------------
+
+    async def _cb_plugins(self, session_id: str, payload: dict[str, Any], *, ahead: bool = False) -> dict[str, Any]:
+        """Carry out a tool of the group ``plugins`` (``more_tools``) for a task agent of a project (``PluginDesk``).
+
+        ``payload`` is ``{"tool", "arguments"}``. Only for a commission
+        filed under a project (not ``_daily``) and not for a copy that
+        answers a question: the plugins it may touch are the ones the
+        workbench binds to that project. ``ahead`` of the call
+        (``_rule_on_host_tool``, dsh) only what the call would ask the
+        user is asked.
+        """
+        tool = str(payload.get("tool") or "")
+        arguments = payload.get("arguments")
+        arguments = dict(arguments) if isinstance(arguments, dict) else {}
+        commission_id = self._at_work_in(session_id)
+        commission = await self._ledger.get(commission_id)
+        caller = await self._ledger.get_session(session_id)
+        if (
+            commission is None
+            or commission.source == "ask"
+            or commission.parent_id is not None
+            or self._sessions.get(commission_id) is None
+            or caller is None
+            or commission.session_id != caller.id
+        ):
+            # (Withheld from a copy and from a task agent another one started: ``_CHILD_DISABLED_TOOLS``.)
+            raise RuntimeError("the plugin tools are not for this session")
+        project = commission.project
+        if not project or project == DEFAULT_PROJECT:
+            raise RuntimeError(
+                'the plugin tools are for a task agent of a project: make one first with the staff tool project '
+                'and plugin "new" (or the id of a workbench plugin to take)'
+            )
+        found = await self._space.get_project(project) if self._space is not None else None
+        message = await self.plugin_desk.carry_out(
+            commission,
+            tool,
+            arguments,
+            project=project,
+            workdir=getattr(found, "workdir", None) or None,
+            ahead=ahead,
+        )
+        return {"message": message}
+
     async def _staff_open(
         self, commission: Commission, caller: Session, arguments: dict[str, Any], ahead: bool
     ) -> dict[str, Any]:
@@ -704,24 +749,69 @@ class DelegationMixin:
         except ValueError:
             raise RuntimeError(texts.STAFF_BAD_NAME.format(name=name)) from None
         description = self._staff_reason(arguments, "description")
+        # For a plugin of the workbench: a folder under plugin_dev for new ones, or the folder of
+        # one that is there, which becomes the project's (``nekopower.host.plugin_dev``).
+        plugin = str(arguments.get("plugin") or "").strip()
+        adopted: dict[str, Any] | None = None
+        workdir: Callable[[str], Any] | None = None
+        if plugin == "new":
+            from nekopower.host.plugin_dev import plugin_dev_root
+
+            def workdir(made: str) -> Any:
+                return plugin_dev_root() / safe_segment(made, "project")
+        elif plugin:
+            from nekopower.host.plugin_dev import WorkbenchError
+
+            try:
+                adopted = await self.plugin_desk._find(plugin)
+            except WorkbenchError as exc:
+                raise RuntimeError(f"the plugin workbench did not answer: {exc}") from None
+            if adopted is None:
+                raise RuntimeError(f"the workbench has no plugin {plugin!r}; plugin is `new` or the id of one it has")
+            if adopted.get("familiar_project"):
+                raise RuntimeError(f"the plugin {plugin!r} belongs to another project already")
+            from pathlib import Path
+
+            folder = Path(str(adopted.get("source_dir") or ""))
+            if not folder.is_absolute():
+                raise RuntimeError(f"the workbench does not say where the plugin {plugin!r} is")
+
+            def workdir(made: str) -> Any:
+                del made
+                return folder
         detail = {
             "tool": "staff", "action": "project", "title": description, "by": caller.name, "member": name,
             "project": None, "member_id": name,
         }
+        if plugin:
+            # What the user is asked names the plugin and the folder it becomes the project's.
+            detail["title"] = f"{description} (plugin {plugin})" if plugin != "new" else f"{description} (plugin_dev)"
         if not await self._staff_allowed(commission, detail, ahead):
             return {}
         # The name and what it is for, as whoever makes a project of loose task agents reads them
         # (``Families._family_name``): what was suggested last for one of its sessions.
         await self._ledger.append_event(commission.id, "project_suggested", {"name": name, "description": description})
         async with self.families.placing:
-            formed = await self.families._form_family((caller.id,))
+            formed = await self.families._form_family((caller.id,), workdir=workdir)
         if formed is None:
             raise RuntimeError(texts.STAFF_PROJECT_NOT_MADE)
-        made, adopted = formed
-        await self._ledger.append_event(commission.id, "family_formed", {"project": made.name, "members": adopted, "by": "session"})
+        made, members = formed
+        await self._ledger.append_event(commission.id, "family_formed", {"project": made.name, "members": members, "by": "session"})
         # It is one of a project's members from here on, at work: looked at as one that may change files there.
         await self._note_writer(caller.id)
-        return {"message": texts.STAFF_PROJECT_MADE.format(project=made.name)}
+        message = texts.STAFF_PROJECT_MADE.format(project=made.name)
+        if adopted is not None:
+            from nekopower.host.plugin_dev import WorkbenchError
+
+            try:
+                await self.plugin_desk.workbench.set_familiar_project(str(adopted.get("project_id")), made.name)
+            except WorkbenchError as exc:
+                message += f" The plugin {plugin} could not be bound to it ({exc}): plugin_adopt binds it."
+            else:
+                message += f" The plugin {plugin} is the project's; its folder is the project's folder."
+        elif workdir is not None:
+            message += f" Its folder {made.workdir} is for plugins: plugin_create makes one there (group plugins)."
+        return {"message": message}
 
     async def _ask_for_leader(
         self, commission_id: str, wanted: Any, still_wanted: Callable[[], bool] | None = None,

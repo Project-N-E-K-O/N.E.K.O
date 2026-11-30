@@ -641,6 +641,8 @@ async def test_defaults_of_the_design(store):
         "open_session": "first_ask",
         # Another member for work that waits for a busy one, in a project without a leader.
         "open_beside": "first_ask",
+        # Starting or reloading a plugin a task agent writes in the plugin workbench.
+        "plugin_run": "first_ask",
     }
     assert DEFAULT_MODES == dict.fromkeys(effective_modes, "auto")
     assert (await store.snapshot())["categories"] == DEFAULT_MODES

@@ -166,6 +166,7 @@ class TaskAgentManager(
         conversation: Any = None,
         switched_on: Callable[[], bool] | None = None,
         model_slots: Any = None,
+        workbench: Any = None,
     ) -> None:
         self._meter = meter
         # ``nekopower.host.conversation.RecentConversation``, or None: then a
@@ -229,6 +230,16 @@ class TaskAgentManager(
             default_of=self.model_default_of,
         )
         self._gateway = gateway
+        # The plugins a project writes in the plugin workbench (the group ``plugins``).
+        from nekopower.host.plugin_dev import PluginDesk, Workbench
+
+        self.plugin_desk = PluginDesk(
+            workbench if workbench is not None else Workbench(),
+            permissions=permissions,
+            ledger=ledger,
+            runner=runner,
+            registry=registry,
+        )
         self._enabled = enabled
         self._max_concurrent = max_concurrent
         self._lessons: LessonSink = lessons or space or LedgerLessonSink(ledger)
@@ -753,6 +764,7 @@ class TaskAgentManager(
             session_ask=self._session_action("ask_session", self._cb_session_ask),
             hand_over=self._cb_hand_over,
             staff=self._cb_staff,
+            plugins=self._cb_plugins,
             start_team=self._cb_start_team,
             budget=self._cb_budget,
             refresh_space_brief=self._cb_refresh_space_brief,
@@ -3151,6 +3163,9 @@ class TaskAgentManager(
         self._drop_search_ruling(commission_id)
         self._open_rulings.pop(commission_id, None)
         self._staff_rulings.pop(commission_id, None)
+        desk = getattr(self, "plugin_desk", None)
+        if desk is not None:
+            desk.forget(commission_id)
         self._pending_space_fp.pop(commission_id, None)
         self._pending_prefetched.pop(commission_id, None)
         self._pending_compaction_fp.pop(commission_id, None)

@@ -89,6 +89,7 @@ from nekopower.host.paths import DEFAULT_PROJECT, HostPaths
 from nekopower.host.runtimes import RUNTIME_DSH
 from nekopower.host.delivery import ManagedDelivery
 from nekopower.host.permissions import PermissionGate, PermissionStore
+from nekopower.host.plugin_dev import Workbench
 from nekopower.host.plugin_runs import ClientFactory, PluginCatalog, PluginRunner
 from nekopower.host.preferences import PreferenceStore
 from nekopower.host.reports import CHANNEL_PLUGIN, CHANNEL_TASK_AGENT, Reporter
@@ -268,6 +269,7 @@ class NekoPowerHost:
             # from (``role_models.PluginModelSlots``); None: every session
             # is sent to the task agent model, as before there were slots.
             model_slots=model_slots,
+            workbench=Workbench(base_url=plugin_base_url, client_factory=client_factory),
         )
         # How much the work on one commission may use before the user is
         # asked, where the user set a number of their own (``usage_limit.py``).

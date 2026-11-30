@@ -1,0 +1,595 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""Plugins a task agent writes in the user's plugin workbench: the group ``plugins`` of ``more_tools``.
+
+Nothing here is a workbench of its own. Every tool is one or two requests
+to routes the plugin server already has for the workbench page and the
+plugin manager, sent the way ``PluginRunner`` sends ``/runs``: a loopback
+client with the internal-service signature, no ``Origin``, so the routes'
+mutation guard takes it as the native caller it is.
+
+* ``plugin_list``   - ``GET /plugin-projects``, the ones bound to the
+  caller's project;
+* ``plugin_create`` - ``POST /plugin-projects/create`` in the project's
+  directory, then bound to the project with development mode on;
+* ``plugin_adopt``  - binds a workbench project already there to the
+  caller's project (``PUT .../familiar-project``); its id is not changed;
+* ``plugin_check``  - ``POST /plugin-projects/{id}/precheck``;
+* ``plugin_run``    - ``POST /plugin/{id}/reload`` (which starts a stopped
+  one), asked first (``PLUGIN_RUN``); a plugin whose locked Python packages
+  are not installed is refused by the server with
+  ``PLUGIN_PYTHON_DEPENDENCIES_PENDING``: the plan of
+  ``/plugin/{id}/python-dependencies`` is shown to the user, and once they
+  confirm it that route installs it, as the plugin manager does;
+* ``plugin_try``    - one entry through ``/runs``, as the gateway calls it;
+* ``plugin_dev_mode`` - ``PUT .../in-development``.
+
+Which plugins a project has is told by the workbench alone (its records
+name the project, and say whether the binding holds); the task agent space
+keeps nothing of it. A tool that changes or runs a plugin takes only one
+bound to the caller's project, with a binding that holds.
+
+The guides for writing a plugin are the ones every scaffold carries
+(``plugin/neko_plugin_cli/templates/agent_kit.py``): ``AGENTS.md`` and the
+``neko-plugin`` skill in the new plugin's folder, which a task agent reads
+with its file tools.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+import logging
+from collections.abc import Callable
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any
+
+from nekopower.host.permissions import PLUGIN_DEPENDENCIES, PLUGIN_RUN, PermissionDecision
+
+logger = logging.getLogger(__name__)
+
+PLUGIN_DEV_DIR = "plugin_dev"
+DEPENDENCIES_PENDING = "PLUGIN_PYTHON_DEPENDENCIES_PENDING"
+# The guides a scaffold carries (``agent_kit.py``), relative to the plugin's folder.
+KIT_GUIDES = ("AGENTS.md", ".agents/skills/neko-plugin/SKILL.md")
+# How long a call waits for the plugin server to plan or install the locked
+# packages before it says to call again. (A call that also plans and then
+# installs may wait twice; in dsh, which gives a call under a minute, such a
+# call is answered as failed and the next one finds the install under way.)
+DEPENDENCY_WAIT_SECONDS = 40.0
+DEPENDENCY_POLL_SECONDS = 1.0
+# The precheck runs the Market CI gates (``NEKO_PLUGIN_PRECHECK_BUDGET``, 600 s).
+_PRECHECK_TIMEOUT_SECONDS = 660.0
+_TIMEOUT_SECONDS = 60.0
+# What of a precheck report or a run's result a model is given.
+_REPORT_MAX_TOKENS = 1500
+_PACKAGES_SHOWN = 40
+
+
+def plugin_dev_root() -> Path:
+    """Return ``<data root>/plugin_dev``, where the projects for plugins task agents write have their folders."""
+    from nekopower.host.paths import data_root
+
+    return data_root() / PLUGIN_DEV_DIR
+
+
+class WorkbenchError(RuntimeError):
+    """A route of the plugin server refused, or could not be reached."""
+
+    def __init__(self, message: str, *, code: str = "", status: int = 0) -> None:
+        super().__init__(message)
+        self.code = code
+        self.status = status
+
+
+def _error_of(response: Any) -> WorkbenchError:
+    code = str(response.headers.get("X-Error-Code") or "")
+    message = ""
+    try:
+        body = response.json()
+    except ValueError:
+        body = None
+    detail = body.get("detail") if isinstance(body, dict) else None
+    if isinstance(detail, dict):
+        code = code or str(detail.get("code") or "")
+        message = str(detail.get("message") or "")
+    elif isinstance(detail, str):
+        message = detail
+    return WorkbenchError(message or f"HTTP {response.status_code}", code=code, status=response.status_code)
+
+
+class Workbench:
+    """The plugin server's routes for the workbench and for starting plugins, as the host calls them."""
+
+    def __init__(self, *, base_url: str | None = None, client_factory: Callable[..., Any] | None = None) -> None:
+        from nekopower.host.plugin_runs import _default_client_factory
+
+        self._base_url = base_url
+        self._client_factory = client_factory or _default_client_factory
+
+    async def _request(self, method: str, path: str, body: Any = None, *, timeout: float = _TIMEOUT_SECONDS) -> Any:
+        import httpx
+
+        from nekopower.host.plugin_runs import plugin_server_url
+
+        base = (self._base_url or plugin_server_url()).rstrip("/")
+        try:
+            async with self._client_factory(timeout=httpx.Timeout(timeout, connect=3.0), proxy=None, trust_env=False) as client:
+                response = await client.request(method, f"{base}{path}", json=body)
+        except httpx.HTTPError as exc:
+            raise WorkbenchError(f"the plugin server did not answer ({type(exc).__name__})", code="unreachable") from None
+        if response.status_code >= 400:
+            raise _error_of(response)
+        try:
+            return response.json()
+        except ValueError:
+            raise WorkbenchError("the plugin server answered with no JSON", code="bad_answer") from None
+
+    async def projects(self) -> list[dict[str, Any]]:
+        listed = await self._request("GET", "/plugin-projects")
+        return [item for item in listed if isinstance(item, dict)] if isinstance(listed, list) else []
+
+    async def create(self, parent_dir: str, plugin_id: str, name: str, description: str) -> dict[str, Any]:
+        body = {"parent_dir": parent_dir, "plugin_id": plugin_id, "name": name, "description": description}
+        return await self._request("POST", "/plugin-projects/create", body)
+
+    async def set_familiar_project(self, project_id: str, project: str | None) -> dict[str, Any]:
+        return await self._request("PUT", f"/plugin-projects/{project_id}/familiar-project", {"familiar_project": project})
+
+    async def set_in_development(self, project_id: str, on: bool) -> dict[str, Any]:
+        return await self._request("PUT", f"/plugin-projects/{project_id}/in-development", {"in_development": on})
+
+    async def precheck(self, project_id: str) -> Any:
+        return await self._request("POST", f"/plugin-projects/{project_id}/precheck", timeout=_PRECHECK_TIMEOUT_SECONDS)
+
+    async def reload(self, plugin_id: str) -> Any:
+        return await self._request("POST", f"/plugin/{plugin_id}/reload")
+
+    async def stop(self, plugin_id: str) -> Any:
+        return await self._request("POST", f"/plugin/{plugin_id}/stop")
+
+    async def dependencies(self, plugin_id: str) -> dict[str, Any]:
+        answer = await self._request("GET", f"/plugin/{plugin_id}/python-dependencies")
+        return answer if isinstance(answer, dict) else {}
+
+    async def install_dependencies(self, plugin_id: str, confirm_lock_sha256: str | None = None) -> dict[str, Any]:
+        body = {"confirm_lock_sha256": confirm_lock_sha256} if confirm_lock_sha256 else None
+        answer = await self._request("POST", f"/plugin/{plugin_id}/python-dependencies", body)
+        return answer if isinstance(answer, dict) else {}
+
+
+def bound_to(record: dict[str, Any], project: str) -> bool:
+    """Whether a workbench record names this project of the task agent space as its own."""
+    from nekopower.host.space import normalize_name
+
+    owner = record.get("familiar_project")
+    return isinstance(owner, str) and bool(owner) and normalize_name(owner) == normalize_name(project)
+
+
+def _row(record: dict[str, Any]) -> str:
+    state = "running" if record.get("running") else "loaded" if record.get("loaded") else "stopped"
+    parts = [f"{record.get('plugin_id') or '?'} ({record.get('name') or ''}) [{state}]"]
+    parts.append("development mode on" if record.get("in_development") else "development mode off")
+    if record.get("binding") == "invalid":
+        parts.append("binding broken: its folder is not in this project's folder")
+    if record.get("status") not in (None, "ok"):
+        parts.append(f"workbench says: {record.get('status')} {record.get('error') or ''}".strip())
+    parts.append(f"folder {record.get('source_dir') or ''}")
+    return " — ".join(parts)
+
+
+def _cut(text: str, max_tokens: int = _REPORT_MAX_TOKENS) -> str:
+    from utils.tokenize import truncate_to_tokens
+
+    return truncate_to_tokens(text, max_tokens)
+
+
+def _packages_line(plan: dict[str, Any]) -> str:
+    packages = [item for item in plan.get("packages") or [] if isinstance(item, dict)]
+    shown = [f"{item.get('name')} {item.get('version') or ''}".strip() for item in packages[:_PACKAGES_SHOWN]]
+    if len(packages) > _PACKAGES_SHOWN:
+        shown.append(f"+{len(packages) - _PACKAGES_SHOWN}")
+    return ", ".join(shown) or "(none)"
+
+
+@dataclass(slots=True)
+class _Ruling:
+    """What the user said ahead of a call in dsh (``ahead``), kept for the call that follows."""
+
+    key: tuple[str, ...]
+    decision: PermissionDecision
+    until: float
+
+
+class PluginDesk:
+    """Carries out the tools of the group ``plugins`` for a task agent of a project."""
+
+    def __init__(
+        self,
+        workbench: Workbench,
+        *,
+        permissions: Any,
+        ledger: Any,
+        runner: Any = None,
+        registry: Any = None,
+        clock: Callable[[], float] | None = None,
+        sleep: Callable[[float], Any] = asyncio.sleep,
+    ) -> None:
+        self.workbench = workbench
+        self._permissions = permissions
+        self._ledger = ledger
+        self._runner = runner
+        self._registry = registry
+        self._clock = clock
+        self._sleep = sleep
+        self._rulings: dict[str, list[_Ruling]] = {}
+
+    def _now(self) -> float:
+        return self._clock() if self._clock is not None else asyncio.get_running_loop().time()
+
+    # -- what the workbench says of this project ----------------------------
+
+    async def _find(self, plugin_id: str) -> dict[str, Any] | None:
+        return next((item for item in await self.workbench.projects() if item.get("plugin_id") == plugin_id), None)
+
+    async def _own(self, project: str, plugin_id: str) -> dict[str, Any]:
+        """Return the workbench record of a plugin bound to ``project`` with a binding that holds; refuse any other."""
+        plugin_id = str(plugin_id or "").strip()
+        if not plugin_id:
+            raise RuntimeError("plugin_id must be the id of a plugin of the workbench (from plugin_list)")
+        record = await self._find(plugin_id)
+        if record is None:
+            raise RuntimeError(f"the workbench has no plugin {plugin_id!r}; plugin_list names this project's plugins")
+        if not bound_to(record, project):
+            owner = record.get("familiar_project")
+            if owner:
+                raise RuntimeError(
+                    f"the plugin {plugin_id!r} belongs to another project; only the plugins of this project "
+                    "can be changed, run or tried from here"
+                )
+            raise RuntimeError(
+                f"the plugin {plugin_id!r} is not bound to this project; plugin_adopt takes it, when its folder "
+                "is in this project's folder"
+            )
+        if record.get("binding") != "valid":
+            raise RuntimeError(
+                f"the binding of the plugin {plugin_id!r} is broken: its folder is not this project's folder or "
+                "one directly in it. Nothing is changed by itself; tell the user."
+            )
+        return record
+
+    # -- the tools ----------------------------------------------------------
+
+    async def carry_out(
+        self,
+        commission: Any,
+        tool: str,
+        arguments: dict[str, Any],
+        *,
+        project: str,
+        workdir: str | None,
+        ahead: bool = False,
+    ) -> str:
+        """Carry out one tool; returns what the model is told, raises ``RuntimeError`` with why it is refused.
+
+        ``ahead`` (dsh, ``_rule_on_host_tool``): only what ``plugin_run``
+        asks the user is asked, and kept for the call that follows.
+        """
+        if ahead:
+            if tool == "plugin_run":
+                try:
+                    record = await self._own(project, arguments.get("plugin_id"))
+                    if (await self._clear_run(commission, record, project, ahead=True)).allow:
+                        plugin_id = str(record.get("plugin_id"))
+                        if (await self.workbench.dependencies(plugin_id)).get("pending"):
+                            await self._install_dependencies(commission, plugin_id, ahead=True)
+                except WorkbenchError:
+                    # The call says what the workbench says.
+                    pass
+                finally:
+                    # Each answer holds from the end of the whole look ahead, not from when it
+                    # was given: planning the packages after the first may take a while.
+                    self._renew(commission.id)
+            return ""
+        try:
+            if tool == "plugin_list":
+                return await self._list(project)
+            if tool == "plugin_create":
+                return await self._create(project, workdir, arguments)
+            if tool == "plugin_adopt":
+                return await self._adopt(project, arguments)
+            if tool == "plugin_check":
+                return await self._check(project, arguments)
+            if tool == "plugin_run":
+                return await self._run(commission, project, arguments)
+            if tool == "plugin_try":
+                return await self._try(commission, project, arguments)
+            if tool == "plugin_dev_mode":
+                return await self._dev_mode(project, arguments)
+        except WorkbenchError as exc:
+            raise RuntimeError(f"the plugin workbench refused: {exc.code + ': ' if exc.code else ''}{exc}") from None
+        raise RuntimeError(f"no tool {tool!r} in the group plugins")
+
+    async def _list(self, project: str) -> str:
+        own = [item for item in await self.workbench.projects() if bound_to(item, project)]
+        if not own:
+            return "This project has no plugin in the workbench yet (plugin_create makes one, plugin_adopt takes one)."
+        return "\n".join(_row(item) for item in own)
+
+    async def _create(self, project: str, workdir: str | None, arguments: dict[str, Any]) -> str:
+        from nekopower.host.paths import HostPaths
+
+        if not workdir:
+            raise RuntimeError("this project has no folder of its own to make a plugin in")
+        folder = Path(workdir)
+        try:
+            # The host's own folder is refused by the plugin server too; said here as what to do.
+            folder.resolve().relative_to(HostPaths().root().resolve())
+        except ValueError:
+            pass
+        else:
+            raise RuntimeError(
+                "this project's folder is among the host's own files, where no plugin can be made. A project for "
+                'a plugin is made with the staff tool project and plugin "new"; or the user gives this project '
+                "another folder."
+            )
+        plugin_id = str(arguments.get("plugin_id") or "").strip()
+        created = await self.workbench.create(
+            str(folder), plugin_id, str(arguments.get("name") or plugin_id).strip(), str(arguments.get("description") or "").strip()
+        )
+        project_id = str(created.get("project_id") or "")
+        if not project_id:
+            raise RuntimeError("the workbench made the plugin but did not say its record")
+        # Made by a task agent: its project's, and in development until someone turns that off.
+        try:
+            await self.workbench.set_familiar_project(project_id, project)
+            await self.workbench.set_in_development(project_id, True)
+        except WorkbenchError as exc:
+            raise RuntimeError(
+                f"the plugin {plugin_id} was made, but binding it to this project failed ({exc}); "
+                "plugin_adopt binds it, then plugin_dev_mode turns development mode on"
+            ) from None
+        target = str(created.get("target_dir") or folder / plugin_id)
+        guides = ", ".join(str(Path(target) / item) for item in KIT_GUIDES)
+        return (
+            f"Made the plugin {plugin_id} in {target}, bound to this project, development mode on (the task brain "
+            f"and the main conversation do not use it meanwhile). Read {guides} before writing its code: they say "
+            "how a plugin is written and checked. Its folder is in the project's folder, where the project's "
+            "members work; hand the writing over unless you work there. Then plugin_check, plugin_run, plugin_try."
+        )
+
+    async def _adopt(self, project: str, arguments: dict[str, Any]) -> str:
+        plugin_id = str(arguments.get("plugin_id") or "").strip()
+        record = await self._find(plugin_id)
+        if record is None:
+            raise RuntimeError(f"the workbench has no plugin {plugin_id!r}")
+        if bound_to(record, project):
+            return f"The plugin {plugin_id} is this project's already."
+        if record.get("familiar_project"):
+            raise RuntimeError(f"the plugin {plugin_id!r} belongs to another project; it is not taken from there")
+        bound = await self.workbench.set_familiar_project(str(record.get("project_id")), project)
+        if isinstance(bound, dict) and bound.get("binding") != "valid":
+            # Its folder is elsewhere: the binding would not hold. Left as it was.
+            await self.workbench.set_familiar_project(str(record.get("project_id")), None)
+            raise RuntimeError(
+                f"the plugin {plugin_id!r} lives in {record.get('source_dir')}, which is not this project's folder or "
+                'one directly in it. A project of its own for it is made with the staff tool project and plugin '
+                f'"{plugin_id}" (from a task agent of no project).'
+            )
+        return f"The plugin {plugin_id} is this project's now; its id and its development mode are as they were."
+
+    async def _check(self, project: str, arguments: dict[str, Any]) -> str:
+        record = await self._own(project, arguments.get("plugin_id"))
+        report = await self.workbench.precheck(str(record.get("project_id")))
+        return _cut(json.dumps(report, ensure_ascii=False) if not isinstance(report, str) else report)
+
+    async def _dev_mode(self, project: str, arguments: dict[str, Any]) -> str:
+        record = await self._own(project, arguments.get("plugin_id"))
+        on = arguments.get("on") is True
+        await self.workbench.set_in_development(str(record.get("project_id")), on)
+        return f"Development mode of {record.get('plugin_id')} is {'on' if on else 'off'}."
+
+    # -- running ------------------------------------------------------------
+
+    def _ruled(self, commission_id: str, key: tuple[str, ...]) -> PermissionDecision | None:
+        now = self._now()
+        kept = [item for item in self._rulings.get(commission_id, []) if item.until > now]
+        found = next((item for item in kept if item.key == key), None)
+        if found is not None:
+            kept.remove(found)
+        if kept:
+            self._rulings[commission_id] = kept
+        else:
+            self._rulings.pop(commission_id, None)
+        return found.decision if found is not None else None
+
+    def _keep(self, commission_id: str, key: tuple[str, ...], decision: PermissionDecision) -> None:
+        from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
+
+        self._rulings.setdefault(commission_id, []).append(_Ruling(key, decision, self._now() + GATEWAY_CLEARED_CALL_SECONDS))
+
+    def _renew(self, commission_id: str) -> None:
+        from config.nekopower_settings import GATEWAY_CLEARED_CALL_SECONDS
+
+        for ruling in self._rulings.get(commission_id, []):
+            ruling.until = self._now() + GATEWAY_CLEARED_CALL_SECONDS
+
+    def forget(self, commission_id: str) -> None:
+        """Drop what was asked ahead for a commission that is over."""
+        self._rulings.pop(commission_id, None)
+
+    async def _decide(
+        self, commission: Any, key: tuple[str, ...], ask: Callable[[], Any], *, ahead: bool
+    ) -> PermissionDecision:
+        decision = None if ahead else self._ruled(commission.id, key)
+        if decision is None:
+            decision = await ask()
+            if ahead:
+                self._keep(commission.id, key, decision)
+        return decision
+
+    async def _clear_run(self, commission: Any, record: dict[str, Any], project: str, *, ahead: bool) -> PermissionDecision:
+        plugin_id = str(record.get("plugin_id"))
+        detail = {"tool": "plugin_run", "title": plugin_id, "project": project}
+        return await self._decide(
+            commission,
+            ("run", plugin_id),
+            lambda: self._permissions.check(commission.id, PLUGIN_RUN, detail=detail),
+            ahead=ahead,
+        )
+
+    async def _run(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
+        # What was answered ahead and still holds as this call begins holds for the whole call
+        # (it plans the packages again before it installs them); the call uses it up.
+        now = self._now()
+        held = [item for item in self._rulings.get(commission.id, []) if item.until > now]
+        for item in held:
+            item.until = float("inf")
+        try:
+            return await self._run_held(commission, project, arguments)
+        finally:
+            kept = [item for item in self._rulings.get(commission.id, []) if item not in held]
+            if kept:
+                self._rulings[commission.id] = kept
+            else:
+                self._rulings.pop(commission.id, None)
+
+    async def _run_held(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
+        record = await self._own(project, arguments.get("plugin_id"))
+        plugin_id = str(record.get("plugin_id"))
+        decision = await self._clear_run(commission, record, project, ahead=False)
+        if not decision.allow:
+            raise RuntimeError(f"not started: {decision.reason or 'declined'}")
+        try:
+            await self.workbench.reload(plugin_id)
+        except WorkbenchError as exc:
+            if exc.code != DEPENDENCIES_PENDING:
+                raise
+            installed = await self._install_dependencies(commission, plugin_id)
+            if installed is not None:
+                return installed
+            await self.workbench.reload(plugin_id)
+        return (
+            f"{plugin_id} is running with its current code. Try an entry with plugin_try; after changing its code, "
+            "plugin_run again."
+        )
+
+    async def _wait_dependencies(self, plugin_id: str, answer: dict[str, Any], states: tuple[str, ...]) -> dict[str, Any]:
+        """Follow the plugin server's install task until it is in one of ``states``, or the wait is over."""
+        waited = 0.0
+        while answer.get("state") not in states and answer.get("pending") is not False and waited < DEPENDENCY_WAIT_SECONDS:
+            await self._sleep(DEPENDENCY_POLL_SECONDS)
+            waited += DEPENDENCY_POLL_SECONDS
+            answer = await self.workbench.dependencies(plugin_id)
+        return answer
+
+    async def _install_dependencies(self, commission: Any, plugin_id: str, *, ahead: bool = False) -> str | None:
+        """Have the user confirm the locked packages and the plugin server install them; None once installed.
+
+        The plan and the install are the plugin server's
+        (``plugin_lock_dependencies``): the same that the plugin manager
+        shows and runs. Returns what the model is told while it is not
+        done yet, or why it was not installed. ``ahead`` (dsh): planned
+        and asked only, the answer kept for the call that follows.
+        """
+        from nekopower.host.permissions import DENIED_BY_USER
+
+        plan = await self._wait_dependencies(
+            plugin_id, await self.workbench.install_dependencies(plugin_id), ("awaiting_confirmation", "failed", "completed")
+        )
+        if plan.get("pending") is False or plan.get("state") == "completed":
+            return None
+        if plan.get("state") == "failed":
+            if ahead:
+                return None
+            if plan.get("error_code") == "plugin_running":
+                await self.workbench.stop(plugin_id)
+                return f"{plugin_id} was stopped so that its Python packages can be installed: call plugin_run again."
+            raise RuntimeError(
+                f"its locked Python packages could not be planned: {plan.get('error_code')} {plan.get('error_detail') or ''}".strip()
+            )
+        if plan.get("state") != "awaiting_confirmation":
+            return f"The plugin server is still working out which Python packages {plugin_id} needs: call plugin_run again shortly."
+        lock = str(plan.get("lock_sha256") or "")
+        line = _packages_line(plan)
+        detail = {"tool": "plugin_run", "title": f"{plugin_id}: {line}", "plugin": plugin_id, "lock_sha256": lock}
+        decision = await self._decide(
+            commission,
+            ("dependencies", plugin_id, lock),
+            lambda: self._permissions.ask_each_time(commission.id, PLUGIN_DEPENDENCIES, detail=detail),
+            ahead=ahead,
+        )
+        if ahead:
+            return None
+        if not decision.allow:
+            said = "the user declined" if decision.reason == DENIED_BY_USER else decision.reason or "declined"
+            raise RuntimeError(f"its Python packages were not installed ({said}); it cannot start without them: {line}")
+        done = await self._wait_dependencies(
+            plugin_id, await self.workbench.install_dependencies(plugin_id, lock), ("completed", "failed")
+        )
+        if done.get("state") == "failed":
+            raise RuntimeError(
+                f"installing its Python packages failed: {done.get('error_code')} {done.get('error_detail') or ''}".strip()
+            )
+        if done.get("state") != "completed" and done.get("pending") is not False:
+            return f"The Python packages of {plugin_id} are being installed: call plugin_run again in a while."
+        return None
+
+    async def _try(self, commission: Any, project: str, arguments: dict[str, Any]) -> str:
+        from nekopower.host.plugin_runs import audited_run_entry, describe_result
+        from nekopower.host.selection import find_entry
+
+        record = await self._own(project, arguments.get("plugin_id"))
+        plugin_id = str(record.get("plugin_id"))
+        entry_id = str(arguments.get("entry") or "").strip()
+        if not entry_id:
+            raise RuntimeError("entry must be the id of one of the plugin's entries")
+        if self._runner is None or self._registry is None:
+            raise RuntimeError("plugin entries cannot be called here")
+        if not record.get("running"):
+            raise RuntimeError(f"{plugin_id} is not running: plugin_run starts it")
+        _plugin, entry = find_entry(await self._registry.plugins(), plugin_id, entry_id)
+        if entry is None:
+            raise RuntimeError(f"{plugin_id} has no entry {entry_id!r} that can be called")
+        from nekopower.host.capabilities import KIND_PLUGIN_ENTRY
+        from nekopower.host.permissions import GrantScope
+
+        capability = f"plugin:{plugin_id}:{entry_id}"
+        # Decided as the gateway decides a call of a plugin entry (``CapabilityGateway._permit``).
+        decision = await self._permissions.check(
+            commission.id,
+            "plugin_entry",
+            scope=GrantScope(KIND_PLUGIN_ENTRY, capability),
+            hold_once=True,
+            detail={"tool": "plugin_try", "capability": capability, "title": f"{plugin_id}: {entry_id}"},
+        )
+        if not decision.allow:
+            raise RuntimeError(f"not called: {decision.reason or 'declined'}")
+        given = arguments.get("arguments")
+        try:
+            outcome = await audited_run_entry(
+                self._ledger, self._runner,
+                commission_id=commission.id,
+                plugin_id=plugin_id,
+                entry_id=entry_id,
+                args=given if isinstance(given, dict) else {},
+                lanlan_name=getattr(commission, "lanlan_name", None),
+                conversation_id=getattr(commission, "conversation_id", None),
+                latest_user_request=getattr(commission, "user_text", "") or "",
+            )
+        finally:
+            self._permissions.release_grant(decision.grant_id)
+        return _cut(describe_result(entry, outcome, lang=getattr(commission, "lang", None)))

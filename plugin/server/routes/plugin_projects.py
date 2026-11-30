@@ -221,10 +221,38 @@ async def cancel_plugin_project_publish_task(project_id: str, task_id: str):
     return await _call(publish_tasks.cancel_publish(project_id, task_id))
 
 
-@mutation_router.delete("/{project_id}", response_model=OkResponse)
+class RemoveResponse(OkResponse):
+    """What came of removing a project; for one a familiar project owns, what became of that project."""
+
+    familiar_project: str | None = None
+    # Archived when the last plugin bound to it is removed; else why not (``project_busy``, ...).
+    familiar_project_archived: bool = False
+    familiar_project_kept: str | None = None
+
+
+def _familiar_owner(project: object) -> str | None:
+    owner = getattr(project, "familiar_project", None)
+    return owner if isinstance(owner, str) and owner.strip() else None
+
+
+@mutation_router.delete("/{project_id}", response_model=RemoveResponse)
 async def remove_plugin_project(project_id: str):
+    # The familiar project it belongs to is archived with its last plugin (its experience is
+    # kept; a commission that names it brings it back), through the console's own route.
+    projects = await _call(asyncio.to_thread(service.list_projects_sync))
+    removed = next((item for item in projects if item.project_id == project_id), None)
+    owner = _familiar_owner(removed)
     await _call(service.remove_project(project_id))
-    return OkResponse()
+    if owner is None:
+        return RemoveResponse()
+    if any(_familiar_owner(item) == owner for item in projects if item.project_id != project_id):
+        return RemoveResponse(familiar_project=owner, familiar_project_kept="other_plugins")
+    from plugin.server.routes.console_proxy import archive_familiar_project
+
+    archived, why = await archive_familiar_project(owner)
+    return RemoveResponse(
+        familiar_project=owner, familiar_project_archived=archived, familiar_project_kept=None if archived else why
+    )
 
 
 router.include_router(mutation_router)

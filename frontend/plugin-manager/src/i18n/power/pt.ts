@@ -271,6 +271,7 @@ const messages: PowerMessages = {
         other: 'Ferramentas trazidas por plugins do dsh',
         open_session: 'Um familiar invoca um novo familiar',
         open_beside: 'NekoPower chama outro familiar',
+        plugin_run: 'Iniciar ou recarregar um plugin que um familiar escreve',
       },
       notes: {
         browser: 'Uma aprovação cobre toda a tarefa (incluindo continuações e familiares da mesma equipe). No modo automático, uma janela já aberta é reutilizada sem perguntar de novo; se você fechar o navegador, pergunta antes de abrir novamente, e sem janela pergunta a cada tarefa.',
@@ -280,6 +281,7 @@ const messages: PowerMessages = {
         other: 'Permitido sem perguntar; você pode mudar para perguntar sempre ou para negar.',
         open_session: 'Pergunta-se uma vez antes de um gato chefe ou um membro invocar um novo membro duradouro ou formar uma equipe. Não se pergunta sobre os ajudantes que um familiar chama para um único trabalho.',
         open_beside: 'Num projeto sem gato chefe, antes de chamar outro para algo sem relação que chegou enquanto um membro está ocupado. Proibir: nenhum é chamado; Permitir sempre: chamado sem perguntar.',
+        plugin_run: 'Antes de um familiar iniciar ou recarregar um plugin que escreve na bancada de plugins. Só plugins do próprio projeto; instalar os pacotes Python bloqueados é perguntado sempre.',
       },
     },
     window: {

@@ -1,0 +1,531 @@
+# Copyright 2025-2026 Project N.E.K.O. Team
+#
+# Licensed under the Apache License, Version 2.0 (the "License");
+# you may not use this file except in compliance with the License.
+# You may obtain a copy of the License at
+#
+#     http://www.apache.org/licenses/LICENSE-2.0
+#
+# Unless required by applicable law or agreed to in writing, software
+# distributed under the License is distributed on an "AS IS" BASIS,
+# WITHOUT WARRANTIES OR CONDITIONS OF ANY KIND, either express or implied.
+# See the License for the specific language governing permissions and
+# limitations under the License.
+
+"""The plugins a project of task agents writes in the plugin workbench (``nekopower.host.plugin_dev``)."""
+
+from __future__ import annotations
+
+import json
+import types
+from pathlib import Path
+from typing import Any
+
+import httpx
+import pytest
+
+from nekopower.host.permissions import (
+    DENIED_BY_SETTINGS,
+    DENIED_BY_USER,
+    PLUGIN_DEPENDENCIES,
+    PLUGIN_RUN,
+    PermissionGate,
+    PermissionStore,
+)
+from nekopower.host.plugin_dev import DEPENDENCIES_PENDING, PluginDesk, Workbench, WorkbenchError
+
+pytestmark = pytest.mark.unit
+
+
+class FakeWorkbench:
+    """The workbench routes, in memory: records as ``GET /plugin-projects`` lists them."""
+
+    def __init__(self, folders: dict[str, Path] | None = None) -> None:
+        # The folder of each project of the task agent space, for the binding to be told.
+        self.folders = folders or {}
+        self.records: list[dict[str, Any]] = []
+        self.calls: list[tuple[str, ...]] = []
+        self.pending: set[str] = set()
+        self.plan_state = "awaiting_confirmation"
+
+    def add(self, plugin_id: str, source_dir: Path, owner: str | None = None, *, running: bool = False) -> dict[str, Any]:
+        record = {
+            "project_id": f"p-{plugin_id}", "plugin_id": plugin_id, "name": plugin_id, "source_dir": str(source_dir),
+            "status": "ok", "running": running, "loaded": running, "familiar_project": None,
+            "in_development": False, "binding": None,
+        }
+        self.records.append(record)
+        self._bind(record, owner)
+        return record
+
+    def _bind(self, record: dict[str, Any], owner: str | None) -> None:
+        record["familiar_project"] = owner
+        if owner is None:
+            record["binding"] = None
+            return
+        folder = self.folders.get(owner)
+        source = Path(record["source_dir"])
+        record["binding"] = "valid" if folder is not None and folder in (source, source.parent) else "invalid"
+
+    def _by_project(self, project_id: str) -> dict[str, Any]:
+        return next(item for item in self.records if item["project_id"] == project_id)
+
+    async def projects(self) -> list[dict[str, Any]]:
+        self.calls.append(("list",))
+        return [dict(item) for item in self.records]
+
+    async def create(self, parent_dir: str, plugin_id: str, name: str, description: str) -> dict[str, Any]:
+        self.calls.append(("create", parent_dir, plugin_id))
+        record = self.add(plugin_id, Path(parent_dir) / plugin_id)
+        return {"project_id": record["project_id"], "target_dir": record["source_dir"]}
+
+    async def set_familiar_project(self, project_id: str, project: str | None) -> dict[str, Any]:
+        self.calls.append(("bind", project_id, str(project)))
+        record = self._by_project(project_id)
+        self._bind(record, project)
+        return dict(record)
+
+    async def set_in_development(self, project_id: str, on: bool) -> dict[str, Any]:
+        self.calls.append(("dev", project_id, str(on)))
+        record = self._by_project(project_id)
+        record["in_development"] = on
+        return dict(record)
+
+    async def precheck(self, project_id: str) -> Any:
+        self.calls.append(("precheck", project_id))
+        return {"ok": True, "gates": []}
+
+    async def reload(self, plugin_id: str) -> Any:
+        self.calls.append(("reload", plugin_id))
+        if plugin_id in self.pending:
+            raise WorkbenchError("dependencies pending", code=DEPENDENCIES_PENDING, status=409)
+        next(item for item in self.records if item["plugin_id"] == plugin_id)["running"] = True
+        return {"success": True}
+
+    async def stop(self, plugin_id: str) -> Any:
+        self.calls.append(("stop", plugin_id))
+        return {}
+
+    async def dependencies(self, plugin_id: str) -> dict[str, Any]:
+        return {"plugin_id": plugin_id, "state": None, "pending": plugin_id in self.pending}
+
+    async def install_dependencies(self, plugin_id: str, confirm_lock_sha256: str | None = None) -> dict[str, Any]:
+        self.calls.append(("deps", plugin_id, str(confirm_lock_sha256)))
+        if confirm_lock_sha256 is None:
+            return {
+                "plugin_id": plugin_id, "state": self.plan_state, "pending": True, "lock_sha256": "abc",
+                "packages": [{"name": "requests", "version": "2.32.3", "size": 1}],
+            }
+        self.pending.discard(plugin_id)
+        return {"plugin_id": plugin_id, "state": "completed", "pending": False}
+
+
+class Asker:
+    def __init__(self, answer: str = "once") -> None:
+        self.answer = answer
+        self.asked: list[Any] = []
+
+    async def __call__(self, commission_id: str, ask: Any) -> str:
+        self.asked.append(ask)
+        return self.answer
+
+
+def _commission(cid: str = "c1") -> Any:
+    return types.SimpleNamespace(id=cid, lanlan_name="Lan", conversation_id=None, user_text="", lang="en")
+
+
+@pytest.fixture
+def setup(tmp_path: Path) -> Any:
+    mine, theirs = tmp_path / "plugin_dev" / "Weather", tmp_path / "plugin_dev" / "Mail"
+    mine.mkdir(parents=True)
+    theirs.mkdir(parents=True)
+    bench = FakeWorkbench({"Weather": mine, "Mail": theirs})
+    store = PermissionStore(tmp_path / "permissions.json")
+    asker = Asker()
+    gate = PermissionGate(store, asker)
+    desk = PluginDesk(bench, permissions=gate, ledger=None, sleep=_no_sleep)
+    return types.SimpleNamespace(bench=bench, store=store, asker=asker, gate=gate, desk=desk, mine=mine, theirs=theirs)
+
+
+async def _no_sleep(seconds: float) -> None:
+    del seconds
+
+
+async def _do(setup: Any, tool: str, project: str = "Weather", **arguments: Any) -> str:
+    folder = setup.mine if project == "Weather" else setup.theirs
+    return await setup.desk.carry_out(_commission(), tool, arguments, project=project, workdir=str(folder))
+
+
+# -- the project's boundary ----------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("tool", "arguments"),
+    [
+        ("plugin_run", {}),
+        ("plugin_try", {"entry": "run"}),
+        ("plugin_dev_mode", {"on": False}),
+        ("plugin_check", {}),
+    ],
+)
+async def test_a_plugin_of_another_project_is_not_run_tried_or_switched_from_here(setup, tool, arguments):
+    setup.bench.add("mailer", setup.theirs / "mailer", "Mail", running=True)
+    with pytest.raises(RuntimeError, match="belongs to another project"):
+        await _do(setup, tool, plugin_id="mailer", **arguments)
+    # Refused before anything of it was asked or touched.
+    assert setup.asker.asked == []
+    assert [call[0] for call in setup.bench.calls] == ["list"]
+
+
+async def test_a_plugin_no_project_has_or_whose_binding_is_broken_is_refused(setup, tmp_path):
+    setup.bench.add("loose", tmp_path / "elsewhere" / "loose")
+    with pytest.raises(RuntimeError, match="not bound to this project"):
+        await _do(setup, "plugin_run", plugin_id="loose")
+    # Named this project's, but its folder is two levels down: the binding does not hold.
+    setup.bench.add("deep", setup.mine / "sub" / "deep", "Weather")
+    with pytest.raises(RuntimeError, match="binding of the plugin 'deep' is broken"):
+        await _do(setup, "plugin_run", plugin_id="deep")
+    assert setup.asker.asked == []
+
+
+async def test_the_list_names_only_the_project_s_own_plugins(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.add("mailer", setup.theirs / "mailer", "Mail")
+    listed = await _do(setup, "plugin_list")
+    assert "weather_now" in listed and "mailer" not in listed
+
+
+# -- making and taking a plugin --------------------------------------------------
+
+
+async def test_a_plugin_is_made_in_the_project_s_folder_bound_to_it_with_development_mode_on(setup):
+    said = await _do(setup, "plugin_create", plugin_id="weather_now", name="Weather now", description="d")
+    assert ("create", str(setup.mine), "weather_now") in setup.bench.calls
+    (record,) = setup.bench.records
+    assert (record["familiar_project"], record["in_development"], record["binding"]) == ("Weather", True, "valid")
+    # The guides of the scaffold are the ones it is told to read.
+    assert "AGENTS.md" in said and ".agents/skills/neko-plugin/SKILL.md" in said
+
+
+async def test_no_plugin_is_made_in_the_host_s_own_folder(setup, tmp_path, monkeypatch):
+    from nekopower.host import paths
+
+    monkeypatch.setattr(paths, "data_root", lambda: tmp_path)
+    inside = tmp_path / "nekopower" / "task_agents" / "projects" / "Weather" / "work"
+    inside.mkdir(parents=True)
+    with pytest.raises(RuntimeError, match="among the host's own files"):
+        await setup.desk.carry_out(
+            _commission(), "plugin_create", {"plugin_id": "x", "name": "x"}, project="Weather", workdir=str(inside)
+        )
+    assert setup.bench.records == []
+
+
+async def test_a_plugin_is_adopted_where_its_folder_is_the_project_s_and_not_from_another_project(setup, tmp_path):
+    setup.bench.add("weather_old", setup.mine / "weather_old")
+    assert "is this project's now" in await _do(setup, "plugin_adopt", plugin_id="weather_old")
+    assert setup.bench.records[0]["familiar_project"] == "Weather"
+    # One elsewhere is left as it was: its binding would not hold.
+    setup.bench.add("far", tmp_path / "far" / "far")
+    with pytest.raises(RuntimeError, match="not this project's folder"):
+        await _do(setup, "plugin_adopt", plugin_id="far")
+    assert setup.bench.records[1]["familiar_project"] is None
+    # And none is taken from another project.
+    setup.bench.add("mailer", setup.theirs / "mailer", "Mail")
+    with pytest.raises(RuntimeError, match="belongs to another project"):
+        await _do(setup, "plugin_adopt", plugin_id="mailer")
+    assert setup.bench.records[2]["familiar_project"] == "Mail"
+
+
+# -- starting it: the permission ---------------------------------------------------
+
+
+async def test_starting_a_plugin_is_asked_first_by_default_and_once_allowed_for_the_session_not_again(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    assert await setup.store.mode(PLUGIN_RUN) == "first_ask"
+    setup.asker.answer = "session"
+    await _do(setup, "plugin_run", plugin_id="weather_now")
+    (ask,) = setup.asker.asked
+    assert (ask.category, ask.options, ask.detail["title"]) == (PLUGIN_RUN, ("always", "session", "once", "deny"), "weather_now")
+    await _do(setup, "plugin_run", plugin_id="weather_now")
+    assert len(setup.asker.asked) == 1
+    assert [call for call in setup.bench.calls if call[0] == "reload"] == [("reload", "weather_now")] * 2
+
+
+@pytest.mark.parametrize(
+    ("mode", "answer", "asked", "options", "started"),
+    [
+        ("allow", "deny", 0, None, True),
+        ("deny", "once", 0, None, False),
+        ("always_ask", "once", 1, ("once", "deny"), True),
+        ("first_ask", "deny", 1, ("always", "session", "once", "deny"), False),
+        ("auto", "once", 1, ("always", "session", "once", "deny"), True),
+    ],
+)
+async def test_the_five_modes_hold_for_starting_a_plugin_as_for_any_category(setup, mode, answer, asked, options, started):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    assert await setup.store.set_mode(PLUGIN_RUN, mode)
+    setup.asker.answer = answer
+    if started:
+        await _do(setup, "plugin_run", plugin_id="weather_now")
+    else:
+        reason = DENIED_BY_SETTINGS if mode == "deny" else DENIED_BY_USER
+        with pytest.raises(RuntimeError, match=reason):
+            await _do(setup, "plugin_run", plugin_id="weather_now")
+    assert len(setup.asker.asked) == asked
+    if options is not None:
+        assert setup.asker.asked[0].options == options
+    assert (("reload", "weather_now") in setup.bench.calls) is started
+
+
+async def test_always_makes_it_allowed_in_the_settings(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.asker.answer = "always"
+    await _do(setup, "plugin_run", plugin_id="weather_now")
+    assert await setup.store.mode(PLUGIN_RUN) == "allow"
+
+
+# -- its locked Python packages ----------------------------------------------------
+
+
+async def test_locked_packages_are_listed_to_the_user_installed_once_they_agree_and_the_plugin_started(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    said = await _do(setup, "plugin_run", plugin_id="weather_now")
+    run, deps = setup.asker.asked
+    assert run.category == PLUGIN_RUN
+    # Asked every time, with the packages named.
+    assert (deps.category, deps.options) == (PLUGIN_DEPENDENCIES, ("once", "deny"))
+    assert "requests 2.32.3" in deps.detail["title"]
+    assert ("deps", "weather_now", "abc") in setup.bench.calls
+    assert [call for call in setup.bench.calls if call[0] == "reload"] == [("reload", "weather_now")] * 2
+    assert "is running" in said
+
+
+async def test_declined_packages_are_not_installed_and_the_plugin_is_not_started(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    answers = iter(["once", "deny"])
+
+    async def asker(commission_id: str, ask: Any) -> str:
+        setup.asker.asked.append(ask)
+        return next(answers)
+
+    setup.gate.set_asker(asker)
+    with pytest.raises(RuntimeError, match="were not installed"):
+        await _do(setup, "plugin_run", plugin_id="weather_now")
+    assert not any(call[0] == "deps" and call[2] != "None" for call in setup.bench.calls)
+
+
+async def test_a_plan_not_ready_within_the_wait_says_to_call_again(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    setup.bench.plan_state = "planning"
+
+    async def planning(plugin_id: str) -> dict[str, Any]:
+        return {"plugin_id": plugin_id, "state": "planning", "pending": True}
+
+    setup.bench.dependencies = planning  # type: ignore[method-assign]
+    said = await _do(setup, "plugin_run", plugin_id="weather_now")
+    assert "call plugin_run again" in said
+    assert [ask.category for ask in setup.asker.asked] == [PLUGIN_RUN]
+
+
+async def test_asked_ahead_of_a_call_in_dsh_the_call_asks_nothing_again(setup):
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    commission = _commission()
+    arguments = {"plugin_id": "weather_now"}
+    await setup.desk.carry_out(commission, "plugin_run", arguments, project="Weather", workdir=str(setup.mine), ahead=True)
+    assert [ask.category for ask in setup.asker.asked] == [PLUGIN_RUN, PLUGIN_DEPENDENCIES]
+    # Nothing was started or installed ahead.
+    assert not any(call[0] == "reload" or (call[0] == "deps" and call[2] != "None") for call in setup.bench.calls)
+    await setup.desk.carry_out(commission, "plugin_run", arguments, project="Weather", workdir=str(setup.mine))
+    assert len(setup.asker.asked) == 2
+    assert ("deps", "weather_now", "abc") in setup.bench.calls
+
+
+# -- the HTTP client ---------------------------------------------------------------
+
+
+async def test_the_workbench_is_reached_on_its_routes_and_a_refusal_is_read_by_its_code():
+    seen: list[tuple[str, str, Any]] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        body = json.loads(request.content) if request.content else None
+        seen.append((request.method, request.url.path, body))
+        # The native caller the mutation guard lets through: no Origin, no Referer.
+        assert "origin" not in request.headers and "referer" not in request.headers
+        if request.url.path.endswith("/reload"):
+            return httpx.Response(409, json={"detail": "pending"}, headers={"X-Error-Code": DEPENDENCIES_PENDING})
+        return httpx.Response(200, json=[] if request.method == "GET" else {"ok": True})
+
+    def factory(**kwargs: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
+
+    bench = Workbench(base_url="http://127.0.0.1:1", client_factory=factory)
+    assert await bench.projects() == []
+    await bench.set_familiar_project("p1", "Weather")
+    await bench.set_in_development("p1", True)
+    with pytest.raises(WorkbenchError) as refused:
+        await bench.reload("weather_now")
+    assert refused.value.code == DEPENDENCIES_PENDING
+    assert seen == [
+        ("GET", "/plugin-projects", None),
+        ("PUT", "/plugin-projects/p1/familiar-project", {"familiar_project": "Weather"}),
+        ("PUT", "/plugin-projects/p1/in-development", {"in_development": True}),
+        ("POST", "/plugin/weather_now/reload", None),
+    ]
+
+
+# -- through a session: a project for plugins, a plugin made in it, started once allowed ----
+
+
+from tests.unit.nekopower.host_fakes import let_go, wait_status, wait_until  # noqa: E402
+from tests.unit.nekopower.test_host_staff import _more, _report, _tool_results, hosts  # noqa: E402,F401
+from tests.unit.nekopower.test_host_role_models import _host  # noqa: E402
+
+
+async def test_a_loose_task_agent_makes_a_project_under_plugin_dev_and_a_plugin_in_it_and_starts_it(hosts, tmp_path, monkeypatch):
+    from nekopower.host import plugin_dev
+    from tests.unit.nekopower.fakes import ScriptedLLM
+
+    root = tmp_path / "data" / "plugin_dev"
+    monkeypatch.setattr(plugin_dev, "plugin_dev_root", lambda: root)
+    llm = ScriptedLLM([
+        _more("project", name="Weather", description="A plugin for the weather", plugin="new"),
+        _more("plugin_create", plugin_id="weather_now", name="Weather now", description="Today's weather"),
+        _more("plugin_run", plugin_id="weather_now"),
+        _report("plugin written and running"),
+    ])
+    host = _host(hosts, tmp_path, lambda spec: llm, None)
+    bench = FakeWorkbench({"Weather": root / "Weather"})
+    host.task_agents.plugin_desk.workbench = bench
+    receipt = await host.dispatch("I need a plugin that tells the weather", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    # Making the project is put to the user, as any project a task agent proposes.
+    question = (await wait_status(host, receipt.commission_id, "waiting_user")).question()
+    assert question["category"] == "staffing"
+    assert await host.answer(receipt.commission_id, "yes", choice="once")
+    # Starting the plugin it made is asked first.
+    async def asked_to_start() -> bool:
+        now = await host.ledger.get(receipt.commission_id)
+        return now.status == "waiting_user" and (now.question() or {}).get("category") == PLUGIN_RUN
+
+    await wait_until(asked_to_start, what="the question about starting the plugin")
+    question = (await host.ledger.get(receipt.commission_id)).question()
+    assert (question["category"], question["detail"]["title"]) == (PLUGIN_RUN, "weather_now")
+    assert await host.answer(receipt.commission_id, "yes", choice="once")
+    done = await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+
+    (project,) = await host.space.list_projects()
+    # The project's folder is under plugin_dev; the task agent's own working directory was not changed.
+    assert (project.name, Path(project.workdir)) == ("Weather", root / "Weather")
+    assert (root / "Weather").is_dir()
+    session = await host.ledger.get_session(done.session_id)
+    assert Path(session.workdir) != root / "Weather"
+    assert ("create", str(root / "Weather"), "weather_now") in bench.calls
+    (record,) = bench.records
+    assert (record["familiar_project"], record["in_development"], record["binding"]) == ("Weather", True, "valid")
+    assert ("reload", "weather_now") in bench.calls
+    assert "is running" in _tool_results(llm.requests[-1])
+
+
+async def test_a_task_agent_of_no_project_is_told_to_make_one_first(hosts, tmp_path):
+    from tests.unit.nekopower.fakes import ScriptedLLM
+
+    llm = ScriptedLLM([_more("plugin_list"), _report("told")])
+    host = _host(hosts, tmp_path, lambda spec: llm, None)
+    host.task_agents.plugin_desk.workbench = bench = FakeWorkbench()
+    receipt = await host.dispatch("list my plugins", lanlan_name="Lan", lang="en")
+    await host.brain.settle()
+    await wait_status(host, receipt.commission_id, "done")
+    await let_go(host)
+    assert 'staff tool project and plugin "new"' in _tool_results(llm.requests[-1])
+    assert bench.calls == []
+
+
+async def test_archiving_a_project_that_writes_plugins_leaves_its_plugins_as_they_are(hosts, tmp_path):
+    host = _host(hosts, tmp_path, lambda spec: None, None)
+    host.task_agents.plugin_desk.workbench = bench = FakeWorkbench()
+    folder = tmp_path / "plugin_dev" / "Weather"
+    (folder / "weather_now").mkdir(parents=True)
+    (folder / "weather_now" / "plugin.toml").write_text("[plugin]\nid = 'weather_now'\n", encoding="utf-8")
+    await host.space.open_project("Weather", description="weather", workdir=str(folder))
+    bench.add("weather_now", folder / "weather_now", "Weather")
+    before = json.dumps(bench.records, sort_keys=True)
+
+    archived = await host.archive_project("Weather")
+    assert archived["name"] == "Weather"
+    assert [item.name for item in await host.space.list_projects(include_archived=False)] == []
+    # Nothing was asked of the workbench, and the plugin's folder is where it was.
+    assert bench.calls == [] and json.dumps(bench.records, sort_keys=True) == before
+    assert (folder / "weather_now" / "plugin.toml").is_file()
+
+
+# -- review: what plan mode locks, how long an answer given ahead holds, trying an entry -------
+
+
+def test_the_tools_that_make_change_start_or_call_a_plugin_are_locked_in_plan_mode_and_withheld_from_copies():
+    from config.nekopower_settings import TASK_AGENT_FORK_WITHHELD_TOOLS
+    from config.prompts.prompts_nekopower_tools import ON_DEMAND_GROUPS
+    from nekopower.runtime.permissions import _LOCKED_IN_PLAN_MODE
+
+    assert set(ON_DEMAND_GROUPS["plugins"]["tools"]) - {"plugin_list"} <= _LOCKED_IN_PLAN_MODE
+    assert "plugin_list" not in _LOCKED_IN_PLAN_MODE
+    assert "plugins" in TASK_AGENT_FORK_WITHHELD_TOOLS
+
+
+async def test_an_answer_given_ahead_holds_from_the_end_of_the_look_ahead_however_long_planning_took(setup):
+    now = [0.0]
+    setup.desk._clock = lambda: now[0]
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather")
+    setup.bench.pending.add("weather_now")
+    planned = setup.bench.install_dependencies
+
+    async def slow(plugin_id: str, confirm_lock_sha256: str | None = None) -> dict[str, Any]:
+        if confirm_lock_sha256 is None:
+            now[0] += 45.0  # longer than an answer given ahead is kept
+        return await planned(plugin_id, confirm_lock_sha256)
+
+    setup.bench.install_dependencies = slow  # type: ignore[method-assign]
+    commission, arguments = _commission(), {"plugin_id": "weather_now"}
+    await setup.desk.carry_out(commission, "plugin_run", arguments, project="Weather", workdir=str(setup.mine), ahead=True)
+    now[0] += 5.0
+    await setup.desk.carry_out(commission, "plugin_run", arguments, project="Weather", workdir=str(setup.mine))
+    # Asked once each, ahead; not again in the call.
+    assert [ask.category for ask in setup.asker.asked] == [PLUGIN_RUN, PLUGIN_DEPENDENCIES]
+    assert ("deps", "weather_now", "abc") in setup.bench.calls
+    setup.desk.forget(commission.id)
+    assert setup.desk._rulings == {}
+
+
+async def test_an_entry_of_the_project_s_running_plugin_is_tried_as_the_gateway_calls_one(setup, monkeypatch):
+    from nekopower.host import plugin_runs
+
+    setup.bench.add("weather_now", setup.mine / "weather_now", "Weather", running=True)
+    ran: list[dict[str, Any]] = []
+
+    async def run(ledger: Any, runner: Any, **kwargs: Any) -> Any:
+        ran.append(kwargs)
+        return types.SimpleNamespace(success=True, data={"text": "sunny"})
+
+    monkeypatch.setattr(plugin_runs, "audited_run_entry", run)
+    monkeypatch.setattr(plugin_runs, "describe_result", lambda entry, outcome, lang=None: f"result: {outcome.data['text']}")
+    registry = types.SimpleNamespace()
+
+    async def plugins() -> list[dict[str, Any]]:
+        return [{"id": "weather_now", "entries": [{"id": "today", "name": "today"}]}]
+
+    registry.plugins = plugins
+    setup.desk._registry, setup.desk._runner = registry, object()
+    said = await _do(setup, "plugin_try", plugin_id="weather_now", entry="today", arguments={"city": "Kyoto"})
+    assert said == "result: sunny"
+    assert (ran[0]["plugin_id"], ran[0]["entry_id"], ran[0]["args"]) == ("weather_now", "today", {"city": "Kyoto"})
+    # An entry it has not, and a plugin that does not run, are not called.
+    with pytest.raises(RuntimeError, match="no entry 'nope'"):
+        await _do(setup, "plugin_try", plugin_id="weather_now", entry="nope")
+    setup.bench.records[0]["running"] = False
+    with pytest.raises(RuntimeError, match="not running"):
+        await _do(setup, "plugin_try", plugin_id="weather_now", entry="today")
+    assert len(ran) == 1

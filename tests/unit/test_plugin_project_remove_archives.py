@@ -1,0 +1,81 @@
+"""Removing a workbench project archives the familiar project whose last plugin it was."""
+
+from __future__ import annotations
+
+import types
+from typing import Any
+
+import httpx
+import pytest
+
+from plugin.server.routes import console_proxy, plugin_projects
+
+pytestmark = pytest.mark.unit
+
+
+def _project(project_id: str, owner: str | None) -> Any:
+    return types.SimpleNamespace(project_id=project_id, familiar_project=owner)
+
+
+@pytest.fixture
+def workbench(monkeypatch: pytest.MonkeyPatch) -> Any:
+    state = types.SimpleNamespace(projects=[], removed=[], archived=[], answer=(True, ""))
+
+    async def remove(project_id: str) -> None:
+        state.removed.append(project_id)
+
+    async def archive(project: str) -> tuple[bool, str]:
+        state.archived.append(project)
+        return state.answer
+
+    monkeypatch.setattr(plugin_projects.service, "list_projects_sync", lambda: list(state.projects))
+    monkeypatch.setattr(plugin_projects.service, "remove_project", remove)
+    monkeypatch.setattr(console_proxy, "archive_familiar_project", archive)
+    return state
+
+
+async def test_the_last_plugin_of_a_familiar_project_removed_archives_that_project(workbench):
+    workbench.projects = [_project("p1", "Weather"), _project("p2", None)]
+    answer = await plugin_projects.remove_plugin_project("p1")
+    assert workbench.removed == ["p1"] and workbench.archived == ["Weather"]
+    assert (answer.familiar_project, answer.familiar_project_archived, answer.familiar_project_kept) == ("Weather", True, None)
+
+
+async def test_a_familiar_project_with_other_plugins_is_kept(workbench):
+    workbench.projects = [_project("p1", "Weather"), _project("p2", "Weather")]
+    answer = await plugin_projects.remove_plugin_project("p1")
+    assert workbench.removed == ["p1"] and workbench.archived == []
+    assert (answer.familiar_project_archived, answer.familiar_project_kept) == (False, "other_plugins")
+
+
+async def test_a_project_no_familiar_project_owns_archives_nothing_and_a_busy_one_says_why(workbench):
+    workbench.projects = [_project("p1", None)]
+    answer = await plugin_projects.remove_plugin_project("p1")
+    assert workbench.archived == [] and answer.familiar_project is None
+    workbench.projects = [_project("p2", "Weather")]
+    workbench.answer = (False, "project_busy")
+    answer = await plugin_projects.remove_plugin_project("p2")
+    # Removed all the same; the familiar project stays where it is, and the answer says why.
+    assert workbench.removed == ["p1", "p2"]
+    assert (answer.familiar_project_archived, answer.familiar_project_kept) == (False, "project_busy")
+
+
+async def test_the_console_s_archive_route_is_asked_with_this_launch_s_token(monkeypatch):
+    seen: list[httpx.Request] = []
+
+    def handler(request: httpx.Request) -> httpx.Response:
+        seen.append(request)
+        if b"Busy" in request.content:
+            return httpx.Response(409, json={"detail": {"code": "project_busy", "reason": "at_work"}})
+        return httpx.Response(200, json={"success": True, "project": {}})
+
+    client = httpx.AsyncClient(transport=httpx.MockTransport(handler))
+    monkeypatch.setattr(console_proxy, "_http", lambda: client)
+    monkeypatch.setattr(console_proxy, "_remote", lambda: False)
+    monkeypatch.setattr(console_proxy, "csrf_token", lambda: "tok")
+    monkeypatch.setattr(console_proxy, "_agent_base", lambda: "http://127.0.0.1:9")
+    assert await console_proxy.archive_familiar_project("Weather") == (True, "")
+    assert await console_proxy.archive_familiar_project("Busy") == (False, "project_busy")
+    assert seen[0].url.path == "/console/space/projects/archive"
+    assert seen[0].headers[console_proxy.TOKEN_HEADER] == "tok"
+    await client.aclose()

@@ -59,6 +59,8 @@ _SHOWN_CATEGORIES: tuple[str, ...] = (
     # Another member for work that waits for a busy one: set here as well, or what was
     # allowed for good from its question could not be taken back.
     "open_beside",
+    # Starting or reloading a plugin a familiar writes in the plugin workbench.
+    "plugin_run",
 )
 # What may become of work that waits for a member busy with something else (``beside``
 # of the landing settings): the user is asked, another member is opened, it waits.
