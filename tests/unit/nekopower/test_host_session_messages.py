@@ -1622,7 +1622,7 @@ async def test_sessions_are_listed_with_whose_they_are_and_where_they_stand(host
     await host.abort(watching.commission_id)
 
 
-async def test_what_a_session_left_is_read_framed_and_a_stretch_at_a_time(hosts, tmp_path):
+async def test_what_a_session_left_is_read_framed_and_a_stretch_at_a_time(hosts, tmp_path, monkeypatch):
     scripts = {
         _k("add a chart"): ScriptedLLM(
             [[call("glob", {"pattern": "*.csv"}), finish("tool_calls")], _report("ready", "chart added to charts/sales.svg")]
@@ -1684,14 +1684,11 @@ async def test_what_a_session_left_is_read_framed_and_a_stretch_at_a_time(hosts,
     assert "(no commission was worked on in it)" in empty and "The files it worked on" not in empty
 
     # A directory whose name cannot be said in one line is not said outside the frame.
-    from nekopower.host.task_agents import messaging
+    from nekopower.host import task_agents
 
-    said = messaging._said_in_one_line
-    messaging._said_in_one_line = lambda _path: False
-    try:
+    with monkeypatch.context() as mp:
+        mp.setattr(task_agents, "_said_in_one_line", lambda _path: False)
         unsaid = (await read(fence.session_id, {"session": chart.session_id[:8], "what": "results"}))["text"]
-    finally:
-        messaging._said_in_one_line = said
     assert "Outcome: chart added to charts/sales.svg" in unsaid and "The files it worked on" not in unsaid
 
     found = (await read(fence.session_id, {"session": name, "what": "search", "query": "chart budget"}))["text"]
@@ -1708,7 +1705,7 @@ async def test_what_a_session_left_is_read_framed_and_a_stretch_at_a_time(hosts,
 
 
 def test_a_path_with_a_line_break_in_it_is_not_said_in_the_hosts_own_words():
-    from nekopower.host.task_agents.messaging import _said_in_one_line
+    from nekopower.host.task_agents import _said_in_one_line
 
     assert _said_in_one_line(r"C:@Users@someone@N.E.K.O@sessions@d2e94cf5@work".replace("@", chr(92)))
     assert _said_in_one_line("/home/someone/.neko/sessions/d2e94cf5/work")
