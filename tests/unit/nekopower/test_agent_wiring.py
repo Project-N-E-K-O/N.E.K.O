@@ -3246,8 +3246,21 @@ async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_a
     assert wiring.mount_module._familiar_unread == {rows[0].id}
     assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
     assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
-    # It is read anew with the next change of the task.
+    # A task queued before a later reading came in carries who was read then: when its own
+    # reading fails, what the view holds now stands, and not what the task carried.
+    sent = len(wiring.updates(rows[0].id))
+    stale = wiring.mount_module.hud.get(rows[0].id)
+    stale["familiar"] = {**stale["familiar"], "title": "an earlier reading"}
+    wiring.mount_module._queue_update(stale)
+    await wait_until(lambda: len(wiring.updates(rows[0].id)) > sent, what="the queued task")
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["title"] == ""
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["title"] == ""
+    # It is read anew with the next change of the task: a change that comes after this, and a
+    # reading that goes through.
     failing.clear()
+    sent = len(wiring.updates(rows[0].id))
     await host.ledger.transition(rows[0].id, "working")
-    await wait_until(lambda: any(task.get("familiar") for task in wiring.updates(rows[0].id)), what="the reading")
+    await wait_until(lambda: len(wiring.updates(rows[0].id)) > sent, what="the reading")
+    assert wiring.mount_module._familiar_unread == set()
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
     assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
