@@ -65,6 +65,10 @@ KEEP_CASES = [
         "english_as_if_activity_assertion",
         "Acting as if I were a cat and meowing is fun.",
     ),
+    (
+        "english_as_if_adverb_activity_assertion",
+        "Acting as if I were a cat and quietly meowing is fun.",
+    ),
     ("english_complete_assertion", "Pretend I am a cat is fun."),
     ("english_as_if_assertion", "Act as if I were a cat is fun."),
     ("english_conditional_fact", "If Alex eats peanuts, he gets hives."),
