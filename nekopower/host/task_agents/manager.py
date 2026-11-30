@@ -4893,7 +4893,10 @@ class TaskAgentManager(
         in English, as the host tells a model what happened
         (``TASK_AGENT_FAILED_NOTICE``), with ``detail``, the error as it
         came, when there is one; the HUD shows it in her dialogue's language
-        (``TASK_AGENT_FAILED_TEXTS``). Running out of quota is nothing she
+        (``TASK_AGENT_FAILED_TEXTS``). Where a commission filed for another
+        session's note could not start and never took the note, both say
+        besides that the note is tried again by itself and how that is
+        stopped (``TASK_AGENT_FAILED_NOTE_AGAIN``). Running out of quota is nothing she
         can do anything about there and then: she is not woken for it and
         nothing is shown (``quiet``), and the frontend has its own notice of
         the quota. A task agent that started the commission is told the
@@ -4904,17 +4907,29 @@ class TaskAgentManager(
         from nekopower.runtime.model import model_failure_kind
 
         commission = await self._ledger.get(commission_id)
+        again = False
         if said == "start" and commission is not None and commission.session_id:
             self._start_failed(commission.session_id)
+            # Filed for a note, and its session never took the message that brings the note:
+            # the note waits again and has another commission filed for it after a pause
+            # (``_start_failed``). She and the user are told so, and how to have it stopped.
+            again = (
+                commission.source == "session"
+                and await self._ledger.opened_in(commission.id, commission.session_id) is None
+            )
         if said in ("start", "run") and detail and not free:
             said = model_failure_kind(detail) or said
         told, shown = reason, None
         if commission is not None and commission.parent_id is None:
             error = texts.TASK_AGENT_FAILED_ERROR.format(detail=detail) if detail else ""
-            told = texts.TASK_AGENT_FAILED_NOTICE.format(why=texts.TASK_AGENT_FAILED_WHY[said]) + error
+            told = (
+                texts.TASK_AGENT_FAILED_NOTICE.format(why=texts.TASK_AGENT_FAILED_WHY[said])
+                + (texts.TASK_AGENT_FAILED_NOTE_AGAIN if again else "")
+                + error
+            )
             if said not in _QUIET_FAILURES:
                 words = _texts(texts.TASK_AGENT_FAILED_TEXTS, commission.lang or "en")
-                shown = words[said] + (words["error"].format(detail=detail) if detail else "")
+                shown = words[said] + (words["again"] if again else "") + (words["error"].format(detail=detail) if detail else "")
         await self._end(
             commission_id,
             "failed",
