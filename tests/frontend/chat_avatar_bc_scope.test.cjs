@@ -1108,6 +1108,73 @@ for (const route of ['/chat', '/chat_full']) {
 }
 
 for (const route of ['/chat', '/chat_full']) {
+    for (const firstReadBeforeRollback of [false, true]) {
+        for (const typeChanged of [false, true]) {
+            test(route + ' cold refresh can retry after rollback (' + firstReadBeforeRollback + ', ' + typeChanged + ')', async () => {
+                windows.length = 0; queue.length = 0;
+                const named = hold(), roster = hold();
+                let aReads = 0, captures = 0;
+                const cards = {
+                    A: {model_type: 'live2d', live2d: '/A.model3.json'},
+                    B: {model_type: 'live2d', live2d: '/B.model3.json'},
+                };
+                const follower = fixture(route, 'live2d', {
+                    cards,
+                    beforeFirstCharacterRead: async () => {
+                        await roster.promise;
+                        throw Error('controlled B roster failure');
+                    },
+                    readPageConfig: name => name === 'A' && ++aReads === 1 ? named.promise : undefined,
+                });
+                const {window} = follower;
+                delete window.lanlan_config.switch_revision;
+                delete window.cubism4Model;
+                window.__NEKO_MULTI_WINDOW__ = true;
+                window.avatarPortrait = {capture: async () => {
+                    captures++;
+                    return {dataUrl: portraitA, modelType: typeChanged ? 'vrm' : 'live2d'};
+                }};
+                const refresh = () => window.appChatAvatar.showPopup(null, {forceRefresh: true, showCard: false});
+                const interrupted = refresh();
+                await settleSwitch();
+                assert.deepEqual(follower.pageConfigReads, ['A']);
+
+                await queueSwitch(follower, 'B', 'A', 11);
+                await settleSwitch();
+                assert.equal(window.appState.isSwitchingCatgirl, true);
+                assert.equal(window.lanlan_config.switch_revision, 11);
+                if (typeChanged) cards.A = {model_type: 'vrm', vrm: '/A-updated.vrm'};
+                if (firstReadBeforeRollback) {
+                    named.release();
+                    await settleSwitch();
+                    assert.equal(window.lanlan_config.model_type, 'live2d');
+                    assert.equal(captures, 0);
+                }
+                roster.release();
+                await settleSwitch();
+                assert.equal(window.lanlan_config.lanlan_name, 'A');
+                assert.equal(window.lanlan_config.switch_revision, 0);
+                if (!firstReadBeforeRollback) named.release();
+                await interrupted;
+                await settleSwitch();
+                assert.equal(captures, 0, 'a capture started under the interrupted attempt must not revive');
+                await refresh();
+                assert.equal(captures, 1, 'manual retry should request a capture of the restored role');
+                assert.equal(follower.dataUrl(), portraitA);
+                assert.equal(window.appChatAvatar.getCachedPreview()?.cacheKey,
+                    typeChanged ? 'vrm:/A-updated.vrm' : 'live2d:/A.model3.json');
+                assert.equal(window.appState._latestCatgirlSwitchRevision, 11);
+                assert.deepEqual(committedRevisions(follower), []);
+                assert.deepEqual(follower.commits, []);
+                assert.deepEqual(follower.effects, {clears: 0, reconnects: 0});
+                assert.deepEqual(follower.writes, []);
+                assert.equal(aReads, firstReadBeforeRollback ? 2 : 1);
+            });
+        }
+    }
+}
+
+for (const route of ['/chat', '/chat_full']) {
     test(route + ' can refresh after the first committed lookup learns a different model type', async () => {
         windows.length = 0; queue.length = 0;
         const named = hold();

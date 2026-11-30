@@ -1493,7 +1493,7 @@
                 const bootstrapAttempt = S._switchAttemptCounter;
                 const signal = window.AbortSignal?.timeout?.(5000);
                 const matchesModel = model && model.name === bootstrapIdentity.name &&
-                    model.pageRevision === window.lanlan_config.switch_revision && model.type === getCurrentModelType();
+                    model.pageRevision === (window.lanlan_config.switch_revision ?? 0) && model.type === getCurrentModelType();
                 if (S.isSwitchingCatgirl && (!matchesModel || model.attempt !== S._currentSwitchAttemptId)) {
                     // A same-role receipt queued behind the actual commit may own the newer page stamp.
                     // Wait for its authoritative scope instead of promoting it from the popup.
@@ -2006,7 +2006,8 @@
             const previous = followerCommittedModel;
             const type = getCurrentModelType();
             const attempt = S._switchAttemptCounter || 0;
-            const pageRevision = config.switch_revision;
+            // An IPC bootstrap omits the revision; rollback restores the same unstamped scope as 0.
+            const pageRevision = config.switch_revision ?? 0;
             if (revision && revision !== pageRevision) {
                 // The next queued receipt may advance the page before this role commits.
                 // Keep the committed identity for rollback, but don't read or publish its scope yet.
@@ -2039,7 +2040,7 @@
                     const currentConfig = window.lanlan_config;
                     if (!data?.success || data.lanlan_name !== name || model !== followerCommittedModel ||
                         currentConfig?.lanlan_name !== name || getCurrentModelType() !== model.type ||
-                        currentConfig.switch_revision !== model.pageRevision ||
+                        (currentConfig.switch_revision ?? 0) !== model.pageRevision ||
                         (S._switchAttemptCounter || 0) !== model.attempt) return;
                     const reportedType = String(data.model_type || '').toLowerCase();
                     const subType = String(data.live3d_sub_type || '').toLowerCase();
@@ -2091,17 +2092,19 @@
 
     mod.resumeRestoredFollowerLookup = function () {
         const model = followerCommittedModel;
-        const {lanlan_name: name, switch_revision: pageRevision} = window.lanlan_config || {};
+        const {lanlan_name: name, switch_revision: restoredRevision} = window.lanlan_config || {};
+        const pageRevision = restoredRevision ?? 0;
         const attempt = S._switchAttemptCounter || 0;
         const needsLookup = () => model && model === followerCommittedModel && !model.key &&
             model.name === name && model.pageRevision === pageRevision && model.type === getCurrentModelType() &&
-            name === window.lanlan_config?.lanlan_name && pageRevision === window.lanlan_config.switch_revision &&
+            name === window.lanlan_config?.lanlan_name && pageRevision === (window.lanlan_config.switch_revision ?? 0) &&
             (S._switchAttemptCounter || 0) === attempt;
         if (!isCardDropIdentityFollowerWindow() || !needsLookup()) return;
         // Any prior full-recovery callback belongs to the switch attempt before this rollback.
         model.onTypeChange = undefined;
+        const refreshTypeOnly = !!model.revision || (!pageRevision && model.typeOnlyAttempt === model.attempt);
         model.attempt = attempt;
-        const refresh = () => mod.onCharacterScopeCommitted(name, model.revision, true, undefined, undefined, !!model.revision);
+        const refresh = () => mod.onCharacterScopeCommitted(name, model.revision, true, undefined, undefined, refreshTypeOnly);
         const pending = model.lookup;
         const lookup = refresh();
         // A response discarded just before the rollback can still be in its final microtask.
