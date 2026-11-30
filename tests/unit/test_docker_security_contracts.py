@@ -189,7 +189,7 @@ def test_entrypoint_sets_neko_ownership_before_0600_when_running_as_root(tmp_pat
     mock_prelude = (
         'id() { if [ "${1:-}" = "-u" ]; then echo 0; else command id "$@"; fi; }\n'
         'chown() { printf "chown %s\\n" "$*" >> "$MOCK_CALL_LOG"; [ "${MOCK_CHOWN_FAIL:-0}" != "1" ]; }\n'
-        'chmod() { printf "chmod %s\\n" "$*" >> "$MOCK_CALL_LOG"; command chmod "$@"; }\n'
+        'chmod() { printf "chmod %s\\n" "$*" >> "$MOCK_CALL_LOG"; [ "${MOCK_CHMOD_FAIL:-0}" != "1" ] && command chmod "$@"; }\n'
     )
 
     # 1. Fresh creation, force update, and existing-file update all chown 1000:1000 before chmod 600.
@@ -207,14 +207,30 @@ def test_entrypoint_sets_neko_ownership_before_0600_when_running_as_root(tmp_pat
     assert core_config.is_file()
     assert json.loads(core_config.read_text(encoding="utf-8"))["coreApiKey"] == "rotated-key"
 
-    # 2. If chown fails on an existing file under root, chmod 600 must NOT be applied.
+    # 2. If chown fails on an existing file under root, chmod 600 must NOT be applied,
+    # and a warning must be emitted without failing startup (read-only bind mounts).
     call_log.write_text("", encoding="utf-8")
-    _run_entrypoint_bash(
+    res_existing_chown_fail = _run_entrypoint_bash(
         mock_prelude + "setup_configuration",
         {**base_env, "MOCK_CHOWN_FAIL": "1"},
     )
     calls = call_log.read_text(encoding="utf-8").splitlines()
     assert len(calls) == 1 and calls[0].startswith("chown 1000:1000 "), calls
+    chown_fail_output = res_existing_chown_fail.stdout + res_existing_chown_fail.stderr
+    assert "Failed to set ownership on existing configuration file" in chown_fail_output
+    assert core_config.as_posix() in chown_fail_output
+
+    # 2b. If chmod fails on an existing file under root, warn clearly and keep startup non-fatal.
+    call_log.write_text("", encoding="utf-8")
+    res_existing_chmod_fail = _run_entrypoint_bash(
+        mock_prelude + "setup_configuration",
+        {**base_env, "MOCK_CHMOD_FAIL": "1"},
+    )
+    calls = call_log.read_text(encoding="utf-8").splitlines()
+    assert len(calls) == 2 and calls[0].startswith("chown 1000:1000 ") and calls[1].startswith("chmod 600 "), calls
+    chmod_fail_output = res_existing_chmod_fail.stdout + res_existing_chmod_fail.stderr
+    assert "Failed to tighten permissions to 600 on existing configuration file" in chmod_fail_output
+    assert core_config.as_posix() in chmod_fail_output
 
     # 3. If chown fails on fresh creation under root, setup_configuration fails and cleans temp file.
     fail_root = tmp_path / "fail-root"

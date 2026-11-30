@@ -652,25 +652,34 @@ def main(argv: list[str] | None = None) -> int:
         )
 
     force = args.force or revision_changed or unmarked_existing
+    has_checksums_marker = (profile_dir / CHECKSUMS_MARKER).exists()
     cached_specs = {} if force else _read_checksums(profile_dir)
     endpoints = _endpoints()
     recorded_checksums: dict[str, tuple[int, str]] = {}
     for rel in files:
         expected_spec = authoritative_specs.get(rel) or cached_specs.get(rel)
+        file_force = force or (has_checksums_marker and expected_spec is None)
         recorded_checksums[rel] = _download(
             rel,
             profile_dir / rel,
             repo=args.repo,
             revision=args.revision,
             endpoints=endpoints,
-            force=force,
+            force=file_force,
             expected_spec=expected_spec,
         )
     verify_specs = dict(cached_specs)
     verify_specs.update(recorded_checksums)
     verify_specs.update(authoritative_specs)
     _verify(profile_dir, files, expected_specs=verify_specs)
-    existing_checksums = {} if (revision_changed or unmarked_existing) else _read_checksums(profile_dir)
+    if revision_changed or existing is None:
+        current_files = set(files)
+        for stale_rel in _iter_files("both"):
+            if stale_rel not in current_files:
+                stale_path = profile_dir / stale_rel
+                if stale_path.exists() or stale_path.is_symlink():
+                    stale_path.unlink()
+    existing_checksums = {} if (revision_changed or existing is None) else _read_checksums(profile_dir)
     merged_checksums = {**existing_checksums, **recorded_checksums}
     _write_checksums(profile_dir, merged_checksums)
     _write_marker(profile_dir, args.repo, args.revision)

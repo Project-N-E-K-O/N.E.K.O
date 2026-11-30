@@ -723,8 +723,23 @@ def test_preparing_single_variant_preserves_other_variant_checksums_for_same_rev
     assert len(seen) == 1 and seen[0].endswith("/onnx/model_quantized.onnx")
     assert (profile / "onnx/model_quantized.onnx").read_bytes() == payloads["onnx/model_quantized.onnx"]
 
-    # Revision change drops old checksums for variants not in the new run.
+    # Revision change drops old checksums, removes stale other-variant files,
+    # and never reuses stale v1 weights on a subsequent variant run.
     new_rev = "b" * 40
+    v2_payloads = {
+        "tokenizer.json": b'{"version": "2.0"}',
+        "onnx/model.onnx": b"fp32-model-v2",
+        "onnx/model.onnx_data": b"fp32-data-v2",
+        "onnx/model_quantized.onnx": b"int8-model-v2",
+        "onnx/model_quantized.onnx_data": b"int8-data-v2",
+    }
+    v2_fp32_seen: list[str] = []
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: next(data for rel, data in v2_payloads.items() if url.endswith("/" + rel)),
+        record=v2_fp32_seen,
+    )
     assert (
         prep.main(
             [
@@ -742,5 +757,121 @@ def test_preparing_single_variant_preserves_other_variant_checksums_for_same_rev
         )
         == 0
     )
+    assert len(v2_fp32_seen) == 3
     updated_checksums = json.loads((profile / ".checksums.json").read_text(encoding="utf-8"))
     assert set(updated_checksums) == {"tokenizer.json", "onnx/model.onnx", "onnx/model.onnx_data"}
+    assert not (profile / "onnx/model_quantized.onnx").exists()
+    assert not (profile / "onnx/model_quantized.onnx_data").exists()
+
+    # Subsequent int8 prepare on new_rev fetches fresh v2 int8 files and records v2 hashes.
+    v2_int8_seen: list[str] = []
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: next(data for rel, data in v2_payloads.items() if url.endswith("/" + rel)),
+        record=v2_int8_seen,
+    )
+    assert (
+        prep.main(
+            [
+                "--repo",
+                "jinaai/custom",
+                "--revision",
+                new_rev,
+                "--profile-id",
+                "p",
+                "--output-root",
+                str(output_root),
+                "--variant",
+                "int8",
+            ]
+        )
+        == 0
+    )
+    assert sorted(u.split(f"/resolve/{new_rev}/", 1)[1] for u in v2_int8_seen) == [
+        "onnx/model_quantized.onnx",
+        "onnx/model_quantized.onnx_data",
+    ]
+    assert (profile / "onnx/model_quantized.onnx").read_bytes() == v2_payloads["onnx/model_quantized.onnx"]
+    assert (profile / "onnx/model_quantized.onnx_data").read_bytes() == v2_payloads["onnx/model_quantized.onnx_data"]
+
+    import hashlib
+
+    final_checksums = json.loads((profile / ".checksums.json").read_text(encoding="utf-8"))
+    assert final_checksums == {
+        rel: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        for rel, data in sorted(v2_payloads.items())
+    }
+
+
+def test_unrecorded_stale_file_is_not_reused_when_checksums_marker_exists(prep, monkeypatch, tmp_path):
+    import hashlib
+
+    v2_payloads = {
+        "tokenizer.json": b'{"version": "2.0"}',
+        "onnx/model.onnx": b"fp32-model-v2",
+        "onnx/model.onnx_data": b"fp32-data-v2",
+        "onnx/model_quantized.onnx": b"int8-model-v2",
+        "onnx/model_quantized.onnx_data": b"int8-data-v2",
+    }
+    output_root = tmp_path / "out"
+    profile = output_root / "p"
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: next(data for rel, data in v2_payloads.items() if url.endswith("/" + rel)),
+    )
+    assert (
+        prep.main(
+            [
+                "--repo",
+                "jinaai/custom",
+                "--revision",
+                _REV,
+                "--profile-id",
+                "p",
+                "--output-root",
+                str(output_root),
+                "--variant",
+                "fp32",
+            ]
+        )
+        == 0
+    )
+
+    # Simulate an unrecorded stale int8 file left on disk while .checksums.json only tracks fp32.
+    (profile / "onnx/model_quantized.onnx").write_bytes(b"stale-unrecorded-int8")
+    seen: list[str] = []
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: next(data for rel, data in v2_payloads.items() if url.endswith("/" + rel)),
+        record=seen,
+    )
+    assert (
+        prep.main(
+            [
+                "--repo",
+                "jinaai/custom",
+                "--revision",
+                _REV,
+                "--profile-id",
+                "p",
+                "--output-root",
+                str(output_root),
+                "--variant",
+                "int8",
+            ]
+        )
+        == 0
+    )
+    assert sorted(u.split(f"/resolve/{_REV}/", 1)[1] for u in seen) == [
+        "onnx/model_quantized.onnx",
+        "onnx/model_quantized.onnx_data",
+    ]
+    assert (profile / "onnx/model_quantized.onnx").read_bytes() == v2_payloads["onnx/model_quantized.onnx"]
+    checksums = json.loads((profile / ".checksums.json").read_text(encoding="utf-8"))
+    assert checksums["onnx/model_quantized.onnx"] == {
+        "size": len(v2_payloads["onnx/model_quantized.onnx"]),
+        "sha256": hashlib.sha256(v2_payloads["onnx/model_quantized.onnx"]).hexdigest(),
+    }
