@@ -3168,3 +3168,27 @@ def test_who_works_on_a_task_is_kept_with_it_until_it_is_read_anew():
     # A plugin's task has none to keep.
     view.update(_commission(id="c2", route="plugin", plugin_id="weather", entry_id="today"))
     assert "familiar" not in view.get("c2")
+
+
+async def test_a_task_an_earlier_process_left_is_shown_with_who_works_on_it(wiring, tmp_path):
+    from nekopower.host.ledger import Ledger
+
+    earlier = Ledger(tmp_path / "nekopower" / "ledger.db")
+    errand = await earlier.create_session(name="errand", lanlan_name="Lan", kind="single", preset="scout", title="links")
+    rows = []
+    for title, status in (("found the links", "done"), ("stuck on one", "blocked")):
+        row, _ = await earlier.create(
+            lanlan_name="Lan", title=title, dispatch_text=title, source="dispatch", route="task_agent", session_id=errand.id
+        )
+        await earlier.transition(row.id, "working")
+        await earlier.transition(row.id, status)
+        rows.append(row)
+    await earlier.close()
+
+    await wiring.mount_module.ready_host()
+
+    # Before anything of it changes: a page that asks for the tasks is told who works on it.
+    assert wiring.mount_module.hud.get(rows[1].id)["familiar"] == {
+        "session_id": errand.id, "preset": "scout", "title": "links", "level": 2, "leveled": False,
+    }
+    assert wiring.mount_module.hud.get(rows[0].id) is None
