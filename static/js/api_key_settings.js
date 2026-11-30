@@ -3388,8 +3388,15 @@ async function loadCurrentApiKey() {
 
             // 加载本地截图保存开关
             const screenshotSaveCheckbox = document.getElementById('screenshotSaveEnabled');
+            const screenshotSettingsController = typeof AbortController === 'function' ? new AbortController() : null;
+            const screenshotSettingsTimer = screenshotSettingsController
+                ? setTimeout(() => screenshotSettingsController.abort(), 15000)
+                : null;
             try {
-                const screenshotSettingsResp = await fetch('/api/screenshot/settings', { cache: 'no-store' });
+                const screenshotSettingsResp = await fetch('/api/screenshot/settings', {
+                    cache: 'no-store',
+                    signal: screenshotSettingsController ? screenshotSettingsController.signal : undefined
+                });
                 const screenshotSettings = await screenshotSettingsResp.json();
                 if (screenshotSettingsResp.ok
                     && screenshotSettings
@@ -3401,6 +3408,8 @@ async function loadCurrentApiKey() {
                 }
             } catch (screenshotSettingsError) {
                 console.warn('load screenshot settings failed:', screenshotSettingsError);
+            } finally {
+                if (screenshotSettingsTimer) clearTimeout(screenshotSettingsTimer);
             }
 
         } else {
@@ -4485,20 +4494,15 @@ async function saveScreenshotSettingsAfterConfirmation() {
     // Only an explicit user change is submitted: another settings window may
     // have changed the stored value since this page loaded.
     if (!screenshotSettingsDirty) return true;
+    const controller = typeof AbortController === 'function' ? new AbortController() : null;
+    const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
     try {
-        const controller = typeof AbortController === 'function' ? new AbortController() : null;
-        const timer = controller ? setTimeout(() => controller.abort(), 15000) : null;
-        let response;
-        try {
-            response = await fetch('/api/screenshot/settings', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ enabled: checkbox.checked }),
-                signal: controller ? controller.signal : undefined
-            });
-        } finally {
-            if (timer) clearTimeout(timer);
-        }
+        const response = await fetch('/api/screenshot/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: checkbox.checked }),
+            signal: controller ? controller.signal : undefined
+        });
         const result = await response.json().catch(() => null);
         if (!response.ok || !result || result.success !== true) {
             // Keep the dirty flag so the next save retries this setting.
@@ -4511,6 +4515,8 @@ async function saveScreenshotSettingsAfterConfirmation() {
         console.warn('save screenshot settings failed:', error);
         showStatus(window.t ? window.t('api.screenshotSaveSettingFailed') : '核心设置已保存，但截图设置保存失败', 'error');
         return false;
+    } finally {
+        if (timer) clearTimeout(timer);
     }
 }
 
