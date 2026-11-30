@@ -219,7 +219,7 @@ const messages = {
       empty: "No records yet",
       emptySince: "No records since {date}",
       emptyFiltered: "No records that would be blocked",
-      times: "{n} times",
+      times: "at least {n} times",
       footer: "Records never keep any content",
       origin: {
         chat_tool: "called while the AI replied to you",

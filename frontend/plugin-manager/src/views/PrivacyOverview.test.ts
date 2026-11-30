@@ -7,6 +7,7 @@ import PrivacyOverview from './PrivacyOverview.vue'
 import type { PrivacyGroupDetail, PrivacyOverview as Overview } from '@/api/pluginPermissions'
 import { detail, ENV, item, MEMORY, NET, overview, plugin, PUSH, SPAWN } from '@/utils/privacyPage.fixtures'
 import { panel, row } from '@/utils/permissionTab.fixtures'
+import { allPluginConsentMessages } from '@/i18n/plugin-consent/testing'
 
 const api = vi.hoisted(() => ({
   getPrivacyOverview: vi.fn(),
@@ -470,6 +471,19 @@ describe('PrivacyOverview: recent records', () => {
     expect(uses[0]!.textContent).toContain('pluginConsent.privacy.recent.times {"n":26}')
     expect(uses[0]!.textContent).toContain('pluginConsent.privacy.recent.origin.plugin_self')
     expect(uses[0]!.querySelector('[data-test="recent-time"]')!.textContent).toContain('–')
+  })
+
+  it('words the merged count as a lower bound in every language', () => {
+    // A record can stand for several uses, so the count of records is only a floor.
+    const floor: Record<string, string> = {
+      'zh-CN': '至少', 'zh-TW': '至少', 'en-US': 'at least', ja: '少なくとも',
+      ko: '최소', ru: 'не менее', es: 'al menos', pt: 'pelo menos',
+    }
+    for (const [locale, messages] of Object.entries(allPluginConsentMessages)) {
+      const text = messages.privacy.recent.times
+      expect(text, locale).toContain('{n}')
+      expect(text, locale).toContain(floor[locale])
+    }
   })
 
   it('starts a new line when another plugin comes in between', async () => {

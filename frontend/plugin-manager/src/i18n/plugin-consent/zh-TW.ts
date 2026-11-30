@@ -220,7 +220,7 @@ const messages: PluginConsentMessages = {
       empty: "還沒有紀錄",
       emptySince: "自 {date} 起沒有紀錄",
       emptyFiltered: "沒有本會攔下的紀錄",
-      times: "{n} 次",
+      times: "至少 {n} 次",
       footer: "紀錄不保存任何內容原文",
       origin: {
         chat_tool: "AI 回覆你時呼叫了它",

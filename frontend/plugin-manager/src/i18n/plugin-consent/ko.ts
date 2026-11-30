@@ -220,7 +220,7 @@ const messages: PluginConsentMessages = {
       empty: "아직 기록이 없습니다",
       emptySince: "{date} 이후 기록이 없습니다",
       emptyFiltered: "원래 차단될 기록이 없습니다",
-      times: "{n}회",
+      times: "최소 {n}회",
       footer: "기록에는 내용 원문을 전혀 저장하지 않습니다",
       origin: {
         chat_tool: "AI가 답장할 때 호출함",

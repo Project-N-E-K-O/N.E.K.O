@@ -220,7 +220,7 @@ const messages: PluginConsentMessages = {
       empty: "Записей пока нет",
       emptySince: "Нет записей с {date}",
       emptyFiltered: "Нет записей, которые были бы заблокированы",
-      times: "{n} раз(а)",
+      times: "не менее {n} раз(а)",
       footer: "Записи не хранят никакого содержимого",
       origin: {
         chat_tool: "вызван, когда ИИ отвечал вам",

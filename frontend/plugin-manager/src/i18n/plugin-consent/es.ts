@@ -220,7 +220,7 @@ const messages: PluginConsentMessages = {
       empty: "Aún no hay registros",
       emptySince: "No hay registros desde {date}",
       emptyFiltered: "No hay registros que se habrían bloqueado",
-      times: "{n} veces",
+      times: "al menos {n} veces",
       footer: "Los registros nunca guardan contenido",
       origin: {
         chat_tool: "llamado mientras la IA te respondía",
