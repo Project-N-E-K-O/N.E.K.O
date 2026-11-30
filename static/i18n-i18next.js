@@ -29,8 +29,8 @@
     const SUPPORTED_LANGUAGES = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
-    // 合并模型工坊与主分支的语言包后刷新缓存。
-    const LOCALE_VERSION = '2026-11-30-free-agent-token-quota';
+    // 合并主分支主题工坊与免费档 Agent Token 配额语言包后刷新缓存。
+    const LOCALE_VERSION = '2026-11-30-free-agent-token-quota-main-merge';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;

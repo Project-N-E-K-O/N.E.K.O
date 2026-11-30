@@ -411,7 +411,9 @@ from main_routers.numeric_theater_router import router as numeric_theater_router
 from main_routers.storage_location_router import router as storage_location_router  # noqa
 from main_routers.plugin_card_router import router as plugin_card_router  # noqa
 from main_routers.plugin_media_router import router as plugin_media_router  # noqa
+from main_routers.agent_media_router import router as agent_media_router  # noqa
 from main_routers.system_router import router as system_router  # noqa
+from main_routers.theme_studio_router import router as theme_studio_router  # noqa
 from main_routers.tool_router import router as tool_router  # noqa
 from main_routers.vrm_router import router as vrm_router  # noqa
 from main_routers.vmc_router import router as vmc_router  # noqa
@@ -1078,12 +1080,15 @@ app.include_router(cloudsave_router)
 app.include_router(storage_location_router)
 app.include_router(plugin_card_router)
 app.include_router(plugin_media_router)
+app.include_router(agent_media_router)
 # Note: pages_router includes the /{lanlan_name} fallback and must mount last.
 app.include_router(websocket_router)
 app.include_router(agent_router)
 app.include_router(avatar_drop_router)
 app.include_router(avatar_tool_router)
 app.include_router(system_router)
+# Theme Studio is a first-class app feature (was a plugin with its own port).
+app.include_router(theme_studio_router)
 app.include_router(tool_router)
 app.include_router(music_router)
 app.include_router(galgame_router)
