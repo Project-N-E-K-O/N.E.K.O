@@ -40,6 +40,7 @@ _CJK_REPORTING = r"(?:说|表示|提到|称|问)"
 _CJK_PREFIX = (
     rf"^(?:(?:让|讓)?(?:我们|我們|咱们|咱們)(?:来|來)?|(?:让|讓)我)?\s*"
     rf"(?:(?:{_CJK_NAME})\s*{_CJK_REPORTING}\s*[：:，,]?\s*[“\"'「『]?\s*)?"
+    r"(?:(?:我们|我們|你们|你們|他们|他們|她们|她們|我|你|您|他|她|它)\s*)?"
 )
 _CJK_WORK_TYPES = (
     r"(?:电影|電影|歌曲|书|書|小说|小說|作品|剧|劇|动漫|動漫|游戏|遊戲|动画|動畫|歌)"
@@ -187,7 +188,9 @@ _CJK_ROLEPLAY_HABIT_KEEP_RE = re.compile(
 _CJK_CONDITIONAL_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
-    r"(?:如果|要是|倘若)(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?[，,]?\s*(?:的)?\s*(?:我|你|您|俺|咱|我们|我們|你们|你們|咱们|咱們|自己|本人|自身)"
+    r"(?:如果|要是|倘若)(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?[，,]?\s*(?:的)?\s*(?:我|你|您|俺|咱|我们|我們|你们|你們|咱们|咱們|他|她|它|他们|他們|她们|她們|它们|它們|自己|本人|自身)"
+    r"|(?:如果|要是|倘若)(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?[，,]?\s*(?:是|为|為|变成|變成|成为|成為)\s*"
+    rf"{_CJK_ROLE_TARGET}"
     r"|(?:如果|要是|倘若)[^，。；;！？\n]{0,10}?(?:大家|人人|所有人|众人|人们|人类)(?:都)?(?:是|变成|成為|成为|为|為)"
     rf"{_CJK_ROLE_TARGET}"
     r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?(?:是|为)(?:用户|主人|我|你|您|俺|咱)(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
@@ -248,6 +251,7 @@ _ENGLISH_PREFIX = (
     r"^(?:(?:let's|let\s+us)\s+)?"
     r"(?:(?:(?:the|a)\s+)?(?:[A-Za-z][A-Za-z0-9_'-]{0,24}|i|he|she|they)\s*"
     r"(?:said|says|mentioned|asked|thought)\s*[：:,]?\s*[“\"']?\s*)?"
+    r"(?:(?:i|you|he|she|they|we|let\s+me)\s+)?"
 )
 _ENGLISH_RE = re.compile(
     _ENGLISH_PREFIX + r"(?:"
@@ -266,14 +270,14 @@ _ENGLISH_RE = re.compile(
     r"|cosplay(?:ing)?\s+as\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     r"(?=$|[.,;:!?])"
-    r"|pretend\s+that\b"
+    r"|pretend(?:s)?\s+that\b"
     r"|pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     r"(?=$|[.,;:!?])"
-    r"|act\s+(?:as|like)\s+(?:a|an|the)?\s*"
+    r"|act(?:s)?\s+(?:as|like)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|seems|seemed|feels|felt|looks|looked|sounds\s+(?=[^.,;:!?])|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|makes|made|can|could|will|would|should|may|might|must|helps|helped|means|meant)\b)[^.,;:!?]{1,60}(?=$|[.,;:!?]))"
-    r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
+    r"|pretend(?:s|ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
@@ -281,7 +285,7 @@ _ENGLISH_RE = re.compile(
 # The precise shape keeps the bare "Pretend that he is a cat." rejected: the
 # regex has to consume the subordinate subject, copula and role noun first.
 _ENGLISH_PRETEND_THAT_ASSERTION_KEEP_RE = re.compile(
-    _ENGLISH_PREFIX + rf"pretend(?:ing)?\s+that\s+(?:i|you|he|she|they|we)\s+"
+    _ENGLISH_PREFIX + rf"pretend(?:s|ing)?\s+that\s+(?:i|you|he|she|they|we)\s+"
     rf"(?:is|am|are|was|were)\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
     rf"(?:\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,)?"
     rf"\s+(?:is|was|are|were|makes|made|can|could|will|would|should|may|might|must|"
