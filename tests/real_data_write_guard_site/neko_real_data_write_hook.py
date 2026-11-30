@@ -536,11 +536,15 @@ def carry_into(environ):
     # First, also when it is there already but behind something: Python runs
     # one sitecustomize, the first it finds. The one in this directory runs
     # the next one on the path afterwards, so nothing of the caller's is lost.
+    # The caller's entries stay as they are and in their order. That includes
+    # an empty component of a non-empty value ("helpers:" ends in one): Python
+    # reads it as the child's working directory.
     here = os.path.normcase(_SITE_DIR)
+    value = environ.get("PYTHONPATH", "")
     others = [
         entry
-        for entry in environ.get("PYTHONPATH", "").split(os.pathsep)
-        if entry and os.path.normcase(os.path.abspath(entry)) != here
+        for entry in (value.split(os.pathsep) if value else ())
+        if not (entry and os.path.normcase(os.path.abspath(entry)) == here)
     ]
     environ["PYTHONPATH"] = os.pathsep.join([_SITE_DIR] + others)
     return environ
