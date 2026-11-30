@@ -9,7 +9,7 @@ import { usePermissionStartDialog } from '@/stores/permissionStartDialog'
 import { usePluginStore } from '@/stores/plugin'
 import { usePluginDependencyInstall } from '@/stores/pluginDependencyInstall'
 import { getPythonDependencies } from '@/api/plugins'
-import { dialogSections, startRequest, type DialogRequest } from '@/utils/permissionDialogs'
+import { dialogSections, startRequest, undecidedCount, type DialogRequest } from '@/utils/permissionDialogs'
 import { validPanel, validPending } from '@/utils/permissionTab'
 
 /** How long a manual start waits for the permission reads before it starts anyway. */
@@ -36,8 +36,8 @@ function withTimeout<T>(work: Promise<T>, ms: number): Promise<T | null> {
  * What to show before starting: dialog ① while the plugin was never decided,
  * ③ when an update asks for more, or, for a plugin with no usable
  * declaration, the high-risk items the scan found. Null (start at once) when
- * nothing waits, when a read fails or is too slow, or when the panel has none
- * of the scan-found items the pending list named (its scan is being redone).
+ * nothing waits, when a read fails or is too slow, or when the panel has
+ * nothing left undecided among what the dialog would list.
  */
 export async function readStartReview(
   pluginId: string,
@@ -54,9 +54,10 @@ export async function readStartReview(
     const [panel] = await Promise.all([getPermissionPanel(pluginId), dialogModule])
     if (!validPanel(panel)) return null
     // The pending list reads the last scan as stored; the panel checks it
-    // against the plugin's files and may have queued a new scan. Every item
-    // of the inferred dialog comes from the scan, so it may have no rows left.
-    if (request.kind === 'inferred' && dialogSections(panel, request).length === 0) return null
+    // against the plugin's files and may have queued a new scan, and an item
+    // may have been decided between the two reads. The panel is newer: with
+    // nothing left to decide there, no dialog is shown.
+    if (undecidedCount(dialogSections(panel, request)) === 0) return null
     return { panel, pending, request }
   }
   try {

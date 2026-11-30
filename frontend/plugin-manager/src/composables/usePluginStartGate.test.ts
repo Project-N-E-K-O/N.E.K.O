@@ -22,6 +22,7 @@ const pluginsApi = vi.hoisted(() => ({ getPythonDependencies: vi.fn() }))
 vi.mock('@/api/plugins', () => pluginsApi)
 
 const NET = 'system.network:connect'
+const ENV = 'system.env:read'
 const pending = (over = {}) => ({ first_use: [], incomplete: [], to_confirm: [], upgraded: [], ...over })
 const flush = async () => {
   for (let n = 0; n < 10; n++) await Promise.resolve()
@@ -58,13 +59,23 @@ describe('readStartReview', () => {
     expect(api.getPermissionPanel).not.toHaveBeenCalled()
   })
 
-  it('asks nothing when the panel has none of the inferred items (the scan is being redone)', async () => {
-    api.getPendingPermissions.mockResolvedValue(pending({ inferred_high: [{ plugin_id: 'demo', items: [NET] }] }))
-    api.getPermissionPanel.mockResolvedValue(panel({ rows: [] }))
+  it.each([
+    ['inferred_high', 'the scan is being redone', () => panel({ rows: [] })],
+    ['upgraded', 'the scan is being redone', () => panel({ rows: [] })],
+    ['inferred_high', 'it was decided between the two reads', () => panel({ rows: [row({ state: 'granted' })] })],
+    ['upgraded', 'it was decided between the two reads', () => panel({ rows: [row({ state: 'denied', condition: null })] })],
+  ])('asks nothing when the panel has nothing left to decide (%s, %s)', async (list, _why, read) => {
+    api.getPendingPermissions.mockResolvedValue(pending({ [list]: [{ plugin_id: 'demo', items: [NET] }] }))
+    api.getPermissionPanel.mockResolvedValue(read())
     expect(await readStartReview('demo')).toBeNull()
-    // ① and ③ are shown as before.
-    api.getPendingPermissions.mockResolvedValue(pending({ to_confirm: [{ plugin_id: 'demo', items: [NET] }] }))
-    expect((await readStartReview('demo'))?.request).toEqual({ kind: 'first', items: [NET] })
+  })
+
+  it('still asks when one listed item is left to decide', async () => {
+    api.getPendingPermissions.mockResolvedValue(pending({ inferred_high: [{ plugin_id: 'demo', items: [NET, ENV] }] }))
+    api.getPermissionPanel.mockResolvedValue(panel({
+      rows: [row({ state: 'granted' }), row({ permission: ENV, state: 'undecided', condition: null })],
+    }))
+    expect((await readStartReview('demo'))?.request).toEqual({ kind: 'inferred', items: [NET, ENV] })
   })
 
   it('asks nothing for a plugin not listed, or only used while undecided', async () => {

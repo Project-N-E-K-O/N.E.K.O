@@ -164,7 +164,7 @@ const messages: PluginConsentMessages = {
       notStart: "不啟動",
     },
     inferred: {
-      intro: "這個插件沒有可用的權限宣告。掃描推測它會用到下面這些高危險權限，請逐項決定。之後隨時可以在「權限」頁修改。",
+      intro: "這個外掛沒有可用的權限宣告。掃描推測它會用到下面這些高危險權限，請逐項決定。之後隨時可以在「權限」頁修改。",
     },
     upgrade: {
       title: "「{name}」還有權限沒決定",
