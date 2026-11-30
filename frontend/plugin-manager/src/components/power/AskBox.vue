@@ -53,7 +53,7 @@
           :type="option !== 'deny' ? 'primary' : mild ? 'info' : 'danger'"
           plain
           :loading="busy === `choice:${option}`"
-          :disabled="held"
+          :disabled="held || (cronPayloadMissing && option !== 'deny')"
           :data-choice="option"
           @click="choose(option)"
         >{{ choiceLabel(ask, option, t, te) }}</el-button>
@@ -140,6 +140,7 @@ function questionText(raw: string): string {
 
 const lines = computed(() => askLines(props.ask, t, te))
 const whole = computed(() => askWhole(props.ask))
+const cronPayloadMissing = computed(() => props.ask.category === 'cron_schedule' && !whole.value)
 const facts = computed(() => askFacts(props.ask, t, te))
 const warning = computed(() => askWarning(props.ask, t))
 // Whether another familiar is to do what waits for a busy one: refusing it is no danger, it only waits.
@@ -168,7 +169,7 @@ function pick(item: AskQuestion, label: string) {
   picked.value = { ...picked.value, [item.id]: now }
 }
 function choose(option: string) {
-  if (held.value) return
+  if (held.value || (cronPayloadMissing.value && option !== 'deny')) return
   emit('answer', { choice: option, note: reply.value.trim() || undefined })
 }
 function confirm(yes: boolean) {

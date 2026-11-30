@@ -105,15 +105,19 @@ export function askView(question: Record<string, unknown>) {
   });
   const said = saidHere(question);
   const lineCut = said.cut;
-  // The line that says it left part of something out: of the command or path, or (where it names
-  // neither) of whatever else it is said by, and of whom something is delivered to.
-  const whole = lineCut
-    ? [text(detail.command) || text(detail.path) || text(question.key) || text(detail.title) || text(detail.tool), text(detail.content_to)]
-      .filter(Boolean).join('\n')
-    : text(detail.command) || text(detail.path);
   const shape = options.length ? 'permission' as const
     : question.kind === 'confirmation' ? 'confirmation' as const
       : questions.some(item => item.options.length) ? 'questions' as const : 'words' as const;
+  const requireWholeBeforeApprove = shape === 'permission' && question.category === 'cron_schedule';
+  // The line that says it left part of something out: of the command or path, or (where it names
+  // neither) of whatever else it is said by, and of whom something is delivered to.
+  // For cron_schedule, require the actual bound command payload (never fall back to a short title/tool name).
+  const whole = requireWholeBeforeApprove
+    ? text(detail.command)
+    : lineCut
+      ? [text(detail.command) || text(detail.path) || text(question.key) || text(detail.title) || text(detail.tool), text(detail.content_to)]
+        .filter(Boolean).join('\n')
+      : text(detail.command) || text(detail.path);
   const line = shape === 'permission'
     ? said.line || whole || text(detail.title) || text(detail.tool) || text(question.category)
     : [text(question.question), text(question.details)].filter(Boolean).join(' ');
@@ -126,8 +130,9 @@ export function askView(question: Record<string, unknown>) {
     cwd: shape === 'permission' ? text(detail.cwd) : '',
     // The line that says it leaves part of the command or path out.
     lineCut: shape === 'permission' && lineCut,
-    // Whether all of what it would do has to be opened before a wider approval is offered.
-    needsWhole: shape === 'permission' && (lineCut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.includes('\n')))),
+    // Whether all of what it would do has to be opened before a wider approval (or any approval for cron_schedule) is offered.
+    needsWhole: shape === 'permission' && (requireWholeBeforeApprove || lineCut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.includes('\n')))),
+    requireWholeBeforeApprove,
     planText: text(question.plan_text),
     planPath: text(question.plan_path),
     planSummary: text(question.plan_summary),
@@ -174,7 +179,9 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
   const composing = useRef(false);
   useEffect(() => { composing.current = false; }, [block.state]);
   const open = block.state === 'pending' || block.state === 'sending';
-  const [wholeOpen, setWholeOpen] = useState(false);
+  const defaultWholeOpen = open && view.requireWholeBeforeApprove && Boolean(view.whole);
+  const [wholeOpen, setWholeOpen] = useState(defaultWholeOpen);
+  useEffect(() => { setWholeOpen(defaultWholeOpen); }, [draftKey, defaultWholeOpen]);
   // Keep plan text visible by default on pending approvals so a misleading summary cannot hide edits.
   const [planOpen, setPlanOpen] = useState(open);
   useEffect(() => { setPlanOpen(open); }, [draftKey, open]);
@@ -217,9 +224,15 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
     give(somePicked ? { selected: picked, text: reply } : { text: reply });
   };
   const compact = presentation === 'bubble';
-  // The card shows the line whole, so only one that was cut has more to open; above the composer
-  // the line is clamped, and anything not read at a glance is opened first.
-  const needsWhole = compact ? view.needsWhole : view.lineCut;
+  // The card shows the line whole, so only one that was cut (or requires full payload review like cron_schedule)
+  // has more to open; above the composer the line is clamped, and anything not read at a glance is opened first.
+  const needsWhole = view.requireWholeBeforeApprove || (compact ? view.needsWhole : view.lineCut);
+  const wholeGateBlocked = view.requireWholeBeforeApprove
+    ? (!view.whole || !wholeOpen)
+    : (needsWhole && !wholeOpen);
+  const hasGatedPermissionChoice = view.requireWholeBeforeApprove
+    ? view.options.some(option => option !== 'deny')
+    : view.options.some(option => WIDE_CHOICES.includes(option));
   const hit = (id: string) => (compact ? {
     'data-compact-hit-region': 'true', 'data-compact-hit-region-id': `nekopower-ask:${block.taskId}:${id}`,
     'data-compact-hit-region-kind': 'message-action', 'data-compact-no-drag': 'true',
@@ -298,8 +311,11 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
           ) : null}
           <div className="nekopower-ask-row" role="group">
             {view.options
-              // An approval that holds for more than this once: only with all of what it would do in view.
-              .filter(option => !WIDE_CHOICES.includes(option) || !needsWhole || wholeOpen)
+              // Wider approvals (and any non-deny cron_schedule approval): only offered with the full payload in view.
+              .filter(option => {
+                if (view.requireWholeBeforeApprove && option !== 'deny') return Boolean(view.whole) && wholeOpen;
+                return !WIDE_CHOICES.includes(option) || !needsWhole || wholeOpen;
+              })
               .map(option => (
                 <button key={option} type="button" className={`nekopower-ask-button${option === 'deny' ? ' is-deny' : ''}`}
                   disabled={held} data-choice={option} {...hit(`choice:${option}`)}
@@ -308,10 +324,10 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
                 </button>
               ))}
           </div>
-          {needsWhole && !wholeOpen && view.options.some(option => WIDE_CHOICES.includes(option)) ? (
+          {wholeGateBlocked && hasGatedPermissionChoice ? (
             <p className="nekopower-ask-hint">{view.whole
               ? i18n('agent.ask.wideHint', 'Wider approvals appear once all of it is shown')
-              // Cut, and nothing here to show it whole by: the wider approvals are given elsewhere.
+              // Cut or missing full payload: approval must happen where the full payload can be inspected.
               : i18n('agent.ask.wideBlocked', 'Not all of it can be shown here: give a wider approval in the NekoPower window')}</p>
           ) : null}
         </>

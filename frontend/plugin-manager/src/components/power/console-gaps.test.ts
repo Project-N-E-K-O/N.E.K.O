@@ -715,4 +715,31 @@ describe('NekoPower console gaps UI', () => {
     expect(root.querySelector('[data-testid="bubble-say"]')).toBeNull()
     expect(root.querySelector('[data-testid="bubble-more"]')).toBeTruthy()
   })
+
+  it('AskBubble hides once approval on cron_schedule and AskBox disables once if cron payload is missing', async () => {
+    const cronAsk = {
+      id: 'q-cron-bubble',
+      kind: 'permission',
+      category: 'cron_schedule',
+      options: ['once', 'deny'],
+      detail: { tool: 'cron', title: 'create "Daily"', command: 'action: create\nprompt: Full cron spec' },
+    }
+    const root1 = mountComp(AskBubble, { ask: cronAsk, name: 'Worker', busy: '', error: '' })
+    await flush()
+    expect(root1.querySelector('[data-choice="once"]')).toBeNull()
+    expect(root1.querySelector('[data-choice="deny"]')).toBeTruthy()
+    expect(root1.querySelector('[data-testid="bubble-more"]')).toBeTruthy()
+    mounted?.unmount()
+    host?.remove()
+    mounted = null
+    host = null
+
+    const root2 = mountComp(AskBox, {
+      ask: { id: 'q-cron-missing', kind: 'permission', category: 'cron_schedule', options: ['once', 'deny'], detail: { tool: 'cron' } },
+      busy: '',
+    })
+    await flush()
+    expect((root2.querySelector('[data-choice="once"]') as HTMLButtonElement).disabled).toBe(true)
+    expect((root2.querySelector('[data-choice="deny"]') as HTMLButtonElement).disabled).toBe(false)
+  })
 })

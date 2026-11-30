@@ -1276,6 +1276,46 @@ describe('the cards of the chat window', () => {
     expect(approveBtn.disabled).toBe(false);
   });
 
+  it('requires full cron_schedule payload to stay open in HUD before offering once approval', () => {
+    const cronAsk = {
+      kind: 'permission',
+      id: 'q-cron-hud',
+      category: 'cron_schedule',
+      options: ['once', 'deny'],
+      line: 'Manage scheduled tasks: create "Daily" ...',
+      line_cut: true,
+      detail: {
+        tool: 'cron',
+        title: 'create "Daily"',
+        command: 'action: create\nname: Daily\nprompt: Hidden HUD payload',
+      },
+    };
+    const box = asks.render({ taskId: 'c-cron', question: cronAsk });
+    document.body.append(box);
+    const wholePre = box.querySelector('.task-ask-whole') as HTMLElement;
+    const onceBtn = box.querySelector('[data-choice="once"]') as HTMLElement;
+    const denyBtn = box.querySelector('[data-choice="deny"]') as HTMLElement;
+    expect(wholePre.style.display).toBe('block');
+    expect(wholePre.textContent).toContain('Hidden HUD payload');
+    expect(onceBtn.style.display).toBe('');
+    press(box.querySelector('[data-ask-whole="toggle"]'));
+    expect(wholePre.style.display).toBe('none');
+    expect(onceBtn.style.display).toBe('none');
+    expect(denyBtn.style.display).toBe('');
+    press(box.querySelector('[data-ask-whole="toggle"]'));
+    expect(wholePre.style.display).toBe('block');
+    expect(onceBtn.style.display).toBe('');
+
+    // Fail-closed when detail.command is absent.
+    const missingBox = asks.render({
+      taskId: 'c-cron-missing',
+      question: { ...cronAsk, id: 'q-cron-missing', detail: { tool: 'cron', title: 'create' } },
+    });
+    document.body.append(missingBox);
+    expect((missingBox.querySelector('[data-choice="once"]') as HTMLElement).style.display).toBe('none');
+    expect((missingBox.querySelector('[data-choice="deny"]') as HTMLElement).style.display).toBe('');
+  });
+
   it('rehydrates restored ask cards across window handoffs without dropping clicks or duplicating', async () => {
     vi.useFakeTimers();
     const w = window as unknown as Record<string, { getState?: () => unknown; restoreWebAskHistory?: (name: string) => boolean }>;

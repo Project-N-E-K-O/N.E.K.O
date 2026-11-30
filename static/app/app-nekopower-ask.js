@@ -119,18 +119,20 @@
         var detail = asked.detail && typeof asked.detail === 'object' ? asked.detail : {};
         var options = Array.isArray(asked.options) ? asked.options.filter(function (option) { return WORDS[option]; }) : [];
         var questions = questionsOf(asked);
-        var whole = text(detail.command) || text(detail.path);
-        var said = saidHere(asked);
-        // The line that says it left part of something out: of the command or path, or (where it
-        // names neither) of whatever else it is said by, and of whom something is delivered to.
-        var cut = said.cut;
-        if (cut) {
-            whole = [whole || text(asked.key) || text(detail.title) || text(detail.tool), text(detail.content_to)]
-                .filter(Boolean).join('\n');
-        }
         var shape = options.length ? 'permission'
             : asked.kind === 'confirmation' ? 'confirmation'
                 : questions.some(function (item) { return item.options.length; }) ? 'questions' : 'words';
+        var requireWholeBeforeApprove = shape === 'permission' && asked.category === 'cron_schedule';
+        var whole = requireWholeBeforeApprove ? text(detail.command) : (text(detail.command) || text(detail.path));
+        var said = saidHere(asked);
+        // The line that says it left part of something out: of the command or path, or (where it
+        // names neither) of whatever else it is said by, and of whom something is delivered to.
+        // For cron_schedule, require the actual bound command payload (never fall back to a short title/tool name).
+        var cut = said.cut;
+        if (cut && !requireWholeBeforeApprove) {
+            whole = [whole || text(asked.key) || text(detail.title) || text(detail.tool), text(detail.content_to)]
+                .filter(Boolean).join('\n');
+        }
         var line = shape === 'permission' ? (said.line || whole || text(detail.title) || text(detail.tool) || text(asked.category))
             : [text(asked.question), text(asked.details)].filter(Boolean).join(' ');
         if (!line && questions.length) line = questions.map(function (item) { return item.text; }).filter(Boolean).join(' ');
@@ -142,9 +144,10 @@
             // The folder a command is to be run in, where it names one: the same command does
             // something else in another project, so it is said beside what is approved.
             cwd: shape === 'permission' ? text(detail.cwd) : '',
-            // Whether all of what it would do has to be opened before a wider approval is offered.
+            // Whether all of what it would do has to be opened before a wider approval (or any approval for cron_schedule) is offered.
             needsWhole: shape === 'permission'
-                && (cut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.indexOf('\n') !== -1))),
+                && (requireWholeBeforeApprove || cut || (Boolean(whole) && (whole.length > GLANCE_CHARS || whole.indexOf('\n') !== -1))),
+            requireWholeBeforeApprove: requireWholeBeforeApprove,
             planText: text(asked.plan_text),
             planPath: text(asked.plan_path),
             planSummary: text(asked.plan_summary),
@@ -322,7 +325,7 @@
         // Whether an answer was taken is not known yet: nothing more is sent until it is.
         var unknown = false;
         var settling = Boolean(options.settle);
-        var wholeOpen = false;
+        var wholeOpen = Boolean(shown.requireWholeBeforeApprove && shown.whole);
         // Keep full plan text visible by default before approval; collapsing disables approval buttons.
         var planOpen = true;
         var picked = {};
@@ -331,14 +334,16 @@
 
         function refresh() {
             var planBlocked = Boolean(shown.planText) && !planOpen;
+            var wholeBlocked = Boolean(shown.requireWholeBeforeApprove && !shown.whole)
+                || Boolean(shown.needsWhole && !wholeOpen);
             buttons.forEach(function (button) {
                 button.disabled = busy || done || settling || unknown || planBlocked;
                 button.style.opacity = button.disabled ? '0.55' : '1';
                 button.style.cursor = button.disabled ? 'default' : 'pointer';
             });
-            wide.forEach(function (button) { button.style.display = shown.needsWhole && !wholeOpen ? 'none' : ''; });
+            wide.forEach(function (button) { button.style.display = wholeBlocked ? 'none' : ''; });
             if (hint) {
-                hint.style.display = shown.needsWhole && !wholeOpen && wide.length ? '' : 'none';
+                hint.style.display = wholeBlocked && wide.length ? '' : 'none';
                 // Cut, and nothing here to show it whole by: the wider approvals are given elsewhere.
                 hint.textContent = word(shown.whole ? 'wideHint' : 'wideBlocked');
             }
@@ -472,12 +477,12 @@
         if (shown.shape === 'permission') {
             if (shown.needsWhole && shown.whole) {
                 var whole = el('pre', {
-                    display: 'none', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
+                    display: wholeOpen ? 'block' : 'none', margin: '0', padding: '6px 8px', maxHeight: '140px', overflow: 'auto', whiteSpace: 'pre-wrap',
                     wordBreak: 'break-all', font: '11px/1.5 Consolas, Menlo, monospace', borderRadius: '6px',
                     background: 'var(--neko-hud-subtle-bg, rgba(0, 0, 0, 0.06))', userSelect: 'text'
                 }, shown.whole);
                 whole.className = 'task-ask-whole';
-                var toggle = button(word('showWhole'), PLAIN, function () {
+                var toggle = button(word(wholeOpen ? 'hideWhole' : 'showWhole'), PLAIN, function () {
                     wholeOpen = !wholeOpen;
                     whole.style.display = wholeOpen ? 'block' : 'none';
                     toggle.textContent = word(wholeOpen ? 'hideWhole' : 'showWhole');
@@ -493,7 +498,7 @@
                     give({ choice: option, note: input ? input.value : '' });
                 });
                 node.dataset.choice = option;
-                if (WIDE_CHOICES.indexOf(option) !== -1) wide.push(node);
+                if (WIDE_CHOICES.indexOf(option) !== -1 || (shown.requireWholeBeforeApprove && option !== 'deny')) wide.push(node);
                 choices.appendChild(node);
             });
             box.appendChild(choices);

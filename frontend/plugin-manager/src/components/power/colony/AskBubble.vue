@@ -69,7 +69,10 @@ const shape = computed(() => askShape(props.ask))
 // Where it can only be answered in words, the line to type them in is there from the start.
 const typing = ref(shape.value === 'words')
 const isPlanApproval = computed(() => Boolean(props.ask.plan_approval) || (typeof props.ask.plan_text === 'string' && props.ask.plan_text.trim().length > 0))
-const quickChoices = computed(() => QUICK_CHOICES.filter(option => props.ask.options?.includes(option)))
+// Persisted cron_schedule prompts must be reviewed in full via "More" (AskBox), never approved from a 2-line bubble.
+const quickChoices = computed(() => QUICK_CHOICES.filter(option => (
+  props.ask.options?.includes(option) && !(props.ask.category === 'cron_schedule' && option !== 'deny')
+)))
 /** The one question that is answered by picking one of a few options; null where there is more to it. */
 const quickQuestion = computed(() => {
   if (isPlanApproval.value) return null

@@ -497,4 +497,41 @@ describe('the question above the composer of the compact chat', () => {
     expect(answered.at('[data-ask-plan-text]').textContent).toContain('Split module');
     answered.unmount();
   });
+
+  it('requires full cron_schedule payload to stay open before offering once approval in card and bubble modes', () => {
+    const cronAsk = {
+      kind: 'permission',
+      id: 'q-cron',
+      category: 'cron_schedule',
+      options: ['once', 'deny'],
+      line: 'Manage scheduled tasks: create "Daily" ...',
+      line_cut: true,
+      detail: {
+        tool: 'cron',
+        title: 'create "Daily"',
+        command: 'action: create\nname: Daily\nprompt: Hidden middle payload here',
+      },
+    };
+    for (const presentation of ['card', 'bubble'] as const) {
+      const shown = show(ask(cronAsk), presentation);
+      // Full bound cron spec is expanded by default before once can be clicked.
+      expect(shown.at('.nekopower-ask-whole').textContent).toContain('Hidden middle payload here');
+      expect(shown.at('[data-choice="once"]')).not.toBeNull();
+      // Collapsing hides the once approval button while keeping deny available.
+      fireEvent.click(shown.at('[data-ask-whole="toggle"]'));
+      expect(shown.at('.nekopower-ask-whole')).toBeNull();
+      expect(shown.at('[data-choice="once"]')).toBeNull();
+      expect(shown.at('[data-choice="deny"]')).not.toBeNull();
+      // Re-opening restores once approval.
+      fireEvent.click(shown.at('[data-ask-whole="toggle"]'));
+      expect(shown.at('.nekopower-ask-whole').textContent).toContain('Hidden middle payload here');
+      expect(shown.at('[data-choice="once"]')).not.toBeNull();
+      shown.unmount();
+    }
+    // Fail-closed: if detail.command is missing, once is never offered.
+    const missing = show(ask({ ...cronAsk, detail: { tool: 'cron', title: 'create' } }), 'card');
+    expect(missing.at('[data-choice="once"]')).toBeNull();
+    expect(missing.at('[data-choice="deny"]')).not.toBeNull();
+    missing.unmount();
+  });
 });
