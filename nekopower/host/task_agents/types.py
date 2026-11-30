@@ -1373,38 +1373,110 @@ def _is_apostrophe_letter(ch: str) -> bool:
     return unicodedata.name(ch, "").startswith(("LATIN ", "CYRILLIC "))
 
 
+_SYM_QUOTE_CHARS = frozenset({'"', "'", "`", "＂", "＇", "｀"})
+_APOSTROPHE_SYM_QUOTES = frozenset({"'"})
+_ESCAPE_SYM_QUOTES = frozenset({'"', "'"})
+
+_BRACKET_OPEN_TO_CLOSER: dict[str, str] = {
+    "(": ")",
+    "[": "]",
+    "{": "}",
+    "（": "）",
+    "［": "］",
+    "｛": "｝",
+    "＜": "＞",
+    "【": "】",
+    "〔": "〕",
+    "〖": "〗",
+    "〘": "〙",
+    "〚": "〛",
+    "〈": "〉",
+    "《": "》",
+    "⟨": "⟩",
+    "｟": "｠",
+}
+
+_ENCLOSURE_OPEN_TO_CLOSERS: dict[str, frozenset[str]] = {
+    **{opener: frozenset({closer}) for opener, closer in _BRACKET_OPEN_TO_CLOSER.items()},
+    "“": frozenset({"”"}),
+    "‘": frozenset({"’"}),
+    "„": frozenset({"”", "“"}),
+    "‚": frozenset({"’", "‘"}),
+    "‟": frozenset({"”", "‟"}),
+    "‛": frozenset({"’", "‛"}),
+    "〝": frozenset({"〞", "〟"}),
+    "「": frozenset({"」"}),
+    "『": frozenset({"』"}),
+    "｢": frozenset({"｣"}),
+    "﹁": frozenset({"﹂"}),
+    "﹃": frozenset({"﹄"}),
+    "«": frozenset({"»"}),
+    "‹": frozenset({"›"}),
+}
+
+_REVERSED_PF_OPEN_TO_CLOSER: dict[str, str] = {
+    "»": "«",
+    "›": "‹",
+    "”": "”",
+    "’": "’",
+}
+
+
+def _is_inline_curly_apostrophe(text: str, idx: int) -> bool:
+    """Return whether ``text[idx]`` is a curly right apostrophe flanked by Latin/Cyrillic letters."""
+    return (
+        text[idx] == "’"
+        and idx > 0
+        and idx + 1 < len(text)
+        and _is_apostrophe_letter(text[idx - 1])
+        and _is_apostrophe_letter(text[idx + 1])
+    )
+
+
+def _is_ascii_apostrophe_left(ch: str) -> bool:
+    """Return whether ``ch`` can precede an English/Latin/Cyrillic apostrophe (letter or ASCII digit)."""
+    return _is_apostrophe_letter(ch) or (ch.isascii() and ch.isdigit())
+
+
+def _is_inline_ascii_apostrophe(text: str, idx: int) -> bool:
+    """Return whether ``text[idx]`` is an inline ASCII apostrophe inside a contraction or possessive."""
+    return (
+        text[idx] == "'"
+        and idx > 0
+        and idx + 1 < len(text)
+        and _is_ascii_apostrophe_left(text[idx - 1])
+        and _is_apostrophe_letter(text[idx + 1])
+    )
+
+
 def _enclosure_depths(text: str) -> list[int]:
     """Return enclosure nesting depth before each character index (len ``len(text) + 1``).
 
-    Tracks paired brackets (``()``, ``[]``, ``{}``, ``（）``, ``【】``) and paired
-    quotes (``"``, ``'``, `` ` ``, ``“”``, ``‘’``, ``「」``, ``『』``, ``«»``, ``‹›``)
-    while ignoring English apostrophes inside contractions/possessives (e.g.
-    ``don't``, ``tomorrow's``, ``New York's``).
+    Tracks ASCII, fullwidth, CJK, and general Unicode paired brackets and quotes
+    (explicit pairs plus ``Ps``/``Pe`` and ``Pi``/``Pf`` categories) while ignoring
+    inline apostrophes inside contractions/possessives (e.g. ``don't``,
+    ``tomorrow's``, ``New York's``, ``café’s``).
     """
-    open_to_close = {
-        "(": ")",
-        "[": "]",
-        "{": "}",
-        "（": "）",
-        "【": "】",
-        "“": "”",
-        "‘": "’",
-        "「": "」",
-        "『": "』",
-        "«": "»",
-        "‹": "›",
-    }
-    sym_quotes = {'"', "'", "`"}
-    close_chars = frozenset(open_to_close.values())
 
     def has_closing_sym(quote: str, start_idx: int) -> bool:
         scan = start_idx + 1
         while scan < len(text):
-            if quote != "`" and text[scan] == "\\" and scan + 1 < len(text):
+            if quote in _ESCAPE_SYM_QUOTES and text[scan] == "\\" and scan + 1 < len(text):
                 scan += 2
                 continue
             if text[scan] == quote:
-                if quote == "'" and scan + 1 < len(text) and text[scan + 1].isalnum():
+                if quote in _APOSTROPHE_SYM_QUOTES and _is_inline_ascii_apostrophe(text, scan):
+                    scan += 1
+                    continue
+                return True
+            scan += 1
+        return False
+
+    def has_closing_char(target: str, start_idx: int) -> bool:
+        scan = start_idx + 1
+        while scan < len(text):
+            if text[scan] == target:
+                if target == "’" and _is_inline_curly_apostrophe(text, scan):
                     scan += 1
                     continue
                 return True
@@ -1412,48 +1484,76 @@ def _enclosure_depths(text: str) -> list[int]:
         return False
 
     depths = [0] * (len(text) + 1)
-    stack: list[str] = []
+    # Stack entries are ("sym", quote_char), ("set", frozenset[str]), or ("cat", "Pe"|"Pf").
+    stack: list[tuple[str, Any]] = []
     idx = 0
     length = len(text)
     while idx < length:
         depths[idx] = len(stack)
         ch = text[idx]
-        if stack and stack[-1] in sym_quotes:
-            q = stack[-1]
-            if q != "`" and ch == "\\" and idx + 1 < length:
+        if stack and stack[-1][0] == "sym":
+            q = stack[-1][1]
+            if q in _ESCAPE_SYM_QUOTES and ch == "\\" and idx + 1 < length:
                 depths[idx + 1] = len(stack)
                 idx += 2
                 continue
-            if ch == q and not (q == "'" and idx + 1 < length and text[idx + 1].isalnum()):
+            if ch == q and not (q in _APOSTROPHE_SYM_QUOTES and _is_inline_ascii_apostrophe(text, idx)):
                 stack.pop()
             idx += 1
             continue
-        if ch in sym_quotes:
-            if ch == "'" and idx > 0 and text[idx - 1].isalnum():
+
+        if _is_inline_curly_apostrophe(text, idx):
+            idx += 1
+            continue
+
+        if stack:
+            top_kind, top_val = stack[-1]
+            if top_kind == "set" and ch in top_val:
+                stack.pop()
+                idx += 1
+                continue
+            if top_kind == "cat" and unicodedata.category(ch) == top_val:
+                stack.pop()
+                idx += 1
+                continue
+
+        if ch in _SYM_QUOTE_CHARS:
+            if ch in _APOSTROPHE_SYM_QUOTES and idx > 0 and _is_ascii_apostrophe_left(text[idx - 1]):
                 # Contraction or possessive apostrophe, not an opening quote.
                 idx += 1
                 continue
             if has_closing_sym(ch, idx):
-                stack.append(ch)
+                stack.append(("sym", ch))
             idx += 1
             continue
-        if ch in open_to_close:
-            stack.append(open_to_close[ch])
-            idx += 1
-            continue
-        if ch in close_chars:
-            if (
-                ch == "’"
-                and idx > 0
-                and idx + 1 < length
-                and _is_apostrophe_letter(text[idx - 1])
-                and _is_apostrophe_letter(text[idx + 1])
-            ):
-                # Contraction or possessive apostrophe inside curly single quotes, not a closing quote.
+
+        if ch in _ENCLOSURE_OPEN_TO_CLOSERS:
+            if ch == "＜" and not has_closing_char("＞", idx):
+                # Unmatched fullwidth less-than sign in a math comparison (e.g. "a ＜ b").
                 idx += 1
                 continue
-            if stack and stack[-1] == ch:
-                stack.pop()
+            stack.append(("set", _ENCLOSURE_OPEN_TO_CLOSERS[ch]))
+            idx += 1
+            continue
+
+        if ch in _REVERSED_PF_OPEN_TO_CLOSER:
+            if ch == "’" and idx > 0 and _is_apostrophe_letter(text[idx - 1]):
+                # Possessive/contraction apostrophe (e.g. "New York’s"), not an opening quote.
+                idx += 1
+                continue
+            closer = _REVERSED_PF_OPEN_TO_CLOSER[ch]
+            if has_closing_char(closer, idx):
+                stack.append(("set", frozenset({closer})))
+            idx += 1
+            continue
+
+        cat = unicodedata.category(ch)
+        if cat == "Ps":
+            stack.append(("cat", "Pe"))
+            idx += 1
+            continue
+        if cat == "Pi":
+            stack.append(("cat", "Pf"))
             idx += 1
             continue
         idx += 1
@@ -1981,26 +2081,58 @@ def _is_sov_reminder_allow_suffix(clause: str) -> bool:
     return any(cleaned.endswith(suffix) for suffix in PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES)
 
 
-_PAIRED_OUTER_BRACKETS = (
-    ("(", ")"),
-    ("[", "]"),
-    ("{", "}"),
-    ("（", "）"),
-    ("【", "】"),
-)
+def _is_bracket_opener(ch: str) -> bool:
+    """Return whether ``ch`` is an ASCII, fullwidth, CJK, or Unicode ``Ps`` opening bracket."""
+    return ch in _BRACKET_OPEN_TO_CLOSER or unicodedata.category(ch) == "Ps"
+
+
+def _is_matching_bracket_pair(opener: str, closer: str) -> bool:
+    """Return whether ``(opener, closer)`` form a matching outer bracket pair."""
+    if opener in _BRACKET_OPEN_TO_CLOSER:
+        return closer == _BRACKET_OPEN_TO_CLOSER[opener]
+    return unicodedata.category(opener) == "Ps" and unicodedata.category(closer) == "Pe"
 
 
 def _peel_one_outer_bracket_pair(text: str) -> str:
     """Strip one outermost matching bracket pair when it encloses the entire ``text``."""
-    for opener, closer in _PAIRED_OUTER_BRACKETS:
-        if text.startswith(opener) and text.endswith(closer) and len(text) > len(opener) + len(closer):
-            depths = _enclosure_depths(text)
-            if all(depths[idx] >= 1 for idx in range(1, len(text))):
-                return text[len(opener) : -len(closer)].strip(_PERMISSION_EDGE_PUNCT)
+    if len(text) < 3 or not _is_matching_bracket_pair(text[0], text[-1]):
+        return ""
+    depths = _enclosure_depths(text)
+    if depths[-1] == 0 and all(depths[idx] >= 1 for idx in range(1, len(text))):
+        return text[1:-1].strip(_PERMISSION_EDGE_PUNCT)
     return ""
 
 
-def _unwrap_bracket_and_prefix_layers(clause: str) -> list[str]:
+def _extract_leading_bracket_groups(text: str) -> tuple[list[str], str]:
+    """Extract consecutive independent matched bracket groups at the start of ``text`` and any remainder."""
+    groups: list[str] = []
+    pos = 0
+    length = len(text)
+    while pos < length:
+        while pos < length and text[pos] in _PERMISSION_EDGE_PUNCT:
+            pos += 1
+        if pos >= length or not _is_bracket_opener(text[pos]):
+            break
+        sub = text[pos:]
+        depths = _enclosure_depths(sub)
+        if len(depths) < 3 or depths[1] < 1:
+            break
+        close_k: int | None = None
+        for k in range(2, len(sub) + 1):
+            if depths[k] == 0:
+                close_k = k
+                break
+        if close_k is None or not _is_matching_bracket_pair(sub[0], sub[close_k - 1]):
+            break
+        inner = sub[1 : close_k - 1].strip(_PERMISSION_EDGE_PUNCT)
+        if inner:
+            groups.append(inner)
+        pos += close_k
+    remainder = text[pos:].strip(_PERMISSION_EDGE_PUNCT)
+    return groups, remainder
+
+
+def _unwrap_bracket_and_prefix_layers(clause: str, *, split_leading_groups: bool = False) -> list[str]:
     """Return ``clause`` and every successively unwrapped outer bracket or approval/bridge layer."""
     candidates: list[str] = []
     idx = 0
@@ -2017,6 +2149,13 @@ def _unwrap_bracket_and_prefix_layers(clause: str) -> list[str]:
         unwrapped = _peel_one_outer_bracket_pair(current)
         if unwrapped and len(unwrapped) < len(current):
             enqueue(unwrapped)
+        if split_leading_groups:
+            groups, remainder = _extract_leading_bracket_groups(current)
+            for group in groups:
+                if len(group) < len(current):
+                    enqueue(group)
+            if remainder and len(remainder) < len(current):
+                enqueue(remainder)
         stripped = _strip_non_additive_and_approval_prefixes(current)
         if stripped and len(stripped) < len(current):
             enqueue(stripped)
@@ -2046,8 +2185,48 @@ def _strip_stop_suffix_fillers(text: str) -> str:
     return current
 
 
-def _has_stop_or_cancel_clause(clause: str) -> bool:
-    """Return whether ``clause`` is a stop, cancel, pause, or abort directive."""
+def _split_stop_coordinated_clauses(text: str) -> list[str]:
+    """Split ``text`` on top-level unquoted coordinating conjunctions for stop-clause inspection."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_STOP_COORDINATORS
+
+    coordinators = tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_STOP_COORDINATORS.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
+    )
+    out: list[str] = []
+    cur = text.strip(_PERMISSION_EDGE_PUNCT)
+    while cur:
+        depths = _enclosure_depths(cur)
+        folded, starts, ends = _casefold_with_map(cur)
+        best: tuple[int, int] | None = None
+        for coord in coordinators:
+            for raw_s, raw_e in _find_word_bounded_spans(
+                cur, coord, folded_text=folded, starts=starts, ends=ends
+            ):
+                if raw_s == 0 or raw_e >= len(cur):
+                    continue
+                if depths[raw_s] != 0 or depths[raw_e] != 0:
+                    continue
+                if best is None or raw_s < best[0] or (raw_s == best[0] and raw_e > best[1]):
+                    best = (raw_s, raw_e)
+                break
+        if best is None:
+            out.append(cur)
+            break
+        left = cur[: best[0]].strip(_PERMISSION_EDGE_PUNCT)
+        right = cur[best[1] :].strip(_PERMISSION_EDGE_PUNCT)
+        if left:
+            out.append(left)
+        if not right or len(right) >= len(cur):
+            break
+        cur = right
+    return out
+
+
+def _has_single_stop_or_cancel_clause(clause: str) -> bool:
+    """Return whether a single coordinated ``clause`` is a stop, cancel, pause, or abort directive."""
     from config.prompts.prompts_nekopower_brain import (
         PERMISSION_STOP_OR_CANCEL_JA_OBJECT_MARKERS,
         PERMISSION_STOP_OR_CANCEL_PREFIXES,
@@ -2091,10 +2270,10 @@ def _has_stop_or_cancel_clause(clause: str) -> bool:
     unquoted = _strip_enclosed_text(body).strip(_PERMISSION_EDGE_PUNCT)
     if not unquoted:
         return False
-    if any(marker in unquoted for marker in PERMISSION_STOP_OR_CANCEL_JA_OBJECT_MARKERS):
-        return True
 
     stem = _strip_stop_suffix_fillers(unquoted)
+    if any(stem.endswith(marker) for marker in PERMISSION_STOP_OR_CANCEL_JA_OBJECT_MARKERS):
+        return True
     if any(stem.endswith(suffix) for suffix in PERMISSION_STOP_OR_CANCEL_SOV_SUFFIXES):
         return True
 
@@ -2103,6 +2282,16 @@ def _has_stop_or_cancel_clause(clause: str) -> bool:
             return True
 
     return False
+
+
+def _has_stop_or_cancel_clause(clause: str) -> bool:
+    """Return whether ``clause`` or any coordinated sub-clause inside it is a stop/cancel directive."""
+    if _has_single_stop_or_cancel_clause(clause):
+        return True
+    parts = _split_stop_coordinated_clauses(clause)
+    if len(parts) <= 1:
+        return False
+    return any(_has_single_stop_or_cancel_clause(part) for part in parts)
 
 
 def _has_conditional_prefix(clause: str) -> bool:
@@ -2145,13 +2334,13 @@ def _has_conditional_clause(clause: str) -> bool:
     """Return whether a non-bare-approval ``clause`` carries a conditional prefix or suffix."""
     if not _strip_permission_clauses_verbatim(clause, denied=False):
         return False
-    candidates = _unwrap_bracket_and_prefix_layers(clause)
+    candidates = _unwrap_bracket_and_prefix_layers(clause, split_leading_groups=True)
     return any(_has_conditional_prefix(item) or _has_conditional_suffix(item) for item in candidates)
 
 
 def _has_unbridged_left_modifier(clause: str) -> bool:
     """Return whether a single-clause unbridged left prefix modifies or gates the following clause."""
-    for item in _unwrap_bracket_and_prefix_layers(clause):
+    for item in _unwrap_bracket_and_prefix_layers(clause, split_leading_groups=True):
         if (
             _has_negation_or_limit_prefix(item)
             or _has_retraction_prefix(item)

@@ -1013,16 +1013,17 @@ PERMISSION_SOV_REMINDER_ALLOW_SUFFIXES = (
 # not be stripped off to execute the trailing clause unconditionally.
 PERMISSION_CONDITIONAL_PREFIXES = {
     'zh': (
-        "只有当", "只有在", "前提是", "如果", "要是", "假如", "假使", "倘若", "若是",
+        "只有等到", "只有等", "只有当", "只有在", "前提是", "如果", "要是", "假如", "假使", "倘若", "若是",
         "万一", "除非", "只要", "假设", "假定", "一旦", "一经", "每当", "等到", "直到", "免得", "以免",
     ),
     'zh-TW': (
-        "只有當", "只有在", "前提是", "如果", "要是", "假如", "假使", "倘若", "若是",
+        "只有等到", "只有等", "只有當", "只有在", "前提是", "如果", "要是", "假如", "假使", "倘若", "若是",
         "萬一", "除非", "只要", "假設", "假定", "一旦", "一經", "每當", "等到", "直到", "免得", "以免",
     ),
     'en': (
         "on condition that", "provided that", "providing that", "assuming that", "supposing that",
-        "as long as", "as soon as", "in case", "only if", "even if", "unless", "provided", "providing",
+        "as long as", "as soon as", "only after", "only when", "only once", "not until",
+        "in case", "only if", "even if", "unless", "provided", "providing",
         "assuming", "supposing", "whenever", "before", "after", "until", "till", "while",
         "when", "once", "if",
     ),
@@ -1035,19 +1036,23 @@ PERMISSION_CONDITIONAL_PREFIXES = {
         "설령", "아니면", "않으면", "다만", "단", "전에", "후에", "까지",
     ),
     'ru': (
-        "в случае если", "до того как", "после того как", "при условии", "только если",
+        "в случае если", "до того как", "после того как", "не раньше чем", "не ранее чем",
+        "при условии", "только после", "только когда", "только если", "лишь после", "лишь когда",
         "даже если", "прежде чем", "как только", "в случае", "пока не", "лишь бы", "предположим",
         "допустим", "покуда", "когда", "если", "пока", "раз",
     ),
     'es': (
         "siempre y cuando", "con tal de que", "en caso de que", "después de que", "tan pronto como",
-        "a no ser que", "antes de que", "a menos que", "siempre que", "en caso de", "incluso si",
-        "en cuanto", "salvo que", "hasta que", "solo si", "sólo si", "suponiendo que", "mientras",
-        "cuando", "si",
+        "a no ser que", "antes de que", "a menos que", "solo después", "solo despues", "sólo después",
+        "sólo despues", "solo cuando", "sólo cuando", "siempre que", "en caso de", "incluso si",
+        "en cuanto", "salvo que", "hasta que", "no hasta", "solo si", "sólo si", "suponiendo que",
+        "mientras", "cuando", "si",
     ),
     'pt': (
-        "a não ser que", "a nao ser que", "a menos que", "caso contrário", "contanto que",
-        "em caso de", "depois que", "antes que", "desde que", "assim que", "apenas se", "mesmo se",
+        "a não ser que", "a nao ser que", "a menos que", "caso contrário", "somente depois",
+        "somente quando", "apenas depois", "apenas quando", "contanto que", "em caso de",
+        "depois que", "antes que", "desde que", "assim que", "apenas se", "mesmo se",
+        "só depois", "so depois", "só quando", "so quando", "não antes", "nao antes",
         "logo que", "salvo se", "supondo que", "enquanto", "até que", "ate que", "só se", "so se",
         "quando", "caso", "se",
     ),
@@ -1060,10 +1065,12 @@ PERMISSION_CONDITIONAL_SUFFIXES = (
     # Chinese (Simplified & Traditional)
     "的话", "的話",
     # Japanese
-    "たらすぐに", "たらすぐ", "だらすぐに", "だらすぐ", "た途端に", "た途端", "だ途端に", "だ途端",
-    "なければ", "したら", "場合は", "のときは", "のとき", "次第",
+    "てからでないと", "てからでなければ", "た後でなければ", "たらすぐに", "たらすぐ", "だらすぐに", "だらすぐ",
+    "た途端に", "た途端", "だ途端に", "だ途端", "た後だけ", "た後のみ", "場合だけ", "場合のみ",
+    "ときだけ", "ときのみ", "なければ", "したら", "場合は", "のときは", "のとき", "次第",
     # Korean
-    "경우에는", "자마자", "는 즉시", "면 바로", "않으면", "하면",
+    "경우에만", "경우에는", "고 나서야", "다음에만", "후에만", "뒤에만", "자마자", "는 즉시",
+    "면 바로", "때만", "않으면", "하면",
 )
 
 # Stop / cancel / pause / abort directive starters across all 8 languages.
@@ -1101,15 +1108,17 @@ PERMISSION_STOP_OR_CANCEL_PREFIXES = {
     ),
 }
 
-# Japanese object-plus-stop markers (e.g. "アップロードを止めて", "バックアップをキャンセルして").
+# Japanese object-plus-stop clause-final phrases (matched only at clause end
+# after stripping polite suffixes so diagnostic queries like
+# "アップロードを停止した理由を調べて" never false-match).
 PERMISSION_STOP_OR_CANCEL_JA_OBJECT_MARKERS = (
-    "を一時停止", "をキャンセル", "を取り消", "を中止", "を停止", "を中断", "をやめ", "を止め",
+    "を一時停止", "をキャンセル", "を取り消し", "を中止", "を停止", "を中断",
 )
 
 # Trailing polite/modal suffixes stripped before checking SOV/object-fronted stop stems.
 PERMISSION_STOP_OR_CANCEL_SUFFIX_FILLERS = (
     # Japanese
-    "お願いします", "おねがいします", "ください", "くれ", "ね", "よ",
+    "お願いします", "おねがいします", "ください", "ほしい", "欲しい", "くれ", "ね", "よ",
     # Korean
     "주십시오", "주세요", "세요", "줘요", "줘", "요",
     # Chinese
@@ -1124,8 +1133,11 @@ PERMISSION_STOP_OR_CANCEL_SOV_SUFFIXES = (
     # Japanese
     "一時停止して", "キャンセルして", "取り消して", "中止して", "停止して", "中断して",
     "止めて", "やめて",
+    "一時停止します", "キャンセルします", "取り消します", "中止します", "停止します", "中断します",
+    "止めます", "やめます",
     "一時停止する", "キャンセルする", "取り消す", "中止する", "停止する", "中断する",
     "止める", "やめる",
+    "停止しろ", "中止しろ", "止めろ", "やめろ", "取り消せ",
     "キャンセル", "取り消し",
     # Korean
     "일시정지해", "일시정지하", "일시정지",
@@ -1144,6 +1156,22 @@ PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_PREFIXES = ("把", "将", "將")
 PERMISSION_STOP_OR_CANCEL_ZH_OBJECT_SUFFIXES = (
     "停掉", "停下", "叫停", "取消掉", "取消", "中止", "终止", "終止", "中断", "中斷", "暂停", "暫停", "关掉", "關掉", "停止",
 )
+
+# Coordinating conjunctions across all 8 languages used only inside
+# ``_has_stop_or_cancel_clause`` to inspect coordinated sub-clauses (e.g.
+# "check the weather and stop uploading files") without adding plain
+# coordinators like "and" to embedded bridge splitters (so phrases like
+# "clean tmp and cache" stay whole during grounding).
+PERMISSION_STOP_COORDINATORS = {
+    'zh': ("并且", "然后", "以及", "同时", "顺便", "顺带", "另外", "还有", "再", "并"),
+    'zh-TW': ("並且", "然後", "以及", "同時", "順便", "順帶", "另外", "還有", "再", "並"),
+    'en': ("and then", "and", "then", "or"),
+    'ja': ("それから", "そして", "あと"),
+    'ko': ("그다음에", "그다음", "다음에", "그리고"),
+    'ru': ("а потом", "а затем", "затем", "потом", "и"),
+    'es': ("y después", "y despues", "y luego", "después", "despues", "luego", "y", "e"),
+    'pt': ("e depois", "e então", "e entao", "depois", "então", "entao", "e"),
+}
 
 # Trailing sentence-final modal particles (CJK) that do not turn a pure
 # approval word into a substantive instruction (e.g. "可以呀", "好的呢").
