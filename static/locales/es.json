@@ -1548,6 +1548,7 @@
         "disableTtsHint": "Cuando esté habilitado, no se llamará a ningún servicio de texto a voz.",
         "screenshotSaveEnabled": "Guardar capturas localmente",
         "screenshotSaveHint": "Cuando está activado, las capturas se guardan en la carpeta Pictures; las de más de 7 días se limpian con la app abierta",
+        "screenshotSaveSettingFailed": "La configuración principal se guardó, pero no se pudo guardar la configuración de capturas",
         "keyBookTitle": "Libro de claves API",
         "keyBookDescription": "Administre todas sus clave API en un solo lugar. Al cambiar de servicio en el Proveedor de modelo de voz o en el Proveedor de modelo general, la clave se lee automáticamente desde aquí, y las claves que introduzca en esos dos campos también se guardan aquí automáticamente.",
         "keyBookKeyPlaceholder": "Ingrese la clave API",

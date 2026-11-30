@@ -3383,11 +3383,22 @@ async function loadCurrentApiKey() {
             }
 
             // 加载本地截图保存开关
+            const screenshotSaveCheckbox = document.getElementById('screenshotSaveEnabled');
+            if (screenshotSaveCheckbox && !screenshotSaveCheckbox.dataset.dirtyBound) {
+                screenshotSaveCheckbox.addEventListener('change', () => {
+                    screenshotSettingsDirty = true;
+                });
+                screenshotSaveCheckbox.dataset.dirtyBound = '1';
+            }
             try {
                 const screenshotSettingsResp = await fetch('/api/screenshot/settings', { cache: 'no-store' });
                 const screenshotSettings = await screenshotSettingsResp.json();
-                if (typeof screenshotSettings.enabled === 'boolean' && document.getElementById('screenshotSaveEnabled')) {
-                    document.getElementById('screenshotSaveEnabled').checked = screenshotSettings.enabled;
+                if (screenshotSettingsResp.ok
+                    && screenshotSettings
+                    && typeof screenshotSettings.enabled === 'boolean'
+                    && screenshotSaveCheckbox) {
+                    screenshotSaveCheckbox.checked = screenshotSettings.enabled;
+                    screenshotSettingsLoaded = true;
                 }
             } catch (screenshotSettingsError) {
                 console.warn('load screenshot settings failed:', screenshotSettingsError);
@@ -3408,6 +3419,11 @@ async function loadCurrentApiKey() {
 
 // 全局变量存储待保存的API Key
 let pendingApiKey = null;
+
+// 截图保存开关：只有读取成功或用户主动改过，保存时才提交，
+// 避免读取失败时把模板默认值 false 写回服务器。
+let screenshotSettingsLoaded = false;
+let screenshotSettingsDirty = false;
 
 // ==================== GPT-SoVITS v3 配置相关函数 ====================
 
@@ -4279,18 +4295,7 @@ async function save_button_down(e) {
         payload.disableTts = disableTtsEl.checked;
     }
 
-    const screenshotSaveEl = document.getElementById('screenshotSaveEnabled');
-    if (screenshotSaveEl) {
-        try {
-            await fetch('/api/screenshot/settings', {
-                method: 'POST',
-                headers: { 'Content-Type': 'application/json' },
-                body: JSON.stringify({ enabled: screenshotSaveEl.checked })
-            });
-        } catch (screenshotSaveError) {
-            console.warn('save screenshot settings failed:', screenshotSaveError);
-        }
-    }
+    // 截图保存开关在核心设置确认保存成功后再提交（见 saveApiKey）。
 
     // 检查是否已有API Key，如果有则显示警告
     const currentApiKeyDiv = document.getElementById('current-api-key');
@@ -4466,6 +4471,33 @@ function refreshAutoResolvedModelUrlsForSave(params) {
 }
 
 
+async function saveScreenshotSettingsAfterConfirmation() {
+    const checkbox = document.getElementById('screenshotSaveEnabled');
+    if (!checkbox) return true;
+    // The server value is unknown and the user never touched the switch:
+    // leave it untouched instead of writing the template's default.
+    if (!screenshotSettingsLoaded && !screenshotSettingsDirty) return true;
+    try {
+        const response = await fetch('/api/screenshot/settings', {
+            method: 'POST',
+            headers: { 'Content-Type': 'application/json' },
+            body: JSON.stringify({ enabled: checkbox.checked })
+        });
+        const result = await response.json().catch(() => null);
+        if (!response.ok || !result || result.success !== true) {
+            showStatus(window.t ? window.t('api.screenshotSaveSettingFailed') : '核心设置已保存，但截图设置保存失败', 'error');
+            return false;
+        }
+        screenshotSettingsLoaded = true;
+        screenshotSettingsDirty = false;
+        return true;
+    } catch (error) {
+        console.warn('save screenshot settings failed:', error);
+        showStatus(window.t ? window.t('api.screenshotSaveSettingFailed') : '核心设置已保存，但截图设置保存失败', 'error');
+        return false;
+    }
+}
+
 async function saveApiKey(params) {
     if (_apiSaveInProgress) return;
     const { apiKey, coreApi, assistApi, enableCustomApi } = params;
@@ -4540,6 +4572,9 @@ async function saveApiKey(params) {
                     statusMessage = window.t ? window.t('api.saveSuccessReload') : 'API Key保存成功！配置已重新加载，新配置将在下次对话时生效。';
                 }
                 showStatus(statusMessage, 'success');
+                // Only reached after the user confirmed the save, so the
+                // screenshot switch cannot take effect before confirmation.
+                await saveScreenshotSettingsAfterConfirmation();
                 // The subscriptions panel marks which features a subscription took; a
                 // feature's own setting saved just now may win over it.
                 if (typeof window.dispatchEvent === 'function' && typeof CustomEvent === 'function') {

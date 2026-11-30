@@ -1548,6 +1548,7 @@
         "disableTtsHint": "有効にすると音声合成サービスを呼び出しません",
         "screenshotSaveEnabled": "スクリーンショットをローカルに保存",
         "screenshotSaveHint": "有効にすると、スクリーンショットは Pictures フォルダーに保存され、7日経過したものはアプリ実行中に削除されます",
+        "screenshotSaveSettingFailed": "コア設定は保存されましたが、スクリーンショット設定の保存に失敗しました",
         "keyBookTitle": "API管理簿",
         "keyBookDescription": "すべての APIキーをここで一元管理します。音声モデルのプロバイダーや汎用モデルのプロバイダーを切り替えると、ここからキーが自動で読み込まれます。また、この2か所で入力したキーもここに自動で保存されます。",
         "keyBookKeyPlaceholder": "APIキーを入力",

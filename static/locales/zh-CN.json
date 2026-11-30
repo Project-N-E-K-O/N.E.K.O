@@ -1548,6 +1548,7 @@
         "disableTtsHint": "开启后不会调用任何语音合成服务",
         "screenshotSaveEnabled": "保存截图到本地",
         "screenshotSaveHint": "开启后，截图会保存到 Pictures 目录；7 天前的截图会在应用运行时清理",
+        "screenshotSaveSettingFailed": "核心设置已保存，但截图设置保存失败",
         "keyBookTitle": "API 管理簿",
         "keyBookDescription": "统一管理所有 API Key。语音模型供应商和通用模型供应商切换服务商时，会自动从这里读取 Key；在这两处输入的 Key 也会自动写回这里。",
         "keyBookKeyPlaceholder": "请输入API Key",
