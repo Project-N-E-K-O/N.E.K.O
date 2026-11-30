@@ -1,0 +1,12 @@
+{
+ "model_key": "小侦探",
+ "model_fingerprint": {
+  "params": 113,
+  "cdi3": "小侦探.cdi3.json",
+  "cdi3_sha": "406a0398f79f"
+ },
+ "bindings": {},
+ "unsupported": [],
+ "generated_by": "match_bindings.py",
+ "reviewed": false
+}

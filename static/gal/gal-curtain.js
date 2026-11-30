@@ -45,6 +45,14 @@
       '#neko-gal-curtain .ngc-cut{position:absolute;right:4vw;top:8vh;width:34vw;height:22vw;border-radius:12px;background:center/cover no-repeat #111;',
       'box-shadow:0 18px 50px rgba(0,0,0,.45);border:2px solid rgba(255,255,255,.75);opacity:0;transform:translateY(-8px) scale(.98);transition:all .5s ease;}',
       '#neko-gal-curtain .ngc-cut.show{opacity:1;transform:none;}',
+      // 右上角 ✕：结束这一场（幕布上唯一能点的地方；外壳认 .neko-dialog 类的浮层为可点区域）
+      '#neko-gal-curtain-x{position:fixed;right:22px;top:22px;z-index:2147483000;width:40px;height:40px;border-radius:50%;display:none;',
+      'align-items:center;justify-content:center;font:600 18px/1 system-ui,sans-serif;color:#fff;cursor:pointer;pointer-events:auto;',
+      'background:rgba(18,18,22,.55);backdrop-filter:blur(6px);border:1px solid rgba(255,255,255,.22);user-select:none;}',
+      'body.neko-gal-curtain-on #neko-gal-curtain-x{display:flex;}',
+      // 演出期间：她旁边的浮动按钮、锁、返回按钮都收起来，点不到（她本人照样能拖、能点）
+      'body.neko-gal-curtain-on [id$="-floating-buttons"],body.neko-gal-curtain-on [id$="-lock-icon"],',
+      'body.neko-gal-curtain-on [id$="-return-button-container"]{display:none!important;visibility:hidden!important;pointer-events:none!important;}',
       // 整幅插图时她退到幕后（插图本身画的就是她），特写时她留着
       'body.neko-gal-cg-full #live2d-container{opacity:0!important;transition:opacity .5s ease;}'
     ].join('');
@@ -55,8 +63,16 @@
     bgA = div('ngc-bg'); bgB = div('ngc-bg'); cgEl = div('ngc-cg'); cutEl = div('ngc-cut');
     root.appendChild(bgA); root.appendChild(bgB); root.appendChild(cgEl); root.appendChild(cutEl);
     document.body.appendChild(root);
+    var x = document.createElement('div');
+    x.id = 'neko-gal-curtain-x'; x.className = 'neko-dialog'; x.textContent = '✕'; x.title = '结束演出';
+    x.addEventListener('click', function (e) { e.stopPropagation(); requestEnd(); });
+    document.body.appendChild(x);
   }
   function div(cls) { var d = document.createElement('div'); d.className = cls; return d; }
+  // 走位 / 表情 / 动作交给 gal-stage.js（原小剧场那一套）
+  function stageEv(kind, detail) { try { global.dispatchEvent(new CustomEvent('neko:gal-stage', { detail: Object.assign({ kind: kind }, detail || {}) })); } catch (e) { } }
+  // 桌面版：对话框是另一个窗口，压在幕布下面会被盖住——开演时把它提到最前
+  function chatToFront() { try { var c = global.nekoChatWindow; if (c && c.bringToFront) { c.show && c.show(); c.bringToFront(); } } catch (e) { } }
 
   function preload(url) {
     return new Promise(function (res) { var i = new Image(); i.onload = function () { res(true); }; i.onerror = function () { res(false); }; i.src = url; });
@@ -74,7 +90,9 @@
   function setBgm(url) {
     if (!url || url === S.bgm) return;
     S.bgm = url;
-    if (!audio) { audio = new Audio(); audio.loop = true; audio.volume = 0; }
+    // 全页只有一个配乐播放器（脚本重载时旧的那个也接着用，不会两首一起响）
+    if (!audio) audio = global.__nekoGalCurtainAudio || null;
+    if (!audio) { audio = new Audio(); audio.loop = true; audio.volume = 0; global.__nekoGalCurtainAudio = audio; }
     var target = 0.32;
     fade(audio, 0, 600, function () {
       audio.src = url;
@@ -97,10 +115,12 @@
       cgEl.style.backgroundImage = 'url("' + url + '")';
       cgEl.className = 'ngc-cg show' + (kind === 'memory' ? ' memory' : '');
       document.body.classList.add('neko-gal-cg-full');
+      stageEv('cg', { full: true });
     }
   }
   function hideCg() {
     cgEl.classList.remove('show'); cutEl.classList.remove('show');
+    if (document.body.classList.contains('neko-gal-cg-full')) stageEv('cg', { full: false });
     document.body.classList.remove('neko-gal-cg-full');
     S.cg = null; S.cgLeft = 0;
   }
@@ -205,6 +225,7 @@
     if (!sc.setting && String(text || '').trim()) desc = '场景：' + String(text).trim().slice(0, 120) + (desc ? '；' + desc : '');
     if (!desc || desc === S.sceneKey) return;
     S.sceneKey = desc;
+    stageEv('scene', { scene: sc });
     loadLibrary().then(function () {
       var b = pick(lib.bg, desc, true);
       if (b) setBg(b.url);
@@ -261,6 +282,19 @@
       }).catch(function () { if (S.cg && S.cg.pending) hideCg(); });
   }
 
+  // ✕：请剧场正式结束这一场（和对话框里的「结束演绎」同一条路）；剧场跑在别的窗口时经频道转过去
+  var endChan = null;
+  try { endChan = new BroadcastChannel('neko-gal-curtain-end'); endChan.onmessage = function () { localEnd(); }; } catch (e) { endChan = null; }
+  function localEnd() {
+    var rt = global.nekoTheaterRuntime;
+    if (rt && rt.isActive && rt.isActive() && rt.requestEnd) { try { rt.requestEnd(); } catch (e) { } return true; }
+    return false;
+  }
+  function requestEnd() {
+    if (!localEnd() && endChan) { try { endChan.postMessage({ t: 'end' }); } catch (e) { } }
+    chatToFront();
+  }
+
   // ---------------------------------------------------------------- 接主程序剧场
   function start() {
     if (S.active || !enabled()) return;
@@ -268,6 +302,7 @@
     S.active = true; S.cgCount = 0; S.cgShown = {}; S.lines = []; S.sceneKey = ''; S.bg = ''; S.bgm = '';
     root.classList.add('on');
     document.body.classList.add('neko-gal-curtain-on');
+    stageEv('begin');
     loadSources();
     log('start', S.storyId);
   }
@@ -278,6 +313,7 @@
     if (root) root.classList.remove('on');
     document.body.classList.remove('neko-gal-curtain-on');
     if (audio) fade(audio, 0, 900, function () { try { audio.pause(); } catch (e) { } });
+    stageEv('end');
     log('stop', reason || '');
   }
 
@@ -296,7 +332,12 @@
   var HOST = !!document.getElementById('live2d-container');
 
   function handle(d) {
-    if (!HOST) { if (d.kind === 'snapshot' || d.kind === 'performance') S.active = enabled(); else if (d.kind === 'end') S.active = false; return; }
+    if (!HOST) {
+      // 对话框窗口：开演时把自己提到幕布前面
+      if (d.kind === 'snapshot' || d.kind === 'performance') { if (!S.active && enabled()) chatToFront(); S.active = enabled(); }
+      else if (d.kind === 'end') S.active = false;
+      return;
+    }
     try {
       if (d.kind === 'snapshot') {
         S.storyId = d.storyId || S.storyId;
@@ -313,6 +354,7 @@
         if (!S.active) return;
         S.lines.push({ type: d.type, text: d.text });
         if (S.lines.length > 40) S.lines.shift();
+        stageEv('line', { type: d.type, text: d.text });
         maybeCg({ type: d.type, text: d.text });
       } else if (d.kind === 'end') {
         stop(d.reason);
