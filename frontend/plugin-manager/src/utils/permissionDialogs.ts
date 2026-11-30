@@ -1,7 +1,9 @@
 /**
  * View model of the three permission dialogs: before the first start (①),
  * an optional permission used before it was decided (②), and more
- * permissions after an update (③).
+ * permissions after an update (③). A plugin that declares nothing is asked
+ * before a start about the high-risk items the scan found (``inferred``, a
+ * variant of ①).
  *
  * Pure functions over the panel and the pending list, so every state is
  * unit tested without the component.
@@ -19,6 +21,7 @@ import { LISTED_TIERS } from '@/utils/permissionTab'
 export type DialogRequest =
   | { kind: 'first'; items: string[] }
   | { kind: 'upgrade'; items: string[] }
+  | { kind: 'inferred'; items: string[] }
   | { kind: 'firstUse'; permission: string }
 
 /** An item the first-start dialog asks about: required, a system one, or found but not declared. */
@@ -41,31 +44,45 @@ export function dialogFor(
   pending: PendingPermissions | null,
 ): DialogRequest | null {
   if (!pending) return null
-  const start = startRequest(pending, panel.plugin_id)
+  const start = declaredRequest(pending, panel.plugin_id)
   if (start) return start
   const used = firstUsePermission(panel, pending)
   return used ? { kind: 'firstUse', permission: used } : null
 }
 
+/** The pending entry of a plugin in one list; entries of another shape are skipped. */
+function listed(entries: unknown, pluginId: string): PendingPluginItems | undefined {
+  return (Array.isArray(entries) ? entries : []).find(
+    (entry): entry is PendingPluginItems =>
+      Boolean(entry)
+      && entry.plugin_id === pluginId
+      && Array.isArray(entry.items)
+      && entry.items.length > 0
+      && entry.items.every((item: unknown) => typeof item === 'string'),
+  )
+}
+
 /**
- * The dialog shown before a start, and the first choice of "Decide item by
- * item": ① while the plugin was never decided, ③ when an update asks for
- * more. Entries of another shape are skipped.
+ * The first choice of "Decide item by item": ① while the plugin was never
+ * decided, ③ when an update asks for more.
+ */
+function declaredRequest(pending: PendingPermissions, pluginId: string): DialogRequest | null {
+  const first = listed(pending.to_confirm, pluginId)
+  if (first) return { kind: 'first', items: [...first.items] }
+  const upgrade = listed(pending.upgraded, pluginId)
+  return upgrade ? { kind: 'upgrade', items: [...upgrade.items] } : null
+}
+
+/**
+ * The dialog shown before a manual start: ① or ③ as for "Decide item by
+ * item", else, for a plugin that declares nothing, the high-risk items the
+ * scan found (the server picks them by tier).
  */
 export function startRequest(pending: PendingPermissions, pluginId: string): DialogRequest | null {
-  const listed = (entries: unknown) =>
-    (Array.isArray(entries) ? entries : []).find(
-      (entry): entry is PendingPluginItems =>
-        Boolean(entry)
-        && entry.plugin_id === pluginId
-        && Array.isArray(entry.items)
-        && entry.items.length > 0
-        && entry.items.every((item: unknown) => typeof item === 'string'),
-    )
-  const first = listed(pending.to_confirm)
-  if (first) return { kind: 'first', items: [...first.items] }
-  const upgrade = listed(pending.upgraded)
-  return upgrade ? { kind: 'upgrade', items: [...upgrade.items] } : null
+  const declared = declaredRequest(pending, pluginId)
+  if (declared) return declared
+  const inferred = listed(pending.inferred_high, pluginId)
+  return inferred ? { kind: 'inferred', items: [...inferred.items] } : null
 }
 
 /** The first undecided permission, in the panel's order, used while not decided. */
@@ -86,8 +103,8 @@ export interface DialogSection {
 /**
  * The rows of dialog ① or ③ by tier, most dangerous first. ① lists every
  * item it asks about (decided ones too, so a reopened dialog shows the
- * answers); ③ lists only the items the update added. Items the pending
- * list names but the panel no longer has are left out.
+ * answers); ③ and the inferred one list only the items named. Items the
+ * pending list names but the panel no longer has are left out.
  */
 export function dialogSections(panel: PermissionPanel, request: DialogRequest): DialogSection[] {
   if (request.kind === 'firstUse') return []

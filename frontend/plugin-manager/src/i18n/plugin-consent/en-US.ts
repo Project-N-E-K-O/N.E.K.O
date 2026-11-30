@@ -162,6 +162,9 @@ const messages = {
       later: "When it uses these, they will wait for you under “Needs you”: {names}",
       notStart: "Don't start",
     },
+    inferred: {
+      intro: "This plugin has no usable permission declaration. The scan suggests it uses the high-risk permissions below. Please decide each one. You can change them any time on the Permissions tab.",
+    },
     upgrade: {
       title: "“{name}” has permissions not decided yet",
       intro: "The permissions below are not decided yet. Please decide each one.",

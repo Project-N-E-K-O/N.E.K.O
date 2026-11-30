@@ -17,6 +17,7 @@ from tests.unit.test_model_workshop_install import (
     journal,
 )
 from tests.unit.test_model_workshop_formats import live2d_files, make_native_bundle
+from utils.file_utils import atomic_write_bytes
 
 
 @pytest.fixture
@@ -157,7 +158,9 @@ def test_main_maintenance_does_not_retry_unchanged_recovery_conflicts(owned, tmp
         runtime.maintain(owned.config)
     assert len(calls) == 1
     log = owned.installer.journal_path(failed["task_id"])
-    log.write_bytes(log.read_bytes())  # A new metadata version permits another explicit attempt.
+    # Match paths.write_json(): atomic replacement advances the journal's file identity
+    # even within one coarse Windows mtime tick.
+    atomic_write_bytes(log, log.read_bytes())  # A new metadata version permits another explicit attempt.
     runtime.maintain(owned.config)
     assert len(calls) == 2
 

@@ -60,6 +60,16 @@ from plugin.server.routes.runs import router as runs_router
 
 
 
+def pytest_configure(config: pytest.Config) -> None:
+    # Real-data write guard (tests/real_data_write_guard.py): a test that tries to write
+    # into this machine's real N.E.K.O directories fails with the path and the stack.
+    # Registered as a plugin object: the pytest_runtest_* names in this conftest are taken
+    # by the guards imported above, and a second hook of the same name would replace them.
+    from tests import real_data_write_guard
+
+    real_data_write_guard.register(config)
+
+
 def pytest_addoption(parser: pytest.Parser) -> None:
     parser.addoption(
         "--run-plugin-e2e",
