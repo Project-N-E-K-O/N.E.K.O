@@ -421,47 +421,34 @@ class MessagePlaneRpcClient:
             state.send_lock = send_lock
         waiter: asyncio.Future[Optional[Dict[str, Any]]] = loop.create_future()
         cancelled = False
-        lock_acquired = False
         try:
-            remaining = deadline - loop.time()
-            if remaining <= 0:
+            if deadline - loop.time() <= 0:
                 return None
-            await asyncio.wait_for(send_lock.acquire(), timeout=remaining)
-            lock_acquired = True
-            try:
-                remaining = deadline - loop.time()
-                if remaining <= 0:
+            async with asyncio.timeout_at(deadline):
+                async with send_lock:
+                    if deadline - loop.time() <= 0:
+                        return None
+                    # Register waiter only once ready to send so recv loop never polls for unsent requests.
+                    state.pending[req_id] = waiter
+                    try:
+                        await sock.send(raw, flags=0, copy=False, track=False)
+                    except BaseException:
+                        state.pending.pop(req_id, None)
+                        raise
+                    self._ensure_async_recv_task(state, sock, loop)
+                if deadline - loop.time() <= 0:
                     return None
-                # Register waiter only once ready to send so recv loop never polls for unsent requests.
-                state.pending[req_id] = waiter
-                await asyncio.wait_for(
-                    sock.send(raw, flags=0, copy=False, track=False),
-                    timeout=remaining,
-                )
-                self._ensure_async_recv_task(state, sock, loop)
-            finally:
-                if lock_acquired:
-                    send_lock.release()
-                    lock_acquired = False
-            remaining = deadline - loop.time()
-            if remaining <= 0:
-                return None
-            return await asyncio.wait_for(waiter, timeout=remaining)
+                return await waiter
         except asyncio.CancelledError:
             cancelled = True
             raise
-        except (asyncio.TimeoutError, Exception):
+        except (TimeoutError, Exception):
             return None
         finally:
-            if lock_acquired:
-                send_lock.release()
             state.pending.pop(req_id, None)
             task = self._cancel_async_recv_task_if_idle(state)
             if not cancelled and task is not None:
-                try:
-                    await task
-                except (asyncio.CancelledError, Exception):
-                    pass
+                await asyncio.gather(task, return_exceptions=True)
     
     def request_sync(self, *, op: str, args: Dict[str, Any], timeout: float) -> Optional[Dict[str, Any]]:
         """Synchronous RPC request (original request method)."""
@@ -588,44 +575,36 @@ class MessagePlaneRpcClient:
             futures[idx] = (req_id, fut)
 
         cancelled = False
-        lock_acquired = False
         sent_waiters: List[asyncio.Future[Optional[Dict[str, Any]]]] = []
         try:
-            remaining = deadline - loop.time()
-            if remaining > 0:
+            if deadline - loop.time() > 0:
                 try:
-                    await asyncio.wait_for(send_lock.acquire(), timeout=remaining)
-                    lock_acquired = True
-                except asyncio.TimeoutError:
-                    lock_acquired = False
-            if lock_acquired:
-                try:
-                    for idx, req_id, raw in prepared:
-                        remaining = deadline - loop.time()
-                        if remaining <= 0:
-                            break
-                        state.pending[req_id] = futures[idx][1]
-                        try:
-                            await asyncio.wait_for(
-                                sock.send(raw, flags=0, copy=False, track=False),
-                                timeout=remaining,
-                            )
-                            self._ensure_async_recv_task(state, sock, loop)
-                            sent_waiters.append(futures[idx][1])
-                        except asyncio.TimeoutError:
-                            state.pending.pop(req_id, None)
-                            break
-                        except Exception:
-                            state.pending.pop(req_id, None)
-                finally:
-                    if lock_acquired:
-                        send_lock.release()
-                        lock_acquired = False
+                    async with asyncio.timeout_at(deadline):
+                        async with send_lock:
+                            for idx, req_id, raw in prepared:
+                                if deadline - loop.time() <= 0:
+                                    break
+                                state.pending[req_id] = futures[idx][1]
+                                try:
+                                    await sock.send(raw, flags=0, copy=False, track=False)
+                                except asyncio.CancelledError:
+                                    state.pending.pop(req_id, None)
+                                    raise
+                                except Exception:
+                                    state.pending.pop(req_id, None)
+                                    continue
+                                self._ensure_async_recv_task(state, sock, loop)
+                                sent_waiters.append(futures[idx][1])
+                except TimeoutError:
+                    pass
 
             if sent_waiters:
-                remaining = deadline - loop.time()
-                if remaining > 0:
-                    await asyncio.wait(sent_waiters, timeout=remaining)
+                if deadline - loop.time() > 0:
+                    try:
+                        async with asyncio.timeout_at(deadline):
+                            await asyncio.wait(sent_waiters)
+                    except TimeoutError:
+                        pass
                 else:
                     # Yield once so already-arrived responses queued by recv loop settle before reading.
                     await asyncio.sleep(0)
@@ -641,16 +620,11 @@ class MessagePlaneRpcClient:
         except Exception:
             return responses
         finally:
-            if lock_acquired:
-                send_lock.release()
             for _req_id, _fut in futures.values():
                 state.pending.pop(_req_id, None)
             task = self._cancel_async_recv_task_if_idle(state)
             if not cancelled and task is not None:
-                try:
-                    await task
-                except (asyncio.CancelledError, Exception):
-                    pass
+                await asyncio.gather(task, return_exceptions=True)
 
 
 def format_rpc_error(err: Any) -> str:

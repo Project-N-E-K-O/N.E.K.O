@@ -104,7 +104,7 @@ class MessagePlanePubServer:
                 try:
                     self._queue.get_nowait()
                 except queue.Empty:
-                    return
+                    continue
 
     def publish(self, topic: str, event: Dict[str, Any]) -> None:
         """Enqueue an encoded topic/payload pair for the dedicated PUB thread."""
@@ -130,7 +130,7 @@ class MessagePlanePubServer:
                         self._queue.get_nowait()
                         dropped = True
                     except queue.Empty:
-                        break
+                        continue
             if dropped:
                 logger.warning("pub server queue full; dropped oldest queued event")
 

@@ -1443,3 +1443,43 @@ def test_downlink_encode_accepts_trigger_tuples_while_uplink_rejects_them() -> N
         zmq_transport.pack_rpc_payload({"position": (10, 20)})
     with pytest.raises(TypeError, match="MessagePack-serializable"):
         zmq_transport._encode_uplink("host-token", zmq_transport.CH_STS, {"position": (10, 20)})
+
+
+@pytest.mark.plugin_unit
+def test_child_transport_close_closes_uplink_sockets_even_when_locks_are_missing() -> None:
+    events: list[str] = []
+
+    class _FakeSock:
+        def __init__(self, name: str) -> None:
+            self._name = name
+            self.closed = False
+
+        def close(self, linger: int = 0) -> None:
+            del linger
+            self.closed = True
+            events.append(f"{self._name}.close")
+
+    class _FakeCtx:
+        def __init__(self) -> None:
+            self.termed = False
+
+        def term(self) -> None:
+            self.termed = True
+            events.append("sync_ctx.term")
+
+    transport = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    ul_sock = _FakeSock("ul_sock")
+    msg_sock = _FakeSock("msg_sock")
+    sync_ctx = _FakeCtx()
+    transport._ul_sock = ul_sock
+    transport._msg_sock = msg_sock
+    transport._sync_ctx = sync_ctx
+    transport._closed = False
+
+    transport.close()
+
+    assert ul_sock.closed is True
+    assert msg_sock.closed is True
+    assert sync_ctx.termed is True
+    assert events.index("ul_sock.close") < events.index("sync_ctx.term")
+    assert events.index("msg_sock.close") < events.index("sync_ctx.term")

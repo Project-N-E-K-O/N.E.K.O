@@ -516,47 +516,34 @@ class MessagePlaneRpcClient:
             state.send_lock = send_lock
         waiter: asyncio.Future[JsonObject | None] = loop.create_future()
         cancelled = False
-        lock_acquired = False
         try:
-            remaining = effective_deadline - loop.time()
-            if remaining <= 0:
+            if effective_deadline - loop.time() <= 0:
                 return None
-            await asyncio.wait_for(send_lock.acquire(), timeout=remaining)
-            lock_acquired = True
-            try:
-                remaining = effective_deadline - loop.time()
-                if remaining <= 0:
+            async with asyncio.timeout_at(effective_deadline):
+                async with send_lock:
+                    if effective_deadline - loop.time() <= 0:
+                        return None
+                    # Register waiter only once ready to send so recv loop never polls for unsent requests.
+                    state.pending[req_id] = waiter
+                    try:
+                        await sock.send(raw, flags=0, copy=False, track=False)
+                    except BaseException:
+                        state.pending.pop(req_id, None)
+                        raise
+                    self._ensure_async_recv_task(state, sock, loop)
+                if effective_deadline - loop.time() <= 0:
                     return None
-                # Register waiter only once ready to send so recv loop never polls for unsent requests.
-                state.pending[req_id] = waiter
-                await asyncio.wait_for(
-                    sock.send(raw, flags=0, copy=False, track=False),
-                    timeout=remaining,
-                )
-                self._ensure_async_recv_task(state, sock, loop)
-            finally:
-                if lock_acquired:
-                    send_lock.release()
-                    lock_acquired = False
-            remaining = effective_deadline - loop.time()
-            if remaining <= 0:
-                return None
-            return await asyncio.wait_for(waiter, timeout=remaining)
+                return await waiter
         except asyncio.CancelledError:
             cancelled = True
             raise
-        except (asyncio.TimeoutError, Exception):
+        except (TimeoutError, Exception):
             return None
         finally:
-            if lock_acquired:
-                send_lock.release()
             state.pending.pop(req_id, None)
             task = self._cancel_async_recv_task_if_idle(state)
             if not cancelled and task is not None:
-                try:
-                    await task
-                except (asyncio.CancelledError, Exception):
-                    pass
+                await asyncio.gather(task, return_exceptions=True)
 
     async def request(self, *, op: str, args: JsonObject, timeout: float) -> JsonObject | None:
         return await self._request_until(op=op, args=args, timeout=timeout, deadline=None)
@@ -566,7 +553,10 @@ class MessagePlaneRpcClient:
             return []
         loop = asyncio.get_running_loop()
         shared_deadline = loop.time() + max(0.0, float(timeout))
-        use_direct = type(self).request is MessagePlaneRpcClient.request
+        use_direct = (
+            "request" not in getattr(self, "__dict__", {})
+            and type(self).request is MessagePlaneRpcClient.request
+        )
         tasks = []
         for item in requests:
             op = str(item.get("op", ""))

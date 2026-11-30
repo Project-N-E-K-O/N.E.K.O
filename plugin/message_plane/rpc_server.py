@@ -215,9 +215,11 @@ class MessagePlaneRpcServer:
             "index": idx if isinstance(idx, dict) else {},
         }
 
-    def _handle(self, req: Dict[str, Any]) -> Dict[str, Any]:
+    def _admit_request(
+        self, req: Dict[str, Any]
+    ) -> Tuple[Optional[Tuple[str, str, Dict[str, Any], str]], Optional[Dict[str, Any]]]:
         if not isinstance(req, dict):
-            return err_response("", "invalid rpc envelope")
+            return None, err_response("", "invalid rpc envelope")
         req_id = str(req.get("req_id") or "")
         req_clean = dict(req)
         auth_token = req_clean.pop("_auth", None)
@@ -226,11 +228,11 @@ class MessagePlaneRpcServer:
             secret=getattr(self, "_auth_secret", ""),
         )
         if not verified_plugin:
-            return err_response(req_id, "unauthorized", code="UNAUTHORIZED")
+            return None, err_response(req_id, "unauthorized", code="UNAUTHORIZED")
 
         env, err = validate_rpc_envelope(req_clean, mode=MESSAGE_PLANE_VALIDATE_MODE)
         if err is not None:
-            return err_response(req_id, err)
+            return None, err_response(req_id, err)
 
         if env is not None:
             op = env.op
@@ -240,7 +242,7 @@ class MessagePlaneRpcServer:
             op = str(req_clean.get("op") or "")
             v = req_clean.get("v")
             if v not in (None, PROTOCOL_VERSION):
-                return err_response(req_id, f"unsupported protocol version: {v!r}")
+                return None, err_response(req_id, f"unsupported protocol version: {v!r}")
 
             args = req_clean.get("args")
             if not isinstance(args, dict):
@@ -250,15 +252,31 @@ class MessagePlaneRpcServer:
         if claimed_from is not None and (
             not isinstance(claimed_from, str) or claimed_from != verified_plugin
         ):
-            return err_response(req_id, "from_plugin mismatch", code="UNAUTHORIZED")
+            return None, err_response(req_id, "from_plugin mismatch", code="UNAUTHORIZED")
 
         if not self._check_rate_limit(verified_plugin):
-            return err_response(
+            return None, err_response(
                 req_id,
                 "rate limit exceeded",
                 code="RATE_LIMITED",
                 details={"plugin_id": verified_plugin},
             )
+
+        return (req_id, op, args, verified_plugin), None
+
+    def _handle(
+        self,
+        req: Dict[str, Any],
+        *,
+        _admitted: Optional[Tuple[str, str, Dict[str, Any], str]] = None,
+    ) -> Dict[str, Any]:
+        if _admitted is None:
+            admitted, err_resp = self._admit_request(req)
+            if err_resp is not None or admitted is None:
+                return err_resp if err_resp is not None else err_response("", "invalid rpc envelope")
+            req_id, op, args, _verified_plugin = admitted
+        else:
+            req_id, op, args, _verified_plugin = _admitted
 
         validate_mode = str(MESSAGE_PLANE_VALIDATE_MODE or "off")
 
@@ -475,11 +493,16 @@ class MessagePlaneRpcServer:
         in_flight: set[concurrent.futures.Future[Any]] = set()
         logger.info("rpc server bound: {}", self.endpoint)
 
-        def _dispatch(envelope: list[bytes], req: Dict[str, Any], enc: str) -> None:
+        def _dispatch(
+            envelope: list[bytes],
+            req: Dict[str, Any],
+            admitted: Tuple[str, str, Dict[str, Any], str],
+            enc: str,
+        ) -> None:
             try:
-                resp = self._handle(req)
+                resp = self._handle(req, _admitted=admitted)
             except Exception:
-                req_id = str(req.get("req_id") or "") if isinstance(req, dict) else ""
+                req_id = admitted[0]
                 logger.exception("rpc handler error for req_id={}", req_id)
                 resp = err_response(req_id, "internal error")
             self._resp_queue.put((envelope, resp, enc))
@@ -506,11 +529,28 @@ class MessagePlaneRpcServer:
                     envelope, req, enc = recvd
                     if not self._running:
                         break
-                    if isinstance(req, dict) and req.get("op") in ("ping", "health"):
+                    # Authenticate and enforce per-plugin rate limits before allocating shared worker capacity.
+                    try:
+                        admitted, err_resp = self._admit_request(req)
+                    except Exception:
+                        req_id = str(req.get("req_id") or "") if isinstance(req, dict) else ""
+                        logger.exception("rpc handler error for req_id={}", req_id)
+                        admitted, err_resp = None, err_response(req_id, "internal error")
+                    if err_resp is not None or admitted is None:
                         try:
-                            resp = self._handle(req)
+                            self._send(
+                                envelope,
+                                err_resp if err_resp is not None else err_response("", "invalid rpc envelope"),
+                                enc=enc,
+                            )
                         except Exception:
-                            req_id = str(req.get("req_id") or "")
+                            logger.warning("failed to send response")
+                        continue
+                    req_id, op, _args, _verified_plugin = admitted
+                    if op in ("ping", "health"):
+                        try:
+                            resp = self._handle(req, _admitted=admitted)
+                        except Exception:
                             logger.exception("rpc handler error for req_id={}", req_id)
                             resp = err_response(req_id, "internal error")
                         try:
@@ -519,7 +559,8 @@ class MessagePlaneRpcServer:
                             logger.warning("failed to send response")
                         continue
                     if len(in_flight) >= max_in_flight:
-                        req_id = str(req.get("req_id") or "") if isinstance(req, dict) else ""
+                        in_flight = {fut for fut in in_flight if not fut.done()}
+                    if len(in_flight) >= max_in_flight:
                         try:
                             self._send(
                                 envelope,
@@ -529,7 +570,7 @@ class MessagePlaneRpcServer:
                         except Exception:
                             logger.warning("failed to send response")
                         continue
-                    fut = executor.submit(_dispatch, envelope, req, enc)
+                    fut = executor.submit(_dispatch, envelope, req, admitted, enc)
                     in_flight.add(fut)
         finally:
             self._executor = None

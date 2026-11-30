@@ -942,15 +942,19 @@ def test_runner_cleanup_embedded_joins_rpc_thread_before_closing_rpc_server() ->
             calls.append(f"{self._prefix}.close")
 
     class _NamedThread:
-        def __init__(self, prefix: str) -> None:
+        def __init__(self, prefix: str, *, always_alive: bool = False) -> None:
             self._prefix = prefix
+            self._alive = True
+            self._always_alive = always_alive
 
         def is_alive(self) -> bool:
-            return True
+            return self._alive
 
         def join(self, timeout: float | None = None) -> None:
             del timeout
             calls.append(f"{self._prefix}.join")
+            if not self._always_alive:
+                self._alive = False
 
     runner = PythonMessagePlaneRunner.__new__(PythonMessagePlaneRunner)
     runner._cleanup_embedded(
@@ -962,6 +966,110 @@ def test_runner_cleanup_embedded_joins_rpc_thread_before_closing_rpc_server() ->
     )
     assert calls.index("rpc_srv.stop") < calls.index("rpc_thread.join")
     assert calls.index("rpc_thread.join") < calls.index("rpc_srv.close")
+    assert "pub_srv.close" in calls
+
+    calls.clear()
+    runner._cleanup_embedded(
+        rpc_srv=_NamedStopClose("rpc_srv"),
+        ingest_srv=_NamedStopClose("ingest_srv"),
+        pub_srv=_NamedStopClose("pub_srv"),
+        ingest_thread=None,
+        rpc_thread=None,
+    )
+    assert "rpc_srv.close" in calls
+    assert "pub_srv.close" in calls
+
+    calls.clear()
+    runner._cleanup_embedded(
+        rpc_srv=_NamedStopClose("rpc_srv"),
+        ingest_srv=_NamedStopClose("ingest_srv"),
+        pub_srv=_NamedStopClose("pub_srv"),
+        ingest_thread=_NamedThread("ingest_thread"),  # type: ignore[arg-type]
+        rpc_thread=_NamedThread("rpc_thread", always_alive=True),  # type: ignore[arg-type]
+    )
+    assert "rpc_srv.close" not in calls
+    assert "pub_srv.close" not in calls
+
+
+def test_runner_stop_defers_rpc_and_pub_close_when_rpc_thread_outlives_join(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.message_plane.runner import MessagePlaneEndpoints, PythonMessagePlaneRunner
+
+    endpoints = MessagePlaneEndpoints(
+        rpc=f"tcp://127.0.0.1:{_free_tcp_port()}",
+        pub=f"tcp://127.0.0.1:{_free_tcp_port()}",
+        ingest=f"tcp://127.0.0.1:{_free_tcp_port()}",
+    )
+    runner = PythonMessagePlaneRunner(
+        endpoints=endpoints,
+        auth_token="runner-ingest-tok",
+        rpc_auth_secret="runner-rpc-secret",
+    )
+    runner.start()
+    rpc_thread = runner._thread
+    rpc_srv = runner._rpc
+    pub_srv = runner._pub
+    stores = runner._stores
+    assert rpc_thread is not None and rpc_srv is not None and pub_srv is not None and stores is not None
+    events_store = stores.get("events")
+    assert events_store is not None
+
+    assert runner.health_check(timeout_s=2.0)
+
+    query_entered = threading.Event()
+    release_query = threading.Event()
+    real_query = events_store.query
+
+    def _blocked_query(*args, **kwargs):
+        if kwargs.get("source") == "slow-stop":
+            query_entered.set()
+            assert release_query.wait(timeout=4.0)
+        return real_query(*args, **kwargs)
+
+    monkeypatch.setattr(events_store, "query", _blocked_query)
+    tok = rpc_auth.mint_rpc_token("alpha", secret="runner-rpc-secret")
+    cli = MessagePlaneRpcClient(plugin_id="alpha", endpoint=endpoints.rpc, auth_token=tok)
+    responses: list[dict | None] = []
+    client_thread = threading.Thread(
+        target=lambda: responses.append(
+            cli.request_sync(
+                op="bus.query",
+                args={"store": "events", "topic": "all", "source": "slow-stop", "limit": 5},
+                timeout=4.0,
+            )
+        )
+    )
+    try:
+        client_thread.start()
+        assert query_entered.wait(timeout=3.0)
+
+        real_join = rpc_thread.join
+        monkeypatch.setattr(rpc_thread, "join", lambda timeout=None: real_join(timeout=0.05))
+        runner.stop()
+
+        # RPC thread is still running the blocked query; resources must stay open for _run_rpc.
+        assert rpc_thread.is_alive()
+        assert rpc_srv._closed is False
+        assert pub_srv._closed is False
+
+        release_query.set()
+        client_thread.join(timeout=3.0)
+        real_join(timeout=3.0)
+
+        assert not rpc_thread.is_alive()
+        assert len(responses) == 1 and responses[0] is not None and responses[0]["ok"] is True
+        assert rpc_srv._closed is True
+        assert pub_srv._closed is True
+    finally:
+        release_query.set()
+        _close_rpc_client(cli)
+        client_thread.join(timeout=2.0)
+        if rpc_thread.is_alive():
+            rpc_srv.stop()
+            rpc_thread.join(timeout=2.0)
+        rpc_srv.close()
+        pub_srv.close()
 
 
 def test_conversation_probe_scan_never_transmits_auth_token(
@@ -1006,16 +1114,359 @@ def test_conversation_probe_scan_never_transmits_auth_token(
     sent_payloads.clear()
     monkeypatch.setattr(probe.zmq.Context, "instance", staticmethod(lambda: fake_ctx))
     monkeypatch.setattr(
-        probe,
-        "_query",
-        lambda *_a, **_kw: (_ for _ in ()).throw(TimeoutError("explicit rpc unreachable")),
-    )
-    monkeypatch.setattr(
         sys,
         "argv",
         ["plugin_conversation_probe.py", "--rpc", "tcp://127.0.0.1:39999", "--token", "secret-tok-123"],
     )
     assert probe.main() == 2
-    assert all(req.get("_auth") != "secret-tok-123" for _, req in sent_payloads)
+    explicit_reqs = [req for ep, req in sent_payloads if ep == "tcp://127.0.0.1:39999"]
+    scan_reqs = [(ep, req) for ep, req in sent_payloads if ep != "tcp://127.0.0.1:39999"]
+    assert any(req.get("op") == "ping" and req.get("_auth") == "secret-tok-123" for req in explicit_reqs)
+    assert any(ep.endswith(":38861") for ep, _ in scan_reqs)
+    assert all("_auth" not in req for _, req in scan_reqs)
     out = capsys.readouterr().out
     assert "38861" in out
+
+
+def test_conversation_probe_self_test_ignores_host_max_rps_one(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import importlib
+    from plugin.message_plane import rpc_server as rpc_server_mod
+
+    probe = importlib.import_module("scripts.plugin_conversation_probe")
+    monkeypatch.setattr(rpc_server_mod, "MESSAGE_PLANE_RPC_MAX_RPS", 1)
+    assert probe._self_test() == 0
+
+
+def test_pub_server_retries_when_queue_empties_between_full_and_evict(
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    import queue
+    from plugin.message_plane.pub_server import MessagePlanePubServer
+
+    class _RacingQueue:
+        def __init__(self) -> None:
+            self.items: list[object] = []
+            self._put_attempts = 0
+            self._get_attempts = 0
+
+        def put_nowait(self, item: object) -> None:
+            self._put_attempts += 1
+            if self._put_attempts == 1:
+                raise queue.Full
+            self.items.append(item)
+
+        def get_nowait(self) -> object:
+            self._get_attempts += 1
+            if self._get_attempts == 1:
+                raise queue.Empty
+            return self.items.pop(0)
+
+    pub_srv = MessagePlanePubServer.__new__(MessagePlanePubServer)
+    pub_srv._state_lock = threading.Lock()
+    pub_srv._closed = False
+    pub_srv._sock = object()  # type: ignore[assignment]
+    q_publish = _RacingQueue()
+    pub_srv._queue = q_publish  # type: ignore[assignment]
+
+    with caplog.at_level("WARNING"):
+        pub_srv.publish("events.race", {"n": 1})
+    assert len(q_publish.items) == 1
+    assert q_publish.items[0][0] == b"events.race"  # type: ignore[index]
+    assert not any("dropped oldest" in rec.message for rec in caplog.records)
+
+    q_sentinel = _RacingQueue()
+    pub_srv._queue = q_sentinel  # type: ignore[assignment]
+    pub_srv._enqueue_stop_sentinel_locked()
+    assert q_sentinel.items == [None]
+    monkeypatch.undo()
+
+
+def test_rpc_server_enforces_auth_and_rate_limit_before_worker_pool() -> None:
+    ep = f"tcp://127.0.0.1:{_free_tcp_port()}"
+    registry = build_default_store_registry(maxlen=32, frames_maxlen=4)
+    events_store = registry.get("events")
+    assert events_store is not None
+
+    worker_entered = threading.Event()
+    release_worker = threading.Event()
+    real_query = events_store.query
+
+    def _blocking_query(*args, **kwargs):
+        if kwargs.get("source") == "block-noisy":
+            worker_entered.set()
+            assert release_worker.wait(timeout=4.0)
+        return real_query(*args, **kwargs)
+
+    events_store.query = _blocking_query  # type: ignore[method-assign]
+    server = MessagePlaneRpcServer(
+        endpoint=ep,
+        stores=registry,
+        auth_secret="pre-admit-secret",
+        max_workers=1,
+        max_rps=2,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+
+    noisy_tok = rpc_auth.mint_rpc_token("noisy", secret="pre-admit-secret")
+    clean_tok = rpc_auth.mint_rpc_token("clean", secret="pre-admit-secret")
+    noisy_cli = MessagePlaneRpcClient(plugin_id="noisy", endpoint=ep, auth_token=noisy_tok)
+    noisy_ctrl = MessagePlaneRpcClient(plugin_id="noisy", endpoint=ep, auth_token=noisy_tok)
+    clean_cli = MessagePlaneRpcClient(plugin_id="clean", endpoint=ep, auth_token=clean_tok)
+    unauth_cli = MessagePlaneRpcClient(plugin_id="anon", endpoint=ep, auth_token="bad-token")
+
+    blocked_resps: list[dict | None] = []
+    t_blocked = threading.Thread(
+        target=lambda: blocked_resps.append(
+            noisy_cli.request_sync(
+                op="bus.query",
+                args={"store": "events", "topic": "all", "source": "block-noisy", "limit": 5},
+                timeout=4.0,
+            )
+        )
+    )
+    clean_resps: list[dict | None] = []
+    t_clean = threading.Thread(
+        target=lambda: clean_resps.append(
+            clean_cli.request_sync(
+                op="bus.list_topics",
+                args={"store": "events"},
+                timeout=3.0,
+            )
+        )
+    )
+    try:
+        t_blocked.start()
+        assert worker_entered.wait(timeout=3.0)
+
+        # Bad auth is rejected immediately before entering the executor queue.
+        unauth_resp = unauth_cli.request_sync(op="bus.list_topics", args={"store": "events"}, timeout=1.0)
+        assert unauth_resp is not None and unauth_resp["ok"] is False
+        assert unauth_resp["error"]["code"] == "UNAUTHORIZED"
+
+        # Consume noisy's 2nd RPS token with an async thread so all excess calls exceed max_in_flight=16 if queued.
+        second_resps: list[dict | None] = []
+        noisy_second = MessagePlaneRpcClient(plugin_id="noisy", endpoint=ep, auth_token=noisy_tok)
+        t_second = threading.Thread(
+            target=lambda: second_resps.append(
+                noisy_second.request_sync(op="bus.list_topics", args={"store": "events"}, timeout=3.0)
+            )
+        )
+        t_second.start()
+        # Ensure noisy's 2nd request is admitted before hammering with 20 excess requests.
+        deadline = time.monotonic() + 2.0
+        while time.monotonic() < deadline:
+            with server._rate_lock:
+                if len(server._rate_windows.get("noisy", ())) >= 2:
+                    break
+            time.sleep(0.01)
+
+        excess_resps = [
+            noisy_ctrl.request_sync(op="bus.list_topics", args={"store": "events"}, timeout=1.0)
+            for _ in range(20)
+        ]
+        assert all(r is not None and not r["ok"] and r["error"]["code"] == "RATE_LIMITED" for r in excess_resps)
+
+        # Clean caller must be queued and succeed once the single worker unblocks (never BUSY).
+        t_clean.start()
+        time.sleep(0.05)
+        release_worker.set()
+
+        t_blocked.join(timeout=3.0)
+        t_second.join(timeout=3.0)
+        t_clean.join(timeout=3.0)
+        _close_rpc_client(noisy_second)
+
+        assert len(blocked_resps) == 1 and blocked_resps[0] is not None and blocked_resps[0]["ok"] is True
+        assert len(second_resps) == 1 and second_resps[0] is not None and second_resps[0]["ok"] is True
+        assert len(clean_resps) == 1 and clean_resps[0] is not None and clean_resps[0]["ok"] is True
+
+        # Clean used 1 token on admission (not 2 in _dispatch), so 1 more succeeds and 3rd hits RATE_LIMITED.
+        clean_2 = clean_cli.request_sync(op="bus.list_topics", args={"store": "events"}, timeout=2.0)
+        clean_3 = clean_cli.request_sync(op="bus.list_topics", args={"store": "events"}, timeout=2.0)
+        assert clean_2 is not None and clean_2["ok"] is True
+        assert clean_3 is not None and clean_3["ok"] is False and clean_3["error"]["code"] == "RATE_LIMITED"
+    finally:
+        release_worker.set()
+        _close_rpc_client(noisy_cli)
+        _close_rpc_client(noisy_ctrl)
+        _close_rpc_client(clean_cli)
+        _close_rpc_client(unauth_cli)
+        server.stop()
+        thread.join(timeout=2.0)
+        server.close()
+
+
+@pytest.mark.asyncio
+async def test_async_rpc_cancellation_on_lock_and_recv_cleanup_for_core_and_sdk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import asyncio
+    import ormsgpack
+    from plugin.message_plane.protocol import ok_response
+    from plugin.sdk.shared.transport.message_plane import MessagePlaneRpcClient as SdkRpcClient
+
+    class _RecordingSock:
+        def __init__(self, *, stall_recv: bool = False) -> None:
+            self.sent_frames: list[bytes] = []
+            self.replies: asyncio.Queue[bytes] = asyncio.Queue()
+            self.stall_recv = stall_recv
+            self.cleanup_started = asyncio.Event()
+            self.release_cleanup = asyncio.Event()
+
+        async def send(self, data: bytes, **_kwargs: object) -> None:
+            self.sent_frames.append(data)
+            if not self.stall_recv:
+                req = ormsgpack.unpackb(data)
+                await self.replies.put(ormsgpack.packb(ok_response(req["req_id"], {"ok": True})))
+
+        async def recv(self, **_kwargs: object) -> bytes:
+            if not self.stall_recv:
+                return await self.replies.get()
+            try:
+                return await self.replies.get()
+            except asyncio.CancelledError:
+                self.cleanup_started.set()
+                await self.release_cleanup.wait()
+                raise
+
+    loop = asyncio.get_running_loop()
+    for cls, single_name, batch_name in (
+        (MessagePlaneRpcClient, "request_async", "batch_request_async"),
+        (SdkRpcClient, "request", "batch_request"),
+    ):
+        # 1) External cancel arriving in the same loop turn as send_lock.release() must NOT send.
+        cli = cls(plugin_id="cancel-test", endpoint="tcp://127.0.0.1:1")
+        sock = _RecordingSock(stall_recv=False)
+        monkeypatch.setattr(cli, "_get_async_sock", lambda _s=sock: _async_const(_s))
+        state = cli._get_loop_state(loop)
+        send_lock = asyncio.Lock()
+        state.send_lock = send_lock
+
+        for caller in (
+            lambda c=cli, m=single_name: getattr(c, m)(op="bus.list_topics", args={"store": "events"}, timeout=2.0),
+            lambda c=cli, m=batch_name: getattr(c, m)([{"op": "bus.list_topics", "args": {"store": "events"}}], timeout=2.0),
+        ):
+            sock.sent_frames.clear()
+            await send_lock.acquire()
+            t = asyncio.create_task(caller())
+            await asyncio.sleep(0)
+            send_lock.release()
+            t.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await t
+            assert sock.sent_frames == []
+            assert not send_lock.locked()
+
+        # Self-timeout returns None / [None] cleanly, then normal requests continue to work.
+        await send_lock.acquire()
+        try:
+            timed_single = await getattr(cli, single_name)(op="bus.list_topics", args={"store": "events"}, timeout=0.03)
+            timed_batch = await getattr(cli, batch_name)(
+                [{"op": "bus.list_topics", "args": {"store": "events"}}], timeout=0.03
+            )
+            assert timed_single is None
+            assert timed_batch == [None]
+        finally:
+            send_lock.release()
+
+        ok_single = await getattr(cli, single_name)(op="bus.list_topics", args={"store": "events"}, timeout=1.0)
+        ok_batch = await getattr(cli, batch_name)(
+            [{"op": "bus.list_topics", "args": {"store": "events"}}], timeout=1.0
+        )
+        assert ok_single is not None and ok_single["ok"] is True
+        assert len(ok_batch) == 1 and ok_batch[0] is not None and ok_batch[0]["ok"] is True
+
+        # 2) External cancel while finally awaits _cancel_async_recv_task_if_idle must propagate CancelledError,
+        # even when a batch already obtained an earlier item result before its idle cleanup.
+        cli2 = cls(plugin_id="recv-cancel-test", endpoint="tcp://127.0.0.1:1")
+        sock2 = _RecordingSock(stall_recv=True)
+        monkeypatch.setattr(cli2, "_get_async_sock", lambda _s=sock2: _async_const(_s))
+
+        # Single request: times out while recv_task awaits sock.recv(), then caller cancels during cleanup wait.
+        t_single = asyncio.create_task(
+            getattr(cli2, single_name)(op="bus.list_topics", args={"store": "events"}, timeout=0.03)
+        )
+        await asyncio.wait_for(sock2.cleanup_started.wait(), timeout=2.0)
+        t_single.cancel()
+        sock2.release_cleanup.set()
+        with pytest.raises(asyncio.CancelledError):
+            await t_single
+
+        # Batch request: first item gets a response, second item times out -> cleanup wait -> caller cancels.
+        sock3 = _RecordingSock(stall_recv=True)
+        orig_send = sock3.send
+        send_count = 0
+
+        async def _first_replies_only(data: bytes, **kwargs: object) -> None:
+            nonlocal send_count
+            await orig_send(data, **kwargs)
+            send_count += 1
+            if send_count == 1:
+                req = ormsgpack.unpackb(data)
+                await sock3.replies.put(ormsgpack.packb(ok_response(req["req_id"], {"first": True})))
+
+        sock3.send = _first_replies_only  # type: ignore[method-assign]
+        cli3 = cls(plugin_id="batch-recv-cancel", endpoint="tcp://127.0.0.1:1")
+        monkeypatch.setattr(cli3, "_get_async_sock", lambda _s=sock3: _async_const(_s))
+        t_batch = asyncio.create_task(
+            getattr(cli3, batch_name)(
+                [
+                    {"op": "bus.list_topics", "args": {"store": "events"}},
+                    {"op": "bus.query", "args": {"store": "events", "topic": "all"}},
+                ],
+                timeout=0.04,
+            )
+        )
+        await asyncio.wait_for(sock3.cleanup_started.wait(), timeout=2.0)
+        t_batch.cancel()
+        sock3.release_cleanup.set()
+        with pytest.raises(asyncio.CancelledError):
+            await t_batch
+
+
+async def _async_const(value: object) -> object:
+    return value
+
+
+@pytest.mark.asyncio
+async def test_sdk_batch_request_respects_instance_and_subclass_request_overrides(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.sdk.shared.transport.message_plane import MessagePlaneRpcClient as SdkRpcClient
+
+    cli = SdkRpcClient(plugin_id="override-test", endpoint="tcp://127.0.0.1:1")
+    instance_calls: list[tuple[str, dict, float]] = []
+
+    async def _instance_request(*, op: str, args: dict, timeout: float):
+        instance_calls.append((op, args, timeout))
+        return {"v": 1, "req_id": "inst", "ok": True, "result": {"op": op}}
+
+    monkeypatch.setattr(cli, "request", _instance_request)
+    res_inst = await cli.batch_request(
+        [
+            {"op": "bus.list_topics", "args": {"store": "events"}},
+            {"op": "bus.query", "args": {"store": "events", "topic": "all"}},
+        ],
+        timeout=1.5,
+    )
+    assert len(instance_calls) == 2
+    assert res_inst[0]["result"]["op"] == "bus.list_topics"  # type: ignore[index]
+
+    class _SubClient(SdkRpcClient):
+        def __init__(self) -> None:
+            super().__init__(plugin_id="sub-test", endpoint="tcp://127.0.0.1:1")
+            self.sub_calls: list[str] = []
+
+        async def request(self, *, op: str, args: dict, timeout: float):
+            del args, timeout
+            self.sub_calls.append(op)
+            return {"v": 1, "req_id": "sub", "ok": True, "result": {"sub": op}}
+
+    sub_cli = _SubClient()
+    res_sub = await sub_cli.batch_request([{"op": "ping", "args": {}}], timeout=1.0)
+    assert sub_cli.sub_calls == ["ping"]
+    assert res_sub[0]["result"]["sub"] == "ping"  # type: ignore[index]

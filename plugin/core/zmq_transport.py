@@ -1211,8 +1211,11 @@ class ChildTransport:
             (CH_MSG, "_msg_sock", "_msg_lock"),
         ):
             sock = getattr(self, sock_attr, None)
+            if sock is None:
+                continue
             lock = getattr(self, lock_attr, None)
-            if sock is None or lock is None:
+            if lock is None:
+                self._close_uplink_sock_locked(sock)
                 continue
             acquired = False
             try:

@@ -18,9 +18,10 @@ Queries the message-plane ``conversations`` store directly — the same records 
 plugin reads via ``await ctx.bus.conversations.get(since_ts=...)`` — so nothing
 has to be installed to check what a plugin gets and whether the timestamps hold::
 
-    uv run python scripts/plugin_conversation_probe.py --token <TOKEN>  # live query
-    uv run python scripts/plugin_conversation_probe.py --follow --token <TOKEN>  # live tail
-    uv run python scripts/plugin_conversation_probe.py --self-test      # offline self-check
+    export NEKO_MESSAGE_PLANE_RPC_TOKEN=...
+    uv run python scripts/plugin_conversation_probe.py              # live query
+    uv run python scripts/plugin_conversation_probe.py --follow     # live tail
+    uv run python scripts/plugin_conversation_probe.py --self-test  # offline self-check
 
 Each line: local time | turn_type | role | channel | content.
 
@@ -331,7 +332,12 @@ def _self_test() -> int:
         "metadata": {"role": "cat", "ts": now - 3.0, "turn_type": "proactive_reply"},
     })
 
-    server = MessagePlaneRpcServer(endpoint=endpoint, stores=registry, auth_secret=auth_secret)
+    server = MessagePlaneRpcServer(
+        endpoint=endpoint,
+        stores=registry,
+        auth_secret=auth_secret,
+        max_rps=100,
+    )
     thread = threading.Thread(target=server.serve_forever, name="probe-self-test", daemon=True)
     thread.start()
     print(f"[self-test] 内存总线起在 {endpoint}，塞了 2 条主人（同时间戳）+ 1 条猫娘对话")
