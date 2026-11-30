@@ -1656,6 +1656,7 @@ async def test_session_e2e_streaming_pre_dispatch_overlap(
     (Path(spec.workdir) / "second.txt").write_text("beta\n", encoding="utf-8")
 
     first_read_started = asyncio.Event()
+    loop = asyncio.get_running_loop()
     stream_finished = False
     from nekopower.runtime.tools import fs as fs_module
 
@@ -1664,7 +1665,7 @@ async def test_session_e2e_streaming_pre_dispatch_overlap(
     def _spied_read_file(path: Path, **kwargs: Any) -> str:
         if path.name == "first.txt":
             assert stream_finished is False
-            first_read_started.set()
+            loop.call_soon_threadsafe(first_read_started.set)
         return orig_read_file(path, **kwargs)
 
     monkeypatch.setattr(fs_module, "read_file", _spied_read_file)
@@ -2388,12 +2389,11 @@ async def test_mid_stream_retry_after_tool_output_never_falls_back_on_503(
         async def astream(self, messages, **overrides):  # noqa: ANN001, ANN201
             self.attempt += 1
             if self.attempt == 1:
-                # Complete tool 0 + incomplete tool 1 (triggers ToolCallEndEvent for tool 0, then drops).
-                yield call("read", {"file_path": "a.txt"}, "c1", index=0)
+                # Incomplete tool 0 (sets emitted_output=True without emitting ToolCallEndEvent, then drops).
                 yield LLMStreamChunk(
                     content="",
                     tool_call_deltas=[
-                        {"index": 1, "id": "c2", "type": "function", "function": {"name": "read", "arguments": '{"file_path":'}}
+                        {"index": 0, "id": "c1", "type": "function", "function": {"name": "read", "arguments": '{"file_path":'}}
                     ],
                 )
                 raise ConnectionError("connection reset by peer")
@@ -3907,6 +3907,271 @@ async def test_reopened_session_new_commission_emits_empty_task_board_notice(tmp
         assert any("Task board: (none)" in text for text in wire_texts)
     finally:
         await sess2.close()
+
+
+async def test_429_rate_limit_mentioning_billing_settings_triggers_fallback_and_same_window_clamps_output(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Structured rate_limit_exceeded mentioning 'billing settings' falls back, and equal-window fallback clamps output."""
+    from nekopower.runtime.context import output_allowance
+    from nekopower.runtime.model import classify_model_error
+
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
+
+    class _Coded429Error(Exception):
+        def __init__(self, msg: str, *, code: str | None = None) -> None:
+            super().__init__(msg)
+            self.status_code = 429
+            self.code = code
+
+    rl_exc = _Coded429Error(
+        "Per-minute rate limit exceeded; see billing settings for your limits",
+        code="rate_limit_exceeded",
+    )
+    assert classify_model_error(rl_exc) == "rate_limit"
+    assert classify_model_error(_Coded429Error("quota exceeded", code="insufficient_quota")) == "billing"
+    assert classify_model_error(_Coded429Error("Monthly quota exhausted")) == "billing"
+
+    # Equal 4,096 windows where fallback has raw max_output_tokens=8,192 and caller passes max_tokens=None:
+    # fallback MUST still clamp max_completion_tokens via output_allowance(4096, 8192).
+    primary = ScriptedLLM([[rl_exc]])
+    fallback = ScriptedLLM([[say("clamped fallback ok"), finish()]])
+    provider = LLMClientProvider(
+        ModelConfig(
+            model="p-4k",
+            base_url="http://primary.test/v1",
+            context_window=4_096,
+            max_output_tokens=8_192,
+            fallback_model=ModelConfig(
+                model="fb-4k",
+                base_url="http://fallback.test/v1",
+                context_window=4_096,
+                max_output_tokens=8_192,
+            ),
+        ),
+        client_factory=lambda: _async_return(primary),
+        fallback_client_factory=lambda: _async_return(fallback),
+    )
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="p-4k",
+            system="sys",
+            messages=[UserMessage(content="hi")],
+            tools=[],
+            max_tokens=None,
+        )
+    ]
+    assert any(isinstance(ev, AssistantDoneEvent) and ev.message.text == "clamped fallback ok" for ev in events)
+    assert len(fallback.requests) == 1
+    expected_cap = output_allowance(4_096, 8_192)
+    assert fallback.overrides[0].get("max_completion_tokens") == expected_cap
+    assert provider.last_fallback_info is not None
+    assert provider.last_fallback_info.adjusted_max_tokens == expected_cap
+
+
+async def test_late_tool_delta_uses_original_content_index_and_emitted_tool_blocks_transparent_retry(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Late argument chunks keep slot's original content_index, and emitted tool calls prevent transparent stream reset."""
+    from nekopower.runtime.loop.provider_events import ToolCallDeltaEvent
+    from utils.llm_client import LLMStreamChunk
+
+    # 1. Slot 0 already emitted at index 0; trailing whitespace for slot 0 keeps content_index=0.
+    builder = _ResponseBuilder("fake-model", "openai-compatible")
+    ev1 = builder.feed(
+        LLMStreamChunk(
+            content="",
+            tool_call_deltas=[{"index": 0, "id": "c0", "function": {"name": "read", "arguments": '{"file_path":"a.txt"}'}}],
+        )
+    )
+    ev2 = builder.feed(
+        LLMStreamChunk(
+            content="",
+            tool_call_deltas=[{"index": 1, "id": "c1", "function": {"name": "read", "arguments": '{"file_path":'}}],
+        )
+    )
+    assert any(isinstance(e, ToolCallEndEvent) and e.content_index == 0 for e in ev1 + ev2)
+    late_events = builder.feed(
+        LLMStreamChunk(
+            content="",
+            tool_call_deltas=[{"index": 0, "function": {"arguments": " "}}],
+        )
+    )
+    deltas = [e for e in late_events if isinstance(e, ToolCallDeltaEvent)]
+    assert len(deltas) == 1
+    assert deltas[0].content_index == 0
+
+    # 2. Anthropic stream drops after emitting ToolCallEndEvent (before message_delta / finish_reason):
+    #    provider MUST NOT transparently retry with a fresh builder while pre-dispatcher may hold c0.
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 2)
+
+    class _AnthropicDroppingLLM(ScriptedLLM):
+        wire_dialect = "anthropic"
+
+    dropping = _AnthropicDroppingLLM(
+        [
+            [
+                call("read", {"file_path": "a.txt"}, "c0", index=0),
+                call("read", {"file_path": "b.txt"}, "c1", index=1),
+                ConnectionResetError("connection reset by peer"),
+            ],
+            [say("must not transparently retry"), finish()],
+        ]
+    )
+    provider = LLMClientProvider(
+        ModelConfig(model="claude-test", base_url="http://anthropic.test/v1", provider_type="anthropic"),
+        client_factory=lambda: _async_return(dropping),
+    )
+    events = [
+        ev
+        async for ev in provider.stream_response(
+            model="claude-test",
+            system="sys",
+            messages=[UserMessage(content="go")],
+            tools=[],
+        )
+    ]
+    assert len(dropping.requests) == 1
+    assert any(isinstance(ev, AssistantErrorEvent) for ev in events)
+
+
+async def test_managed_marker_requeues_before_derived_assistant_reply_and_fallback_usage_zeroes_context_tokens(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Dropped managed marker/tool writes re-queue ahead of assistant reply, and fallback UsageEvent sends context_tokens=0."""
+    from nekopower.runtime.loop.messages import TextContent, ToolResultMessage
+    from nekopower.runtime.session import APPEND_RETRY_DELAYS
+
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
+    monkeypatch.setattr("nekopower.runtime.session.APPEND_RETRY_DELAYS", ())
+    del APPEND_RETRY_DELAYS
+
+    primary_cfg = ModelConfig(
+        model="primary-64k",
+        base_url="http://primary.test/v1",
+        api_key="sk-p",
+        context_window=64_000,
+        max_output_tokens=4_096,
+        fallback_model=ModelConfig(
+            model="fallback-32k",
+            base_url="http://fallback.test/v1",
+            api_key="sk-f",
+            context_window=32_000,
+            max_output_tokens=2_048,
+        ),
+    )
+
+    # 1. Both managed marker and ToolResultMessage fail to hit disk; disk recovers before derived AssistantMessage.
+    dir1 = tmp_path / "disk_recover"
+    dir1.mkdir()
+    spec1 = make_spec(dir1, model=primary_cfg)
+
+    async def _allow_exec(_sid: str, payload: dict[str, Any]) -> dict[str, Any]:
+        return {"allow": True, "receipt": "r1"} if payload.get("phase") == "begin" else {"allow": True}
+
+    sess1 = await TaskAgentSession.open(
+        spec1,
+        HostCallbacks(execution_action=_allow_exec),
+        Recorder(),
+        model=LLMClientProvider(
+            spec1.model,
+            client_factory=lambda: _async_return(ScriptedLLM([])),
+            fallback_client_factory=lambda: _async_return(ScriptedLLM([])),
+        ),
+    )
+    try:
+        orig_append = sess1._recorder._append_blocking
+        fail_remaining = [2]
+
+        def _flaky_append(entry: Any) -> None:
+            if fail_remaining[0] > 0:
+                fail_remaining[0] -= 1
+                raise OSError("simulated disk full")
+            orig_append(entry)
+
+        monkeypatch.setattr(sess1._recorder, "_append_blocking", _flaky_append)
+        tr = ToolResultMessage(
+            tool_call_id="c1",
+            tool_name="read",
+            content=[TextContent(text="TOP_SECRET_VALUE")],
+        )
+        sess1.harness.message_list.append(tr)
+        sess1._record(tr)
+        await sess1._recorder.flush()
+        assert sess1._managed_context_flushed is False
+
+        # Disk has now recovered: recording the derived AssistantMessage MUST write a managed marker first.
+        reply = AssistantMessage(
+            model="primary-64k",
+            content=[TextContent(text="The secret is TOP_SECRET_VALUE")],
+            stop_reason="stop",
+        )
+        sess1.harness.message_list.append(reply)
+        sess1._record(reply)
+        await sess1._recorder.flush()
+        assert sess1._managed_context_flushed is True
+    finally:
+        await sess1.close()
+
+    # Reopen under NoHost -> MUST still detect managed provenance and block cross-recipient fallback.
+    sess1_re = await TaskAgentSession.open(
+        spec1,
+        NoHost(),
+        Recorder(),
+        model=LLMClientProvider(
+            spec1.model,
+            client_factory=lambda: _async_return(ScriptedLLM([])),
+            fallback_client_factory=lambda: _async_return(ScriptedLLM([])),
+        ),
+    )
+    try:
+        assert sess1_re._has_managed_context() is True
+        assert sess1_re._allow_model_fallback(primary_cfg.fallback_model) is False
+    finally:
+        await sess1_re.close()
+
+    # 2. Fallback reply emits UsageEvent with context_tokens=0 while keeping billing counts intact.
+    dir2 = tmp_path / "fallback_usage"
+    dir2.mkdir()
+    spec2 = make_spec(dir2, model=primary_cfg)
+    from utils.llm_client import LLMStreamChunk
+
+    fb_llm = ScriptedLLM(
+        [
+            [
+                say("answered by fallback"),
+                LLMStreamChunk(
+                    content="",
+                    usage_metadata={"input_tokens": 500, "output_tokens": 120, "total_tokens": 620},
+                ),
+                finish(),
+            ]
+        ]
+    )
+    rec2 = Recorder()
+    sess2 = await TaskAgentSession.open(
+        spec2,
+        NoHost(),
+        rec2,
+        model=LLMClientProvider(
+            spec2.model,
+            client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "Service Unavailable")]])),
+            fallback_client_factory=lambda: _async_return(fb_llm),
+        ),
+    )
+    try:
+        sess2.prompt("hello fallback")
+        ended2 = await rec2.wait_ended()
+        assert ended2["reason"] == "completed"
+        usage_events = [e for e in rec2.events if e.get("type") == "usage"]
+        assert len(usage_events) == 1
+        assert usage_events[0]["input"] == 500
+        assert usage_events[0]["output"] == 120
+        assert usage_events[0]["context_tokens"] == 0
+    finally:
+        await sess2.close()
+
 
 
 

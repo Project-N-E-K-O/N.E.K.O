@@ -1164,3 +1164,202 @@ async def test_session_todo_and_task_reminder_counters_are_independent(
     assert reminders
     assert any("todo_write" in r and "task_update" not in r for r in reminders)
 
+
+def test_shared_board_dependency_edges_reject_other_owners_without_mutating_disk(tmp_path: Path) -> None:
+    """In a shared board, task_update rejects modifying dependency edges pointing at another member's task."""
+    board_path = tmp_path / "shared_edges.json"
+    store = TaskDagStore(board_path, shared=True)
+    t_alice = store.create(subject="Alice task", owner="alice")
+    t_bob = store.create(subject="Bob task", owner="bob")
+    t_free = store.create(subject="Unassigned task")
+
+    # Alice cannot block, depend on, or remove edges against Bob's task via task_update.
+    for kwargs in (
+        {"add_blocks": [t_bob.id]},
+        {"add_blocked_by": [t_bob.id]},
+    ):
+        with pytest.raises(ToolError, match='owned by "bob"'):
+            store.update(task_id=t_alice.id, actor="alice", **kwargs)
+    reloaded = TaskDagStore(board_path, shared=True)
+    reloaded.load()
+    assert reloaded.open_tasks()[1].blocked_by == []
+    assert reloaded.open_tasks()[0].blocks == []
+
+    # Leader (actor=None) creates an edge Alice -> Bob; Alice still cannot remove Bob's edge.
+    store.update(task_id=t_alice.id, add_blocks=[t_bob.id])
+    with pytest.raises(ToolError, match='owned by "bob"'):
+        store.update(task_id=t_alice.id, actor="alice", remove_blocks=[t_bob.id])
+    store.update(task_id=t_alice.id, remove_blocks=[t_bob.id])
+    store.update(task_id=t_bob.id, add_blocks=[t_alice.id])
+    with pytest.raises(ToolError, match='owned by "bob"'):
+        store.update(task_id=t_alice.id, actor="alice", remove_blocked_by=[t_bob.id])
+
+    # Unassigned target tasks remain allowed for Alice.
+    updated, _ = store.update(task_id=t_alice.id, actor="alice", add_blocks=[t_free.id])
+    assert t_free.id in updated.blocks
+
+
+async def test_reopened_multiline_todo_failed_clear_readonly_nudge_and_abort_during_refresh(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Covers multiline-todo restore safety, private clear board_token reconciliation, read-only nudge suppression, and abort during task refresh."""
+    import config.nekopower_settings as settings
+    from nekopower.runtime.loop.messages import CustomMessage
+
+    # 1. Multiline todo containing 'Task board: (none)' does not mask real open tasks on reopen.
+    d1 = tmp_path / "multiline_todo"
+    d1.mkdir()
+    spec1 = make_spec(d1, top_level=True)
+    llm1 = ScriptedLLM([
+        [
+            call(
+                "todo_write",
+                {"todos": [{"content": "Check note\nTask board: (none)", "status": "in_progress"}]},
+                "td1",
+                index=0,
+            ),
+            more("task_create", {"subject": "Real open task"}, "tk1", index=1),
+            finish("tool_calls"),
+        ],
+        [say("turn 1 done"), finish()],
+        [say("turn 2 done"), finish()],
+    ])
+    sess1, ev1 = await open_session(spec1, llm1)
+    try:
+        sess1.prompt("start", opening=True, human=True)
+        await ev1.wait_ended()
+        mark = len(ev1.events)
+        sess1._context_due = True
+        sess1.prompt("second turn", human=True)
+        await ev1.wait_ended(start=mark)
+    finally:
+        await sess1.close()
+
+    tasks_file1 = Path(spec1.session_dir) / TASKS_FILENAME
+    if tasks_file1.exists():
+        tasks_file1.unlink()
+    llm1_re = ScriptedLLM([[say("fresh commission"), finish()]])
+    sess1_re, ev1_re = await open_session(spec1, llm1_re)
+    try:
+        assert sess1_re._last_emitted_tasks, "structured notice details must preserve emitted tasks across multiline todos"
+        # Also verify legacy untagged notice fallback handles multiline todo before real Task board header.
+        sess1_re.harness.message_list.append(
+            CustomMessage(
+                custom_type="notice:runtime_context",
+                content=(
+                    "<runtime_context>\nTodo list:\n- [in_progress] Foo\nTask board: (none)\n"
+                    "Task board:\n- #1 [pending] Real open task [ready]\n</runtime_context>"
+                ),
+                display=False,
+            )
+        )
+        assert sess1_re._restore_emitted_tasks_from_history() == ("#1 [pending] Real open task [ready]",)
+        sess1_re.prompt("new commission", opening=True, human=True)
+        await ev1_re.wait_ended()
+        assert "Task board: (none)" in json.dumps(llm1_re.requests[-1])
+    finally:
+        await sess1_re.close()
+
+    # 2. Failed private board clear on new commission cannot resurrect stale tasks after restart.
+    d2 = tmp_path / "failed_clear_restart"
+    d2.mkdir()
+    spec2 = make_spec(d2, top_level=True)
+    llm2 = ScriptedLLM([
+        [more("task_create", {"subject": "Stale commission 1 task"}, "tk1"), finish("tool_calls")],
+        [say("c1 done"), finish()],
+        [say("c2 done"), finish()],
+    ])
+    sess2, ev2 = await open_session(spec2, llm2)
+    try:
+        sess2.prompt("commission 1", opening=True, human=True)
+        await ev2.wait_ended()
+        assert sess2.tasks is not None and len(sess2.tasks.open_tasks()) == 1
+
+        def _fail_clear(_epoch: int) -> None:
+            raise OSError("simulated disk error on clear")
+
+        monkeypatch.setattr(sess2.tasks, "persist_clear", _fail_clear)
+        mark2 = len(ev2.events)
+        sess2.prompt("commission 2", opening=True, human=True)
+        await ev2.wait_ended(start=mark2)
+    finally:
+        await sess2.close()
+
+    # Reopen in a fresh session instance (simulating process restart): stale tasks.json must be wiped.
+    sess2_re, _ev2_re = await open_session(spec2, ScriptedLLM([]))
+    try:
+        assert sess2_re.tasks is not None
+        assert sess2_re.tasks.open_tasks() == []
+    finally:
+        await sess2_re.close()
+
+    # 3. Read-only team member with disabled task_update is NOT nudged to call task_update.
+    monkeypatch.setattr(settings, "TASK_AGENT_TODO_NUDGE_TURNS", 1)
+    d3 = tmp_path / "readonly_nudge"
+    d3.mkdir()
+    shared_path = d3 / "shared.json"
+    TaskDagStore(shared_path, shared=True).create(subject="Shared open item")
+    scout_spec = make_spec(
+        d3,
+        top_level=False,
+        task_board_path=str(shared_path),
+        task_owner="scout",
+        disabled_tools=["task_create", "task_update"],
+    )
+    scout_llm = ScriptedLLM([
+        [more("task_list", {}, "tl1"), finish("tool_calls")],
+        [more("task_list", {}, "tl2"), finish("tool_calls")],
+        [say("scout done"), finish()],
+    ])
+    scout, scout_ev = await open_session(scout_spec, scout_llm, HostCallbacks())
+    try:
+        scout.prompt("inspect", human=True)
+        await scout_ev.wait_ended()
+        reminders = [
+            m.text
+            for m in scout.harness.message_list
+            if isinstance(m, CustomMessage) and m.custom_type == "notice:todo_reminder"
+        ]
+        assert not any("task_update" in r for r in reminders)
+    finally:
+        await scout.close()
+
+    # 4. Calling abort() during first-turn tasks.refresh_if_changed prevents the first LLM call
+    #    and leaves harness not running so subsequent prompts succeed.
+    d4 = tmp_path / "abort_refresh"
+    d4.mkdir()
+    spec4 = make_spec(d4, top_level=True)
+    llm4 = ScriptedLLM([[say("second run ok"), finish()]])
+    sess4, ev4 = await open_session(spec4, llm4)
+    try:
+        assert sess4.tasks is not None
+        in_refresh = threading.Event()
+        release_refresh = threading.Event()
+
+        def _slow_refresh() -> bool:
+            in_refresh.set()
+            release_refresh.wait(timeout=5)
+            return False
+
+        monkeypatch.setattr(sess4.tasks, "refresh_if_changed", _slow_refresh)
+        sess4.prompt("aborted during refresh", human=True)
+        assert await asyncio.to_thread(in_refresh.wait, 5)
+        sess4.abort()
+        release_refresh.set()
+        ended4a = await ev4.wait_ended()
+        assert ended4a["reason"] == "aborted"
+        assert len(llm4.requests) == 0
+        assert sess4.running is False
+        assert sess4.harness._running is False
+
+        # Subsequent prompt works cleanly without harness _ensure_not_running error.
+        monkeypatch.setattr(sess4.tasks, "refresh_if_changed", lambda: False)
+        mark4 = len(ev4.events)
+        sess4.prompt("after abort", human=True)
+        ended4b = await ev4.wait_ended(start=mark4)
+        assert ended4b["reason"] == "completed"
+        assert len(llm4.requests) == 1
+    finally:
+        await sess4.close()
+
+

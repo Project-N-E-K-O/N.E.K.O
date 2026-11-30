@@ -906,8 +906,18 @@ _BILLING_ERROR_CODES = frozenset(
         "monthly_quota_exceeded",
     }
 )
+_RATE_LIMIT_ERROR_CODES = frozenset(
+    {
+        "rate_limit_exceeded",
+        "rate_limit_error",
+        "too_many_requests",
+        "requests_per_minute_limit_exceeded",
+        "tokens_per_minute_limit_exceeded",
+    }
+)
 _BILLING_ERROR_RE = re.compile(
-    r"\b(?:insufficient[_\s-]?(?:quota|balance|credit|funds)|billing|payment[_\s-]?required|"
+    r"\b(?:insufficient[_\s-]?(?:quota|balance|credit|funds)|payment[_\s-]?required|"
+    r"billing[_\s-]+(?:hard[_\s-]+limit|limit[_\s-]+(?:reached|exceeded)|not[_\s-]+active|disabled|suspended|error|failed|issue|required|quota)|"
     r"credit[_\s-]?balance|(?:monthly|account|plan|subscription|billing)[_\s-]+quota[_\s-]+(?:exhausted|exceeded|depleted|reached))\b",
     re.IGNORECASE,
 )
@@ -917,10 +927,10 @@ _GENERIC_QUOTA_EXHAUSTED_RE = re.compile(
 )
 
 
-def _has_structured_billing_code(exc: BaseException | str) -> bool:
-    """Check structured SDK error attributes/payloads for billing or quota exhaustion codes."""
+def _extract_structured_error_codes(exc: BaseException | str) -> tuple[str, ...]:
+    """Extract normalized structured error code/type strings from an SDK exception."""
     if isinstance(exc, str):
-        return False
+        return ()
     candidates: list[object] = [
         getattr(exc, "code", None),
         getattr(exc, "error_code", None),
@@ -932,16 +942,25 @@ def _has_structured_billing_code(exc: BaseException | str) -> bool:
         nested = body.get("error")
         if isinstance(nested, dict):
             candidates.extend([nested.get("code"), nested.get("type")])
-    for raw in candidates:
-        if isinstance(raw, str) and raw.strip().lower() in _BILLING_ERROR_CODES:
-            return True
-    return False
+    return tuple(raw.strip().lower() for raw in candidates if isinstance(raw, str) and raw.strip())
+
+
+def _has_structured_billing_code(exc: BaseException | str) -> bool:
+    """Check structured SDK error attributes/payloads for billing or quota exhaustion codes."""
+    return any(code in _BILLING_ERROR_CODES for code in _extract_structured_error_codes(exc))
+
+
+def _has_structured_rate_limit_code(exc: BaseException | str) -> bool:
+    """Check structured SDK error attributes/payloads for explicit short-term rate-limit codes."""
+    return any(code in _RATE_LIMIT_ERROR_CODES for code in _extract_structured_error_codes(exc))
 
 
 def _is_billing_or_quota_exhaustion(exc: BaseException | str, text: str) -> bool:
     """Return True when a failure reflects account billing/quota exhaustion rather than short-term throttling."""
     if _has_structured_billing_code(exc):
         return True
+    if _has_structured_rate_limit_code(exc):
+        return False
     if _BILLING_ERROR_RE.search(text):
         return True
     if _GENERIC_QUOTA_EXHAUSTED_RE.search(text):
@@ -1399,7 +1418,7 @@ class _ResponseBuilder:
                 slot["dirty"] = True
             events.append(
                 ToolCallDeltaEvent(
-                    content_index=len(self.partial.content),
+                    content_index=self._emitted_tool_indices.get(index, len(self.partial.content)),
                     delta=str(arguments),
                     partial=self.partial,
                 )
@@ -2449,10 +2468,13 @@ class LLMClientProvider:
                                     fb_max_tokens = min(fb_max_tokens, room)
                                     fb_payload[3]["max_completion_tokens"] = fb_max_tokens
                                     prefetched_wire = fb_payload
-                        elif fb_max_tokens is not None:
-                            fb_max_tokens = min(fb_max_tokens, fb.max_output_tokens)
-                        elif fb.max_output_tokens < config.max_output_tokens:
-                            fb_max_tokens = fb.max_output_tokens
+                        else:
+                            fb_allowance = output_allowance(fb.context_window, fb.max_output_tokens)
+                            fb_max_tokens = (
+                                min(fb_max_tokens, fb_allowance)
+                                if fb_max_tokens is not None
+                                else fb_allowance
+                            )
 
                         if not fb_blocked_post_prepare:
                             next_client = fb_client if fb_client is not None else await self._get_fallback_client()
@@ -2527,7 +2549,11 @@ class LLMClientProvider:
                                     exc,
                                 )
                             break
-                        if not builder.emitted_text and stream_retries < max_stream_retries:
+                        if (
+                            not builder.emitted_text
+                            and not builder._emitted_tool_indices
+                            and stream_retries < max_stream_retries
+                        ):
                             delay = _retry_delay(stream_retries, exc)
                             stream_retries += 1
                             logger.warning(

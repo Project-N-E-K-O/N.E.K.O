@@ -746,7 +746,13 @@ async def test_a_member_whose_brief_could_not_be_handed_to_it_is_there_and_the_c
 # ---------------------------------------------------------------------------
 
 
-def _head(disabled: set[str], body: str, *, top_level: bool) -> tuple[int, dict[str, int]]:
+def _head(
+    disabled: set[str],
+    body: str,
+    *,
+    top_level: bool,
+    task_board_path: Path | None = None,
+) -> tuple[int, dict[str, int]]:
     """Count what every request of such a session begins with: its system prompt and its tool definitions."""
     from nekopower.runtime.host import HOST_CALLS
     from nekopower.runtime.prompt import build_system_prompt
@@ -773,6 +779,7 @@ def _head(disabled: set[str], body: str, *, top_level: bool) -> tuple[int, dict[
         goals=GoalState(default_rounds=20, max_rounds=100),
         emit_report=lambda payload: None,
         top_level=top_level,
+        task_board_path=task_board_path,
     )
     tools = build_tools(context, disabled=disabled)
     system = build_system_prompt(
@@ -802,18 +809,20 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
     # before more_tools in parentheses):
     # lead 10323 (12387), general 10450 (12529), worker 10543 (12622), scout 7383 (9471),
     # planner 7397 (9485), inspector 8624 (10712); started by another: worker 9391 (10741),
-    # scout 7163 (8513).
+    # scout 7163 (8513); team member with shared task board: team worker 9412, team scout 7194.
     heads = {"lead": _head(set(made["boss"].withheld()), made["boss"].body, top_level=True)}
     for name in ("general", "worker", "scout", "planner", "inspector"):
         heads[name] = _head(set(made[name].withheld()) | not_a_leader, made[name].body, top_level=True)
+    shared_board = Path("C:/work/project/tasks.json")
     for name in ("worker", "scout"):
         under = made[name].under(made["general"])
-        heads[f"child {name}"] = _head(
-            set(under.withheld()) | not_a_leader | set(_CHILD_DISABLED_TOOLS), under.body, top_level=False
-        )
+        child_disabled = set(under.withheld()) | not_a_leader | set(_CHILD_DISABLED_TOOLS)
+        heads[f"child {name}"] = _head(child_disabled, under.body, top_level=False)
+        team_disabled = child_disabled | ({"task_create", "task_update"} if name == "scout" else set())
+        heads[f"team {name}"] = _head(team_disabled, under.body, top_level=False, task_board_path=shared_board)
     most = {
         "lead": 10350, "general": 10475, "worker": 10570, "scout": 7410, "planner": 7425, "inspector": 8650,
-        "child worker": 9415, "child scout": 7185,
+        "child worker": 9415, "child scout": 7185, "team worker": 9440, "team scout": 7220,
     }
     assert {name: total for name, (total, _each) in heads.items() if total > most[name]} == {}
 
@@ -822,8 +831,11 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
     _total, each = heads["general"]
     assert each["subagent"] <= 715
     # more_tools, with a line for each of the five groups. Measured: 314 (293 with four groups);
-    # with the one group a task agent another one started has, 181.
-    assert each["more_tools"] <= 320 and heads["child worker"][1]["more_tools"] <= 186
+    # standalone child: 181; team worker with shared tasks group: 202; read-only team scout: 212.
+    assert each["more_tools"] <= 320
+    assert heads["child worker"][1]["more_tools"] <= 186
+    assert heads["team worker"][1]["more_tools"] <= 208
+    assert heads["team scout"][1]["more_tools"] <= 218
     # None of what it reaches is carried by a request until its group is asked for.
     assert not {"list_sessions", "read_session", "message_session", "ask_session", "schedule_wake"} & set(each)
     assert not {"list_agents", "send_message", "interrupt_agent", "wait_agent"} & set(each)

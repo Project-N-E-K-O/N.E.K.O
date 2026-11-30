@@ -186,6 +186,8 @@ TODO_NAMESPACE = "nekopower.todos"
 COMMISSION_NAMESPACE = "nekopower.commission"
 # Persisted provenance marking whether historical tool results / summaries came from a managed host.
 MANAGED_CONTEXT_NAMESPACE = "nekopower.managed_context"
+# Persisted commission ownership token for private task boards so failed clears cannot resurrect stale tasks.
+TASK_BOARD_NAMESPACE = "nekopower.task_board"
 # The smallest window a session is managed for; ``protocol.ModelConfig`` takes no less.
 MIN_CONTEXT_WINDOW = protocol.MIN_CONTEXT_WINDOW
 # After an abort the run is given this long to unwind before its task is cancelled.
@@ -642,6 +644,9 @@ class TaskAgentSession(SessionInbox):
         self._summarize_with_fallback = False
         self._persisted_managed_context = False
         self._managed_context_recorded = False
+        self._managed_context_flushed = False
+        self._managed_marker_entry_id: str | None = None
+        self._expected_task_board_token: str | None = None
         self._readable_roots: tuple[Path, ...] = ()
         self._withheld_tools: frozenset[str] = frozenset()
         self._tool_by_name: dict[str, AgentTool] = {}
@@ -1066,6 +1071,8 @@ class TaskAgentSession(SessionInbox):
         self.transcript = Transcript(self.harness.message_list, new_entry_id)
         if state is not None:
             self._restore(state)
+            if self.tasks is not None and not self.tasks.shared and self._expected_task_board_token is not None:
+                await asyncio.to_thread(self.tasks.reconcile_board_token, self._expected_task_board_token)
         else:
             self._recorder.link(SessionInfoEntry(cwd=str(workdir)))
         self.harness.subscribe(self._on_harness_event)
@@ -1258,8 +1265,12 @@ class TaskAgentSession(SessionInbox):
                 if custom.data.get("managed") is True:
                     self._persisted_managed_context = True
                     self._managed_context_recorded = True
+                    self._managed_context_flushed = True
                 elif custom.data.get("managed") is False and isinstance(custom.data.get("compaction_id"), str):
                     unmanaged_compaction_ids.add(custom.data["compaction_id"])
+            elif custom.namespace == TASK_BOARD_NAMESPACE:
+                raw_token = custom.data.get("board_token")
+                self._expected_task_board_token = raw_token.strip() if isinstance(raw_token, str) and raw_token.strip() else None
             elif custom.namespace == fork.FORK_NAMESPACE:
                 # Everything before this was said in another session, and
                 # copied: its to-do list, plan, and goal were that one's. (The
@@ -1267,6 +1278,7 @@ class TaskAgentSession(SessionInbox):
                 self.todos.restore(None)
                 self.goals.restore(None)
                 self.plan.clear()
+                self._expected_task_board_token = None
         if not self._persisted_managed_context:
             from nekopower.runtime.execution import EXECUTION_TOOLS
 
@@ -1288,6 +1300,7 @@ class TaskAgentSession(SessionInbox):
                 # managed/untagged notice, untagged execution output, or compaction
                 # lacking an explicit per-compaction unmanaged proof fails closed.
                 self._persisted_managed_context = True
+                self._managed_context_flushed = True
         self._last_emitted_tasks = self._restore_emitted_tasks_from_history()
         if self.goals.current is not None and self.goals.current.phase in ("complete", "blocked"):
             self._closed_goal_info = (self.goals.current.phase, self.goals.current.objective)
@@ -1580,16 +1593,32 @@ class TaskAgentSession(SessionInbox):
     def _save_plan(self) -> None:
         self._recorder.link(CustomEntry(namespace=PLAN_NAMESPACE, data=self.plan.to_json()))
 
+    def _on_managed_marker_saved(self) -> None:
+        self._managed_context_flushed = True
+
     def _record(self, message: AgentMessage, *, saved: Callable[[], None] | None = None) -> None:
         """Append one message to the transcript and register it; ``saved`` is called once it is in the file."""
         from nekopower.runtime.execution import EXECUTION_TOOLS
 
         has_managed_host = bool(getattr(self, "_managed_tools", ())) or "execution_action" in self._host.capabilities
         managed_tool_names = getattr(self, "_managed_tools", frozenset()) | EXECUTION_TOOLS
+        # If this session already holds managed context whose provenance marker
+        # has not yet been confirmed on disk (e.g. a transient disk failure dropped
+        # the earlier marker/tool result), re-queue a fresh marker right before any
+        # derived assistant reply or when the previous marker was lost.
+        if self._persisted_managed_context and not self._managed_context_flushed:
+            force_requeue = isinstance(message, AssistantMessage) or (
+                self._managed_marker_entry_id is not None and self._managed_marker_entry_id in self._recorder._lost
+            )
+            if force_requeue:
+                self._note_managed_provenance(managed=True, force=True)
+
         entry: SessionEntry
+        entry_marks_managed = False
         if isinstance(message, CustomMessage):
             if message.custom_type in self._MANAGED_CONTEXT_NOTICE_TYPES and self._is_managed_notice(message):
                 self._note_managed_provenance(managed=True)
+                entry_marks_managed = True
             entry = CustomMessageEntry(
                 custom_type=message.custom_type,
                 content=message.content,
@@ -1610,12 +1639,27 @@ class TaskAgentSession(SessionInbox):
             message.details = stamped_details
             if has_managed_host:
                 self._note_managed_provenance(managed=True)
+                entry_marks_managed = True
             entry = MessageEntry(message=persisted_msg)
             kind = kind_of(message)
         else:
             entry = MessageEntry(message=message)
             kind = kind_of(message)
-        self._recorder.link(entry, saved=saved)
+
+        effective_saved = saved
+        if entry_marks_managed:
+            if saved is None:
+                effective_saved = self._on_managed_marker_saved
+            else:
+                orig_saved = saved
+
+                def _chained_saved() -> None:
+                    self._on_managed_marker_saved()
+                    orig_saved()
+
+                effective_saved = _chained_saved
+
+        self._recorder.link(entry, saved=effective_saved)
         self.transcript.register(message, entry.id, kind)
         if message is self._opening_message:
             # Noted in the transcript, so that a session opened later knows
@@ -1624,13 +1668,21 @@ class TaskAgentSession(SessionInbox):
             self._opening_entry_id = entry.id
             self._recorder.link(CustomEntry(namespace=COMMISSION_NAMESPACE, data={"entry_id": entry.id}))
 
-    def _note_managed_provenance(self, *, managed: bool) -> None:
+    def _note_managed_provenance(self, *, managed: bool, force: bool = False) -> None:
         """Persist monotonic managed-context provenance so reopened sessions know historical origin."""
-        if managed:
-            self._persisted_managed_context = True
-            if not self._managed_context_recorded:
-                self._managed_context_recorded = True
-                self._recorder.link(CustomEntry(namespace=MANAGED_CONTEXT_NAMESPACE, data={"managed": True}))
+        if not managed:
+            return
+        self._persisted_managed_context = True
+        if self._managed_context_flushed:
+            return
+        previous_lost = (
+            self._managed_marker_entry_id is not None and self._managed_marker_entry_id in self._recorder._lost
+        )
+        if force or not self._managed_context_recorded or previous_lost:
+            self._managed_context_recorded = True
+            marker = CustomEntry(namespace=MANAGED_CONTEXT_NAMESPACE, data={"managed": True})
+            self._managed_marker_entry_id = marker.id
+            self._recorder.link(marker, saved=self._on_managed_marker_saved)
 
     def _restore_emitted_tasks_from_history(self) -> tuple[str, ...]:
         """Reconstruct the last task-board snapshot shown in restored transcript notices."""
@@ -1638,17 +1690,21 @@ class TaskAgentSession(SessionInbox):
         for message in self.harness.message_list:
             if not isinstance(message, CustomMessage):
                 continue
-            text = message.text
-            if not text:
-                continue
             if message.custom_type == _RUNTIME_CONTEXT_NOTICE:
+                if isinstance(message.details, dict) and "tasks_emitted" in message.details:
+                    restored = ("(restored)",) if bool(message.details["tasks_emitted"]) else ()
+                    continue
+                text = message.text
+                if not text:
+                    continue
+                # Legacy notice without structured details: scan all lines and keep
+                # the last Task board header (Task board is emitted after Todo list).
                 lines = text.splitlines()
                 for idx, raw_line in enumerate(lines):
                     stripped = raw_line.strip()
                     if stripped == "Task board: (none)":
                         restored = ()
-                        break
-                    if stripped == "Task board:":
+                    elif stripped == "Task board:":
                         items: list[str] = []
                         for follow in lines[idx + 1 :]:
                             f_strip = follow.strip()
@@ -1657,8 +1713,13 @@ class TaskAgentSession(SessionInbox):
                             else:
                                 break
                         restored = tuple(items) if items else ("(restored)",)
-                        break
             elif message.custom_type == "notice:tasks":
+                if isinstance(message.details, dict) and "tasks_emitted" in message.details:
+                    restored = ("(restored)",) if bool(message.details["tasks_emitted"]) else ()
+                    continue
+                text = message.text
+                if not text:
+                    continue
                 items = [
                     line.strip()[2:]
                     for line in text.splitlines()
@@ -1866,7 +1927,7 @@ class TaskAgentSession(SessionInbox):
                         cache_write_1h=usage.cache_write_1h,
                         reasoning=usage.reasoning,
                         total_tokens=usage.total_tokens,
-                        context_tokens=prompt_tokens + usage.output,
+                        context_tokens=0 if answered_by_fallback else prompt_tokens + usage.output,
                         context_window=self._window,
                         prefix_changed=self._last_request_prefix_changed,
                         request_started_at=self._last_request_started_at,
@@ -2745,6 +2806,7 @@ class TaskAgentSession(SessionInbox):
                         custom_type="notice:tasks",
                         content=wrap_system_reminder(task_body, tag="task-board"),
                         display=False,
+                        details={"tasks_emitted": True},
                     )
                     self.harness.message_list.append(task_msg)
                     self._record(task_msg)
@@ -3300,7 +3362,13 @@ class TaskAgentSession(SessionInbox):
             if emitted_tasks:
                 self._last_emitted_tasks = tasks_key
             return
-        message = CustomMessage(custom_type=_RUNTIME_CONTEXT_NOTICE, content=text, display=False)
+        notice_details: dict[str, Any] | None = {"tasks_emitted": bool(open_tasks)} if emitted_tasks else None
+        message = CustomMessage(
+            custom_type=_RUNTIME_CONTEXT_NOTICE,
+            content=text,
+            display=False,
+            details=notice_details,
+        )
         self.harness.message_list.append(message)
         self._record(message)
         self._context_due = False
@@ -3726,8 +3794,12 @@ class TaskAgentSession(SessionInbox):
             and self._turns_since_todo_write >= TASK_AGENT_TODO_NUDGE_TURNS
             and self._turns_since_todo_nudge >= TASK_AGENT_TODO_NUDGE_TURNS
         )
+        can_update_tasks = (
+            "task_update" not in self._withheld_tools and "task_update" not in self.spec.disabled_tools
+        )
         tasks_due = (
             has_open_tasks
+            and can_update_tasks
             and self._turns_since_task_write >= TASK_AGENT_TODO_NUDGE_TURNS
             and self._turns_since_task_nudge >= TASK_AGENT_TODO_NUDGE_TURNS
         )
@@ -4102,7 +4174,10 @@ class TaskAgentSession(SessionInbox):
                 prior_open = self.tasks.open_summary(max_tokens=128)
                 if prior_open:
                     self._last_emitted_tasks = tuple(prior_open)
-            epoch = self.tasks.clear_in_memory()
+            board_token = new_entry_id()
+            self._expected_task_board_token = board_token
+            epoch = self.tasks.clear_in_memory(board_token=board_token)
+            self._recorder.link(CustomEntry(namespace=TASK_BOARD_NAMESPACE, data={"board_token": board_token}))
             self._schedule_task_clear(epoch)
         self._last_sent_prefix_sig = None
         self._last_request_prefix_changed = False
@@ -4679,12 +4754,17 @@ class TaskAgentSession(SessionInbox):
         # alone, a goal would multiply the limit by its rounds.
         requests = 0
         subagent_empty_retried = False
+        async def _refresh_tasks() -> None:
+            if self.tasks is not None and await asyncio.to_thread(self.tasks.refresh_if_changed):
+                self._tasks_externally_changed = True
+
         try:
+            await _refresh_tasks()
             stream: AsyncIterator[AgentEvent] | None
             if self._abort_requested:
-                # abort() came before this task first ran. The harness had no
-                # cancellation token yet, so there was nothing to cancel: the
-                # run must not start at all.
+                # abort() came before this task first ran or while refreshing the
+                # task board. The harness had no cancellation token yet, so there
+                # was nothing to cancel: the run must not start at all.
                 reason = "aborted"
                 stream = None
             else:
@@ -4698,8 +4778,6 @@ class TaskAgentSession(SessionInbox):
                 self._round_error_sigs = []
                 # Stated before the text that starts this stretch of work, so that
                 # text stays the last thing the model reads.
-                if self.tasks is not None and await asyncio.to_thread(self.tasks.refresh_if_changed):
-                    self._tasks_externally_changed = True
                 self._context_due = True
                 self._inject_runtime_context()
                 async for event in stream:
@@ -4718,9 +4796,10 @@ class TaskAgentSession(SessionInbox):
                     )
                     break
                 await self._recorder.flush()
+                await _refresh_tasks()
                 if self._abort_requested:
-                    # Aborted during the flush, between two stretches of work:
-                    # again there was no token to cancel.
+                    # Aborted during the flush or task refresh, between two
+                    # stretches of work: again there was no token to cancel.
                     reason = "aborted"
                     break
                 if self.harness.has_queued_messages():

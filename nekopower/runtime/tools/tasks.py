@@ -297,9 +297,16 @@ def _open_blockers(tasks: Mapping[str, TaskItem], item: TaskItem) -> list[str]:
 class TaskDagState:
     """In-memory representation of a task DAG with validation and rendering helpers."""
 
-    def __init__(self, *, highest_id: int = 0, tasks: dict[str, TaskItem] | None = None) -> None:
+    def __init__(
+        self,
+        *,
+        highest_id: int = 0,
+        tasks: dict[str, TaskItem] | None = None,
+        board_token: str | None = None,
+    ) -> None:
         self.highest_id: int = max(0, int(highest_id))
         self.tasks: dict[str, TaskItem] = dict(tasks or {})
+        self.board_token: str | None = str(board_token).strip() or None if board_token is not None else None
         _normalize_graph(self.tasks)
         for tid in self.tasks:
             if tid.isdigit():
@@ -307,11 +314,14 @@ class TaskDagState:
 
     def to_json(self) -> dict[str, Any]:
         ordered = [self.tasks[tid].to_json() for tid in sorted(self.tasks, key=_task_sort_key)]
-        return {
+        payload: dict[str, Any] = {
             "version": _STORE_VERSION,
             "highest_id": self.highest_id,
             "tasks": ordered,
         }
+        if self.board_token is not None:
+            payload["board_token"] = self.board_token
+        return payload
 
     @classmethod
     def from_json(cls, data: object) -> "TaskDagState":
@@ -323,13 +333,16 @@ class TaskDagState:
         raw_tasks = data.get("tasks", [])
         if not isinstance(raw_tasks, list):
             raise ValueError("tasks must be a list")
+        raw_token = data.get("board_token")
+        if raw_token is not None and not isinstance(raw_token, str):
+            raise ValueError("board_token must be a string")
         tasks: dict[str, TaskItem] = {}
         for entry in raw_tasks:
             if not isinstance(entry, Mapping):
                 raise ValueError("each task entry must be an object")
             item = TaskItem.from_json(entry)
             tasks[item.id] = item
-        state = cls(highest_id=raw_highest, tasks=tasks)
+        state = cls(highest_id=raw_highest, tasks=tasks, board_token=raw_token)
         cycle = _find_cycle(state.tasks)
         if cycle is not None:
             chain = " -> ".join(f"#{node}" for node in cycle)
@@ -337,7 +350,11 @@ class TaskDagState:
         return state
 
     def clone(self) -> "TaskDagState":
-        return TaskDagState(highest_id=self.highest_id, tasks=copy.deepcopy(self.tasks))
+        return TaskDagState(
+            highest_id=self.highest_id,
+            tasks=copy.deepcopy(self.tasks),
+            board_token=self.board_token,
+        )
 
     def open_tasks(self) -> list[TaskItem]:
         """Return all non-completed tasks sorted by ID."""
@@ -543,6 +560,7 @@ class TaskDagStore:
         self._stamp: tuple[int, int] | None = None
         self._clear_epoch: int = 0
         self._pending_disk_clear: bool = False
+        self._pending_board_token: str | None = None
 
     @contextmanager
     def _locked(self, *, exclusive: bool) -> Iterator[None]:
@@ -646,12 +664,13 @@ class TaskDagStore:
                 return None
             cleared_epoch = self._clear_epoch
             mem_highest = self._state.highest_id
+            pending_token = self._pending_board_token
         try:
             existing, _stamp = self._read_disk_unlocked()
             highest = max(existing.highest_id, mem_highest)
         except (TaskStoreCorruptError, ToolError):
             highest = mem_highest
-        cleared = TaskDagState(highest_id=highest)
+        cleared = TaskDagState(highest_id=highest, board_token=pending_token)
         self._write_disk_unlocked(cleared, cleared_epoch=cleared_epoch)
         return cleared
 
@@ -720,20 +739,46 @@ class TaskDagStore:
         self.load()
         return True
 
+    def board_token(self) -> str | None:
+        """Return the current private-board commission ownership token, if any."""
+        with self._mem_lock:
+            return self._state.board_token
+
     def clear_epoch(self) -> int:
         """Return the current private-board clear epoch."""
         with self._mem_lock:
             return self._clear_epoch
 
-    def clear_in_memory(self) -> int:
+    def clear_in_memory(self, *, board_token: str | None = None) -> int:
         """Drop in-memory tasks immediately (for private commission reset) and return a clear epoch."""
+        clean_token = str(board_token).strip() or None if board_token is not None else None
         with self._mem_lock:
             self._clear_epoch += 1
             epoch = self._clear_epoch
-            self._state = TaskDagState(highest_id=self._state.highest_id)
+            self._state = TaskDagState(highest_id=self._state.highest_id, board_token=clean_token)
+            self._pending_board_token = clean_token
             if self.path is not None and not self.shared:
                 self._pending_disk_clear = True
             return epoch
+
+    def reconcile_board_token(self, expected_token: str | None) -> bool:
+        """Discard stale private-board tasks on restart when disk ownership token mismatches. Blocking."""
+        clean_expected = str(expected_token).strip() or None if expected_token is not None else None
+        if self.shared or clean_expected is None:
+            return False
+        with self._mem_lock:
+            if self._state.board_token == clean_expected:
+                return False
+        epoch = self.clear_in_memory(board_token=clean_expected)
+        try:
+            self.persist_clear(epoch)
+        except (OSError, ToolError) as exc:
+            logger.warning(
+                "persisting reconciled task board clear for %s failed (%s); keeping empty in-memory board",
+                self.path,
+                exc,
+            )
+        return True
 
     def persist_clear(self, epoch: int) -> None:
         """Persist an earlier ``clear_in_memory`` to disk if still pending. Blocking."""
@@ -993,6 +1038,20 @@ class TaskDagStore:
                 if status is not None:
                     target.status = status
 
+                for ref in (*add_b, *add_bb):
+                    if ref == tid:
+                        raise ToolError(f"dependency cycle detected: task #{tid} cannot depend on itself")
+                    if ref not in candidate.tasks:
+                        raise ToolError(f"referenced task #{ref} does not exist")
+                if actor is not None:
+                    for ref in (*rem_b, *rem_bb, *add_b, *add_bb):
+                        other = candidate.tasks.get(ref)
+                        if other is not None and other.owner and other.owner != actor:
+                            raise ToolError(
+                                f'task #{ref} is owned by "{other.owner}"; you ("{actor}") may not modify '
+                                "dependency edges on another member's task"
+                            )
+
                 for ref in rem_b:
                     if ref in target.blocks:
                         target.blocks.remove(ref)
@@ -1004,11 +1063,6 @@ class TaskDagStore:
                     if ref in candidate.tasks and tid in candidate.tasks[ref].blocks:
                         candidate.tasks[ref].blocks.remove(tid)
 
-                for ref in (*add_b, *add_bb):
-                    if ref == tid:
-                        raise ToolError(f"dependency cycle detected: task #{tid} cannot depend on itself")
-                    if ref not in candidate.tasks:
-                        raise ToolError(f"referenced task #{ref} does not exist")
                 for ref in add_b:
                     target.blocks.append(ref)
                     candidate.tasks[ref].blocked_by.append(tid)
