@@ -156,7 +156,7 @@
 
         <div class="flags">
           <el-checkbox v-model="form.catch_up">{{ t('power.cron.catchUp') }}</el-checkbox>
-          <el-checkbox v-if="!form.id && form.recurring" v-model="form.no_expiry">{{ t('power.cron.noExpiry') }}</el-checkbox>
+          <el-checkbox v-if="form.recurring" v-model="form.no_expiry">{{ t('power.cron.noExpiry') }}</el-checkbox>
         </div>
       </el-form>
       <el-alert v-if="formError" :title="formError" type="error" :closable="false" show-icon data-testid="cron-form-error" />
@@ -268,9 +268,11 @@ async function load() {
 }
 
 let formGeneration = 0
+let editOrigin = { recurring: true, no_expiry: false }
 
 function openCreate() {
   formGeneration += 1
+  editOrigin = { recurring: true, no_expiry: false }
   Object.assign(form, {
     id: '',
     name: '',
@@ -288,6 +290,8 @@ function openCreate() {
 
 function openEdit(job: CronJob) {
   formGeneration += 1
+  const noExpiry = job.recurring && job.expires_at === null
+  editOrigin = { recurring: job.recurring, no_expiry: noExpiry }
   Object.assign(form, {
     id: job.id,
     name: job.name,
@@ -297,7 +301,7 @@ function openEdit(job: CronJob) {
     project: job.project ?? '',
     delivery: (job.delivery as CronDelivery) || 'passive',
     catch_up: job.catch_up,
-    no_expiry: job.expires_at === null,
+    no_expiry: noExpiry,
   })
   formError.value = ''
   editing.value = true
@@ -313,7 +317,7 @@ async function save() {
   formError.value = ''
   try {
     if (form.id) {
-      await updateCronJob(form.id, {
+      const updatePayload: Parameters<typeof updateCronJob>[1] = {
         name: form.name.trim(),
         schedule: form.schedule.trim(),
         prompt: form.prompt.trim(),
@@ -321,7 +325,13 @@ async function save() {
         project: form.project || null,
         delivery: form.delivery,
         catch_up: form.catch_up,
-      })
+      }
+      if (form.recurring && (form.recurring !== editOrigin.recurring || form.no_expiry !== editOrigin.no_expiry)) {
+        updatePayload.no_expiry = form.no_expiry
+      } else if (!form.recurring && editOrigin.recurring) {
+        updatePayload.expires_at = null
+      }
+      await updateCronJob(form.id, updatePayload)
     } else {
       await createCronJob({
         name: form.name.trim(),

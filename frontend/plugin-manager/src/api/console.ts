@@ -213,6 +213,7 @@ export interface BrowserStatus {
   attached: boolean
   mode: string | null
   pages: number
+  pending_close?: boolean
 }
 
 export interface BrowserView {
@@ -1301,6 +1302,8 @@ export interface CronJobUpdate {
   delivery?: CronDelivery
   enabled?: boolean
   catch_up?: boolean
+  no_expiry?: boolean
+  expires_at?: number | null
 }
 
 export const listCronJobs = (lanlanName?: string | null) =>

@@ -347,13 +347,22 @@ describe('NekoPower console gaps UI', () => {
       const boardFixture = {
         projects: [{
           name: 'Demo', description: '', description_by: '', workdir: '/tmp', archived: false, done_today: 0,
-          members: [{
-            id: 's1', name: 'Momo', kind: 'line', preset: 'general', avatar: 'general', label: '', description: '',
-            title: '', title_by: '', duty: '', duty_by: '', summary: '', summary_by: '', doing: '', state: 'idle',
-            leader: false, parent: null, team: null, model: null, model_fallback: null, model_set: null,
-            usage: { requests: 0, tokens: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
-            context_tokens: 0, last_active_at: 0, tree: null, commission: null,
-          }],
+          members: [
+            {
+              id: 's1', name: 'Momo', kind: 'line', preset: 'general', avatar: 'general', label: '', description: '',
+              title: '', title_by: '', duty: '', duty_by: '', summary: '', summary_by: '', doing: '', state: 'idle',
+              leader: false, parent: null, team: null, model: null, model_fallback: null, model_set: null,
+              usage: { requests: 0, tokens: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+              context_tokens: 0, last_active_at: 0, tree: null, commission: null,
+            },
+            {
+              id: 's2', name: 'Nana', kind: 'line', preset: 'worker', avatar: 'worker', label: '', description: '',
+              title: '', title_by: '', duty: '', duty_by: '', summary: '', summary_by: '', doing: '', state: 'idle',
+              leader: false, parent: null, team: null, model: null, model_fallback: null, model_set: null,
+              usage: { requests: 0, tokens: 0, input_tokens: 0, output_tokens: 0, cache_read_tokens: 0, cache_write_tokens: 0 },
+              context_tokens: 0, last_active_at: 0, tree: null, commission: null,
+            },
+          ],
         }],
         loose: [],
         revision: 'r1',
@@ -461,5 +470,37 @@ describe('NekoPower console gaps UI', () => {
     const last = emissions[emissions.length - 1]
     expect(last.spots.b.x).toBeCloseTo(0.75, 2)
     expect(last.spots.b.y).toBeCloseTo(0.65, 2)
+  })
+
+  it('BuiltinTab polls browser status and reveals close button when a browser opens later', async () => {
+    vi.useFakeTimers()
+    try {
+      api.getSwitches.mockResolvedValue({
+        switches: { enabled: true, flags: { browser_use_enabled: true }, gate: { ready: true }, capabilities: {}, model_images: { sees: true } },
+      })
+      api.getBrowser
+        .mockResolvedValueOnce({
+          settings: { mode: 'own', executable: '', headless: false },
+          browsers: [{ kind: 'chrome', name: 'Chrome', executable: '/chrome' }],
+          fallback_available: false,
+          status: { open: false, connected: false, owned: false, attached: false, mode: null, pages: 0 },
+        })
+        .mockResolvedValue({
+          settings: { mode: 'own', executable: '', headless: false },
+          browsers: [{ kind: 'chrome', name: 'Chrome', executable: '/chrome' }],
+          fallback_available: false,
+          status: { open: true, connected: true, owned: true, attached: false, mode: 'own', pages: 2 },
+        })
+
+      const root = mountComp(BuiltinTab, { active: true })
+      await flush()
+      expect(root.querySelector('[data-testid="browser-close-btn"]')).toBeNull()
+
+      await vi.advanceTimersByTimeAsync(5200)
+      await flush()
+      expect(root.querySelector('[data-testid="browser-close-btn"]')).toBeTruthy()
+    } finally {
+      vi.useRealTimers()
+    }
   })
 })

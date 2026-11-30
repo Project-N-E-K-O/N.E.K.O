@@ -1410,6 +1410,8 @@ class MessagingMixin:
 
         if op == "list":
             jobs = await self._cron.list_jobs(lanlan_name=caller.lanlan_name or None)
+            if action is not None:
+                action.require()
             if not jobs:
                 return {"message": "No scheduled cron tasks are configured."}
             lines = []

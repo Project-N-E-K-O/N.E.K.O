@@ -480,6 +480,7 @@ class BuiltinToolProvider:
                 "attached": False,
                 "mode": None,
                 "pages": 0,
+                "pending_close": False,
             }
         return dict(self._browser.status())
 

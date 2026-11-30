@@ -1609,6 +1609,7 @@ class BrowserSession:
             "attached": attached,
             "mode": mode,
             "pages": len(self._pages) if connected else 0,
+            "pending_close": self._fallback_unclosed,
         }
 
     def reopen_agreed(self) -> int:

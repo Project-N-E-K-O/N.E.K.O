@@ -2005,6 +2005,16 @@ def build_console_router(
         for num_field in ("expires_at", "jitter_seconds"):
             if num_field in body:
                 changes[num_field] = parse_finite_float(body[num_field], num_field)
+        if "no_expiry" in body and "expires_at" not in body:
+            if not isinstance(body["no_expiry"], bool):
+                raise _refuse(400, "bad_flag", field="no_expiry")
+            from config.nekopower_settings import CRON_DEFAULT_EXPIRES_SECONDS
+
+            changes["expires_at"] = (
+                None
+                if (body["no_expiry"] or changes.get("recurring") is False)
+                else (time.time() + CRON_DEFAULT_EXPIRES_SECONDS)
+            )
         if not changes:
             raise _refuse(400, "nothing_to_change")
         host = await get_host()

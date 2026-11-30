@@ -122,7 +122,7 @@
               <small data-testid="browser-status-text">{{ browserStatusText }}</small>
             </div>
             <el-button
-              v-if="browser.status.open || browser.status.connected"
+              v-if="browser.status.open || browser.status.connected || browser.status.pending_close"
               size="small"
               type="warning"
               plain
@@ -182,11 +182,14 @@
 </template>
 
 <script setup lang="ts">
-import { computed, onMounted, ref } from 'vue'
+import { computed, onBeforeUnmount, onMounted, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { closeVisibleBrowser, getBrowser, getSwitches, setBrowser, setDeviceSwitch } from '@/api/console'
 import type { BrowserSettings, BrowserView, ConsoleSwitch, Switches } from '@/api/console'
 import { describeConsoleError } from './powerFormat'
+
+const props = withDefaults(defineProps<{ active?: boolean }>(), { active: true })
+const BROWSER_POLL_MS = 5000
 
 const { t, te, locale } = useI18n()
 const switches = ref<Switches | null>(null)
@@ -197,6 +200,9 @@ const saving = ref(false)
 const closingBrowser = ref(false)
 const browserNote = ref('')
 const error = ref('')
+let alive = true
+let browserReqSeq = 0
+let browserPollTimer: ReturnType<typeof setInterval> | null = null
 
 /** Why a capability that is switched on cannot be used right now, or '' when it can or is off. */
 function reasonOf(capability: 'computer_use' | 'browser_use' | 'headless_browser'): string {
@@ -232,18 +238,31 @@ const browserStatusText = computed(() => {
 })
 
 async function load() {
+  const seq = ++browserReqSeq
   loading.value = true
   try {
     const [nextSwitches, nextBrowser] = await Promise.all([getSwitches(), getBrowser()])
     // An answer without them is no answer: said, rather than an empty page shown.
     if (!nextSwitches?.switches || !nextBrowser?.settings) throw new Error('incomplete answer')
     switches.value = nextSwitches.switches
-    browser.value = nextBrowser
+    if (seq === browserReqSeq) browser.value = nextBrowser
     error.value = ''
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)
   } finally {
     loading.value = false
+  }
+}
+
+async function refreshBrowserStatus() {
+  if (!alive || !props.active || document.hidden || loading.value || saving.value || closingBrowser.value) return
+  const seq = ++browserReqSeq
+  try {
+    const nextBrowser = await getBrowser()
+    if (!alive || seq !== browserReqSeq || !nextBrowser?.settings) return
+    browser.value = nextBrowser
+  } catch {
+    // Ignore transient background refresh errors so existing controls stay usable.
   }
 }
 
@@ -268,10 +287,12 @@ async function flip(key: ConsoleSwitch, value: boolean) {
 }
 
 async function save(change: Partial<BrowserSettings>) {
+  const seq = ++browserReqSeq
   saving.value = true
   browserNote.value = ''
   try {
-    browser.value = await setBrowser(change)
+    const nextBrowser = await setBrowser(change)
+    if (seq === browserReqSeq) browser.value = nextBrowser
     error.value = ''
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)
@@ -281,6 +302,7 @@ async function save(change: Partial<BrowserSettings>) {
 }
 
 async function closeBrowser() {
+  const seq = ++browserReqSeq
   closingBrowser.value = true
   browserNote.value = ''
   try {
@@ -296,7 +318,8 @@ async function closeBrowser() {
           ? t('power.runtime.builtin.browserClosedDone')
           : t('power.runtime.builtin.browserIdle')
     }
-    browser.value = await getBrowser()
+    const nextBrowser = await getBrowser()
+    if (seq === browserReqSeq && nextBrowser?.settings) browser.value = nextBrowser
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)
   } finally {
@@ -304,7 +327,28 @@ async function closeBrowser() {
   }
 }
 
-onMounted(() => void load())
+function onVisibilityChange() {
+  if (!document.hidden) void refreshBrowserStatus()
+}
+
+watch(() => props.active, (active) => {
+  if (active) void refreshBrowserStatus()
+})
+
+onMounted(() => {
+  alive = true
+  void load()
+  browserPollTimer = setInterval(() => void refreshBrowserStatus(), BROWSER_POLL_MS)
+  document.addEventListener('visibilitychange', onVisibilityChange)
+})
+onBeforeUnmount(() => {
+  alive = false
+  if (browserPollTimer) {
+    clearInterval(browserPollTimer)
+    browserPollTimer = null
+  }
+  document.removeEventListener('visibilitychange', onVisibilityChange)
+})
 defineExpose({ load })
 </script>
 

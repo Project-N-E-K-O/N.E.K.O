@@ -365,6 +365,8 @@ async function part() {
 }
 
 let mounted = true
+let hostLayoutLoading = false
+let layoutSaveChain: Promise<unknown> = Promise.resolve()
 const hostLayoutLoaded = ref(false)
 const hostLayoutDirty = ref(false)
 // Tracks user edits (Spot = moved, null = cleared by tidy) made before initial GET resolves.
@@ -383,11 +385,14 @@ function flushHostLayoutSave(options: { silent?: boolean } = {}) {
       payload[id] = { x: Math.round(spot.x * 10000) / 100, y: Math.round(spot.y * 10000) / 100 }
     }
     hostLayoutDirty.value = false
-    void saveColonyLayout(payload).catch((failure) => {
-      if (!mounted) return
-      hostLayoutDirty.value = true
-      if (!options.silent) actionError.value = describe(failure)
-    })
+    // Serialize PUT calls so earlier snapshots never overwrite newer drags on disk.
+    layoutSaveChain = layoutSaveChain
+      .then(() => saveColonyLayout(payload))
+      .catch((failure) => {
+        if (!mounted) return
+        hostLayoutDirty.value = true
+        if (!options.silent) actionError.value = describe(failure)
+      })
   } catch {
     // Ignore when layout API is unavailable.
   }
@@ -408,15 +413,20 @@ function scheduleHostLayoutSave() {
 }
 
 function onOnline() {
-  if (hostLayoutLoaded.value && hostLayoutDirty.value) {
+  if (!hostLayoutLoaded.value) {
+    void loadHostLayout()
+  } else if (hostLayoutDirty.value) {
     scheduleHostLayoutSave()
   }
 }
 
 async function loadHostLayout() {
+  if (hostLayoutLoading || hostLayoutLoaded.value) return
+  hostLayoutLoading = true
   try {
     if (typeof getColonyLayout !== 'function') return
     const res = await getColonyLayout()
+    if (!mounted) return
     const raw = res?.positions ?? {}
     const parsed: Record<string, Spot> = {}
     for (const [id, pos] of Object.entries(raw)) {
@@ -436,14 +446,18 @@ async function loadHostLayout() {
   } catch {
     // localStorage remains the fast local fallback when the host layout route is unavailable;
     // hostLayoutLoaded stays false so later drags will not overwrite persisted entries of other sessions.
+  } finally {
+    hostLayoutLoading = false
   }
 }
 
-function onLayoutChanged(_territory: string, spots: Record<string, Spot>, present: string[]) {
+function onLayoutChanged(_territory: string, spots: Record<string, Spot>, present: string[], cleared = false) {
   const next: Record<string, Spot> = { ...hostPositions.value }
-  for (const id of present) {
-    delete next[id]
-    if (!hostLayoutLoaded.value) pendingHostEdits.set(id, null)
+  if (cleared) {
+    for (const id of present) {
+      delete next[id]
+      if (!hostLayoutLoaded.value) pendingHostEdits.set(id, null)
+    }
   }
   for (const [id, spot] of Object.entries(spots)) {
     if (present.includes(id)) {
@@ -460,7 +474,9 @@ onMounted(() => {
   mounted = true
   ticking = setInterval(() => {
     clock.value = Date.now() / 1000
-    if (hostLayoutLoaded.value && hostLayoutDirty.value && !layoutSaveTimer) {
+    if (!hostLayoutLoaded.value) {
+      void loadHostLayout()
+    } else if (hostLayoutDirty.value && !layoutSaveTimer) {
       flushHostLayoutSave({ silent: true })
     }
   }, 5000)

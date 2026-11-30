@@ -133,7 +133,7 @@ const emit = defineEmits<{
   /** A question was answered above a familiar's head; or the whole of it is asked for. */
   answer: [id: string, given: GivenAnswer]; ask: [id: string]
   /** Emitted whenever user drags, nudges, or tidies this territory so the host can persist coordinates. */
-  layoutChanged: [territory: string, spots: Record<string, Spot>, present: string[]]
+  layoutChanged: [territory: string, spots: Record<string, Spot>, present: string[], cleared: boolean]
 }>()
 const { t, te } = useI18n()
 
@@ -333,11 +333,17 @@ function cancel(event?: PointerEvent) {
   const id = held.value
   if (!id || (event && event.pointerId !== pointer)) return
   if (moved) {
-    if (from) placed[id] = from
-    else delete placed[id]
+    if (deferredHeldHostPos && deferredHeldHostPos.id === id && !userEditedIds.has(id)) {
+      placed[id] = deferredHeldHostPos.spot
+      deferredHeldHostPos = null
+    } else if (from) {
+      placed[id] = from
+    } else {
+      delete placed[id]
+    }
     // Where another one was put with the keys meanwhile was kept with where this one was
     // dragged to: kept again, without that.
-    keep()
+    keep(false)
   }
   letGo()
 }
@@ -387,11 +393,11 @@ function nudge(id: string, event: KeyboardEvent) {
 // Members moved or tidied by the user during this mount: never overwritten by a later host GET.
 const userEditedIds = new Set<string>()
 
-function keep() {
+function keep(cleared = false) {
   const present = props.territory.members.map(member => member.id)
   const snapshot = { ...placed }
   keepSpots(props.territory.key, snapshot, present)
-  emit('layoutChanged', props.territory.key, snapshot, present)
+  emit('layoutChanged', props.territory.key, snapshot, present, cleared)
 }
 
 function applySaved(key: string) {
@@ -447,7 +453,7 @@ watch(() => props.tidy, () => {
   for (const member of props.territory.members) userEditedIds.add(member.id)
   for (const id of Object.keys(placed)) delete placed[id]
   for (const id of Object.keys(stroll)) delete stroll[id]
-  keep()
+  keep(true)
 })
 
 // How wide the territory is drawn, kept up with the page: 0 until it is known.

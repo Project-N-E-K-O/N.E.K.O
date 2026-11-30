@@ -15,7 +15,7 @@
         <DshPluginsTab :plugins="runtime?.plugins ?? []" :installed="runtime?.dsh.installed ?? false" />
       </el-tab-pane>
       <el-tab-pane :label="t('power.runtime.tabs.builtin')" name="builtin" lazy>
-        <BuiltinTab />
+        <BuiltinTab :active="tab === 'builtin'" />
       </el-tab-pane>
       <el-tab-pane :label="t('power.runtime.tabs.permissions')" name="permissions" lazy>
         <PermissionsTab />
