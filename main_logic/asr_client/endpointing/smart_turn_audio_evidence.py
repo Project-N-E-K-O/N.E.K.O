@@ -395,6 +395,8 @@ class _WavSmartTurnAudioEvidenceRecorder:
         pending_index_compact = False
         pending_quota_cleanup = False
         pending_rollback_wav: Path | None = None
+        pending_failed_turn_wav: Path | None = None
+        pending_eviction_runs: set[Path] = set()
 
         def _close_index_stream() -> None:
             nonlocal index_stream
@@ -403,12 +405,40 @@ class _WavSmartTurnAudioEvidenceRecorder:
 
         def _retry_pending_index_compact() -> None:
             nonlocal pending_index_compact
-            if not pending_index_compact or not self._run_dir.exists():
+            if not pending_index_compact:
+                return
+            if not self._run_dir.exists():
+                pending_index_compact = False
                 return
             _close_index_stream()
             surviving = {p.name for p in _iter_managed_run_wavs(self._run_dir)}
             if _compact_index_file(self._run_dir, keep_wav_names=surviving):
                 pending_index_compact = False
+
+        def _cleanup_failed_turn(wav_path: Path, *, compact_index: bool) -> None:
+            nonlocal pending_index_compact, pending_failed_turn_wav
+            _close_index_stream()
+            wav_removed = True
+            if wav_path.exists():
+                try:
+                    wav_path.unlink()
+                except FileNotFoundError:
+                    pass
+                except OSError:
+                    wav_removed = False
+            if wav_removed:
+                if pending_failed_turn_wav == wav_path:
+                    pending_failed_turn_wav = None
+                if compact_index and self._run_dir.exists():
+                    surviving = {p.name for p in _iter_managed_run_wavs(self._run_dir)}
+                    pending_index_compact = not _compact_index_file(
+                        self._run_dir,
+                        keep_wav_names=surviving,
+                    )
+            else:
+                pending_failed_turn_wav = wav_path
+                if compact_index:
+                    pending_index_compact = True
 
         def _run_quota_enforcement(*, current_wav_path: Path | None) -> None:
             nonlocal pending_index_compact, pending_quota_cleanup, pending_rollback_wav
@@ -426,6 +456,7 @@ class _WavSmartTurnAudioEvidenceRecorder:
                 started_wall_time=self._started_wall_time,
                 on_before_index_rewrite=_close_index_stream,
                 on_quota_incomplete=_mark_incomplete,
+                retry_run_dirs=pending_eviction_runs,
             )
             if not index_ok:
                 pending_index_compact = True
@@ -438,6 +469,7 @@ class _WavSmartTurnAudioEvidenceRecorder:
             else:
                 pending_quota_cleanup = False
                 pending_rollback_wav = None
+                pending_eviction_runs.clear()
 
         def _retry_pending_quota_cleanup() -> None:
             if not pending_quota_cleanup or not self._target_root.exists():
@@ -455,6 +487,9 @@ class _WavSmartTurnAudioEvidenceRecorder:
                 if isinstance(command, _WriteTurnCommand):
                     if broken:
                         continue
+                    wav_started = False
+                    index_touched = False
+                    index_flushed = False
                     try:
                         with _root_budget_lock(self._target_root):
                             if self._target_root.exists():
@@ -471,6 +506,13 @@ class _WavSmartTurnAudioEvidenceRecorder:
                                     pending_index_compact = True
                                 _retry_pending_index_compact()
                                 _retry_pending_quota_cleanup()
+                            else:
+                                pending_index_compact = False
+                                pending_quota_cleanup = False
+                                pending_rollback_wav = None
+                                pending_eviction_runs.clear()
+                            if pending_quota_cleanup:
+                                continue
                             turn_bytes = (
                                 _WAV_HEADER_BYTES
                                 + len(command.pcm16)
@@ -482,8 +524,10 @@ class _WavSmartTurnAudioEvidenceRecorder:
                                 continue
                             _ensure_private_dir(self._target_root)
                             _ensure_private_dir(self._run_dir)
+                            wav_started = True
                             _write_pcm16_wav(command.wav_path, command.pcm16)
                             index_path = self._run_dir / "index.jsonl"
+                            index_touched = True
                             if index_stream is not None and not _stream_matches_path(
                                 index_stream, index_path
                             ):
@@ -493,13 +537,38 @@ class _WavSmartTurnAudioEvidenceRecorder:
                             index_stream.write(command.index_line)
                             index_stream.write("\n")
                             index_stream.flush()
+                            index_flushed = True
                             _run_quota_enforcement(current_wav_path=command.wav_path)
                     except Exception:
                         broken = True
                         _close_index_stream()
+                        if wav_started and not index_flushed:
+                            try:
+                                with _root_budget_lock(self._target_root):
+                                    _cleanup_failed_turn(
+                                        command.wav_path,
+                                        compact_index=index_touched,
+                                    )
+                            except Exception:
+                                if command.wav_path.exists():
+                                    pending_failed_turn_wav = command.wav_path
+                                if index_touched:
+                                    pending_index_compact = True
+                        elif index_flushed:
+                            pending_quota_cleanup = True
+                            if command.wav_path.exists():
+                                pending_rollback_wav = command.wav_path
                     continue
                 if self._target_root.exists():
                     with _root_budget_lock(self._target_root):
+                        if pending_failed_turn_wav is not None:
+                            try:
+                                _cleanup_failed_turn(
+                                    pending_failed_turn_wav,
+                                    compact_index=True,
+                                )
+                            except Exception:
+                                pass
                         if pending_quota_cleanup:
                             try:
                                 _retry_pending_quota_cleanup()
@@ -705,9 +774,24 @@ def _run_dir_latest_mtime(run_dir: Path) -> float:
     return latest
 
 
+def _restore_mtime_not_newer(path: Path, max_mtime: float | None) -> None:
+    if max_mtime is None:
+        return
+    try:
+        current = path.stat().st_mtime
+        if current > max_mtime:
+            os.utime(path, (max_mtime, max_mtime))
+    except OSError:
+        return
+
+
 def _remove_evidence_run_dir(run_dir: Path) -> None:
     if not _is_managed_run_dir(run_dir):
         return
+    try:
+        orig_latest_mtime: float | None = _run_dir_latest_mtime(run_dir)
+    except OSError:
+        orig_latest_mtime = None
     for wav_file in _iter_managed_run_wavs(run_dir):
         try:
             wav_file.unlink()
@@ -720,6 +804,8 @@ def _remove_evidence_run_dir(run_dir: Path) -> None:
             _clear_closed_run_pending_compact(run_dir)
         else:
             _mark_closed_run_pending_compact(run_dir)
+        _restore_mtime_not_newer(index_path, orig_latest_mtime)
+        _restore_mtime_not_newer(run_dir, orig_latest_mtime)
         return
     try:
         if not index_path.is_symlink() and index_path.is_file():
@@ -743,6 +829,9 @@ def _remove_evidence_run_dir(run_dir: Path) -> None:
         _clear_closed_run_pending_compact(run_dir)
     else:
         _mark_closed_run_pending_compact(run_dir)
+    if run_dir.exists():
+        _restore_mtime_not_newer(index_path, orig_latest_mtime)
+        _restore_mtime_not_newer(run_dir, orig_latest_mtime)
 
 
 def _write_private_text_atomic(path: Path, text: str) -> None:
@@ -773,8 +862,7 @@ def _write_private_text_atomic(path: Path, text: str) -> None:
         raise
 
 
-def _read_index_lines(index_path: Path) -> list[str]:
-    raw_bytes = index_path.read_bytes()
+def _decode_index_lines(raw_bytes: bytes) -> list[str]:
     if not raw_bytes:
         return []
     chunks = raw_bytes.split(b"\n")
@@ -787,6 +875,10 @@ def _read_index_lines(index_path: Path) -> list[str]:
         except UnicodeDecodeError:
             continue
     return lines
+
+
+def _read_index_lines(index_path: Path) -> list[str]:
+    return _decode_index_lines(index_path.read_bytes())
 
 
 def _parse_index_entries(
@@ -823,15 +915,21 @@ def _compact_index_file(
     keep_wav_names: set[str],
 ) -> bool:
     index_path = run_dir / "index.jsonl"
-    if not index_path.exists():
-        return True
     try:
-        raw_lines = _read_index_lines(index_path)
+        if index_path.is_symlink() or not index_path.is_file():
+            return True
+    except OSError:
+        return False
+    try:
+        raw_bytes = index_path.read_bytes()
     except OSError:
         return False
 
+    raw_lines = _decode_index_lines(raw_bytes)
     kept = _filter_index_lines(raw_lines, keep_wav_names=keep_wav_names)
     content = ("\n".join(kept) + "\n") if kept else ""
+    if content.encode("utf-8") == raw_bytes:
+        return True
     try:
         _write_private_text_atomic(index_path, content)
     except OSError:
@@ -901,6 +999,8 @@ def _prune_expired_runs(
                         _clear_closed_run_pending_compact(entry)
                     else:
                         _mark_closed_run_pending_compact(entry)
+                    _restore_mtime_not_newer(entry / "index.jsonl", latest_mtime)
+                    _restore_mtime_not_newer(entry, latest_mtime)
                 else:
                     _remove_evidence_run_dir(entry)
                     if entry.exists() and (entry / "index.jsonl").exists():
@@ -916,10 +1016,13 @@ def _enforce_total_bytes_budget(
     started_wall_time: float | None = None,
     on_before_index_rewrite: Callable[[], None] | None = None,
     on_quota_incomplete: Callable[[], None] | None = None,
+    retry_run_dirs: set[Path] | None = None,
 ) -> bool:
     with _root_budget_lock(target_root):
         total_bytes = _evidence_total_bytes(target_root)
         if total_bytes <= max_total_bytes:
+            if retry_run_dirs is not None:
+                retry_run_dirs.clear()
             return True
 
         try:
@@ -941,29 +1044,50 @@ def _enforce_total_bytes_budget(
                 latest_mtime = _run_dir_latest_mtime(run_dir)
             except OSError:
                 continue
-            if started_wall_time is not None and latest_mtime >= started_wall_time:
+            run_key = _normalize_run_dir(run_dir)
+            in_retry = retry_run_dirs is not None and run_key in retry_run_dirs
+            if started_wall_time is not None and latest_mtime >= started_wall_time and not in_retry:
                 continue
             run_entries.append((latest_mtime, run_dir.name, run_dir))
         run_entries.sort()
 
         evicted_any_run = False
+        run_eviction_failed = False
         for _, _, run_dir in run_entries:
             if total_bytes <= max_total_bytes:
+                if retry_run_dirs is not None:
+                    retry_run_dirs.clear()
                 return True
+            run_key = _normalize_run_dir(run_dir)
             before_run_bytes = _run_evidence_size_bytes(run_dir)
             _remove_evidence_run_dir(run_dir)
-            after_run_bytes = _run_evidence_size_bytes(run_dir) if run_dir.exists() else 0
+            surviving_run_files = _iter_managed_run_files(run_dir) if run_dir.exists() else []
+            if surviving_run_files:
+                run_eviction_failed = True
+                if retry_run_dirs is not None:
+                    retry_run_dirs.add(run_key)
+                after_run_bytes = sum(_file_size_bytes(p) for p in surviving_run_files)
+            else:
+                if retry_run_dirs is not None:
+                    retry_run_dirs.discard(run_key)
+                after_run_bytes = 0
             total_bytes = max(0, total_bytes - max(0, before_run_bytes - after_run_bytes))
             evicted_any_run = True
 
         if total_bytes <= max_total_bytes:
+            if retry_run_dirs is not None:
+                retry_run_dirs.clear()
             return True
         if evicted_any_run:
             total_bytes = _evidence_total_bytes(target_root)
             if total_bytes <= max_total_bytes:
+                if retry_run_dirs is not None:
+                    retry_run_dirs.clear()
                 return True
 
         if not current_run_dir.exists():
+            if run_eviction_failed and on_quota_incomplete is not None:
+                on_quota_incomplete()
             return True
 
         index_path = current_run_dir / "index.jsonl"
@@ -1027,7 +1151,7 @@ def _enforce_total_bytes_budget(
             surviving_names.discard(wav_name)
 
         rolled_back = False
-        quota_incomplete = False
+        rollback_failed = False
         if non_index_bytes + projected_index_bytes > max_total_bytes:
             if current_wav_path is not None and current_wav_path.exists():
                 live_total = _evidence_total_bytes(target_root)
@@ -1038,42 +1162,54 @@ def _enforce_total_bytes_budget(
                         current_wav_path.unlink()
                         rolled_back = True
                     except OSError:
-                        quota_incomplete = True
+                        rollback_failed = True
+
+        index_ok = True
+        post_compact_index_bytes: int | None = None
+        if index_exists:
+            if index_read_failed or raw_lines is None:
+                index_ok = False
+            else:
+                surviving_names = {p.name for p in _iter_managed_run_wavs(current_run_dir)}
+                kept = _filter_index_lines(raw_lines, keep_wav_names=surviving_names)
+                content = ("\n".join(kept) + "\n") if kept else ""
+                encoded_len = len(content.encode("utf-8"))
                 if (
-                    unlink_failed
-                    and not quota_incomplete
-                    and (not rolled_back or _evidence_total_bytes(target_root) > max_total_bytes)
+                    not deleted_wav
+                    and not rolled_back
+                    and len(kept) == len(raw_lines)
+                    and encoded_len == index_file_bytes
                 ):
-                    quota_incomplete = True
-            elif unlink_failed:
+                    index_ok = True
+                else:
+                    if on_before_index_rewrite is not None:
+                        on_before_index_rewrite()
+                    try:
+                        _write_private_text_atomic(index_path, content)
+                        index_ok = True
+                    except OSError:
+                        index_ok = False
+                        post_compact_index_bytes = encoded_len
+
+        quota_incomplete = rollback_failed
+        if not quota_incomplete and (run_eviction_failed or unlink_failed):
+            remaining_total = _evidence_total_bytes(target_root)
+            if not index_ok and post_compact_index_bytes is not None:
+                live_index_bytes = _file_size_bytes(index_path)
+                remaining_total = (
+                    max(0, remaining_total - live_index_bytes)
+                    + post_compact_index_bytes
+                )
+            if remaining_total > max_total_bytes:
                 quota_incomplete = True
 
-        if quota_incomplete and on_quota_incomplete is not None:
-            on_quota_incomplete()
+        if quota_incomplete:
+            if on_quota_incomplete is not None:
+                on_quota_incomplete()
+        elif retry_run_dirs is not None:
+            retry_run_dirs.clear()
 
-        if not index_exists:
-            return True
-        if index_read_failed or raw_lines is None:
-            return False
-
-        surviving_names = {p.name for p in _iter_managed_run_wavs(current_run_dir)}
-        kept = _filter_index_lines(raw_lines, keep_wav_names=surviving_names)
-        content = ("\n".join(kept) + "\n") if kept else ""
-        if (
-            not deleted_wav
-            and not rolled_back
-            and len(kept) == len(raw_lines)
-            and len(content.encode("utf-8")) == index_file_bytes
-        ):
-            return True
-
-        if on_before_index_rewrite is not None:
-            on_before_index_rewrite()
-        try:
-            _write_private_text_atomic(index_path, content)
-        except OSError:
-            return False
-        return True
+        return index_ok
 
 
 def _allowed_value(value: str, allowed: frozenset[str]) -> str:
