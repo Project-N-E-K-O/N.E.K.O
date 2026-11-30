@@ -263,12 +263,12 @@ _ENGLISH_RE = re.compile(
     r"|hypothetical(?:ly)?\s*[：:]\s*"
     r"|hypothetical\s+(?:situations?|scenarios?|cases?|statements?)\s*[：:]\s*"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"
-    r"|in\s+character|role[\s-]*play(?:ing)?\s+as"
+    r"|in\s+character|role[\s-]*play(?:s|ing)?\s+as"
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
     r"|if\s+(?:everyone|everybody|all\s+of\s+us)\s+(?:is|are|was|were|becomes?|became)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
-    r"|cosplay(?:ing)?\s+as\s+(?:a|an|the)?\s*"
+    r"|cosplay(?:s|ing)?\s+as\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     rf"{_ENGLISH_ROLE_END}"
     r"|pretend(?:s)?\s+that\b"
@@ -279,6 +279,9 @@ _ENGLISH_RE = re.compile(
     rf"{_ENGLISH_ROLE_NOUN}"
     rf"{_ENGLISH_ROLE_END}"
     r"|pretend(?:s|ing)?\s+(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+(?:a|an|the)?\s*"
+    rf"{_ENGLISH_ROLE_NOUN}"
+    rf"{_ENGLISH_ROLE_END}"
+    r"|pretend(?:s|ing)?\s+like\s+(?:(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+)?(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     rf"{_ENGLISH_ROLE_END}"
     r"|act(?:s|ing)?\s+(?:as|like)\s+(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+(?:a|an|the)?\s*"
@@ -298,7 +301,7 @@ _ENGLISH_RE = re.compile(
 # "Roleplay as a cat." stays rejected.
 _ENGLISH_ROLEPLAY_ASSERTION_KEEP_RE = re.compile(
     _ENGLISH_PREFIX
-    + rf"(?:role[\s-]*play(?:ing)?|cosplay(?:ing)?)\s+as\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
+    + rf"(?:role[\s-]*play(?:s|ing)?|cosplay(?:s|ing)?)\s+as\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
     rf"(?:\s+(?:named|called)\s+[A-Za-z][A-Za-z0-9_'-]*)?"
     rf"(?:\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,)?"
     rf"\s+(?:is|was|are|were|makes|made|seems|seemed|feels|felt|looks|looked|"
