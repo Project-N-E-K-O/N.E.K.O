@@ -2195,6 +2195,8 @@ class TaskAgentManager(
                     # does a session whose preset is without the tool that calls.
                     reads_only=kept.kind == "fork" or template.calls_nothing,
                     first_turn_groups=groups,
+                    # As the host filed it: a plugin in development is served to its own project alone.
+                    project=commission.project,
                 )
                 gateway_spec = GatewaySpec(
                     url=url, token=token, opening_browser_context=browser_context if groups else None,

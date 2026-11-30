@@ -84,6 +84,8 @@ PERMISSIONS_READ_SECONDS = 5.0
 CHECK_WAIT_SECONDS = 40.0
 # The precheck runs the Market CI gates (``NEKO_PLUGIN_PRECHECK_BUDGET``, 600 s).
 _PRECHECK_TIMEOUT_SECONDS = 660.0
+# How long the gateway's listing waits to know whose the plugins in development are.
+FAMILIAR_PROJECTS_SECONDS = 5.0
 _TIMEOUT_SECONDS = 60.0
 # What of a precheck report or a run's result a model is given.
 _REPORT_MAX_TOKENS = 1500
@@ -161,6 +163,22 @@ class Workbench:
     async def projects(self) -> list[dict[str, Any]]:
         listed = await self._request("GET", "/plugin-projects")
         return [item for item in listed if isinstance(item, dict)] if isinstance(listed, list) else []
+
+    async def familiar_projects(self) -> dict[str, str | None]:
+        """Which task agent project each workbench plugin is bound to, by plugin id (``GET /plugin-projects``).
+
+        For the gateway, which serves a plugin in development to its own
+        project alone. Read with a short wait: the listing waits for it.
+        """
+        listed = await self._request("GET", "/plugin-projects", timeout=FAMILIAR_PROJECTS_SECONDS)
+        owners: dict[str, str | None] = {}
+        for item in listed if isinstance(listed, list) else []:
+            if isinstance(item, dict) and item.get("plugin_id"):
+                owner = item.get("familiar_project")
+                # Only a binding that holds makes it a project's.
+                valid = isinstance(owner, str) and owner and item.get("binding") == "valid"
+                owners[str(item["plugin_id"])] = owner if valid else None
+        return owners
 
     async def create(
         self,

@@ -48,13 +48,14 @@ the ``mcp_adapter`` plugin, exactly as the analyzer saw them.
 from __future__ import annotations
 
 import asyncio
+import time
 import hashlib
 import json
 import logging
 import re
 from collections import Counter
-from collections.abc import Callable
-from dataclasses import dataclass
+from collections.abc import Awaitable, Callable
+from dataclasses import dataclass, replace
 from typing import Any, Protocol
 
 from config.nekopower_settings import (
@@ -97,6 +98,11 @@ BROWSER_NO_LONGER_OPEN = (
 )
 
 
+# How long whose each plugin in development is, once read, is taken as known: a call asks for the
+# listing several times, and a binding changed meanwhile counts within this.
+DEVELOPMENT_OWNERS_TTL_SECONDS = 2.0
+
+
 @dataclass(frozen=True, slots=True)
 class Capability:
     """One thing a commission can use."""
@@ -127,6 +133,11 @@ class Capability:
     # (it works from screenshots, or hands one back). Such a tool is offered
     # only to a task agent whose model can.
     needs_images: bool = False
+    # A plugin entry of a workbench project in development (``in_development`` of the plugin
+    # list), and the task agent project it is bound to (the workbench's ``familiar_project``):
+    # served through the gateway to that project's task agents alone.
+    in_development: bool = False
+    development_project: str | None = None
 
     def matches_entry(self, plugin: dict[str, Any], entry: dict[str, Any]) -> bool:
         """Verify the catalog identity visible to the host, including the MCP server and tool."""
@@ -764,6 +775,7 @@ def capabilities_of_plugin(plugin: dict[str, Any]) -> list[Capability]:
                     plugin_id=plugin_id,
                     entry_id=entry_id,
                     tool_name=gateway_tool_name("mcp", server, tool),
+                    in_development=plugin.get("in_development") is True,
                 )
             )
             continue
@@ -794,6 +806,7 @@ def capabilities_of_plugin(plugin: dict[str, Any]) -> list[Capability]:
                 plugin_id=plugin_id,
                 entry_id=entry_id,
                 tool_name=gateway_tool_name("plugin", plugin_id, entry_id),
+                in_development=plugin.get("in_development") is True,
             )
         )
     return items
@@ -819,8 +832,14 @@ class CapabilityRegistry:
         plugins_enabled: Callable[[], bool] | None = None,
         builtins: BuiltinCapabilities | None = None,
         short_descriptions: Any = None,
+        development_owners: Callable[[], Awaitable[dict[str, str | None]]] | None = None,
     ) -> None:
         self._catalog = catalog
+        # Which task agent project each workbench plugin is bound to (``Workbench.familiar_projects``):
+        # read only while a plugin is in development, for whom its entries are served.
+        self._development_owners = development_owners
+        # (When they were read, and what was read: a listing is asked for several times in one call.)
+        self._owners_read: tuple[float, dict[str, str | None]] | None = None
         self._plugins_enabled = plugins_enabled
         self._builtins = builtins
         # ``nekopower.host.short_descriptions.ShortDescriptions``, or None.
@@ -829,6 +848,7 @@ class CapabilityRegistry:
     def invalidate(self) -> None:
         """Forget the cached plugin list. Call it when a plugin's lifecycle changes."""
         self._catalog.invalidate()
+        self._owners_read = None
 
     def plugins_enabled(self) -> bool:
         if self._plugins_enabled is None:
@@ -872,8 +892,31 @@ class CapabilityRegistry:
         items: list[Capability] = []
         for plugin in await self.plugins():
             items.extend(capabilities_of_plugin(plugin))
+        if any(item.in_development for item in items):
+            owners = await self._owners()
+            items = [
+                replace(item, development_project=owners.get(str(item.plugin_id))) if item.in_development else item
+                for item in items
+            ]
         items.extend(self.builtins())
         return items
+
+    async def _owners(self) -> dict[str, str | None]:
+        """Which task agent project each workbench plugin is bound to; none known, a plugin in development is served to nobody."""
+        if self._development_owners is None:
+            return {}
+        now = time.monotonic()
+        if self._owners_read is not None and now - self._owners_read[0] < DEVELOPMENT_OWNERS_TTL_SECONDS:
+            return self._owners_read[1]
+        try:
+            owners = await self._development_owners()
+            self._owners_read = (time.monotonic(), owners)
+            return owners
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - not known whose it is: served to nobody
+            logger.warning("reading whose the plugins in development are failed", exc_info=True)
+            return {}
 
     def builtins(self) -> list[Capability]:
         """Return the built-in tools with their availability as of now."""

@@ -1147,3 +1147,19 @@ async def test_an_approval_over_while_the_binding_is_looked_up_again_starts_or_s
         with pytest.raises(RuntimeError, match="the approval it rested on is over"):
             await _do(setup, tool, plugin_id="weather_now", **extra)
     assert not any(call[0] in ("reload", "dev") for call in setup.bench.calls)
+
+
+async def test_whose_each_plugin_is_counts_only_a_binding_that_holds():
+    def handler(request: httpx.Request) -> httpx.Response:
+        assert request.url.path == "/plugin-projects"
+        return httpx.Response(200, json=[
+            {"plugin_id": "a", "familiar_project": "Weather", "binding": "valid"},
+            {"plugin_id": "b", "familiar_project": "Weather", "binding": "invalid"},
+            {"plugin_id": "c", "familiar_project": None, "binding": None},
+        ])
+
+    def factory(**kwargs: Any) -> httpx.AsyncClient:
+        return httpx.AsyncClient(transport=httpx.MockTransport(handler), **kwargs)
+
+    bench = Workbench(base_url="http://127.0.0.1:1", client_factory=factory)
+    assert await bench.familiar_projects() == {"a": "Weather", "b": None, "c": None}
