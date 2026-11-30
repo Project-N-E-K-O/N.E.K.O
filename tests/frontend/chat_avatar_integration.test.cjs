@@ -5916,3 +5916,122 @@ for (const terminal of ['rollback', 'commit', 'ordinary failure', 'bfcache', 'pa
         assert.equal((h.listeners.get('pagehide') || []).length,0);
     });
 }
+
+for (const sharedAsset of [false, true]) {
+    test('pinned cold VRM recovers from a model left mounted by watchdog (shared=' + sharedAsset + ')',
+        {timeout: 5000}, async () => {
+            const h = setupReviewWindow('/A'), w = h.window;
+            const requested = deferred(), response = deferred(), mountedB = deferred(), holdB = deferred();
+            const a = '/static/vrm/A.vrm', b = sharedAsset ? a : '/static/vrm/B.vrm';
+            w.__NEKO_MULTI_WINDOW__ = false;
+            h.context.fetch = async url => {
+                if (String(url).startsWith('/api/config/page_config')) {
+                    assert.equal(new URL(String(url), w.location.href).searchParams.get('lanlan_name'), 'A');
+                    requested.resolve();
+                    await response.promise;
+                    return {ok:true, json:async () => desktopAvatarConfig('A', 'vrm', 0, a)};
+                }
+                if (url === '/api/characters') return {ok:true, json:async () => ({'猫娘':{
+                    A:{model_type:'vrm',vrm:a,_reserved:{character_uid:UID_A}},
+                    B:{model_type:'vrm',vrm:b,_reserved:{character_uid:UID_B}},
+                }})};
+                return {ok:true, json:async () => ({})};
+            };
+            const loads = reviewFbAttachVrm(h);
+            const manager = w.vrmManager;
+            const load = manager.loadModel.bind(manager);
+            manager.loadModel = async (...args) => {
+                const model = await load(...args);
+                if (loads.length === 1) {
+                    mountedB.resolve(model);
+                    await holdB.promise;
+                }
+                return model;
+            };
+            const ready = w.startPageConfigLoad(), boot = w.initVRMModel();
+            await requested.promise;
+            const switching = w.handleCatgirlSwitch('B', '', {switchRevision:83});
+            try {
+                const discarded = await mountedB.promise;
+                assert.equal(manager.currentModel, discarded, 'real switch installed a model, not just a config');
+                assert.equal(w.appState.isSwitchingCatgirl, true);
+                await advanceModelBootTimer(h, 45000);
+                assert.equal(w.appState.isSwitchingCatgirl, false);
+                assert.equal(w.lanlan_config.lanlan_name, '');
+                assert.equal(manager.currentModel, discarded, 'timeout leaves an uncommitted mesh, not a healthy owner');
+                response.resolve();
+                assert.equal(await ready, true);
+                assert.equal(w.lanlan_config.switch_revision, 0);
+                assert.equal(w.vrmModel, a);
+                await boot;
+                assert.equal(manager.currentModel.url, a);
+                assert.notEqual(manager.currentModel, discarded, 'same URL still needs the correct owner');
+                assert.deepEqual(loads, [b, a]);
+            } finally {
+                response.resolve();
+                holdB.resolve();
+                assert.equal(await switching, false);
+            }
+            assert.equal(manager.currentModel?.url, a, 'a late retired B cannot retake the preview');
+        });
+}
+
+for (const variant of ['changed asset', 'same asset', 'new owner', 'query preview', 'ordinary zero']) {
+    test('cold zero-revision VRM snapshot retains only the right owner: ' + variant, {timeout: 5000}, async () => {
+        const h = setupReviewWindow(variant === 'query preview' || variant === 'ordinary zero' ? '/' : '/A',
+            variant === 'query preview' ? '?lanlan_name=A' : ''), w = h.window;
+        const read = deferred(), response = deferred(), entered = deferred(), release = deferred();
+        const original = '/static/vrm/old.vrm', saved = '/static/vrm/new.vrm', b = '/static/vrm/B.vrm';
+        const desired = variant === 'same asset' ? original : saved;
+        w.__NEKO_MULTI_WINDOW__ = false;
+        h.context.fetch = async url => {
+            if (String(url).startsWith('/api/config/page_config')) {
+                read.resolve();
+                await response.promise;
+                return {ok:true, json:async () => desktopAvatarConfig('A', 'vrm', 0, desired)};
+            }
+            if (url === '/api/characters') return {ok:true, json:async () => ({'猫娘':{
+                A:{model_type:'vrm',vrm:original,_reserved:{character_uid:UID_A}},
+                B:{model_type:'vrm',vrm:b,_reserved:{character_uid:UID_B}},
+            }})};
+            if (url === '/api/model/vrm/config' && variant === 'new owner') {
+                entered.resolve();
+                await release.promise;
+            }
+            return {ok:true, json:async () => ({})};
+        };
+        const loads = reviewFbAttachVrm(h);
+        const ready = w.startPageConfigLoad(), boot = w.initVRMModel();
+        await read.promise;
+        assert.equal(await w.handleCatgirlSwitch('A', '', {switchRevision:83}), true);
+        const manager = w.vrmManager, before = manager.currentModel;
+        assert.equal(before?.url, original);
+        assert.equal(w.lanlan_config.switch_revision, 83);
+        response.resolve();
+        if (variant === 'ordinary zero') {
+            assert.equal(await ready, false, 'revision zero on / must not displace a live revision');
+            await boot;
+            assert.equal(w.lanlan_config.switch_revision, 83);
+            assert.equal(manager.currentModel, before);
+            assert.deepEqual(loads,[original]);
+            return;
+        }
+        assert.equal(await ready, true);
+        assert.equal(w.lanlan_config.switch_revision, 0, 'named revision zero was accepted');
+        assert.equal(w.vrmModel, desired);
+        if (variant === 'new owner') {
+            try {
+                assert.equal(await Promise.race([entered.promise.then(() => true), boot.then(() => false)]), true);
+                assert.equal(await w.handleCatgirlSwitch('B', 'A', {switchRevision:84}), true);
+            } finally {
+                release.resolve();
+            }
+        }
+        await boot;
+        const wanted = variant === 'new owner' ? b : desired;
+        assert.equal(manager.currentModel?.url, wanted);
+        assert.deepEqual(loads, wanted === original ? [original] : [original,wanted]);
+        if (variant === 'same asset') assert.equal(manager.currentModel, before);
+        if (variant === 'new owner') assert.equal(w.lanlan_config.lanlan_name, 'B');
+    });
+}

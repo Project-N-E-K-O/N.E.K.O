@@ -514,10 +514,15 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         const mounted = mountedManager?.currentModel;
         const revision = window.lanlan_config?.switch_revision;
         const url = configuredVRMAssetPath();
-        if (rendererType() === 'vrm' && mounted?.url && url
+        const pinnedSnapshotRefresh = revision === 0
+            && window.isAcceptedPinnedPageVrmSnapshot?.(resolvedStartupName, window.vrmModel)
+            && window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision,
+                { pinnedPreview: true, allowPositivePreviewOwner: true });
+        if (hasVrmBootTarget && mounted?.url && url
             // The HTTP snapshot can be newer than the still-mounted model.
             && (window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision)
-                || window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision, { olderThan: true }))) {
+                || window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision, { olderThan: true })
+                || pinnedSnapshotRefresh)) {
             const escaped = encodeLocalVRMAssetPath(url);
             const attempt = window.appCharacter?.committedPageModelAttempt?.();
             if (attempt != null && mounted.url !== url && mounted.url !== escaped) {
@@ -525,14 +530,9 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
                 startupName ||= resolvedStartupName;
             }
         }
-        if (!startupName && resolvedStartupName) {
-            const resolvedModelType = (window.lanlan_config?.model_type || '').toLowerCase();
-            const resolvedLive3DSubType = (window.lanlan_config?.live3d_sub_type || '').toLowerCase();
-            const resolvedIsVRM = resolvedModelType === 'vrm'
-                || (resolvedModelType === 'live3d' && resolvedLive3DSubType === 'vrm');
-            if (resolvedIsVRM && !window.vrmManager?.currentModel?.vrm && !window.vrmManager?._isLoadingModel) {
-                startupName = resolvedStartupName;
-            }
+        if (!startupName && resolvedStartupName && hasVrmBootTarget && !mountedManager?._isLoadingModel
+            && (!mounted?.vrm || window.appCharacter?.needsRolledBackPageModelRecovery?.(resolvedStartupName))) {
+            startupName = resolvedStartupName;
         }
         if (window.__nekoPageModelConfigPending || !await ownsStartupAfterSwitchSettlement()) return;
         startupName ||= resolvedStartupName;

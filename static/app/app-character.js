@@ -376,13 +376,20 @@
         return !!mounted && !mounted.destroyed && owner.objects.has(mounted);
     }
 
-    function hasCommittedPageModel(name, revision, { olderThan = false, pinnedPreview = false } = {}) {
+    function hasCommittedPageModel(name, revision, {
+        olderThan = false, pinnedPreview = false, allowPositivePreviewOwner = false,
+    } = {}) {
         const config = window.lanlan_config;
         const committedRevision = committedRenderer?.revision || 0;
         const projectedZero = pinnedPreview && revision === 0;
+        // An accepted named snapshot may project zero while the model is
+        // still owned by a successful positive-revision switch for that role.
+        const projectedPositiveOwner = projectedZero && allowPositivePreviewOwner
+            && revision === config?.switch_revision && committedRevision > 0;
         const revisionMatches = olderThan
             ? committedRevision > 0 && committedRevision < revision
-            : committedRevision === revision && (projectedZero || config?.switch_revision === revision);
+            : projectedPositiveOwner
+                || (committedRevision === revision && (projectedZero || config?.switch_revision === revision));
         if ((!revision && !projectedZero) || !revisionMatches
             || config?.lanlan_name !== name || committedRenderer?.name !== name
             || (S.isSwitchingCatgirl && S._currentSwitchAttemptId !== committedRenderer.attemptId)) return false;
@@ -2499,6 +2506,8 @@
     mod.rolledBackRendererNeedsRecovery = rolledBackRendererNeedsRecovery;
     mod.waitForSwitchSettlement = waitForSwitchSettlement;
     mod.confirmRestoredRenderer = confirmRestoredRenderer;
+    mod.needsRolledBackPageModelRecovery = name => !!name && name === window.lanlan_config?.lanlan_name
+        && ownsLocalRenderer() && rolledBackRendererNeedsRecovery(name) === true;
     mod.hasCommittedPageModel = hasCommittedPageModel;
     mod.committedPageModelAttempt = () => committedRenderer?.attemptId ?? null;
     mod.hasOtherCommittedPageModel = hasOtherCommittedPageModel;
