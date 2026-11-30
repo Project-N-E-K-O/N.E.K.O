@@ -254,13 +254,15 @@ async function setDevelopment(value: string | number | boolean) {
     const before = await currentProject()
     const updated = await setPluginProjectDevelopment(props.project.project_id, target)
     emit('updated', updated)
-    // The server reloads a running plugin only when the state changes; one
-    // that is no longer running afterwards did not come back.
-    const reloads = before.running && before.in_development !== target
-    if (reloads && !updated.running) {
+    // Running before and stopped in the answer: whatever happened in between,
+    // the plugin did not come back, so that is reported from the answer itself.
+    // A reload is only claimed when the state changed from the one just read
+    // and the plugin still runs; otherwise the notice is the plain saved one.
+    if (before.running && !updated.running) {
       ElMessage.warning(t('authoring.inDevelopmentReloadFailed'))
     } else {
-      ElMessage.success(t(reloads ? 'authoring.inDevelopmentReloaded' : 'authoring.saved'))
+      const reloaded = before.running && before.in_development !== target
+      ElMessage.success(t(reloaded ? 'authoring.inDevelopmentReloaded' : 'authoring.saved'))
     }
   } catch (error) {
     ElMessage.error(describeError(error, 'saveFailed'))

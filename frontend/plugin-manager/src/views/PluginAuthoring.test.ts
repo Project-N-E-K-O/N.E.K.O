@@ -639,6 +639,23 @@ describe('authoring workbench backed by the server project list', () => {
     expect(document.body.textContent).not.toContain(en.inDevelopmentReloaded)
   })
 
+  it('reports a stopped plugin even when the state read before looked unchanged', async () => {
+    api.route.query = { project: 'p1' }
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true }])
+    const container = await mount()
+    // Read as already on, switched off elsewhere before the PUT, which turns it
+    // on again and leaves the plugin stopped.
+    api.listPluginProjects.mockResolvedValue([{ ...listed, running: true, in_development: true }])
+    api.setPluginProjectDevelopment.mockResolvedValue({
+      ...listed,
+      running: false,
+      in_development: true,
+    })
+    ;(container.querySelector('[data-testid="authoring-in-development-switch"]') as HTMLElement).click()
+    await settle()
+    expect(document.body.textContent).toContain(en.inDevelopmentReloadFailed)
+  })
+
   it('reports a failed reload of a plugin started after the list was read', async () => {
     api.route.query = { project: 'p1' }
     api.listPluginProjects.mockResolvedValue([{ ...listed, running: false }])
