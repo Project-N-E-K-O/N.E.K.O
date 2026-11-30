@@ -7,7 +7,7 @@
       <el-button size="small" @click="load">{{ t('pluginConsent.tab.retry') }}</el-button>
     </div>
     <template v-else>
-      <header class="perm-summary" data-test="summary">
+      <header v-if="!noPermission" class="perm-summary" data-test="summary">
         <strong>
           <span>{{ t('pluginConsent.tab.summary.granted') }}</span>
           <span class="perm-summary__count">{{ panel.counts.granted }} / {{ panel.counts.total }}</span>
@@ -57,31 +57,25 @@
       </p>
 
       <div class="perm-table">
-        <div class="perm-head">
+        <p v-if="noPermission" class="perm-none" data-test="no-permission">{{ t('pluginConsent.tab.noPermission') }}</p>
+        <div v-else class="perm-head">
           <div class="perm-head__cell">
             <strong>{{ t('pluginConsent.tab.declaredHeader') }}</strong>
-            <span>{{ t('pluginConsent.tab.declaredHint') }}</span>
           </div>
           <div class="perm-head__mark" />
           <div class="perm-head__cell">
             <strong>{{ t('pluginConsent.tab.scannedHeader') }}</strong>
-            <span>
-              {{ t('pluginConsent.tab.collapsedByDefault') }} ·
-              <a href="#" data-test="expand-all" @click.prevent="toggleAll">
-                {{ allExpanded ? t('pluginConsent.tab.collapseAll') : t('pluginConsent.tab.expandAll') }} ›
-              </a>
-            </span>
+            <a href="#" data-test="expand-all" @click.prevent="toggleAll">
+              {{ allExpanded ? t('pluginConsent.tab.collapseAll') : t('pluginConsent.tab.expandAll') }} ›
+            </a>
           </div>
         </div>
 
-        <template v-for="section in sections" :key="section.tier">
+        <template v-for="section in noPermission ? [] : sections" :key="section.tier">
           <div class="perm-tier" :data-tier="section.tier" :data-test="`tier-${section.tier}`">
             <span class="perm-tier__dot" />
             {{ t(`pluginConsent.tab.tiers.${section.tier}`) }} ·
             {{ t('pluginConsent.tab.tierCount', { n: section.rows.length }) }}
-            <span v-if="section.tier === 'high'" class="perm-tier__note">
-              {{ t('pluginConsent.tab.tierAlways') }}
-            </span>
           </div>
           <button
             v-if="section.collapsed && !openTiers.has(section.tier)"
@@ -103,17 +97,23 @@
             <div v-if="leftDeclared(row)" class="perm-cell">
               <div class="perm-cell__title">
                 <strong>{{ label(row.permission) }}</strong>
-                <span class="perm-tag" :data-tier="row.tier">
+                <span class="perm-tag">
                   {{ t(`pluginConsent.tab.level.${row.declared!.level}`) }}
-                </span>
-                <span v-if="row.state === 'undecided'" class="perm-tag" data-test="undecided">
-                  {{ t('pluginConsent.tab.undecided') }}
                 </span>
                 <span v-if="row.legacy_any" class="perm-tag" data-test="legacy">
                   {{ t('pluginConsent.tab.legacyAny') }}
                 </span>
                 <span v-if="enforcementTag(row)" class="perm-tag">
                   {{ t(`pluginConsent.tab.${enforcementTag(row)}`) }}
+                </span>
+                <!-- Kept in place when decided, so a decision never moves the row. -->
+                <span
+                  class="perm-tag"
+                  :class="{ 'perm-hidden': row.state !== 'undecided' }"
+                  :aria-hidden="row.state !== 'undecided'"
+                  :data-test="row.state === 'undecided' ? 'undecided' : 'undecided-slot'"
+                >
+                  {{ t('pluginConsent.tab.undecided') }}
                 </span>
                 <el-switch
                   class="perm-cell__switch"
@@ -148,21 +148,22 @@
             <div class="perm-mark" :data-mark="reconcileMark(row)">{{ reconcileMark(row) }}</div>
 
             <!-- Right: what the scan found -->
-            <div
-              v-if="row.scan || !leftDeclared(row)"
-              class="perm-cell"
-              :class="{ 'perm-cell--alert': row.reconcile === 'undeclared' }"
-            >
+            <div v-if="row.scan || !leftDeclared(row)" class="perm-cell">
               <div v-if="!leftDeclared(row)" class="perm-cell__title">
                 <strong>{{ label(row.permission) }}</strong>
-                <span v-if="row.state === 'undecided'" class="perm-tag" data-test="undecided">
-                  {{ t('pluginConsent.tab.undecided') }}
-                </span>
                 <span v-if="row.legacy_any" class="perm-tag" data-test="legacy">
                   {{ t('pluginConsent.tab.legacyAny') }}
                 </span>
                 <span v-if="enforcementTag(row)" class="perm-tag">
                   {{ t(`pluginConsent.tab.${enforcementTag(row)}`) }}
+                </span>
+                <span
+                  class="perm-tag"
+                  :class="{ 'perm-hidden': row.state !== 'undecided' }"
+                  :aria-hidden="row.state !== 'undecided'"
+                  :data-test="row.state === 'undecided' ? 'undecided' : 'undecided-slot'"
+                >
+                  {{ t('pluginConsent.tab.undecided') }}
                 </span>
                 <span class="perm-cell__buttons">
                   <el-button
@@ -184,12 +185,13 @@
                   >
                     {{ t('pluginConsent.tab.refuse') }}
                   </el-button>
-                  <!-- Disclosure only: it cannot be refused, but an approval can be taken back. -->
+                  <!-- Disclosure only: it cannot be refused, but an approval can be taken back.
+                       Always there (disabled until allowed), so allowing never moves the row. -->
                   <el-button
-                    v-else-if="row.state === 'granted'"
+                    v-else
                     size="small"
-                    :disabled="busy !== null"
-                    :data-test="`undecide-${row.permission}`"
+                    :disabled="busy !== null || row.state !== 'granted'"
+                    :data-test="row.state === 'granted' ? `undecide-${row.permission}` : `undecide-off-${row.permission}`"
                     @click="save(row, () => clearPermission(pluginId, row.permission))"
                   >
                     {{ t('pluginConsent.tab.undecide') }}
@@ -197,8 +199,8 @@
                 </span>
               </div>
               <div class="perm-cell__scan">
-                <span v-if="row.scan">
-                  {{ t('pluginConsent.tab.scanSummary', { files: row.scan.files, sites: row.scan.sites }) }}
+                <span v-if="row.scan" data-test="scan-found">
+                  {{ t('pluginConsent.tab.foundByScan') }}
                   <template v-if="row.scan.possible_only">{{ t('pluginConsent.tab.scanPossible') }}</template>
                 </span>
                 <span v-else class="perm-muted">{{ scanEmptyText(row) }}</span>
@@ -234,20 +236,16 @@
           <p class="perm-safe">{{ t('pluginConsent.tab.safe') }}</p>
           <div v-if="showSpots" class="perm-spots" data-test="blind-spots">
             <div class="perm-spots__title">
-              <strong v-if="spotFiles.length">⚠ {{ t('pluginConsent.tab.blindSpots.title', { n: spotFiles.length }) }}</strong>
-              <strong v-else-if="panel.analysis.status === 'completed'" data-test="blind-spots-none">{{ t('pluginConsent.tab.blindSpots.none') }}</strong>
-              <span v-if="spotFiles.length" class="perm-muted">{{ t('pluginConsent.tab.blindSpots.subtitle') }}</span>
+              <strong>⚠ {{ t('pluginConsent.tab.blindSpots.title', { n: spotFiles.length }) }}</strong>
+              <span class="perm-muted">{{ t('pluginConsent.tab.blindSpots.subtitle') }}</span>
             </div>
             <ul class="perm-spots__list">
               <li v-for="spot in spotFiles" :key="spot.file!">
                 <code>{{ spot.file }}</code>
                 <span>{{ spotText(spot.types) }}</span>
-                <span v-if="spot.high_risk" class="perm-tag" data-tier="high">{{ t('pluginConsent.tab.tiers.high') }}</span>
+                <span v-if="spot.high_risk" class="perm-tag perm-tag--tier" data-tier="high">{{ t('pluginConsent.tab.tiers.high') }}</span>
               </li>
             </ul>
-            <p v-if="panel.blind_spots.not_analyzed_files" class="perm-muted">
-              {{ t('pluginConsent.tab.blindSpots.notAnalyzed', { n: panel.blind_spots.not_analyzed_files }) }}
-            </p>
           </div>
         </div>
       </div>
@@ -255,7 +253,6 @@
       <details class="perm-dev" data-test="developer">
         <summary>
           <strong>{{ t('pluginConsent.tab.developer.title') }}</strong>
-          <span class="perm-muted"> · {{ t('pluginConsent.tab.developer.subtitle') }}</span>
         </summary>
         <div class="perm-dev__body">
           <table class="perm-dev__table">
@@ -264,6 +261,7 @@
                 <th>{{ t('pluginConsent.tab.developer.name') }}</th>
                 <th>{{ t('pluginConsent.tab.developer.id') }}</th>
                 <th>{{ t('pluginConsent.tab.developer.declaration') }}</th>
+                <th>{{ t('pluginConsent.tab.developer.scan') }}</th>
                 <th>{{ t('pluginConsent.tab.developer.state') }}</th>
               </tr>
             </thead>
@@ -278,7 +276,15 @@
                       : t('pluginConsent.tab.developer.scanFound')
                   }}
                 </td>
-                <td>{{ [row.state, row.condition].filter(Boolean).join(' · ') }}</td>
+                <td :data-test="`dev-scan-${row.permission}`">
+                  {{ row.scan ? t('pluginConsent.tab.scanSummary', { files: row.scan.files, sites: row.scan.sites }) : '—' }}
+                </td>
+                <td :data-test="`dev-state-${row.permission}`">
+                  {{ [row.state, row.condition].filter(Boolean).join(' · ') }}
+                  <span v-if="row.condition && hasConditionLine(row)" class="perm-tag">
+                    {{ t('pluginConsent.tab.condition.selfReported') }}
+                  </span>
+                </td>
               </tr>
             </tbody>
           </table>
@@ -291,10 +297,13 @@
             <ul v-if="scanWarnings.length" class="perm-dev__locations" data-test="scan-warnings">
               <li v-for="(item, index) in scanWarnings" :key="index">{{ item }}</li>
             </ul>
+            <p v-if="panel.blind_spots.not_analyzed_files" class="perm-muted" data-test="not-analyzed">
+              {{ t('pluginConsent.tab.blindSpots.notAnalyzed', { n: panel.blind_spots.not_analyzed_files }) }}
+            </p>
           </div>
           <p class="perm-dev__footer" data-test="source-line">
             {{ sourceLine }}
-            <span v-if="!panel.source.confirmed" class="perm-tag" data-tier="high" data-test="source-unconfirmed">
+            <span v-if="!panel.source.confirmed" class="perm-tag perm-tag--tier" data-tier="high" data-test="source-unconfirmed">
               {{ t('pluginConsent.tab.developer.sourceUnconfirmed') }}
             </span>
           </p>
@@ -345,13 +354,16 @@ import { dialogFor, type DialogRequest } from '@/utils/permissionDialogs'
 import { capabilityMessageKey } from '@/utils/pluginCapabilities'
 import {
   blindSpotFiles,
+  conditionEditable,
   conditionLock,
   controlSide,
   decisionErrorKey,
   enforcementTag,
   firstUse,
   grantCondition,
+  hasConditionLine,
   incomplete,
+  needsNoPermission,
   partialBlock,
   permissionsToml,
   reconcileMark,
@@ -361,7 +373,6 @@ import {
   scanFiles,
   scanNotice,
   scanPending,
-  showsCondition,
   tierSections,
   usageLine,
   validCatalog,
@@ -406,6 +417,8 @@ function closeDialog(result: { changed: boolean }) {
 const sections = computed(() => (panel.value ? tierSections(panel.value) : []))
 const spotFiles = computed(() => (panel.value ? blindSpotFiles(panel.value) : []))
 const isIncomplete = computed(() => (panel.value ? incomplete(panel.value, pending.value) : false))
+/** No item to decide: one sentence instead of the summary, empty tiers and an empty table. */
+const noPermission = computed(() => (panel.value ? needsNoPermission(panel.value, pending.value) : false))
 const scannedRows = computed(() => panel.value?.rows.filter((row) => row.scan) ?? [])
 const allExpanded = computed(
   () => scannedRows.value.length > 0 && scannedRows.value.every((row) => expanded.has(row.permission)),
@@ -613,14 +626,8 @@ async function rescan() {
 }
 
 const manifestText = computed(() => permissionsToml(panel.value?.developer.manifest_permissions ?? null))
-/** Shown once the scan answered, also to say that nothing was hard to see. */
-const showSpots = computed(() => {
-  const p = panel.value
-  if (!p) return false
-  const status = p.analysis.status
-  // A partial scan has no "nothing found" to report, only what it found.
-  return status === 'completed' || spotFiles.value.length > 0 || p.blind_spots.not_analyzed_files > 0
-})
+/** Only when the scan found files it cannot see into; "nothing hard to see" is not shown. */
+const showSpots = computed(() => spotFiles.value.length > 0)
 
 const devLocations = computed(() => {
   const p = panel.value
@@ -738,6 +745,30 @@ function toggle(row: PanelRow, on: boolean) {
   return decide(row, 'denied')
 }
 
+/**
+ * Lines a row has shown since the tab opened ("usage:<id>", "first:<id>").
+ * Once shown, a line keeps its place (empty) when a decision or a reload
+ * takes its words away, so the rows below never move.
+ */
+const shownLines = reactive(new Set<string>())
+watch(
+  [panel, audit, pending],
+  () => {
+    const p = panel.value
+    if (!p) return
+    for (const row of p.rows) {
+      if (usageLine(row, audit.value?.history ?? null, audit.value?.lost_at ?? null)) shownLines.add(`usage:${row.permission}`)
+      if (firstUse(pending.value, p.plugin_id, row)) shownLines.add(`first:${row.permission}`)
+    }
+  },
+  { immediate: true },
+)
+
+/** An empty line that keeps the place of one that is not shown now. */
+function slotLine(testId: string) {
+  return h('p', { class: 'perm-cell__line perm-hidden', 'aria-hidden': 'true', 'data-test': testId }, '\u00a0')
+}
+
 /** Condition, last use, uses while undecided and notes under a row. */
 const RowFacts = defineComponent({
   props: { row: { type: Object as PropType<PanelRow>, required: true } },
@@ -746,39 +777,47 @@ const RowFacts = defineComponent({
       const row = factProps.row
       const p = panel.value!
       const children = []
-      if (showsCondition(row)) {
+      if (hasConditionLine(row)) {
+        // Always there; greyed out until the item is allowed.
+        const editable = conditionEditable(row)
         const lock = conditionLock(row, p.manifest)
         children.push(
-          h('div', { class: 'perm-condition', 'data-test': `condition-${row.permission}` }, [
-            h('span', t('pluginConsent.tab.condition.label')),
-            h(
-              'select',
-              {
-                value: row.condition ?? 'in_use',
-                // Only "any time" is locked: narrowing to "while in use" stays possible.
-                disabled: busy.value !== null,
-                'aria-label': `${label(row.permission)} · ${t('pluginConsent.tab.condition.label')}`,
-                'data-test': `condition-select-${row.permission}`,
-                onChange: (event: Event) =>
-                  decide(row, 'granted', (event.target as HTMLSelectElement).value as PermissionCondition),
-              },
-              (['in_use', 'anytime'] as const).map((value) =>
-                h(
-                  'option',
-                  { value, disabled: value === 'anytime' && lock !== null },
-                  t(`pluginConsent.tab.condition.${value}`),
+          h(
+            'div',
+            {
+              class: ['perm-condition', { 'is-off': !editable }],
+              'data-test': editable ? `condition-${row.permission}` : `condition-off-${row.permission}`,
+            },
+            [
+              h('span', t('pluginConsent.tab.condition.label')),
+              h(
+                'select',
+                {
+                  value: row.condition ?? 'in_use',
+                  // Only "any time" is locked: narrowing to "while in use" stays possible.
+                  disabled: !editable || busy.value !== null,
+                  'aria-label': `${label(row.permission)} · ${t('pluginConsent.tab.condition.label')}`,
+                  'data-test': `condition-select-${row.permission}`,
+                  onChange: (event: Event) =>
+                    decide(row, 'granted', (event.target as HTMLSelectElement).value as PermissionCondition),
+                },
+                (['in_use', 'anytime'] as const).map((value) =>
+                  h(
+                    'option',
+                    { value, disabled: value === 'anytime' && lock !== null },
+                    t(`pluginConsent.tab.condition.${value}`),
+                  ),
                 ),
               ),
-            ),
-            h('span', { class: 'perm-tag' }, t('pluginConsent.tab.condition.selfReported')),
-            lock
-              ? h(
-                  'span',
-                  { class: 'perm-muted', 'data-test': `condition-lock-${row.permission}` },
-                  t(`pluginConsent.tab.condition.lock.${lock}`),
-                )
-              : null,
-          ]),
+              lock
+                ? h(
+                    'span',
+                    { class: 'perm-muted', 'data-test': `condition-lock-${row.permission}` },
+                    t(`pluginConsent.tab.condition.lock.${lock}`),
+                  )
+                : null,
+            ],
+          ),
         )
       }
       const usage = usageLine(row, audit.value?.history ?? null, audit.value?.lost_at ?? null)
@@ -786,7 +825,6 @@ const RowFacts = defineComponent({
         let text = ''
         if (usage.kind === 'last') {
           text = t('pluginConsent.tab.lastUse', { time: formatTime(usage.at) })
-          if (usage.blocked) text += ` · ${t('pluginConsent.tab.wouldBlock')}`
         } else if (usage.kind === 'unusedSince') {
           text = t('pluginConsent.tab.unusedSince', { date: formatDate(usage.since) })
         }
@@ -794,15 +832,22 @@ const RowFacts = defineComponent({
         children.push(
           h('p', { class: 'perm-cell__line perm-muted', 'data-test': `usage-${row.permission}` }, [
             text,
+            usage.kind === 'last' && usage.blocked
+              ? h('span', { class: 'perm-tag', 'data-test': 'would-block' }, t('pluginConsent.tab.wouldBlock'))
+              : null,
             unused ? h('span', { class: 'perm-tag', 'data-test': 'unused30d' }, t('pluginConsent.tab.unused30d')) : null,
           ]),
         )
+      } else if (shownLines.has(`usage:${row.permission}`)) {
+        children.push(slotLine(`usage-slot-${row.permission}`))
       }
       const uses = firstUse(pending.value, p.plugin_id, row)
       if (uses) {
         children.push(
           h('p', { class: 'perm-cell__line perm-muted', 'data-test': `first-use-${row.permission}` }, [
-            `${t(uses.atLeast ? 'pluginConsent.tab.firstUseAtLeast' : 'pluginConsent.tab.firstUse', { n: uses.count })} · ${t('pluginConsent.tab.wouldBlock')} `,
+            t(uses.atLeast ? 'pluginConsent.tab.firstUseAtLeast' : 'pluginConsent.tab.firstUse', { n: uses.count }),
+            h('span', { class: 'perm-tag', 'data-test': 'would-block' }, t('pluginConsent.tab.wouldBlock')),
+            ' ',
             h(
               'a',
               {
@@ -818,6 +863,8 @@ const RowFacts = defineComponent({
             ),
           ]),
         )
+      } else if (shownLines.has(`first:${row.permission}`)) {
+        children.push(slotLine(`first-use-slot-${row.permission}`))
       }
       if (partialBlock(catalog.value, row.permission)) {
         children.push(
@@ -849,6 +896,9 @@ const RowFacts = defineComponent({
   display: flex;
   gap: 10px;
   align-items: center;
+  /* As tall as with its buttons: one going away after a decision moves nothing. */
+  box-sizing: border-box;
+  min-height: 58px;
   padding: 12px 16px;
   border: 1px solid var(--perm-summary-border);
   border-radius: 8px;
@@ -895,8 +945,11 @@ const RowFacts = defineComponent({
   padding: 0 16px;
   font-size: 13px;
 }
-.perm-head__cell span {
-  color: var(--el-text-color-secondary);
+.perm-none {
+  margin: 0;
+  padding: 14px 16px;
+  color: var(--el-text-color-regular);
+  font-size: 14px;
 }
 .perm-tier {
   display: flex;
@@ -912,10 +965,6 @@ const RowFacts = defineComponent({
   border-radius: 50%;
   background: var(--perm-tier-color);
 }
-.perm-tier__note {
-  margin-left: auto;
-  color: var(--el-text-color-secondary);
-}
 .perm-folded {
   display: block;
   width: 100%;
@@ -926,10 +975,10 @@ const RowFacts = defineComponent({
   text-align: left;
   cursor: pointer;
 }
+/* The tier colour stays on the tier title and the bar on the left only. */
 .perm-row {
   border-left: 3px solid var(--perm-tier-color);
   border-top: 1px solid var(--perm-line);
-  background: var(--perm-tier-bg);
 }
 .perm-cell {
   display: grid;
@@ -947,9 +996,6 @@ const RowFacts = defineComponent({
     rgba(0, 0, 0, 0.03) 8px 16px
   );
 }
-.perm-cell--alert {
-  background: #fdf3f2;
-}
 .perm-cell__title {
   display: flex;
   flex-wrap: wrap;
@@ -963,16 +1009,20 @@ const RowFacts = defineComponent({
 .perm-tab :deep(.perm-cell__line) {
   margin: 0;
   font-size: 13px;
+  line-height: 20px;
   color: var(--el-text-color-regular);
 }
 .perm-tab :deep(.perm-cell__note) {
-  color: var(--perm-high);
+  color: var(--el-text-color-secondary);
 }
 .perm-cell__warn {
   margin: 0;
-  color: var(--perm-high);
-  font-size: 13px;
-  font-weight: 600;
+  color: var(--el-text-color-secondary);
+  font-size: 12px;
+}
+/* Keeps its place without being seen or read out. */
+.perm-tab :deep(.perm-hidden) {
+  visibility: hidden;
 }
 .perm-cell__scan {
   display: flex;
@@ -1000,11 +1050,16 @@ const RowFacts = defineComponent({
   display: inline-block;
   padding: 0 6px;
   border-radius: 4px;
-  background: var(--perm-tier-tag, var(--el-fill-color));
-  color: var(--perm-tier-color, var(--el-text-color-secondary));
+  background: var(--el-fill-color);
+  color: var(--el-text-color-secondary);
   font-size: 12px;
   line-height: 20px;
   font-weight: normal;
+  vertical-align: top;
+}
+.perm-tab :deep(.perm-tag--tier) {
+  background: var(--perm-tier-tag, var(--el-fill-color));
+  color: var(--perm-tier-color, var(--el-text-color-secondary));
 }
 .perm-tab :deep(.perm-cell__line .perm-tag) {
   margin-left: 6px;
@@ -1053,6 +1108,14 @@ const RowFacts = defineComponent({
   border-radius: 6px;
   background: var(--el-fill-color-lighter);
   font-size: 13px;
+}
+.perm-tab :deep(.perm-condition.is-off) {
+  color: var(--el-text-color-placeholder);
+}
+.perm-tab :deep(.perm-condition select:disabled) {
+  color: var(--el-text-color-placeholder);
+  background: var(--el-fill-color-light);
+  cursor: not-allowed;
 }
 .perm-tab :deep(.perm-facts) {
   display: grid;

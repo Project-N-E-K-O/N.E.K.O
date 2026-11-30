@@ -224,12 +224,13 @@ describe('PluginPermissions tab', () => {
     expect(q(root, `condition-${NET}`)).toBeNull()
   })
 
-  it('shows "when it may" with the self-reported tag and saves a change', async () => {
+  it('shows "when it may", with its self-reported tag in the developer details, and saves a change', async () => {
     serve(panel())
     api.decidePermission.mockResolvedValue(panel({ rows: [row({ condition: 'anytime' })] }))
     const root = await mount()
     const condition = q(root, `condition-${NET}`)!
-    expect(condition.textContent).toContain('pluginConsent.tab.condition.selfReported')
+    expect(condition.textContent).not.toContain('pluginConsent.tab.condition.selfReported')
+    expect(q(root, `dev-state-${NET}`)!.textContent).toContain('pluginConsent.tab.condition.selfReported')
     const select = q(root, `condition-select-${NET}`) as HTMLSelectElement
     expect(select.disabled).toBe(false)
     select.value = 'anytime'
@@ -644,18 +645,20 @@ describe('PluginPermissions tab', () => {
     const spots = q(root, 'blind-spots')!.textContent!
     expect(spots).toContain('loader.py')
     expect(spots).toContain('pluginConsent.tab.blindSpots.types.dynamic_import {"n":2}')
-    expect(spots).toContain('pluginConsent.tab.blindSpots.notAnalyzed {"n":6}')
+    // The files left out are a developer detail.
+    expect(spots).not.toContain('pluginConsent.tab.blindSpots.notAnalyzed')
+    expect(q(root, 'developer')!.querySelector('[data-test="not-analyzed"]')!.textContent).toContain(
+      'pluginConsent.tab.blindSpots.notAnalyzed {"n":6}',
+    )
   })
 
-  it('says there are no blind spot files when only unscanned files are counted', async () => {
+  it('shows no blind spot card when only unscanned files are counted', async () => {
     serve(panel({ blind_spots: { files: [], counted: 0, not_analyzed_files: 2 } }))
     const root = await mount()
-    expect(q(root, 'blind-spots-none')!.textContent).toBe('pluginConsent.tab.blindSpots.none')
-    expect(q(root, 'blind-spots')!.textContent).toContain('pluginConsent.tab.blindSpots.notAnalyzed {"n":2}')
-    serve(panel({
-      blind_spots: { files: [{ file: 'a.py', count: 1, types: { code_exec: 1 }, high_risk: false }], counted: 1, not_analyzed_files: 0 },
-    }))
-    expect(q(await mount(), 'blind-spots-none')).toBeNull()
+    expect(q(root, 'blind-spots')).toBeNull()
+    expect(q(root, 'developer')!.querySelector('[data-test="not-analyzed"]')!.textContent).toContain(
+      'pluginConsent.tab.blindSpots.notAnalyzed {"n":2}',
+    )
   })
 
   it('grants a required item "any time", since it shows no condition control', async () => {
@@ -733,7 +736,7 @@ describe('PluginPermissions tab', () => {
     serve(panel({ analysis: { ...panel().analysis, status: 'partial' } }))
     const root = await mount()
     expect(q(root, 'notice-scan-partial')).not.toBeNull()
-    expect(q(root, 'blind-spots-none')).toBeNull()
+    expect(q(root, 'blind-spots')).toBeNull()
   })
 
   it('shows the unscanned files after a partial scan without saying there are no blind spots', async () => {
@@ -742,8 +745,8 @@ describe('PluginPermissions tab', () => {
       blind_spots: { files: [], counted: 0, not_analyzed_files: 3 },
     }))
     const root = await mount()
-    expect(q(root, 'blind-spots')!.textContent).toContain('pluginConsent.tab.blindSpots.notAnalyzed {"n":3}')
-    expect(q(root, 'blind-spots-none')).toBeNull()
+    expect(q(root, 'blind-spots')).toBeNull()
+    expect(q(root, 'not-analyzed')!.textContent).toContain('pluginConsent.tab.blindSpots.notAnalyzed {"n":3}')
   })
 
   it('takes back an approval of the disclosure-only item found by the scan', async () => {
@@ -991,10 +994,10 @@ describe('PluginPermissions tab', () => {
     expect(q(root, 'blind-spots')).toBeNull()
   })
 
-  it('says there are no blind spot files after a finished scan with nothing to count', async () => {
+  it('shows no "nothing hard to see" card after a finished scan with nothing to count', async () => {
     serve(panel())
     const root = await mount()
-    expect(q(root, 'blind-spots-none')).not.toBeNull()
+    expect(q(root, 'blind-spots')).toBeNull()
     expect(q(root, 'notice-scan-partial')).toBeNull()
   })
 
@@ -1102,5 +1105,176 @@ describe('PluginPermissions tab', () => {
     root.querySelector('button')!.click()
     await flush()
     expect(q(root, `row-${NET}`)).not.toBeNull()
+  })
+})
+
+describe('PluginPermissions tab: plain look and stable rows', () => {
+  /** Classes that only say whether a place is filled or greyed out. */
+  const STATE_CLASSES = new Set(['perm-hidden', 'is-off', 'perm-muted'])
+  /**
+   * The row's lines and the items on its title line, in order: the same list
+   * means no line came or went. Words inside a line may change; every line is
+   * one fixed line high.
+   */
+  const shape = (el: HTMLElement) =>
+    [...el.querySelectorAll('.perm-cell, .perm-cell > *, .perm-facts > *, .perm-cell__title > *, .perm-cell__buttons > *')].map(
+      (node) => `${node.tagName}.${[...node.classList].filter((c) => !STATE_CLASSES.has(c)).join('.')}`,
+    )
+  const ENV = 'system.env:read'
+  const noneCounts = { total: 0, granted: 0, denied: 0, undecided: 0, undeclared_found: 0 }
+
+  it('keeps the tier colour off the rows and their tags, and says "not explained" in plain words', async () => {
+    serve(panel({
+      rows: [
+        row(),
+        row({ permission: ENV, declared: null, reconcile: 'undeclared', state: 'undecided', condition: null }),
+      ],
+    }))
+    const root = await mount()
+    const declared = q(root, `row-${NET}`)!
+    // Only the bar (the row itself) and the tier title carry the tier.
+    expect(declared.querySelectorAll('[data-tier]')).toHaveLength(0)
+    expect(declared.querySelector('.perm-tag--tier')).toBeNull()
+    const found = q(root, `row-${ENV}`)!
+    expect(found.querySelector('.perm-cell--alert')).toBeNull()
+    expect(found.querySelector('.perm-cell__warn')!.textContent).toContain('pluginConsent.tab.undeclaredWarning')
+  })
+
+  it('drops the hints that do not help to decide and moves the scan counts to the developer details', async () => {
+    serve(panel())
+    const root = await mount()
+    const text = root.textContent!
+    for (const key of ['declaredHint', 'collapsedByDefault', 'tierAlways', 'developer.subtitle', 'blindSpots.none']) {
+      expect(text).not.toContain(`pluginConsent.tab.${key}`)
+    }
+    expect(q(root, 'expand-all')).not.toBeNull()
+    expect(q(root, 'scan-found')!.textContent).toContain('pluginConsent.tab.foundByScan')
+    expect(q(root, `row-${NET}`)!.textContent).not.toContain('pluginConsent.tab.scanSummary')
+    expect(q(root, `dev-scan-${NET}`)!.textContent).toContain('pluginConsent.tab.scanSummary {"files":1,"sites":2}')
+  })
+
+  it('shows one sentence for a plugin that needs no permission, and keeps the developer details', async () => {
+    serve(panel({ rows: [], counts: noneCounts, tiers: [] }))
+    const root = await mount()
+    expect(q(root, 'no-permission')!.textContent).toBe('pluginConsent.tab.noPermission')
+    expect(root.querySelector('.perm-safe')!.textContent).toBe('pluginConsent.tab.safe')
+    for (const test of ['summary', 'tier-high', 'tier-medium', 'tier-low', 'blind-spots', 'expand-all']) {
+      expect(q(root, test)).toBeNull()
+    }
+    expect(root.querySelector('.perm-head')).toBeNull()
+    expect(q(root, 'developer')).not.toBeNull()
+  })
+
+  it('still lists files the scan cannot see into for a plugin with no permission', async () => {
+    serve(panel({
+      rows: [],
+      counts: noneCounts,
+      blind_spots: { files: [{ file: 'a.py', count: 1, types: { code_exec: 1 }, high_risk: false }], counted: 1, not_analyzed_files: 0 },
+    }))
+    const root = await mount()
+    expect(q(root, 'no-permission')).not.toBeNull()
+    expect(q(root, 'blind-spots')!.textContent).toContain('a.py')
+  })
+
+  it('does not say "needs no permission" while the scan is still running', async () => {
+    serve(panel({ rows: [], counts: noneCounts, analysis: { ...panel().analysis, status: 'running' } }))
+    const root = await mount()
+    expect(q(root, 'no-permission')).toBeNull()
+    expect(q(root, 'summary')).not.toBeNull()
+    expect(q(root, 'notice-scan-pending')).not.toBeNull()
+  })
+
+  it('shows "when it may" greyed out until the item is allowed', async () => {
+    serve(panel({ rows: [row({ state: 'undecided', condition: null })] }))
+    const root = await mount()
+    expect(q(root, `condition-${NET}`)).toBeNull()
+    const off = q(root, `condition-off-${NET}`)!
+    expect(off.classList).toContain('is-off')
+    expect((q(root, `condition-select-${NET}`) as HTMLSelectElement).disabled).toBe(true)
+  })
+
+  it('keeps every element of a declared row in place when it is allowed, refused and allowed again', async () => {
+    const at = (state: 'granted' | 'denied' | 'undecided') =>
+      panel({ rows: [row({ state, condition: state === 'granted' ? 'in_use' : null })] })
+    serve(at('undecided'), {
+      pending: {
+        incomplete: [],
+        first_use: [{ plugin_id: 'demo', permission: NET, at: '2026-11-27T10:00:00Z', count: 2, count_is_lower_bound: false }],
+      },
+    })
+    const root = await mount()
+    // Undecided: tag, greyed "when it may", "unused for 30 days" and the uses while undecided are all shown.
+    expect(q(root, 'undecided')).not.toBeNull()
+    expect(q(root, `usage-${NET}`)).not.toBeNull()
+    expect(q(root, `first-use-${NET}`)).not.toBeNull()
+    const before = shape(q(root, `row-${NET}`)!)
+    api.getPendingPermissions.mockResolvedValue({ first_use: [], incomplete: [] })
+
+    api.decidePermission.mockResolvedValue(at('granted'))
+    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    await flush()
+    // The words went away; their places did not.
+    expect(q(root, 'undecided')).toBeNull()
+    expect(q(root, 'undecided-slot')!.classList).toContain('perm-hidden')
+    expect(q(root, `usage-slot-${NET}`)).not.toBeNull()
+    expect(q(root, `first-use-slot-${NET}`)).not.toBeNull()
+    expect(q(root, `condition-${NET}`)).not.toBeNull()
+    expect(shape(q(root, `row-${NET}`)!)).toEqual(before)
+
+    api.decidePermission.mockResolvedValue(at('denied'))
+    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    await flush()
+    expect(q(root, `condition-off-${NET}`)).not.toBeNull()
+    expect(shape(q(root, `row-${NET}`)!)).toEqual(before)
+
+    api.decidePermission.mockResolvedValue(at('granted'))
+    q(root, `switch-${NET}`)!.dispatchEvent(new Event('change'))
+    await flush()
+    expect(shape(q(root, `row-${NET}`)!)).toEqual(before)
+  })
+
+  it('keeps a found-only row in place when it is allowed and refused', async () => {
+    const at = (state: 'granted' | 'denied' | 'undecided') =>
+      panel({
+        rows: [row({ permission: ENV, declared: null, reconcile: 'undeclared', state, condition: state === 'granted' ? 'in_use' : null })],
+      })
+    serve(at('undecided'))
+    const root = await mount()
+    const before = shape(q(root, `row-${ENV}`)!)
+    api.decidePermission.mockResolvedValue(at('granted'))
+    q(root, `allow-${ENV}`)!.click()
+    await flush()
+    expect(shape(q(root, `row-${ENV}`)!)).toEqual(before)
+    api.decidePermission.mockResolvedValue(at('denied'))
+    q(root, `refuse-${ENV}`)!.click()
+    await flush()
+    expect(shape(q(root, `row-${ENV}`)!)).toEqual(before)
+  })
+
+  it('keeps "back to undecided" in place, disabled, on the disclosure-only item until it is allowed', async () => {
+    const at = (state: 'granted' | 'undecided') =>
+      panel({ rows: [row({ permission: PUSH, tier: 'medium', enforced: false, declared: null, reconcile: 'undeclared', state })] })
+    serve(at('undecided'))
+    const root = await mount()
+    const before = shape(q(root, `row-${PUSH}`)!)
+    expect((q(root, `undecide-off-${PUSH}`) as HTMLButtonElement).disabled).toBe(true)
+    api.decidePermission.mockResolvedValue(at('granted'))
+    q(root, `allow-${PUSH}`)!.click()
+    await flush()
+    expect((q(root, `undecide-${PUSH}`) as HTMLButtonElement).disabled).toBe(false)
+    expect(shape(q(root, `row-${PUSH}`)!)).toEqual(before)
+    api.clearPermission.mockResolvedValue(at('undecided'))
+    q(root, `undecide-${PUSH}`)!.click()
+    await flush()
+    expect(api.clearPermission).toHaveBeenCalledWith('demo', PUSH)
+    expect(shape(q(root, `row-${PUSH}`)!)).toEqual(before)
+  })
+
+  it('shows "would be blocked" as a tag, not as words in the line', async () => {
+    serve(panel({ rows: [row({ last_used: { at: '2026-11-01T10:00:00Z', origin_kind: null, outcome: 'would_block' } })] }))
+    const root = await mount()
+    const tag = q(root, `usage-${NET}`)!.querySelector('[data-test="would-block"]')!
+    expect(tag.classList).toContain('perm-tag')
+    expect(tag.textContent).toBe('pluginConsent.tab.wouldBlock')
   })
 })

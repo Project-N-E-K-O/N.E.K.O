@@ -97,9 +97,27 @@ export function grantCondition(row: PanelRow, chosen?: PermissionCondition): Per
   return row.condition ?? 'in_use'
 }
 
-/** "When it may": granted, not required (a required item covers it). */
-export function showsCondition(row: PanelRow): boolean {
-  return row.state === 'granted' && row.declared?.level !== 'require'
+/**
+ * Whether the row has a "when it may" line: every item that is not required
+ * (a required item covers it). The line is there whatever the decision, so
+ * allowing, refusing or undoing never changes the row's height.
+ */
+export function hasConditionLine(row: PanelRow): boolean {
+  return row.declared?.level !== 'require'
+}
+
+/** "When it may" can be changed only once the item is allowed. */
+export function conditionEditable(row: PanelRow): boolean {
+  return row.state === 'granted' && hasConditionLine(row)
+}
+
+/**
+ * Nothing on this plugin needs a decision: no item, a finished scan, and a
+ * declaration that was read. While the scan or the declaration is still
+ * unknown, the full layout stays so its notices say why.
+ */
+export function needsNoPermission(panel: PermissionPanel, pending: PendingPermissions | null): boolean {
+  return panel.rows.length === 0 && panel.analysis.status === 'completed' && !incomplete(panel, pending)
 }
 
 export type ConditionLock = 'unavailable' | 'unusable' | 'notDeclared' | null
