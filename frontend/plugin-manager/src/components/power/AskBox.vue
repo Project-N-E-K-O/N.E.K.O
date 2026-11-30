@@ -146,7 +146,10 @@ function questionText(item: AskQuestion): string {
 
 const lines = computed(() => askLines(props.ask, t, te))
 const whole = computed(() => askWhole(props.ask))
-const cronPayloadMissing = computed(() => props.ask.category === 'cron_schedule' && !whole.value)
+const cronPayloadMissing = computed(() => {
+  const command = props.ask.detail?.command
+  return props.ask.category === 'cron_schedule' && (typeof command !== 'string' || !command.trim())
+})
 const facts = computed(() => askFacts(props.ask, t, te))
 const warning = computed(() => askWarning(props.ask, t))
 // Whether another familiar is to do what waits for a busy one: refusing it is no danger, it only waits.

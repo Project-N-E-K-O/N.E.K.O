@@ -739,7 +739,7 @@ describe('NekoPower console gaps UI', () => {
     host = null
 
     const root2 = mountComp(AskBox, {
-      ask: { id: 'q-cron-missing', kind: 'permission', category: 'cron_schedule', options: ['once', 'deny'], detail: { tool: 'cron' } },
+      ask: { id: 'q-cron-missing', kind: 'permission', category: 'cron_schedule', options: ['once', 'deny'], detail: { tool: 'cron', path: '/not-a-command' } },
       busy: '',
     })
     await flush()

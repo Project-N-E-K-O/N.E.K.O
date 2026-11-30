@@ -195,8 +195,33 @@ export function keepSpots(
 
 const PENDING_HOST_KEY = 'neko-power-colony-pending-host-edits'
 
-/** Uncommitted host layout edits (Spot = moved, null = cleared by tidy) waiting for a successful host PUT. */
-export type PendingHostEdits = Record<string, Spot | null>
+let pendingTokenSeq = 0
+
+/** One uncommitted host layout edit (spot = moved, null = cleared by tidy) with a unique edit token. */
+export interface PendingHostEdit {
+  spot: Spot | null
+  token: string
+}
+
+/** Uncommitted host layout edits keyed by familiar id, waiting for a successful host PUT. */
+export type PendingHostEdits = Record<string, PendingHostEdit>
+
+/** Generate a unique per-edit token so a confirmed PUT never clears a newer edit with the same coordinates. */
+export function createPendingEditToken(): string {
+  pendingTokenSeq += 1
+  return `${Date.now().toString(36)}-${pendingTokenSeq.toString(36)}-${Math.random().toString(36).slice(2, 7)}`
+}
+
+function parseSpotValue(value: unknown): Spot | null | undefined {
+  if (value === null) return null
+  if (value && typeof value === 'object' && !Array.isArray(value)) {
+    const { x, y } = value as { x?: unknown; y?: unknown }
+    if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
+      return intoTerritory({ x, y })
+    }
+  }
+  return undefined
+}
 
 /** Read persisted uncommitted host layout edits from localStorage. */
 export function readPendingHostEdits(storage?: Pick<Storage, 'getItem'>): PendingHostEdits {
@@ -205,15 +230,19 @@ export function readPendingHostEdits(storage?: Pick<Storage, 'getItem'>): Pendin
     if (!raw || typeof raw !== 'object' || Array.isArray(raw)) return {}
     const out: PendingHostEdits = {}
     for (const [id, value] of Object.entries(raw as Record<string, unknown>)) {
-      if (value === null) {
-        out[id] = null
+      if (value && typeof value === 'object' && !Array.isArray(value) && 'spot' in value) {
+        const entry = value as { spot?: unknown; token?: unknown }
+        const spot = parseSpotValue(entry.spot)
+        if (spot !== undefined) {
+          const token = typeof entry.token === 'string' && entry.token ? entry.token : 'legacy'
+          out[id] = { spot, token }
+        }
         continue
       }
-      if (value && typeof value === 'object' && !Array.isArray(value)) {
-        const { x, y } = value as { x?: unknown; y?: unknown }
-        if (typeof x === 'number' && typeof y === 'number' && Number.isFinite(x) && Number.isFinite(y)) {
-          out[id] = intoTerritory({ x, y })
-        }
+      // Backwards-compatible fallback for bare Spot | null entries.
+      const legacySpot = parseSpotValue(value)
+      if (legacySpot !== undefined) {
+        out[id] = { spot: legacySpot, token: 'legacy' }
       }
     }
     return out

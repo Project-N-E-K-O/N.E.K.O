@@ -106,8 +106,8 @@ import ActivityFeed from './ActivityFeed.vue'
 import { SAID_SECONDS, clockTime, firstSeen, ghostsOf, sceneAt } from './activity'
 import ColonyTerritory from './ColonyTerritory.vue'
 import type { ColonyMember, Territory } from './ColonyTerritory.vue'
-import { readPendingHostEdits, writePendingHostEdits } from './layout'
-import type { Spot } from './layout'
+import { createPendingEditToken, readPendingHostEdits, writePendingHostEdits } from './layout'
+import type { PendingHostEdit, Spot } from './layout'
 import { BESIDE_KEY, useBesideAsks } from './useBesideAsks'
 import { useBoard } from './useBoard'
 import { KEPT_ENTRIES, useTimeline } from './useTimeline'
@@ -370,20 +370,14 @@ let hostLayoutLoading = false
 let layoutSaveChain: Promise<unknown> = Promise.resolve()
 const hostLayoutLoaded = ref(false)
 const hostLayoutDirty = ref(false)
-// Tracks uncommitted user edits (Spot = moved, null = cleared by tidy), persisted across page leaves
-// until a host PUT carrying those exact entries succeeds.
-const pendingHostEdits = new Map<string, Spot | null>(Object.entries(readPendingHostEdits()))
+// Tracks uncommitted user edits (spot = moved, null = cleared by tidy) with per-edit tokens,
+// persisted across page leaves until a host PUT carrying that exact edit token succeeds.
+const pendingHostEdits = new Map<string, PendingHostEdit>(Object.entries(readPendingHostEdits()))
 
-function samePendingEdit(a: Spot | null | undefined, b: Spot | null | undefined): boolean {
-  if (a === undefined || b === undefined) return false
-  if (a === null || b === null) return a === b
-  return a.x === b.x && a.y === b.y
-}
-
-function mergePendingHostEditsToStorage(entries: Array<[string, Spot | null]>) {
+function mergePendingHostEditsToStorage(entries: Array<[string, PendingHostEdit]>) {
   if (!entries.length) return
   const stored = readPendingHostEdits()
-  for (const [id, spot] of entries) stored[id] = spot
+  for (const [id, edit] of entries) stored[id] = edit
   writePendingHostEdits(stored)
 }
 
@@ -413,24 +407,25 @@ function flushHostLayoutSave(options: { silent?: boolean } = {}) {
     // Send only changed IDs (with null deletion markers) using server-side merge so concurrent tabs
     // never overwrite each other's already-confirmed coordinates.
     const payload: Record<string, ColonyLayoutPosition | null> = {}
-    for (const [id, spot] of savedEdits.entries()) {
-      payload[id] = spot === null
+    for (const [id, edit] of savedEdits.entries()) {
+      payload[id] = edit.spot === null
         ? null
-        : { x: Math.round(spot.x * 10000) / 100, y: Math.round(spot.y * 10000) / 100 }
+        : { x: Math.round(edit.spot.x * 10000) / 100, y: Math.round(edit.spot.y * 10000) / 100 }
     }
     hostLayoutDirty.value = false
     // Serialize PUT calls so earlier deltas never overtake newer drags on disk.
     layoutSaveChain = layoutSaveChain
       .then(() => saveColonyLayout(payload, { merge: true }))
       .then((res) => {
-        // Remove only the exact entries confirmed by this PUT, preserving newer local edits and other tabs' edits.
+        // Remove only entries whose exact edit token was confirmed by this PUT,
+        // preventing ABA races (P -> Q -> P) and preserving other tabs' uncommitted edits.
         const stored = readPendingHostEdits()
         let storedChanged = false
         for (const [id, sent] of savedEdits.entries()) {
-          if (mounted && samePendingEdit(pendingHostEdits.get(id), sent)) {
+          if (mounted && pendingHostEdits.get(id)?.token === sent.token) {
             pendingHostEdits.delete(id)
           }
-          if (samePendingEdit(stored[id], sent)) {
+          if (stored[id]?.token === sent.token) {
             delete stored[id]
             storedChanged = true
           }
@@ -438,9 +433,9 @@ function flushHostLayoutSave(options: { silent?: boolean } = {}) {
         if (storedChanged) writePendingHostEdits(stored)
         if (mounted && res?.positions && typeof res.positions === 'object') {
           const merged = parseHostPositions(res.positions)
-          for (const [id, spot] of pendingHostEdits.entries()) {
-            if (spot === null) delete merged[id]
-            else merged[id] = spot
+          for (const [id, edit] of pendingHostEdits.entries()) {
+            if (edit.spot === null) delete merged[id]
+            else merged[id] = edit.spot
           }
           hostPositions.value = merged
         }
@@ -486,9 +481,9 @@ async function loadHostLayout() {
     if (!mounted) return
     const parsed = parseHostPositions(res?.positions)
     const hadPending = pendingHostEdits.size > 0
-    for (const [id, spot] of pendingHostEdits.entries()) {
-      if (spot === null) delete parsed[id]
-      else parsed[id] = spot
+    for (const [id, edit] of pendingHostEdits.entries()) {
+      if (edit.spot === null) delete parsed[id]
+      else parsed[id] = edit.spot
     }
     hostPositions.value = parsed
     hostLayoutLoaded.value = true
@@ -510,12 +505,13 @@ function onLayoutChanged(
 ) {
   const next: Record<string, Spot> = { ...hostPositions.value }
   const targetIds = changedIds ?? (cleared ? present : Object.keys(spots))
-  const editedEntries: Array<[string, Spot | null]> = []
+  const editedEntries: Array<[string, PendingHostEdit]> = []
   if (cleared) {
     for (const id of present) {
       delete next[id]
-      pendingHostEdits.set(id, null)
-      editedEntries.push([id, null])
+      const edit: PendingHostEdit = { spot: null, token: createPendingEditToken() }
+      pendingHostEdits.set(id, edit)
+      editedEntries.push([id, edit])
     }
   }
   for (const id of targetIds) {
@@ -524,12 +520,14 @@ function onLayoutChanged(
     if (spot) {
       const copy = { x: spot.x, y: spot.y }
       next[id] = copy
-      pendingHostEdits.set(id, copy)
-      editedEntries.push([id, copy])
+      const edit: PendingHostEdit = { spot: copy, token: createPendingEditToken() }
+      pendingHostEdits.set(id, edit)
+      editedEntries.push([id, edit])
     } else if (cleared) {
       delete next[id]
-      pendingHostEdits.set(id, null)
-      editedEntries.push([id, null])
+      const edit: PendingHostEdit = { spot: null, token: createPendingEditToken() }
+      pendingHostEdits.set(id, edit)
+      editedEntries.push([id, edit])
     }
   }
   if (!editedEntries.length) return
