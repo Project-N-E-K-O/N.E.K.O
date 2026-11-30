@@ -264,7 +264,7 @@ _ENGLISH_STATEMENT_PREDICATE = (
     r"means|meant)\s+|"
     r"(?:can|could|may|might|must|should|would|will)\s++(?!(?:you|i|we|he|she|they)\b)(?-i:[a-z]))"
 )
-_ENGLISH_ASSERTION_END = r"(?=$|[.;:!]|,(?!\s*(?:please\b|[^.!?\n]*\?)))"
+_ENGLISH_ASSERTION_END = r"(?=$|[.;:!]|,(?!\s*(?:please\b|[^.!?]*\?)))"
 _ENGLISH_PREFIX = (
     r"^(?:(?:would\s+you\s+mind|can\s+you|could\s+you|would\s+you|will\s+you)\s+)?"
     r"(?:(?:today|tomorrow|yesterday|tonight|now|back\s+then)\s*,?\s*)?"
