@@ -77,12 +77,12 @@
 
 - 代码里没定义过的类别按「每次都问」，不会默认放行；权限文件在但读不出来时全部按禁止。
 - 键鼠（`keyboard_mouse`）的「本次允许」放行到 task agent 这一轮跑完（`RUN_SCOPED_CATEGORIES`）。日常浏览器（`browser`）与静默无头浏览器（`headless_browser`）均为委托级授权（`COMMISSION_SCOPED_CATEGORIES`）：批准后同一件委托（含续跑和同队子使魔）内不再重复询问（含「每次都问」），拒绝不留授权；仅日常 `browser` 在默认 `auto` 模式下复用已打开或已接管的可见窗口时不重问，`headless_browser` 没有可见窗口（在 `auto` / `first_ask` / `always_ask` 下每件新委托询问一次，除非设为 `allow`）。
-- 「用户关掉浏览器后要不要重新打开」（`browser_reopen`）和「使魔编制调整 / 规则请求配老大」（`staffing`）不属于权限页可放行的类别：一律 `ask_each_time`，只有本次允许和拒绝，答案不保存。`staffing` 另有 24h 被拒冷却、单委托同种 1 次、单项目每天最多 6 次限制；`open_session`（召唤新长期成员或组队）已不再区分只读与会写，一律问一次。
+- 「用户关掉浏览器后要不要重新打开」（`browser_reopen`）和「使魔编制调整 / 规则请求配老大」（`staffing`）不属于权限页可放行的类别：一律 `ask_each_time`，只有本次允许和拒绝，答案不保存。`staffing` 另有 24h 被拒冷却、单委托同种 1 次、单项目每天最多 6 次限制；`open_session`（召唤新长期成员或组队）已不再区分只读与会写，经 `_may_open` 走 `PermissionGate.check` 默认询问一次，但遵循权限页配置（设为 `allow` 时不问直接放行，设为 `deny` 时直接拒绝）。
 - **适度安全底线（`#4227`）**：高破坏性 / 远端管道执行命令（如 `rm -rf /`、`curl ... | bash`、`git push --force`、`git reset --hard`）与敏感路径写（`.git/hooks`、`~/.ssh`、`~/.aws`、`~/.gnupg`）强制 `ask_each_time`，不会因宽泛 `"allow"` 静默放行（仍尊重 `"deny"`）。
 
 ## 角色、工作副本、内置 Cron 与休眠恢复
 
 - **长期使魔、编制与等级（`#4241` / `#4258` / `#4262` / `#4266`）**：`agents` 表与 `agent_events` 表承载长期使魔（老大、成员、散活），台账当前 v14；等级与成长（`nekopower/host/growth.py`）实时从台账计算不落库，3 级起在办完汇报末尾附升级提示，使魔自身不知道自己几级。
-- **工作副本扩展（`#4199`）**：`nekopower/host/worktrees.py` 与 `_copy_trees.py` 支持远端默认分支起点（`RemoteDefaultBranch`）、分支/草稿 PR 交付（`BranchCommit` / `PullRequest`）、被忽略依赖目录只读链接（Windows `_winapi.CreateJunction` / POSIX symlink，删除前必须经 `remove_tree_safe` 先摘链接再删目录）以及非 git 目录隔离副本（`kind="copy"`，元数据在同级 `.nekopower-copies/`，不向用户项目目录写元数据）。
+- **工作副本扩展（`#4199`）**：`nekopower/host/worktrees.py` 与 `_copy_trees.py` 支持远端默认分支起点（`RemoteDefaultBranch`）、分支/草稿 PR 交付（`BranchCommit` / `PullRequest`）、被忽略依赖目录链接（Windows `_winapi.CreateJunction` / POSIX symlink，**无写保护**，工作树内对该目录的写入会透传到原依赖目录；快照与删除前必须经 `remove_tree_safe` 先摘链接再删目录以免误删原目录）以及非 git 目录隔离副本（`kind="copy"`，元数据在同级 `.nekopower-copies/`，不向用户项目目录写元数据）。
 - **内置周期 Cron 与休眠恢复（`#4245` / `#4264`）**：`nekopower/host/cron.py` 把任务存进 `ledger.db` 的 `cron_jobs` 表（上限 50 个、默认 7 天过期、默认 `delivery="passive"`、按 `job_id` 确定性抖动 ≤ 30s），仅在进程内存调度、不设硬件休眠唤醒定时器。`POST /nekopower/system_resume` 必须用 `peek_host()`（绝不懒构造宿主），为 `SessionWakes` 与 `CronScheduler` 施加 60 秒唤醒稳定缓冲（休眠积压只补跑最近 1 次）并重置外部 HTTP 客户端连接池。
 - **自学习缓存 TTL 与空闲压缩（`#4224` / `#4259`）**：`model_capabilities.py` 维护双向 `[ttl_low, ttl_high]` 自学习缓存窗口；空闲压缩仅面向 `_IDLE_COMPACT_KINDS = {"project", "line"}`（不再压缩一次性 `"single"` 会话），且受 `TASK_AGENT_IDLE_COMPACT_REQUIRE_CACHE = True` 门控，优先在缓存过期前生成 `precompact.json` sidecar。

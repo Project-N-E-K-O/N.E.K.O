@@ -36,9 +36,9 @@ Preferred mutation entry point. The current commands are:
 | Method | Path | Response boundary |
 |---|---|---|
 | `GET` | `/api/agent/health` | `{"status":"ok","tool":{...}}`; Agent Server unavailable returns `502` and `status: "down"` |
-| `GET` | `/api/agent/computer_use/availability` | Keyboard-and-mouse readiness and reasons from the Agent Server: the agent model can be reached and input can be sent on this machine |
-| `GET` | `/api/agent/browser_use/availability` | Visible browser readiness and reasons: a usable browser is installed and the agent model can be reached. Without a browser the reason is `AGENT_BROWSER_NOT_FOUND` |
-| `GET` | `/api/agent/headless_browser/availability` | Silent headless browser readiness and reasons: same checks and `AGENT_BROWSER_NOT_FOUND` reason as `browser_use/availability` |
+| `GET` | `/api/agent/computer_use/availability` | Keyboard-and-mouse readiness and reasons from the Agent Server: the agent model is configured (address, model, and key filled in; no request is sent to verify reachability or key validity, so an invalid key fails only when a task agent first calls it) and input can be sent on this machine |
+| `GET` | `/api/agent/browser_use/availability` | Visible browser readiness and reasons: a usable browser is installed and the agent model is configured (config-only check without probing the model). Without a browser the reason is `AGENT_BROWSER_NOT_FOUND` |
+| `GET` | `/api/agent/headless_browser/availability` | Silent headless browser readiness and reasons: same config-only model check, installed browser check, and `AGENT_BROWSER_NOT_FOUND` reason as `browser_use/availability` |
 | `GET` | `/api/agent/user_plugin/availability` | Plugin service reachability; unavailable returns `502` |
 
 ## Tasks and administration
@@ -50,7 +50,7 @@ Preferred mutation entry point. The current commands are:
 | `POST` | `/api/agent/tasks/{task_id}/cancel` | Stop one task; preserves upstream `404`, uses `504` when the request reached the server but its response timed out. A task that already ended returns `success: false` with its actual `status` |
 | `GET` | `/api/agent/questions` | List pending questions and approval prompts (`{"questions":[...]}`), merging Agent Server `/console/questions` with pending `enable_nekopower` cards; proxy failure returns `502` |
 | `POST` | `/api/agent/commissions/{commission_id}/answer` | Submit the user's answer to a pending question/approval (forwarded to `/console/commissions/{id}/answer`, or handled locally for `enable_nekopower` cards); returns `409` (`detail.code: "not_taken"`) if stale/already answered, `502` if never delivered, `504` if outcome unknown |
-| `POST` | `/api/agent/system_resume` | Forward OS sleep/unlock resume signal (optional `{"buffer_seconds": <0..600>}`) to `/nekopower/system_resume` and reset main-server external HTTP pool; local-only (`501` when deployed remotely) |
+| `POST` | `/api/agent/system_resume` | Forward OS sleep/unlock resume signal (optional `{"buffer_seconds": <0..600>}`) to `/nekopower/system_resume` and reset main-server external HTTP pool; local-only (`501` when deployed remotely). Always returns HTTP `200` with `{"success":true,"agent":{...}}` even when forwarding to the Agent Server fails or is rejected (`agent.success` is `false` with `status_code` or `error`); callers must check `agent.success` instead of expecting `502` |
 | `POST` | `/api/agent/admin/control` | Forward administrative control such as `{"action":"end_all"}`, which stops every task under way; local-only |
 
 ### Task object

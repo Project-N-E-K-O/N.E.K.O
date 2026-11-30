@@ -36,9 +36,9 @@
 | 方法 | 路径 | 响应边界 |
 |---|---|---|
 | `GET` | `/api/agent/health` | `{"status":"ok","tool":{...}}`；Agent Server 不可用时返回 `502` 和 `status: "down"` |
-| `GET` | `/api/agent/computer_use/availability` | Agent Server 返回的键鼠就绪状态与原因：agent 模型连得上，并且本机能发出键鼠输入 |
-| `GET` | `/api/agent/browser_use/availability` | 可见浏览器就绪状态与原因：本机装有可用的浏览器，并且 agent 模型连得上。找不到浏览器时原因码是 `AGENT_BROWSER_NOT_FOUND` |
-| `GET` | `/api/agent/headless_browser/availability` | 静默无头浏览器就绪状态与原因：校验条件与 `AGENT_BROWSER_NOT_FOUND` 原因码与 `browser_use/availability` 相同 |
+| `GET` | `/api/agent/computer_use/availability` | Agent Server 返回的键鼠就绪状态与原因：agent 模型已配置（地址、模型名和 Key 已填写；不会向模型发探测请求来确认可达性或 Key 有效性，错误的 Key 仅在任务首次调用时失败），并且本机能发出键鼠输入 |
+| `GET` | `/api/agent/browser_use/availability` | 可见浏览器就绪状态与原因：本机装有可用的浏览器，并且 agent 模型已配置（仅检查配置，不发探测请求）。找不到浏览器时原因码是 `AGENT_BROWSER_NOT_FOUND` |
+| `GET` | `/api/agent/headless_browser/availability` | 静默无头浏览器就绪状态与原因：与 `browser_use/availability` 相同的仅配置模型检查、本地浏览器检查与 `AGENT_BROWSER_NOT_FOUND` 原因码 |
 | `GET` | `/api/agent/user_plugin/availability` | 插件服务可达性；不可用时返回 `502` |
 
 ## 任务与管理
@@ -50,7 +50,7 @@
 | `POST` | `/api/agent/tasks/{task_id}/cancel` | 叫停一个任务；保留上游 `404`，请求已到达但响应超时时使用 `504`。任务已经结束时返回 `success: false` 和它的实际 `status` |
 | `GET` | `/api/agent/questions` | 列出当前等待用户回答或批准的问题（`{"questions":[...]}`），合并 Agent Server 的 `/console/questions` 与待确认的 `enable_nekopower` 卡片；代理失败返回 `502` |
 | `POST` | `/api/agent/commissions/{commission_id}/answer` | 提交用户对等待中问题/权限确认的回答（透传至 `/console/commissions/{id}/answer`，`enable_nekopower` 卡片在主进程本地处理）；已答/撤回/替换返回 `409`（`detail.code: "not_taken"`），未送达返回 `502`，结果未知返回 `504` |
-| `POST` | `/api/agent/system_resume` | 转发系统休眠恢复/解锁信号（可选 `{"buffer_seconds": <0..600>}`）到 `/nekopower/system_resume`，并重置主服务器外部 HTTP 连接池；仅限本机（远程部署返回 `501`） |
+| `POST` | `/api/agent/system_resume` | 转发系统休眠恢复/解锁信号（可选 `{"buffer_seconds": <0..600>}`）到 `/nekopower/system_resume`，并重置主服务器外部 HTTP 连接池；仅限本机（远程部署返回 `501`）。即使 Agent Server 不可达或拒绝该请求，外层仍返回 HTTP `200` 和 `{"success":true,"agent":{...}}`，转发失败记在 `agent` 字段内（`agent.success` 为 `false`，附 `status_code` 或 `error`），调用方需检查 `agent.success` 而非期待 `502` |
 | `POST` | `/api/agent/admin/control` | 转发 `{"action":"end_all"}` 等管理操作；`end_all` 会叫停全部在办的任务。仅限本机 |
 
 ### 任务对象

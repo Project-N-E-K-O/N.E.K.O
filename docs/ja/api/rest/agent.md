@@ -36,9 +36,9 @@ revision、flags、capabilities、notification 状態、進行中のタスク（
 | メソッド | パス | 応答境界 |
 |---|---|---|
 | `GET` | `/api/agent/health` | `{"status":"ok","tool":{...}}`。Agent Server 不可用は `502` と `status: "down"` |
-| `GET` | `/api/agent/computer_use/availability` | Agent Server が返すキーボード・マウスの準備状態と理由。agent モデルに接続でき、このマシンで入力を送れることが条件 |
-| `GET` | `/api/agent/browser_use/availability` | 可視ブラウザーの準備状態と理由。使えるブラウザーがインストールされていて、agent モデルに接続できることが条件。ブラウザーが見つからない場合の理由コードは `AGENT_BROWSER_NOT_FOUND` |
-| `GET` | `/api/agent/headless_browser/availability` | サイレントヘッドレスブラウザーの準備状態と理由。確認条件と `AGENT_BROWSER_NOT_FOUND` 理由コードは `browser_use/availability` と同じ |
+| `GET` | `/api/agent/computer_use/availability` | Agent Server が返すキーボード・マウスの準備状態と理由。agent モデルが設定済みであり（アドレス・モデル名・キーが入力済み。到達性やキー有効性を確かめるリクエストは送らず、誤ったキーは task agent が初めて使ったときに失敗する）、このマシンで入力を送れることが条件 |
+| `GET` | `/api/agent/browser_use/availability` | 可視ブラウザーの準備状態と理由。使えるブラウザーがインストールされていて、agent モデルが設定済みであること（設定のみを確認し、モデルへの疎通リクエストは送らない）。ブラウザーが見つからない場合の理由コードは `AGENT_BROWSER_NOT_FOUND` |
+| `GET` | `/api/agent/headless_browser/availability` | サイレントヘッドレスブラウザーの準備状態と理由。設定のみのモデル確認、インストール済みブラウザー確認、および `AGENT_BROWSER_NOT_FOUND` 理由コードは `browser_use/availability` と同じ |
 | `GET` | `/api/agent/user_plugin/availability` | プラグインサービス到達性。不可用は `502` |
 
 ## タスクと管理
@@ -50,7 +50,7 @@ revision、flags、capabilities、notification 状態、進行中のタスク（
 | `POST` | `/api/agent/tasks/{task_id}/cancel` | タスクを 1 件中止。上流 `404` を保持し、リクエスト到達後の応答タイムアウトは `504`。すでに終了したタスクには `success: false` と実際の `status` を返す |
 | `GET` | `/api/agent/questions` | 回答・承認待ちの質問を一覧（`{"questions":[...]}`）。Agent Server の `/console/questions` と待機中の `enable_nekopower` カードを統合。プロキシ障害は `502` |
 | `POST` | `/api/agent/commissions/{commission_id}/answer` | 待機中の質問・承認にユーザーの回答を送信（`/console/commissions/{id}/answer` へ転送、`enable_nekopower` カードはメインサーバー側で処理）。回答済み・取り下げ・置換済みは `409`（`detail.code: "not_taken"`）、未到達は `502`、結果不明は `504` |
-| `POST` | `/api/agent/system_resume` | OS のスリープ復帰・ロック解除シグナル（任意の `{"buffer_seconds": <0..600>}`）を `/nekopower/system_resume` へ転送し、メインサーバーの外部 HTTP プールもリセット。ローカル限定（リモート配備は `501`） |
+| `POST` | `/api/agent/system_resume` | OS のスリープ復帰・ロック解除シグナル（任意の `{"buffer_seconds": <0..600>}`）を `/nekopower/system_resume` へ転送し、メインサーバーの外部 HTTP プールもリセット。ローカル限定（リモート配備は `501`）。Agent Server へ到達できない場合や拒否された場合でも外側は HTTP `200` と `{"success":true,"agent":{...}}` を返し、失敗詳細は `agent` 内（`agent.success: false` と `status_code` または `error`）に入るため、呼び出し側は `502` を期待せず `agent.success` を確認する必要がある |
 | `POST` | `/api/agent/admin/control` | `{"action":"end_all"}` などの管理操作を転送。`end_all` は進行中のタスクをすべて中止する。ローカル限定 |
 
 ### タスクオブジェクト
