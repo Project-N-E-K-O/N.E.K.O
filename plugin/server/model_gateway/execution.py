@@ -484,6 +484,7 @@ class ModelExecutor:
                     finally:
                         with anyio.CancelScope(shield=True):
                             await upstream.aclose()
+                    return None
             except TimeoutError as exc:
                 if budget.expired() and not deadline.expired():
                     raise ModelGatewayError(

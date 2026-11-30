@@ -410,7 +410,7 @@ async def test_card_assist_free_agent_records_billable_tokens_and_enforces_token
     monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 1_000)
     monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 500)
 
-    invocations = 0
+    invocations: list[Any] = []
 
     class FakeResponse:
         content = '{"reply":"ok","actions":[]}'
@@ -425,8 +425,7 @@ async def test_card_assist_free_agent_records_billable_tokens_and_enforces_token
 
     class FakeLLM:
         async def ainvoke(self, prompt):
-            nonlocal invocations
-            invocations += 1
+            invocations.append(prompt)
             return FakeResponse()
 
         async def aclose(self):
@@ -439,14 +438,14 @@ async def test_card_assist_free_agent_records_billable_tokens_and_enforces_token
     content, err = await car._invoke_assist_detailed("hello")
     assert err is None
     assert content == '{"reply":"ok","actions":[]}'
-    assert invocations == 1
+    assert invocations == ["hello"]
     status = cm.get_agent_quota_status()
     assert (status["used"], status["input_tokens"], status["output_tokens"]) == (1, 1_200, 120)
 
     # Call 2 is blocked BEFORE invoking the LLM because non-cached input tokens (1,200) >= 1,000 cap.
     content2, err2 = await car._invoke_assist_detailed("hello again")
     assert content2 is None
-    assert invocations == 1
+    assert invocations == ["hello"]
     assert err2["error"] == "AGENT_QUOTA_EXCEEDED"
     assert err2["code"] == "AGENT_QUOTA_EXCEEDED"
     assert err2["details"] == {"used": 1_200, "limit": 1_000, "reason": "input_tokens"}

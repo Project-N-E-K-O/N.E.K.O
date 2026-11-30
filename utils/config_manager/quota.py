@@ -108,6 +108,7 @@ def _agent_quota_file_lock(quota_path: Path):
             try:
                 handle.close()
             except Exception:
+                # Best-effort handle cleanup after unlocking; never mask the caller's result or error.
                 pass
 
 
@@ -143,6 +144,7 @@ def _usage_mapping(usage: Any) -> dict[str, Any] | None:
             if isinstance(dumped, dict):
                 data.update(dumped)
         except Exception:
+            # Fall back to model_extra / attribute inspection when model_dump fails.
             pass
         extra = getattr(usage, "model_extra", None)
         if isinstance(extra, dict):
@@ -340,6 +342,7 @@ class QuotaMixin:
                             _safe_nonneg_int(loaded.get("output_tokens")),
                         )
         except Exception:
+            # Treat unreadable or corrupted quota files as zeroed counters for today.
             pass
         return 0, 0, 0
 

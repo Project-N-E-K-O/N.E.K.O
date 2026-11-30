@@ -1309,9 +1309,9 @@ async def test_saved_default_on_disk_reads_through_real_store_and_is_not_sent(
 
 
 def _make_real_quota_cm(tmp_path, monkeypatch, host_config):
-    from utils.config_manager import ConfigManager
+    import utils.config_manager as config_manager
 
-    cm = ConfigManager.__new__(ConfigManager)
+    cm = config_manager.ConfigManager.__new__(config_manager.ConfigManager)
     cm.config_dir = tmp_path
     cm.project_config_dir = tmp_path
     cm.app_name = "N.E.K.O"
@@ -1325,7 +1325,6 @@ async def test_free_plugin_gateway_nonstream_and_stream_record_tokens_excluding_
     http_client, setup_gateway, monkeypatch, tmp_path,
 ):
     import utils.config_manager as config_manager
-    from utils.config_manager import ConfigManager
 
     host_cfg = {
         "model": "free-agent-model",
@@ -1333,9 +1332,9 @@ async def test_free_plugin_gateway_nonstream_and_stream_record_tokens_excluding_
         "api_key": "free-access",
     }
     cm = _make_real_quota_cm(tmp_path, monkeypatch, host_cfg)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 500)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 1_500)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 1_000)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 1_500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 1_000)
     monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
     bind_host_slot(setup_gateway)
 
@@ -1398,7 +1397,6 @@ async def test_free_plugin_gateway_anthropic_stream_and_nonstream_exclude_cache_
     http_client, setup_gateway, monkeypatch, tmp_path,
 ):
     import utils.config_manager as config_manager
-    from utils.config_manager import ConfigManager
 
     host_cfg = {
         "model": "free-agent-model",
@@ -1407,9 +1405,9 @@ async def test_free_plugin_gateway_anthropic_stream_and_nonstream_exclude_cache_
         "provider_type": "anthropic",
     }
     cm = _make_real_quota_cm(tmp_path, monkeypatch, host_cfg)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 500)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 2_000_000)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 1_000_000)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 2_000_000)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 1_000_000)
     monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
     bind_host_slot(setup_gateway)
 
@@ -1473,7 +1471,6 @@ async def test_free_plugin_token_exhaustion_falls_back_to_paid_manual_without_me
     http_client, setup_gateway, monkeypatch, tmp_path,
 ):
     import utils.config_manager as config_manager
-    from utils.config_manager import ConfigManager
 
     host_cfg = {
         "model": "free-agent-model",
@@ -1481,7 +1478,7 @@ async def test_free_plugin_token_exhaustion_falls_back_to_paid_manual_without_me
         "api_key": "free-access",
     }
     cm = _make_real_quota_cm(tmp_path, monkeypatch, host_cfg)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 100)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 100)
     monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
     cm.record_free_daily_tokens(input_tokens=10, output_tokens=150, source="seed")
 
@@ -1512,7 +1509,6 @@ async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_20
 ):
     """Completed upstream responses must never become 504 when post-attempt quota accounting outlives the model deadline."""
     import utils.config_manager as config_manager
-    from utils.config_manager import ConfigManager
 
     host_cfg = {
         "model": "free-agent-model",
@@ -1520,9 +1516,9 @@ async def test_free_plugin_quota_accounting_past_model_deadline_still_returns_20
         "api_key": "free-access",
     }
     cm = _make_real_quota_cm(tmp_path, monkeypatch, host_cfg)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 500)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 2_000_000)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 1_000_000)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 2_000_000)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 1_000_000)
     monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
 
     real_arecord = cm.arecord_free_daily_tokens

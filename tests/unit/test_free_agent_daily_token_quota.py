@@ -28,7 +28,6 @@ import asyncio
 import json
 import shutil
 import subprocess
-import time
 from datetime import date, timedelta
 from pathlib import Path
 from types import SimpleNamespace
@@ -485,9 +484,7 @@ async def test_non_agent_free_access_llm_call_never_touches_agent_quota(tmp_path
     from utils.llm_client.openai_client import ChatOpenAI
 
     cm = _make_cm(tmp_path, monkeypatch, agent_model="free-agent-model")
-    import utils.config_manager as cm_mod
-
-    monkeypatch.setattr(cm_mod, "get_config_manager", lambda *a, **kw: cm)
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda *a, **kw: cm)
 
     class _FakeUsage:
         def model_dump(self):
@@ -699,11 +696,10 @@ process.stdout.write(JSON.stringify(out));
 @pytest.mark.asyncio
 async def test_nekopower_mount_token_meter_wires_to_config_manager(tmp_path, monkeypatch):
     from app.agent_server import nekopower_mount
-    import utils.config_manager as cm_mod
 
     cm = _make_cm(tmp_path, monkeypatch)
     monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 1_000)
-    monkeypatch.setattr(cm_mod, "get_config_manager", lambda *a, **kw: cm)
+    monkeypatch.setattr("utils.config_manager.get_config_manager", lambda *a, **kw: cm)
 
     assert await nekopower_mount._record_task_agent_tokens("c1", 600, 100) is True
     assert await nekopower_mount._record_task_agent_tokens("c1", 500, 50) is False
@@ -938,7 +934,7 @@ def test_usage_from_metadata_checks_both_details_dicts_and_top_level_cache_read_
 
 
 def test_invoke_quota_notifier_preserves_optional_third_arg_and_never_retries_body_errors():
-    from utils.config_manager.quota import _invoke_quota_notifier
+    import utils.config_manager.quota as quota_mod
 
     sentinel = object()
     opt_calls: list[tuple[int, int, Any]] = []
@@ -946,7 +942,7 @@ def test_invoke_quota_notifier_preserves_optional_third_arg_and_never_retries_bo
     def legacy_with_opt_third(used, limit, schedule=sentinel):
         opt_calls.append((used, limit, schedule))
 
-    _invoke_quota_notifier(legacy_with_opt_third, 2_000_500, 2_000_000, "input_tokens")
+    quota_mod._invoke_quota_notifier(legacy_with_opt_third, 2_000_500, 2_000_000, "input_tokens")
     assert opt_calls == [(2_000_500, 2_000_000, sentinel)]
 
     req_pos_calls: list[tuple[int, int, str]] = []
@@ -954,7 +950,7 @@ def test_invoke_quota_notifier_preserves_optional_third_arg_and_never_retries_bo
     def three_required_pos(used, limit, kind):
         req_pos_calls.append((used, limit, kind))
 
-    _invoke_quota_notifier(three_required_pos, 1_000_500, 1_000_000, "output_tokens")
+    quota_mod._invoke_quota_notifier(three_required_pos, 1_000_500, 1_000_000, "output_tokens")
     assert req_pos_calls == [(1_000_500, 1_000_000, "output_tokens")]
 
     kw_calls: list[tuple[int, int, str]] = []
@@ -962,7 +958,7 @@ def test_invoke_quota_notifier_preserves_optional_third_arg_and_never_retries_bo
     def kw_reason(used, limit, *, reason="requests"):
         kw_calls.append((used, limit, reason))
 
-    _invoke_quota_notifier(kw_reason, 500, 500, "requests")
+    quota_mod._invoke_quota_notifier(kw_reason, 500, 500, "requests")
     assert kw_calls == [(500, 500, "requests")]
 
     # A TypeError / ValueError raised inside the notifier body must NOT trigger a 2-arg retry.
@@ -974,7 +970,7 @@ def test_invoke_quota_notifier_preserves_optional_third_arg_and_never_retries_bo
         raise TypeError("internal notifier bug")
 
     with pytest.raises(TypeError, match="internal notifier bug"):
-        _invoke_quota_notifier(failing_notifier, 500, 500, "requests")
+        quota_mod._invoke_quota_notifier(failing_notifier, 500, 500, "requests")
     assert attempts == 1
 
 

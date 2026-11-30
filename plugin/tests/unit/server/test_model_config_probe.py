@@ -435,9 +435,8 @@ async def test_free_host_probe_records_billable_tokens_and_blocks_when_token_quo
     setup_probe, monkeypatch, tmp_path,
 ):
     import utils.config_manager as config_manager
-    from utils.config_manager import ConfigManager
 
-    cm = ConfigManager.__new__(ConfigManager)
+    cm = config_manager.ConfigManager.__new__(config_manager.ConfigManager)
     cm.config_dir = tmp_path
     cm.project_config_dir = tmp_path
     cm.app_name = "N.E.K.O"
@@ -448,9 +447,9 @@ async def test_free_host_probe_records_billable_tokens_and_blocks_when_token_quo
         lambda model_type: {"model": "saved-model", "base_url": "https://saved.test/v1", "api_key": "free-access"},
     )
     monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 500)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 5)
-    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 100)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_input_token_limit", 5)
+    monkeypatch.setattr(config_manager.ConfigManager, "_free_agent_daily_output_token_limit", 100)
     monkeypatch.setattr(config_manager, "get_config_manager", lambda *a, **kw: cm)
 
     async def free_upstream(request):

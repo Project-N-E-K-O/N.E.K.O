@@ -835,6 +835,7 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
                 if isinstance(dumped, dict):
                     return dumped
             except Exception:
+                # Fall through to __dict__ inspection when model_dump fails on custom SDK objects.
                 pass
         if value is not None and hasattr(value, "__dict__"):
             dumped = {k: v for k, v in vars(value).items() if not k.startswith("_")}
