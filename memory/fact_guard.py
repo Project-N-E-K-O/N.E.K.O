@@ -180,8 +180,11 @@ _CJK_TITLE_PREFERENCE_RE = re.compile(
     r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后)"
     r"[^，。；;,!?！？\n]{1,40}?"
     rf"{_CJK_PREFERENCE_TAIL}"
-    r"(?=$|[。；;！？!?、\s”\"」』'])(?![”\"'」』]\s*[，,])(?![。；;！？!?]\s*[”\"'」』]\s*[，,])"
-    r"(?![”\"'」』]\s*[^，。；;！？!?、\s])(?![。；;！？!?]\s*[”\"'」』]\s*[^，。；;！？!?、\s])"
+    r"(?=$|[。；;！？!?、\s”\"」』'])"
+    r"(?![ \t]*[”\"'」』]\s*[，,])"
+    r"(?![。；;！？!?\.]\s*[”\"'」』]\s*[，,])"
+    r"(?![ \t]*[”\"'」』]\s*[^，。；;！？!?\.、\s])"
+    r"(?![。；;！？!?\.]\s*[”\"'」』]\s*[^，。；;！？!?\.、\s])"
 )
 # The same title-shaped preference, but the closing quote is followed by a
 # comma or more text.  That is a truncated title/conditional, not a complete
@@ -191,7 +194,7 @@ _CJK_TITLE_QUOTE_CONTINUATION_RE = re.compile(
     r"(?!用户|主人|我|你|他|她|明天|今天|昨天|后天|每天|下次|这次|那天|某天|有一天|将来|未来|现在|以后|之前|之后)"
     r"[^，。；;,!?！？\n]{1,40}?"
     rf"{_CJK_PREFERENCE_TAIL}"
-    r"(?:[。；;！？!?]\s*)?[”\"'」』]\s*(?:[，,]|[^，。；;！？!?、\s])"
+    r"(?:[。；;！？!?\.]\s*)?[ \t]*[”\"'」』]\s*(?:[，,]|[^，。；;！？!?\.、\s])"
 )
 
 # English framing.  A plain "if" is kept for third-person habits; only
@@ -227,7 +230,7 @@ _ENGLISH_RE = re.compile(
     r"(?=$|[.,;:!?])"
     r"|act\s+(?:as|like)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
-    r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|makes|made|can|could|will|would|should|may|might|must|helps|helped|means|meant)\b)[^.,;:!?]{1,60}(?=$|[.,;:!?]))"
+    r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|seems|seemed|feels|felt|looks|looked|sounds\s+(?=[^.,;:!?])|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|makes|made|can|could|will|would|should|may|might|must|helps|helped|means|meant)\b)[^.,;:!?]{1,60}(?=$|[.,;:!?]))"
     r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
