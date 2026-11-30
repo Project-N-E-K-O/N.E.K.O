@@ -1195,6 +1195,30 @@ def _strip_approval_words(clause: str) -> str:
     return current
 
 
+def _is_also_new_subclause(unbridged_lower: str, also_lower: str, *, had_bridge: bool, score: float) -> bool:
+    """Return whether a normalized clause represents (part of) ``also_lower``."""
+    if unbridged_lower == also_lower or score >= 0.35:
+        return True
+    if _is_cjk_text(unbridged_lower):
+        if len(unbridged_lower) < 2 or unbridged_lower not in also_lower:
+            return False
+        return had_bridge or len(unbridged_lower) >= 3 or len(unbridged_lower) * 2 >= len(also_lower)
+    words = unbridged_lower.split()
+    if len(words) < 2 and not (had_bridge and len(unbridged_lower) >= 4):
+        return False
+    return re.search(rf"(?<!\w){re.escape(unbridged_lower)}(?!\w)", also_lower) is not None
+
+
+def _find_also_new_span(clause: str, also_lower: str) -> tuple[int, int] | None:
+    """Locate ``also_lower`` inside ``clause`` respecting word boundaries for non-CJK text."""
+    clause_lower = clause.casefold()
+    if _is_cjk_text(also_lower):
+        idx = clause_lower.find(also_lower)
+        return (idx, idx + len(also_lower)) if idx >= 0 else None
+    match = re.search(rf"(?<!\w){re.escape(also_lower)}(?!\w)", clause_lower)
+    return match.span() if match is not None else None
+
+
 def _drop_also_new_clauses(clauses: list[str], also_new: str, *, strip_approvals: bool) -> list[str]:
     """Remove the clause(s) corresponding to an already-dispatched ``also_new`` task."""
     from nekopower.host.selection import similarity
@@ -1214,13 +1238,14 @@ def _drop_also_new_clauses(clauses: list[str], also_new: str, *, strip_approvals
             continue
         unbridged_lower = unbridged.casefold()
         score = similarity(unbridged, also_clean)
-        if unbridged_lower == also_lower or unbridged_lower in also_lower or score >= 0.35:
+        if _is_also_new_subclause(unbridged_lower, also_lower, had_bridge=had_bridge, score=score):
             dropped_any = True
             continue
-        idx = clause.casefold().find(also_lower)
-        if idx >= 0:
-            before = clause[:idx].rstrip(_PERMISSION_EDGE_PUNCT)
-            after = clause[idx + len(also_lower) :].lstrip(_PERMISSION_EDGE_PUNCT)
+        span = _find_also_new_span(clause, also_lower)
+        if span is not None:
+            start, end = span
+            before = clause[:start].rstrip(_PERMISSION_EDGE_PUNCT)
+            after = clause[end:].lstrip(_PERMISSION_EDGE_PUNCT)
             # Also drop an immediately preceding bridge word (e.g. "only tmp and also <also_new>").
             if before:
                 from config.prompts.prompts_nekopower_brain import PERMISSION_BRIDGE_PREFIXES

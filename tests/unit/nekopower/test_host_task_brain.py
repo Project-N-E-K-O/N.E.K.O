@@ -2942,6 +2942,32 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         extract_permission_note("yes, only delete tmp files and also check the weather", also_new="check the weather")
         == "only delete tmp files"
     )
+    # Short words/tokens whose characters appear inside a word of also_new must NOT be dropped.
+    assert (
+        extract_permission_note(
+            "yes, keep it brief, no, and also check notifications", also_new="check notifications"
+        )
+        == "keep it brief; no"
+    )
+
+    from nekopower.host.task_agents import strip_also_new_clause
+
+    assert (
+        strip_also_new_clause("A, and also check the weather in Atlanta", "check the weather in Atlanta")
+        == "A"
+    )
+    assert (
+        strip_also_new_clause(
+            "A, keep it short, and also check the weather in Atlanta", "check the weather in Atlanta"
+        )
+        == "A; keep it short"
+    )
+    assert strip_also_new_clause("1, use UTF-8, and also check issue 123", "check issue 123") == "1; use UTF-8"
+    assert strip_also_new_clause("B, use JSON, and also buy bread", "buy bread") == "B; use JSON"
+    assert (
+        strip_also_new_clause("Atlanta, and also check the weather in Atlanta", "check the weather in Atlanta")
+        == "Atlanta"
+    )
 
 
 async def test_ask_permission_forwards_substantive_note_via_tell_and_skips_noise(server, hosts, tmp_path, monkeypatch):
