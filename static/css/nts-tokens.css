@@ -1,15 +1,21 @@
 /* =============================================
-   NTS 窗口饰件 Token 契约 · 静态基线
-   （皮肤切片 #1 · 主题工坊方向库 V3 · WH-0 饰件套件）
+   NTS window-chrome token contract · static baseline
+   (Skin slice #1 · Theme Studio direction library V3 · WH-0 chrome kit)
    ---------------------------------------------
-   - --nts-* 静态定义的唯一登记表；dark-mode.css 不再保留第二份（避免漂移）。
-   - 由 window_controls.css 顶部 @import 拉起：所有饰件消费者页面
-     （theater / theater_settings / feedback_devices / cookies_guide /
-     cookies_login / 导出图片预览窗口，含不加载 dark-mode.css 者）都能取到。
-   - 主题工坊 #4071 的调色板变量（--nts-accent / --nts-topbar-* / --nts-shadow
-     等）故意不在此定义：loader 注入的 #nts-dynamic 后位生效，天然覆盖静态基线；
-     消费侧一律 var(调色板值, chrome 基线) 兜底。
-   - 皮肤覆写 = 只改本文件取值，不动组件选择器。
+   - Single registry for static --nts-* definitions. dark-mode.css keeps no
+     copy of this file (avoids two sources drifting apart).
+   - Pulled in via @import at the top of window_controls.css, so every page
+     that consumes the chrome components gets the tokens - including pages
+     that do not load dark-mode.css (theater / theater_settings /
+     feedback_devices / cookies_guide / cookies_login) and the export /
+     image-preview window injected by static/app/app-chat-export.js.
+   - Palette-owned variables from the built-in Theme Studio (#4071)
+     (--nts-accent, --nts-topbar-bg, --nts-topbar-text, --nts-shadow, ...)
+     are deliberately NOT defined here: the loader injects #nts-dynamic
+     later in the document, which outranks this static baseline. Consumers
+     use var(palette-value, chrome-baseline) fallbacks accordingly.
+   - Reskinning = change values here (or ship a palette); never touch the
+     component selectors.
    ============================================= */
 
 :root {

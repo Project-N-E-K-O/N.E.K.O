@@ -9,10 +9,6 @@
    - placeholder 文本遵循 WCAG 2.1 AA（≥4.5:1）
    ============================================= */
 
-/* ===== NTS 窗口饰件 Token 契约 · 切片 #1
-   唯一定义表已抽出至 static/css/nts-tokens.css（由 window_controls.css @import，
-   覆盖不加载本文件的独立页面）；此处不再保留副本，避免双源漂移。 */
-
 /* ===== 主题过渡动画（仅在切换时由 JS 添加 .theme-transitioning 类触发） ===== */
 @media (prefers-reduced-motion: no-preference) {
 

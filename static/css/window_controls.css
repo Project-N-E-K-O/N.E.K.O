@@ -11,8 +11,10 @@
 }
 
 .neko-window-controls {
-    /* 局部契约保留为皮肤覆写点；默认值优先吃 #4071 主题工坊调色板（--nts-topbar 系 / --nts-accent / --nts-shadow），
-       无调色板时退回 nts-tokens.css 注册的 chrome 基线 */
+    /* Local contract kept as the reskin override point. Defaults consume the
+       built-in Theme Studio palette (#4071: --nts-topbar-bg / --nts-topbar-text /
+       --nts-shadow) first and fall back to the chrome baseline registered in
+       nts-tokens.css when no palette is active. */
     --neko-window-control-color: var(--nts-topbar-text, var(--nts-chrome-ink));
     --neko-window-control-group-background: var(--nts-topbar-bg, var(--nts-chrome-surface));
     --neko-window-control-group-border: var(--nts-chrome-border);
@@ -91,9 +93,13 @@
     box-shadow: var(--nts-shadow-1);
 }
 
-/* 关闭系 hover 走 danger 轨（切片 #1 验收项：关闭键悬停显危险色）。
-   双写容器类提升至 (0,4,0)，压过 dark-mode.css 旧规则
-   [data-theme="dark"] .close-btn:hover (0,3,0) 的后位覆盖 */
+/* Close-family hover uses the danger track (slice #1 acceptance item:
+   hovering the close button must show the danger tint).
+   The container class is intentionally doubled to reach specificity (0,4,0):
+   the legacy rule [data-theme="dark"] .close-btn:hover in dark-mode.css is
+   (0,3,0) and loads later on some pages, so a source-order-dependent fix
+   would not be reliable. Keep the doubling; revisit only if that legacy rule
+   is ever narrowed or removed. */
 .neko-window-controls.neko-window-controls .close-btn:hover,
 .neko-window-controls.neko-window-controls .close-page-btn:hover,
 .neko-window-controls.neko-window-controls .voice-close:hover,
