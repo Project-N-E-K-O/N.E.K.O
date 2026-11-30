@@ -308,6 +308,9 @@ class TaskAgentManager(
         # loop's time) a commission is next filed for the notes that wait for
         # it (``_start_failed``). Forgotten once the session takes a text.
         self._starts_failed: dict[str, tuple[int, float]] = {}
+        # How often they were forgotten (a stop of everything): a start that was under way
+        # when they last were is none that failed after it.
+        self._starts_forgotten = 0
         # Wake requests to be made pending again that the ledger could not be
         # written for yet, and the task that tries again.
         self._unreturned: set[int] = set()
@@ -1375,7 +1378,7 @@ class TaskAgentManager(
             return False
         if self._closed or commission_id in self._sessions or len(self._sessions) >= self.limit:
             return False
-        self._sessions[commission_id] = _Session(commission_id, session_id=session_id)
+        self._sessions[commission_id] = _Session(commission_id, session_id=session_id, stops_seen=self._starts_forgotten)
         self._held_by[session_id] = commission_id
         # It is no longer idle. (One that is being summed up right now is
         # cut short where the commission is started, ``_start``.)
@@ -2664,6 +2667,11 @@ class TaskAgentManager(
                 self._queue.remove(commission_id)
                 self._resume.pop(commission_id, None)
                 self._deferred_queued.discard(commission_id)
+            # Noted as a start that failed in its session before what it was to bring is put
+            # back to wait (``_keep_unsent``), with nothing awaited in between: a commission
+            # filed for that at once would find no pause to wait out. (Not where its work went
+            # through and what came after it was refused: see ``said`` below.)
+            noted = self._start_failed(session.session_id, session.stops_seen) if not session.sent else None
             # Kept before the session is let go: the user's next words may
             # take the commission up again while the failure is written.
             self._keep_unsent(session)
@@ -2676,7 +2684,8 @@ class TaskAgentManager(
             # refused (what was passed on meanwhile): then it was at work.
             said = "run" if session.sent else "start"
             await self._fail(
-                commission_id, f"the task agent could not be started: {exc}", said=said, detail=str(exc), free=session.free
+                commission_id, f"the task agent could not be started: {exc}", said=said, detail=str(exc), free=session.free,
+                start_noted=noted,
             )
             # A git worktree this start took as its commission's is let go of (one that was
             # stuck before ends as it was, which nothing else acts on): the user decides on it.
@@ -4873,7 +4882,10 @@ class TaskAgentManager(
             session.closing = False
             raise
 
-    async def _fail(self, commission_id: str, reason: str, *, said: str, detail: str = "", free: bool = False) -> None:
+    async def _fail(
+        self, commission_id: str, reason: str, *, said: str, detail: str = "", free: bool = False,
+        start_noted: bool | None = None,
+    ) -> None:
         """End a commission as failed for a reason of the host's own.
 
         ``reason`` is what goes on record, in English. ``said`` says what
@@ -4909,11 +4921,15 @@ class TaskAgentManager(
         commission = await self._ledger.get(commission_id)
         again = False
         if said == "start" and commission is not None and commission.session_id:
-            self._start_failed(commission.session_id)
+            if start_noted is None:
+                # (Not noted by whoever calls: ``_start`` notes it before it awaits anything.)
+                live = self._sessions.get(commission_id)
+                start_noted = self._start_failed(commission.session_id, live.stops_seen if live is not None else None)
             # Filed for a note, and its session never took the message that brings the note:
             # the note waits again and has another commission filed for it after a pause
             # (``_start_failed``). She and the user are told so, and how to have it stopped.
-            if commission.source == "session":
+            # (Not after a stop of everything, which dropped the note.)
+            if start_noted and commission.source == "session":
                 try:
                     again = await self._ledger.opened_in(commission.id, commission.session_id) is None
                 except asyncio.CancelledError:
@@ -4944,8 +4960,15 @@ class TaskAgentManager(
             result_summary=self._summary(told),
         )
 
-    def _start_failed(self, session_id: str) -> None:
+    def _start_failed(self, session_id: str, stops_seen: int | None = None) -> bool:
         """Note that a start in a session failed: a commission is not filed at once for the notes that wait for it.
+
+        Returns whether it was noted. ``stops_seen`` is how often
+        everything had been stopped when the place of that start was
+        taken (``_Session.stops_seen``): where it was stopped again
+        since, the start is one of before the stop, which dropped the
+        notes and the pauses (``forget_failed_starts``), and is not
+        noted. None where that is not known.
 
         What a wake request brought to a commission that could not start
         is pending again, for whatever its session is at next
@@ -4962,6 +4985,8 @@ class TaskAgentManager(
         """
         from config.nekopower_settings import OUTBOX_RETRY_BASE_SECONDS, WAKE_FAILED_RETRY_MAX_SECONDS
 
+        if stops_seen is not None and stops_seen != self._starts_forgotten:
+            return False
         failures = self._starts_failed.get(session_id, (0, 0.0))[0] + 1
         pause = min(OUTBOX_RETRY_BASE_SECONDS * (2 ** min(failures - 1, 30)), WAKE_FAILED_RETRY_MAX_SECONDS)
         self._starts_failed[session_id] = (failures, asyncio.get_running_loop().time() + pause)
@@ -4969,6 +4994,7 @@ class TaskAgentManager(
             "a start in session %s failed (%d in a row); a commission is filed for what waits for it in %.0f s at the earliest",
             session_id, failures, pause,
         )
+        return True
 
     def forget_failed_starts(self) -> None:
         """Forget the starts that failed in sessions: what next waits for one has a commission filed for it without a pause.
@@ -4977,8 +5003,11 @@ class TaskAgentManager(
         The user is told that it drops a note that is tried again and
         again; whatever is written to that session after it is new, and
         is neither kept waiting out a pause that had grown to an hour
-        nor counted on from the failures before the stop.
+        nor counted on from the failures before the stop. A start that
+        was under way when everything was stopped, and fails after it,
+        is not noted either (``_start_failed``).
         """
+        self._starts_forgotten += 1
         self._starts_failed.clear()
 
     def _wait_after_failed_starts(self, session_id: str) -> float:
