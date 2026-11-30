@@ -3238,11 +3238,14 @@ async def test_reading_who_works_on_a_task_fails_and_what_was_left_is_taken_in_a
     await wiring.mount_module.restore_hud()
     assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
     assert wiring.mount_module._familiar_unread == set() and wiring.updates(rows[0].id) == []
-    # A reading that fails as the task changes is tried again the same way.
+    # A reading that fails as the task changes is tried again the same way; meanwhile the card
+    # goes on naming the familiar that was read to work on it, and is not told there is none.
     failing.append(rows[0].id)
     await host.ledger.transition(rows[0].id, "queued")
     await wait_until(lambda: bool(wiring.updates(rows[0].id)), what="the change")
     assert wiring.mount_module._familiar_unread == {rows[0].id}
+    assert wiring.updates(rows[0].id)[-1]["familiar"]["preset"] == "scout"
+    assert wiring.mount_module.hud.get(rows[0].id)["familiar"]["preset"] == "scout"
     # It is read anew with the next change of the task.
     failing.clear()
     await host.ledger.transition(rows[0].id, "working")

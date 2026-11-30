@@ -2556,7 +2556,8 @@ class Ledger:
         the move brought the commission's task agent to a level
         (``Transition.level_up``), and returns the payload to store:
         whether a level is reached is known only in this transaction.
-        It runs on the ledger's thread.
+        It runs on the ledger's thread. Should it raise, the reports
+        are stored as they were given: the move stands either way.
         """
         reports = [(kind, dict(payload)) for kind, payload in outbox]
         sources = None if only_from is None else frozenset(only_from)
@@ -2569,7 +2570,13 @@ class Ledger:
                 return moved
             stored = reports
             if moved.level_up is not None and leveled is not None:
-                stored = [(kind, leveled(kind, payload, moved.level_up)) for kind, payload in reports]
+                try:
+                    stored = [(kind, leveled(kind, payload, moved.level_up)) for kind, payload in reports]
+                except Exception:  # noqa: BLE001 - a sentence about a level never costs the move and its report
+                    # (Raised here it would take the whole transaction back: the commission would
+                    # stay at work with nothing reported.)
+                    logger.warning("telling of the level commission %s brought failed", commission_id, exc_info=True)
+                    stored = reports
             ids = tuple(self._outbox_insert(conn, commission_id, kind, payload) for kind, payload in stored)
             return replace(moved, outbox_ids=ids)
 

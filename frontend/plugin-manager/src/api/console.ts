@@ -243,7 +243,6 @@ export interface BoardCommission {
 
 export type FamiliarState = 'working' | 'waiting_user' | 'idle' | 'asleep' | 'compacting' | (string & {})
 
-/** One familiar: a session of a task agent, as the board shows it. */
 /** How far a familiar has come: its level, and how many things done that level begins and ends with. */
 export interface FamiliarLevel { level: number; done: number; since: number; next: number }
 /** A share of the things a familiar did: `part` of `of`, in whole percent; null of too few to say anything. */
@@ -264,6 +263,7 @@ export interface FamiliarGrowth {
   badges: string[]
   title: string | null
 }
+/** One familiar: a session of a task agent, as the board shows it. */
 export interface BoardCard {
   id: string
   /** The familiar it is a session of; null for one another familiar started, and for a copy. */
