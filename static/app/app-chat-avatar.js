@@ -2009,12 +2009,15 @@
             const attempt = S._switchAttemptCounter || 0;
             // An IPC bootstrap omits the revision; rollback restores the same unstamped scope as 0.
             const pageRevision = config.switch_revision ?? 0;
-            if (revision && revision !== pageRevision) {
-                // The next queued receipt may advance the page before this role commits.
-                // Keep the committed identity for rollback, but don't read or publish its scope yet.
-                if (refreshFollowerTypeOnly && S._committedChatScopeAttempt === attempt &&
-                    S._committedChatScopeRevision === revision) {
-                    followerCommittedModel = {name, revision, pageRevision: revision, attempt, type, key: ''};
+            const isSwitchCommit = S.isSwitchingCatgirl && S._committedChatScopeAttempt === attempt &&
+                S._currentSwitchAttemptId === attempt;
+            const committedPageRevision = S._committedChatScopeRevision ?? pageRevision;
+            const lookupPageRevision = revision || (isSwitchCommit ? committedPageRevision : pageRevision);
+            if (lookupPageRevision !== pageRevision) {
+                // A queued receipt may advance the page before this role commits. Keep the committed
+                // page revision for rollback without turning an unstamped receipt into a stamped one.
+                if (isSwitchCommit && lookupPageRevision === committedPageRevision) {
+                    followerCommittedModel = {name, revision, pageRevision: lookupPageRevision, attempt, type, key: ''};
                 }
                 return;
             }
