@@ -875,3 +875,118 @@ def test_unrecorded_stale_file_is_not_reused_when_checksums_marker_exists(prep, 
         "size": len(v2_payloads["onnx/model_quantized.onnx"]),
         "sha256": hashlib.sha256(v2_payloads["onnx/model_quantized.onnx"]).hexdigest(),
     }
+
+
+def test_force_and_normal_runs_recover_from_corrupt_utf8_markers(prep, monkeypatch, tmp_path):
+    import hashlib
+
+    payloads = {
+        "tokenizer.json": b'{"version": "utf8-fix"}',
+        "onnx/model.onnx": b"fp32-model-utf8",
+        "onnx/model.onnx_data": b"fp32-data-utf8",
+    }
+    output_root = tmp_path / "out"
+    profile = output_root / "p"
+    (profile / "onnx").mkdir(parents=True)
+    for rel, data in payloads.items():
+        (profile / rel).write_bytes(b"stale")
+    (profile / ".prepared.json").write_text(
+        json.dumps({"repo": "jinaai/custom", "revision": _REV}),
+        encoding="utf-8",
+    )
+
+    # Case 1: invalid UTF-8 .checksums.json + matching .prepared.json with --force succeeds & rebuilds.
+    (profile / ".checksums.json").write_bytes(b"\xff\xfe")
+    seen_force: list[str] = []
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: next(data for rel, data in payloads.items() if url.endswith("/" + rel)),
+        record=seen_force,
+    )
+    assert (
+        prep.main(
+            [
+                "--repo",
+                "jinaai/custom",
+                "--revision",
+                _REV,
+                "--profile-id",
+                "p",
+                "--output-root",
+                str(output_root),
+                "--variant",
+                "fp32",
+                "--force",
+            ]
+        )
+        == 0
+    )
+    assert len(seen_force) == 3
+    expected_checksums = {
+        rel: {"size": len(data), "sha256": hashlib.sha256(data).hexdigest()}
+        for rel, data in sorted(payloads.items())
+    }
+    assert json.loads((profile / ".checksums.json").read_text(encoding="utf-8")) == expected_checksums
+
+    # Case 2: invalid UTF-8 .checksums.json + matching .prepared.json WITHOUT --force recovers cleanly.
+    (profile / ".checksums.json").write_bytes(b"\xff\xfe")
+    seen_normal: list[str] = []
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: next(data for rel, data in payloads.items() if url.endswith("/" + rel)),
+        record=seen_normal,
+    )
+    assert (
+        prep.main(
+            [
+                "--repo",
+                "jinaai/custom",
+                "--revision",
+                _REV,
+                "--profile-id",
+                "p",
+                "--output-root",
+                str(output_root),
+                "--variant",
+                "fp32",
+            ]
+        )
+        == 0
+    )
+    assert len(seen_normal) == 3
+    assert json.loads((profile / ".checksums.json").read_text(encoding="utf-8")) == expected_checksums
+
+    # Case 3: invalid UTF-8 .prepared.json recovers, triggers re-download, and rewrites both markers.
+    (profile / ".prepared.json").write_bytes(b"\xff\xfe")
+    seen_marker: list[str] = []
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: next(data for rel, data in payloads.items() if url.endswith("/" + rel)),
+        record=seen_marker,
+    )
+    assert (
+        prep.main(
+            [
+                "--repo",
+                "jinaai/custom",
+                "--revision",
+                _REV,
+                "--profile-id",
+                "p",
+                "--output-root",
+                str(output_root),
+                "--variant",
+                "fp32",
+            ]
+        )
+        == 0
+    )
+    assert len(seen_marker) == 3
+    assert json.loads((profile / ".prepared.json").read_text(encoding="utf-8")) == {
+        "repo": "jinaai/custom",
+        "revision": _REV,
+    }
+    assert json.loads((profile / ".checksums.json").read_text(encoding="utf-8")) == expected_checksums

@@ -516,7 +516,7 @@ def _read_checksums(profile_dir: Path) -> dict[str, tuple[int, str]]:
         return {}
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return {}
     if not isinstance(data, dict):
         return {}
@@ -553,7 +553,7 @@ def _read_marker(profile_dir: Path) -> dict | None:
         return None
     try:
         data = json.loads(marker.read_text(encoding="utf-8"))
-    except (OSError, json.JSONDecodeError):
+    except (OSError, UnicodeDecodeError, json.JSONDecodeError):
         return None
     return data if isinstance(data, dict) else None
 
