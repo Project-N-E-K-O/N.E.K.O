@@ -22,15 +22,17 @@ Responsibilities:
 
 1. Extract candidate local image references from explicit ``report`` artifact
    paths and Markdown image links in report text.
-2. Enforce strict filesystem containment: only regular files whose resolved
+2. Enforce strict filesystem containment: candidate paths are resolved via
+   ``Path.resolve(strict=True)`` and accepted only when the final regular-file
    realpath stays strictly inside approved task-agent output roots (for example
-   the session ``outputs/`` directory or commission ``workdir``) are accepted.
-   Parent traversal, symlink escapes, filesystem roots, UNC escapes, alternate
-   data streams, and non-regular files are rejected.
+   the session ``outputs/`` directory or commission ``workdir``). Paths
+   escaping approved roots via parent traversal or symlinks, symlink loops,
+   filesystem roots, UNC escapes, alternate data streams, and non-regular files
+   are rejected.
 3. Enforce strict binary validation: magic-byte MIME sniffing
-   (PNG/JPEG/WebP/GIF only), Pillow format/pixel/frame verification, and
-   configured byte/count caps — executed off the event loop via
-   ``asyncio.to_thread``.
+   (PNG/JPEG/WebP/GIF only), Pillow format/pixel/frame verification plus
+   primary-frame decode, and configured byte/count caps — executed off the
+   event loop via ``asyncio.to_thread``.
 4. Provide standardized request/result validators and builders for optional
    image-generation / image-editing plugins without hardcoding any vendor API
    into the core runtime.
@@ -44,8 +46,8 @@ import hmac
 import io
 import os
 import re
+import secrets
 import stat
-import tempfile
 import warnings
 from collections.abc import Iterable, Mapping, Sequence
 from dataclasses import dataclass
@@ -202,7 +204,7 @@ def _normalize_approved_roots(allowed_roots: Iterable[str | os.PathLike[str]]) -
             continue
         try:
             resolved = Path(raw).resolve(strict=True)
-        except OSError:
+        except (OSError, RuntimeError):
             continue
         if not resolved.is_dir() or _is_filesystem_root(resolved):
             continue
@@ -284,12 +286,12 @@ def _resolve_candidate_in_roots(raw: str, roots: Sequence[Path]) -> Path | None:
     for candidate in _candidate_paths_for_raw(raw, roots):
         try:
             resolved = candidate.resolve(strict=True)
-        except OSError:
+        except (OSError, RuntimeError):
             continue
         if not any(_is_within_root(resolved, root) for root in roots):
             continue
         try:
-            st = os.stat(resolved)
+            st = os.lstat(resolved)
         except OSError:
             continue
         if not stat.S_ISREG(st.st_mode):
@@ -308,7 +310,10 @@ def _decode_markdown_target(raw_target: str) -> str | None:
     if lower.startswith(("http:", "https:", "data:", "blob:", "javascript:", "vbscript:", "mailto:")):
         return None
     if lower.startswith("file:"):
-        parsed = urlparse(target)
+        try:
+            parsed = urlparse(target)
+        except ValueError:
+            return None
         if parsed.netloc and parsed.netloc.lower() != "localhost":
             # Reject remote file://host/share references.
             return None
@@ -345,8 +350,15 @@ def extract_markdown_local_image_links(text: str) -> list[tuple[str, str]]:
 
 
 def _read_regular_file_bounded(path: Path, *, max_bytes: int) -> tuple[bytes | None, str]:
-    """Read a regular file up to ``max_bytes`` using a single descriptor."""
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+    """Read a regular file up to ``max_bytes`` with symlink and TOCTOU identity checks."""
+    try:
+        pre_st = os.lstat(path)
+    except OSError:
+        return None, "unreadable"
+    if not stat.S_ISREG(pre_st.st_mode):
+        return None, "not_regular_file"
+
+    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
     try:
         fd = os.open(str(path), flags)
     except OSError:
@@ -355,6 +367,11 @@ def _read_regular_file_bounded(path: Path, *, max_bytes: int) -> tuple[bytes | N
         st = os.fstat(fd)
         if not stat.S_ISREG(st.st_mode):
             return None, "not_regular_file"
+        if pre_st.st_ino or st.st_ino:
+            if st.st_dev != pre_st.st_dev or st.st_ino != pre_st.st_ino:
+                return None, "identity_mismatch"
+        elif st.st_size != pre_st.st_size or st.st_mtime_ns != pre_st.st_mtime_ns:
+            return None, "identity_mismatch"
         if st.st_size <= 0:
             return None, "empty_file"
         if st.st_size > max_bytes:
@@ -388,7 +405,7 @@ def _validate_image_bytes(
     max_pixels: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS,
     max_animation_frames: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_ANIMATION_FRAMES,
 ) -> tuple[str, int, int] | tuple[None, str, None]:
-    """Verify magic bytes + Pillow integrity/dimensions and return ``(mime, width, height)``."""
+    """Verify magic bytes + Pillow format/dimensions and primary-frame decode, returning ``(mime, width, height)``."""
     mime = sniff_image_mime(data)
     if mime is None or mime not in SUPPORTED_MEDIA_MIMES:
         return None, "unsupported_mime", None
@@ -416,7 +433,7 @@ def _validate_image_bytes(
                 if n_frames > max_animation_frames:
                     return None, "too_many_frames", None
                 probe.verify()
-            # Re-open after verify() to decode raster data and catch truncated streams.
+            # Re-open after verify() to decode primary-frame raster data and catch truncated streams.
             with Image.open(io.BytesIO(data)) as decoded:
                 if decoded.format != expected_format:
                     return None, "format_mismatch", None
@@ -435,25 +452,80 @@ def _stage_artifact_bytes(
     digest: str,
     mime: str,
     stage_dir: str | os.PathLike[str],
+    anchor_root: str | os.PathLike[str] | None = None,
     forbidden_roots: Sequence[Path] = (),
 ) -> Path | None:
-    """Persist validated bytes atomically inside durable ``stage_dir`` and return its realpath."""
+    """Persist validated bytes atomically inside ``stage_dir`` anchored under ``anchor_root``."""
     raw_dir = str(stage_dir or "").strip()
     ext = _MIME_TO_EXT.get(mime)
     if not raw_dir or _has_forbidden_path_syntax(raw_dir) or not ext:
         return None
+
+    target_path = Path(raw_dir)
+    if anchor_root is None:
+        if _is_filesystem_root(target_path):
+            return None
+        anchor_path = target_path.parent
+    else:
+        raw_anchor = str(anchor_root or "").strip()
+        if not raw_anchor or _has_forbidden_path_syntax(raw_anchor):
+            return None
+        anchor_path = Path(raw_anchor)
+
     try:
-        target_dir = Path(raw_dir)
-        target_dir.mkdir(parents=True, exist_ok=True)
-        resolved_dir = target_dir.resolve(strict=True)
-    except OSError:
+        rel_stage = target_path.relative_to(anchor_path)
+    except ValueError:
         return None
+    if any(part == ".." for part in rel_stage.parts):
+        return None
+
+    try:
+        if anchor_path.is_symlink():
+            return None
+        if not anchor_path.exists():
+            if os.path.lexists(anchor_path):
+                return None
+            anchor_path.mkdir(parents=True, exist_ok=True)
+        if anchor_path.is_symlink():
+            return None
+        resolved_anchor = anchor_path.resolve(strict=True)
+    except (OSError, RuntimeError):
+        return None
+    if not resolved_anchor.is_dir() or _is_filesystem_root(resolved_anchor):
+        return None
+    if any(_is_within_root(resolved_anchor, root) or resolved_anchor == root for root in forbidden_roots):
+        return None
+
+    current = resolved_anchor
+    for part in rel_stage.parts:
+        if part in ("", ".", ".."):
+            return None
+        current = current / part
+        try:
+            if current.is_symlink():
+                return None
+            if not current.exists():
+                if os.path.lexists(current):
+                    return None
+                current.mkdir(parents=False, exist_ok=True)
+            if current.is_symlink():
+                return None
+            current_resolved = current.resolve(strict=True)
+        except (OSError, RuntimeError):
+            return None
+        if not current_resolved.is_dir() or not _is_within_root(current_resolved, resolved_anchor):
+            return None
+        current = current_resolved
+
+    resolved_dir = current
     if not resolved_dir.is_dir() or _is_filesystem_root(resolved_dir):
         return None
     if any(_is_within_root(resolved_dir, root) or resolved_dir == root for root in forbidden_roots):
         return None
 
     dest = resolved_dir / f"{digest[:24]}{ext}"
+    if dest.is_symlink():
+        return None
     # Reuse an existing staged copy only when it is a verified regular file with matching digest.
     try:
         if dest.exists() and not dest.is_symlink():
@@ -464,34 +536,51 @@ def _stage_artifact_bytes(
                 and hmac.compare_digest(hashlib.sha256(existing).hexdigest(), digest)
             ):
                 resolved_existing = dest.resolve(strict=True)
-                if _is_within_root(resolved_existing, resolved_dir):
+                if _is_within_root(resolved_existing, resolved_dir) and _is_within_root(
+                    resolved_existing, resolved_anchor
+                ):
                     return resolved_existing
-    except OSError:
+    except (OSError, RuntimeError):
         pass
 
-    tmp_path: str | None = None
+    tmp_path: Path | None = None
     try:
-        with tempfile.NamedTemporaryFile(
-            mode="wb",
-            dir=str(resolved_dir),
-            prefix=".stage_",
-            suffix=".tmp",
-            delete=False,
-        ) as handle:
-            tmp_path = handle.name
-            handle.write(data)
-            handle.flush()
-        os.replace(tmp_path, dest)
+        candidate_tmp = resolved_dir / f".stage_{secrets.token_hex(8)}.tmp"
+        open_flags = (
+            os.O_WRONLY
+            | os.O_CREAT
+            | os.O_EXCL
+            | getattr(os, "O_BINARY", 0)
+            | getattr(os, "O_NOFOLLOW", 0)
+        )
+        fd = os.open(str(candidate_tmp), open_flags, 0o600)
+        tmp_path = candidate_tmp
+        try:
+            view = memoryview(data)
+            written = 0
+            while written < len(view):
+                written += os.write(fd, view[written:])
+        finally:
+            os.close(fd)
+        if resolved_dir.is_symlink() or dest.is_symlink():
+            raise OSError("staging target became a symlink")
+        os.replace(str(tmp_path), str(dest))
         tmp_path = None
+        if dest.is_symlink():
+            return None
         resolved_dest = dest.resolve(strict=True)
-        st = os.stat(resolved_dest)
-        if not stat.S_ISREG(st.st_mode) or not _is_within_root(resolved_dest, resolved_dir):
+        st = os.lstat(resolved_dest)
+        if (
+            not stat.S_ISREG(st.st_mode)
+            or not _is_within_root(resolved_dest, resolved_dir)
+            or not _is_within_root(resolved_dest, resolved_anchor)
+        ):
             return None
         return resolved_dest
-    except OSError:
-        if tmp_path:
+    except (OSError, RuntimeError):
+        if tmp_path is not None:
             try:
-                os.unlink(tmp_path)
+                os.unlink(str(tmp_path))
             except OSError:
                 pass
         return None
@@ -512,6 +601,7 @@ def collect_media_artifacts(
     allowed_roots: Iterable[str | os.PathLike[str]] = (),
     ephemeral_roots: Iterable[str | os.PathLike[str]] = (),
     stage_dir: str | os.PathLike[str] | None = None,
+    stage_root: str | os.PathLike[str] | None = None,
     max_count: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT,
     max_bytes: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_BYTES,
     max_pixels: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS,
@@ -604,14 +694,20 @@ def collect_media_artifacts(
 
         artifact_path = resolved
         if ephemeral and any(_is_within_root(resolved, eroot) for eroot in ephemeral):
-            if stage_dir is None:
+            effective_stage_dir = (
+                stage_dir
+                if stage_dir is not None
+                else (Path(stage_root) / ".report_media" if stage_root is not None else None)
+            )
+            if effective_stage_dir is None:
                 rejected.append((raw, "stage_unavailable"))
                 continue
             staged = _stage_artifact_bytes(
                 data,
                 digest=digest,
                 mime=mime,
-                stage_dir=stage_dir,
+                stage_dir=effective_stage_dir,
+                anchor_root=stage_root,
                 forbidden_roots=ephemeral,
             )
             if staged is None:
@@ -649,6 +745,7 @@ async def acollect_media_artifacts(
     allowed_roots: Iterable[str | os.PathLike[str]] = (),
     ephemeral_roots: Iterable[str | os.PathLike[str]] = (),
     stage_dir: str | os.PathLike[str] | None = None,
+    stage_root: str | os.PathLike[str] | None = None,
     max_count: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT,
     max_bytes: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_BYTES,
     max_pixels: int = TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS,
@@ -662,6 +759,7 @@ async def acollect_media_artifacts(
         allowed_roots=tuple(allowed_roots or ()),
         ephemeral_roots=tuple(ephemeral_roots or ()),
         stage_dir=stage_dir,
+        stage_root=stage_root,
         max_count=max_count,
         max_bytes=max_bytes,
         max_pixels=max_pixels,
@@ -703,7 +801,7 @@ def read_validated_media_artifact(
     else:
         try:
             resolved = Path(raw_path).resolve(strict=True)
-        except OSError:
+        except (OSError, RuntimeError):
             return None
         if _is_filesystem_root(resolved):
             return None
@@ -845,13 +943,17 @@ def validate_image_gen_request(
     if not isinstance(payload, Mapping):
         raise ValueError("image-gen request must be a mapping")
 
-    mode = str(payload.get("mode") or "").strip().lower()
+    raw_mode = payload.get("mode")
+    if not isinstance(raw_mode, str):
+        raise ValueError("mode must be 'generate' or 'edit'")
+    mode = raw_mode.strip().lower()
     if mode not in _IMAGE_GEN_MODES:
         raise ValueError("mode must be 'generate' or 'edit'")
 
-    prompt = str(payload.get("prompt") or "").strip()
-    if not prompt:
+    raw_prompt = payload.get("prompt")
+    if not isinstance(raw_prompt, str) or not raw_prompt.strip():
         raise ValueError("prompt must be a non-empty string")
+    prompt = raw_prompt.strip()
 
     raw_refs = payload.get("referenced_image_paths")
     raw_num_last = payload.get("num_last_images_to_include")
@@ -871,23 +973,24 @@ def validate_image_gen_request(
     if raw_refs is not None:
         if isinstance(raw_refs, (str, bytes)) or not isinstance(raw_refs, Sequence):
             raise ValueError("referenced_image_paths must be a list of file paths")
+        if len(raw_refs) > max_reference_images:
+            raise ValueError(
+                f"referenced_image_paths accepts at most {max_reference_images} images"
+            )
+        normalized_roots = tuple(allowed_roots) if allowed_roots is not None else None
         for item in raw_refs:
             if not isinstance(item, str) or not item.strip():
                 raise ValueError("each entry in referenced_image_paths must be a non-empty string")
             cleaned = item.strip()
             if _has_forbidden_path_syntax(cleaned):
                 raise ValueError(f"invalid reference image path: {cleaned!r}")
-            if allowed_roots is not None:
-                resolved = is_path_within_approved_roots(cleaned, allowed_roots)
+            if normalized_roots is not None:
+                resolved = is_path_within_approved_roots(cleaned, normalized_roots)
                 if resolved is None:
                     raise ValueError(f"reference image path escapes approved roots: {cleaned!r}")
                 referenced.append(str(resolved))
             else:
                 referenced.append(cleaned)
-        if len(referenced) > max_reference_images:
-            raise ValueError(
-                f"referenced_image_paths accepts at most {max_reference_images} images"
-            )
 
     num_last: int | None = None
     if has_num_last:
@@ -923,7 +1026,12 @@ def validate_image_gen_request(
     )
 
     raw_bg = payload.get("background")
-    background = "auto" if raw_bg is None else str(raw_bg).strip().lower()
+    if raw_bg is None:
+        background = "auto"
+    elif isinstance(raw_bg, str):
+        background = raw_bg.strip().lower()
+    else:
+        raise ValueError("background must be 'auto', 'opaque', or 'transparent'")
     if background not in _IMAGE_GEN_BACKGROUNDS:
         raise ValueError("background must be 'auto', 'opaque', or 'transparent'")
 
@@ -995,7 +1103,9 @@ def validate_image_gen_result(
     else:
         raw_mime = payload.get("mime")
         if raw_mime is not None:
-            cand_mime = str(raw_mime).strip().lower()
+            if not isinstance(raw_mime, str):
+                raise ValueError(f"unsupported mime type: {raw_mime!r}")
+            cand_mime = raw_mime.strip().lower()
             if cand_mime not in SUPPORTED_MEDIA_MIMES:
                 raise ValueError(f"unsupported mime type: {raw_mime!r}")
             mime = cand_mime

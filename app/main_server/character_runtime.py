@@ -616,6 +616,12 @@ async def _register_task_agent_media_chat_blocks(event: dict, mgr: Any) -> bool:
             logger.warning("[EventBus] task-agent media re-validation failed: %s", exc)
             continue
         if loaded is None:
+            logger.warning(
+                "[EventBus] task-agent media skipped during re-validation "
+                "(missing file, invalid image, or sha256 mismatch): task_id=%s filename=%s",
+                event.get("task_id") or "",
+                entry.get("filename") if isinstance(entry, dict) else "",
+            )
             continue
         data, artifact = loaded
         try:
@@ -1584,7 +1590,7 @@ async def _handle_agent_event(event: dict):
                 and event.get("media_artifacts")
                 and (event.get("delivery_mode") or "proactive").strip() != "silent"
                 and (event.get("ai_behavior") or "").strip() != "blind"
-                and not (isinstance(visibility, list) and len(visibility) == 0)
+                and (not isinstance(visibility, list) or "chat" in visibility)
             ):
                 rendered_task_media = await _register_task_agent_media_chat_blocks(event, mgr)
 

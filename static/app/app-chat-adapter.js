@@ -1105,8 +1105,17 @@
             var hostMessages = host && typeof host.getState === 'function'
                 ? ((host.getState() && host.getState().messages) || [])
                 : [];
-            if (hostMessages.some(function (m) { return m && m.id === messageId; })
-                    || _pendingHostMessages.some(function (m) { return m && m.id === messageId; })) {
+            var existingHostMsg = hostMessages.find(function (m) { return m && m.id === messageId; });
+            if (existingHostMsg) {
+                if (host && typeof host.updateMessage === 'function') {
+                    host.updateMessage(messageId, { blocks: blocks });
+                }
+                return true;
+            }
+            var pendingMsg = _pendingHostMessages.find(function (m) { return m && m.id === messageId; });
+            if (pendingMsg) {
+                pendingMsg.blocks = blocks;
+                _tryFlushPendingHostMessages();
                 return true;
             }
         } else {

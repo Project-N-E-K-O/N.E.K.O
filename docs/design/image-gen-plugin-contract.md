@@ -55,8 +55,8 @@ Use `build_image_gen_result(output_path, allowed_roots=..., alt=...)` inside Pyt
 
 Configured in `config/nekopower_settings.py`:
 
-- **Containment**: Resolved realpath (`Path.resolve(strict=True)`) must stay strictly inside approved task-agent roots (session `outputs/` or commission `workdir`). Filesystem/drive roots, parent traversal (`..`), symlink escapes, UNC escapes, alternate data streams (`file.png:stream`), and non-regular files are rejected.
-- **Binary validation**: Magic-byte sniffing allows only `image/png`, `image/jpeg`, `image/webp`, and `image/gif` (rejecting SVG, HTML, scripts, and polyglots), corroborated by Pillow format verification and pixel decode.
+- **Containment**: Candidate paths are resolved with `Path.resolve(strict=True)` (normalizing `..` segments and following symlinks) and accepted only when the final realpath is a regular file strictly inside approved task-agent roots (session `outputs/` or commission `workdir`). Any path escaping approved roots via parent traversal (`..`) or symlinks, as well as symlink loops, filesystem/drive roots, UNC escapes, alternate data streams (`file.png:stream`), and non-regular files, is rejected.
+- **Binary validation**: Magic-byte sniffing allows only `image/png`, `image/jpeg`, `image/webp`, and `image/gif` (rejecting non-raster formats such as SVG, HTML, scripts, and plain text), corroborated by Pillow container verification (`verify()`), primary-frame raster decode (`load()`), and byte/pixel/animation-frame ceilings.
 - **Ceilings**:
   - `TASK_AGENT_MEDIA_ARTIFACT_MAX_BYTES` = 10 MiB per artifact
   - `TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT` = 4 artifacts per report

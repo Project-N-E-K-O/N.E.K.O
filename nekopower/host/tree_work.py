@@ -1533,8 +1533,13 @@ class TreeWork:
         if done is None:
             return False
         if session.sent != done.sent:
+            last_words = str(event.get("text") or "")
             done = _Done(
-                text=str(event.get("text") or "") or done.text, reason=done.reason, delivery=done.delivery, sent=session.sent
+                text=last_words or done.text,
+                reason=done.reason,
+                delivery=done.delivery,
+                sent=session.sent,
+                artifacts=() if last_words else done.artifacts,
             )
             self._replace_done(session.commission_id, done)
         session.idle = True

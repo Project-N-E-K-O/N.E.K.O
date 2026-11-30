@@ -21,7 +21,9 @@ import hashlib
 import io
 import os
 import shutil
+import stat
 import struct
+import types
 import zlib
 from pathlib import Path
 from typing import Any
@@ -182,7 +184,7 @@ def test_collect_media_artifacts_validates_binary_caps_dedup_and_markdown(tmp_pa
         f"Here is the chart ![Sales Chart](outputs/a.png), "
         f"an external link ![Ext](https://example.com/x.png), "
         f"a data URI ![Inline](data:image/png;base64,AAAA), "
-        f"an escape ![Leak]({outside_img.as_posix()}), "
+        f"an escape ![Leak](<{outside_img.as_posix()}>), "
         f"and ![Photo](b.jpg)."
     )
     extracted = extract_markdown_local_image_links(md_text)
@@ -212,11 +214,10 @@ def test_collect_media_artifacts_validates_binary_caps_dedup_and_markdown(tmp_pa
     assert collected.artifacts[0].sha256 == hashlib.sha256(png_a).hexdigest()
     assert collected.output_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
 
-    rejected_reasons = dict(collected.rejected)
-    assert rejected_reasons["fake.png"] == "unsupported_mime"
-    assert rejected_reasons["corrupt.png"] == "corrupt_image"
-    assert rejected_reasons[str(outside_img)] == "outside_approved_roots"
-    assert rejected_reasons["b.jpg"] == "max_count_exceeded"
+    assert ("fake.png", "unsupported_mime") in collected.rejected
+    assert ("corrupt.png", "corrupt_image") in collected.rejected
+    assert (str(outside_img), "outside_approved_roots") in collected.rejected
+    assert ("b.jpg", "max_count_exceeded") in collected.rejected
 
 
 def test_collect_rejects_oversized_pixel_bomb_and_excess_animation_frames(tmp_path: Path) -> None:
@@ -397,6 +398,25 @@ def test_image_gen_plugin_contract_validation(tmp_path: Path) -> None:
             allowed_roots=[work_dir],
         )
 
+    # Single-use iterator for allowed_roots works across multiple referenced_image_paths.
+    iter_refs = validate_image_gen_request(
+        {"mode": "edit", "prompt": "combine", "referenced_image_paths": ref_paths[:2]},
+        allowed_roots=iter([work_dir]),
+    )
+    assert len(iter_refs.referenced_image_paths) == 2
+
+    # Non-string prompt, mode, background, and mime are rejected rather than stringified.
+    with pytest.raises(ValueError, match="prompt must be a non-empty string"):
+        validate_image_gen_request({"mode": "generate", "prompt": [1]})
+    with pytest.raises(ValueError, match="prompt must be a non-empty string"):
+        validate_image_gen_request({"mode": "generate", "prompt": 123})
+    with pytest.raises(ValueError, match="mode must be"):
+        validate_image_gen_request({"mode": 123, "prompt": "cat"})
+    with pytest.raises(ValueError, match="background must be"):
+        validate_image_gen_request({"mode": "generate", "prompt": "cat", "background": ["auto"]})
+    with pytest.raises(ValueError, match="unsupported mime type"):
+        validate_image_gen_result({"output_path": "outputs/out.png", "mime": ["image/png"]})
+
     # Output result verification and builder.
     built = build_image_gen_result(ref_paths[0], allowed_roots=[work_dir], alt="Generated cat")
     assert built.output_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
@@ -405,6 +425,145 @@ def test_image_gen_plugin_contract_validation(tmp_path: Path) -> None:
 
     res = validate_image_gen_result({"output_path": "outputs/out.png"})
     assert res.output_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
+
+
+def test_symlink_loop_malformed_file_uri_and_toctou_identity_checks(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Symlink loops, malformed file:// URIs, and lstat/fstat TOCTOU swaps are rejected cleanly."""
+    work_dir = tmp_path / "work"
+    work_dir.mkdir()
+    img = work_dir / "ok.png"
+    img_bytes = _make_image_bytes("PNG", (16, 16))
+    img.write_bytes(img_bytes)
+
+    # 1. Malformed file:// URI with broken IPv6 host does not crash Markdown extraction.
+    links = extract_markdown_local_image_links(
+        "bad ![Broken](file://[bad/a.png) and good ![Good](ok.png)"
+    )
+    assert links == [("ok.png", "Good")]
+
+    # 2. Symlink loop raising RuntimeError during Path.resolve(strict=True) is caught everywhere.
+    real_resolve = Path.resolve
+
+    def _loop_resolve(self: Path, strict: bool = False) -> Path:
+        if self.name == "loop.png":
+            raise RuntimeError("Symlink loop from loop.png")
+        return real_resolve(self, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", _loop_resolve)
+    assert is_path_within_approved_roots("loop.png", [work_dir]) is None
+    collected_loop = collect_media_artifacts(
+        explicit_paths=["loop.png", "ok.png"],
+        allowed_roots=[work_dir],
+    )
+    assert [a.filename for a in collected_loop.artifacts] == ["ok.png"]
+    assert ("loop.png", "outside_approved_roots") in collected_loop.rejected
+    assert (
+        read_validated_media_artifact(
+            {
+                "path": str(work_dir / "loop.png"),
+                "mime": "image/png",
+                "sha256": hashlib.sha256(img_bytes).hexdigest(),
+            }
+        )
+        is None
+    )
+    monkeypatch.undo()
+
+    # 3. TOCTOU swap between os.lstat and os.fstat (inode mismatch) is rejected cleanly.
+    real_fstat = os.fstat
+
+    def _mismatched_fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        return types.SimpleNamespace(
+            st_mode=st.st_mode,
+            st_dev=st.st_dev,
+            st_ino=(st.st_ino + 1) if st.st_ino else 999_999,
+            st_size=st.st_size,
+            st_mtime_ns=st.st_mtime_ns,
+        )
+
+    monkeypatch.setattr(os, "fstat", _mismatched_fstat)
+    swapped = collect_media_artifacts(explicit_paths=["ok.png"], allowed_roots=[work_dir])
+    assert swapped.artifacts == ()
+    assert swapped.rejected == (("ok.png", "identity_mismatch"),)
+    monkeypatch.undo()
+
+    # 4. File replaced with symlink right before os.lstat in _read_regular_file_bounded is rejected.
+    real_lstat = os.lstat
+    call_count = [0]
+
+    def _symlink_on_second_lstat(target: Any, *args: Any, **kwargs: Any) -> Any:
+        st = real_lstat(target, *args, **kwargs)
+        if Path(target).name == "ok.png":
+            call_count[0] += 1
+            if call_count[0] >= 2:
+                return types.SimpleNamespace(
+                    st_mode=(st.st_mode & ~stat.S_IFMT(st.st_mode)) | stat.S_IFLNK,
+                    st_dev=st.st_dev,
+                    st_ino=st.st_ino,
+                    st_size=st.st_size,
+                    st_mtime_ns=st.st_mtime_ns,
+                )
+        return st
+
+    monkeypatch.setattr(os, "lstat", _symlink_on_second_lstat)
+    symlink_race = collect_media_artifacts(explicit_paths=["ok.png"], allowed_roots=[work_dir])
+    assert symlink_race.artifacts == ()
+    assert symlink_race.rejected == (("ok.png", "not_regular_file"),)
+
+
+def test_staging_refuses_symlinked_or_unanchored_report_media_dir(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Staging refuses symlinked .report_media dirs and stage_dir paths outside stage_root."""
+    worktree_dir = tmp_path / "wt"
+    outputs_dir = tmp_path / "session" / "outputs"
+    outside_dir = tmp_path / "outside"
+    worktree_dir.mkdir()
+    outputs_dir.mkdir(parents=True)
+    outside_dir.mkdir()
+
+    wt_img = worktree_dir / "diagram.png"
+    wt_img.write_bytes(_make_image_bytes("PNG", (24, 24), (10, 200, 120)))
+
+    # 1. Explicit stage_dir outside stage_root is refused without touching outside_dir.
+    escaped_stage = collect_media_artifacts(
+        explicit_paths=[str(wt_img)],
+        allowed_roots=[outputs_dir],
+        ephemeral_roots=[worktree_dir],
+        stage_dir=outside_dir / ".report_media",
+        stage_root=outputs_dir,
+    )
+    assert escaped_stage.artifacts == ()
+    assert escaped_stage.rejected == ((str(wt_img), "stage_failed"),)
+    assert list(outside_dir.iterdir()) == []
+
+    # 2. Symlinked outputs/.report_media pointing to outside_dir is refused.
+    stage_link = outputs_dir / ".report_media"
+    try:
+        stage_link.symlink_to(outside_dir, target_is_directory=True)
+    except OSError:
+        real_is_symlink = Path.is_symlink
+
+        def _fake_is_symlink(self: Path) -> bool:
+            if self.name == ".report_media":
+                return True
+            return real_is_symlink(self)
+
+        monkeypatch.setattr(Path, "is_symlink", _fake_is_symlink)
+
+    symlink_stage = collect_media_artifacts(
+        explicit_paths=[str(wt_img)],
+        allowed_roots=[outputs_dir],
+        ephemeral_roots=[worktree_dir],
+        stage_dir=stage_link,
+        stage_root=outputs_dir,
+    )
+    assert symlink_stage.artifacts == ()
+    assert symlink_stage.rejected == ((str(wt_img), "stage_failed"),)
+    assert list(outside_dir.iterdir()) == []
 
 
 # ---------------------------------------------------------------------------
@@ -654,8 +813,179 @@ async def test_end_to_end_task_agent_media_loop_and_callback_hint(tmp_path: Path
         await character_runtime._handle_agent_event(forged_plugin_event)
         assert mgr_plugin.rendered_calls == []
         assert "output_hint" not in mgr_plugin.proactive_callbacks[0]
+
+        # Case 4: Non-chat visibility (e.g. ["hud"]) suppresses inline chat rendering and output_hint,
+        # while explicit ["chat"] visibility renders inline as expected.
+        mgr_hud = _FakeMgr(render_succeeds=True)
+        monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr_hud if name == "Neko" else None)
+        await character_runtime._handle_agent_event({**event, "visibility": ["hud"]})
+        assert mgr_hud.rendered_calls == []
+        assert "output_hint" not in mgr_hud.proactive_callbacks[0]
+
+        mgr_chat = _FakeMgr(render_succeeds=True)
+        monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr_chat if name == "Neko" else None)
+        await character_runtime._handle_agent_event({**event, "visibility": ["chat"]})
+        media_calls = [
+            c for c in mgr_chat.rendered_calls if str(c.get("request_id") or "").startswith("task-media:")
+        ]
+        assert len(media_calls) == 1
+        assert mgr_chat.proactive_callbacks[0]["output_hint"] == MEDIA_ARTIFACTS_OUTPUT_HINT
+
+        # Case 5: Re-validation skip (tampered/missing file) logs a warning without leaking host path.
+        good_img.unlink()
+        warnings_logged: list[str] = []
+        orig_warn = character_runtime.logger.warning
+
+        def _capture_warn(msg: str, *args: Any, **kwargs: Any) -> None:
+            warnings_logged.append(msg % args if args else msg)
+            orig_warn(msg, *args, **kwargs)
+
+        monkeypatch.setattr(character_runtime.logger, "warning", _capture_warn)
+        mgr_missing = _FakeMgr(render_succeeds=True)
+        monkeypatch.setattr(character_runtime, "_get_session_manager", lambda name: mgr_missing if name == "Neko" else None)
+        await character_runtime._handle_agent_event(event)
+        assert mgr_missing.rendered_calls == []
+        assert any("skipped during re-validation" in w and "result.png" in w for w in warnings_logged)
+        assert all(str(outputs_dir) not in w for w in warnings_logged)
     finally:
         await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_collect_report_media_retries_transient_ledger_read_and_fails_open(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Transient ledger failure retries once; persistent media failure never aborts _end; CancelledError propagates."""
+    host_root = tmp_path / "nekopower"
+    paths = HostPaths(host_root)
+    ledger = Ledger(paths.ledger_db())
+    await ledger.open()
+    try:
+        reporter = Reporter(ledger)
+        work_dir = tmp_path / "work"
+        session_dir = tmp_path / "session"
+        outputs_dir = session_dir / "outputs"
+        work_dir.mkdir()
+        outputs_dir.mkdir(parents=True)
+        chart_img = outputs_dir / "chart.png"
+        chart_img.write_bytes(_make_image_bytes("PNG", (24, 16)))
+
+        # Store session metadata in ledger while leaving commission.session_dir empty so get_session is required.
+        kept_session = await ledger.create_session(
+            lanlan_name="Neko",
+            workdir=str(work_dir),
+            session_dir=str(session_dir),
+        )
+        comm_retry, _ = await ledger.create(
+            lanlan_name="Neko",
+            title="Retry chart",
+            dispatch_text="make chart",
+            source="dispatch",
+            route="task_agent",
+            workdir=str(work_dir),
+            session_id=kept_session.id,
+        )
+        await ledger.transition(comm_retry.id, "working", reason="started")
+
+        real_get_session = ledger.get_session
+        session_calls = [0]
+
+        async def _flaky_get_session(session_id: str) -> Any:
+            session_calls[0] += 1
+            if session_calls[0] == 1:
+                raise RuntimeError("sqlite database is locked")
+            return await real_get_session(session_id)
+
+        monkeypatch.setattr(ledger, "get_session", _flaky_get_session)
+
+        manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._ledger = ledger
+        manager._reporter = reporter
+        manager._paths = paths
+        manager._tainted_commissions = set()
+        manager._tainted_sessions = set()
+        manager._looked = lambda fn: fn()
+
+        artifacts, hint = await manager._collect_report_media_artifacts(
+            comm_retry,
+            text="Done.",
+            explicit_paths=["outputs/chart.png"],
+        )
+        assert session_calls[0] == 2
+        assert len(artifacts) == 1 and artifacts[0]["filename"] == "chart.png"
+        assert hint == MEDIA_ARTIFACTS_OUTPUT_HINT
+
+        # Persistent unexpected error in acollect_media_artifacts fails open so _end still commits done + report.
+        from nekopower.host import media_artifacts as media_mod
+
+        async def _boom(**kwargs: Any) -> Any:
+            raise RuntimeError("unexpected disk failure")
+
+        monkeypatch.setattr(media_mod, "acollect_media_artifacts", _boom)
+        ended = await manager._end(
+            comm_retry.id,
+            "done",
+            reason="completed",
+            text="Text report survived.",
+            report_artifacts=["outputs/chart.png"],
+            result_summary="Text report survived.",
+        )
+        assert ended is True
+        finished = await ledger.get(comm_retry.id)
+        assert finished is not None and finished.status == "done"
+        outbox = await ledger.outbox_pending()
+        assert len(outbox) == 1
+        assert outbox[0].payload["summary"] == "Text report survived."
+        assert "media_artifacts" not in outbox[0].payload
+
+        # CancelledError must never be swallowed.
+        async def _cancelled(**kwargs: Any) -> Any:
+            raise asyncio.CancelledError()
+
+        monkeypatch.setattr(media_mod, "acollect_media_artifacts", _cancelled)
+        with pytest.raises(asyncio.CancelledError):
+            await manager._collect_report_media_artifacts(
+                comm_retry,
+                text="Done.",
+                explicit_paths=["outputs/chart.png"],
+            )
+    finally:
+        await ledger.close()
+
+
+def test_tree_work_run_over_in_tree_preserves_or_clears_artifacts() -> None:
+    """_run_over_in_tree keeps done.artifacts when follow-up has no text, and clears them when text changes."""
+    from nekopower.host.tree_work import TreeWork, _Done
+
+    class _DummyTreeHost(TreeWork):
+        def __init__(self) -> None:
+            self._dones = {}
+
+    host = _DummyTreeHost()
+    initial = _Done(
+        text="Initial chart ready.",
+        reason="reported",
+        delivery="proactive",
+        sent=1,
+        artifacts=("outputs/chart.png",),
+    )
+    host._dones["comm-1"] = initial
+
+    # Case 1: Follow-up run ended without new text -> falls back to done.text AND keeps done.artifacts.
+    sess_empty = types.SimpleNamespace(commission_id="comm-1", sent=2, idle=False)
+    assert host._run_over_in_tree(sess_empty, {"text": ""}) is True
+    kept = host._dones["comm-1"]
+    assert kept.text == "Initial chart ready."
+    assert kept.artifacts == ("outputs/chart.png",)
+    assert kept.sent == 2
+
+    # Case 2: Follow-up run produced replacement text -> replaces text AND clears stale artifacts.
+    sess_replaced = types.SimpleNamespace(commission_id="comm-1", sent=3, idle=False)
+    assert host._run_over_in_tree(sess_replaced, {"text": "Updated outcome without old image."}) is True
+    updated = host._dones["comm-1"]
+    assert updated.text == "Updated outcome without old image."
+    assert updated.artifacts == ()
+    assert updated.sent == 3
 
 
 @pytest.mark.asyncio
@@ -924,9 +1254,17 @@ function sourceBetween(startMarker, endMarker) {{
 
 function makeEnv(opts) {{
     const appended = [];
+    const updates = [];
     const host = opts.mountHost === false ? null : {{
         getState() {{ return {{ messages: appended.slice() }}; }},
         appendMessage(msg) {{ appended.push(msg); return true; }},
+        updateMessage(id, patch) {{
+            updates.push({{ id, patch }});
+            const found = appended.find((m) => m && m.id === id);
+            if (found && patch && patch.blocks) {{
+                found.blocks = patch.blocks;
+            }}
+        }},
     }};
     const win = {{
         __NEKO_MULTI_WINDOW__: opts.multiWindow === true,
@@ -955,13 +1293,18 @@ function makeEnv(opts) {{
         sourceBetween('function appendReactChatBlocks(', 'function topicHintMessageId('),
     ].join('\\n');
     vm.runInContext(code, ctx);
-    return {{ ctx, appended }};
+    return {{ ctx, appended, updates }};
 }}
 
 const taskPayload = {{
     request_id: 'task-media:comm-42:rep-1',
     metadata: {{ source: 'task_agent', source_name: 'Chart task' }},
     blocks: [{{ type: 'image', url: '/api/agent/media/artifact_token_123456', alt: 'Chart', width: 640, height: 360 }}],
+}};
+const refreshedTaskPayload = {{
+    request_id: 'task-media:comm-42:rep-1',
+    metadata: {{ source: 'task_agent', source_name: 'Chart task' }},
+    blocks: [{{ type: 'image', url: '/api/agent/media/artifact_token_refreshed', alt: 'Chart', width: 640, height: 360 }}],
 }};
 const resumedTaskPayload = {{
     request_id: 'task-media:comm-42:rep-2',
@@ -976,29 +1319,37 @@ assert.equal(vm.runInContext('appendReactChatBlocks(payload)', pet.ctx), false);
 assert.equal(pet.appended.length, 0);
 
 // 2. Electron /chat (compact) and /chat_full (full) deduplicate retries of the same report,
-//    while allowing a second report from a resumed commission to render cleanly.
+//    refresh blocks in-place when re-delivered with newly minted URLs,
+//    and allow a second report from a resumed commission to render cleanly.
 for (const pathname of ['/chat', '/chat_full']) {{
     const env = makeEnv({{ multiWindow: true, pathname }});
     env.ctx.payload = taskPayload;
+    env.ctx.refreshedPayload = refreshedTaskPayload;
     env.ctx.resumedPayload = resumedTaskPayload;
     assert.equal(vm.runInContext('appendReactChatBlocks(payload)', env.ctx), true);
-    assert.equal(vm.runInContext('appendReactChatBlocks(payload)', env.ctx), true);
+    assert.equal(vm.runInContext('appendReactChatBlocks(refreshedPayload)', env.ctx), true);
     assert.equal(env.appended.length, 1, pathname + ' must deduplicate repeat task-media push');
+    assert.equal(env.updates.length, 1, pathname + ' must refresh blocks in place on retry');
     assert.equal(env.appended[0].role, 'system');
     assert.equal(env.appended[0].id, 'task-media:comm-42:rep-1');
-    assert.equal(env.appended[0].blocks[0].url, '/api/agent/media/artifact_token_123456');
+    assert.equal(env.appended[0].blocks[0].url, '/api/agent/media/artifact_token_refreshed');
 
     assert.equal(vm.runInContext('appendReactChatBlocks(resumedPayload)', env.ctx), true);
     assert.equal(env.appended.length, 2, pathname + ' must render distinct report from resumed commission');
     assert.equal(env.appended[1].id, 'task-media:comm-42:rep-2');
 }}
 
-// 3. Single-window web ('/') renders task-media once and deduplicates even while queued before host mounts.
+// 3. Single-window web ('/') renders task-media once, deduplicates while queued, and refreshes queued blocks.
 const webPending = makeEnv({{ multiWindow: false, pathname: '/', mountHost: false }});
 webPending.ctx.payload = taskPayload;
+webPending.ctx.refreshedPayload = refreshedTaskPayload;
 assert.equal(vm.runInContext('appendReactChatBlocks(payload)', webPending.ctx), true);
-assert.equal(vm.runInContext('appendReactChatBlocks(payload)', webPending.ctx), true);
+assert.equal(vm.runInContext('appendReactChatBlocks(refreshedPayload)', webPending.ctx), true);
 assert.equal(vm.runInContext('_pendingHostMessages.length', webPending.ctx), 1);
+assert.equal(
+    vm.runInContext('_pendingHostMessages[0].blocks[0].url', webPending.ctx),
+    '/api/agent/media/artifact_token_refreshed'
+);
 
 // 4. Ordinary plugin chat_blocks keep unique message IDs on repeated identical request_id.
 const webPlugin = makeEnv({{ multiWindow: false, pathname: '/' }});

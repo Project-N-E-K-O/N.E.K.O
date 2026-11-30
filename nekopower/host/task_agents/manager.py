@@ -5057,60 +5057,91 @@ class TaskAgentManager(
 
         from nekopower.host.media_artifacts import acollect_media_artifacts
 
-        roots: list[Path] = []
-        ephemeral: list[Path] = [Path(item) for item in ephemeral_roots if isinstance(item, str) and item.strip()]
-        durable_outputs: Path | None = None
-        if commission.session_dir:
-            durable_outputs = Path(commission.session_dir) / "outputs"
-            roots.append(durable_outputs)
-        if commission.workdir:
-            roots.append(Path(commission.workdir))
-        if commission.session_id:
-            kept_session = await self._ledger.get_session(commission.session_id)
-            if kept_session is not None:
-                if kept_session.session_dir:
-                    sess_outputs = Path(kept_session.session_dir) / "outputs"
-                    if durable_outputs is None:
-                        durable_outputs = sess_outputs
-                    roots.append(sess_outputs)
-                if kept_session.workdir:
-                    roots.append(Path(kept_session.workdir))
+        async def _best_effort_ledger_read(label: str, reader: Callable[[], Awaitable[Any]]) -> Any:
+            for attempt in range(2):
+                try:
+                    return await reader()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - best-effort root lookup; fall back to commission paths
+                    if attempt == 0:
+                        await asyncio.sleep(0.05)
+                        continue
+                    logger.warning(
+                        "reading %s for commission %s media artifacts failed; continuing with fallback roots",
+                        label,
+                        commission.id,
+                        exc_info=True,
+                    )
+            return None
 
-        tree_of = getattr(self, "_tree_of", None)
-        if isinstance(tree_of, dict):
-            tree_id = tree_of.get(commission.id)
-            if tree_id:
-                row = await self._ledger.get_tree(tree_id)
-                if row is not None:
-                    if row.workdir:
-                        ephemeral.append(Path(row.workdir))
-                    if row.path:
-                        ephemeral.append(Path(row.path))
+        try:
+            roots: list[Path] = []
+            ephemeral: list[Path] = [Path(item) for item in ephemeral_roots if isinstance(item, str) and item.strip()]
+            durable_outputs: Path | None = None
+            if commission.session_dir:
+                durable_outputs = Path(commission.session_dir) / "outputs"
+                roots.append(durable_outputs)
+            if commission.workdir:
+                roots.append(Path(commission.workdir))
+            if commission.session_id:
+                kept_session = await _best_effort_ledger_read(
+                    "session", lambda: self._ledger.get_session(commission.session_id)
+                )
+                if kept_session is not None:
+                    if kept_session.session_dir:
+                        sess_outputs = Path(kept_session.session_dir) / "outputs"
+                        if durable_outputs is None:
+                            durable_outputs = sess_outputs
+                        roots.append(sess_outputs)
+                    if kept_session.workdir:
+                        roots.append(Path(kept_session.workdir))
 
-        def _host_fallback_roots() -> tuple[Path | None, list[Path]]:
-            extra: list[Path] = []
-            fallback_outputs: Path | None = None
-            try:
-                fallback_outputs = self._paths.session_dir(commission.id, commission.project) / "outputs"
-                extra.append(fallback_outputs)
-                extra.append(self._paths.work_dir(commission.id, commission.project))
-            except ValueError:
-                pass
-            return fallback_outputs, extra
+            tree_of = getattr(self, "_tree_of", None)
+            if isinstance(tree_of, dict):
+                tree_id = tree_of.get(commission.id)
+                if tree_id:
+                    row = await _best_effort_ledger_read("tree", lambda: self._ledger.get_tree(tree_id))
+                    if row is not None:
+                        if row.workdir:
+                            ephemeral.append(Path(row.workdir))
+                        if row.path:
+                            ephemeral.append(Path(row.path))
 
-        fallback_outputs, fallback_extra = await asyncio.to_thread(_host_fallback_roots)
-        if durable_outputs is None:
-            durable_outputs = fallback_outputs
-        roots.extend(fallback_extra)
-        stage_dir = (durable_outputs / ".report_media") if durable_outputs is not None else None
-        collected = await acollect_media_artifacts(
-            explicit_paths=explicit,
-            text=text,
-            allowed_roots=roots,
-            ephemeral_roots=ephemeral,
-            stage_dir=stage_dir,
-        )
-        return collected.to_payload_list(), collected.output_hint
+            def _host_fallback_roots() -> tuple[Path | None, list[Path]]:
+                extra: list[Path] = []
+                fallback_outputs: Path | None = None
+                try:
+                    fallback_outputs = self._paths.session_dir(commission.id, commission.project) / "outputs"
+                    extra.append(fallback_outputs)
+                    extra.append(self._paths.work_dir(commission.id, commission.project))
+                except ValueError:
+                    pass
+                return fallback_outputs, extra
+
+            fallback_outputs, fallback_extra = await asyncio.to_thread(_host_fallback_roots)
+            if durable_outputs is None:
+                durable_outputs = fallback_outputs
+            roots.extend(fallback_extra)
+            stage_dir = (durable_outputs / ".report_media") if durable_outputs is not None else None
+            collected = await acollect_media_artifacts(
+                explicit_paths=explicit,
+                text=text,
+                allowed_roots=roots,
+                ephemeral_roots=ephemeral,
+                stage_dir=stage_dir,
+                stage_root=durable_outputs,
+            )
+            return collected.to_payload_list(), collected.output_hint
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - media collection must never abort terminal status + text report
+            logger.warning(
+                "collecting report media artifacts for commission %s failed; continuing without media",
+                commission.id,
+                exc_info=True,
+            )
+            return [], ""
 
     async def _end(
         self,
