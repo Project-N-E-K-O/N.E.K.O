@@ -422,6 +422,18 @@
     // 先使用同步方式获取初始语言（用于快速显示）
     let INITIAL_LANGUAGE = getBrowserLanguage();
 
+    // i18next 只能初始化一次：再 init 一次会换掉资源仓库，正在加载的资源写进旧仓库，
+    // 页面会一直停在回退状态。initI18next / initI18nextWithoutBackend 进来先占位。
+    let i18nInitStarted = false;
+    function claimI18nInit(source) {
+        if (i18nInitStarted) {
+            console.warn('[i18n] 初始化已经开始，忽略重复调用:', source);
+            return false;
+        }
+        i18nInitStarted = true;
+        return true;
+    }
+
     // ==================== CDN 动态加载 ====================
 
     /**
@@ -547,6 +559,14 @@
 
         // 安全网：10秒后强制初始化（即使依赖未加载）
         setTimeout(function () {
+            if (typeof window.t === 'undefined' && i18nInitStarted) {
+                // 初始化已经开始、只是还没完成（比如资源加载慢）：不能再 init 一次。
+                // 第二次 init 会换掉 i18next 的资源仓库，第一次加载到的资源写进旧仓库，
+                // 页面就一直停在回退状态。先给临时的回退函数，初始化完成后会被正常函数替换。
+                console.warn('[i18n] ⚠️ 10秒后初始化仍未完成，先使用回退函数，继续等待');
+                exportFallbackFunctions();
+                return;
+            }
             if (typeof window.t === 'undefined') {
                 const i18nextAvailable = typeof i18next !== 'undefined';
                 const backendAvailable = typeof i18nextHttpBackend !== 'undefined';
@@ -650,6 +670,11 @@
      * 不使用 HTTP Backend，手动加载翻译文件
      */
     async function initI18nextWithoutBackend() {
+        if (!claimI18nInit('initI18nextWithoutBackend')) return;
+        return runI18nextInitWithoutBackend();
+    }
+
+    async function runI18nextInitWithoutBackend() {
         console.log('[i18n] 开始手动加载翻译文件...');
 
         if (typeof i18next === 'undefined') {
@@ -768,6 +793,8 @@
      * 初始化 i18next（使用 HTTP Backend）
      */
     async function initI18next() {
+        if (!claimI18nInit('initI18next')) return;
+
         if (typeof i18next === 'undefined') {
             console.error('[i18n] ❌ i18next 核心库未加载，无法初始化');
             exportFallbackFunctions();
@@ -776,7 +803,8 @@
 
         if (typeof i18nextHttpBackend === 'undefined') {
             console.warn('[i18n] ⚠️ i18nextHttpBackend 未加载，使用手动加载方式');
-            initI18nextWithoutBackend();
+            // 已经占过位，直接走内部实现，别被自己的占位挡住
+            runI18nextInitWithoutBackend();
             return;
         }
 
@@ -850,10 +878,9 @@
                                 if (i18next.hasResourceBundle(lang, 'translation')) {
                                     finalizeInit();
                                 } else {
-                                    // 只是 100ms 内还没到：先用回退函数，资源到了 loadedHandler
-                                    // 会照常 finalizeInit。慢机器上常见，不算错误，所以用 warn；
-                                    // 真正加载失败时上面的 'Initialization failed' 仍报 error。
-                                    console.warn('[i18n] 翻译资源 100ms 内未就绪，先使用回退函数');
+                                    // 只初始化一次时，回调在资源加载完（或出错）之后才触发，
+                                    // 走到这里说明当前语言的资源确实不在 store 里。
+                                    console.error('[i18n] 翻译资源加载失败，使用回退函数');
                                     exportFallbackFunctions();
                                 }
                             }, 100);

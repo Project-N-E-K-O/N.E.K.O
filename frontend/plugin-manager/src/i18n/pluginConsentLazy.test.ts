@@ -13,6 +13,11 @@ import { afterEach, beforeEach, describe, expect, it, vi } from 'vitest'
 import { allPluginConsentMessages } from '@/i18n/plugin-consent/testing'
 import type { AppLocale } from '@/i18n'
 
+// Every test cold-loads a fresh module graph (language packs, and the router in
+// the plugin pages group); whichever runs first can pass the default 5s on a
+// busy CI runner.
+vi.setConfig({ testTimeout: 30_000 })
+
 const here = dirname(fileURLToPath(import.meta.url))
 const LOCALES = Object.keys(allPluginConsentMessages) as AppLocale[]
 const PROBE = 'pluginConsent.privacy.title'
@@ -54,8 +59,6 @@ describe('first screen', () => {
     expect(source).not.toMatch(/plugin-consent/)
   })
 
-  // Loads every language pack cold (fresh module graph), which can pass the
-  // default 5s on a busy CI runner.
   it('starts without the consent words, but with the sidebar entry for the privacy page', async () => {
     const mod = await freshI18n()
     for (const locale of LOCALES) {
@@ -64,7 +67,7 @@ describe('first screen', () => {
       expect(t(mod)('nav.privacy'), locale).toBe(words(locale))
     }
     expect(loaded(mod, 'zh-CN')).toBe(false)
-  }, 30_000)
+  })
 })
 
 describe('ensurePluginConsentMessages', () => {
