@@ -385,7 +385,7 @@ const messages: AuthoringMessages = {
   inDevelopmentReloaded: '전환했고 플러그인을 다시 로드했습니다.',
   inDevelopmentReloadFailed: '전환했지만 플러그인을 다시 로드하지 못해 현재 중지되었습니다.',
   bindingInvalid: '연결 무효',
-  bindingInvalidHint: '프로젝트 폴더가 사역마 프로젝트 "{project}"의 폴더도 아니고 그 바로 아래에도 없어 연결이 무효합니다. 워크벤치는 이를 자동으로 바꾸거나 제거하지 않습니다.',
+  bindingInvalidHint: '프로젝트 폴더가 사역마 프로젝트 "{project}"의 연결 조건을 충족하는지 확인할 수 없습니다. 사역마 프로젝트의 폴더 자체이거나 그 바로 아래에 있어야 합니다. 워크벤치는 이를 자동으로 바꾸거나 제거하지 않습니다.',
   invalidFamiliarProject: '사역마 프로젝트 이름 또는 폴더를 사용할 수 없습니다.',
 }
 

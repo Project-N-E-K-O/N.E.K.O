@@ -379,7 +379,7 @@ const messages: AuthoringMessages = {
   inDevelopmentReloaded: '已切换，插件已重载。',
   inDevelopmentReloadFailed: '已切换，但插件没能重载，现已停止。',
   bindingInvalid: '绑定失效',
-  bindingInvalidHint: '项目文件夹既不是使魔项目「{project}」的目录，也不在它的下一层，绑定已失效。工作台不会自动修改或移除它。',
+  bindingInvalidHint: '无法确认项目文件夹符合使魔项目「{project}」的绑定要求：它应当就是使魔项目的目录，或直接在该目录下一层。工作台不会自动修改或移除它。',
   invalidFamiliarProject: '所属使魔项目的名字或目录不可用。',
 }
 

@@ -742,12 +742,15 @@ async def _set_development_locked(project_id: str, in_development: bool) -> Auth
             lifecycle = PluginLifecycleService()
             try:
                 await lifecycle.reload_plugin(plugin_id, only_if_running=True)
-            except ServerDomainError as exc:
+            except Exception as exc:  # noqa: BLE001 - every failed reload takes the same recovery
+                # Not only domain errors: a preflight can raise others (a .py
+                # link that loops raises RuntimeError on Python 3.11). A
+                # cancellation is no Exception and still propagates.
                 logger.warning(
                     "development state saved but reload failed, stopping the plugin: "
                     "plugin_id={}, error={}",
                     plugin_id,
-                    exc.message,
+                    getattr(exc, "message", None) or f"{type(exc).__name__}: {exc}",
                 )
                 # A reload refused before stopping (a source that does not
                 # compile, the usual state of a plugin being written) keeps the

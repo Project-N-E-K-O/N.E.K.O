@@ -379,7 +379,7 @@ const messages: AuthoringMessages = {
   inDevelopmentReloaded: '已切換，外掛已重新載入。',
   inDevelopmentReloadFailed: '已切換，但外掛未能重新載入，目前已停止。',
   bindingInvalid: '綁定失效',
-  bindingInvalidHint: '專案資料夾既不是使魔專案「{project}」的目錄，也不在它的下一層，綁定已失效。工作台不會自動修改或移除它。',
+  bindingInvalidHint: '無法確認專案資料夾符合使魔專案「{project}」的綁定要求：它應當就是使魔專案的目錄，或直接在該目錄下一層。工作台不會自動修改或移除它。',
   invalidFamiliarProject: '所屬使魔專案的名稱或目錄不可用。',
 }
 

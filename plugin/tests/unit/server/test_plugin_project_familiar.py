@@ -566,6 +566,53 @@ async def test_a_source_that_cannot_reload_leaves_the_plugin_stopped(tmp_path, m
 
 
 @pytest.mark.asyncio
+@pytest.mark.skipif(not hasattr(os, "symlink"), reason="needs symbolic links")
+async def test_a_reload_failing_outside_domain_errors_also_stops_the_plugin(tmp_path, monkeypatch):
+    """A .py link that loops makes the real preflight raise RuntimeError on Python 3.11."""
+    source = scaffold(tmp_path, "demo_tool")
+    record = store.add_record(source)
+    _loaded(record, "demo_tool")
+    try:
+        (source / "loop.py").symlink_to("loop.py")
+    except OSError:
+        pytest.skip("symbolic links are not permitted here")
+    running = {"demo_tool"}
+    stopped: list[str] = []
+
+    async def stop(self, plugin_id, **_kwargs):
+        stopped.append(plugin_id)
+        running.discard(plugin_id)
+        return {"success": True}
+
+    async def reload_raising(self, plugin_id, **_kwargs):
+        raise RuntimeError("Symlink loop")
+
+    monkeypatch.setattr(lifecycle_service.PluginLifecycleService, "stop_plugin", stop)
+    monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda pid: pid in running)
+    monkeypatch.setattr(lifecycle_service, "_plugin_is_running_sync", lambda pid: pid in running)
+    async with make_client() as http:
+        response = await http.put(
+            f"/plugin-projects/{record.project_id}/in-development", json={"in_development": True}
+        )
+        assert response.status_code == 200, response.text
+        assert stopped == ["demo_tool"]
+        assert response.json()["running"] is False
+
+        # The same with any other exception the reload raises.
+        running.add("demo_tool")
+        stopped.clear()
+        monkeypatch.setattr(
+            lifecycle_service.PluginLifecycleService, "reload_plugin", reload_raising
+        )
+        off = await http.put(
+            f"/plugin-projects/{record.project_id}/in-development", json={"in_development": False}
+        )
+    assert off.status_code == 200, off.text
+    assert stopped == ["demo_tool"]
+    assert store.list_records()[0].in_development is False
+
+
+@pytest.mark.asyncio
 async def test_a_plugin_that_does_not_stop_after_a_failed_reload_is_reported(tmp_path, monkeypatch):
     fake = _FakeLifecycle(error=ServerDomainError(code="X", message="boom", status_code=400))
 
