@@ -207,7 +207,9 @@
   //          (data-message-status) or the compact capsule preview is streaming.
   //   1.6.61 Defer self-upgrade reloads while a live microphone / voice session is
   //          active or starting (window.isRecording / isMicStarting / window.appState).
-  var SCRIPT_VERSION = '1.6.61';
+  //   1.6.62 Preserve role-specific palette bubble backgrounds and gradients beneath
+  //          material layers so dark user bubbles keep contrast and colour edits work.
+  var SCRIPT_VERSION = '1.6.62';
 
   // Allowed colour value shapes. Deliberately conservative: only plain colours, so
   // arbitrary CSS can never be injected into a variable.
@@ -1543,6 +1545,26 @@
     '  --nts-mt-radius-c: var(--nts-mt-c-radius-bubble, var(--nts-mt-radius));',
     '  --nts-mt-shadow-c: var(--nts-mt-c-shadow-bubble, var(--nts-mt-shadow));',
     '}',
+    '/* Keep role-specific palette bubble backgrounds and gradients beneath material textures',
+    '   so dark user bubbles retain readable contrast with white text and palette edits stay live;',
+    '   explicit per-component bubble material overrides (--nts-mt-c-bg-bubble) still win when set. */',
+    ':root[data-nts-mt] .message-bubble-user,',
+    ':root[data-nts-mt] .compact-export-history-message.is-user .compact-export-history-bubble {',
+    '  --nts-mt-bg-c: var(--nts-mt-c-bg-bubble, var(--nts-user-bubble-bg, var(--nts-mt-bg)));',
+    '  --nts-mt-role-grad: var(--nts-user-bubble-gradient, none);',
+    '}',
+    ':root[data-nts-mt] .message-bubble-assistant,',
+    ':root[data-nts-mt] .compact-export-history-message.is-assistant .compact-export-history-bubble {',
+    '  --nts-mt-bg-c: var(--nts-mt-c-bg-bubble, var(--nts-ai-bubble-bg, var(--nts-mt-bg)));',
+    '  --nts-mt-role-grad: var(--nts-ai-bubble-gradient, none);',
+    '}',
+    ':root[data-nts-mt] .message-bubble-tool,',
+    ':root[data-nts-mt] .message-bubble-system,',
+    ':root[data-nts-mt] .compact-export-history-message.is-system .compact-export-history-bubble,',
+    ':root[data-nts-mt] .compact-export-history-message.is-visit-peer .compact-export-history-bubble {',
+    '  --nts-mt-bg-c: var(--nts-mt-c-bg-bubble, var(--nts-tool-bubble-bg, var(--nts-mt-bg)));',
+    '  --nts-mt-role-grad: none;',
+    '}',
     ':root[data-nts-mt] .composer-input-shell,',
     ':root[data-nts-mt] .composer-input,',
     ':root[data-nts-mt] .composer-panel {',
@@ -1638,11 +1660,12 @@
     '    var(--nts-mt-noise-img),',
     '    var(--nts-mt-ambient-img),',
     '    linear-gradient(var(--nts-mt-refract-tint), var(--nts-mt-refract-tint)),',
-    '    var(--nts-mt-dye) !important;',
+    '    var(--nts-mt-dye),',
+    '    var(--nts-mt-role-grad, none) !important;',
     '  background-size: auto, auto, auto, auto, auto, auto, var(--nts-mt-ambient-size) var(--nts-mt-ambient-size),',
-    '    var(--nts-mt-refract-size) var(--nts-mt-refract-size), var(--nts-mt-drift-size) !important;',
+    '    var(--nts-mt-refract-size) var(--nts-mt-refract-size), var(--nts-mt-drift-size), auto !important;',
     '  background-repeat: no-repeat !important;',
-    '  background-position: 0 0, 0 0, var(--nts-mt-drift-rim, 0%) var(--nts-mt-drift-rim, 0%), 0 0, center, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50% !important;',
+    '  background-position: 0 0, 0 0, var(--nts-mt-drift-rim, 0%) var(--nts-mt-drift-rim, 0%), 0 0, center, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50%, 0 0 !important;',
     '  border-style: solid !important;',
     '  border-color: var(--nts-mt-border) !important;',
     '  border-width: var(--nts-mt-bw-c) !important;',
@@ -1900,15 +1923,18 @@
     '  :root[data-nts-mt]:root:root body .composer-input-shell,',
     '  :root[data-nts-mt]:root:root body .modal-dialog,',
     '  :root[data-nts-mt]:root:root body .agent-plugin-view {',
-    '    background-image: linear-gradient(var(--nts-mt-bg-c), var(--nts-mt-bg-c)),',
+    '    background-image: var(--nts-mt-inner2), var(--nts-mt-sheen-img), var(--nts-mt-rim-img), var(--nts-mt-spot), var(--nts-mt-noise-img),',
+    '      var(--nts-mt-dye),',
+    '      var(--nts-mt-role-grad, none),',
     '      linear-gradient(var(--nts-mt-bg-c), var(--nts-mt-bg-c)),',
-    '      var(--nts-mt-inner2), var(--nts-mt-sheen-img), var(--nts-mt-rim-img), var(--nts-mt-spot), var(--nts-mt-noise-img),',
-    '      var(--nts-mt-dye) !important;',
-    // The fallback has 8 layers and must carry its own size/position: otherwise it
-    // inherits the main rule's 9 values, the noise gets ambient-size (stretched into
-    // blotches) and the dye loses drift-size (stops drifting).
-    '    background-size: auto, auto, auto, auto, auto, auto, auto, var(--nts-mt-drift-size) !important;',
-    '    background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50% !important;',
+    '      linear-gradient(var(--nts-mt-bg-c), var(--nts-mt-bg-c)) !important;',
+    // The fallback has 9 layers and must carry its own size/position: otherwise it
+    // inherits the main rule's 10 values, the noise gets ambient-size (stretched into
+    // blotches) and the dye loses drift-size (stops drifting). Putting the two bg-c
+    // solidifying fills beneath the optical layers and role gradient also keeps opaque
+    // palette bubble colours/gradients readable and glossy.
+    '    background-size: auto, auto, auto, auto, auto, var(--nts-mt-drift-size), auto, auto, auto !important;',
+    '    background-position: 0 0, 0 0, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50%, 0 0, 0 0, 0 0 !important;',
     '  }',
     // Keep the dye visible when the engine lacks backdrop blur, with a static overlay.
     '  :root[data-nts-mt]:root:root:root:root:root body .chat-window::after {',

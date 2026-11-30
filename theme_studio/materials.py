@@ -47,6 +47,10 @@ QUALITY_LABELS = {
 }
 
 PRESET_IDS = ("clear", "frosted", "liquid", "smoke", "soft", "prism", "custom")
+# Keep custom_presets bounded so exported theme JSON always stays well below
+# service.IMPORT_MAX_CHARS (262144 chars) and round-trips through import_theme /
+# import_theme_archive (50 max-length custom presets + full palette is ~166 KB).
+CUSTOM_PRESETS_MAX = 50
 PRESET_LABELS = {
     "clear": "Clear Glass",
     "frosted": "Frosted Glass",
@@ -671,6 +675,7 @@ def normalize_materials(raw: Any) -> tuple[dict[str, Any], list[str]]:
     custom = raw.get("custom_presets")
     if isinstance(custom, dict):
         kept: dict[str, Any] = {}
+        dropped_overflow = 0
         for name, payload in custom.items():
             title = str(name).strip()[:40]
             if not title or not isinstance(payload, dict):
@@ -680,9 +685,16 @@ def normalize_materials(raw: Any) -> tuple[dict[str, Any], list[str]]:
                     "custom_presets: %r 与内置预设同名，已忽略（内置预设不能被自定义覆盖）" % title
                 )
                 continue
+            if title not in kept and len(kept) >= CUSTOM_PRESETS_MAX:
+                dropped_overflow += 1
+                continue
             kept[title] = {
                 section: _clean_section(payload.get(section), section, [], title) for section in SECTIONS
             }
+        if dropped_overflow:
+            warnings.append(
+                f"custom_presets: 超过上限 {CUSTOM_PRESETS_MAX} 个，已忽略多余的 {dropped_overflow} 个预设"
+            )
         clean["custom_presets"] = kept
 
     # A custom preset name only counts if it really exists in custom_presets: otherwise (including
@@ -692,6 +704,31 @@ def normalize_materials(raw: Any) -> tuple[dict[str, Any], list[str]]:
         clean["preset"] = "custom"
 
     return clean, warnings
+
+
+def merge_custom_presets(
+    base_presets: Any,
+    incoming_presets: Any,
+    warnings: list[str] | None = None,
+) -> dict[str, Any]:
+    """Merge ``incoming_presets`` into ``base_presets`` by name while enforcing ``CUSTOM_PRESETS_MAX``."""
+    merged: dict[str, Any] = {}
+    dropped_overflow = 0
+    for source in (base_presets, incoming_presets):
+        if not isinstance(source, dict):
+            continue
+        for name, payload in source.items():
+            if not isinstance(name, str) or not isinstance(payload, dict):
+                continue
+            if name not in merged and len(merged) >= CUSTOM_PRESETS_MAX:
+                dropped_overflow += 1
+                continue
+            merged[name] = payload
+    if dropped_overflow and warnings is not None:
+        warnings.append(
+            f"custom_presets: 超过上限 {CUSTOM_PRESETS_MAX} 个，已忽略多余的 {dropped_overflow} 个预设"
+        )
+    return merged
 
 
 def apply_materials(current: dict[str, Any], patch: Any) -> tuple[dict[str, Any], list[str]]:
@@ -794,10 +831,15 @@ def apply_materials(current: dict[str, Any], patch: Any) -> tuple[dict[str, Any]
 
     custom_patch = patch.get("custom_presets")
     if isinstance(custom_patch, dict):
-        stored, _ = normalize_materials({"custom_presets": custom_patch})
-        merged_custom = dict(base.get("custom_presets") or {})
-        merged_custom.update(stored.get("custom_presets") or {})
-        base["custom_presets"] = merged_custom
+        stored, custom_warnings = normalize_materials({"custom_presets": custom_patch})
+        warnings.extend(custom_warnings)
+        base["custom_presets"] = merge_custom_presets(
+            base.get("custom_presets"),
+            stored.get("custom_presets"),
+            warnings,
+        )
+        if base.get("preset") not in PRESET_IDS and base.get("preset") not in base["custom_presets"]:
+            base["preset"] = "custom"
 
     base["version"] = MATERIAL_VERSION
     return base, warnings

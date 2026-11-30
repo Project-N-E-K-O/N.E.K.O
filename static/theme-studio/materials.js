@@ -725,6 +725,21 @@
     renderHeadState();
   }
 
+  function customPresetLimitReached(targetName) {
+    var maxPresets = (SPEC && typeof SPEC.custom_presets_max === 'number' && SPEC.custom_presets_max > 0)
+      ? SPEC.custom_presets_max : 50;
+    var map = (CURRENT && CURRENT.custom_presets && typeof CURRENT.custom_presets === 'object')
+      ? CURRENT.custom_presets : {};
+    if (targetName && HAS.call(map, targetName)) return false;
+    if (Object.keys(map).length < maxPresets) return false;
+    toast(
+      (SPEC && SPEC.custom_presets_limit_message) ||
+      ('自定义预设数量已达上限（最多 ' + maxPresets + ' 个），请先删除旧预设再保存。'),
+      'warn'
+    );
+    return true;
+  }
+
   /** Save the current five sections (effective values for the active light/dark mode) as a custom preset. */
   function saveCurrentAsPreset() {
     var input = byId('mt-preset-name');
@@ -737,6 +752,7 @@
     if (!CURRENT.custom_presets || typeof CURRENT.custom_presets !== 'object') {
       CURRENT.custom_presets = {};
     }
+    if (customPresetLimitReached(name)) return;
     var copy = {};
     ['global', 'lighting', 'refraction', 'surface', 'animation'].forEach(function (section) {
       copy[section] = {};
@@ -1015,6 +1031,7 @@
       toast(T('materials.toast.presetNameExists', '已经有名为「{{name}}」的预设了。', { name: target }), 'warn');
       return;
     }
+    if (keepSource && customPresetLimitReached(target)) return;
     var doneText = keepSource
       ? T('materials.toast.presetDuplicated', '已复制为「{{name}}」。', { name: target })
       : T('materials.toast.presetRenamed', '已改名为「{{name}}」。', { name: target });

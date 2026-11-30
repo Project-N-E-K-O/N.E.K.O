@@ -1219,3 +1219,91 @@ async def test_missing_schedule_writes_once_and_applies_after_restore(tmp_path, 
     assert studio_pre._schedule_tick()["action"] == "unchanged"
     assert write_pre.call_count == 2
 
+
+@pytest.mark.unit
+async def test_custom_presets_capped_for_json_export_roundtrip(tmp_path):
+    import base64
+
+    from theme_studio import materials as ts_materials
+
+    studio = ts_service.ThemeStudioService(data_dir=tmp_path / "preset_cap")
+    seeded = await studio.apply_saved_theme(id="mono-slate-material")
+    assert seeded.ok, seeded.error
+
+    # Write a legacy/hand-edited theme.json with 100 custom presets (would exceed IMPORT_MAX_CHARS uncapped).
+    on_disk = json.loads(studio.theme_path.read_text(encoding="utf-8"))
+    base_sections = {sec: dict(on_disk["materials"][sec]) for sec in ts_materials.SECTIONS}
+    on_disk["materials"]["custom_presets"] = {
+        f"preset-{i:03d}-long-custom-name-padding": base_sections for i in range(100)
+    }
+    on_disk["materials"]["preset"] = "preset-099-long-custom-name-padding"
+    studio.theme_path.write_text(json.dumps(on_disk, ensure_ascii=False, indent=2), encoding="utf-8")
+
+    exported = await studio.export_theme()
+    assert exported.ok, exported.error
+    payload = exported.value["payload"]
+    assert len(payload) <= ts_service.IMPORT_MAX_CHARS
+    exported_doc = json.loads(payload)
+    assert len(exported_doc["materials"]["custom_presets"]) == ts_materials.CUSTOM_PRESETS_MAX
+    assert exported_doc["materials"]["preset"] == "custom"
+
+    # Both export_theme() text and export_to_file(kind="json") bytes round-trip cleanly into a fresh service.
+    fresh = ts_service.ThemeStudioService(data_dir=tmp_path / "fresh_import")
+    imported = await fresh.import_theme(payload=payload)
+    assert imported.ok, imported.error
+    assert len(imported.value["materials"]["custom_presets"]) == ts_materials.CUSTOM_PRESETS_MAX
+
+    file_export = await studio.export_to_file(kind="json")
+    assert file_export.ok, file_export.error
+    raw_json = base64.b64decode(file_export.value["data"])
+    assert len(raw_json.decode("utf-8")) <= ts_service.IMPORT_MAX_CHARS
+    imported_file = await fresh.import_theme_archive(
+        filename=file_export.value["filename"],
+        data=file_export.value["data"],
+    )
+    assert imported_file.ok, imported_file.error
+
+    # At the cap, adding a 51st distinct preset via save_material_preset or duplicate_material_preset fails cleanly,
+    # while overwriting or renaming an existing preset still succeeds.
+    over_save = await fresh.save_material_preset(name="overflow-51st")
+    assert not over_save.ok
+    over_dup = await fresh.duplicate_material_preset(
+        name="preset-000-long-custom-name-padding",
+        new_name="overflow-copy",
+    )
+    assert not over_dup.ok
+
+    overwrite = await fresh.save_material_preset(name="preset-000-long-custom-name-padding")
+    assert overwrite.ok, overwrite.error
+    renamed = await fresh.rename_material_preset(
+        name="preset-000-long-custom-name-padding",
+        new_name="renamed-preset-000",
+    )
+    assert renamed.ok, renamed.error
+    assert len(renamed.value["names"]) == ts_materials.CUSTOM_PRESETS_MAX
+    assert "renamed-preset-000" in renamed.value["names"]
+
+
+@pytest.mark.unit
+async def test_json_export_paths_reject_payloads_exceeding_import_limit(tmp_path, monkeypatch):
+    studio = ts_service.ThemeStudioService(data_dir=tmp_path / "export_guard")
+    seeded = await studio.apply_saved_theme(id="mono-slate-material")
+    assert seeded.ok, seeded.error
+    saved = await studio.save_theme(name="OversizedExportCheck")
+    assert saved.ok, saved.error
+    theme_id = saved.value["theme"]["id"]
+
+    monkeypatch.setattr(ts_service, "IMPORT_MAX_CHARS", 256)
+
+    exp_current = await studio.export_theme()
+    assert not exp_current.ok
+    assert "256" in str(exp_current.error)
+
+    exp_file = await studio.export_to_file(kind="json")
+    assert not exp_file.ok
+    assert "256" in str(exp_file.error)
+
+    exp_share = await studio.theme_json(theme_id=theme_id)
+    assert not exp_share.ok
+    assert "256" in str(exp_share.error)
+

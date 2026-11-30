@@ -264,6 +264,7 @@ function createStudioHarness(initialMaterials, options = {}) {
             },
             quality: [{ id: 'balanced', label: '均衡' }],
             current: JSON.parse(JSON.stringify(initialMaterials)),
+            ...(options.specExtra || {}),
           });
         }
         if (entryId === 'preview_materials') {
@@ -2247,4 +2248,45 @@ test('saving a material preset in dark mode captures dark overrides and reapplie
   const afterApply = NekoMaterials.snapshot();
   assert.equal(afterApply.global.blur, 37);
   assert.deepEqual(afterApply.dark, {});
+});
+
+test('materials panel blocks adding a new custom preset past custom_presets_max while allowing overwrite', async () => {
+  const initial = makeBaseMaterials(22, {
+    PresetOne: makePresetSpecParams(18),
+    PresetTwo: makePresetSpecParams(24),
+  });
+  const harness = createStudioHarness(initial, {
+    specExtra: {
+      custom_presets_max: 2,
+      custom_presets_limit_message: 'Custom preset limit reached (2)',
+    },
+  });
+  const toasts = [];
+  harness.window.NekoPanel.toast = (msg, kind) => { toasts.push({ msg, kind }); };
+  await harness.bootMaterials();
+  const { NekoMaterials } = harness.window;
+  NekoMaterials.sync({ enabled: true, materials: JSON.parse(JSON.stringify(initial)) });
+
+  const nav = harness.document.getElementById('mt-tabs');
+  nav.children.find((b) => b.textContent === '预设与画质').click();
+  const pane = harness.document.getElementById('mt-pane');
+  const nameInput = harness.document.getElementById('mt-preset-name');
+  const saveBtn = harness.findDescendants(
+    pane,
+    (n) => n.tagName === 'BUTTON' && n.textContent === '存为预设',
+  )[0];
+  assert.ok(nameInput && saveBtn);
+
+  // Adding a 3rd distinct preset when custom_presets_max=2 is blocked with the localized message.
+  nameInput.value = 'PresetThree';
+  saveBtn.click();
+  assert.deepEqual(Object.keys(NekoMaterials.snapshot().custom_presets).sort(), ['PresetOne', 'PresetTwo']);
+  assert.equal(toasts.at(-1).msg, 'Custom preset limit reached (2)');
+  assert.equal(toasts.at(-1).kind, 'warn');
+
+  // Overwriting an existing preset at the cap is still allowed.
+  nameInput.value = 'PresetOne';
+  saveBtn.click();
+  assert.deepEqual(Object.keys(NekoMaterials.snapshot().custom_presets).sort(), ['PresetOne', 'PresetTwo']);
+  assert.equal(NekoMaterials.snapshot().custom_presets.PresetOne.global.blur, 22);
 });

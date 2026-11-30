@@ -886,6 +886,13 @@ def _parse_theme_json(payload: bytes) -> dict:
     return parsed
 
 
+def _ensure_export_json_size(text: str) -> str:
+    """Reject JSON exports exceeding ``IMPORT_MAX_CHARS`` so every export can round-trip."""
+    if len(text) > IMPORT_MAX_CHARS:
+        raise SdkError(_msg("theme.file.tooLong", length=len(text), limit=IMPORT_MAX_CHARS))
+    return text
+
+
 def _theme_note(value: Any) -> str:
     """One-line note kept on import / save (clipped to 120 chars, same as built-in themes)."""
     return _strip_controls(value).strip()[:120] if isinstance(value, str) else ""
@@ -1921,8 +1928,11 @@ class ThemeStudioService(NekoPluginBase):
                 stored_materials = _materials.normalize_materials(
                     palette.get("materials")
                 )[0]
-                merged_custom = dict(stored_materials.get("custom_presets") or {})
-                merged_custom.update(clean_materials.get("custom_presets") or {})
+                merged_custom = _materials.merge_custom_presets(
+                    stored_materials.get("custom_presets"),
+                    clean_materials.get("custom_presets"),
+                    material_warnings,
+                )
                 clean_materials["custom_presets"] = merged_custom
                 # When a custom preset name is sent without the library (an old panel re-importing an export), restore the label from the merged result.
                 raw_preset = str((materials_in or {}).get("preset") or "").strip()
@@ -1932,6 +1942,11 @@ class ThemeStudioService(NekoPluginBase):
                     and raw_preset in merged_custom
                 ):
                     clean_materials["preset"] = raw_preset
+                elif (
+                    clean_materials["preset"] not in _materials.PRESET_IDS
+                    and clean_materials["preset"] not in merged_custom
+                ):
+                    clean_materials["preset"] = "custom"
                 palette["materials"] = clean_materials
                 # Material warnings mean "clamped and applied", not "rejected" -- they must not go into errors,
                 # or the panel would report "N rejected" for a successful save.
@@ -2201,6 +2216,10 @@ class ThemeStudioService(NekoPluginBase):
                     "custom_presets": dict(
                         _materials.normalize_materials(current)[0].get("custom_presets") or {}
                     ),
+                    "custom_presets_max": _materials.CUSTOM_PRESETS_MAX,
+                    "custom_presets_limit_message": _msg(
+                        "theme.preset.limitReached", limit=_materials.CUSTOM_PRESETS_MAX
+                    ),
                     "current": current,
                 }
             )
@@ -2293,6 +2312,28 @@ class ThemeStudioService(NekoPluginBase):
                 palette = self._read_unlocked(strict=True)
                 source = materials if isinstance(materials, dict) else palette.get("materials")
                 clean, warnings = _materials.normalize_materials(source)
+                existing_custom = dict(
+                    _materials.normalize_materials(palette.get("materials"))[0].get(
+                        "custom_presets"
+                    )
+                    or {}
+                )
+                merged_preview = _materials.merge_custom_presets(
+                    existing_custom,
+                    clean.get("custom_presets"),
+                )
+                if (
+                    title not in merged_preview
+                    and len(merged_preview) >= _materials.CUSTOM_PRESETS_MAX
+                ):
+                    return Err(
+                        SdkError(
+                            _msg(
+                                "theme.preset.limitReached",
+                                limit=_materials.CUSTOM_PRESETS_MAX,
+                            )
+                        )
+                    )
                 stored = dict(clean.get("custom_presets") or {})
                 stored[title] = {section: dict(clean.get(section) or {}) for section in _materials.SECTIONS}
                 clean["custom_presets"] = stored
@@ -2396,6 +2437,13 @@ class ThemeStudioService(NekoPluginBase):
                 new = self._check_preset_title(target)
             if new in stored and (keep_source or new != old):
                 raise SdkError(_msg("theme.preset.nameTaken", name=new))
+            if keep_source and len(stored) >= _materials.CUSTOM_PRESETS_MAX:
+                raise SdkError(
+                    _msg(
+                        "theme.preset.limitReached",
+                        limit=_materials.CUSTOM_PRESETS_MAX,
+                    )
+                )
             stored[new] = {
                 section: dict(values) if isinstance(values, dict) else values
                 for section, values in stored[old].items()
@@ -2736,7 +2784,9 @@ class ThemeStudioService(NekoPluginBase):
             # edit and share: mixing in 250 derived variables would only double the file and mislead users,
             # so only the factual fields are exported here (the materials subtree is the single source of truth).
             clean = self._normalize(raw)
-            payload = json.dumps(clean, ensure_ascii=False, indent=2, sort_keys=False)
+            payload = _ensure_export_json_size(
+                json.dumps(clean, ensure_ascii=False, indent=2, sort_keys=False)
+            )
             return Ok(
                 {
                     "payload": payload,
@@ -2744,6 +2794,8 @@ class ThemeStudioService(NekoPluginBase):
                     "updated_at": clean["updated_at"],
                 }
             )
+        except SdkError as exc:
+            return Err(exc)
         except Exception as exc:  # noqa: BLE001
             return Err(SdkError(_msg("theme.export.failed", error=exc)))
 
@@ -2838,7 +2890,9 @@ class ThemeStudioService(NekoPluginBase):
                     payload["materials"] = clean_materials
                 else:
                     payload["materials"] = {"enabled": False}
-            text = json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+            text = _ensure_export_json_size(
+                json.dumps(payload, ensure_ascii=False, indent=2, sort_keys=True)
+            )
         except SdkError as exc:
             return Err(exc)
         except Exception as exc:  # noqa: BLE001
@@ -2977,9 +3031,17 @@ class ThemeStudioService(NekoPluginBase):
                     stored_materials = _materials.normalize_materials(
                         palette.get("materials")
                     )[0]
-                    merged_custom = dict(stored_materials.get("custom_presets") or {})
-                    merged_custom.update(imported_materials.get("custom_presets") or {})
+                    merged_custom = _materials.merge_custom_presets(
+                        stored_materials.get("custom_presets"),
+                        imported_materials.get("custom_presets"),
+                        material_warnings,
+                    )
                     imported_materials["custom_presets"] = merged_custom
+                    if (
+                        imported_materials["preset"] not in _materials.PRESET_IDS
+                        and imported_materials["preset"] not in merged_custom
+                    ):
+                        imported_materials["preset"] = "custom"
                     palette["materials"] = imported_materials
                     for message in material_warnings:
                         self._log("warning", f"导入的材质设置被修正 —— {message}")
@@ -4670,8 +4732,11 @@ class ThemeStudioService(NekoPluginBase):
                 # The preset library is an asset library, not part of "this param set": merge by name when applying an
                 # entry, and local-only custom presets must be kept. With wholesale replacement, one click on "apply an
                 # older theme with materials" would wipe all the user's saved presets.
-                merged_custom = dict(locked_materials.get("custom_presets") or {})
-                merged_custom.update(imported_materials.get("custom_presets") or {})
+                merged_custom = _materials.merge_custom_presets(
+                    locked_materials.get("custom_presets"),
+                    imported_materials.get("custom_presets"),
+                    material_warnings,
+                )
                 imported_materials["custom_presets"] = merged_custom
                 raw_preset = str(imported_materials.get("preset") or "").strip()
                 if (
@@ -4680,6 +4745,11 @@ class ThemeStudioService(NekoPluginBase):
                     and raw_preset in merged_custom
                 ):
                     imported_materials["preset"] = raw_preset
+                elif (
+                    imported_materials["preset"] not in _materials.PRESET_IDS
+                    and imported_materials["preset"] not in merged_custom
+                ):
+                    imported_materials["preset"] = "custom"
                 palette["materials"] = imported_materials
                 material_applied = True
                 for message in material_warnings:
@@ -5585,7 +5655,10 @@ class ThemeStudioService(NekoPluginBase):
                     doc["materials"] = (
                         clean_materials if clean_materials.get("enabled") else {"enabled": False}
                     )
-                payload = json.dumps(doc, ensure_ascii=False, indent=2).encode("utf-8")
+                payload_text = _ensure_export_json_size(
+                    json.dumps(doc, ensure_ascii=False, indent=2)
+                )
+                payload = payload_text.encode("utf-8")
                 filename = f"{_safe_archive_name(theme_name)}.json"
         except SdkError as exc:
             return Err(exc)

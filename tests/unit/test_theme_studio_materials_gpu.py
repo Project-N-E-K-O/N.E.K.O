@@ -165,12 +165,31 @@ def test_loader_css_capsule_and_fallback_drift_use_typed_custom_properties():
     layer_idx = css.index("@layer nts-theme.materials {")
     assert pos_idx < layer_idx and rim_idx < layer_idx
     assert "@keyframes nts-mt-drift {\n  0%, 100% { --nts-mt-drift-pos: 0%; --nts-mt-drift-rim: 0%; }\n  50%      { --nts-mt-drift-pos: 100%; --nts-mt-drift-rim: 3%; }\n}" in css
-    # Both the 9-layer base surfaces rule and the 8-layer @supports fallback consume --nts-mt-drift-pos.
+    # Both the 10-layer base surfaces rule and the 9-layer @supports fallback consume --nts-mt-drift-pos.
     assert (
         "background-position: 0 0, 0 0, var(--nts-mt-drift-rim, 0%) var(--nts-mt-drift-rim, 0%), "
-        "0 0, center, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50% !important;"
+        "0 0, center, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50%, 0 0 !important;"
     ) in css
-    assert "background-position: 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50% !important;" in css
+    assert (
+        "background-position: 0 0, 0 0, 0 0, 0 0, 0 0, var(--nts-mt-drift-pos, 0%) 50%, 0 0, 0 0, 0 0 !important;"
+    ) in css
+
+
+@pytest.mark.unit
+def test_loader_css_preserves_role_bubble_backgrounds_and_gradients():
+    css = _loader_material_css()
+    assert "--nts-mt-bg-c: var(--nts-mt-c-bg-bubble, var(--nts-user-bubble-bg, var(--nts-mt-bg)));" in css
+    assert "--nts-mt-role-grad: var(--nts-user-bubble-gradient, none);" in css
+    assert "--nts-mt-bg-c: var(--nts-mt-c-bg-bubble, var(--nts-ai-bubble-bg, var(--nts-mt-bg)));" in css
+    assert "--nts-mt-role-grad: var(--nts-ai-bubble-gradient, none);" in css
+    assert "--nts-mt-bg-c: var(--nts-mt-c-bg-bubble, var(--nts-tool-bubble-bg, var(--nts-mt-bg)));" in css
+    # Base surfaces layer the role gradient at the bottom (layer 10) beneath all 9 translucent material layers.
+    assert "    var(--nts-mt-dye),\n    var(--nts-mt-role-grad, none) !important;" in css
+    assert "    var(--nts-mt-refract-size) var(--nts-mt-refract-size), var(--nts-mt-drift-size), auto !important;" in css
+    # No-blur fallback keeps the role gradient beneath optical/dye layers and above the two bg-c solidifying fills.
+    fallback = css.split("@supports not ((-webkit-backdrop-filter:", 1)[1].split("@media (prefers-reduced-motion", 1)[0]
+    assert "var(--nts-mt-dye),\n      var(--nts-mt-role-grad, none),\n      linear-gradient(var(--nts-mt-bg-c), var(--nts-mt-bg-c))," in fallback
+    assert "background-size: auto, auto, auto, auto, auto, var(--nts-mt-drift-size), auto, auto, auto !important;" in fallback
 
 
 @pytest.mark.unit

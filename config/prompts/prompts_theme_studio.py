@@ -2718,4 +2718,14 @@ THEME_STUDIO_MESSAGES: dict[str, dict[str, str]] = {
         "es": "«{name}» es el nombre de un preajuste integrado; elige otro nombre para el preajuste.",
         "pt": "\"{name}\" é o nome de uma predefinição integrada; escolha outro nome para a predefinição.",
     },
+    "theme.preset.limitReached": {
+        "zh": "自定义预设数量已达上限（最多 {limit} 个），请先删除旧预设再保存。",
+        "zh-TW": "自訂預設數量已達上限（最多 {limit} 個），請先刪除舊預設再儲存。",
+        "en": "Custom preset limit reached (at most {limit}); please delete an existing preset first.",
+        "ja": "カスタムプリセットの上限（最大 {limit} 件）に達しています。既存のプリセットを削除してから保存してください。",
+        "ko": "사용자 프리셋 한도(최대 {limit}개)에 도달했습니다. 기존 프리셋을 삭제한 뒤 저장해 주세요.",
+        "ru": "Достигнут лимит пользовательских пресетов (максимум {limit}); сначала удалите один из существующих.",
+        "es": "Se alcanzó el límite de preajustes personalizados (máximo {limit}); elimina uno existente primero.",
+        "pt": "Limite de predefinições personalizadas atingido (máximo {limit}); exclua uma predefinição existente primeiro.",
+    },
 }
