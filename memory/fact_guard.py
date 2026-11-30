@@ -88,7 +88,7 @@ _CJK_ROLE_TAIL = (
     rf")"
 )
 _CJK_ROLE_TARGET = (
-    rf"(?:一[只个名位条头]|"
+    rf"(?:一[只隻个個名位条條头頭]|"
     rf"[我你他她它](?:"
     rf"(?:家)?(?:的)?{_CJK_ROLE_NOUN}{_CJK_ROLE_CHAIN}{_CJK_ROLE_TAIL}"
     rf"|(?:{_CJK_ROLE_CONNECTOR}{_CJK_ROLE_NOUN})+{_CJK_ROLE_TAIL}"
@@ -135,7 +135,13 @@ _CJK_FAKE_KEEP_RE = re.compile(
     rf")"
 )
 
-# Plain conditionals are kept for third-person habits and care instructions.
+# "扮演公主是小明最喜欢的游戏" is a complete assertion about an activity,
+# not an instruction; keep it while still rejecting bare "扮演公主".
+_CJK_ROLEPLAY_ACTIVITY_KEEP_RE = re.compile(
+    rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
+    rf"(?:是|成|为|為|做|当|當)?{_CJK_ROLE_TARGET}"
+    rf"是[^，。；;！？]{{0,16}}?(?:游戏|遊戲|活动|活動|节目|節目|比赛|比賽|电影|電影|项目|項目|任务|任務|表演|作品)"
+)
 # Reject only the quoted first/second-person form, plus 若有一天-style
 # counterfactuals.
 _CJK_CONDITIONAL_RE = re.compile(
@@ -173,6 +179,13 @@ _CJK_TITLE_PREFERENCE_RE = re.compile(
 # first/second-person "If I/you/we..." is a quoted hypothetical.  "pretend"
 # and "pretending" need a clause-like continuation, so "Pretending to be fine
 # is hard" stays a real fact, while "Pretend to be a cat" is rejected.
+_ENGLISH_ROLE_NOUN = (
+    r"(?:cat|dog|wolf|fox|rabbit|knight|princess|prince|robot|monster|"
+    r"vampire|wizard|elf|dragon|ghost|angel|demon|alien|doctor|teacher|"
+    r"student|pirate|king|queen|cats|dogs|wolves|foxes|rabbits|knights|"
+    r"princesses|princes|robots|monsters|vampires|wizards|elves|dragons|"
+    r"ghosts|angels|demons|aliens|doctors|teachers|students|pirates|kings|queens)"
+)
 _ENGLISH_RE = re.compile(
     r"^(?:(?:(?:the|a)\s+)?(?:[A-Za-z][A-Za-z0-9_'-]{0,24}|i|he|she|they)\s*"
     r"(?:said|says|mentioned|asked|thought)\s*[：:,]?\s*[“\"']?\s*)?"
@@ -188,7 +201,12 @@ _ENGLISH_RE = re.compile(
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
     r"|pretend\s+that\b"
-    r"|pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*(?:cat|dog|wolf|fox|rabbit|knight|princess|prince|robot|monster|vampire|wizard|elf)(?=$|[.,;:!?])"
+    r"|pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
+    rf"{_ENGLISH_ROLE_NOUN}"
+    r"(?=$|[.,;:!?])"
+    r"|act\s+(?:as|like)\s+(?:a|an|the)?\s*"
+    rf"{_ENGLISH_ROLE_NOUN}"
+    r"(?=$|[.,;:!?])"
     r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
@@ -232,6 +250,8 @@ def is_hypothetical_statement(text: str) -> bool:
     if _CJK_TITLE_PREFERENCE_RE.match(candidate):
         return False
     if _CJK_FAKE_KEEP_RE.match(candidate):
+        return False
+    if _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
         return False
     return bool(
         _CJK_HYPOTHESIS_RE.match(candidate)
