@@ -164,6 +164,12 @@ async def test_a_note_from_another_session_brings_no_level(ledger):
     await ledger.transition(commission.id, "working")
     assert (await ledger.transition(commission.id, "done")).level_up is None
     assert await _level_ups(ledger, member) == []
+    # Nor is the level it has, reached with one of hers, put on record a second time.
+    await _job(ledger, member, "hers")
+    again = await _file(ledger, member, "another note", source="session")
+    await ledger.transition(again.id, "working")
+    assert (await ledger.transition(again.id, "done")).level_up is None
+    assert [item["level"] for item in await _level_ups(ledger, member)] == [2]
 
 
 async def test_a_session_that_is_no_task_agents_reaches_no_level(ledger):
@@ -389,6 +395,12 @@ async def test_what_it_has_earned_is_a_matter_of_what_is_on_record(ledger):
         await ledger.transition(checked.id, "done")
     grown = await _growth(ledger, member)
     assert grown["badges"] == ["first_job"] and grown["title"] == "first_job"
+    # One an inspector sent back before it passed is none it let pass the first time.
+    back = await _job(ledger, member, "sent back", status="working", handed_by="the-leader")
+    await ledger.append_event(back.id, "inspected", {"tree": "t", "verdict": "fail", "round": 1})
+    await ledger.append_event(back.id, "inspected", {"tree": "t", "verdict": "pass", "round": 2})
+    await ledger.transition(back.id, "done")
+    assert (await _growth(ledger, member))["badges"] == ["streak_5", "first_job"]
     # Five an inspector let pass the first time; three presets; three projects.
     checked = await _job(ledger, member, "checked 4", status="working", handed_by="the-leader")
     await ledger.append_event(checked.id, "inspected", {"tree": "t", "verdict": "pass", "round": 1})
