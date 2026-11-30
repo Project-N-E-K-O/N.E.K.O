@@ -42,6 +42,11 @@ separate rootdirs, so neither sees the other's conftest). Each calls
   server wrote ``logs/plugin_call_audit/call_audit.jsonl`` into the real tree).
 - **ConfigManager root resolution** (``tests/real_root_isolation.py``):
   module-level singletons default to ``migrate=True``.
+- **Real-data write guard** (``tests/real_data_write_guard.py``), first of all:
+  the steps above each close one route to the real directories; the guard
+  refuses the write itself, whatever route led there, and fails the test. It
+  goes in before any product module is imported so that an import-time write
+  is refused too.
 
 Measured before this existed, with the real directories swapped for a fake
 tree: collecting ``plugin/tests`` alone built the ConfigManager singleton and
@@ -103,6 +108,13 @@ def isolate_test_process() -> None:
         return
     PRODUCT_MODULES_BEFORE_ISOLATION = product_modules_loaded()
 
+    # Before the redirects below and before any product import: the guard works
+    # out the real directories from the machine as it is, and from here on a
+    # write into them is refused and recorded (in Python children as well).
+    from tests import real_data_write_guard
+
+    real_data_write_guard.install()
+
     os.environ[TELEMETRY_OPT_OUT_ENV] = "1"
     # Test helpers rewrite config files directly and read them back at once;
     # the hot-path read cache would serve the old text for up to two seconds.
@@ -156,17 +168,27 @@ def child_process_env(runtime_root: Path, base: dict[str, str] | None = None) ->
     """Environment for a Python child process a test spawns.
 
     A child runs no conftest, so the only isolation it inherits is
-    ``NEKO_DO_NOT_TRACK``; importing a product module there builds loggers on
-    the real ``Documents/N.E.K.O/logs`` (measured: theater workshop and
-    numeric-v2 store probes). Pointing the storage-root variables at a
+    ``NEKO_DO_NOT_TRACK`` and the real-data write guard, which refuses the
+    write and fails the test but redirects nothing; importing a product module
+    there builds loggers on the real ``Documents/N.E.K.O/logs`` (measured:
+    theater workshop and numeric-v2 store probes). Pointing the storage-root variables at a
     per-test directory redirects those loggers and any ConfigManager the
     child builds. Set them in the child's environment only -- the test
     process itself must not carry them (tests/storage_root_env_guard.py).
+
+    The guard is put into the result as well, whatever ``base`` holds: a
+    ``base`` built from scratch, or one with a ``PYTHONPATH`` of its own, would
+    otherwise start the child without it. An environment a test builds by
+    hand and does not pass through here carries the guard only if it keeps
+    the inherited ``PYTHONPATH`` entry and the two ``NEKO_TEST_REAL_DATA_*``
+    variables.
     """
     from utils.storage.layout import NEKO_STORAGE_ANCHOR_ROOT_ENV, NEKO_STORAGE_SELECTED_ROOT_ENV
+
+    from tests import real_data_write_guard
 
     env = dict(os.environ if base is None else base)
     env[NEKO_STORAGE_SELECTED_ROOT_ENV] = str(runtime_root)
     env[NEKO_STORAGE_ANCHOR_ROOT_ENV] = str(runtime_root)
     env[TELEMETRY_OPT_OUT_ENV] = "1"
-    return env
+    return real_data_write_guard.core.carry_into(env)
