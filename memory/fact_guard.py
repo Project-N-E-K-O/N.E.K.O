@@ -80,8 +80,8 @@ _CJK_CONDITIONAL_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
     r"(?:如果|要是|倘若)\s*(?:我|你|您|俺|咱|我们|你们|咱们)"
-    r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?"
-    rf"{_CJK_PREFERENCE_TAIL}(?:，|,))"
+    r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?(?:是|为)(?:用户|主人|我|你|您|俺|咱)(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
+    rf"{_CJK_WORK_TYPES}(?:之一)?(?:，|,))"
     r"|若(?=是|要|我|你|您|有一天)"
     r")"
 )
@@ -126,7 +126,7 @@ _ENGLISH_RE = re.compile(
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
     r"|pretend(?:ing)?\s+(?:that|to\s+be\s+(?:a|an|the)\b|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels)\b)"
-    r")\b",
+    r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
 
