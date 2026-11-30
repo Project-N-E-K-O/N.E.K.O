@@ -178,7 +178,8 @@ async function fixture(page: Page, options: Options = {}) {
       developer: { findings: {}, blind_spots: [], not_analyzed: [], manifest_permissions: null },
     }
   }
-  await page.route('**/plugin-permissions/plugins/consent_demo/panel', (route) =>
+  // Matched by path: the request carries ?locale=, which a glob would not match.
+  await page.route((url) => url.pathname.endsWith('/plugin-permissions/plugins/consent_demo/panel'), (route) =>
     route.fulfill({ json: panel() })
   )
   await page.route('**/plugin-permissions/plugins/consent_demo/permissions/*', async (route) => {
