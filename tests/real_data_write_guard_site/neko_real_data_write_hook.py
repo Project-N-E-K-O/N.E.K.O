@@ -79,8 +79,29 @@ def normalize(path) -> str:
     return full.lower() if _FOLD_CASE else full
 
 
+def _with_separator(root: str) -> str:
+    # A volume root ("d:\\", "/") already ends in one; a second would match nothing under it.
+    return root if root.endswith(os.sep) else root + os.sep
+
+
 def _is_inside(path: str, root: str) -> bool:
-    return path == root or path.startswith(root + os.sep)
+    return path == root or path.startswith(_with_separator(root))
+
+
+def encode_roots(roots) -> str:
+    """The roots as one environment value that ``decode_roots`` reads back exactly.
+
+    Joined with ``os.pathsep``, which a path may contain (":" on POSIX, ";" on
+    Windows), so that character and the escape character are escaped first.
+    No ``json`` here: a child must not import it at startup because of this.
+    """
+    escaped = "%%%02X" % ord(os.pathsep)
+    return os.pathsep.join(root.replace("%", "%25").replace(os.pathsep, escaped) for root in roots)
+
+
+def decode_roots(text: str) -> list:
+    escaped = "%%%02X" % ord(os.pathsep)
+    return [part.replace(escaped, os.pathsep).replace("%25", "%") for part in text.split(os.pathsep) if part]
 
 
 # --------------------------------------------------------------------------- roots
@@ -201,7 +222,7 @@ def compute_roots(environ=None, home=None, working_places=None) -> tuple:
 def set_roots(roots) -> None:
     global _roots, _root_prefixes
     _roots = tuple(roots)
-    _root_prefixes = tuple(root + os.sep for root in _roots)
+    _root_prefixes = tuple(_with_separator(root) for root in _roots)
 
 
 def roots() -> tuple:
@@ -250,11 +271,7 @@ def _sqlite_query_opens_no_file_for_writing(query: str) -> bool:
 
 
 def _sqlite_targets(args):
-    database = args[0]
-    if isinstance(database, bytes):
-        database = os.fsdecode(database)
-    elif not isinstance(database, str):
-        database = os.fspath(database)
+    database = os.fsdecode(args[0])  # str, bytes, or a PathLike giving either
     if not database or database == ":memory:":
         return []
     if database.startswith("file:"):
@@ -458,7 +475,7 @@ def install_in_child() -> None:
     by accident, is left alone.
     """
     global _report_dir
-    inherited = [root for root in os.environ.get(ROOTS_ENV, "").split(os.pathsep) if root]
+    inherited = decode_roots(os.environ.get(ROOTS_ENV, ""))
     if not inherited:
         return
     set_roots(inherited)
@@ -480,7 +497,7 @@ def install_in_pytest() -> None:
     import shutil
     import tempfile
 
-    inherited = [root for root in os.environ.get(ROOTS_ENV, "").split(os.pathsep) if root]
+    inherited = decode_roots(os.environ.get(ROOTS_ENV, ""))
     if inherited:
         guarded = tuple(inherited)
     else:
@@ -497,7 +514,7 @@ def install_in_pytest() -> None:
 
     atexit.register(discard_reports)
 
-    os.environ[ROOTS_ENV] = os.pathsep.join(guarded)
+    os.environ[ROOTS_ENV] = encode_roots(guarded)
     os.environ[REPORT_DIR_ENV] = _report_dir
     paths = [entry for entry in os.environ.get("PYTHONPATH", "").split(os.pathsep) if entry]
     if _SITE_DIR not in paths:

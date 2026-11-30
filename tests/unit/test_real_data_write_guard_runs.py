@@ -121,7 +121,7 @@ def _prepare(pytester: pytest.Pytester, monkeypatch: pytest.MonkeyPatch, tests: 
     root.mkdir(parents=True)
     (root / "characters.json").write_text("user data", encoding="utf-8")
     # The inner run and everything it starts take their roots from here.
-    monkeypatch.setenv(core.ROOTS_ENV, core.normalize(root))
+    monkeypatch.setenv(core.ROOTS_ENV, core.encode_roots([core.normalize(root)]))
     # Set when this test itself runs on an outer xdist worker.
     monkeypatch.delenv("PYTEST_XDIST_WORKER", raising=False)
     monkeypatch.setenv("PYTHONUTF8", "1")

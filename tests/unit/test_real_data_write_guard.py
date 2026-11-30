@@ -91,7 +91,7 @@ def test_the_guard_is_armed_and_judges_every_phase(request):
 
 
 def test_python_children_are_handed_the_roots_and_the_hook():
-    assert os.environ[core.ROOTS_ENV].split(os.pathsep) == list(core.roots())
+    assert core.decode_roots(os.environ[core.ROOTS_ENV]) == list(core.roots())
     assert Path(os.environ[core.REPORT_DIR_ENV]).is_dir()
     site_dir = Path(real_data_write_guard.__file__).resolve().parent / "real_data_write_guard_site"
     assert os.path.samefile(os.environ["PYTHONPATH"].split(os.pathsep)[0], site_dir)
@@ -242,9 +242,21 @@ _WRITES = {
         (root / "new.db").as_uri() + "?immutable=1", uri=True
     ),
     "bytes path": lambda root, out: open(os.fsencode(root / "new.txt"), "w"),
+    "sqlite3.connect bytes path": lambda root, out: sqlite3.connect(os.fsencode(root / "new.db")),
+    "sqlite3.connect path-like giving bytes": lambda root, out: sqlite3.connect(_BytesPath(root / "new.db")),
     "relative path": lambda root, out: _from_inside(root, lambda: open("new.txt", "w")),
     "upward path": lambda root, out: open(root / "memory" / ".." / "new.txt", "w"),
 }
+
+
+class _BytesPath:
+    """A path object whose ``__fspath__`` answers in bytes; the standard library accepts those."""
+
+    def __init__(self, path: Path):
+        self._path = os.fsencode(path)
+
+    def __fspath__(self) -> bytes:
+        return self._path
 
 
 def _from_inside(root: Path, action):
@@ -469,7 +481,7 @@ def _child(code: str, *args: str, env: dict[str, str], cwd: Path) -> list[str]:
 def test_a_python_child_is_refused_and_tells_the_test_process(request, stand_in_root, tmp_path):
     # The child's roots are the ones in its environment, so the stand-in goes there.
     env = dict(os.environ)
-    env[core.ROOTS_ENV] = core.normalize(stand_in_root)
+    env[core.ROOTS_ENV] = core.encode_roots([core.normalize(stand_in_root)])
     target = stand_in_root / "child.txt"
 
     verdict, pid = _child(_CHILD_WRITE, str(target), env=env, cwd=tmp_path)
@@ -501,7 +513,7 @@ def test_a_python_child_that_inherits_the_environment_guards_the_real_roots(tmp_
 
 def test_a_child_given_child_process_env_is_still_guarded(stand_in_root, tmp_path):
     env = process_isolation.child_process_env(tmp_path / "runtime")
-    env[core.ROOTS_ENV] = core.normalize(stand_in_root)
+    env[core.ROOTS_ENV] = core.encode_roots([core.normalize(stand_in_root)])
 
     verdict, _ = _child(_CHILD_WRITE, str(stand_in_root / "child.txt"), env=env, cwd=tmp_path)
 
@@ -526,8 +538,41 @@ def test_the_hook_adds_only_itself_to_what_a_fresh_interpreter_imports(tmp_path)
 
     bare = dict(os.environ)
     bare.pop("PYTHONPATH")
+    before = modules(bare)
 
-    assert modules(dict(os.environ)) - modules(bare) == {"sitecustomize", "neko_real_data_write_hook"}
+    # An interpreter that ships a sitecustomize of its own has that name loaded either way.
+    assert modules(dict(os.environ)) - before == {"neko_real_data_write_hook"} | ({"sitecustomize"} - before)
+
+
+def test_a_child_of_the_test_run_loads_the_sitecustomize_of_the_guard(tmp_path):
+    code = "import sitecustomize; print(sitecustomize.__file__)"
+    site_dir = Path(real_data_write_guard.__file__).resolve().parent / "real_data_write_guard_site"
+
+    (loaded,) = _child(code, env=dict(os.environ), cwd=tmp_path)
+
+    assert os.path.samefile(loaded, site_dir / "sitecustomize.py")
+
+
+def test_a_root_whose_path_holds_the_list_separator_reaches_a_child_whole(tmp_path):
+    # ":" on POSIX and ";" on Windows are legal in a directory name; split
+    # naively, the child would guard two paths that are not the root.
+    root = tmp_path / f"data{os.pathsep}100%25" / core.APP_NAME
+    root.mkdir(parents=True)
+    guarded = core.normalize(root)
+    plain = core.normalize(tmp_path / "plain" / core.APP_NAME)
+    encoded = core.encode_roots([guarded, plain])
+    assert core.decode_roots(encoded) == [guarded, plain]
+    assert core.decode_roots("") == []
+
+    env = dict(os.environ)
+    env[core.ROOTS_ENV] = encoded
+    target = root / "child.txt"
+
+    verdict, _ = _child(_CHILD_WRITE, str(target), env=env, cwd=tmp_path)
+
+    assert verdict == "refused"
+    assert not target.exists()
+    assert _one_record()["path"] == core.normalize(target)
 
 
 def test_an_interpreter_that_is_not_a_child_of_a_test_run_is_left_alone(stand_in_root, tmp_path):
@@ -604,6 +649,29 @@ def test_a_root_that_holds_the_checkout_is_left_unguarded_and_named(tmp_path):
     assert core.normalize(documents_root) in dropped
     assert core.normalize(documents_root) not in guarded
     assert core.normalize(app_data / core.APP_NAME) in guarded
+
+
+def test_a_volume_root_as_the_picked_root_covers_what_is_under_it(tmp_path):
+    # "D:\\" or "/" already ends in a separator. Nothing is armed with it here:
+    # a whole volume guarded for real would refuse this run's own files.
+    volume = core.normalize(os.path.splitdrive(os.path.abspath(tmp_path))[0] + os.sep)
+    under = core.normalize(tmp_path / "config" / "characters.json")
+    assert volume.endswith(os.sep)
+    assert core._is_inside(under, volume)
+    assert under.startswith(core._with_separator(volume))
+    assert core._with_separator(core.normalize(tmp_path)) == core.normalize(tmp_path) + os.sep
+
+    environ, home, app_data = _machine(tmp_path)
+    policy = app_data / core.APP_NAME / "state" / "storage_policy.json"
+    policy.parent.mkdir(parents=True)
+    policy.write_text(json.dumps({"selected_root": volume}), encoding="utf-8")
+
+    elsewhere, _ = core.compute_roots(environ, str(home), working_places=())
+    here, dropped = core.compute_roots(environ, str(home), working_places=(str(tmp_path / "checkout"),))
+
+    assert volume in elsewhere
+    # The checkout lives on that volume: guarding it would refuse the run itself.
+    assert volume in dropped and volume not in here
 
 
 def test_no_real_root_of_this_run_holds_its_own_working_directories(tmp_path):
