@@ -36,6 +36,7 @@ jobs:
       github.event.action == 'synchronize' &&
       contains(github.event.pull_request.labels.*.name, 'claude-converged')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Swap claude-converged back to claude-review
         env:
@@ -49,6 +50,7 @@ jobs:
       github.event.action == 'labeled' &&
       github.event.label.name == 'claude-converged'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Revert claude-converged unless Codex reviewed the head
         env:
