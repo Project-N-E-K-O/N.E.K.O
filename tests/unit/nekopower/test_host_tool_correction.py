@@ -797,11 +797,12 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
     # preset says of the role) and the tool definitions, on Windows, with every tool the host
     # carries out and a model that reads pictures; without what the host says of the project
     # and the task agents' space, which is the same on both sides of a change here.
-    # Measured (with on-demand tasks group in more_tools + optional active_form on todo_write;
+    # Measured (with on-demand tasks group in more_tools + optional active_form on todo_write
+    # + read_image visual self-check guidance & top-level report.artifacts;
     # before more_tools in parentheses):
-    # lead 10226 (12387), general 10353 (12529), worker 10446 (12622), scout 7286 (9471),
-    # planner 7300 (9485), inspector 8527 (10712); started by another: worker 9353 (10741),
-    # scout 7125 (8513).
+    # lead 10323 (12387), general 10450 (12529), worker 10543 (12622), scout 7383 (9471),
+    # planner 7397 (9485), inspector 8624 (10712); started by another: worker 9391 (10741),
+    # scout 7163 (8513).
     heads = {"lead": _head(set(made["boss"].withheld()), made["boss"].body, top_level=True)}
     for name in ("general", "worker", "scout", "planner", "inspector"):
         heads[name] = _head(set(made[name].withheld()) | not_a_leader, made[name].body, top_level=True)
@@ -811,8 +812,8 @@ def test_what_every_request_of_a_session_carries_stays_within_what_was_measured(
             set(under.withheld()) | not_a_leader | set(_CHILD_DISABLED_TOOLS), under.body, top_level=False
         )
     most = {
-        "lead": 10250, "general": 10380, "worker": 10470, "scout": 7305, "planner": 7320, "inspector": 8550,
-        "child worker": 9360, "child scout": 7125,
+        "lead": 10350, "general": 10475, "worker": 10570, "scout": 7410, "planner": 7425, "inspector": 8650,
+        "child worker": 9415, "child scout": 7185,
     }
     assert {name: total for name, (total, _each) in heads.items() if total > most[name]} == {}
 
