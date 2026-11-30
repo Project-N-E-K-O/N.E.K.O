@@ -56,6 +56,10 @@ _CJK_IMAGINE_SUBJECT = (
     rf"(?:一下|自己|[我你他她它]|我们|你们|他们|这|那|{_CJK_GIVEN_NAME}|"
     r"[A-Za-z][A-Za-z0-9_'-]{0,15})"
 )
+_CJK_BARE_ROLE = (
+    r"是(?:一[只个名位条头]|[我你他她它]|"
+    r"(?:猫|狗|狼|狐狸|兔子|骑士|公主|王子|机器人|怪物|吸血鬼|魔法师|精灵))"
+)
 _CJK_HYPOTHESIS_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
@@ -63,8 +67,8 @@ _CJK_HYPOTHESIS_RE = re.compile(
     r"|假設(?!檢驗|測試)"
     r"|假如|假使"
     r"|就当(?!前|时|地|天|下)"
-    rf"|假装(?=(?:是|{_CJK_IMAGINE_SUBJECT}))"
-    rf"|假裝(?=(?:是|{_CJK_IMAGINE_SUBJECT}))"
+    rf"|假装(?=(?:{_CJK_BARE_ROLE}|{_CJK_IMAGINE_SUBJECT}))"
+    rf"|假裝(?=(?:{_CJK_BARE_ROLE}|{_CJK_IMAGINE_SUBJECT}))"
     rf"|设想(?={_CJK_IMAGINE_SUBJECT})"
     rf"|設想(?={_CJK_IMAGINE_SUBJECT})"
     rf"|想象(?={_CJK_IMAGINE_SUBJECT})"
