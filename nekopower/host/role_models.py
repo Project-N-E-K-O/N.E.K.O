@@ -386,6 +386,11 @@ class RoleModelStore:
         _roles, projects = await asyncio.to_thread(self._read_doc)
         return dict(projects.get(project, {}))
 
+    async def snapshot(self, project: str | None = None) -> tuple[dict[str, str], dict[str, str]]:
+        """Read global settings and ``project`` overrides from a single consistent file snapshot."""
+        roles, projects = await asyncio.to_thread(self._read_doc)
+        return roles, (dict(projects.get(project, {})) if project else {})
+
     async def get(self, preset: str, *, project: str | None = None) -> str | None:
         """Return a preset's setting: project override first when ``project`` is given, else global, else None."""
         roles, projects = await asyncio.to_thread(self._read_doc)

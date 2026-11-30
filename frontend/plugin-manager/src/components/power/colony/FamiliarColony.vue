@@ -364,9 +364,44 @@ async function part() {
   await load()
 }
 
-async function loadHostLayout() {
-  if (typeof getColonyLayout !== 'function') return
+const hostLayoutLoaded = ref(false)
+// Tracks user edits (Spot = moved, null = cleared by tidy) made before initial GET resolves.
+const pendingHostEdits = new Map<string, Spot | null>()
+
+function flushHostLayoutSave() {
+  if (layoutSaveTimer) {
+    clearTimeout(layoutSaveTimer)
+    layoutSaveTimer = null
+  }
+  if (!hostLayoutLoaded.value) return
   try {
+    if (typeof saveColonyLayout !== 'function') return
+    const payload: Record<string, ColonyLayoutPosition> = {}
+    for (const [id, spot] of Object.entries(hostPositions.value)) {
+      payload[id] = { x: Math.round(spot.x * 10000) / 100, y: Math.round(spot.y * 10000) / 100 }
+    }
+    void saveColonyLayout(payload).catch(() => {})
+  } catch {
+    // Ignore when layout API is unavailable.
+  }
+}
+
+function scheduleHostLayoutSave() {
+  if (!hostLayoutLoaded.value) return
+  try {
+    if (typeof saveColonyLayout !== 'function') return
+  } catch {
+    return
+  }
+  if (layoutSaveTimer) clearTimeout(layoutSaveTimer)
+  layoutSaveTimer = setTimeout(() => {
+    flushHostLayoutSave()
+  }, 400)
+}
+
+async function loadHostLayout() {
+  try {
+    if (typeof getColonyLayout !== 'function') return
     const res = await getColonyLayout()
     const raw = res?.positions ?? {}
     const parsed: Record<string, Spot> = {}
@@ -375,29 +410,36 @@ async function loadHostLayout() {
         parsed[id] = { x: Math.min(1, Math.max(0, pos.x / 100)), y: Math.min(1, Math.max(0, pos.y / 100)) }
       }
     }
+    const hadPending = pendingHostEdits.size > 0
+    for (const [id, spot] of pendingHostEdits.entries()) {
+      if (spot === null) delete parsed[id]
+      else parsed[id] = spot
+    }
+    pendingHostEdits.clear()
     hostPositions.value = parsed
+    hostLayoutLoaded.value = true
+    if (hadPending) scheduleHostLayoutSave()
   } catch {
-    // localStorage remains the fast local fallback when the host layout route is unavailable.
+    // localStorage remains the fast local fallback when the host layout route is unavailable;
+    // hostLayoutLoaded stays false so later drags will not overwrite persisted entries of other sessions.
   }
 }
 
 function onLayoutChanged(_territory: string, spots: Record<string, Spot>, present: string[]) {
   const next: Record<string, Spot> = { ...hostPositions.value }
-  for (const id of present) delete next[id]
+  for (const id of present) {
+    delete next[id]
+    if (!hostLayoutLoaded.value) pendingHostEdits.set(id, null)
+  }
   for (const [id, spot] of Object.entries(spots)) {
-    if (present.includes(id)) next[id] = { x: spot.x, y: spot.y }
+    if (present.includes(id)) {
+      const copy = { x: spot.x, y: spot.y }
+      next[id] = copy
+      if (!hostLayoutLoaded.value) pendingHostEdits.set(id, copy)
+    }
   }
   hostPositions.value = next
-  if (typeof saveColonyLayout !== 'function') return
-  if (layoutSaveTimer) clearTimeout(layoutSaveTimer)
-  layoutSaveTimer = setTimeout(() => {
-    layoutSaveTimer = null
-    const payload: Record<string, ColonyLayoutPosition> = {}
-    for (const [id, spot] of Object.entries(hostPositions.value)) {
-      payload[id] = { x: Math.round(spot.x * 10000) / 100, y: Math.round(spot.y * 10000) / 100 }
-    }
-    void saveColonyLayout(payload).catch(() => {})
-  }, 400)
+  scheduleHostLayoutSave()
 }
 
 onMounted(() => {
@@ -406,7 +448,7 @@ onMounted(() => {
 })
 onBeforeUnmount(() => {
   if (ticking) clearInterval(ticking)
-  if (layoutSaveTimer) clearTimeout(layoutSaveTimer)
+  if (layoutSaveTimer) flushHostLayoutSave()
   stopPlaying()
 })
 defineExpose({ load })

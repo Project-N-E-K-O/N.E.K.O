@@ -98,14 +98,21 @@ const parts = computed(() => {
   return raw.map(item => ({ ...item, pct: Math.max(0, Math.min(100, (item.tokens / total) * 100)) }))
 })
 
+async function loadContextSafe(sessionId: string) {
+  try {
+    if (typeof getSessionContext !== 'function') return null
+    return await getSessionContext(sessionId)
+  } catch {
+    return null
+  }
+}
+
 async function load() {
   const mine = ++turn
   try {
     const [answer, ctxRes] = await Promise.all([
       getSessionUsage(props.sessionId),
-      typeof getSessionContext === 'function'
-        ? getSessionContext(props.sessionId).catch(() => null)
-        : Promise.resolve(null),
+      loadContextSafe(props.sessionId),
     ])
     if (mine !== turn) return
     usage.value = answer

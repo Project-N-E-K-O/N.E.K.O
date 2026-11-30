@@ -711,8 +711,11 @@ class NekoPowerHost:
 
         self._first_use()
         roles = self.task_agents.role_models
-        global_settings = await roles.store.all()
-        project_settings = await roles.store.project_overrides(project) if project else {}
+        if project:
+            global_settings, project_settings = await roles.store.snapshot(project)
+        else:
+            global_settings = await roles.store.all()
+            project_settings = {}
         effective_settings = {**global_settings, **project_settings}
         presets = []
         for item in await self.templates(project):

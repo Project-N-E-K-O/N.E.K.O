@@ -322,6 +322,7 @@ function drop(event: PointerEvent) {
       // Dropped outside the territory, it stands at its edge.
       placed[id] = intoTerritory(placed[id] ?? home(id))
       delete stroll[id]
+      userEditedIds.add(id)
     }
     keep()
   }
@@ -370,8 +371,12 @@ function nudge(id: string, event: KeyboardEvent) {
   const from = home(id)
   placed[id] = intoTerritory({ x: from.x + step.x, y: from.y + step.y })
   delete stroll[id]
+  userEditedIds.add(id)
   keep()
 }
+
+// Members moved or tidied by the user during this mount: never overwritten by a later host GET.
+const userEditedIds = new Set<string>()
 
 function keep() {
   const present = props.territory.members.map(member => member.id)
@@ -384,12 +389,13 @@ function applySaved(key: string) {
   const local = keptSpots(key)
   const host = props.hostPositions ?? {}
   for (const id of Object.keys(placed)) delete placed[id]
+  Object.assign(placed, local)
+  // Authoritative host positions override stale pre-load localStorage entries except for local session edits.
   for (const [id, spot] of Object.entries(host)) {
-    if (spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
+    if (!userEditedIds.has(id) && spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
       placed[id] = intoTerritory(spot)
     }
   }
-  Object.assign(placed, local)
 }
 
 function strollOn() {
@@ -412,13 +418,18 @@ watch(() => props.territory.key, key => {
 }, { immediate: true })
 watch(() => props.hostPositions, host => {
   if (!host || held.value) return
+  const present = props.territory.members.map(member => member.id)
+  let changed = false
   for (const [id, spot] of Object.entries(host)) {
-    if (!placed[id] && spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
+    if (!userEditedIds.has(id) && spot && Number.isFinite(spot.x) && Number.isFinite(spot.y)) {
       placed[id] = intoTerritory(spot)
+      changed = true
     }
   }
+  if (changed) keepSpots(props.territory.key, { ...placed }, present)
 })
 watch(() => props.tidy, () => {
+  for (const member of props.territory.members) userEditedIds.add(member.id)
   for (const id of Object.keys(placed)) delete placed[id]
   for (const id of Object.keys(stroll)) delete stroll[id]
   keep()

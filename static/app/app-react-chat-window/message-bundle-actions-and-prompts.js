@@ -2090,10 +2090,19 @@
         return name;
     }
 
+    function safeWebAskStorage() {
+        try {
+            return typeof window.sessionStorage !== 'undefined' ? window.sessionStorage : null;
+        } catch (_) {
+            return null;
+        }
+    }
+
     function readWebAskStore() {
         try {
-            if (typeof window.sessionStorage === 'undefined') return {};
-            var raw = window.sessionStorage.getItem(WEB_ASK_HISTORY_KEY);
+            var storage = safeWebAskStorage();
+            if (!storage) return {};
+            var raw = storage.getItem(WEB_ASK_HISTORY_KEY);
             if (!raw) return {};
             var parsed = JSON.parse(raw);
             return parsed && typeof parsed === 'object' && !Array.isArray(parsed) ? parsed : {};
@@ -2103,14 +2112,16 @@
     }
 
     I.persistWebAskHistory = function persistWebAskHistory(explicitName) {
-        if (window.nekoChatHistory || typeof window.sessionStorage === 'undefined') return;
-        var terminal = I.state.messages.filter(function (message) {
-            if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return false;
-            var b = message.blocks[0];
-            return b && b.type === 'nekopower_ask' && (b.state === 'answered' || b.state === 'closed');
-        }).slice(-WEB_ASK_HISTORY_MAX_CARDS);
-        if (!terminal.length) return;
+        if (window.nekoChatHistory) return;
         try {
+            var storage = safeWebAskStorage();
+            if (!storage) return;
+            var terminal = I.state.messages.filter(function (message) {
+                if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return false;
+                var b = message.blocks[0];
+                return b && b.type === 'nekopower_ask' && (b.state === 'answered' || b.state === 'closed');
+            }).slice(-WEB_ASK_HISTORY_MAX_CARDS);
+            if (!terminal.length) return;
             var store = readWebAskStore();
             var charKey = webAskCharKey(explicitName);
             var existing = Array.isArray(store[charKey]) ? store[charKey] : [];
@@ -2125,14 +2136,15 @@
             while (keys.length > WEB_ASK_HISTORY_MAX_CHARS) {
                 delete store[keys.shift()];
             }
-            window.sessionStorage.setItem(WEB_ASK_HISTORY_KEY, JSON.stringify(store));
+            storage.setItem(WEB_ASK_HISTORY_KEY, JSON.stringify(store));
         } catch (_) {
             /* ignore quota or privacy storage failures */
         }
     };
 
     I.restoreWebAskHistory = function restoreWebAskHistory(explicitName) {
-        if (window.nekoChatHistory || typeof window.sessionStorage === 'undefined') return false;
+        if (window.nekoChatHistory) return false;
+        if (!safeWebAskStorage()) return false;
         var charKey = webAskCharKey(explicitName);
         if (restoredWebAskChars[charKey]) return false;
         restoredWebAskChars[charKey] = true;

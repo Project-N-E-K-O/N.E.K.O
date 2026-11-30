@@ -638,3 +638,113 @@ async def test_agent_router_redirect_ask_ephemeral_and_browser_close_proxies(mon
         "/console/commissions/c-123/ask_ephemeral",
         "/builtin/browser/close",
     ]
+
+
+async def test_cron_ruling_exposes_full_payload_rejects_mismatched_changes_and_updates_no_expiry(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    host = make_host(tmp_path / "cron_sec", None, decision_llm=FakeDecisionLLM())
+    caller = SimpleNamespace(id="comm-cron-sec", session_id="sess-cron-sec", parent_id=None, lanlan_name="Lan")
+    try:
+        async def fake_caller(session_id: str) -> Any:
+            return caller
+
+        host.task_agents._caller = fake_caller  # type: ignore[method-assign]
+        host.task_agents._sessions[caller.id] = object()  # type: ignore[assignment]
+
+        asked_details: list[dict[str, Any]] = []
+
+        async def fake_ask_each_time(session_id: str, category: str, *, detail: dict[str, Any]) -> Any:
+            asked_details.append(dict(detail))
+            return SimpleNamespace(allow=True, reason="")
+
+        host.task_agents._permissions.ask_each_time = fake_ask_each_time  # type: ignore[method-assign]
+
+        # Pre-clear create: full prompt, project, schedule, delivery and flags must appear in detail['command'].
+        await host.task_agents._cb_session_cron(
+            caller.session_id,
+            {
+                "action": "create",
+                "name": "Nightly audit",
+                "schedule": "0 2 * * *",
+                "prompt": "Inspect logs and summarize anomalies",
+                "project": "Demo",
+                "delivery": "proactive",
+            },
+            ahead=True,
+        )
+        assert len(asked_details) == 1
+        spec = str(asked_details[0].get("command") or "")
+        assert "Inspect logs and summarize anomalies" in spec
+        assert "project: Demo" in spec
+        assert "delivery: proactive" in spec
+
+        # Altered prompt on execution must NOT reuse the pre-cleared ruling -> re-prompts!
+        created = await host.task_agents._cb_session_cron(
+            caller.session_id,
+            {
+                "action": "create",
+                "name": "Nightly audit",
+                "schedule": "0 2 * * *",
+                "prompt": "Different prompt payload",
+                "project": "Demo",
+                "delivery": "proactive",
+            },
+            ahead=False,
+        )
+        assert len(asked_details) == 2
+        assert "Created scheduled task" in created["message"]
+
+        jobs = await host.cron.list_jobs()
+        assert len(jobs) == 1
+        assert jobs[0].expires_at is not None
+
+        # Updating no_expiry=True must clear expires_at instead of silently dropping it.
+        updated = await host.task_agents._cb_session_cron(
+            caller.session_id,
+            {"action": "update", "job_id": jobs[0].id, "no_expiry": True},
+            ahead=False,
+        )
+        assert "Updated scheduled task" in updated["message"]
+        refreshed = await host.cron.get_job(jobs[0].id)
+        assert refreshed is not None
+        assert refreshed.expires_at is None
+    finally:
+        host.task_agents._sessions.pop(caller.id, None)
+        await host.shutdown()
+
+
+def test_colony_layout_sanitize_ignores_overflow_int() -> None:
+    from nekopower.host.colony_layout import sanitize_positions
+
+    cleaned = sanitize_positions({"huge": {"x": 10**400, "y": 50}, "ok": {"x": 20, "y": 30}})
+    assert cleaned == {"ok": {"x": 20.0, "y": 30.0}}
+
+
+async def test_fallback_browser_retains_unclosed_state_until_close_succeeds() -> None:
+    from nekopower.builtin.browser.session import BrowserSession
+
+    attempts = 0
+    results = [False, True]
+
+    async def flaky_closer() -> bool:
+        nonlocal attempts
+        attempts += 1
+        return results.pop(0)
+
+    session = BrowserSession(fallback_closer=flaky_closer)
+    session._using_fallback = True
+    session._fallback_unclosed = True
+    assert session.holds_a_browser is True
+
+    # First close fails (returns False): fallback remains pending close so retries can succeed.
+    await session.close()
+    assert attempts == 1
+    assert session.holds_a_browser is True
+
+    # Second close succeeds (returns True): pending flag clears.
+    await session.close()
+    assert attempts == 2
+    assert session.holds_a_browser is False

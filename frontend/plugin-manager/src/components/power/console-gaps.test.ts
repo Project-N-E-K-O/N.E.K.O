@@ -232,8 +232,8 @@ describe('NekoPower console gaps UI', () => {
     expect(api.getRoleModels).toHaveBeenCalledWith('Demo')
   })
 
-  it('ColonyFigure renders custom inline SVG for all 6 familiar roles', async () => {
-    for (const avatar of ['boss', 'general', 'worker', 'scout', 'planner', 'inspector']) {
+  it('ColonyFigure renders custom inline SVG for all 6 familiar roles plus shadow', async () => {
+    for (const avatar of ['boss', 'general', 'worker', 'scout', 'planner', 'inspector', 'shadow']) {
       const root = mountComp(ColonyFigure, { avatar, look: 'working', leader: avatar === 'boss' })
       await flush()
       expect(root.querySelector(`svg.cat-svg`)).toBeTruthy()
@@ -244,5 +244,41 @@ describe('NekoPower console gaps UI', () => {
       mounted = null
       host = null
     }
+  })
+
+  it('CronTab distinguishes status=skipped from dispatched on runNow', async () => {
+    api.listCronJobs.mockResolvedValue({
+      jobs: [{
+        id: 'cron-skip', name: 'Paused job', schedule: '0 9 * * *', prompt: 'Check',
+        recurring: true, project: null, delivery: 'passive', enabled: false, catch_up: true,
+        next_run_at: null, last_run_at: null, last_status: null, expires_at: null,
+      }],
+    })
+    api.runCronJobNow.mockResolvedValue({ success: true, status: 'skipped', commission_id: null })
+    const root = mountComp(CronTab)
+    await flush()
+    const runBtn = root.querySelector('[data-cron-run="cron-skip"]') as HTMLButtonElement
+    runBtn.click()
+    await flush()
+    expect(root.querySelector('[data-testid="cron-note"]')?.textContent).toContain('Skipped')
+  })
+
+  it('TreeActions shows pending_delivery warning instead of branch success', async () => {
+    api.landWorktree.mockResolvedValue({
+      status: 'landed', files: [], more: 0, conflicts: [], resolving: false,
+      detail: 'push rejected by remote', branch: 'feat/test', commit: 'abc12345', pending_delivery: true,
+    })
+    const gitTree = {
+      id: 'wt-pending', path: '/tmp/wt', workdir: '/tmp/wt', kind: 'worktree', state: 'held',
+      rounds: 0, checks: 0, conflicts: [], reason: 'ask', project_dir: '/repo', commission_id: 'c1',
+    }
+    const root = mountComp(TreeActions, { tree: gitTree, title: 'Fix bug' })
+    await flush()
+    const landBtn = root.querySelector('[data-testid="tree-land"]') as HTMLButtonElement
+    landBtn.click()
+    await flush()
+    const note = root.querySelector('[data-testid="tree-note"]')?.textContent ?? ''
+    expect(note).toContain('push rejected by remote')
+    expect(note).toContain('pending')
   })
 })

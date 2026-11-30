@@ -1216,6 +1216,7 @@ export interface SpaceTidyResult {
   ran: boolean
   reason?: string
   layers: string[]
+  failed_layers?: string[]
   failed?: string[]
   status?: SpaceStatus
 }
@@ -1308,6 +1309,6 @@ export const updateCronJob = (jobId: string, payload: CronJobUpdate) =>
 export const deleteCronJob = (jobId: string) =>
   send<{ success: boolean }>('delete', `/console/cron/jobs/${encodeURIComponent(jobId)}`)
 export const runCronJobNow = (jobId: string) =>
-  send<{ success: boolean; fired?: boolean; commission_id?: string | null; job?: CronJob }>(
+  send<{ success: boolean; status?: 'dispatched' | 'skipped' | (string & {}); commission_id?: string | null; job?: CronJob }>(
     'post', `/console/cron/jobs/${encodeURIComponent(jobId)}/run`,
   )

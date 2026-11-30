@@ -9,7 +9,7 @@
         <el-button size="small" :loading="loading" data-testid="cron-refresh" @click="load">
           {{ t('power.cron.refresh') }}
         </el-button>
-        <el-button size="small" type="primary" data-testid="cron-add" @click="openCreate">
+        <el-button size="small" type="primary" :disabled="busy !== ''" data-testid="cron-add" @click="openCreate">
           {{ t('power.cron.add') }}
         </el-button>
       </div>
@@ -157,7 +157,7 @@
       </el-form>
       <el-alert v-if="formError" :title="formError" type="error" :closable="false" show-icon data-testid="cron-form-error" />
       <template #footer>
-        <el-button @click="editing = false">{{ t('common.cancel') }}</el-button>
+        <el-button :disabled="busy === 'save'" @click="editing = false">{{ t('common.cancel') }}</el-button>
         <el-button type="primary" :loading="busy === 'save'" data-testid="cron-form-save" @click="save">
           {{ t('power.cron.save') }}
         </el-button>
@@ -256,7 +256,10 @@ async function load() {
   }
 }
 
+let formGeneration = 0
+
 function openCreate() {
+  formGeneration += 1
   Object.assign(form, {
     id: '',
     name: '',
@@ -273,6 +276,7 @@ function openCreate() {
 }
 
 function openEdit(job: CronJob) {
+  formGeneration += 1
   Object.assign(form, {
     id: job.id,
     name: job.name,
@@ -293,6 +297,7 @@ async function save() {
     formError.value = t('power.cron.required')
     return
   }
+  const gen = formGeneration
   busy.value = 'save'
   formError.value = ''
   try {
@@ -318,11 +323,11 @@ async function save() {
         no_expiry: form.no_expiry,
       })
     }
-    editing.value = false
+    if (formGeneration === gen) editing.value = false
     note.value = t('power.cron.saved')
     await load()
   } catch (failure) {
-    formError.value = describeConsoleError(failure, t, te)
+    if (formGeneration === gen) formError.value = describeConsoleError(failure, t, te)
   } finally {
     busy.value = ''
   }
@@ -345,8 +350,10 @@ async function runNow(job: CronJob) {
   busy.value = `run:${job.id}`
   note.value = ''
   try {
-    await runCronJobNow(job.id)
-    note.value = t('power.cron.triggered', { name: job.name })
+    const res = await runCronJobNow(job.id)
+    note.value = res?.status === 'skipped'
+      ? t('power.cron.skipped', { name: job.name })
+      : t('power.cron.triggered', { name: job.name })
     await load()
   } catch (failure) {
     error.value = describeConsoleError(failure, t, te)

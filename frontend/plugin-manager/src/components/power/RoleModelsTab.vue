@@ -1,5 +1,5 @@
 <template>
-  <div v-loading="loading && !view" class="roles-tab">
+  <div v-loading="loading" class="roles-tab">
     <el-alert v-if="error" :title="error" type="error" :closable="false" show-icon class="block" data-testid="roles-error" />
     <section v-if="view" class="panel">
       <div class="head">
@@ -43,7 +43,7 @@
               <select
                 class="choice"
                 :value="row.setting ?? ''"
-                :disabled="saving !== ''"
+                :disabled="saving !== '' || loading || loadedProject !== selectedProject"
                 :aria-label="presetName(row, t, te)"
                 :data-setting="row.preset"
                 @change="change(row, ($event.target as HTMLSelectElement).value)"
@@ -93,9 +93,11 @@ const { t, te } = useI18n()
 const view = ref<RoleModelsView | null>(null)
 const projects = ref<string[]>([])
 const selectedProject = ref('')
+const loadedProject = ref<string | null>(null)
 const loading = ref(true)
 const saving = ref('')
 const error = ref('')
+let loadSeq = 0
 
 const known = (slotId: string) => Boolean(view.value?.slots.some(slot => slot.slot_id === slotId))
 function slotName(slot: RoleModelSlot): string {
@@ -112,8 +114,8 @@ function reason(code: string): string {
 }
 
 async function loadProjects() {
-  if (typeof listProjects !== 'function') return
   try {
+    if (typeof listProjects !== 'function') return
     const res = await listProjects()
     projects.value = (res?.projects ?? []).filter(p => p.status !== 'archived').map(p => p.name)
   } catch {
@@ -122,29 +124,44 @@ async function loadProjects() {
 }
 
 async function load() {
+  const seq = ++loadSeq
+  const scope = selectedProject.value
   loading.value = true
   try {
-    view.value = selectedProject.value ? await getRoleModels(selectedProject.value) : await getRoleModels()
+    const next = scope ? await getRoleModels(scope) : await getRoleModels()
+    if (seq !== loadSeq || scope !== selectedProject.value) return
+    view.value = next
+    loadedProject.value = scope
     error.value = ''
   } catch (failure) {
+    if (seq !== loadSeq || scope !== selectedProject.value) return
+    loadedProject.value = null
     error.value = describeConsoleError(failure, t, te)
   } finally {
-    loading.value = false
+    if (seq === loadSeq) loading.value = false
   }
 }
 
 async function change(row: RoleModelPreset, value: string) {
+  const scope = selectedProject.value
+  if (loading.value || loadedProject.value !== scope) return
   saving.value = row.preset
   try {
-    view.value = selectedProject.value
-      ? await setRoleModel(row.preset, value || null, selectedProject.value)
+    const next = scope
+      ? await setRoleModel(row.preset, value || null, scope)
       : await setRoleModel(row.preset, value || null)
-    error.value = ''
+    if (scope === selectedProject.value) {
+      view.value = next
+      loadedProject.value = scope
+      error.value = ''
+    }
   } catch (failure) {
     const why = describeConsoleError(failure, t, te)
     // What is shown goes back to what is set; why it was not taken stays said.
-    await load()
-    error.value = why
+    if (scope === selectedProject.value) {
+      await load()
+      error.value = why
+    }
   } finally {
     saving.value = ''
   }

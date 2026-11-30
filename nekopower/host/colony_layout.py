@@ -60,7 +60,10 @@ def sanitize_positions(raw: Any) -> dict[str, dict[str, float]]:
             or not isinstance(y, (int, float))
         ):
             continue
-        fx, fy = float(x), float(y)
+        try:
+            fx, fy = float(x), float(y)
+        except (OverflowError, ValueError):
+            continue
         if not (math.isfinite(fx) and math.isfinite(fy)):
             continue
         cleaned[key.strip()] = {

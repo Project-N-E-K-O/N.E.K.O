@@ -1332,4 +1332,21 @@ describe('the cards of the chat window', () => {
     expect(restoredCalls).toBe(1);
     expect(calls.filter(call => call.url === '/api/agent/questions').length).toBe(1);
   });
+
+  it('clears stale open entry when historyRestore replaces a pending card with an answered one', async () => {
+    const w = window as unknown as Record<string, { getState?: () => unknown }>;
+    w.reactChatWindowHost.getState = () => ({ messages });
+    asks.receive(frame(permission));
+    expect(block().state).toBe('pending');
+    // History restoration replaces the same card with an answered terminal block while server no longer lists it.
+    messages = [{
+      id: 'nekopower-ask-c1-q1',
+      blocks: [{ type: 'nekopower_ask', taskId: 'c1', questionId: 'q1', title: 'build the site', question: permission, state: 'answered', answer: '只这一次' }],
+    }];
+    reply = () => ({ status: 200, body: { questions: [] } });
+    window.dispatchEvent(new CustomEvent('react-chat-window:messages-replaced', { detail: { historyRestore: true } }));
+    await flush();
+    expect(messages[0].blocks[0].state).toBe('answered');
+    expect(messages[0].blocks[0].answer).toBe('只这一次');
+  });
 });

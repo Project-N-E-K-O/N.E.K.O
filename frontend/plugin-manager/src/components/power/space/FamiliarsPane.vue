@@ -505,24 +505,35 @@ async function act(name: string, work: () => Promise<unknown>, done = '', words 
   return took
 }
 
+let sentenceVersion = 0
+watch(sentence, () => { sentenceVersion += 1 }, { flush: 'sync' })
+watch(() => props.selectedId, () => { sentenceVersion += 1 }, { flush: 'sync' })
+
 async function tell() {
   const commission = selected.value?.commission
   const text = sentence.value.trim()
   if (!commission || !text || busy.value) return
-  if (await act('tell', () => tellCommission(commission.id, text), t('power.space.familiars.sent'))) sentence.value = ''
+  const mine = sentenceVersion
+  if (await act('tell', () => tellCommission(commission.id, text), t('power.space.familiars.sent'))) {
+    if (sentenceVersion === mine) sentence.value = ''
+  }
 }
 
 async function redirect() {
   const commission = selected.value?.commission
   const text = sentence.value.trim()
   if (!commission || !text || busy.value) return
-  if (await act('redirect', () => redirectCommission(commission.id, text), t('power.space.familiars.redirected'))) sentence.value = ''
+  const mine = sentenceVersion
+  if (await act('redirect', () => redirectCommission(commission.id, text), t('power.space.familiars.redirected'))) {
+    if (sentenceVersion === mine) sentence.value = ''
+  }
 }
 
 async function askSide() {
   const commission = selected.value?.commission
   const text = sentence.value.trim()
   if (!commission || !text || busy.value) return
+  const mine = sentenceVersion
   let replyText = ''
   const ok = await act('ephemeral', async () => {
     const res = await askEphemeralCommission(commission.id, text)
@@ -530,7 +541,7 @@ async function askSide() {
   })
   if (ok && replyText) {
     sideAnswer.value = { commissionId: commission.id, text: replyText }
-    sentence.value = ''
+    if (sentenceVersion === mine) sentence.value = ''
   }
 }
 
@@ -680,7 +691,9 @@ async function saveCard() {
   if (!opened.id) return
   // Only the lines the user changed, told by what the editor was opened with: the board is read
   // anew every two seconds, and a line a review wrote meanwhile is not the user's to overwrite.
-  const newName = renameable.value && draft.name.trim() !== opened.name ? draft.name.trim() : ''
+  const trimmedName = draft.name.trim()
+  const nameChanged = renameable.value && trimmedName !== opened.name
+  const newName = nameChanged ? trimmedName : ''
   const lines: { title?: string; duty?: string; summary?: string } = {}
   if (draft.title !== opened.title) lines.title = draft.title
   if (draft.duty !== opened.duty) lines.duty = draft.duty
@@ -696,7 +709,7 @@ async function saveCard() {
   const mine = () => editorTurn === turn && editing.value
   // Not taken: the editor stays open with what was typed, and why is said.
   cardError.value = ''
-  if (renameable.value && draft.name !== opened.name && !newName) {
+  if (renameable.value && !trimmedName) {
     cardError.value = t('power.home.nameRequired')
     return
   }

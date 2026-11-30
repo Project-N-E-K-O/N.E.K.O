@@ -1501,7 +1501,7 @@ class MessagingMixin:
                 if "project" in payload:
                     raw_project = str(payload.get("project") or "").strip()
                     changes["project"] = raw_project if raw_project and raw_project != DEFAULT_PROJECT else None
-                for flag in ("enabled", "catch_up"):
+                for flag in ("enabled", "catch_up", "no_expiry"):
                     if flag in payload:
                         if not isinstance(payload[flag], bool):
                             raise RuntimeError(f"{flag} must be a boolean")
@@ -1512,16 +1512,37 @@ class MessagingMixin:
             else:
                 summary = f'delete "{existing.name}" ({target_job_id})'
 
-        detail = {"tool": "cron", "title": summary}
+        # Show every security-relevant field before approval (prompt, target project, schedule,
+        # delivery, flags) and canonically bind them to the pre-clearance ruling so overlapping
+        # or altered calls can never reuse an earlier approval.
+        spec_lines = [f"action: {op}"]
+        if op == "create":
+            spec_lines.extend([
+                f"name: {changes['name']}",
+                f"schedule: {changes['schedule']} (recurring={changes['recurring']})",
+                f"project: {changes['project'] or DEFAULT_PROJECT}",
+                f"delivery: {changes['delivery']}",
+                f"flags: enabled={changes['enabled']}, catch_up={changes['catch_up']}, no_expiry={changes['no_expiry']}",
+                f"prompt: {changes['prompt']}",
+            ])
+        elif op == "update":
+            spec_lines.append(f'job: {target_job_id} ("{existing.name}")')
+            for key in sorted(changes):
+                spec_lines.append(f"{key}: {changes[key]!r}")
+        else:
+            spec_lines.append(f'job: {target_job_id} ("{existing.name}")')
+
+        detail = {"tool": "cron", "title": summary, "command": "\n".join(spec_lines)}
+        ruling_key = (op, target_job_id, tuple(sorted(changes.items())))
         ruled = self._cron_rulings.pop(caller.id, None) if not ahead else None
-        if ruled is not None and ruled[0] == detail and asyncio.get_running_loop().time() <= ruled[2]:
+        if ruled is not None and ruled[0] == ruling_key and asyncio.get_running_loop().time() <= ruled[2]:
             decision = ruled[1]
         else:
             decision = await self._permissions.ask_each_time(caller.id, CRON_SCHEDULE, detail=detail)
             if ahead:
                 if caller.id in self._sessions:
                     until = asyncio.get_running_loop().time() + GATEWAY_CLEARED_CALL_SECONDS
-                    self._cron_rulings[caller.id] = (detail, decision, until)
+                    self._cron_rulings[caller.id] = (ruling_key, decision, until)
                 return {"message": ""}
         if not decision.allow:
             raise RuntimeError(decision.reason or DENIED_BY_USER)
@@ -1536,8 +1557,17 @@ class MessagingMixin:
             nxt = f", next run at {_clock_time(job.next_run_at)}" if job.next_run_at else ""
             return {"message": f'Created scheduled task "{job.name}" (id={job.id}, schedule={job.schedule!r}{nxt}).'}
         if op == "update":
+            update_kwargs = dict(changes)
+            if "no_expiry" in update_kwargs:
+                from config.nekopower_settings import CRON_DEFAULT_EXPIRES_SECONDS
+
+                no_expiry_val = bool(update_kwargs.pop("no_expiry"))
+                eff_recurring = bool(update_kwargs.get("recurring", existing.recurring))
+                update_kwargs["expires_at"] = (
+                    None if (no_expiry_val or not eff_recurring) else (time.time() + CRON_DEFAULT_EXPIRES_SECONDS)
+                )
             try:
-                updated = await self._cron.update_job(target_job_id, **changes)
+                updated = await self._cron.update_job(target_job_id, **update_kwargs)
             except (CronExpressionError, ValueError) as exc:
                 raise RuntimeError(f"failed to update scheduled task: {exc}") from None
             if updated is None:

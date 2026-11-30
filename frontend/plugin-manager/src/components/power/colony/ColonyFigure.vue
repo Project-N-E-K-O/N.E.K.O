@@ -21,12 +21,12 @@
       <path v-if="kind === 'scout' || kind === 'general'" d="M27 21 v5 M32 19.5 v6.5 M37 21 v5" :stroke="palette.stripe" stroke-width="2" stroke-linecap="round" />
       <!-- Eyes: sleepy arc vs alert circles -->
       <template v-if="sleepy">
-        <path d="M19 35 Q23 39 27 35" :stroke="palette.stroke" stroke-width="2.2" stroke-linecap="round" />
-        <path d="M37 35 Q41 39 45 35" :stroke="palette.stroke" stroke-width="2.2" stroke-linecap="round" />
+        <path d="M19 35 Q23 39 27 35" :stroke="palette.eye" stroke-width="2.2" stroke-linecap="round" />
+        <path d="M37 35 Q41 39 45 35" :stroke="palette.eye" stroke-width="2.2" stroke-linecap="round" />
       </template>
       <template v-else>
-        <circle cx="23" cy="35" r="3.4" :fill="palette.stroke" />
-        <circle cx="41" cy="35" r="3.4" :fill="palette.stroke" />
+        <circle cx="23" cy="35" r="3.4" :fill="palette.eye" />
+        <circle cx="41" cy="35" r="3.4" :fill="palette.eye" />
         <circle cx="21.8" cy="33.8" r="1.15" fill="#fff" />
         <circle cx="39.8" cy="33.8" r="1.15" fill="#fff" />
       </template>
@@ -61,6 +61,10 @@
         <circle cx="47.5" cy="48" r="6" fill="#e0f2fe" stroke="#0369a1" stroke-width="2" />
         <path d="M52 52.5 L57 57.5" stroke="#0369a1" stroke-width="2.6" stroke-linecap="round" />
       </g>
+      <!-- shadow: crescent moon collar charm for shadow/copy sessions -->
+      <g v-else-if="kind === 'shadow'">
+        <path d="M34 51 A4.5 4.5 0 1 0 34 59 A3.4 3.4 0 1 1 34 51 Z" fill="#fde047" stroke="#ca8a04" stroke-width="1.2" />
+      </g>
       <!-- general: brand blue bow tie -->
       <g v-else>
         <path d="M25 53 L32 56 L25 59 Z M39 53 L32 56 L39 59 Z" fill="#3b82f6" stroke="#1d4ed8" stroke-width="1.4" stroke-linejoin="round" />
@@ -74,7 +78,7 @@
 import { computed } from 'vue'
 import type { CatLook } from './activity'
 
-type KnownKind = 'boss' | 'general' | 'worker' | 'scout' | 'planner' | 'inspector'
+type KnownKind = 'boss' | 'general' | 'worker' | 'scout' | 'planner' | 'inspector' | 'shadow'
 
 interface Palette {
   coat: string
@@ -82,15 +86,17 @@ interface Palette {
   muzzle: string
   stripe: string
   stroke: string
+  eye: string
 }
 
 const PALETTES: Record<KnownKind, Palette> = {
-  boss: { coat: '#ffcf86', ear: '#f9a8a8', muzzle: '#fff7e6', stripe: '#d97706', stroke: '#5b3a1a' },
-  general: { coat: '#d7e3f4', ear: '#f4b6c2', muzzle: '#f8fafc', stripe: '#64748b', stroke: '#2c3e55' },
-  worker: { coat: '#fde68a', ear: '#f9a8a8', muzzle: '#fffbeb', stripe: '#ca8a04', stroke: '#573c11' },
-  scout: { coat: '#d1fae5', ear: '#fda4af', muzzle: '#f0fdf4', stripe: '#0f766e', stroke: '#134e4a' },
-  planner: { coat: '#e0e7ff', ear: '#f5b7c8', muzzle: '#f8fafc', stripe: '#4338ca', stroke: '#1e1b4b' },
-  inspector: { coat: '#e2e8f0', ear: '#f4b6c2', muzzle: '#ffffff', stripe: '#475569', stroke: '#1e293b' },
+  boss: { coat: '#ffcf86', ear: '#f9a8a8', muzzle: '#fff7e6', stripe: '#d97706', stroke: '#5b3a1a', eye: '#5b3a1a' },
+  general: { coat: '#d7e3f4', ear: '#f4b6c2', muzzle: '#f8fafc', stripe: '#64748b', stroke: '#2c3e55', eye: '#2c3e55' },
+  worker: { coat: '#fde68a', ear: '#f9a8a8', muzzle: '#fffbeb', stripe: '#ca8a04', stroke: '#573c11', eye: '#573c11' },
+  scout: { coat: '#d1fae5', ear: '#fda4af', muzzle: '#f0fdf4', stripe: '#0f766e', stroke: '#134e4a', eye: '#134e4a' },
+  planner: { coat: '#e0e7ff', ear: '#f5b7c8', muzzle: '#f8fafc', stripe: '#4338ca', stroke: '#1e1b4b', eye: '#1e1b4b' },
+  inspector: { coat: '#e2e8f0', ear: '#f4b6c2', muzzle: '#ffffff', stripe: '#475569', stroke: '#1e293b', eye: '#1e293b' },
+  shadow: { coat: '#2b3345', ear: '#64748b', muzzle: '#475569', stripe: '#0f172a', stroke: '#0f172a', eye: '#fde047' },
 }
 
 const SLEEPY = new Set<CatLook>(['asleep', 'resting', 'queued'])

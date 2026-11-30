@@ -174,9 +174,10 @@ function label(group: 'statuses' | 'confidences' | 'kinds', value: string): stri
 const statusType = (status: string) => (status === 'active' ? 'success' : status === 'pending' ? 'warning' : 'info')
 
 async function loadStatus() {
-  if (props.readonly || typeof getSpaceStatus !== 'function') return
+  if (props.readonly) return
   const mine = scopeTurn
   try {
+    if (typeof getSpaceStatus !== 'function') return
     const res = await getSpaceStatus(props.scope.project || null)
     if (mine === scopeTurn) spaceStatus.value = res?.status ?? null
   } catch {
@@ -303,9 +304,17 @@ async function runTidy() {
     const res = await tidySpace(proj)
     if (mine !== scopeTurn) return
     if (res.status) spaceStatus.value = res.status
-    statusNote.value = res.ran
-      ? t('power.space.notes.tidyDone')
-      : t('power.space.notes.tidySkipped', { reason: res.reason || '' })
+    const failedLayers = res.failed_layers ?? res.failed ?? []
+    const succeededLayers = res.layers ?? []
+    if (!res.ran) {
+      statusNote.value = t('power.space.notes.tidySkipped', { reason: res.reason || '' })
+    } else if (failedLayers.length && !succeededLayers.length) {
+      statusNote.value = t('power.space.notes.tidyFailed', { layers: failedLayers.join(', ') })
+    } else if (failedLayers.length) {
+      statusNote.value = t('power.space.notes.tidyPartial', { layers: failedLayers.join(', ') })
+    } else {
+      statusNote.value = t('power.space.notes.tidyDone')
+    }
     await load()
   } catch (failure) {
     if (mine === scopeTurn) error.value = describeConsoleError(failure, t, te)

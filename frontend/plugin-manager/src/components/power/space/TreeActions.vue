@@ -28,10 +28,7 @@
         v-if="tree.state !== 'kept'" size="small" text :loading="busy === 'keep'" :disabled="busy !== ''" data-testid="tree-keep" @click="keep"
       >{{ t('power.trees.keep') }}</el-button>
     </div>
-    <p v-if="note" class="muted" role="status" data-testid="tree-note">
-      {{ note }}
-      <a v-if="prUrl" :href="prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-pr-link">{{ prUrl }}</a>
-    </p>
+    <p v-if="note" class="muted" role="status" data-testid="tree-note">{{ note }}<a v-if="prUrl" :href="prUrl" target="_blank" rel="noopener noreferrer" class="pr-link" data-testid="tree-pr-link">{{ prUrl }}</a></p>
     <p v-if="error" class="error" role="alert" data-testid="tree-error">{{ error }}</p>
 
     <el-dialog v-model="delivering" :title="t(deliverMode === 'pr' ? 'power.trees.deliverPrTitle' : 'power.trees.deliverBranchTitle')" width="480px" append-to-body>
@@ -134,7 +131,9 @@ function landed(result: Landing, state: string): string {
   if (result.pr_url && /^https?:\/\//i.test(result.pr_url)) prUrl.value = result.pr_url
   if (result.status === 'landed' || result.status === 'unchanged') {
     const told: string[] = []
-    if (result.pr_url) {
+    if (result.pending_delivery) {
+      told.push(t('power.trees.pendingDelivery', { branch: result.branch || '', detail: result.detail || '—' }))
+    } else if (result.pr_url) {
       told.push(t('power.trees.landedPr', { branch: result.branch || '' }))
     } else if (result.branch) {
       told.push(t('power.trees.landedBranch', { branch: result.branch, commit: (result.commit || '').slice(0, 8) }))
@@ -201,6 +200,7 @@ function openDeliver(mode: 'branch' | 'pr') {
   delivering.value = true
 }
 async function submitDeliver() {
+  deliverError.value = ''
   if (deliverMode.value === 'pr' && !deliverForm.prTitle.trim()) {
     deliverError.value = t('power.trees.prTitleRequired')
     return
@@ -219,8 +219,23 @@ async function submitDeliver() {
       branch: deliverForm.branch.trim(),
       message: deliverForm.message.trim(),
     }
-  await act('deliver', async tree => landed(await landWorktree(tree.id, payload), tree.state))
-  if (!error.value) delivering.value = false
+  let outcome: Landing | null = null
+  let summary = ''
+  await act('deliver', async tree => {
+    outcome = await landWorktree(tree.id, payload)
+    summary = landed(outcome, tree.state)
+    return summary
+  })
+  if (error.value) {
+    deliverError.value = error.value
+    return
+  }
+  const res = outcome as Landing | null
+  if (!res || res.status === 'failed' || res.status === 'conflict' || res.pending_delivery) {
+    deliverError.value = summary
+    return
+  }
+  delivering.value = false
 }
 async function discard() {
   await act('discard', async tree => {

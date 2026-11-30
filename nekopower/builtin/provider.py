@@ -489,7 +489,7 @@ class BuiltinToolProvider:
         Never kills a browser in attach mode (user's own Chrome/Edge); for attach mode,
         drops only the CDP debugging connection.
         """
-        if self._browser is None or not self._browser.holds_a_browser():
+        if self._browser is None:
             return {"closed": False, "detached": False, "was_open": False, "status": self.browser_status()}
         before = self.browser_status()
         was_open = bool(before.get("open") or before.get("connected"))

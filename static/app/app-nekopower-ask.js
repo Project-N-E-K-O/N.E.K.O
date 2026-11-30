@@ -771,8 +771,18 @@
             if (!message || !Array.isArray(message.blocks) || !message.blocks.length) return;
             var block = message.blocks[0];
             if (!block || block.type !== 'nekopower_ask') return;
+            var taskId = String(block.taskId || '');
             var questionId = text(block.questionId);
-            if ((block.state === 'answered' || block.state === 'closed') && questionId) setOver(questionId);
+            if (block.state === 'answered' || block.state === 'closed') {
+                if (questionId) setOver(questionId);
+                if (taskId) {
+                    var tracked = open.get(taskId);
+                    if (tracked && (!questionId || tracked.questionId === questionId)) {
+                        open.delete(taskId);
+                    }
+                    if (questionId) flying.delete(taskId + ':' + questionId);
+                }
+            }
         });
         for (var i = list.length - 1; i >= 0; i -= 1) {
             var message = list[i];

@@ -29,7 +29,7 @@
           {{ copiedPlan ? t('power.ask.copied') : t('power.ask.copy') }}
         </button>
       </summary>
-      <pre class="whole plan-body" data-testid="ask-plan-text" tabindex="0">{{ planText }}</pre>
+      <pre ref="planTextEl" class="whole plan-body" data-testid="ask-plan-text" tabindex="0">{{ planText }}</pre>
     </details>
 
     <!-- What it wants to be allowed to do, whole: a long command is never shown cut here. -->
@@ -121,6 +121,7 @@ const held = computed(() => props.busy !== '' || settling.value)
 const copied = ref(false)
 const copiedPlan = ref(false)
 const wholeText = ref<HTMLElement | null>(null)
+const planTextEl = ref<HTMLElement | null>(null)
 
 const lines = computed(() => askLines(props.ask, t, te))
 const whole = computed(() => askWhole(props.ask))
@@ -170,6 +171,15 @@ function send() {
   if (shape.value === 'questions' && somePicked.value) emit('answer', { selected: picked.value, text: reply.value })
   else emit('answer', { text: reply.value })
 }
+function selectAllText(box: HTMLElement | null) {
+  const marked = window.getSelection()
+  if (!box || !marked) return
+  const all = document.createRange()
+  all.selectNodeContents(box)
+  marked.removeAllRanges()
+  marked.addRange(all)
+  box.focus()
+}
 async function copy() {
   if (!whole.value) return
   try {
@@ -179,14 +189,7 @@ async function copy() {
     // No clipboard here (a page that is not served safely has none): all of the text is marked
     // instead, so that the keys copy it and it shows that nothing was copied yet.
     copied.value = false
-    const box = wholeText.value
-    const marked = window.getSelection()
-    if (!box || !marked) return
-    const all = document.createRange()
-    all.selectNodeContents(box)
-    marked.removeAllRanges()
-    marked.addRange(all)
-    box.focus()
+    selectAllText(wholeText.value)
   }
 }
 async function copyPlan() {
@@ -196,6 +199,7 @@ async function copyPlan() {
     copiedPlan.value = true
   } catch {
     copiedPlan.value = false
+    selectAllText(planTextEl.value)
   }
 }
 // Another question: what was typed for the last one is not its answer.

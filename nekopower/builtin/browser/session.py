@@ -540,6 +540,7 @@ class BrowserSession:
         self._fallback_closer = fallback_closer
         self._fallback_killer = fallback_killer
         self._using_fallback = False
+        self._fallback_unclosed = False
         self._headless_only = bool(headless_only)
         self._tool_prefix = tool_prefix if tool_prefix is not None else ("headless_" if self._headless_only else "browser_")
         # Returns the ports this application's own services listen on. The
@@ -689,6 +690,7 @@ class BrowserSession:
                     f"There is no usable browser: {exc}. Install one (Chrome or Edge, for instance) and try again."
                 ) from exc
             self._using_fallback = True
+            self._fallback_unclosed = True
             browser = launcher.RunningBrowser(install=None, endpoint=endpoint, owned=False, headless=False)
         else:
             self._using_fallback = False
@@ -1663,13 +1665,20 @@ class BrowserSession:
                 self._browser = None
         await self._drop_connection()
         self._window = None
-        was_fallback = self._using_fallback
+        needs_fallback_close = self._using_fallback or self._fallback_unclosed
         self._using_fallback = False
-        if was_fallback and self._fallback_closer is not None:
-            try:
-                await self._fallback_closer()
-            except Exception:  # noqa: BLE001 - best-effort close of shell fallback window
-                logger.warning("closing the fallback browser window failed", exc_info=True)
+        if needs_fallback_close:
+            self._fallback_unclosed = True
+            if self._fallback_closer is not None:
+                try:
+                    closed_ok = await self._fallback_closer()
+                except Exception:  # noqa: BLE001 - best-effort close of shell fallback window
+                    logger.warning("closing the fallback browser window failed", exc_info=True)
+                else:
+                    if closed_ok is not False:
+                        self._fallback_unclosed = False
+            else:
+                self._fallback_unclosed = False
         # After the connection is dropped: stopped in here, nothing of the
         # browser that was just closed is left behind.
         for leftover in list(self._unclosed):
@@ -1683,7 +1692,7 @@ class BrowserSession:
     @property
     def holds_a_browser(self) -> bool:
         """Whether a browser is driven, or one that could not be closed is still to be closed."""
-        return self._browser is not None or bool(self._unclosed)
+        return self._browser is not None or bool(self._unclosed) or self._fallback_unclosed
 
     async def release_handles(self, *, owner: str | None = None) -> None:
         """Let go of the handles on elements taken so far (``OBJECT_GROUP``).
@@ -1758,8 +1767,9 @@ class BrowserSession:
                 launcher.kill(browser)
             except Exception:  # noqa: BLE001 - nothing more can be done about it
                 logger.warning("killing the browser failed", exc_info=True)
-        if self._using_fallback and self._fallback_killer is not None:
+        if (self._using_fallback or self._fallback_unclosed) and self._fallback_killer is not None:
             self._using_fallback = False
+            self._fallback_unclosed = False
             try:
                 self._fallback_killer()
             except Exception:  # noqa: BLE001 - nothing more can be done about it
