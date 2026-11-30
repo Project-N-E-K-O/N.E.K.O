@@ -40,7 +40,7 @@ _CJK_REPORTING = r"(?:说|表示|提到|称|问)"
 _CJK_TIMEWORD = r"(?:明天|今天|昨天|后天|後天|今晚|现在|現在|以后|以後|将来|將來|未来|未來|刚才|剛才|那天|某天|下次|这次|這次)"
 _CJK_MODAL = r"(?:能不能|能否|可不可以|可以|能|会|會)"
 _CJK_PREFIX = (
-    rf"^(?:(?:请(?:帮我|帮忙|你|您)?)\s*)?"
+    rf"^(?:(?:(?:请|請)(?:帮我|幫我|帮忙|幫忙|你|您)?|帮我|幫我|帮忙|幫忙)\s*)?"
     rf"(?:(?:{_CJK_MODAL})\s*)?"
     rf"(?:(?:{_CJK_TIMEWORD})\s*[，,]?\s*)?"
     rf"(?:(?:让|讓)?(?:我们|我們|咱们|咱們)(?:来|來)?|(?:让|讓)我)?\s*"
@@ -143,6 +143,10 @@ _CJK_ROLEPLAY_ANY_RE = re.compile(
     rf"(?:假装|假裝|装作|裝作|装扮|裝扮)(?:是|成|为|為|做|当|當)"
     rf"|假扮(?:是|成|为|為)"
     rf")[^\s，。；;！？]{{1,40}}(?=$|[，。；;！？])"
+)
+_CJK_POLITE_ROLEPLAY_RE = re.compile(
+    r"^(?:请|請|帮我|幫我|帮忙|幫忙|能不能|能否|可不可以|可以|能|会|會)\s*"
+    r"(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
 )
 _CJK_FAKE_KEEP_RE = re.compile(
     rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
@@ -261,6 +265,10 @@ _ENGLISH_PREFIX = (
     r"(?:(?:(?:i|you|he|she|they|we)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)?|let\s+me)\s+)?"
 )
 _ENGLISH_ROLE_END = r"(?:\s+(?:named|called)\s+[A-Za-z][A-Za-z0-9_'-]*)?(?=$|[.,;:!?])"
+_ENGLISH_HYPOTHESIS_END = (
+    r"(?:\s+(?:named|called)\s+[A-Za-z][A-Za-z0-9_'-]*)?"
+    r"(?=$|[.,;:!?]|\s+(?:and|but|so|then|i|you|he|she|they|we)\b)"
+)
 _ENGLISH_RE = re.compile(
     _ENGLISH_PREFIX + r"(?:"
     r"i\s+suppose\b"
@@ -275,10 +283,10 @@ _ENGLISH_RE = re.compile(
     r"|if\s+(?:i|you|we)\b"
     r"|if\s+only\s+(?:i|you|we)\s+(?:were|was|am|are)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
-    rf"{_ENGLISH_ROLE_END}"
+    rf"{_ENGLISH_HYPOTHESIS_END}"
     r"|were\s+(?:i|you|he|she|they|we)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
-    rf"{_ENGLISH_ROLE_END}"
+    rf"{_ENGLISH_HYPOTHESIS_END}"
     r"|if\s+(?:everyone|everybody|all\s+of\s+us)\s+(?:is|are|was|were|becomes?|became)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     r"|cosplay(?:s|ing)?\s+as\s+(?:a|an|the)?\s*"
@@ -299,7 +307,7 @@ _ENGLISH_RE = re.compile(
     rf"{_ENGLISH_ROLE_END}"
     r"|(?:act|pretend)(?:s|ing)?\s+(?:as|like)\s+if\s+(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
-    rf"{_ENGLISH_ROLE_END}"
+    rf"{_ENGLISH_HYPOTHESIS_END}"
     r"|act(?:s|ing)?\s+(?:as|like)\s+(?:i|you|we|he|she|they)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     rf"{_ENGLISH_ROLE_END}"
@@ -403,6 +411,8 @@ def is_hypothetical_statement(text: str) -> bool:
     candidate = text.strip().lstrip(" \t\r\n，。；;：:,!?！？…—-“”\"'「」『』")
     if not candidate:
         return False
+    if _CJK_POLITE_ROLEPLAY_RE.match(candidate):
+        return True
     if _CJK_TITLE_PREFERENCE_RE.match(candidate):
         return False
     if _CJK_TITLE_QUOTE_CONTINUATION_RE.match(candidate):
