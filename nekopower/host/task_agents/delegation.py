@@ -254,7 +254,10 @@ class DelegationMixin:
           the user's to allow (``OPEN_SESSION``, asked first as shipped);
           no more than a project may have; where it changes files, with
           a place of its own to do so beside the others where one can be
-          made (``seat_of_new_member``), and else one at a time;
+          made (``seat_of_new_member``), and else one at a time. Not
+          opened where that would have it wait for the caller: one that
+          changes files, by a caller that changes files in the project's
+          directory, with no worktree to be had (``tree_possible``);
         * its work is the brief, written to it as a note
           (``_cb_session_send``): a commission of its own is filed for
           it, which it reports on as on any, and the note is framed as
@@ -303,6 +306,14 @@ class DelegationMixin:
 
         await room()
         seat = await self.seat_of_new_member(project) if template.changes_files else ""
+        if seat == "tree" and not leads and caller.seat == "" and (await self._template_of(caller)).changes_files:
+            # The caller changes files in the project's directory, and is about to wait for
+            # this one. With a worktree of its own the new member works beside it. Where none
+            # would be made it works in the project's directory as well, one at a time: it
+            # would start once the caller's commission is over, which waits for it to be done.
+            # (Handed a commission whole, such a member waits its turn and nobody waits for it.)
+            if not await self.tree_possible(project, await self._project_workdir(caller)):
+                raise RuntimeError(texts.STAFF_OPEN_NO_PLACE)
         detail = {"tool": "open", "title": f"{duty} <- {commission.title}", "preset": preset, "by": caller.name}
         decision = await self._may_open(commission.id, detail, ahead=ahead)
         if not decision.allow:

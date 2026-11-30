@@ -2002,6 +2002,14 @@ STAFF_OPEN_TOO_DEEP = (
     "this commission was itself started by a note from another session, and so was the one that "
     "wrote that: no further member is opened from here. Do it yourself, or report what you have"
 )
+# Why a member that changes files is not opened by one that changes files in the
+# project's directory itself, where no directory of its own can be made for it.
+STAFF_OPEN_NO_PLACE = (
+    "a member that changes files cannot work beside you in this project: no directory of its own can "
+    "be made for it, only one changes files in the project's directory at a time, and it would wait "
+    "for your commission to be over while you wait for it. Start a task agent for that part with "
+    "subagent (it works with you), open one that only reads, or hand the commission over with hand"
+)
 # What the one that opened it is told. Rendered with str.format (name, hours).
 STAFF_OPENED = (
     "Opened {name} and gave it its brief. It works in a session of its own, and you are woken once "

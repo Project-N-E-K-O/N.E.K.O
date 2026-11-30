@@ -419,7 +419,9 @@ async def test_a_member_opens_another_for_a_piece_of_work_of_its_own_and_is_woke
         _report("the header is fixed, with the two fonts the site uses"),
     ])
     scout = ScriptedLLM([_report("two fonts: Inter and Lora")])
-    host, _trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, {"PART-FONTS": scout, "header": member}))
+    host, trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, {"PART-FONTS": scout, "header": member}))
+    # No worktree can be made in this project. One that only reads waits for nobody, and is opened all the same.
+    trees.unusable = "not a git repository"
 
     receipt = await _dispatch(host, "fix the header of the shop site")
     done = await wait_status(host, receipt.commission_id, "done")
@@ -449,7 +451,7 @@ async def test_a_member_opens_another_for_a_piece_of_work_of_its_own_and_is_woke
     assert "two fonts: Inter and Lora" in json.dumps(member.requests[-1])
 
 
-@pytest.mark.parametrize("why", ["declined", "no brief", "too long", "no project", "full"])
+@pytest.mark.parametrize("why", ["declined", "no brief", "too long", "no project", "full", "no place beside the caller"])
 async def test_no_member_is_opened_where_it_may_not_be(hosts, tmp_path, monkeypatch, why):
     arguments = dict(OPEN)
     if why == "no brief":
@@ -458,12 +460,19 @@ async def test_no_member_is_opened_where_it_may_not_be(hosts, tmp_path, monkeypa
         arguments["brief"] = "word " * (settings.SESSION_MESSAGE_MAX_TOKENS + 50)
     if why == "full":
         monkeypatch.setattr(settings, "PROJECT_MEMBERS_MAX", 1)
+    if why == "no place beside the caller":
+        # One that changes files, opened by one that changes files in the project's directory.
+        arguments["preset"] = "worker"
     member = ScriptedLLM([[more("open", arguments), finish("tool_calls")], _report("the header is fixed")])
     if why == "no project":
         host = _host(hosts, tmp_path, lambda spec: member)
     else:
         lead = ScriptedLLM(_hand_over(description="fixes the header", brief="Fix it. PART-HEADER"))
-        host, _trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, member))
+        host, trees, _workdir = await _shop(hosts, tmp_path, _by_role(lead, member))
+        if why == "no place beside the caller":
+            # No worktree can be made here: it would work in the project's directory too, one at
+            # a time, and so start once the caller is done, which would be waiting for it.
+            trees.unusable = "not a git repository"
     if why == "declined":
         # Asked as for any new member, and the user says no. (The first member was allowed.)
         allowed: list[str] = []
@@ -490,6 +499,7 @@ async def test_no_member_is_opened_where_it_may_not_be(hosts, tmp_path, monkeypa
         "too long": "tokens long and",
         "no project": "this is for the lead or a member of a project",
         "full": "which is as many as it may have",
+        "no place beside the caller": "it would wait for your commission to be over while you wait for it",
     }[why]
     assert expected in refused
     if why != "no project":
