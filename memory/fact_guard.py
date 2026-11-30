@@ -294,6 +294,19 @@ _ENGLISH_RE = re.compile(
 # "Pretend that he is a cat is fun." is the subject of a complete assertion.
 # The precise shape keeps the bare "Pretend that he is a cat." rejected: the
 # regex has to consume the subordinate subject, copula and role noun first.
+# "Roleplay as a cat is fun." is a complete activity assertion; the bare
+# "Roleplay as a cat." stays rejected.
+_ENGLISH_ROLEPLAY_ASSERTION_KEEP_RE = re.compile(
+    _ENGLISH_PREFIX
+    + rf"(?:role[\s-]*play(?:ing)?|cosplay(?:ing)?)\s+as\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
+    rf"(?:\s+(?:named|called)\s+[A-Za-z][A-Za-z0-9_'-]*)?"
+    rf"(?:\s*,\s*not\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}\s*,)?"
+    rf"\s+(?:is|was|are|were|makes|made|seems|seemed|feels|felt|looks|looked|"
+    rf"sounds|sounded|appears|appeared|becomes|became|gets|got|remains|"
+    rf"remained|stays|stayed|turns|turned|helps|helped|means|meant)"
+    rf"\s+[^.,;:!?]{{1,48}}(?=$|[.,;:!])",
+    re.IGNORECASE,
+)
 _ENGLISH_PRETEND_THAT_ASSERTION_KEEP_RE = re.compile(
     _ENGLISH_PREFIX + rf"pretend(?:s|ing)?\s+that\s+(?:i|you|he|she|they|we)\s+"
     rf"(?:is|am|are|was|were)\s+(?:a|an|the)?\s*{_ENGLISH_ROLE_NOUN}"
@@ -382,6 +395,8 @@ def is_hypothetical_statement(text: str) -> bool:
     if _CJK_ROLEPLAY_ACTIVITY_KEEP_RE.match(candidate):
         return False
     if _CJK_ROLEPLAY_HABIT_KEEP_RE.match(candidate):
+        return False
+    if _ENGLISH_ROLEPLAY_ASSERTION_KEEP_RE.match(candidate):
         return False
     if _ENGLISH_PRETEND_THAT_ASSERTION_KEEP_RE.match(candidate):
         return False
