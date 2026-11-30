@@ -231,7 +231,8 @@ def test_day2_round_targets_compact_tool_flow_after_day_swap():
     assert "cursorAction: 'click'" in avatar_tools_props_block
     assert "operation: 'show-avatar-tools-then-hide-after-narration'" in avatar_tools_props_block
     assert "textKey: 'tutorial.avatarFloating.day2.toolWheelRotation'" in tool_wheel_rotation_block
-    assert "voiceKey: 'avatar_floating_day2_tool_wheel_rotation'" in tool_wheel_rotation_block
+    assert "voiceKey:" not in tool_wheel_rotation_block
+    assert "输入框下方的圆形按钮都是独立的工具" in tool_wheel_rotation_block
     assert "persistent: 'chat-tool-toggle'" in tool_wheel_rotation_block
     assert "target: 'chat-galgame'" in tool_wheel_rotation_block
     assert "cursorAction: 'move'" in tool_wheel_rotation_block

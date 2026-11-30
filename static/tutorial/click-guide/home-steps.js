@@ -1,7 +1,7 @@
 (function (root) {
     'use strict';
     const api = root.NekoClickGuide;
-    const tools = ['screenshot', 'avatar', 'translate', 'jukebox', 'import', 'export', 'galgame'];
+    const tools = ['import', 'screenshot', 'translate', 'avatar', 'jukebox', 'export', 'galgame'];
     const find = selector => api.resolveTarget(selector);
     const t = key => root.t('clickGuide.' + key);
     let revealLock = () => {};
@@ -75,7 +75,6 @@
         const chatWasVisible = document.getElementById('react-chat-window-overlay')?.hidden === false;
         const historyOpen = find('.compact-history-visibility-handle')?.getAttribute('aria-expanded') === 'true';
         const fanOpen = find('.compact-input-tool-fan')?.dataset.compactInputToolFanOpen === 'true';
-        const wheelIndex = tools.findIndex(tool => document.querySelector(`.compact-input-tool-item-${tool}`)?.dataset.compactToolWheelSlot === '0');
         const native = root.nekoChatWindow;
         let nativeSnapshot;
         try {
@@ -104,7 +103,6 @@
             host.setAvatarToolMenuOpen(false, 'click-guide-end');
             host.deactivateAvatarTool();
             host.setCompactToolFanOpen(fanOpen, 'click-guide-end');
-            if (wheelIndex >= 0) host.setCompactToolWheelIndex(wheelIndex, 'click-guide-end');
             host.setCompactHistoryOpen(historyOpen, 'click-guide-end');
             host.setChatSurfaceMode(snapshot.chatSurfaceMode);
             host.setCompactChatState(snapshot.compactChatState);
@@ -183,8 +181,13 @@
                 nextLabel: t('skipTools')
             })
         ];
-        tools.forEach((tool, index) => {
-            items.push(optional(tool, `.compact-input-tool-item-${tool}`, {
+        tools.forEach(tool => {
+            items.push(optional(tool, () => {
+                const button = document.querySelector(`.compact-input-tool-fan[data-compact-input-tool-fan-open="true"] [data-compact-tool-id="${tool}"]`);
+                if (!button) return find(`.compact-input-tool-item-${tool}`);
+                root.TutorialTargetGeometryRegistry?.revealCompactToolRowButton?.(button);
+                return find(button);
+            }, {
                 when: noDraft,
                 body: () => t(tool + '.body') + ' ' + t('toolContinueHint'),
                 advanceOnClick: true,
@@ -195,11 +198,9 @@
                     host().setAvatarToolMenuOpen(false, 'click-guide');
                     host().deactivateAvatarTool();
                     if (find(history)?.getAttribute('aria-expanded') === 'true') {
-                        host().setCompactHistoryOpen(false, 'click-guide-wheel');
+                        host().setCompactHistoryOpen(false, 'click-guide-tools');
                     }
-                    // Opening a fan does not alter a draft; the React host keeps it intact.
                     host().setCompactToolFanOpen(true, 'click-guide');
-                    host().setCompactToolWheelIndex(index, 'click-guide');
                 }
             }));
         });

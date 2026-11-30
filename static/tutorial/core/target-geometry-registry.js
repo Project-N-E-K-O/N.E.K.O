@@ -63,6 +63,7 @@
             shape: 'rounded-rect',
             fallbackGroup: 'chat-tool-toggle',
             localSelectors: Object.freeze([
+                '#react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] [data-compact-tool-id="avatar"]',
                 '#react-chat-window-root .compact-input-tool-item-avatar > .composer-emoji-btn',
                 '#react-chat-window-root .compact-input-tool-item-avatar'
             ])
@@ -84,6 +85,7 @@
             shape: 'rounded-rect',
             fallbackGroup: 'chat-tool-toggle',
             localSelectors: Object.freeze([
+                '#react-chat-window-root .compact-input-tool-fan[data-compact-input-tool-fan-open="true"] [data-compact-tool-id="galgame"]',
                 '#react-chat-window-root .compact-input-tool-item-galgame',
                 '#react-chat-window-root .composer-galgame-btn',
                 '#react-chat-window-root .composer-galgame-option',
@@ -161,7 +163,21 @@
         };
     }
 
+    function revealCompactToolRowButton(button) {
+        const row = button && button.closest?.('.compact-input-tool-row-scroll');
+        if (!row || row.clientWidth <= 0) return button;
+        const bounds = button.getBoundingClientRect();
+        const rowLeft = row.getBoundingClientRect().left + row.clientLeft;
+        const rowRight = rowLeft + row.clientWidth;
+        const offset = bounds.left < rowLeft
+            ? bounds.left - rowLeft
+            : Math.max(0, bounds.right - rowRight);
+        if (offset) row.scrollLeft += offset;
+        return button;
+    }
+
     return {
-        createTutorialTargetGeometryRegistry
+        createTutorialTargetGeometryRegistry,
+        revealCompactToolRowButton
     };
 });

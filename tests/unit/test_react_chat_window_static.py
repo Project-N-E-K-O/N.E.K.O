@@ -1258,13 +1258,13 @@ def test_compact_tool_fan_tooltips_stay_noninteractive_and_anchored():
     assert "color:" in dark_tooltip_block
 
 
-def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle():
+def test_compact_tool_row_keeps_legacy_host_bridge_without_consuming_wheel_rotation():
     host_source = APP_REACT_CHAT_WINDOW_PATH.read_text(encoding="utf-8")
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
 
     assert "rotateCompactToolWheel: rotateCompactToolWheel" in host_source
-    assert "compactToolWheelRotateRequest = null" in app_source
-    assert "rotateCompactInputToolWheelSteps(request.direction, request.stepCount" in app_source
+    assert 'data-compact-tool-layout="row"' in app_source
+    assert "compactToolWheelRotateRequest" not in app_source
 
     # Check artifacts after source and skip when absent instead of failing:
     # static/react/neko-chat/ is gitignored Vite output, present only after local builds
@@ -1273,7 +1273,88 @@ def test_compact_tool_wheel_rotate_request_is_present_in_host_and_built_bundle()
     if not REACT_CHAT_IIFE_PATH.is_file():
         pytest.skip("react chat bundle not built (static/react/ is a gitignored vite output)")
     bundle_source = REACT_CHAT_IIFE_PATH.read_text(encoding="utf-8")
-    assert "compactToolWheelRotateRequest:" in bundle_source
+    assert "compact-input-tool-row-scroll" in bundle_source
+
+
+def test_compact_row_geometry_clips_tool_buttons_and_choices_to_their_scrollports():
+    node_path = shutil.which("node")
+    if not node_path:
+        pytest.skip("node is required for compact geometry testing")
+    script = r"""
+const assert = require('node:assert/strict');
+const fs = require('node:fs');
+const vm = require('node:vm');
+function element(left, top, width, height, attrs = {}) {
+    return {
+        clientLeft: 0, clientTop: 0, clientWidth: width, clientHeight: height,
+        getBoundingClientRect: () => ({ left, top, width, height }),
+        getAttribute: name => attrs[name] ?? null,
+        classList: { contains: () => false }
+    };
+}
+const shell = element(30, 10, 130, 45, { 'data-compact-below-stack-height': '147' });
+const rowScrollport = element(30, 64, 130, 38);
+const row = element(30, 64, 130, 38, {
+    'data-compact-geometry-item': 'toolFan',
+    'data-compact-tool-layout': 'row',
+    'data-compact-input-tool-fan-open': 'true'
+});
+const leftButton = element(9, 64, 38, 38, { 'data-compact-tool-id': 'import' });
+const rightButton = element(143, 64, 38, 38, { 'data-compact-tool-id': 'galgame' });
+const clippedButton = element(200, 64, 38, 38, { 'data-compact-tool-id': 'export' });
+const quickbarButton = element(12, 2, 38, 38);
+row.querySelector = () => rowScrollport;
+row.querySelectorAll = () => [leftButton, rightButton, clippedButton, quickbarButton];
+const choices = element(30, 110, 130, 44, {
+    'data-compact-geometry-item': 'choice',
+    'data-compact-geometry-hit-scope': 'children',
+    'data-choice-layer-open': 'true',
+    'data-compact-tool-layout': 'row'
+});
+const partiallyVisibleChoice = element(32, 134, 126, 38, { 'data-compact-hit-region-id': 'choice:a' });
+const hiddenChoice = element(32, 176, 126, 38, { 'data-compact-hit-region-id': 'choice:b' });
+choices.querySelectorAll = selector => selector === '.mini-game-invite' ? [] : [partiallyVisibleChoice, hiddenChoice];
+const root = { contains: () => true, querySelector: () => shell };
+const parts = {
+    isHomeCompactMinimizeBallRoute: () => true,
+    isCompactHomeMinimizeBallEnabled: () => true,
+    getElectronCompactLayoutOverride: () => null,
+    getCurrentChatSurfaceMode: () => 'compact',
+    getCurrentCompactChatState: () => 'input',
+    isElectronCompactExternalBallEnabled: () => false,
+    $: () => root
+};
+const window = {
+    __appReactChatWindowParts: parts,
+    getComputedStyle: () => ({ opacity: '1', pointerEvents: 'auto' }),
+    dispatchEvent: () => {}
+};
+vm.runInNewContext(fs.readFileSync('static/app/app-react-chat-window/geometry-and-messages.js', 'utf8'), {
+    window, document: { querySelectorAll: () => [row, choices] }, CustomEvent: class {}
+});
+parts.syncCompactInteractionGeometry();
+const geometry = window.__nekoCompactInteractionGeometry;
+const geometryById = new Map(geometry.surfaceItems.map(item => [item.id, item]));
+assert.equal(geometry.compactToolLayout, 'row');
+assert.equal(geometry.compactBelowStackHeight, 147);
+assert.equal(geometryById.get('toolFan:item:import').hitRect.left, 30);
+assert.equal(geometryById.get('toolFan:item:galgame').hitRect.right, 160);
+assert.equal(geometryById.has('toolFan:item:export'), false);
+assert.equal(geometryById.has('toolFan:native'), false);
+assert.equal(geometryById.get('toolFan:avatarToolChoice:3').hitRect.left, 12);
+assert.equal(geometryById.get('choice:a').hitRect.bottom, 154);
+assert.equal(geometryById.get('choice:native').nativeRect.bottom, 154);
+assert.equal(geometryById.has('choice:b'), false);
+"""
+    result = run_node_script(
+        node_path,
+        script,
+        cwd=Path(__file__).resolve().parents[2],
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert result.returncode == 0, result.stderr
 
 
 def test_compact_history_open_request_drives_export_panel():
@@ -1335,46 +1416,32 @@ def test_compact_choice_hit_contract_uses_real_options_only():
     assert geometry_block.index("if (item === 'choice')") < geometry_block.index("var ownRect = normalizeCompactDomRect")
 
 
-def test_desktop_compact_choice_placement_uses_surface_anchor_without_frame_polling():
+def test_compact_tool_row_wrappers_remain_transparent_in_the_window_host():
+    host_styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
+    selector = (
+        '.compact-input-tool-fan[data-compact-tool-layout="row"] '
+        ':is(.compact-input-tool-row-scroll, .compact-input-tool-row-list) {'
+    )
+    assert "pointer-events: none;" in host_styles.split(selector, 1)[1].split("}", 1)[0]
+
+
+def test_compact_below_stack_uses_event_driven_web_and_desktop_anchors():
     app_source = REACT_CHAT_APP_PATH.read_text(encoding="utf-8")
     styles = REACT_CHAT_STYLES_PATH.read_text(encoding="utf-8")
-    host_styles = STATIC_INDEX_CSS_PATH.read_text(encoding="utf-8")
 
-    placement_effect = app_source.split("if (!compactChoiceLayerOpen) return;", 1)[1].split(
+    placement_effect = app_source.split("const gap = 10;", 1)[1].split(
         "const requestCompactChatState = useCallback",
         1,
     )[0]
-
-    assert "const shellNode = compactInputShellRef.current;" in placement_effect
-    assert "const nextShellNode = compactInputShellRef.current;" in placement_effect
-    assert "appShellRef.current" not in placement_effect
+    assert "workAreaY - windowY" in placement_effect
+    assert "shellNode.dataset.compactBelowStackHeight = String(reserve);" in placement_effect
+    assert "compactInputToolFanRef.current" in placement_effect
+    assert "visualViewport?.addEventListener('resize', schedulePlacementUpdate);" in placement_effect
     assert "window.addEventListener('neko:desktop-compact-layout-change', handleDesktopCompactLayoutChange);" in placement_effect
-    assert "schedulePlacementUpdateWithDesktopLayout(layout);" in placement_effect
-    assert "requestAnimationFrame(trackPlacement)" not in placement_effect
-    assert "const trackPlacement = () =>" not in placement_effect
-
-    above_choice = styles.split(
-        'body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="above"]',
-        1,
-    )[1].split(
-        'body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"][data-compact-choice-placement="below"]',
-        1,
-    )[0]
-    assert "--compact-visit-layer-reserved-block-size" in above_choice
-    choice_base = styles.split(
-        'body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"]',
-        1,
-    )[1].split(
-        'body > .compact-chat-choice-anchor[data-chat-surface-mode="compact"]::-webkit-scrollbar',
-        1,
-    )[0]
-    assert "--compact-choice-available-block-size" in choice_base
-    desktop_selector = 'body.electron-chat-window.subtitle-web-host > .compact-chat-choice-anchor[data-chat-surface-mode="compact"] {'
-    assert "var(--compact-choice-available-block-size, 240px)" in css_block(
-        styles,
-        desktop_selector,
-        "/* 串门工具条使用独立 Portal",
-    )
+    assert "if (frameId !== null) return;" in placement_effect
+    assert "new ResizeObserver(schedulePlacementUpdate)" in placement_effect
+    assert "--compact-choice-stack-top" in styles
+    assert "--compact-choice-available-block-size" in styles
     visit_anchor = css_block(
         styles,
         'body > .compact-chat-visit-anchor[data-chat-surface-mode="compact"] {',
@@ -1383,13 +1450,6 @@ def test_desktop_compact_choice_placement_uses_surface_anchor_without_frame_poll
     assert "top: max(" in visit_anchor
     assert "--compact-visit-layer-reserved-block-size" in visit_anchor
     assert "bottom: auto;" in visit_anchor
-    assert "var(--compact-choice-available-block-size, 240px)" in css_block(
-        host_styles,
-        desktop_selector,
-        'body.subtitle-web-host #react-chat-window-shell[data-chat-surface-mode="compact"]',
-    )
-    assert "const requiredAbove = layerHeight + gap + visitReserve;" in placement_effect
-    assert "availableAbove - gap - visitReserve" in placement_effect
 
 
 def test_compact_visit_geometry_separates_visual_container_from_button_hits():

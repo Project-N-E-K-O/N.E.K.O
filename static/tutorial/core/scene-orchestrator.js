@@ -907,9 +907,6 @@
                 await director.ensureAvatarFloatingGuideSurfaceReady(round);
             }
             director.setGuideChatInputLocked(true, 'avatar-floating-guide-day' + roundNumber);
-            if (roundNumber === 2) {
-                director.setCompactToolWheelIndexForGuide(0, 'avatar-floating-guide-day2-entry-reset');
-            }
             if (isDay1Round) {
                 director.overlay.clearPersistentSpotlight();
                 director.overlay.clearActionSpotlight();
