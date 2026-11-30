@@ -868,7 +868,7 @@
         mod.saveScreenshotToDisk(result.dataUrl).then(function (save) {
             if (!save || save.status === 'unavailable') return;
             var suffix = save.status === 'saved'
-                ? (window.t ? window.t('app.screenshotSavedShort') : 'Saved locally (deleted in 7 days)')
+                ? (window.t ? window.t('app.screenshotSavedShort') : 'Saved locally (cleaned while the app runs)')
                 : (window.t ? window.t('app.screenshotSaveFailedShort') : 'Local save failed');
             if (typeof window.showStatusToast === 'function') {
                 window.showStatusToast(message + ' \u00B7 ' + suffix, 4000);
