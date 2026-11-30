@@ -176,6 +176,17 @@ class PluginModels:
         ``CapabilityUnavailableError``. No IPC requests are necessary.
         """
         loop = asyncio.get_running_loop()
+        client = self._current_client(loop)
+        await _prime_platform(client)
+        # Priming suspends on the first call in a process: the context may have
+        # been closed (raises here) or this loop's client released meanwhile.
+        current = self._current_client(loop)
+        if current is not client:
+            await _prime_platform(current)  # already detected: no suspension
+        return current
+
+    def _current_client(self, loop: asyncio.AbstractEventLoop) -> AsyncOpenAI:
+        """This loop's client, created if needed; raises when unavailable."""
         with self._lock:
             base_url = getattr(self._host_ctx, "_model_gateway_base_url", "")
             token = getattr(self._host_ctx, "_model_gateway_token", "")
@@ -215,8 +226,7 @@ class PluginModels:
                     ),
                 )
                 self._clients[loop] = client
-        await _prime_platform(client)
-        return client
+            return client
 
     async def aclose(self) -> None:
         """Release this loop's client without disabling later lifecycle loops."""

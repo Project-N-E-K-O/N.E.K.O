@@ -1258,11 +1258,15 @@ def test_real_hook_does_not_count_the_model_client_s_platform_detection(tmp_path
     result = _run_driver(tmp_path, mode)
     assert result["errors"] == 0
     # Every record is one of the plugin's own uses below; nothing from the
-    # model call (checked on the full set, so no batch can slip past).
-    program = Path(sys.executable).name
+    # model call (checked on the full set, so no batch can slip past). The
+    # plugin's subprocess.run is made from its own frame (no flags); on
+    # Windows it also raises _winapi.CreateProcess, whose command line may be
+    # recorded as "<shell>". The SDK's detection would run on a pool thread
+    # the plugin's request started (flagged plugin_thread).
     stray = [r for r in result["records"]
              if not ("/outside/" in r["target"] and r["target"].rsplit("/", 1)[-1] in ("*.txt", "*.tothread"))
-             and not (r["permission"] == PROCESS_SPAWN and r["target"] == program)]
+             and not (r["permission"] == PROCESS_SPAWN and r["flags"] == []
+                      and r["event"] in ("subprocess.Popen", "_winapi.CreateProcess"))]
     assert stray == []
     assert result["reply"] == "ok"
     if mode == "models":

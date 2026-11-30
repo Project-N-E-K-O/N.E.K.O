@@ -401,3 +401,37 @@ def test_platform_priming_never_fails_get_client(undetected, monkeypatch) -> Non
     client = asyncio.run(get())
     assert client._platform is None
     assert undetected._detected_platform is undetected._UNDETECTED  # retried later
+
+
+def test_get_client_rechecks_after_priming_suspends(undetected, monkeypatch) -> None:
+    # The first priming in a process suspends; another task may release the
+    # loop's client or close the capability meanwhile.
+    async def detect_while(action):
+        async def slow(fn, /, *args, **kwargs):
+            await action()
+            return "Linux"
+
+        monkeypatch.setattr(undetected.asyncio, "to_thread", slow)
+        monkeypatch.setattr(undetected, "_detected_platform", undetected._UNDETECTED)
+
+    async def released() -> None:
+        models = _models()
+        await detect_while(models.aclose)
+        client = await models.get_client()
+        assert not client.is_closed() and client._platform == "Linux"
+        assert client is await models.get_client()
+        await models.aclose()
+
+    async def closed() -> None:
+        models = _models()
+
+        async def close() -> None:
+            models.close()
+
+        await detect_while(close)
+        with pytest.raises(CapabilityUnavailableError):
+            await models.get_client()
+        await models.aclose()
+
+    asyncio.run(released())
+    asyncio.run(closed())
