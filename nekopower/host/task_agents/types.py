@@ -367,9 +367,6 @@ class _Session:
     # Model requests already counted against the quota before they were
     # sent; that many usage reports are not counted again.
     prepaid_requests: int = 0
-    # Last message text + timestamp sent by a child task agent directly to lead
-    # via ``send_message``, used to avoid duplicating the full body on completion.
-    last_message_to_lead: tuple[str, float] | None = None
     # Set when the session is closed before its work was given: what was
     # passed on for that work is kept when the session is released.
     keep_notes: bool = False

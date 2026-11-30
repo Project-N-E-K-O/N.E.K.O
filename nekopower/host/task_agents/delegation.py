@@ -1660,10 +1660,6 @@ class DelegationMixin:
         message = str(payload.get("message") or "")
         if not await self.tell(target.id, message):
             raise RuntimeError(f"agent {payload.get('agent')!r} is not running ({target.status})")
-        if agent_name == LEAD_NAME:
-            caller = self._sessions.get(caller_id)
-            if caller is not None:
-                caller.last_message_to_lead = (message.strip(), asyncio.get_running_loop().time())
         return None
 
     async def _cb_subagent_interrupt(self, session_id: str, payload: dict[str, Any]) -> dict[str, Any] | None:

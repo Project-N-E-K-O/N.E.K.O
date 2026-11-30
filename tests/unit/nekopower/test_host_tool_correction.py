@@ -319,7 +319,9 @@ async def test_a_commission_taken_as_new_work_names_the_sessions_that_may_bear_o
     note = await said("summon_stray", best)
     intro, marker, body, closing = note.splitlines()
     assert intro.startswith("A note from the host, not from the user: this commission was taken as new work.")
-    assert "more_tools, tool read_session" in intro and marker.startswith("========")
+    # How it is read is said as it is called: the argument is the session, by its id.
+    assert 'more_tools with tool read_session and arguments {"session": its id}' in intro
+    assert marker.startswith("========")
     first_title = (await host.ledger.get(first.commission_id)).title
     # One line, for the one session that is neither this one nor gone, between the two marker lines.
     assert body.strip() == words.RELATED_SESSION_LINE.format(name=earlier.name, id=earlier.id, title=first_title)
@@ -562,10 +564,10 @@ def test_a_group_is_read_whole_within_what_was_measured_and_the_hosts_notes_are_
     most = {"sessions": 1110, "agents": 335, "goal": 445, "staff": 1360}
     assert {name: read(name) for name in ON_DEMAND_GROUPS if read(name) > most[name]} == {}
     # What the host says with a commission, each once. Measured: a report refused 76; the
-    # sessions that may bear on it 87 and at most two lines of 120 together; what a member
+    # sessions that may bear on it 94 and at most two lines of 120 together; what a member
     # that changes no files is told 80; what opens a commission that was handed over 111.
     assert count_tokens(texts.AGENTS_STILL_AT_WORK.format(count=2, names="agent-1, agent-2")) <= 80
-    assert count_tokens(words.RELATED_SESSIONS_NOTICE.format(nonce="0" * 16)) <= 90
+    assert count_tokens(words.RELATED_SESSIONS_NOTICE.format(nonce="0" * 16)) <= 98
     assert count_tokens(texts.MEMBER_CHANGES_NOTHING.format(preset="planner")) <= 85
     assert count_tokens(texts.TASK_AGENT_HANDED_OVER.format(nonce="0" * 16)) <= 115
     assert settings.RELATED_SESSIONS_SHOWN == 2 and settings.RELATED_SESSIONS_MAX_TOKENS <= 120

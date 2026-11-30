@@ -4800,26 +4800,11 @@ class TaskAgentManager(
             # on what it found (``tree_work.py``), and nobody is told as such.
             return
 
-        # Anti-double-wake: if this child just sent the identical message body
-        # directly to ``lead`` via ``send_message`` right before finishing,
-        # avoid echoing the entire text a second time.
+        # (A task agent says nothing to the one that started it before this: it has no tool
+        # to, so what it hands back is never something that one was sent already.)
         raw_text = str(text or "")
-        child_session = self._sessions.get(commission.id)
-        deduped = False
-        if (
-            commission.source != "ask"
-            and child_session is not None
-            and child_session.last_message_to_lead is not None
-            and raw_text.strip()
-        ):
-            sent_text, sent_at = child_session.last_message_to_lead
-            if sent_text == raw_text.strip() and (asyncio.get_running_loop().time() - sent_at) <= 120.0:
-                deduped = True
-                child_session.last_message_to_lead = None
 
         async def _format_child_body(empty_placeholder: str) -> str:
-            if deduped:
-                return "(Same final message was already sent to you via send_message above.)"
             body = raw_text
             if not body.strip():
                 return empty_placeholder
