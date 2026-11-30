@@ -4114,6 +4114,7 @@ class TaskAgentManager(
             if isinstance(raw_artifacts, list)
             else []
         )
+        sent_before = session.sent
         await self._takes_its_question_back(session, status)
         if target == "done" and await self._lands_first(
             session,
@@ -4133,6 +4134,7 @@ class TaskAgentManager(
             suggested_delivery=event.get("delivery"),
             result_summary=self._summary(text),
             report_artifacts=report_artifacts,
+            unless=(lambda: session.sent != sent_before) if target == "done" else None,
         )
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
@@ -5127,14 +5129,13 @@ class TaskAgentManager(
                 def _host_fallback_roots() -> tuple[Path | None, list[Path]]:
                     extra: list[Path] = []
                     fallback_outputs: Path | None = None
-                    try:
+                    with contextlib.suppress(ValueError):
+                        # Invalid commission/project path tokens: skip derived fallback roots.
                         if not has_session_dir:
                             fallback_outputs = self._paths.session_dir(commission.id, commission.project) / "outputs"
                             extra.append(fallback_outputs)
                         if not has_workdir:
                             extra.append(self._paths.work_dir(commission.id, commission.project))
-                    except ValueError:
-                        pass
                     return fallback_outputs, extra
 
                 fallback_outputs, fallback_extra = await asyncio.to_thread(_host_fallback_roots)
@@ -5227,13 +5228,26 @@ class TaskAgentManager(
             media_artifacts: list[dict[str, Any]] = []
             output_hint = ""
             if not quiet and delivery != "silent":
-                media_artifacts, output_hint = await self._collect_report_media_artifacts(
-                    commission,
-                    text=text,
-                    explicit_paths=report_artifacts,
-                    extra_allowed_roots=report_allowed_roots,
-                    ephemeral_roots=ephemeral_roots,
-                )
+                from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
+
+                try:
+                    media_artifacts, output_hint = await asyncio.wait_for(
+                        self._collect_report_media_artifacts(
+                            commission,
+                            text=text,
+                            explicit_paths=report_artifacts,
+                            extra_allowed_roots=report_allowed_roots,
+                            ephemeral_roots=ephemeral_roots,
+                        ),
+                        timeout=TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
+                    )
+                except asyncio.TimeoutError:
+                    logger.warning(
+                        "collecting report media artifacts for commission %s timed out after %.1fs; continuing without media",
+                        commission_id,
+                        TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
+                    )
+                    media_artifacts, output_hint = [], ""
                 if unless is not None and unless():
                     return False
             report = self._reporter.task_result_report(

@@ -38,7 +38,7 @@ from main_logic.core.callback_render import (
     _format_voice_swap_item,
 )
 from main_routers import agent_media_router
-from nekopower.host.ledger import Commission, Ledger
+from nekopower.host.ledger import Ledger
 from nekopower.host.media_artifacts import (
     MEDIA_ARTIFACTS_OUTPUT_HINT,
     acollect_media_artifacts,
@@ -57,7 +57,7 @@ from nekopower.host.reports import CHANNEL_TASK_AGENT, Reporter
 from nekopower.host.task_agents.manager import TaskAgentManager
 from nekopower.runtime.prompt import build_system_prompt
 from nekopower.runtime.tools import tool_schemas
-from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolCallInfo, ToolContext
+from nekopower.runtime.tools.base import SessionInbox, SpillStore, ToolContext
 from nekopower.runtime.tools.host_tools import build_host_tools
 
 
@@ -1226,6 +1226,48 @@ async def test_collect_report_media_skips_derived_fallback_when_ledger_dirs_pres
         assert tree_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
         manager._tree_of = {}
 
+        # When commission omits session_dir/workdir and ONLY get_session() supplies them,
+        # actual session dirs are used while stale same-named files in derived default dirs are ignored.
+        sess_actual_work = tmp_path / "sess_only_work"
+        sess_actual_dir = tmp_path / "sess_only_dir"
+        (sess_actual_dir / "outputs").mkdir(parents=True)
+        sess_actual_work.mkdir()
+        kept_only_img = sess_actual_dir / "outputs" / "fresh.png"
+        kept_only_bytes = _make_image_bytes("PNG", (22, 14), (15, 190, 95))
+        kept_only_img.write_bytes(kept_only_bytes)
+
+        sess_row = await ledger.create_session(
+            lanlan_name="Neko",
+            workdir=str(sess_actual_work),
+            session_dir=str(sess_actual_dir),
+        )
+        comm_session_only, _ = await ledger.create(
+            lanlan_name="Neko",
+            title="Session-only dirs",
+            dispatch_text="render chart",
+            source="dispatch",
+            route="task_agent",
+            session_id=sess_row.id,
+        )
+        assert not comm_session_only.session_dir and not comm_session_only.workdir
+        # Seed stale images in commission-derived default dirs (including same filename as fresh.png and stale_only.png).
+        so_derived_outputs = paths.session_dir(comm_session_only.id, comm_session_only.project) / "outputs"
+        so_derived_work = paths.work_dir(comm_session_only.id, comm_session_only.project)
+        so_derived_outputs.mkdir(parents=True, exist_ok=True)
+        so_derived_work.mkdir(parents=True, exist_ok=True)
+        (so_derived_outputs / "stale_only.png").write_bytes(_make_image_bytes("PNG", (16, 16), (255, 0, 0)))
+        (so_derived_work / "stale_only.png").write_bytes(_make_image_bytes("PNG", (16, 16), (255, 0, 0)))
+
+        so_artifacts, so_hint = await manager._collect_report_media_artifacts(
+            comm_session_only,
+            text="Done.",
+            explicit_paths=["outputs/fresh.png", "outputs/stale_only.png", "stale_only.png"],
+        )
+        assert len(so_artifacts) == 1
+        assert so_artifacts[0]["filename"] == "fresh.png"
+        assert so_artifacts[0]["sha256"] == hashlib.sha256(kept_only_bytes).hexdigest()
+        assert so_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
+
         # When ledger lacks session_dir and workdir, derived fallback dirs ARE still consulted.
         comm_empty, _ = await ledger.create(
             lanlan_name="Neko",
@@ -1246,6 +1288,146 @@ async def test_collect_report_media_skips_derived_fallback_when_ledger_dirs_pres
         assert len(fb_artifacts) == 1
         assert fb_artifacts[0]["filename"] == "fallback_ok.png"
         assert fb_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_end_bounds_hung_media_collector_with_timeout(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_end bounds media collection via TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS and still submits text."""
+    import config.nekopower_settings as np_settings
+
+    host_root = tmp_path / "nekopower"
+    paths = HostPaths(host_root)
+    ledger = Ledger(paths.ledger_db())
+    await ledger.open()
+    try:
+        reporter = Reporter(ledger)
+        work_dir = tmp_path / "work"
+        session_dir = tmp_path / "session"
+        (session_dir / "outputs").mkdir(parents=True)
+        work_dir.mkdir()
+
+        commission, _ = await ledger.create(
+            lanlan_name="Neko",
+            title="Slow media",
+            dispatch_text="render chart",
+            source="dispatch",
+            route="task_agent",
+            workdir=str(work_dir),
+            session_dir=str(session_dir),
+        )
+        await ledger.transition(commission.id, "working", reason="started")
+
+        manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._ledger = ledger
+        manager._reporter = reporter
+        manager._paths = paths
+        manager._tainted_commissions = set()
+        manager._tainted_sessions = set()
+        manager._looked = lambda fn: fn()
+
+        async def _hung_collect(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:
+            await asyncio.sleep(5.0)
+            return [], ""
+
+        monkeypatch.setattr(np_settings, "TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS", 0.05)
+        monkeypatch.setattr(manager, "_collect_report_media_artifacts", _hung_collect)
+
+        started = asyncio.get_running_loop().time()
+        ended = await manager._end(
+            commission.id,
+            "done",
+            reason="completed",
+            text="Text report delivered promptly.",
+            report_artifacts=["outputs/slow.png"],
+            result_summary="Text report delivered promptly.",
+        )
+        elapsed = asyncio.get_running_loop().time() - started
+        assert ended is True
+        assert elapsed < 1.5
+        finished = await ledger.get(commission.id)
+        assert finished is not None and finished.status == "done"
+        outbox = await ledger.outbox_pending()
+        assert len(outbox) == 1
+        assert outbox[0].payload["summary"] == "Text report delivered promptly."
+        assert "media_artifacts" not in outbox[0].payload
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_on_report_guards_done_against_redirect_during_media_collection(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """_on_report aborts target='done' if session.sent advances while awaiting media collection, but still ends blocked."""
+    host_root = tmp_path / "nekopower"
+    paths = HostPaths(host_root)
+    ledger = Ledger(paths.ledger_db())
+    await ledger.open()
+    try:
+        reporter = Reporter(ledger)
+        work_dir = tmp_path / "work"
+        session_dir = tmp_path / "session"
+        (session_dir / "outputs").mkdir(parents=True)
+        work_dir.mkdir()
+
+        comm_done, _ = await ledger.create(
+            lanlan_name="Neko",
+            title="Redirected done",
+            dispatch_text="render chart",
+            source="dispatch",
+            route="task_agent",
+            workdir=str(work_dir),
+            session_dir=str(session_dir),
+        )
+        await ledger.transition(comm_done.id, "working", reason="started")
+
+        manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._ledger = ledger
+        manager._reporter = reporter
+        manager._paths = paths
+        manager._tainted_commissions = set()
+        manager._tainted_sessions = set()
+        manager._tree_of = {}
+        manager._closed = False
+        manager._looked = lambda fn: fn()
+
+        session = types.SimpleNamespace(
+            commission_id=comm_done.id,
+            sent=1,
+            handing_over=None,
+            carries_on_for=None,
+            handing_back=None,
+            awaiting_prompt=False,
+            held_answer=None,
+            untaken_answer=None,
+        )
+
+        async def _collect_with_concurrent_redirect(*args: Any, **kwargs: Any) -> tuple[list[dict[str, Any]], str]:
+            # Simulate a user redirect/steer arriving while media collection awaits.
+            session.sent += 1
+            return [], ""
+
+        monkeypatch.setattr(manager, "_collect_report_media_artifacts", _collect_with_concurrent_redirect)
+        await manager._on_report(
+            session,
+            {"status": "ready", "summary": "Old work done", "artifacts": ["outputs/chart.png"]},
+        )
+        still_working = await ledger.get(comm_done.id)
+        assert still_working is not None and still_working.status == "working"
+        assert await ledger.outbox_pending() == []
+
+        # Non-done status ("blocked") does NOT pass unless and still transitions cleanly.
+        await manager._on_report(
+            session,
+            {"status": "blocked", "summary": "Needs help", "artifacts": ["outputs/chart.png"]},
+        )
+        blocked = await ledger.get(comm_done.id)
+        assert blocked is not None and blocked.status == "blocked"
+        assert len(await ledger.outbox_pending()) == 1
     finally:
         await ledger.close()
 

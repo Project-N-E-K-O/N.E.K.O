@@ -2463,6 +2463,10 @@ guarding against decompression bombs."""
 TASK_AGENT_MEDIA_ARTIFACT_MAX_ANIMATION_FRAMES = 300
 """Maximum frame count accepted for animated GIF or WebP artifacts."""
 
+TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS = 5.0
+"""Maximum seconds ``_end`` waits for local media artifact collection before
+falling back to the text report without blocking event pumping."""
+
 TASK_AGENT_MEDIA_STORE_MAX_BYTES = 64 * 1024 * 1024
 """Total in-memory byte ceiling of the main server's read-only task-agent
 media store (``/api/agent/media/{artifact_id}``)."""

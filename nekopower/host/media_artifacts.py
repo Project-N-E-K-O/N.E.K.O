@@ -41,6 +41,7 @@ Responsibilities:
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import hashlib
 import hmac
 import io
@@ -398,10 +399,9 @@ def _read_regular_file_bounded(path: Path, *, max_bytes: int) -> tuple[bytes | N
     except OSError:
         return None, "read_error"
     finally:
-        try:
+        with contextlib.suppress(OSError):
+            # Best-effort descriptor cleanup; ignore errors if already closed.
             os.close(fd)
-        except OSError:
-            pass
 
 
 def _validate_image_bytes(
@@ -534,7 +534,8 @@ def _stage_artifact_bytes(
     if dest.is_symlink():
         return None
     # Reuse an existing staged copy only when it is a verified regular file with matching digest.
-    try:
+    with contextlib.suppress(OSError, RuntimeError):
+        # Best-effort reuse check; fall through to write a fresh staged file on read/resolve error.
         if dest.exists() and not dest.is_symlink():
             existing, err = _read_regular_file_bounded(dest, max_bytes=len(data))
             if (
@@ -547,8 +548,6 @@ def _stage_artifact_bytes(
                     resolved_existing, resolved_anchor
                 ):
                     return resolved_existing
-    except (OSError, RuntimeError):
-        pass
 
     tmp_path: Path | None = None
     try:
@@ -586,10 +585,9 @@ def _stage_artifact_bytes(
         return resolved_dest
     except (OSError, RuntimeError):
         if tmp_path is not None:
-            try:
+            with contextlib.suppress(OSError):
+                # Best-effort cleanup of the partial temp staging file.
                 os.unlink(str(tmp_path))
-            except OSError:
-                pass
         return None
 
 
