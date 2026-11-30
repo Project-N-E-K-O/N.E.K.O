@@ -221,9 +221,9 @@ def _retry_pending_closed_run_compactions(
             surviving = {p.name for p in _iter_managed_run_wavs(run_dir)}
             if surviving:
                 try:
-                    orig_latest_mtime: float | None = _run_dir_latest_mtime(run_dir)
+                    orig_latest_mtime = _run_dir_latest_mtime(run_dir)
                 except OSError:
-                    orig_latest_mtime = None
+                    continue
                 if _compact_index_file(run_dir, keep_wav_names=surviving):
                     _clear_closed_run_pending_compact(run_dir)
                 _restore_mtime_not_newer(run_dir / "index.jsonl", orig_latest_mtime)

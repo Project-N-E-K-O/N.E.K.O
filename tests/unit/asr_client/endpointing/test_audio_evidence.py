@@ -2468,6 +2468,91 @@ def test_audio_evidence_closed_run_compaction_retry_preserves_mtime_and_skips_sy
     assert outside_file.stat().st_mtime >= fresh_ts - 1.0
 
 
+def test_audio_evidence_closed_run_compaction_retry_defers_when_mtime_read_fails(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    import main_logic.asr_client.endpointing.smart_turn_audio_evidence as evidence_mod
+
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    closed_run = target / ("8" * 32)
+    closed_run.mkdir(parents=True)
+    surviving_wav = closed_run / "turn-0002.wav"
+    surviving_wav.write_bytes(b"kept-audio")
+    closed_index = closed_run / "index.jsonl"
+    closed_index.write_text(
+        json.dumps({"file": "turn-0001.wav"})
+        + "\n"
+        + json.dumps({"file": "turn-0002.wav"})
+        + "\n",
+        encoding="utf-8",
+    )
+    old_ts = time.time() - 600.0
+    for item in (surviving_wav, closed_index, closed_run):
+        os.utime(item, (old_ts, old_ts))
+
+    resolved_closed_run = closed_run.resolve()
+    real_latest_mtime = evidence_mod._run_dir_latest_mtime
+    mtime_attempts = 0
+
+    def flaky_latest_mtime(run_dir: Path) -> float:
+        nonlocal mtime_attempts
+        if run_dir.resolve() == resolved_closed_run:
+            mtime_attempts += 1
+            if mtime_attempts == 1:
+                raise OSError("transient stat failure")
+        return real_latest_mtime(run_dir)
+
+    real_compact = evidence_mod._compact_index_file
+    compact_calls = 0
+
+    def tracked_compact(run_dir: Path, *, keep_wav_names: set[str]) -> bool:
+        nonlocal compact_calls
+        if run_dir.resolve() == resolved_closed_run:
+            compact_calls += 1
+        return real_compact(run_dir, keep_wav_names=keep_wav_names)
+
+    monkeypatch.setattr(evidence_mod, "_run_dir_latest_mtime", flaky_latest_mtime)
+    monkeypatch.setattr(evidence_mod, "_compact_index_file", tracked_compact)
+
+    evidence_mod._mark_closed_run_pending_compact(closed_run)
+    try:
+        evidence_mod._retry_pending_closed_run_compactions(
+            target,
+            exclude=target / ("0" * 32),
+        )
+        assert compact_calls == 0
+        assert evidence_mod._is_closed_run_pending_compact(closed_run)
+        assert closed_index.stat().st_mtime <= old_ts + 1.0
+        assert closed_run.stat().st_mtime <= old_ts + 1.0
+        records_before = [
+            json.loads(line)
+            for line in closed_index.read_text("utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [rec.get("file") for rec in records_before] == [
+            "turn-0001.wav",
+            "turn-0002.wav",
+        ]
+
+        evidence_mod._retry_pending_closed_run_compactions(
+            target,
+            exclude=target / ("0" * 32),
+        )
+        assert compact_calls == 1
+        assert not evidence_mod._is_closed_run_pending_compact(closed_run)
+        assert closed_index.stat().st_mtime <= old_ts + 1.0
+        assert closed_run.stat().st_mtime <= old_ts + 1.0
+        records_after = [
+            json.loads(line)
+            for line in closed_index.read_text("utf-8").splitlines()
+            if line.strip()
+        ]
+        assert [rec.get("file") for rec in records_after] == ["turn-0002.wav"]
+    finally:
+        evidence_mod._clear_closed_run_pending_compact(closed_run)
+
+
 async def test_audio_evidence_failed_turn_cleanup_holds_root_lock_continuously(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,
