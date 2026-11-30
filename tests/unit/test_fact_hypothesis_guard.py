@@ -402,6 +402,8 @@ def test_explicit_hypothetical_or_roleplay_is_rejected(text):
         "Pretending that he is a cat named Tom is fun.",
         "Pretend you are a cat named Tom is fun.",
         "Roleplay as a cat is fun.",
+        "Roleplaying as a cat is Alex and Sam's favorite game.",
+        "Roleplaying as a cat is Alex and Sam’s favorite game.",
         "Roleplay as a cat can help Alex relax.",
         "Cosplay as a cat is fun.",
         "Roleplay as a cat named Tom is fun.",

@@ -258,7 +258,7 @@ _ENGLISH_ROLE_NOUN = (
     r"ghosts|angels|demons|aliens|doctors|teachers|students|pirates|kings|queens)"
 )
 _ENGLISH_STATEMENT_PREDICATE = (
-    r"(?:(?:is|are|was|were)\s++(?!\b(?:you|i|we|he|she|they)\b|(?-i:[A-Z])[A-Za-z0-9_'-]*(?<!'s)\s+(?-i:[a-z]))|"
+    r"(?:(?:is|are|was|were)\s++(?!\b(?:you|i|we|he|she|they)\b|(?-i:[A-Z])[A-Za-z0-9_'-]*(?<!['’]s)(?!\s+(?:and|or|&)\s+(?-i:[A-Z])[A-Za-z0-9_'-]*(?:['’]s)\b)\s+(?-i:[a-z]))|"
     r"(?:makes|made|seems|seemed|feels|felt|looks|looked|sounds|sounded|appears|appeared|"
     r"becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|helps|helped|"
     r"means|meant)\s+|"
