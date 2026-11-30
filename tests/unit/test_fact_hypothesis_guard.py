@@ -216,6 +216,8 @@ from memory.fact_guard import is_hypothetical_statement
         "Roleplay as a cat is Alex and Sam's dog hungry, can you\nanswer?",
         "Roleplay as a cat is fun. Can you meow, please?",
         "Roleplay as a cat is fun. Alex asks why?",
+        "Roleplay as a cat is fun. Now role-play as a dog.",
+        "Roleplay as a cat is fun. Now roleplaying as a dog.",
         "Will you pretend to be a cat?",
         "你能假装是猫吗",
         "你可以假扮成猫吗",

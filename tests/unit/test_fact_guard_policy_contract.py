@@ -101,6 +101,14 @@ DROP_CASES = [
         "Roleplay as a cat is fun. Alex asks why?",
     ),
     (
+        "english_roleplay_hyphenated_tail",
+        "Roleplay as a cat is fun. Now role-play as a dog.",
+    ),
+    (
+        "english_roleplay_gerund_tail",
+        "Roleplay as a cat is fun. Now roleplaying as a dog.",
+    ),
+    (
         "english_as_if_copula_inversion_request",
         "Act as if I were a cat, not a dog, are you listening, please?",
     ),
