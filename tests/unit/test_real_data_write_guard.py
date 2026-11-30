@@ -469,13 +469,18 @@ for target in sys.argv[1:]:
 """
 
 
-def _child(code: str, *args: str, env: dict[str, str], cwd: Path) -> list[str]:
+def _child_output(code: str, *args: str, env: dict[str, str], cwd: Path) -> str:
     result = subprocess.run(
         [sys.executable, "-c", code, *args],
         cwd=str(cwd), env=env, capture_output=True, text=True, encoding="utf-8", timeout=120,
     )
     assert result.returncode == 0, result.stderr
-    return result.stdout.split()
+    return result.stdout
+
+
+def _child(code: str, *args: str, env: dict[str, str], cwd: Path) -> list[str]:
+    """The words the child printed (verdicts and pids; never a path, which may hold spaces)."""
+    return _child_output(code, *args, env=env, cwd=cwd).split()
 
 
 def test_a_python_child_is_refused_and_tells_the_test_process(request, stand_in_root, tmp_path):
@@ -601,7 +606,8 @@ def test_a_child_of_the_test_run_loads_the_sitecustomize_of_the_guard(tmp_path):
     code = "import sitecustomize; print(sitecustomize.__file__)"
     site_dir = Path(real_data_write_guard.__file__).resolve().parent / "real_data_write_guard_site"
 
-    (loaded,) = _child(code, env=dict(os.environ), cwd=tmp_path)
+    # The whole line: a checkout path may hold spaces.
+    loaded = _child_output(code, env=dict(os.environ), cwd=tmp_path).strip()
 
     assert os.path.samefile(loaded, site_dir / "sitecustomize.py")
 
