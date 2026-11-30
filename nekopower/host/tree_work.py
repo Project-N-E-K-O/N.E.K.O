@@ -2001,7 +2001,8 @@ class TreeWork:
                         shown="\n\n".join(part for part in (done.text, shown) if part) if shown else None,
                         suggested_delivery=done.delivery, result_summary=self._summary(text),
                         report_artifacts=done.artifacts,
-                        ephemeral_roots=(row.workdir, row.path),
+                        report_allowed_roots=(row.workdir,) if row.workdir else (),
+                        ephemeral_roots=tuple(p for p in (row.workdir, row.path) if p),
                         unless=lambda: self._stale(commission_id, done),
                     )
                 except BaseException:
@@ -2309,7 +2310,8 @@ class TreeWork:
                 suggested_delivery=done.delivery,
                 result_summary=self._summary(said),
                 report_artifacts=done.artifacts,
-                ephemeral_roots=(row.workdir, row.path),
+                report_allowed_roots=(row.workdir,) if row.workdir else (),
+                ephemeral_roots=tuple(p for p in (row.workdir, row.path) if p),
             )
         await self._wrap_up_in_tree(commission.id)
         return state

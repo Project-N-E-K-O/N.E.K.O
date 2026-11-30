@@ -358,7 +358,12 @@ def _read_regular_file_bounded(path: Path, *, max_bytes: int) -> tuple[bytes | N
     if not stat.S_ISREG(pre_st.st_mode):
         return None, "not_regular_file"
 
-    flags = os.O_RDONLY | getattr(os, "O_BINARY", 0) | getattr(os, "O_NOFOLLOW", 0)
+    flags = (
+        os.O_RDONLY
+        | getattr(os, "O_BINARY", 0)
+        | getattr(os, "O_NOFOLLOW", 0)
+        | getattr(os, "O_NONBLOCK", 0)
+    )
     try:
         fd = os.open(str(path), flags)
     except OSError:
@@ -429,9 +434,11 @@ def _validate_image_bytes(
                     or width * height > max_pixels
                 ):
                     return None, "dimensions_exceeded", None
-                n_frames = int(getattr(probe, "n_frames", 1) or 1)
+                n_frames = max(1, int(getattr(probe, "n_frames", 1) or 1))
                 if n_frames > max_animation_frames:
                     return None, "too_many_frames", None
+                if n_frames > 1 and n_frames * width * height > max_pixels:
+                    return None, "dimensions_exceeded", None
                 probe.verify()
             # Re-open after verify() to decode primary-frame raster data and catch truncated streams.
             with Image.open(io.BytesIO(data)) as decoded:
@@ -611,20 +618,27 @@ def collect_media_artifacts(
 
     Explicit paths (from ``report.artifacts``) take priority over Markdown image
     links found in ``text``. Duplicates by resolved path or ``(sha256, mime)``
-    are skipped cleanly. When an artifact resides inside ``ephemeral_roots``
-    (for example a Git worktree about to be removed after landing), its
-    validated bytes are staged atomically into ``stage_dir`` before returning so
-    async outbox delivery never reads a deleted worktree path.
+    are skipped cleanly. When an already-authorized artifact inside
+    ``allowed_roots`` also falls within ``ephemeral_roots`` (for example a Git
+    worktree about to be removed after landing), its validated bytes are staged
+    atomically into ``stage_dir`` before returning so async outbox delivery
+    never reads a deleted worktree path. ``ephemeral_roots`` classifies staging
+    only and never expands read authorization beyond ``allowed_roots``.
     """
     ephemeral = _normalize_approved_roots(ephemeral_roots)
-    durable = _normalize_approved_roots(allowed_roots)
+    approved = _normalize_approved_roots(allowed_roots)
     roots: list[Path] = []
     seen_root_keys: set[str] = set()
-    # Keep outputs/ roots first, then active worktree roots (staged durably), then remaining durable roots.
+
+    def _is_ephemeral_root(root: Path) -> bool:
+        return any(root == eroot or _is_within_root(root, eroot) for eroot in ephemeral)
+
+    # Order strictly within ``allowed_roots``: outputs/ roots first, then
+    # authorized worktree directories (staged durably), then remaining approved roots.
     ordered_roots = [
-        *[r for r in durable if r.name.lower() == "outputs"],
-        *ephemeral,
-        *[r for r in durable if r.name.lower() != "outputs"],
+        *[r for r in approved if r.name.lower() == "outputs"],
+        *[r for r in approved if r.name.lower() != "outputs" and _is_ephemeral_root(r)],
+        *[r for r in approved if r.name.lower() != "outputs" and not _is_ephemeral_root(r)],
     ]
     for root in ordered_roots:
         key = os.path.normcase(str(root))

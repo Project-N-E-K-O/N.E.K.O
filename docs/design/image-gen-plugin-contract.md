@@ -60,7 +60,7 @@ Configured in `config/nekopower_settings.py`:
 - **Ceilings**:
   - `TASK_AGENT_MEDIA_ARTIFACT_MAX_BYTES` = 10 MiB per artifact
   - `TASK_AGENT_MEDIA_ARTIFACT_MAX_COUNT` = 4 artifacts per report
-  - `TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS` = 16,777,216 pixels (16 MP)
+  - `TASK_AGENT_MEDIA_ARTIFACT_MAX_PIXELS` = 16,777,216 pixels (16 MP; total `frames * width * height` for animations)
   - `TASK_AGENT_MEDIA_ARTIFACT_MAX_ANIMATION_FRAMES` = 300 frames
   - `TASK_AGENT_MEDIA_STORE_MAX_BYTES` = 64 MiB total in-memory store ceiling (LRU eviction)
   - `TASK_AGENT_MEDIA_STORE_TTL_SECONDS` = 3600 s per entry

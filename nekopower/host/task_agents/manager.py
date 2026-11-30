@@ -5047,6 +5047,7 @@ class TaskAgentManager(
         *,
         text: str,
         explicit_paths: Sequence[str] = (),
+        extra_allowed_roots: Sequence[str] = (),
         ephemeral_roots: Sequence[str] = (),
     ) -> tuple[list[dict[str, Any]], str]:
         """Collect validated local image artifacts for a finished commission report."""
@@ -5079,11 +5080,15 @@ class TaskAgentManager(
             roots: list[Path] = []
             ephemeral: list[Path] = [Path(item) for item in ephemeral_roots if isinstance(item, str) and item.strip()]
             durable_outputs: Path | None = None
+            has_session_dir = False
+            has_workdir = False
             if commission.session_dir:
                 durable_outputs = Path(commission.session_dir) / "outputs"
                 roots.append(durable_outputs)
+                has_session_dir = True
             if commission.workdir:
                 roots.append(Path(commission.workdir))
+                has_workdir = True
             if commission.session_id:
                 kept_session = await _best_effort_ledger_read(
                     "session", lambda: self._ledger.get_session(commission.session_id)
@@ -5094,8 +5099,14 @@ class TaskAgentManager(
                         if durable_outputs is None:
                             durable_outputs = sess_outputs
                         roots.append(sess_outputs)
+                        has_session_dir = True
                     if kept_session.workdir:
                         roots.append(Path(kept_session.workdir))
+                        has_workdir = True
+
+            for item in extra_allowed_roots:
+                if isinstance(item, str) and item.strip():
+                    roots.append(Path(item))
 
             tree_of = getattr(self, "_tree_of", None)
             if isinstance(tree_of, dict):
@@ -5103,26 +5114,34 @@ class TaskAgentManager(
                 if tree_id:
                     row = await _best_effort_ledger_read("tree", lambda: self._ledger.get_tree(tree_id))
                     if row is not None:
+                        # Authorize only the project's workdir inside the worktree (never the whole
+                        # repository root ``row.path``, which may hold unrelated sibling directories).
+                        # Keep both paths in ``ephemeral`` so authorized worktree artifacts are staged.
                         if row.workdir:
+                            roots.append(Path(row.workdir))
                             ephemeral.append(Path(row.workdir))
                         if row.path:
                             ephemeral.append(Path(row.path))
 
-            def _host_fallback_roots() -> tuple[Path | None, list[Path]]:
-                extra: list[Path] = []
-                fallback_outputs: Path | None = None
-                try:
-                    fallback_outputs = self._paths.session_dir(commission.id, commission.project) / "outputs"
-                    extra.append(fallback_outputs)
-                    extra.append(self._paths.work_dir(commission.id, commission.project))
-                except ValueError:
-                    pass
-                return fallback_outputs, extra
+            if not has_session_dir or not has_workdir:
+                def _host_fallback_roots() -> tuple[Path | None, list[Path]]:
+                    extra: list[Path] = []
+                    fallback_outputs: Path | None = None
+                    try:
+                        if not has_session_dir:
+                            fallback_outputs = self._paths.session_dir(commission.id, commission.project) / "outputs"
+                            extra.append(fallback_outputs)
+                        if not has_workdir:
+                            extra.append(self._paths.work_dir(commission.id, commission.project))
+                    except ValueError:
+                        pass
+                    return fallback_outputs, extra
 
-            fallback_outputs, fallback_extra = await asyncio.to_thread(_host_fallback_roots)
-            if durable_outputs is None:
-                durable_outputs = fallback_outputs
-            roots.extend(fallback_extra)
+                fallback_outputs, fallback_extra = await asyncio.to_thread(_host_fallback_roots)
+                if durable_outputs is None:
+                    durable_outputs = fallback_outputs
+                roots.extend(fallback_extra)
+
             stage_dir = (durable_outputs / ".report_media") if durable_outputs is not None else None
             collected = await acollect_media_artifacts(
                 explicit_paths=explicit,
@@ -5154,6 +5173,7 @@ class TaskAgentManager(
         quiet: bool = False,
         suggested_delivery: Any = None,
         report_artifacts: Sequence[str] = (),
+        report_allowed_roots: Sequence[str] = (),
         ephemeral_roots: Sequence[str] = (),
         unless: Callable[[], bool] | None = None,
         hold: bool = False,
@@ -5211,6 +5231,7 @@ class TaskAgentManager(
                     commission,
                     text=text,
                     explicit_paths=report_artifacts,
+                    extra_allowed_roots=report_allowed_roots,
                     ephemeral_roots=ephemeral_roots,
                 )
                 if unless is not None and unless():

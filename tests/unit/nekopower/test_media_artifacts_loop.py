@@ -254,6 +254,27 @@ def test_collect_rejects_oversized_pixel_bomb_and_excess_animation_frames(tmp_pa
     assert too_many_frames.artifacts == ()
     assert too_many_frames.rejected == (("anim.gif", "too_many_frames"),)
 
+    # Multi-frame animation fits per-canvas pixels (10*10=100 <= 250) and frame cap (4 <= 10),
+    # but exceeds total animated frame-pixel budget (4 * 100 = 400 > 250).
+    anim_budget = work_dir / "anim_budget.gif"
+    anim_budget.write_bytes(_make_animated_gif(frames=4, size=(10, 10)))
+    over_total_anim_pixels = collect_media_artifacts(
+        explicit_paths=["anim_budget.gif"],
+        allowed_roots=[work_dir],
+        max_pixels=250,
+        max_animation_frames=10,
+    )
+    assert over_total_anim_pixels.artifacts == ()
+    assert over_total_anim_pixels.rejected == (("anim_budget.gif", "dimensions_exceeded"),)
+
+    within_total_anim_pixels = collect_media_artifacts(
+        explicit_paths=["anim_budget.gif"],
+        allowed_roots=[work_dir],
+        max_pixels=400,
+        max_animation_frames=10,
+    )
+    assert [a.filename for a in within_total_anim_pixels.artifacts] == ["anim_budget.gif"]
+
 
 def _make_png_dimension_bomb(width: int = 14_000, height: int = 14_000) -> bytes:
     """Build a minimal valid-CRC PNG header declaring huge dimensions that trip Pillow DecompressionBombError."""
@@ -490,34 +511,57 @@ def test_symlink_loop_malformed_file_uri_and_toctou_identity_checks(
     assert swapped.rejected == (("ok.png", "identity_mismatch"),)
     monkeypatch.undo()
 
-    # 4. File replaced with symlink right before os.lstat in _read_regular_file_bounded is rejected.
+    # 4. POSIX-safe symlink race & FIFO non-blocking open checks directly on _read_regular_file_bounded.
+    from nekopower.host.media_artifacts import _read_regular_file_bounded
+
     real_lstat = os.lstat
-    call_count = [0]
 
-    def _symlink_on_second_lstat(target: Any, *args: Any, **kwargs: Any) -> Any:
+    def _symlink_lstat(target: Any, *args: Any, **kwargs: Any) -> Any:
         st = real_lstat(target, *args, **kwargs)
-        if Path(target).name == "ok.png":
-            call_count[0] += 1
-            if call_count[0] >= 2:
-                return types.SimpleNamespace(
-                    st_mode=(st.st_mode & ~stat.S_IFMT(st.st_mode)) | stat.S_IFLNK,
-                    st_dev=st.st_dev,
-                    st_ino=st.st_ino,
-                    st_size=st.st_size,
-                    st_mtime_ns=st.st_mtime_ns,
-                )
-        return st
+        return types.SimpleNamespace(
+            st_mode=(st.st_mode & ~stat.S_IFMT(st.st_mode)) | stat.S_IFLNK,
+            st_dev=st.st_dev,
+            st_ino=st.st_ino,
+            st_size=st.st_size,
+            st_mtime_ns=st.st_mtime_ns,
+        )
 
-    monkeypatch.setattr(os, "lstat", _symlink_on_second_lstat)
-    symlink_race = collect_media_artifacts(explicit_paths=["ok.png"], allowed_roots=[work_dir])
-    assert symlink_race.artifacts == ()
-    assert symlink_race.rejected == (("ok.png", "not_regular_file"),)
+    monkeypatch.setattr(os, "lstat", _symlink_lstat)
+    data, err = _read_regular_file_bounded(img, max_bytes=1024 * 1024)
+    assert data is None and err == "not_regular_file"
+    monkeypatch.undo()
+
+    # 5. _read_regular_file_bounded passes O_NONBLOCK (when supported) and rejects post-open FIFOs.
+    seen_flags: list[int] = []
+    real_open = os.open
+
+    def _spy_open(path: Any, flags: int, *args: Any, **kwargs: Any) -> int:
+        seen_flags.append(flags)
+        return real_open(path, flags, *args, **kwargs)
+
+    def _fifo_fstat(fd: int) -> Any:
+        st = real_fstat(fd)
+        return types.SimpleNamespace(
+            st_mode=(st.st_mode & ~stat.S_IFMT(st.st_mode)) | stat.S_IFIFO,
+            st_dev=st.st_dev,
+            st_ino=st.st_ino,
+            st_size=st.st_size,
+            st_mtime_ns=st.st_mtime_ns,
+        )
+
+    monkeypatch.setattr(os, "open", _spy_open)
+    monkeypatch.setattr(os, "fstat", _fifo_fstat)
+    fifo_data, fifo_err = _read_regular_file_bounded(img, max_bytes=1024 * 1024)
+    assert fifo_data is None and fifo_err == "not_regular_file"
+    assert seen_flags, "expected os.open to be invoked"
+    expected_nonblock = getattr(os, "O_NONBLOCK", 0)
+    assert (seen_flags[0] & expected_nonblock) == expected_nonblock
 
 
 def test_staging_refuses_symlinked_or_unanchored_report_media_dir(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Staging refuses symlinked .report_media dirs and stage_dir paths outside stage_root."""
+    """Staging refuses symlinked .report_media dirs and stage_dir paths outside stage_root, and ephemeral_roots never expands reads."""
     worktree_dir = tmp_path / "wt"
     outputs_dir = tmp_path / "session" / "outputs"
     outside_dir = tmp_path / "outside"
@@ -528,10 +572,20 @@ def test_staging_refuses_symlinked_or_unanchored_report_media_dir(
     wt_img = worktree_dir / "diagram.png"
     wt_img.write_bytes(_make_image_bytes("PNG", (24, 24), (10, 200, 120)))
 
+    # 0. ephemeral_roots is staging classification only and must NEVER authorize reads outside allowed_roots.
+    unauth_ephemeral = collect_media_artifacts(
+        explicit_paths=[str(wt_img)],
+        allowed_roots=[outputs_dir],
+        ephemeral_roots=[worktree_dir],
+        stage_root=outputs_dir,
+    )
+    assert unauth_ephemeral.artifacts == ()
+    assert unauth_ephemeral.rejected == ((str(wt_img), "outside_approved_roots"),)
+
     # 1. Explicit stage_dir outside stage_root is refused without touching outside_dir.
     escaped_stage = collect_media_artifacts(
         explicit_paths=[str(wt_img)],
-        allowed_roots=[outputs_dir],
+        allowed_roots=[outputs_dir, worktree_dir],
         ephemeral_roots=[worktree_dir],
         stage_dir=outside_dir / ".report_media",
         stage_root=outputs_dir,
@@ -556,7 +610,7 @@ def test_staging_refuses_symlinked_or_unanchored_report_media_dir(
 
     symlink_stage = collect_media_artifacts(
         explicit_paths=[str(wt_img)],
-        allowed_roots=[outputs_dir],
+        allowed_roots=[outputs_dir, worktree_dir],
         ephemeral_roots=[worktree_dir],
         stage_dir=stage_link,
         stage_root=outputs_dir,
@@ -992,7 +1046,7 @@ def test_tree_work_run_over_in_tree_preserves_or_clears_artifacts() -> None:
 async def test_worktree_artifacts_staged_durably_survive_worktree_removal(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    """Artifacts residing in an ephemeral Git worktree are staged into session outputs before worktree cleanup."""
+    """Authorized worktree project artifacts are staged before cleanup while sibling dirs under worktree root stay blocked."""
     host_root = tmp_path / "nekopower"
     paths = HostPaths(host_root)
     ledger = Ledger(paths.ledger_db())
@@ -1001,14 +1055,20 @@ async def test_worktree_artifacts_staged_durably_survive_worktree_removal(
         reporter = Reporter(ledger)
         project_dir = tmp_path / "project"
         session_dir = tmp_path / "session"
-        worktree_dir = tmp_path / "wt" / "tree-1"
+        worktree_root = tmp_path / "wt" / "tree-1"
+        worktree_project = worktree_root / "apps" / "web"
+        sibling_dir = worktree_root / "sibling"
         project_dir.mkdir()
         session_dir.mkdir()
-        worktree_dir.mkdir(parents=True)
+        worktree_project.mkdir(parents=True)
+        sibling_dir.mkdir(parents=True)
 
-        wt_img = worktree_dir / "diagram.png"
+        wt_img = worktree_project / "diagram.png"
         wt_bytes = _make_image_bytes("PNG", (40, 24), (20, 180, 120))
         wt_img.write_bytes(wt_bytes)
+
+        sibling_secret = sibling_dir / "secret.png"
+        sibling_secret.write_bytes(_make_image_bytes("PNG", (16, 16), (255, 0, 0)))
 
         commission, _created = await ledger.create(
             lanlan_name="Neko",
@@ -1034,20 +1094,22 @@ async def test_worktree_artifacts_staged_durably_survive_worktree_removal(
             "done",
             reason="landed",
             text="Diagram ready.",
-            report_artifacts=[str(wt_img)],
-            ephemeral_roots=(str(worktree_dir),),
+            report_artifacts=[str(wt_img), str(sibling_secret)],
+            report_allowed_roots=(str(worktree_project),),
+            ephemeral_roots=(str(worktree_project), str(worktree_root)),
             result_summary="Diagram ready.",
         )
         assert ended is True
 
         # Simulate _seen_to_once_landed removing the worktree BEFORE main_server processes the outbox event.
-        shutil.rmtree(worktree_dir)
-        assert not worktree_dir.exists()
+        shutil.rmtree(worktree_root)
+        assert not worktree_root.exists()
 
         outbox_rows = await ledger.outbox_pending()
         assert len(outbox_rows) == 1
         outbox_payload = outbox_rows[0].payload
         assert len(outbox_payload["media_artifacts"]) == 1
+        assert outbox_payload["media_artifacts"][0]["filename"] == "diagram.png"
         staged_path = Path(outbox_payload["media_artifacts"][0]["path"])
         assert staged_path.is_file()
         assert (session_dir / "outputs" / ".report_media").resolve() in staged_path.resolve().parents
@@ -1080,6 +1142,110 @@ async def test_worktree_artifacts_staged_durably_survive_worktree_removal(
         record = test_store.get(artifact_id)
         assert record is not None and record.data == wt_bytes
         assert callbacks[0]["output_hint"] == MEDIA_ARTIFACTS_OUTPUT_HINT
+    finally:
+        await ledger.close()
+
+
+@pytest.mark.asyncio
+async def test_collect_report_media_skips_derived_fallback_when_ledger_dirs_present_and_keeps_tree_workdir_scoped(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    """Derived fallback dirs are skipped when ledger supplies actual dirs, and _tree_of authorizes only row.workdir."""
+    host_root = tmp_path / "nekopower"
+    paths = HostPaths(host_root)
+    ledger = Ledger(paths.ledger_db())
+    await ledger.open()
+    try:
+        reporter = Reporter(ledger)
+        actual_work = tmp_path / "actual_work"
+        actual_session = tmp_path / "actual_session"
+        (actual_session / "outputs").mkdir(parents=True)
+        actual_work.mkdir()
+
+        comm_explicit, _ = await ledger.create(
+            lanlan_name="Neko",
+            title="Explicit dirs",
+            dispatch_text="render chart",
+            source="dispatch",
+            route="task_agent",
+            workdir=str(actual_work),
+            session_dir=str(actual_session),
+        )
+        # Seed stale same-name images in the default commission-derived session/work dirs.
+        derived_outputs = paths.session_dir(comm_explicit.id, comm_explicit.project) / "outputs"
+        derived_work = paths.work_dir(comm_explicit.id, comm_explicit.project)
+        derived_outputs.mkdir(parents=True, exist_ok=True)
+        derived_work.mkdir(parents=True, exist_ok=True)
+        (derived_outputs / "stale.png").write_bytes(_make_image_bytes("PNG", (16, 16), (255, 0, 0)))
+        (derived_work / "stale.png").write_bytes(_make_image_bytes("PNG", (16, 16), (255, 0, 0)))
+
+        manager = TaskAgentManager.__new__(TaskAgentManager)
+        manager._ledger = ledger
+        manager._reporter = reporter
+        manager._paths = paths
+        manager._tainted_commissions = set()
+        manager._tainted_sessions = set()
+        manager._looked = lambda fn: fn()
+
+        # Actual session_dir & workdir were provided -> stale fallback images MUST NOT be picked up.
+        artifacts, hint = await manager._collect_report_media_artifacts(
+            comm_explicit,
+            text="Done.",
+            explicit_paths=["outputs/stale.png", "stale.png"],
+        )
+        assert artifacts == []
+        assert hint == ""
+
+        # When ledger tree row has row.workdir under row.path, only row.workdir is authorized (never sibling under row.path).
+        wt_root = tmp_path / "wt_ledger"
+        wt_proj = wt_root / "subproject"
+        wt_sibling = wt_root / "other_subproject"
+        wt_proj.mkdir(parents=True)
+        wt_sibling.mkdir(parents=True)
+        allowed_wt_img = wt_proj / "ok.png"
+        sibling_wt_img = wt_sibling / "nope.png"
+        allowed_wt_img.write_bytes(_make_image_bytes("PNG", (20, 12), (20, 160, 80)))
+        sibling_wt_img.write_bytes(_make_image_bytes("PNG", (20, 12), (200, 40, 40)))
+
+        manager._tree_of = {comm_explicit.id: "tree-row-1"}
+
+        async def _fake_get_tree(tree_id: str) -> Any:
+            if tree_id == "tree-row-1":
+                return types.SimpleNamespace(path=str(wt_root), workdir=str(wt_proj))
+            return None
+
+        monkeypatch.setattr(ledger, "get_tree", _fake_get_tree)
+        tree_artifacts, tree_hint = await manager._collect_report_media_artifacts(
+            comm_explicit,
+            text="Done.",
+            explicit_paths=[str(allowed_wt_img), str(sibling_wt_img)],
+        )
+        assert len(tree_artifacts) == 1
+        assert tree_artifacts[0]["filename"] == "ok.png"
+        assert (actual_session / "outputs" / ".report_media").resolve() in Path(tree_artifacts[0]["path"]).resolve().parents
+        assert tree_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
+        manager._tree_of = {}
+
+        # When ledger lacks session_dir and workdir, derived fallback dirs ARE still consulted.
+        comm_empty, _ = await ledger.create(
+            lanlan_name="Neko",
+            title="Fallback dirs",
+            dispatch_text="render chart",
+            source="dispatch",
+            route="task_agent",
+        )
+        fb_outputs = paths.session_dir(comm_empty.id, comm_empty.project) / "outputs"
+        fb_outputs.mkdir(parents=True, exist_ok=True)
+        (fb_outputs / "fallback_ok.png").write_bytes(_make_image_bytes("PNG", (24, 18), (40, 120, 220)))
+
+        fb_artifacts, fb_hint = await manager._collect_report_media_artifacts(
+            comm_empty,
+            text="Done.",
+            explicit_paths=["outputs/fallback_ok.png"],
+        )
+        assert len(fb_artifacts) == 1
+        assert fb_artifacts[0]["filename"] == "fallback_ok.png"
+        assert fb_hint == MEDIA_ARTIFACTS_OUTPUT_HINT
     finally:
         await ledger.close()
 
