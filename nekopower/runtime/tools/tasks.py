@@ -562,6 +562,28 @@ class TaskDagStore:
         self._pending_disk_clear: bool = False
         self._pending_board_epoch: int = 0
         self._min_board_epoch: int = 0
+        self._reconcile_pending: bool = False
+
+    def set_shared(self, shared: bool = True) -> None:
+        """Switch board sharing mode (e.g. when a leader forms a team on its board)."""
+        with self._mem_lock:
+            self.shared = bool(shared)
+            if self.shared:
+                self._pending_disk_clear = False
+                self._reconcile_pending = False
+
+    def flush_pending_clear(self) -> None:
+        """Flush any deferred private-board clear to disk immediately (best-effort). Blocking."""
+        if self.path is None or self.shared:
+            return
+        with self._mem_lock:
+            if not self._pending_disk_clear or self.shared:
+                return
+        try:
+            with self._locked(exclusive=True):
+                self._flush_pending_clear_unlocked()
+        except (OSError, ToolError) as exc:
+            logger.warning("flushing pending task board clear for %s failed (%s)", self.path, exc)
 
     @contextmanager
     def _locked(self, *, exclusive: bool) -> Iterator[None]:
@@ -649,6 +671,7 @@ class TaskDagStore:
             if cleared_epoch is not None:
                 if self._clear_epoch == cleared_epoch:
                     self._pending_disk_clear = False
+                    self._reconcile_pending = False
                     self._state = state
                     self._stamp = stamp
             elif not self._pending_disk_clear and (
@@ -671,6 +694,8 @@ class TaskDagStore:
         if self.path is None or self.shared:
             return None
         with self._mem_lock:
+            if self.shared:
+                return None
             if expected_epoch is not None and self._clear_epoch != expected_epoch:
                 if abort_on_stale:
                     raise ToolAborted()
@@ -683,9 +708,17 @@ class TaskDagStore:
         try:
             existing, _stamp = self._read_disk_unlocked()
             highest = max(existing.highest_id, mem_highest)
+            disk_epoch = existing.board_epoch
         except (TaskStoreCorruptError, ToolError):
             highest = mem_highest
-        cleared = TaskDagState(highest_id=highest, board_epoch=pending_board_epoch)
+            disk_epoch = 0
+        next_epoch = max(pending_board_epoch, disk_epoch + 1)
+        cleared = TaskDagState(highest_id=highest, board_epoch=next_epoch)
+        with self._mem_lock:
+            if next_epoch > self._min_board_epoch:
+                self._min_board_epoch = next_epoch
+            if self._clear_epoch == cleared_epoch:
+                self._pending_board_epoch = next_epoch
         self._write_disk_unlocked(
             cleared,
             cleared_epoch=cleared_epoch,
@@ -697,7 +730,7 @@ class TaskDagStore:
         """Return latest state under lock, flushing any pending clear or stale epoch before reading disk."""
         while True:
             with self._mem_lock:
-                needs_clear = self._pending_disk_clear
+                needs_clear = self._pending_disk_clear and not self.shared
                 min_epoch = self._min_board_epoch
             if needs_clear:
                 with self._locked(exclusive=True):
@@ -706,18 +739,21 @@ class TaskDagStore:
                         return flushed
             with self._locked(exclusive=False):
                 with self._mem_lock:
-                    if self._pending_disk_clear:
+                    if self._pending_disk_clear and not self.shared:
                         continue
                 state, stamp = self._read_disk_unlocked()
                 if not self.shared and min_epoch > 0 and state.board_epoch < min_epoch:
                     break
                 with self._mem_lock:
-                    if self._pending_disk_clear:
+                    if self._pending_disk_clear and not self.shared:
                         continue
                     self._state = state
                     self._stamp = stamp
-                    if not self.shared and state.board_epoch > self._min_board_epoch:
-                        self._min_board_epoch = state.board_epoch
+                    if not self.shared:
+                        if state.board_epoch > self._min_board_epoch:
+                            self._min_board_epoch = state.board_epoch
+                        if state.board_epoch >= self._min_board_epoch:
+                            self._reconcile_pending = False
                 return state
         # Disk held an older private-board epoch than required; reconcile under exclusive lock.
         self.reconcile_board_epoch(min_epoch)
@@ -745,7 +781,9 @@ class TaskDagStore:
         if self.path is None:
             return False
         with self._mem_lock:
-            needs_clear = self._pending_disk_clear
+            needs_clear = self._pending_disk_clear and not self.shared
+            reconcile_pending = self._reconcile_pending and not self.shared
+            min_epoch = self._min_board_epoch
             known_stamp = self._stamp
         if needs_clear:
             try:
@@ -761,6 +799,10 @@ class TaskDagStore:
                     exc,
                 )
             return False
+        if reconcile_pending:
+            before = self.snapshot().to_json()
+            self.reconcile_board_epoch(min_epoch)
+            return self.snapshot().to_json() != before
         current_stamp = self._file_stamp()
         if current_stamp == known_stamp:
             return False
@@ -788,11 +830,13 @@ class TaskDagStore:
                 else max(self._state.board_epoch, self._min_board_epoch)
             )
             self._state = TaskDagState(highest_id=self._state.highest_id, board_epoch=next_board_epoch)
+            self._stamp = None
             self._pending_board_epoch = next_board_epoch
             if next_board_epoch > self._min_board_epoch:
                 self._min_board_epoch = next_board_epoch
             if self.path is not None and not self.shared:
                 self._pending_disk_clear = True
+                self._reconcile_pending = False
             return epoch
 
     def reconcile_board_epoch(self, expected_board_epoch: int) -> int:
@@ -800,15 +844,18 @@ class TaskDagStore:
 
         - If disk epoch >= ``expected_board_epoch``, keeps disk tasks (protecting valid
           newer-commission tasks if a transcript marker write was lost) and returns the disk epoch.
-        - If disk epoch < ``expected_board_epoch``, clears stale old-commission tasks on disk and
-          in memory to ``expected_board_epoch``.
-        - If reading disk fails transiently, retains ``_min_board_epoch`` for deferred verification
-          without wiping a potentially valid board on disk.
+        - If disk epoch < ``expected_board_epoch``, hides stale tasks immediately, arms the
+          pending-clear guard, and clears stale old-commission tasks on disk to
+          ``expected_board_epoch``.
+        - If reading disk fails transiently, hides any cached tasks older than
+          ``expected_board_epoch`` and keeps deferred reconciliation armed without wiping disk.
         """
         target_epoch = max(0, int(expected_board_epoch))
         if self.shared:
             return target_epoch
         with self._mem_lock:
+            if self.shared:
+                return target_epoch
             if target_epoch > self._min_board_epoch:
                 self._min_board_epoch = target_epoch
             if self.path is None:
@@ -817,6 +864,12 @@ class TaskDagStore:
                 return max(self._state.board_epoch, target_epoch)
         try:
             with self._locked(exclusive=True):
+                with self._mem_lock:
+                    if self.shared:
+                        return target_epoch
+                    observed_clear_epoch = self._clear_epoch
+                    already_pending_clear = self._pending_disk_clear
+                    pending_board_epoch = self._pending_board_epoch
                 try:
                     existing, stamp = self._read_disk_unlocked()
                 except TaskStoreCorruptError:
@@ -824,17 +877,28 @@ class TaskDagStore:
                 if target_epoch == 0 or existing.board_epoch >= target_epoch:
                     resolved = max(existing.board_epoch, target_epoch)
                     with self._mem_lock:
-                        self._state = existing
-                        self._stamp = stamp
-                        self._pending_disk_clear = False
                         if resolved > self._min_board_epoch:
                             self._min_board_epoch = resolved
+                        if self._clear_epoch == observed_clear_epoch and not self._pending_disk_clear:
+                            self._state = existing
+                            self._stamp = stamp
+                            self._reconcile_pending = False
                     return resolved
                 with self._mem_lock:
+                    if self._clear_epoch != observed_clear_epoch or (
+                        already_pending_clear and self._pending_disk_clear and pending_board_epoch >= target_epoch
+                    ):
+                        return max(self._pending_board_epoch, target_epoch)
                     self._clear_epoch += 1
                     cleared_epoch = self._clear_epoch
                     highest = max(existing.highest_id, self._state.highest_id)
+                    # Hide known-stale cached tasks and arm pending-clear before disk write
+                    # so a failed write never exposes the previous commission's tasks.
+                    self._state = TaskDagState(highest_id=highest, board_epoch=target_epoch)
+                    self._stamp = None
                     self._pending_board_epoch = target_epoch
+                    self._pending_disk_clear = True
+                    self._reconcile_pending = False
                 cleared = TaskDagState(highest_id=highest, board_epoch=target_epoch)
                 self._write_disk_unlocked(
                     cleared,
@@ -843,8 +907,16 @@ class TaskDagStore:
                 )
                 return target_epoch
         except (OSError, ToolError) as exc:
+            with self._mem_lock:
+                if not self.shared and not self._pending_disk_clear:
+                    # Keep verification pending across refresh_if_changed() regardless of file
+                    # stamp, and hide any cached board known to be older than target_epoch.
+                    self._reconcile_pending = True
+                    if self._state.board_epoch < target_epoch:
+                        self._state = TaskDagState(highest_id=self._state.highest_id, board_epoch=target_epoch)
+                        self._stamp = None
             logger.warning(
-                "reconciling task board epoch for %s failed (%s); keeping verification pending without wiping disk",
+                "reconciling task board epoch for %s failed (%s); hiding stale cache until verification succeeds",
                 self.path,
                 exc,
             )

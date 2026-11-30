@@ -36,6 +36,7 @@ same callback. Only where a model reads of it differs: one line of
 
 from __future__ import annotations
 
+import asyncio
 import json
 import re
 from collections.abc import Iterable, Mapping, Sequence
@@ -544,7 +545,15 @@ def build_host_tools(
                     }
                 )
             payload = {"parts": wanted, "inspect": args.get("inspect") is True}
-            return said(await ask_host("start_team", payload, call), "message")
+            if ctx.tasks is not None and not ctx.tasks.shared:
+                # Flush any deferred private-board clear before teammates open the shared board.
+                await asyncio.to_thread(ctx.tasks.flush_pending_clear)
+            result = await ask_host("start_team", payload, call)
+            if ctx.tasks is not None and not ctx.tasks.shared:
+                # Teammates now share <leader_dir>/tasks.json; treat it as shared so the
+                # leader never wipes teammate tasks via private-board clears or epoch checks.
+                ctx.tasks.set_shared(True)
+            return said(result, "message")
 
         tools.append(define_tool(schemas["start_team"], start_team))
 

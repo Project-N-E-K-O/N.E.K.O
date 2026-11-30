@@ -4335,6 +4335,278 @@ async def test_billing_429_payment_declined_rate_limit_monthly_quota_and_same_wi
     assert prov_room.last_fallback_info.estimated_tokens + sent_cap + 256 <= 4_096
 
 
+async def test_failed_and_aborted_streams_strip_early_emitted_tool_calls_and_image_fallback_quota(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Mid-stream errors/aborts strip early-emitted ToolCalls; image base64 does not blow fallback estimates;
+    500/503 overloaded_error retries pre-output; out-of-credits vs sufficient credit balance classify cleanly;
+    and fallback free-key metering follows the actual key used.
+    """
+    import base64
+    from types import SimpleNamespace
+
+    from nekopower.host.task_agents.billing_usage import BillingUsageMixin
+    from nekopower.runtime.loop.messages import ImageContent, ToolCall
+    from nekopower.runtime.loop.provider_events import ToolCallEndEvent
+    from nekopower.runtime.model import _is_overloaded_529, classify_model_error
+    from utils.llm_client.messages import LLMStreamChunk
+
+    monkeypatch.setattr(nekopower_settings, "TASK_AGENT_STREAM_MAX_RETRIES", 0)
+
+    # 1. Two tool slots where slot 0 is emitted early, then stream drops mid-slot-1:
+    #    final AssistantErrorEvent MUST NOT retain any ToolCall block.
+    drop_llm = ScriptedLLM([
+        [
+            LLMStreamChunk(
+                content="",
+                tool_call_deltas=[
+                    {
+                        "index": 0,
+                        "id": "call_early_0",
+                        "type": "function",
+                        "function": {"name": "read", "arguments": '{"path":"a.txt"}'},
+                    }
+                ],
+            ),
+            LLMStreamChunk(
+                content="",
+                tool_call_deltas=[
+                    {
+                        "index": 1,
+                        "id": "call_partial_1",
+                        "type": "function",
+                        "function": {"name": "read", "arguments": '{"path":'},
+                    }
+                ],
+            ),
+            ConnectionError("peer closed connection"),
+        ]
+    ])
+    prov_drop = LLMClientProvider(
+        ModelConfig(model="claude-sonnet", provider_type="anthropic"),
+        client_factory=lambda: _async_return(drop_llm),
+    )
+    drop_events = [
+        ev
+        async for ev in prov_drop.stream_response(
+            model="claude-sonnet",
+            system="sys",
+            messages=[UserMessage(content="read two files")],
+            tools=[],
+        )
+    ]
+    assert any(isinstance(ev, ToolCallEndEvent) and ev.tool_call.id == "call_early_0" for ev in drop_events)
+    err_events = [ev for ev in drop_events if isinstance(ev, AssistantErrorEvent)]
+    assert len(err_events) == 1
+    assert not any(isinstance(block, ToolCall) for block in err_events[0].error.content)
+
+    # 2. Mid-stream abort after visible text + early ToolCallEndEvent strips ToolCall while keeping flushed text.
+    class _Signal:
+        def __init__(self) -> None:
+            self._cancelled = False
+
+        def cancel(self) -> None:
+            self._cancelled = True
+
+        def is_cancelled(self) -> bool:
+            return self._cancelled
+
+    cancel = _Signal()
+
+    class _AbortAfterToolClient:
+        async def astream(self, _messages: Any, **_overrides: Any) -> Any:
+            yield LLMStreamChunk(content="Checking first ")
+            yield LLMStreamChunk(
+                content="",
+                tool_call_deltas=[
+                    {
+                        "index": 0,
+                        "id": "call_abort_0",
+                        "type": "function",
+                        "function": {"name": "read", "arguments": '{"path":"a.txt"}'},
+                    }
+                ],
+            )
+            yield LLMStreamChunk(
+                content="",
+                tool_call_deltas=[
+                    {
+                        "index": 1,
+                        "id": "call_abort_1",
+                        "type": "function",
+                        "function": {"name": "read", "arguments": '{"path":'},
+                    }
+                ],
+            )
+            cancel.cancel()
+            yield LLMStreamChunk(content="")
+
+    prov_abort = LLMClientProvider(
+        ModelConfig(model="claude-sonnet", provider_type="anthropic"),
+        client_factory=lambda: _async_return(_AbortAfterToolClient()),
+    )
+    abort_events = [
+        ev
+        async for ev in prov_abort.stream_response(
+            model="claude-sonnet",
+            system="sys",
+            messages=[UserMessage(content="inspect")],
+            tools=[],
+            signal=cancel,
+        )
+    ]
+    abort_errs = [ev for ev in abort_events if isinstance(ev, AssistantErrorEvent)]
+    assert len(abort_errs) == 1
+    assert abort_errs[0].reason == "aborted"
+    assert not any(isinstance(block, ToolCall) for block in abort_errs[0].error.content)
+    assert "Checking first" in abort_errs[0].error.text
+
+    # 3. Standalone complete() with a 200 KB image and a 32K vision-capable fallback MUST NOT
+    #    tokenize base64 bytes as text and falsely raise ContextOverflowError.
+    big_png_b64 = base64.b64encode(b"\x89PNG\r\n\x1a\n" + (b"x" * 200_000)).decode("ascii")
+    fb_vision = ScriptedLLM([[say("saw image ok"), finish()]])
+    vision_infos: list[ModelFallbackInfo] = []
+    prov_vision = LLMClientProvider(
+        ModelConfig(
+            model="primary-vision",
+            base_url="http://primary.test/v1",
+            context_window=128_000,
+            supports_images=True,
+            fallback_model=ModelConfig(
+                model="fb-vision-32k",
+                base_url="http://fb.test/v1",
+                context_window=32_768,
+                max_output_tokens=2_048,
+                supports_images=True,
+            ),
+        ),
+        client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "unavailable")]])),
+        fallback_client_factory=lambda: _async_return(fb_vision),
+        on_model_fallback=vision_infos.append,
+    )
+    vision_msg = await prov_vision.complete(
+        system="sys",
+        messages=[
+            UserMessage(
+                content=[
+                    TextContent(text="describe this image"),
+                    ImageContent(mime_type="image/png", data=big_png_b64),
+                ]
+            )
+        ],
+        tools=[],
+        max_tokens=512,
+    )
+    assert vision_msg.text == "saw image ok"
+    assert len(fb_vision.requests) == 1
+    assert len(vision_infos) == 1
+    assert vision_infos[0].estimated_tokens is not None
+    assert vision_infos[0].estimated_tokens < 5_000
+
+    # 4. Explicit low max_tokens=64 fits when room is between 64 and 256 on standalone fallback.
+    tight_part = ("alpha beta gamma delta epsilon zeta eta theta " * 198).strip()
+    fb_tight = ScriptedLLM([[say("ok"), finish()]])
+    prov_tight = LLMClientProvider(
+        ModelConfig(
+            model="p-tight",
+            base_url="http://primary.test/v1",
+            context_window=4_096,
+            fallback_model=ModelConfig(
+                model="fb-tight",
+                base_url="http://fb.test/v1",
+                context_window=4_096,
+                max_output_tokens=1_024,
+            ),
+        ),
+        client_factory=lambda: _async_return(ScriptedLLM([[_HttpError(503, "unavailable")]])),
+        fallback_client_factory=lambda: _async_return(fb_tight),
+    )
+    tight_msg = await prov_tight.complete(
+        system="sys",
+        messages=[
+            UserMessage(content=tight_part),
+            AssistantMessage(model="p-tight", content=[TextContent(text=tight_part)], stop_reason="stop"),
+        ],
+        tools=[],
+        max_tokens=64,
+    )
+    assert tight_msg.text == "ok"
+    assert fb_tight.overrides[0].get("max_completion_tokens") == 64
+
+    # 5. Proxy-wrapped 500/503 overloaded_error still matches _is_overloaded_529 (400 does not);
+    #    429 rate_limit_error + "Out of credits" -> billing, while "credit balance is sufficient" -> rate_limit.
+    assert _is_overloaded_529(_HttpError(500, "overloaded_error: upstream busy"))
+    assert _is_overloaded_529(_HttpError(503, "overloaded_error: upstream busy"))
+    assert not _is_overloaded_529(_HttpError(400, "overloaded_error in prompt"))
+
+    class _Typed429(Exception):
+        def __init__(self, msg: str, *, error_type: str | None = None) -> None:
+            super().__init__(msg)
+            self.status_code = 429
+            self.type = error_type
+
+    assert classify_model_error(_Typed429("Out of credits", error_type="rate_limit_error")) == "billing"
+    assert (
+        classify_model_error(
+            _Typed429("Per-minute rate limit exceeded; your credit balance is sufficient", error_type="rate_limit_error")
+        )
+        == "rate_limit"
+    )
+    assert (
+        classify_model_error(_Typed429("Your credit balance is too low", error_type="rate_limit_error"))
+        == "billing"
+    )
+
+    # 6. BillingUsageMixin._on_usage meters free daily quota using fallback_free on fallback turns.
+    metered: list[str] = []
+
+    async def _meter(cid: str) -> bool:
+        metered.append(cid)
+        return True
+
+    class _FakeBillingHost(BillingUsageMixin):
+        def __init__(self) -> None:
+            self._last_request_at: dict[str, float] = {}
+            self._last_cache_request_at: dict[str, tuple[float, float, str]] = {}
+            self._model_capabilities = None
+            self._meter = _meter
+
+        async def _note_usage(self, _sid: str, _cid: str, _ev: dict[str, Any]) -> None:
+            return None
+
+        def _note_quota(self, _allowed: bool) -> None:
+            return None
+
+    billing_host = _FakeBillingHost()
+    paid_primary_free_fb = SimpleNamespace(
+        session_id="s-paid-fb-free",
+        commission_id="c-paid-fb-free",
+        carries_on_for=None,
+        model=("http://paid.test/v1", "paid-model"),
+        free=False,
+        fallback_free=True,
+        closing=False,
+        prepaid_requests=0,
+    )
+    await billing_host._on_usage(paid_primary_free_fb, {"fallback": True, "input_tokens": 10})
+    assert metered == ["c-paid-fb-free"]
+
+    free_primary_paid_fb = SimpleNamespace(
+        session_id="s-free-fb-paid",
+        commission_id="c-free-fb-paid",
+        carries_on_for=None,
+        model=("http://free.test/v1", "free-model"),
+        free=True,
+        fallback_free=False,
+        closing=False,
+        prepaid_requests=1,
+    )
+    await billing_host._on_usage(free_primary_paid_fb, {"fallback": True, "input_tokens": 10})
+    assert metered == ["c-paid-fb-free"]
+    assert free_primary_paid_fb.prepaid_requests == 1
+
+
+
 
 
 

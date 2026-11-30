@@ -2098,9 +2098,14 @@ class TaskAgentManager(
                     await self._keep_model(kept, choice, True)
                 else:
                     builtin_only = True
+            from nekopower.host.role_models import is_free_key
+
             model = await self._model_of(config)
             session.model = (config.get("base_url"), config.get("model"))
             session.free = choice.free
+            session.fallback_free = (
+                is_free_key(model.fallback_model.api_key) if model.fallback_model is not None else False
+            )
 
             runtime_name, runtime, fallback = await self._choose_runtime(
                 commission, model, begun_in, builtin_only=builtin_only
@@ -2792,6 +2797,16 @@ class TaskAgentManager(
                 task_owner = commission.name or kept.name
                 if template.read_only:
                     withheld.update(("task_create", "task_update"))
+        elif kept.kind == "project":
+            # A project leader shares <leader_dir>/tasks.json with teammates started via
+            # start_team (tree_work.py). Open the leader's board in shared mode whenever
+            # any active child still targets it so neither reconcile_board_epoch() nor
+            # _leave_behind() wipes live teammate tasks (top_level=True keeps full leader authority).
+            from nekopower.runtime.tools.tasks import TASKS_FILENAME
+
+            leader_board = os.path.join(session_dir, TASKS_FILENAME)
+            if await self._leader_has_active_team(commission.id, leader_board):
+                task_board_path = leader_board
         if kept.kind != "project":
             # Only the leader of a project hands a commission over, or starts a team for one.
             withheld.update(("hand_over", "start_team"))
@@ -2824,6 +2839,30 @@ class TaskAgentManager(
             task_board_path=task_board_path,
             task_owner=task_owner,
         )
+
+    async def _leader_has_active_team(self, commission_id: str, leader_board_path: str) -> bool:
+        """Return whether any still-working child task agent shares ``leader_board_path``."""
+        target = os.path.normcase(os.path.abspath(leader_board_path))
+        try:
+            working = await self._ledger.select(statuses=_STILL_WORKING)
+            for item in working:
+                if item.parent_id is None:
+                    continue
+                chosen = await self._chosen(item.id)
+                raw_board = chosen.get("task_board_path")
+                if isinstance(raw_board, str) and raw_board.strip():
+                    if os.path.normcase(os.path.abspath(raw_board.strip())) == target:
+                        return True
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - fail safe to shared mode rather than risking wiping teammate tasks
+            logger.warning(
+                "checking active team members for leader commission %s failed; keeping shared board mode",
+                commission_id,
+                exc_info=True,
+            )
+            return True
+        return False
 
     async def _leave_cleared(self, session: _Session) -> None:
         """Write a session down as cleared again after a start that failed before a runtime had it open.

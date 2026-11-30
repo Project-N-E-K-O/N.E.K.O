@@ -1339,6 +1339,9 @@ async def test_reopened_multiline_todo_failed_clear_readonly_nudge_and_abort_dur
 
     with pytest.raises(ToolAborted):
         store_b.create(subject="Stale commission 1 write", expected_clear_epoch=ep1)
+    disk_after_aborted = json.loads(p2b.read_text(encoding="utf-8"))
+    assert disk_after_aborted["board_epoch"] == 1
+    assert [t["subject"] for t in disk_after_aborted["tasks"]] == ["Commission 1"]
     store_b.create(subject="Valid commission 2 task", expected_clear_epoch=ep2)
 
     # Reconciling against older transcript epoch=1 MUST preserve newer epoch=2 tasks on disk.
@@ -1423,5 +1426,192 @@ async def test_reopened_multiline_todo_failed_clear_readonly_nudge_and_abort_dur
         assert len(llm4.requests) == 1
     finally:
         await sess4.close()
+
+
+async def test_reconcile_failures_hide_stale_tasks_concurrent_clear_and_leader_team_shared_board(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    """Reconcile write/read failures hide stale tasks, concurrent clear stays pending, and start_team promotes leader board."""
+    # 1. Write failure during reconcile_board_epoch after load() cached stale epoch=0 tasks
+    #    hides stale tasks immediately, arms _pending_disk_clear, and retries on refresh_if_changed().
+    p_write_fail = tmp_path / "reconcile_write_fail" / "tasks.json"
+    TaskDagStore(p_write_fail, shared=False).create(subject="Stale epoch 0 task")
+    store_wf = TaskDagStore(p_write_fail, shared=False)
+    store_wf.load()
+    assert [t.subject for t in store_wf.open_tasks()] == ["Stale epoch 0 task"]
+
+    orig_write = store_wf._write_disk_unlocked
+    monkeypatch.setattr(
+        store_wf,
+        "_write_disk_unlocked",
+        lambda *_a, **_kw: (_ for _ in ()).throw(OSError("disk full")),
+    )
+    assert store_wf.reconcile_board_epoch(1) == 1
+    assert store_wf.open_tasks() == []
+    assert store_wf._pending_disk_clear is True
+    # Even with unchanged file stamp while disk is still unwritable, stale tasks stay hidden.
+    assert store_wf.refresh_if_changed() is False
+    assert store_wf.open_tasks() == []
+
+    # Once disk recovers, refresh_if_changed() flushes the pending clear to disk.
+    monkeypatch.setattr(store_wf, "_write_disk_unlocked", orig_write)
+    store_wf.refresh_if_changed()
+    disk_wf = json.loads(p_write_fail.read_text(encoding="utf-8"))
+    assert disk_wf["board_epoch"] == 1
+    assert disk_wf["tasks"] == []
+
+    # 2. Read/lock failure during reconcile_board_epoch after load() cached epoch=1 hides stale tasks
+    #    immediately and retries on refresh_if_changed() even when disk stamp is unchanged.
+    p_read_fail = tmp_path / "reconcile_read_fail" / "tasks.json"
+    seed = TaskDagStore(p_read_fail, shared=False)
+    e1 = seed.clear_in_memory(board_epoch=1)
+    seed.persist_clear(e1)
+    seed.create(subject="Commission 1 stale task", expected_clear_epoch=e1)
+
+    store_rf = TaskDagStore(p_read_fail, shared=False)
+    store_rf.load()
+    assert [t.subject for t in store_rf.open_tasks()] == ["Commission 1 stale task"]
+
+    # Simulate external/newer epoch=2 board on disk while reconcile transiently hits a lock error.
+    orig_read_rf = store_rf._read_disk_unlocked
+    monkeypatch.setattr(
+        store_rf,
+        "_read_disk_unlocked",
+        lambda: (_ for _ in ()).throw(OSError("temporary lock failure")),
+    )
+    assert store_rf.reconcile_board_epoch(2) == 2
+    assert store_rf.open_tasks() == []
+    assert store_rf._pending_disk_clear is False
+    assert store_rf._reconcile_pending is True
+
+    # Recover lock without touching file mtime/size: refresh_if_changed() MUST still reconcile
+    # and clear the stale epoch=1 disk file to epoch=2.
+    monkeypatch.setattr(store_rf, "_read_disk_unlocked", orig_read_rf)
+    store_rf.refresh_if_changed()
+    assert store_rf.open_tasks() == []
+    assert store_rf._reconcile_pending is False
+    disk_rf = json.loads(p_read_fail.read_text(encoding="utf-8"))
+    assert disk_rf["board_epoch"] == 2
+    assert disk_rf["tasks"] == []
+
+    # Also verify valid epoch=2 tasks on disk are restored after transient read failure recovers.
+    p_read_ok = tmp_path / "reconcile_read_recover" / "tasks.json"
+    seed_ok = TaskDagStore(p_read_ok, shared=False)
+    e2 = seed_ok.clear_in_memory(board_epoch=2)
+    seed_ok.persist_clear(e2)
+    seed_ok.create(subject="Valid commission 2 task", expected_clear_epoch=e2)
+
+    store_ok = TaskDagStore(p_read_ok, shared=False)
+    orig_read_ok = store_ok._read_disk_unlocked
+    monkeypatch.setattr(
+        store_ok,
+        "_read_disk_unlocked",
+        lambda: (_ for _ in ()).throw(OSError("lock busy")),
+    )
+    assert store_ok.reconcile_board_epoch(2) == 2
+    assert store_ok._reconcile_pending is True
+    monkeypatch.setattr(store_ok, "_read_disk_unlocked", orig_read_ok)
+    assert store_ok.refresh_if_changed() is True
+    assert [t.subject for t in store_ok.open_tasks()] == ["Valid commission 2 task"]
+    assert store_ok._reconcile_pending is False
+
+    # 3. Concurrent clear_in_memory() during reconcile_board_epoch accept branch keeps _pending_disk_clear intact.
+    p_race = tmp_path / "reconcile_race" / "tasks.json"
+    seed_race = TaskDagStore(p_race, shared=False)
+    er1 = seed_race.clear_in_memory(board_epoch=1)
+    seed_race.persist_clear(er1)
+    seed_race.create(subject="Old epoch 1 task", expected_clear_epoch=er1)
+
+    store_race = TaskDagStore(p_race, shared=False)
+    orig_read_race = store_race._read_disk_unlocked
+    clear_epoch_holder: list[int] = []
+
+    def _read_then_concurrent_clear() -> tuple[Any, Any]:
+        result = orig_read_race()
+        clear_epoch_holder.append(store_race.clear_in_memory(board_epoch=2))
+        return result
+
+    monkeypatch.setattr(store_race, "_read_disk_unlocked", _read_then_concurrent_clear)
+    store_race.reconcile_board_epoch(1)
+    assert store_race._pending_disk_clear is True
+    assert store_race.open_tasks() == []
+    monkeypatch.setattr(store_race, "_read_disk_unlocked", orig_read_race)
+    store_race.persist_clear(clear_epoch_holder[0])
+    disk_race = json.loads(p_race.read_text(encoding="utf-8"))
+    assert disk_race["board_epoch"] == 2
+    assert disk_race["tasks"] == []
+
+    # 4. Leader calling start_team flushes any pending clear and promotes its TaskDagStore to shared=True
+    #    so subsequent opening prompts or teammate writes are never wiped as a private board.
+    leader_dir = tmp_path / "leader_start_team"
+    leader_dir.mkdir()
+    leader_spec = make_spec(leader_dir, top_level=True)
+    leader_board = Path(leader_spec.session_dir) / TASKS_FILENAME
+    TaskDagStore(leader_board, shared=False).create(subject="Old commission task")
+
+    async def _cb_start_team(_sid: str, _payload: dict[str, Any]) -> dict[str, Any]:
+        # Simulate a spawned teammate immediately writing to <leader_dir>/tasks.json.
+        TaskDagStore(leader_board, shared=True).create(subject="Teammate task", owner="worker-1")
+        return {"message": "Started worker-1", "started": ["worker-1"]}
+
+    leader_llm = ScriptedLLM([
+        [say("commission 1 done"), finish()],
+        [
+            call(
+                "start_team",
+                {"parts": [{"name": "worker-1", "description": "work", "brief": "do task"}]},
+                "st1",
+            ),
+            finish("tool_calls"),
+        ],
+        [say("team launched"), finish()],
+    ])
+    leader_sess, leader_ev = await open_session(
+        leader_spec,
+        leader_llm,
+        HostCallbacks(start_team=_cb_start_team),
+    )
+    try:
+        assert leader_sess.tasks is not None
+        assert leader_sess.tasks.shared is False
+        leader_sess.prompt("commission 1", opening=True, human=True)
+        await leader_ev.wait_ended()
+        mark_c2 = len(leader_ev.events)
+        leader_sess.prompt("start commission 2", opening=True, human=True)
+        await leader_ev.wait_ended(start=mark_c2)
+        assert leader_sess.tasks.shared is True
+        check_board = TaskDagStore(leader_board, shared=True)
+        check_board.load()
+        assert [t.subject for t in check_board.open_tasks()] == ["Teammate task"]
+        # Calling _leave_behind while shared=True must NOT wipe live teammate tasks.
+        leader_sess._leave_behind()
+        check_board.reload()
+        assert [t.subject for t in check_board.open_tasks()] == ["Teammate task"]
+    finally:
+        await leader_sess.close()
+
+    # 5. Host _leader_has_active_team detects live child commissions sharing <leader_dir>/tasks.json.
+    from nekopower.host.task_agents.manager import TaskAgentManager
+
+    class _FakeTeamMgr:
+        _leader_has_active_team = TaskAgentManager._leader_has_active_team
+
+        def __init__(self, children: list[Any], chosen_map: dict[str, dict[str, Any]]) -> None:
+            self._ledger = SimpleNamespace(select=lambda **_kw: _async_dict(children))
+            self._chosen_map = chosen_map
+
+        async def _chosen(self, cid: str) -> dict[str, Any]:
+            return self._chosen_map.get(cid, {})
+
+    active_child = SimpleNamespace(id="child-1", parent_id="lead-1")
+    mgr_active = _FakeTeamMgr([active_child], {"child-1": {"task_board_path": str(leader_board)}})
+    assert await mgr_active._leader_has_active_team("lead-1", str(leader_board)) is True
+    assert await mgr_active._leader_has_active_team("lead-2", str(leader_board)) is True
+    mgr_other = _FakeTeamMgr([active_child], {"child-1": {"task_board_path": str(tmp_path / "other.json")}})
+    assert await mgr_other._leader_has_active_team("lead-1", str(leader_board)) is False
+    mgr_none = _FakeTeamMgr([], {})
+    assert await mgr_none._leader_has_active_team("lead-1", str(leader_board)) is False
+
 
 

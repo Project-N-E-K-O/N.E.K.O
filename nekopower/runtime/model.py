@@ -379,10 +379,14 @@ def _is_transient_stream_drop(exc: BaseException) -> bool:
 
 
 def _is_overloaded_529(exc: BaseException) -> bool:
-    """Whether ``exc`` is an HTTP 529 overloaded refusal."""
+    """Whether ``exc`` is an HTTP 529 overloaded refusal (or 500/503 proxy-wrapped overload)."""
     code = _extract_status_code(exc)
     if code is not None:
-        return code == 529
+        if code == 529:
+            return True
+        if code in (500, 503):
+            return bool(_OVERLOADED_529_PATTERNS.search(str(exc)))
+        return False
     return bool(_OVERLOADED_529_PATTERNS.search(str(exc)))
 
 
@@ -920,7 +924,9 @@ _BILLING_ERROR_RE = re.compile(
     r"payment[_\s-]+(?:required|declined|failed|method[_\s-]+(?:was[_\s-]+)?(?:declined|rejected|failed|expired|invalid|required))|"
     r"card[_\s-]+(?:was[_\s-]+)?(?:declined|rejected|expired)|"
     r"billing[_\s-]+(?:hard[_\s-]+limit|limit[_\s-]+(?:reached|exceeded)|not[_\s-]+active|disabled|suspended|error|failed|issue|required|quota)|"
-    r"credit[_\s-]?balance|(?:monthly|account|plan|subscription|billing)[_\s-]+quota[_\s-]+(?:exhausted|exceeded|depleted|reached))\b",
+    r"(?:low|zero|no|empty|insufficient|negative)[_\s-]+credit[_\s-]?balance|"
+    r"credit[_\s-]?balance[_\s-]+(?:is[_\s-]+)?(?:too[_\s-]+low|exhausted|depleted|insufficient|zero|empty|exceeded)|"
+    r"(?:monthly|account|plan|subscription|billing)[_\s-]+quota[_\s-]+(?:exhausted|exceeded|depleted|reached))\b",
     re.IGNORECASE,
 )
 _GENERIC_QUOTA_EXHAUSTED_RE = re.compile(
@@ -961,7 +967,7 @@ def _is_billing_or_quota_exhaustion(exc: BaseException | str, text: str) -> bool
     """Return True when a failure reflects account billing/quota exhaustion rather than short-term throttling."""
     if _has_structured_billing_code(exc):
         return True
-    if _BILLING_ERROR_RE.search(text):
+    if _BILLING_ERROR_RE.search(text) or _ACCOUNT_EMPTY_PATTERNS.search(text):
         return True
     if _has_structured_rate_limit_code(exc):
         return False
@@ -1131,11 +1137,41 @@ def _fallback_eligibility(exc: BaseException) -> tuple[bool, str, int | None]:
     return False, kind, code
 
 
-def _estimate_wire_tokens(wire: list[dict[str, Any]], wire_tools: list[dict[str, Any]] | None) -> int:
+def _scrub_wire_images(value: Any) -> tuple[Any, int]:
+    """Return a copy of wire JSON with encoded image blocks stripped and the image count."""
+    if isinstance(value, list):
+        cleaned_list: list[Any] = []
+        images = 0
+        for item in value:
+            if isinstance(item, dict) and item.get("type") in ("image_url", "image"):
+                images += 1
+                continue
+            cleaned_item, sub_images = _scrub_wire_images(item)
+            cleaned_list.append(cleaned_item)
+            images += sub_images
+        return cleaned_list, images
+    if isinstance(value, dict):
+        cleaned_dict: dict[str, Any] = {}
+        images = 0
+        for key, item in value.items():
+            cleaned_item, sub_images = _scrub_wire_images(item)
+            cleaned_dict[key] = cleaned_item
+            images += sub_images
+        return cleaned_dict, images
+    return value, 0
+
+
+def _estimate_wire_tokens(
+    wire: list[dict[str, Any]],
+    wire_tools: list[dict[str, Any]] | None,
+    *,
+    image_tokens: int = 1_500,
+) -> int:
     """Estimate token size of an already-built wire payload (called off the event loop)."""
     from utils.tokenize import count_tokens
 
-    total = count_tokens(json.dumps(wire, ensure_ascii=False))
+    scrubbed_wire, image_count = _scrub_wire_images(wire)
+    total = count_tokens(json.dumps(scrubbed_wire, ensure_ascii=False)) + image_count * image_tokens
     if wire_tools:
         total += count_tokens(json.dumps(wire_tools, ensure_ascii=False))
     return total
@@ -1674,6 +1710,9 @@ class _ResponseBuilder:
             self._append("tagged", thinking)
             self._append("text", visible)
             self._close_open_block()
+        # Strip any early-emitted ToolCall blocks so failed or aborted turns never
+        # replay orphaned tool_use blocks (or missing Anthropic thinking signatures).
+        self.dropped_truncated_tools.extend(self.discard_tool_calls())
         self.partial.stop_reason = reason  # type: ignore[assignment]
         self.partial.error_message = message
         return AssistantErrorEvent(reason=reason, error=self.partial, error_kind=error_kind)  # type: ignore[arg-type]
@@ -2461,13 +2500,18 @@ class LLMClientProvider:
                                     fb_blocked_post_prepare = True
                                 else:
                                     room = fb.context_window - fb_estimated - 256
-                                    if room < 256:
+                                    min_room = (
+                                        min(256, fb_max_tokens)
+                                        if (fb_max_tokens is not None and fb_max_tokens > 0)
+                                        else 256
+                                    )
+                                    if room < min_room:
                                         raise ContextOverflowError(
                                             f"fallback model {fb.model} context window ({fb.context_window}) "
                                             f"is too small for the current request (~{fb_estimated} tokens)",
                                             from_fallback=True,
                                         ) from exc
-                                    fb_max_tokens = min(fb_max_tokens, room)
+                                    fb_max_tokens = min(fb_max_tokens, room) if fb_max_tokens is not None else room
                                     fb_payload[3]["max_completion_tokens"] = fb_max_tokens
                                     prefetched_wire = fb_payload
 
