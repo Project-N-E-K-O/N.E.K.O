@@ -230,9 +230,11 @@ async def test_native_controls_reserve_and_settle_only_their_own_call(env, monke
             assert await callbacks.call(sender.id, "task_control_begin", {"tool": name, "call_id": name}) == {"allow": True}
         assert not (await callbacks.call(sender.id, "task_control_begin", {"tool": "other", "call_id": "x"}))["allow"]
         for name in ("get_goal", "todo_write"):
+            # (A goal tool is reached through ``more_tools``: that is the tool the runtime names; the call is told by its id.)
             await manager._handle({
                 "type": "tool_end", "session_id": sender.id, "tool_call_id": name,
-                "tool_name": name, "is_error": name == "todo_write", "text": "private local state",
+                "tool_name": "more_tools" if name == "get_goal" else name,
+                "is_error": name == "todo_write", "text": "private local state",
             })
         await manager._run_over(source.id)
         await asyncio.gather(*manager._control_settlements)

@@ -724,9 +724,14 @@ def make_permission_hook(
     async def before_tool_call(call: ToolCall) -> tuple[bool, str | None]:
         if call.name in withheld:
             return False, None
-        if call.name in TASK_CONTROL_TOOLS and "task_control_begin" in host.capabilities:
+        control = call.name
+        if call.name == "more_tools" and isinstance(call.arguments, dict):
+            # A tool reached through ``more_tools`` is admitted as the tool it is: the goal
+            # tools are, whichever way they are called.
+            control = str(call.arguments.get("tool") or "").strip()
+        if control in TASK_CONTROL_TOOLS and "task_control_begin" in host.capabilities:
             try:
-                reply = await consult({"tool": call.name, "call_id": call.id}, "task_control_begin")
+                reply = await consult({"tool": control, "call_id": call.id}, "task_control_begin")
             except Exception:
                 return True, "task control could not be registered"
             if reply is None:

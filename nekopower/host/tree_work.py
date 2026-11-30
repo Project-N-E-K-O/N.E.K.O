@@ -409,8 +409,7 @@ class TreeWork:
         self._inspections: dict[str, asyncio.Future[tuple[str, str]]] = {}
         # Commissions of leaders for which the user allowed a team.
         self._team_allowed: set[str] = set()
-        # Commissions of leaders that started a team, those reminded that it stands still, and who watches.
-        self._teams: set[str] = set()
+        # Commissions reminded that the task agents they started are over and they stand still, and who watches.
         self._stall_reminded: set[str] = set()
         self._stall_watches: dict[str, asyncio.Task[Any]] = {}
 
@@ -1635,9 +1634,11 @@ class TreeWork:
             # More was said to it since, and it is at work on that: what it started for that is
             # not stopped, and nothing is landed under it.
             return await self._at_work_again(row)
-        # A task agent it started works in the same worktree, and may still be at it though the
-        # commission says it is done: stopped, as when a commission is done anywhere, and gone
-        # from its runtime before what was changed is read.
+        # A task agent it started works in the same worktree. A report that says done is refused
+        # while one is at work (``_agents_still_at_work``), but a run that ends without a report
+        # can get here with one, and one it stopped itself may not have left its runtime yet:
+        # whatever is still under way is stopped, as when a commission is done anywhere, and
+        # gone from its runtime before what was changed is read.
         await self._end_what_it_started(commission_id)
         if not await self._gone_from_runtime(commission_id, itself=False):
             if self._stale(commission_id, done):
@@ -2307,7 +2308,6 @@ class TreeWork:
         if commission.status not in ENDED_STATUSES or previous in ENDED_STATUSES or self._closed:
             return
         self._team_allowed.discard(commission.id)
-        self._teams.discard(commission.id)
         self._stall_reminded.discard(commission.id)
         watch = self._stall_watches.pop(commission.id, None)
         if watch is not None:
@@ -2318,7 +2318,7 @@ class TreeWork:
         if inspection is not None and not inspection.done() and commission.status == "cancelled":
             # Stopped, which no report of its own tells of.
             inspection.set_result(("cancelled", ""))
-        if commission.parent_id in self._teams and commission.parent_id not in self._stall_reminded:
+        if self._started_by_its_parent(commission) and commission.parent_id not in self._stall_reminded:
             # Anew with every one that ends: a watch that looked while this one was still at work
             # does not stand for the one that looks after it.
             earlier = self._stall_watches.pop(commission.parent_id, None)
@@ -3958,7 +3958,6 @@ class TreeWork:
         started = [item for item in taken if item["commission_id"] not in without]
         refused.extend((item["name"], without[item["commission_id"]]) for item in taken if item["commission_id"] in without)
         if started:
-            self._teams.add(commission_id)
             await self._note_tree_event(commission_id, "team_formed", {"members": started, "inspect": inspect})
         if not started:
             raise RuntimeError("; ".join(f"{name}: {why}" for name, why in refused) or "no task agent was started")
@@ -3996,15 +3995,22 @@ class TreeWork:
             await asyncio.sleep(_POLL_SECONDS)
         return without
 
-    async def _team_still_at_work(self, session_id: str, payload: dict[str, Any]) -> None:
-        """Raise when a leader reports a commission done while task agents of the team it started for it are still at work.
+    async def _agents_still_at_work(self, session_id: str, payload: dict[str, Any]) -> None:
+        """Raise when a session reports a commission done while task agents it started for it are still at work.
 
         A commission that is done has what it started stopped: reported
         done too early, a part that is still being worked on would be
-        stopped half way, with its changes not in the project, under a
-        report that says it is all there. The leader waits for them, or
-        stops the ones it no longer wants, and reports then. (Giving up,
+        stopped half way, under a report that says it is all there (for
+        one of a leader's team, with its changes not in the project).
+        Nothing waits for a task agent with a tool: the session ends its
+        turn, what each hands back starts its next one, and it reports
+        then; or it stops the ones it no longer wants first. (Giving up,
         ``blocked`` or ``failed``, is let through: that stops them.)
+
+        Those it started itself, by ``subagent`` or as a team. Not a copy
+        of another session that answers a question it asked
+        (``ask_session``): it may go on without the answer. Nor an
+        inspector the host started for what it changed.
         """
         from config.prompts import prompts_nekopower_brain as texts
         from nekopower.host.task_agents import _STILL_WORKING
@@ -4012,25 +4018,33 @@ class TreeWork:
         commission_id = self._at_work_in(session_id)
         if payload.get("status") != "ready":
             return
-        if commission_id not in self._teams and not await self._ledger.has_event(commission_id, "team_formed"):
-            # (By what is on record as well: a host started since knows of no team it started.)
-            return
-        working = await self._ledger.select(parent_id=commission_id, statuses=_STILL_WORKING, oldest_first=True)
+        working = [
+            started
+            for started in await self._ledger.select(parent_id=commission_id, statuses=_STILL_WORKING, oldest_first=True)
+            if self._started_by_its_parent(started)
+        ]
         if working:
             raise RuntimeError(
-                texts.TEAM_STILL_AT_WORK.format(
+                texts.AGENTS_STILL_AT_WORK.format(
                     count=len(working), names=", ".join(member.name or member.id[:8] for member in working)
                 )
             )
 
-    async def _watch_stall(self, commission_id: str) -> None:
-        """Remind a leader, once, that every task agent it started for a commission is over and the commission stands still.
+    def _started_by_its_parent(self, commission: Commission) -> bool:
+        """Whether a commission is a task agent another one started itself (``subagent``, ``start_team``), which that one waits for."""
+        return commission.parent_id is not None and commission.source == "task_agent" and commission.id not in self._inspections
 
-        A task agent's end is told to the leader as it comes, and wakes
-        it; this is for where it was not (one was stopped by the user,
-        say, which no report tells of). Looked at a while after one of
-        them ended: by rule, with no model asked. The reminder gives
-        the leader a turn.
+    async def _watch_stall(self, commission_id: str) -> None:
+        """Remind a session, once, that every task agent it started for a commission is over and the commission stands still.
+
+        A task agent's end is told to the session that started it as it
+        comes, and wakes it; this is for where it was not (one was
+        stopped by the user, or by the session itself, which no report
+        tells of). For a leader's team and for what any session started
+        with ``subagent``: a session ends its turn to wait for them, and
+        has no tool to look with meanwhile. Looked at a while after one
+        of them ended: by rule, with no model asked. The reminder gives
+        the session a turn.
         """
         from config import nekopower_settings as settings
         from config.prompts import prompts_nekopower_brain as texts

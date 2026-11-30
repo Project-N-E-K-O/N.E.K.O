@@ -426,40 +426,28 @@ TOOL_GUIDANCE_SECTIONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
         "URLs or embed secrets in paths or query strings. Cite the URL as a markdown link when "
         "you use its content.",
     ),
+    # (The paragraph of the goal tools is not here: they are reached through
+    # ``more_tools``, and it is read with their group, ``ON_DEMAND_GROUPS``.)
     (
-        "goal",
-        ("create_goal",),
-        "create_goal may infer goal intent from a direct human request in any language. After "
-        "session resume or fork, an active goal is disarmed: when a human asks to continue or "
-        "resume in any wording or language, use update_goal action resume to rearm it. Mark "
-        "complete only when the objective is actually achieved. Mark blocked only after the same "
-        "blocking condition persists for at least 3 consecutive goal rounds, and report that "
-        "concrete condition in blocked_reason; difficulty, uncertainty, or useful remaining work "
-        "is not blocked.",
-    ),
-    (
-        # packages/subagent/tool-subagent/src/index.ts renders the first
-        # sentence from the visible delegation tools; with `subagent` alone it
-        # reads as below (the snapshot also lists `subagent_fork`, which the
-        # built-in runtime does not have).
+        # Ours, after packages/subagent/tool-subagent/src/index.ts: what the
+        # definition of ``subagent`` says of writing a prompt is not said
+        # again here. A task agent started with it is one piece of work,
+        # whose result the host brings back: nothing waits for it with a tool.
         "subagent",
         ("subagent",),
-        "Start independent delegations with `subagent` together in one assistant message and "
-        "continue useful work while they run. When only waiting for their results remains, end "
-        "your turn instead of sleeping or polling; the next result starts a new turn. Never "
-        "delegate understanding: write self-contained prompts with file paths, line numbers, what "
-        "you already learned or ruled out, and what specifically to change (give exact commands for "
-        "lookups, clear questions for investigations). Don't race: while an agent is running you "
-        "know nothing about its findings — never fabricate or predict results; give status, not a "
-        "guess. Trust but verify: inspect actual modified files or check outputs before reporting "
-        "delegated edits as done. Collect the subagent results required to complete the task "
-        "before giving the user a final answer.\n"
+        "A task agent you start with `subagent` does one piece of the work and hands back one "
+        "result. Start independent pieces together in one assistant message and continue useful "
+        "work of your own while they run. When only waiting for their results remains, end your "
+        "turn instead of sleeping or polling: each result is brought to you, and the next one "
+        "starts a new turn. Do not report the commission done while one is still at work. Don't "
+        "race: while one is running you know nothing about its findings — never fabricate or "
+        "predict results; give status, not a guess. Trust but verify: inspect actual modified "
+        "files or check outputs before reporting delegated edits as done.\n"
         "\n"
-        "Agents may use different working directories; changes to shared files affect other "
-        "agents. Split parallel write work into disjoint file or directory scopes. Bash, "
-        "formatters, code generators, and scripts can overwrite concurrent edits without "
-        "conflict detection; coordinate their changes explicitly. The agent integrating the work "
-        "must review the final diff and run relevant tests.",
+        "Task agents may work in the same files as you: split parallel write work into disjoint "
+        "file or directory scopes. Formatters, code generators, and scripts can overwrite "
+        "concurrent edits without conflict detection. Whoever integrates the work reviews the "
+        "final diff and runs the relevant tests.",
     ),
     # The keyboard-and-mouse tool and the browser tools have no paragraph
     # here: they are not among the tools a session is offered, and how they
@@ -476,8 +464,9 @@ TOOL_GUIDANCE_SECTIONS: tuple[tuple[str, tuple[str, ...], str], ...] = (
     # paragraphs with it.
 )
 
-# The number of consecutive goal rounds named in the goal paragraph above and
-# enforced by update_goal (dsh tool-goal default ``blockedAfterConsecutiveRounds``).
+# The number of consecutive goal rounds named in what is said of the goal tools
+# (the group ``goal`` of ``ON_DEMAND_GROUPS``) and enforced by update_goal (dsh
+# tool-goal default ``blockedAfterConsecutiveRounds``).
 GOAL_BLOCKED_AFTER_ROUNDS = 3
 
 # ---------------------------------------------------------------------------
@@ -808,6 +797,9 @@ def goal_round_prompt(objective_json: str, round_number: int, max_rounds: int) -
         "claiming completion, gather evidence that the whole objective is achieved, read the current "
         "goal, and mark it complete. If work remains, leave the goal active for the next round. Follow "
         "the configured goal-tool policy before reporting a blocker.\n"
+        # Ours: where the goal tools are, which a session is not offered by name.
+        "The goal tools are reached through more_tools: call it with `tool` (get_goal, update_goal) "
+        "and `arguments`.\n"
         "</goal_round>"
     )
 

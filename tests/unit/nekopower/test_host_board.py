@@ -542,6 +542,13 @@ def test_what_a_session_is_doing_without_a_todo_list_and_with_other_tools():
     )
     # A tool called on nothing that can be named, and arguments that are no object.
     assert doing_of(commission(), (call("list_agents", {}),)) == "sort the photos · list_agents"
+    # A tool reached through more_tools is shown as the tool it is; a group that is read, as that.
+    reached = call("more_tools", {"tool": "read_session", "arguments": {"session": "Shop palette", "what": "results"}})
+    assert doing_of(commission(), (reached,)) == "sort the photos · read_session: Shop palette"
+    assert doing_of(commission(), (call("more_tools", '{"tool": "list_agents", "arguments": {}}'),)) == "sort the photos · list_agents"
+    assert doing_of(commission(), (call("more_tools", {"tool": "hand", "arguments": "not an object"}),)) == "sort the photos · hand"
+    assert doing_of(commission(), (call("more_tools", {"group": "staff"}),)) == "sort the photos · more_tools: staff"
+    assert doing_of(commission(), (call("more_tools", {}),)) == "sort the photos · more_tools"
     assert doing_of(commission(), (call("read", "not json"),)) == "sort the photos · read"
     assert doing_of(commission(), (call("read", ["a.py"]),)) == "sort the photos · read"
     assert doing_of(commission(), (call("read", "[1, 2]"),)) == "sort the photos · read"

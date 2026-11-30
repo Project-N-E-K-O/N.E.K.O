@@ -620,7 +620,11 @@ async def test_a_commission_whose_worktree_is_gone_when_it_is_taken_up_again_get
 # ---------------------------------------------------------------------------
 
 
-@pytest.mark.parametrize("tool", [("glob", {"pattern": "*.html"}), ("list_agents", {})], ids=["a file tool", "a tool nobody rules on"])
+@pytest.mark.parametrize(
+    "tool",
+    [("glob", {"pattern": "*.html"}), ("more_tools", {"tool": "list_agents", "arguments": {}})],
+    ids=["a file tool", "a tool nobody rules on"],
+)
 async def test_a_landing_waits_until_whoever_works_in_the_directory_is_between_two_steps(hosts, tmp_path, tool):
     host, trees, workdir, one, two, members = await _two_members(
         hosts, tmp_path,
@@ -1712,21 +1716,50 @@ def _slow_to_stop(hold: asyncio.Event, gone: asyncio.Event | None = None) -> Any
     return stubborn
 
 
+def _stops_without_waiting(host: Any) -> None:
+    """Have the session of a task agent another one started closed without waiting until its run is over.
+
+    As with a runtime that answers a close at once and ends the run in its own time (dsh's does):
+    whoever stopped the task agent goes on while it is still on its way out. (The in-process
+    runtime of these tests answers a close once the run is over.)
+    """
+    close = host.task_agents._close_session
+    closing: list[asyncio.Future[Any]] = []
+
+    async def close_session(session: Any) -> None:
+        commission = await host.ledger.get(session.commission_id)
+        if commission is None or commission.parent_id is None:
+            await close(session)
+        else:
+            closing.append(asyncio.ensure_future(close(session)))
+
+    host.task_agents._close_session = close_session
+
+
 async def test_a_task_agent_a_member_started_in_its_worktree_is_stopped_before_what_they_changed_is_merged(hosts, tmp_path):
     hold = asyncio.Event()
     helper = ScriptedLLM([[_slow_to_stop(hold), *_write("styles.css", "half")]])
+    still_at_it: list[bool] = []
 
     async def until_it_works() -> None:
         await wait_until(lambda: len(helper.requests) >= 1, what="the task agent it started being at work")
+
+    async def as_it_says_it_is_done() -> None:
+        (child,) = await host.ledger.select(parent_id=two.commission_id)
+        still_at_it.append(host.task_agents._at_it(child.id))
 
     host, trees, workdir, one, two, members = await _two_members(
         hosts, tmp_path,
         second=[
             [call("subagent", {"description": "styles", "prompt": "Tidy the stylesheet. PART-STYLES"}), finish("tool_calls")],
-            [until_it_works, *_report("links repaired")],
+            # It stops the one it started, which is at work, and says then that it is done. (Said with
+            # that one at work, it would be refused.) That one's run is over a while after it was stopped.
+            [until_it_works, call("more_tools", {"tool": "interrupt_agent", "arguments": {"agent": "agent-1"}}), finish("tool_calls")],
+            [as_it_says_it_is_done, *_report("links repaired")],
         ],
         **{"PART-STYLES": helper},
     )
+    _stops_without_waiting(host)
     seen: dict[str, Any] = {}
     merge_back = trees.merge_back
 
@@ -1739,8 +1772,8 @@ async def test_a_task_agent_a_member_started_in_its_worktree_is_stopped_before_w
     trees.merge_back = merging
     host.release.set()
     await wait_status(host, two.commission_id, "done")
-    # Stopped as the commission said it is done, and out of the worktree before that was read.
-    assert seen == {"status": "cancelled", "at_it": False}
+    # Stopped, and still on its way out as the commission said it is done: out of the worktree before that was read.
+    assert still_at_it == [True] and seen == {"status": "cancelled", "at_it": False}
     hold.set()
 
 
@@ -2376,10 +2409,13 @@ async def test_what_a_member_changed_is_not_merged_while_a_task_agent_it_started
         second=[
             [call("subagent", {"description": "styles", "prompt": "Tidy the stylesheet. PART-STYLES"}), finish("tool_calls")],
             _write("links.txt", "repaired"),
-            [until_it_works, *_report("links repaired")],
+            # It stops the one it started and says then that it is done; that one's run is not over by then.
+            [until_it_works, call("more_tools", {"tool": "interrupt_agent", "arguments": {"agent": "agent-1"}}), finish("tool_calls")],
+            _report("links repaired"),
         ],
         **{"PART-STYLES": helper},
     )
+    _stops_without_waiting(host)
     host.release.set()
     stuck = await wait_status(host, two.commission_id, "blocked")
 

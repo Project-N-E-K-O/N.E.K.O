@@ -2021,7 +2021,8 @@ async def test_a_task_agent_a_member_started_ends_with_the_members_commission(ho
     lead = ScriptedLLM(
         [
             [call("subagent", {"description": "write the export", "prompt": "Write the CSV export."}), finish("tool_calls")],
-            _report("export added"),
+            # It gives the commission up while that one is at work. (Said done, it would be refused until that one is over.)
+            [call("report", {"status": "blocked", "summary": "the export cannot be added"}), finish("tool_calls")],
         ]
     )
     child = ScriptedLLM([[wait, say("written"), finish()]])
@@ -2037,12 +2038,12 @@ async def test_a_task_agent_a_member_started_ends_with_the_members_commission(ho
     await _project(host, "Budget app", tmp_path)
 
     first = await _dispatch(host, "add a CSV export to the budget app")
-    done = await wait_status(host, first.commission_id, "done")
-    (started,) = await host.ledger.select(parent_id=done.id)
+    stuck = await wait_status(host, first.commission_id, "blocked")
+    (started,) = await host.ledger.select(parent_id=stuck.id)
 
     # The member holds the project's turn at changing files for its commission, and the task agents it
     # started are noted with it: as its run ends they are stopped, and then its session is let go.
-    assert host.task_agents._writes_in[started.session_id] == ("Budget app", done.session_id)
+    assert host.task_agents._writes_in[started.session_id] == ("Budget app", stuck.session_id)
     await _let_go(host)
     assert (await host.ledger.get(started.id)).status == "cancelled" and len(child.requests) == 1
     second = await _dispatch(host, "draw a pie chart in the budget app", lanlan_name="Mio")
@@ -2142,7 +2143,8 @@ async def test_a_leader_starts_no_task_agent_that_could_change_files(hosts, tmp_
             starts(), starts(preset="worker"), starts(preset="inspector"), starts(preset="scout"),
             # While the scout is at it the commission is not handed over: what it finds would go to whoever has it then.
             _hand_over()[0],
-            [call("wait_agent", {"timeout_ms": 600_000}, "c4"), finish("tool_calls")],
+            # It ends its turn: what the scout hands back starts its next one.
+            [say("waiting for the scout"), finish("stop")],
             *_hand_over(),
         ]
     )
@@ -2305,7 +2307,8 @@ async def test_a_task_agent_whose_stop_is_not_seen_through_keeps_the_projects_tu
     lead = ScriptedLLM(
         [
             [call("subagent", {"description": "write the export", "prompt": "Write the CSV export."}), finish("tool_calls")],
-            _report("export added"),
+            # It gives the commission up while that one is at work. (Said done, it would be refused until that one is over.)
+            [call("report", {"status": "blocked", "summary": "the export cannot be added"}), finish("tool_calls")],
         ]
     )
     child = ScriptedLLM([[wait, say("written"), finish()]])
@@ -2332,9 +2335,9 @@ async def test_a_task_agent_whose_stop_is_not_seen_through_keeps_the_projects_tu
     monkeypatch.setattr(host.task_agents, "abort", failing)
 
     first = await _dispatch(host, "add a CSV export to the budget app")
-    done = await wait_status(host, first.commission_id, "done")
-    (started,) = await host.ledger.select(parent_id=done.id)
-    await wait_until(lambda: done.session_id not in host.task_agents._held_by, what="the member being let go")
+    stuck = await wait_status(host, first.commission_id, "blocked")
+    (started,) = await host.ledger.select(parent_id=stuck.id)
+    await wait_until(lambda: stuck.session_id not in host.task_agents._held_by, what="the member being let go")
 
     # The member is over and let go; the task agent it started could not be stopped and is still at it.
     assert refused and host.task_agents._held_by.get(started.session_id) == started.id

@@ -2366,6 +2366,11 @@ class TaskAgentManager(
                 self._handed_said.pop(commission.id, None)
                 copies = ""
 
+            # Once as well: the sessions that may bear on a commission taken as new work, and
+            # what a member that changes no files is told of a commission that needs a change.
+            related = await self._related_said(commission, kept)
+            role_note = self._changes_nothing_said(commission, kept, template)
+
             async def worded(*, cleared: bool, back: bool = False, excerpt: str = "", past: str = "") -> str:
                 return await self._opening(
                     commission,
@@ -2377,6 +2382,8 @@ class TaskAgentManager(
                     copies=copies,
                     space_updates="" if cleared else space_updates,
                     space_prefetch=space_prefetch,
+                    related=related,
+                    role_note=role_note,
                 )
 
             # A session that holds nothing in the runtime that takes the

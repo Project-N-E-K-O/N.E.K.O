@@ -56,6 +56,7 @@ from nekopower.host.worktrees import (
 )
 from tests.unit.nekopower.fakes import ScriptedLLM, call, finish
 from tests.unit.nekopower.host_fakes import FakeDecisionLLM, fake_model, make_host, scripted_runtime
+from tests.unit.nekopower.test_host_task_agents import Parent
 from tests.unit.nekopower.test_host_tree_work import wait_status
 
 GIT = shutil.which("git")
@@ -669,7 +670,8 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
     def _write_call(path: str, content: str) -> list[Any]:
         return [call("write", {"file_path": path, "content": content}), finish("tool_calls")]
 
-    leader_llm = ScriptedLLM([
+    # (It ends its turn until both parts were handed back to it, and reports then.)
+    leader_llm = Parent([
         [
             call(
                 "start_team",
@@ -682,9 +684,8 @@ async def test_host_non_git_project_runs_team_in_parallel_with_linked_deps(
             ),
             finish("tool_calls"),
         ],
-        [call("wait_agent", {"names": ["alpha", "beta"]}), finish("tool_calls")],
         _report("both parts finished"),
-    ])
+    ], back=2)
 
     async def wait_both_a() -> None:
         entered.append("alpha")

@@ -861,7 +861,7 @@ the most, and the time is mostly a runtime process coming up."""
 
 TASK_AGENT_FORK_WITHHELD_TOOLS = (
     "write", "edit", "bash", "pwsh", "subagent", "capability_call", "note_lesson",
-    "message_session", "schedule_wake", "ask_session", "more_tools",
+    "message_session", "schedule_wake", "ask_session", "staff",
 )
 """The tools a session that is a copy of another is opened without. It has
 the working directory of the session it was copied from, which may be at
@@ -1133,6 +1133,17 @@ waits for that word. After it, the sender is told it waited in vain."""
 SESSION_NOTICE_TEXT_MAX_TOKENS = 300
 """Cap on what the sender of a note is told of how the turn it began ended:
 the last words of that turn."""
+
+RELATED_SESSIONS_SHOWN = 2
+"""How many sessions a task agent is told of, at the most, with a commission
+that was taken as new work while other sessions did work that shares words
+with it (``TaskAgentManager._related_said``): the best matches the
+orchestrator found and did not attach it to. Each is one line: its name, its
+id, and the title of the commission it finished last."""
+
+RELATED_SESSIONS_MAX_TOKENS = 120
+"""Cap on those lines together (the note in front of them not counted); a
+name and a title are each cut at ``AGENT_PAST_TITLE_MAX_TOKENS``."""
 
 AGENT_PAST_JOBS = 3
 """How many of the commissions a task agent finished last it is told of where it

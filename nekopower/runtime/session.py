@@ -208,6 +208,15 @@ def _is_pure_timer_wake_text(text: str) -> bool:
     return saw_timer_intro
 
 
+# The tools a turn may end after with nothing said: each tells the model to end
+# its turn once only waiting remains, and what it waits for starts the next one.
+# ``subagent`` and ``start_team`` start task agents whose results are brought to
+# the session; ``hand_over`` gives the commission away; ``more_tools`` reaches
+# ``schedule_wake``, a note with ``notify_when_done``, and a member opened or
+# handed to. A turn that ends so is not taken for one that came to nothing.
+_ENDS_TURN_SILENTLY = frozenset({"subagent", "start_team", "hand_over", "more_tools"})
+
+
 class SessionError(Exception):
     """A session could not be created or a command could not be accepted."""
 
@@ -2427,11 +2436,12 @@ class TaskAgentSession(SessionInbox):
             if not message.text.strip():
                 prev = turn.messages[-2] if len(turn.messages) >= 2 else None
                 after_tool = isinstance(prev, ToolResultMessage)
-                # Timer wakes and schedule_wake explicitly ask the model to end
-                # its turn silently when nothing changed; inter-session questions
-                # and notes (also human=False) still require an answer.
+                # Timer wakes explicitly ask the model to end its turn silently
+                # when nothing changed, and so do the tools after which only
+                # waiting remains (``_ENDS_TURN_SILENTLY``); inter-session
+                # questions and notes (also human=False) still require an answer.
                 silent_wake_end = (self._timer_wake_run and not self._human_in_run) or (
-                    after_tool and prev.tool_name == "schedule_wake"
+                    after_tool and prev.tool_name in _ENDS_TURN_SILENTLY
                 )
                 has_hidden_reasoning = (
                     bool(message.thinking_text.strip()) or (message.usage.reasoning or 0) > 0
