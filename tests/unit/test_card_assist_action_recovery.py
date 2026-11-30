@@ -385,3 +385,117 @@ def test_chat_advice_with_direct_edit_phrase_still_recovers_actions(monkeypatch)
         "reason": "补充具体习惯",
         "value": "会偷偷把咖啡杯按顺序摆整齐",
     }]
+
+
+@pytest.mark.asyncio
+async def test_card_assist_free_agent_records_billable_tokens_and_enforces_token_cap(tmp_path, monkeypatch):
+    from utils.config_manager import ConfigManager
+
+    cm = ConfigManager.__new__(ConfigManager)
+    cm.config_dir = tmp_path
+    cm.project_config_dir = tmp_path
+    cm.app_name = "N.E.K.O"
+    cm._verbose = False
+    monkeypatch.setattr(
+        cm,
+        "get_model_api_config",
+        lambda model_type: {
+            "model": "free-agent-model",
+            "base_url": "https://www.lanlan.tech/text/v1",
+            "api_key": "free-access",
+        },
+    )
+    monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 1_000)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 500)
+
+    invocations = 0
+
+    class FakeResponse:
+        content = '{"reply":"ok","actions":[]}'
+        response_metadata = {
+            "token_usage": {
+                "prompt_tokens": 5_200,
+                "prompt_tokens_details": {"cached_tokens": 4_000},
+                "completion_tokens": 120,
+                "total_tokens": 5_320,
+            }
+        }
+
+    class FakeLLM:
+        async def ainvoke(self, prompt):
+            nonlocal invocations
+            invocations += 1
+            return FakeResponse()
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(car, "get_config_manager", lambda: cm)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda *a, **kw: FakeLLM())
+
+    # Call 1 succeeds and records 1,200 non-cached input (5,200 - 4,000 cached) and 120 output tokens.
+    content, err = await car._invoke_assist_detailed("hello")
+    assert err is None
+    assert content == '{"reply":"ok","actions":[]}'
+    assert invocations == 1
+    status = cm.get_agent_quota_status()
+    assert (status["used"], status["input_tokens"], status["output_tokens"]) == (1, 1_200, 120)
+
+    # Call 2 is blocked BEFORE invoking the LLM because non-cached input tokens (1,200) >= 1,000 cap.
+    content2, err2 = await car._invoke_assist_detailed("hello again")
+    assert content2 is None
+    assert invocations == 1
+    assert err2["error"] == "AGENT_QUOTA_EXCEEDED"
+    assert err2["code"] == "AGENT_QUOTA_EXCEEDED"
+    assert err2["details"] == {"used": 1_200, "limit": 1_000, "reason": "input_tokens"}
+
+
+@pytest.mark.asyncio
+async def test_card_assist_byok_never_records_or_enforces_token_quota(tmp_path, monkeypatch):
+    from utils.config_manager import ConfigManager
+
+    cm = ConfigManager.__new__(ConfigManager)
+    cm.config_dir = tmp_path
+    cm.project_config_dir = tmp_path
+    cm.app_name = "N.E.K.O"
+    cm._verbose = False
+    monkeypatch.setattr(
+        cm,
+        "get_model_api_config",
+        lambda model_type: {
+            "model": "qwen3.8-flash",
+            "base_url": "https://paid.test/v1",
+            "api_key": "sk-user-key",
+        },
+    )
+    monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 10)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 10)
+
+    class FakeResponse:
+        content = '{"reply":"ok","actions":[]}'
+        response_metadata = {
+            "token_usage": {
+                "prompt_tokens": 50_000,
+                "completion_tokens": 5_000,
+                "total_tokens": 55_000,
+            }
+        }
+
+    class FakeLLM:
+        async def ainvoke(self, prompt):
+            return FakeResponse()
+
+        async def aclose(self):
+            return None
+
+    monkeypatch.setattr(car, "get_config_manager", lambda: cm)
+    monkeypatch.setattr("utils.llm_client.create_chat_llm", lambda *a, **kw: FakeLLM())
+
+    content1, err1 = await car._invoke_assist_detailed("one")
+    content2, err2 = await car._invoke_assist_detailed("two")
+    assert err1 is None and content1 == '{"reply":"ok","actions":[]}'
+    assert err2 is None and content2 == '{"reply":"ok","actions":[]}'
+    assert not (tmp_path / "agent_quota.json").exists()

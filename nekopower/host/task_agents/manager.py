@@ -81,6 +81,7 @@ from .types import (
     ModelConfigProvider,
     RuntimeFactory,
     UsageMeter,
+    TokenUsageMeter,
     LessonSink,
     ForkRefused,
     LedgerLessonSink,
@@ -158,6 +159,7 @@ class TaskAgentManager(
         max_concurrent: int | None = None,
         lessons: LessonSink | None = None,
         meter: UsageMeter | None = None,
+        token_meter: TokenUsageMeter | None = None,
         leases: Any = None,
         model_capabilities: Any = None,
         space: Any = None,
@@ -168,6 +170,7 @@ class TaskAgentManager(
         model_slots: Any = None,
     ) -> None:
         self._meter = meter
+        self._token_meter = token_meter
         # ``nekopower.host.conversation.RecentConversation``, or None: then a
         # commission that opens a new session is handed no excerpt of what
         # was said in the main dialogue just before it.

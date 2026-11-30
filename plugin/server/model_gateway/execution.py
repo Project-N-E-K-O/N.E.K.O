@@ -75,6 +75,7 @@ class ResolvedModelCall:
     fallback_slot: ModelSlot | None = None
     deadline: float | None = None
     before_attempt: Callable[[str, ModelSlot], Awaitable[None]] | None = None
+    after_attempt: Callable[[str, ModelSlot, dict | None], Awaitable[None]] | None = None
 
 
 @dataclass
@@ -366,7 +367,7 @@ class ModelExecutor:
             try:
                 return await self._attempt(
                     slot_id, slot, body, attempts, deadline, stream, primary_cutoff if index == 0 else None,
-                    before_attempt,
+                    before_attempt, call.after_attempt,
                 )
             except ModelGatewayError as exc:
                 if (
@@ -390,9 +391,21 @@ class ModelExecutor:
                 # the fallback slot, including protocol-specific validation.
                 slot_id, slot = call.fallback_slot_id, fallback.model_copy(deep=True)
 
-    async def _attempt(self, slot_id, slot, body, attempts, deadline, stream, cutoff=None, call_before_attempt=None):
+    async def _attempt(
+        self,
+        slot_id,
+        slot,
+        body,
+        attempts,
+        deadline,
+        stream,
+        cutoff=None,
+        call_before_attempt=None,
+        call_after_attempt=None,
+    ):
         loop = asyncio.get_running_loop()
         started = loop.time()
+        recorded_usages: list[dict] = []
 
         def new_attempt():
             item = {
@@ -413,6 +426,8 @@ class ModelExecutor:
                 "usage_status": observation.usage_status,
                 "usage": observation.usage,
             })
+            if isinstance(observation.usage, dict) and observation.usage:
+                recorded_usages.append(dict(observation.usage))
 
         def on_retry(error_code: str) -> None:
             nonlocal attempt, started
@@ -462,3 +477,10 @@ class ModelExecutor:
             raise
         finally:
             finish_attempt()
+            if call_after_attempt is not None and recorded_usages:
+                with anyio.CancelScope(shield=True):
+                    for usage_snapshot in recorded_usages:
+                        try:
+                            await call_after_attempt(slot_id, slot, usage_snapshot)
+                        except Exception as exc:  # noqa: BLE001 - accounting must never alter model outcomes
+                            logger.warning("Plugin free quota token recording failed ({})", type(exc).__name__)

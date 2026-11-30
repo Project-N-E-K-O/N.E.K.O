@@ -67,6 +67,7 @@ from nekopower.host.task_agents import (
     ModelConfigProvider,
     RuntimeFactory,
     UsageMeter,
+    TokenUsageMeter,
     default_runtime_factory,
 )
 from nekopower.host import growth
@@ -171,6 +172,7 @@ class NekoPowerHost:
         builtins: BuiltinCapabilities | None = None,
         on_progress: ProgressListener | None = None,
         task_agent_meter: UsageMeter | None = None,
+        task_agent_token_meter: TokenUsageMeter | None = None,
         on_commission: Listener | None = None,
         on_builtin_activity: ActivityListener | None = None,
         dsh: Any = None,
@@ -257,6 +259,7 @@ class NekoPowerHost:
             max_concurrent=max_task_agents,
             lessons=lessons,
             meter=task_agent_meter,
+            token_meter=task_agent_token_meter,
             leases=self.leases,
             model_capabilities=self.model_capabilities,
             space=self.space,

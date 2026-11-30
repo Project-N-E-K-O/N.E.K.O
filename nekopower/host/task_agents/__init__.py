@@ -192,6 +192,7 @@ from .types import (  # noqa: F401
     ModelConfigProvider,
     RuntimeFactory,
     UsageMeter,
+    TokenUsageMeter,
     _search_queries,
     LessonSink,
     Handover,

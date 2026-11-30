@@ -72,6 +72,18 @@ def first_token_top_logprobs(raw_response: Any) -> list[tuple[str, float]]:
     return per_token[0] if per_token else []
 
 
+def _dump_usage(usage: Any) -> dict:
+    """Convert an OpenAI SDK usage object into a plain dict, preserving ``model_extra``."""
+    if usage is None:
+        return {}
+    result = _plain_dict(usage) or {}
+    extra = getattr(usage, "model_extra", None)
+    if isinstance(extra, dict):
+        for k, v in extra.items():
+            result.setdefault(k, v)
+    return result
+
+
 def _plain_dict(value: Any) -> dict | None:
     """Best-effort "SDK object → plain JSON-ish dict" for passthrough fields.
 
@@ -485,7 +497,7 @@ class ChatOpenAI:
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
-        usage_dict = resp.usage.model_dump() if resp.usage else {}
+        usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
@@ -500,7 +512,7 @@ class ChatOpenAI:
         choice = resp.choices[0] if resp.choices else None
         msg = choice.message if choice else None
         content = strip_thinking_segments(getattr(msg, "content", None))
-        usage_dict = resp.usage.model_dump() if resp.usage else {}
+        usage_dict = _dump_usage(resp.usage)
         return LLMResponse(
             content=content,
             response_metadata={
@@ -603,7 +615,7 @@ class ChatOpenAI:
                     )
                 # Terminal chunk with usage info (stream_options={"include_usage": True})
                 if chunk.usage is not None:
-                    usage_dict = chunk.usage.model_dump()
+                    usage_dict = _dump_usage(chunk.usage)
                     yield LLMStreamChunk(
                         content="",
                         usage_metadata=usage_dict,

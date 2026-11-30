@@ -30,7 +30,7 @@
 
     // locale 资源版本（用于 cache-busting，避免客户端长期缓存旧语言包导致新增 key 不生效）
     // 合并模型工坊与主分支的语言包后刷新缓存。
-    const LOCALE_VERSION = '2026-11-30-familiar-levels';
+    const LOCALE_VERSION = '2026-11-30-free-agent-token-quota';
     function initDecorativeImageDragGuard() {
         const markImage = (img) => {
             if (!(img instanceof HTMLImageElement)) return;
@@ -1227,8 +1227,30 @@
         // Support structured error objects: {"code": "XXX", "details": {...}}
         if (message && typeof message === 'object') {
             if (message.code && typeof message.code === 'string') {
-                const translationKey = `errors.${message.code}`;
-                const details = message.details || {};
+                let translationKey = `errors.${message.code}`;
+                const details = (message.details && typeof message.details === 'object')
+                    ? Object.assign({}, message.details)
+                    : {};
+                if (message.code === 'AGENT_QUOTA_EXCEEDED') {
+                    const reason = details.reason;
+                    let specificKey = null;
+                    if (reason === 'input_tokens') {
+                        specificKey = 'errors.AGENT_QUOTA_EXCEEDED_INPUT_TOKENS';
+                    } else if (reason === 'output_tokens') {
+                        specificKey = 'errors.AGENT_QUOTA_EXCEEDED_OUTPUT_TOKENS';
+                    }
+                    if (specificKey) {
+                        if (typeof details.used === 'number' && isFinite(details.used)) {
+                            details.used = details.used.toLocaleString('en-US');
+                        }
+                        if (typeof details.limit === 'number' && isFinite(details.limit)) {
+                            details.limit = details.limit.toLocaleString('en-US');
+                        }
+                        if (!i18next.exists || i18next.exists(specificKey)) {
+                            translationKey = specificKey;
+                        }
+                    }
+                }
                 return i18next.t(translationKey, details);
             }
             if (message.message) {

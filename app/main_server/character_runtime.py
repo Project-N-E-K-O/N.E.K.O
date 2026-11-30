@@ -1041,13 +1041,24 @@ async def _handle_agent_event(event: dict):
         if event_type == "agent_quota_exceeded":
             import json as _json
 
+            reason = event.get("reason") or "requests"
+            default_limit = (
+                2_000_000
+                if reason == "input_tokens"
+                else 1_000_000
+                if reason == "output_tokens"
+                else 500
+            )
+            details = {
+                "used": event.get("used", 0),
+                "limit": event.get("limit", default_limit),
+            }
+            if reason:
+                details["reason"] = reason
             status_message = _json.dumps(
                 {
                     "code": "AGENT_QUOTA_EXCEEDED",
-                    "details": {
-                        "used": event.get("used", 0),
-                        "limit": event.get("limit", 300),
-                    },
+                    "details": details,
                 }
             )
             quota_payload = {"type": "status", "message": status_message}

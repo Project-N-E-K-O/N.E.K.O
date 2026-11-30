@@ -828,7 +828,15 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
 
     output = number("completion_tokens", "output_tokens")
     cache_write_1h: int | None = None
-    if "input_tokens" in metadata:
+    has_anthropic_cache = any(
+        k in metadata for k in ("cache_read_input_tokens", "cache_creation_input_tokens", "cache_creation")
+    )
+    has_openai_cache = (
+        isinstance(metadata.get("prompt_tokens_details"), dict)
+        or isinstance(metadata.get("input_tokens_details"), dict)
+        or any(k in metadata for k in ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count"))
+    )
+    if "input_tokens" in metadata and (has_anthropic_cache or not has_openai_cache):
         # Anthropic shape: input excludes the cached portions.
         fresh = number("input_tokens")
         cache_read = number("cache_read_input_tokens")
@@ -842,10 +850,20 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
             cache_write = max(0, (ephemeral_5m or 0) + (ephemeral_1h or 0))
     else:
         details = metadata.get("prompt_tokens_details")
+        if not isinstance(details, dict):
+            details = metadata.get("input_tokens_details")
         cache_read = 0
-        if isinstance(details, dict) and isinstance(details.get("cached_tokens"), int):
-            cache_read = int(details["cached_tokens"])
-        fresh = max(0, number("prompt_tokens") - cache_read)
+        if isinstance(details, dict):
+            raw_cached = details.get("cached_tokens")
+            if isinstance(raw_cached, int) and not isinstance(raw_cached, bool) and raw_cached >= 0:
+                cache_read = raw_cached
+        if cache_read == 0:
+            for top_key in ("cached_tokens", "prompt_cache_hit_tokens", "cached_content_token_count"):
+                raw_top = metadata.get(top_key)
+                if isinstance(raw_top, int) and not isinstance(raw_top, bool) and raw_top >= 0:
+                    cache_read = raw_top
+                    break
+        fresh = max(0, number("prompt_tokens", "input_tokens") - cache_read)
         cache_write = 0
     reasoning: int | None = None
     completion_details = metadata.get("completion_tokens_details")
@@ -1194,6 +1212,10 @@ class _ResponseBuilder:
                     usage_meta = usage_obj
                 elif hasattr(usage_obj, "model_dump"):
                     usage_meta = usage_obj.model_dump()
+                    extra_usage = getattr(usage_obj, "model_extra", None)
+                    if isinstance(usage_meta, dict) and isinstance(extra_usage, dict):
+                        for k, v in extra_usage.items():
+                            usage_meta.setdefault(k, v)
             events.extend(
                 self.feed(
                     LLMStreamChunk(
@@ -1254,6 +1276,10 @@ class _ResponseBuilder:
                     usage_meta = usage_obj
                 elif hasattr(usage_obj, "model_dump"):
                     usage_meta = usage_obj.model_dump()
+                    extra_usage = getattr(usage_obj, "model_extra", None)
+                    if isinstance(usage_meta, dict) and isinstance(extra_usage, dict):
+                        for k, v in extra_usage.items():
+                            usage_meta.setdefault(k, v)
             events.extend(
                 self.feed(
                     LLMStreamChunk(

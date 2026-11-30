@@ -574,7 +574,39 @@ class BillingUsageMixin:
         """
         if not free or self._meter is None:
             return True
-        return bool(await self._meter(key))
+        allowed = bool(await self._meter(key))
+        self._note_quota(allowed)
+        return allowed
+
+    async def _record_free_tokens(self, free: bool, key: str, event: dict[str, Any]) -> bool:
+        """Record billable (non-cached input, output) tokens of one free-tier model response.
+
+        Returns False once today's free quota has been reached; returns True
+        otherwise (including for non-free sessions, absent token meters, or
+        meter failures so accounting errors never interrupt active work).
+        """
+        if not free or self._token_meter is None:
+            return True
+
+        def _nonneg(name: str) -> int:
+            value = event.get(name)
+            if isinstance(value, (int, float)) and not isinstance(value, bool):
+                return max(0, int(value))
+            return 0
+
+        # Non-cached input = fresh input + cache write; cache_read hits are unlimited.
+        input_tokens = _nonneg("input") + _nonneg("cache_write")
+        output_tokens = _nonneg("output")
+        if input_tokens == 0 and output_tokens == 0:
+            return True
+        try:
+            still_ok = await self._token_meter(key, input_tokens, output_tokens)
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - a meter that cannot record does not stop the work
+            logger.warning("recording a task agent's model token usage failed", exc_info=True)
+            return True
+        return bool(still_ok)
 
     async def _pay_first_request(self, session: _Session) -> bool:
         """Count a session's first model request before it is made; False when the quota is used up.
@@ -946,21 +978,34 @@ class BillingUsageMixin:
                 except Exception:  # noqa: BLE001 - TTL observation is best effort
                     logger.debug("observing prompt-cache TTL usage failed", exc_info=True)
         await self._note_usage(session.session_id, session.commission_id, event)
-        if self._meter is None or not session.free or session.closing or event.get("summary") or is_ephemeral:
+        if not session.free:
+            return
+        usage_key = session.commission_id or session.session_id
+        if self._meter is None or session.closing or event.get("summary") or is_ephemeral:
+            if not await self._record_free_tokens(True, usage_key, event):
+                self._note_quota(False)
             return
         if session.prepaid_requests > 0:
-            # Counted before it was sent.
+            # Counted before it was sent; still record its billable tokens.
             session.prepaid_requests -= 1
+            if not await self._record_free_tokens(True, usage_key, event):
+                self._note_quota(False)
             return
         commission_id = session.commission_id
+        meter_failed = False
         try:
-            allowed = await self._meter(commission_id)
+            allowed = bool(await self._meter(commission_id))
         except asyncio.CancelledError:
             raise
         except Exception:  # noqa: BLE001 - a meter that cannot count does not stop the work
             logger.warning("counting a task agent's model request failed", exc_info=True)
-            return
-        self._note_quota(bool(allowed))
+            allowed = True
+            meter_failed = True
+        tokens_ok = await self._record_free_tokens(True, usage_key, event)
+        if not allowed or not tokens_ok:
+            self._note_quota(False)
+        elif not meter_failed:
+            self._note_quota(True)
         if allowed:
             return
         # After requests of its own: some of the work may be done.
@@ -1131,6 +1176,30 @@ class BillingUsageMixin:
                 # (A request it has for writing down what it found, or one
                 # whose commission ended meanwhile: what it may use is
                 # looked at as for any.)
+        caught_up = False
+        if (
+            commission_id is not None
+            and session is not None
+            and not session.closing
+            and session.free
+            and (self._token_meter is not None or self._quota_out)
+        ):
+            # Flush pending usage events from the previous turn so daily token
+            # exhaustion stops the next model request before it hits upstream.
+            await self._caught_up()
+            caught_up = True
+            if (
+                self._sessions.get(commission_id) is session
+                and not session.closing
+                and session.free
+                and session.prepaid_requests == 0
+                and self._quota_out
+                and self._ledger._clock() < self._quota_asked_again_at
+            ):
+                await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
+                await self._end_what_it_started(commission_id)
+                await self._close_session(session)
+                return {"stop": True}
         if limit <= 0 or commission_id is None or session is None or session.closing:
             return None
         # Always, however far from the line the account stands: what is
@@ -1138,7 +1207,8 @@ class BillingUsageMixin:
         # window can be of any size, and a commission has several task
         # agents), so nothing is concluded from what is written down so
         # far alone.
-        await self._caught_up()
+        if not caught_up:
+            await self._caught_up()
         if self._sessions.get(commission_id) is not session or session.closing:
             # Over meanwhile: its run ends by itself.
             return None

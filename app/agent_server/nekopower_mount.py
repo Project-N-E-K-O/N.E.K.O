@@ -487,6 +487,27 @@ async def _count_task_agent_request(commission_id: str) -> bool:
     return bool(allowed)
 
 
+async def _record_task_agent_tokens(commission_id: str, input_tokens: int, output_tokens: int) -> bool:
+    """Record billable non-cached input and output tokens of a free-tier task agent call.
+
+    Returns False once today's free quota has been reached; returns True while
+    budget remains. Invoked only for sessions using the built-in free key.
+    """
+    del commission_id
+    from utils.config_manager import get_config_manager
+
+    cm = get_config_manager()
+    record = getattr(cm, "arecord_free_daily_tokens", None)
+    if not callable(record):
+        return True
+    info = await record(
+        input_tokens=input_tokens,
+        output_tokens=output_tokens,
+        source="nekopower.task_agent",
+    )
+    return not bool(isinstance(info, dict) and info.get("exceeded"))
+
+
 def _screen_capture_needs_the_user() -> bool:
     """Whether the keyboard and mouse can only be turned on by the user at the panel (Wayland display capture)."""
     import os
@@ -712,6 +733,7 @@ def mount_nekopower_host(change_token: Optional[Callable[[], Any]] = None) -> No
             on_progress=_on_progress,
             on_commission=_on_commission_change,
             task_agent_meter=_count_task_agent_request,
+            task_agent_token_meter=_record_task_agent_tokens,
             # The slots of the model panel each preset's model is chosen from.
             model_slots=PluginModelSlots(),
             # What a task agent that found the browser, the keyboard and mouse or the plugins

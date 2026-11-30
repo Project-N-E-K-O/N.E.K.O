@@ -556,6 +556,8 @@ class IdleCompactMixin:
             opened = True
             await runtime.start(spec)
 
+            free_compact = bool(choice is not None and choice.free)
+
             async def summed_up() -> None:
                 nonlocal asked, compacted, staged
                 while True:
@@ -571,7 +573,7 @@ class IdleCompactMixin:
                         # made, and not before the session was marked
                         # and opened: nothing is charged for a summing
                         # up that never got as far as asking.
-                        if not await self._charge(choice is not None and choice.free, commission.id):
+                        if not await self._charge(free_compact, commission.id):
                             # The daily quota is used up: the host makes no request of its own.
                             return
                         if not self._is_switched_on():
@@ -587,6 +589,8 @@ class IdleCompactMixin:
                             await runtime.compact(session_id)
                     elif kind == "usage":
                         await self._note_usage(session_id, None, event)
+                        if free_compact and not await self._record_free_tokens(True, commission.id, event):
+                            self._note_quota(False)
                     elif kind == "compacted":
                         # Written, whatever becomes of this from here on.
                         if event.get("staged"):
@@ -931,6 +935,8 @@ class IdleCompactMixin:
             opened = True
             await runtime.start(spec)
 
+            free_compact = bool(prev_choice.free)
+
             async def run_compact() -> None:
                 nonlocal asked, compacted
                 while True:
@@ -939,7 +945,7 @@ class IdleCompactMixin:
                     if kind == "started" and not asked:
                         if not self._is_switched_on() or (still_active is not None and not still_active()):
                             return
-                        if not await self._charge(bool(prev_choice.free), commission.id):
+                        if not await self._charge(free_compact, commission.id):
                             return
                         if not self._is_switched_on() or (still_active is not None and not still_active()):
                             return
@@ -947,6 +953,8 @@ class IdleCompactMixin:
                         await runtime.compact(session_id)
                     elif kind == "usage":
                         await self._note_usage(session_id, None, event)
+                        if free_compact and not await self._record_free_tokens(True, commission.id, event):
+                            self._note_quota(False)
                     elif kind == "compacted":
                         compacted = True
                     elif kind in ("ended", "error"):

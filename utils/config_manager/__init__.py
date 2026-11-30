@@ -141,7 +141,7 @@ from .persona_payload import (  # noqa: F401
 from .characters import CharactersMixin
 from .core_config import CoreConfigMixin
 from .migrations import MigrationsMixin
-from .quota import QuotaMixin
+from .quota import QuotaMixin, extract_billable_tokens  # noqa: F401
 from .storage_roots import StorageRootsMixin
 from .voice_storage import VoiceStorageMixin
 from .workshop import WorkshopMixin
@@ -160,6 +160,8 @@ class ConfigManager(
     _agent_quota_lock = threading.Lock()
     _selected_root_unavailable_recovery_override_roots: set[str] = set()
     _free_agent_daily_limit = 500 # Free quotas are not enforced only locally; local calculations reduce invalid requests and network bandwidth.
+    _free_agent_daily_input_token_limit = 2_000_000 # Daily non-cached input token limit for free Agent API (cache reads excluded).
+    _free_agent_daily_output_token_limit = 1_000_000 # Daily output token limit for free Agent API.
     # Local daily quota counts only actual free Agent models; model names match config/api_providers.json's assist free profile.
     _free_agent_model_name = "free-agent-model"
     # Throttle frontend quota-exhaustion prompts using a separate lock from _agent_quota_lock, avoiding reentry while holding the quota lock.

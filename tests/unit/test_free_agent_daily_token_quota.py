@@ -1,0 +1,844 @@
+# -*- coding: utf-8 -*-
+"""Comprehensive tests for free Agent API daily token quota limits.
+
+Covers:
+1. Core quota limits (500 requests, 2M non-cached input tokens, 1M output tokens).
+2. Cache-read exclusion across OpenAI Chat Completions, OpenAI Responses, StepFun,
+   DeepSeek, Anthropic native (with and without cache creation / OpenAI aliases),
+   and NekoPower UsageEvent payloads, with zero local tokenization.
+3. Cross-day rollover and backward compatibility with legacy ``agent_quota.json``
+   files containing only ``date`` + ``count`` or ``date`` + ``used``.
+4. BYOK isolation and non-agent ``free-access`` isolation (main dialogue / memory /
+   recognition must never consume Agent free quota).
+5. Async non-blocking wrappers and concurrent accumulation safety.
+6. Backward-compatible 2-arg and 3-arg quota-exceeded notifiers, edge-triggered
+   post-call notifications without burst spam, and unified ``character_runtime``
+   WebSocket payloads.
+7. All 8 locale files and ``translateStatusMessage`` rendering in Node for
+   requests / input_tokens / output_tokens / legacy payloads.
+8. NekoPower built-in runtime (turn #1 prepaid, multi-turn mid-run stop before
+   next upstream call, summary/ephemeral/idle compaction, BYOK skip), dsh
+   forwarder + driver usage flow, and ``app/agent_server/nekopower_mount``.
+"""
+
+from __future__ import annotations
+
+import ast
+import asyncio
+import json
+import shutil
+import subprocess
+import time
+from datetime import date, timedelta
+from pathlib import Path
+from types import SimpleNamespace
+from typing import Any
+
+import httpx
+import pytest
+
+from nekopower.dsh.forward import ModelForwarder
+from nekopower.runtime.model import usage_from_metadata
+from nekopower.runtime.protocol import ModelConfig
+from utils.config_manager import ConfigManager, extract_billable_tokens
+
+REPO_ROOT = Path(__file__).resolve().parents[2]
+LOCALES_DIR = REPO_ROOT / "static" / "locales"
+ALL_LOCALES = ("zh-CN", "zh-TW", "en", "ja", "ko", "ru", "es", "pt")
+
+
+@pytest.fixture(autouse=True)
+def _isolate_quota_state():
+    """Isolate class-level quota notifier and throttle state between tests."""
+    saved_notifier = ConfigManager._quota_exceeded_notifier
+    saved_last = ConfigManager._quota_notify_last_monotonic
+    ConfigManager._quota_exceeded_notifier = None
+    ConfigManager._quota_notify_last_monotonic = 0.0
+    try:
+        yield
+    finally:
+        ConfigManager._quota_exceeded_notifier = saved_notifier
+        ConfigManager._quota_notify_last_monotonic = saved_last
+
+
+def _make_cm(tmp_path: Path, monkeypatch: pytest.MonkeyPatch, *, agent_model: str = "free-agent-model") -> ConfigManager:
+    cm = ConfigManager.__new__(ConfigManager)
+    cm.config_dir = tmp_path
+    cm.project_config_dir = tmp_path
+    cm.app_name = "N.E.K.O"
+    cm._verbose = False
+    monkeypatch.setattr(cm, "get_model_api_config", lambda model_type: {"model": agent_model})
+    monkeypatch.setattr(cm, "ensure_config_directory", lambda: None)
+    return cm
+
+
+# ---------------------------------------------------------------------------
+# 1. Defaults & zero local tokenization
+# ---------------------------------------------------------------------------
+
+
+def test_default_free_agent_daily_limits_match_spec():
+    assert ConfigManager._free_agent_daily_limit == 500
+    assert ConfigManager._free_agent_daily_input_token_limit == 2_000_000
+    assert ConfigManager._free_agent_daily_output_token_limit == 1_000_000
+
+
+def test_quota_module_never_imports_or_calls_local_tokenizers():
+    quota_path = REPO_ROOT / "utils" / "config_manager" / "quota.py"
+    tree = ast.parse(quota_path.read_bytes(), filename=str(quota_path))
+    forbidden_names = {"tiktoken", "count_tokens", "truncate_to_tokens", "tokenize"}
+    for node in ast.walk(tree):
+        if isinstance(node, ast.Import):
+            for alias in node.names:
+                assert not any(bad in alias.name for bad in forbidden_names)
+        elif isinstance(node, ast.ImportFrom):
+            mod = node.module or ""
+            assert not any(bad in mod for bad in forbidden_names)
+            for alias in node.names:
+                assert alias.name not in forbidden_names
+        elif isinstance(node, ast.Name):
+            assert node.id not in forbidden_names
+
+
+# ---------------------------------------------------------------------------
+# 2. Cache-read exclusion across all provider usage schemas
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.parametrize(
+    ("usage", "expected"),
+    [
+        # OpenAI Chat Completions: prompt_tokens includes cached_tokens -> subtract.
+        (
+            {
+                "prompt_tokens": 1000,
+                "completion_tokens": 120,
+                "total_tokens": 1120,
+                "prompt_tokens_details": {"cached_tokens": 800},
+            },
+            (200, 120),
+        ),
+        # OpenAI Responses API: input_tokens includes input_tokens_details.cached_tokens -> subtract.
+        (
+            {
+                "input_tokens": 1000,
+                "output_tokens": 90,
+                "input_tokens_details": {"cached_tokens": 750},
+            },
+            (250, 90),
+        ),
+        # ChatGPT Responses wrapper (carries both input_tokens and prompt_tokens + details).
+        (
+            {
+                "input_tokens": 1200,
+                "output_tokens": 80,
+                "input_tokens_details": {"cached_tokens": 1000},
+                "prompt_tokens": 1200,
+                "completion_tokens": 80,
+                "prompt_tokens_details": {"cached_tokens": 1000},
+            },
+            (200, 80),
+        ),
+        # StepFun top-level cached_tokens.
+        (
+            {
+                "prompt_tokens": 1500,
+                "cached_tokens": 1200,
+                "completion_tokens": 60,
+            },
+            (300, 60),
+        ),
+        # DeepSeek top-level prompt_cache_hit_tokens.
+        (
+            {
+                "prompt_tokens": 2000,
+                "prompt_cache_hit_tokens": 1700,
+                "completion_tokens": 50,
+            },
+            (300, 50),
+        ),
+        # Anthropic native without cache write: input_tokens ALREADY excludes cache_read_input_tokens!
+        # Must NOT subtract cache_read_input_tokens (which would wrongly clamp to 0).
+        (
+            {
+                "input_tokens": 200,
+                "cache_read_input_tokens": 800,
+                "output_tokens": 55,
+            },
+            (200, 55),
+        ),
+        # Anthropic native with cache write: fresh + cache_write billed, cache_read excluded.
+        (
+            {
+                "input_tokens": 200,
+                "cache_read_input_tokens": 9000,
+                "cache_creation_input_tokens": 500,
+                "output_tokens": 75,
+            },
+            (700, 75),
+        ),
+        # Anthropic with cache_creation sub-breakdown when cache_creation_input_tokens omitted.
+        (
+            {
+                "input_tokens": 100,
+                "cache_read_input_tokens": 5000,
+                "cache_creation": {"ephemeral_5m_input_tokens": 300, "ephemeral_1h_input_tokens": 200},
+                "output_tokens": 40,
+            },
+            (600, 40),
+        ),
+        # Anthropic enriched with OpenAI aliases (_anthropic_usage_with_openai_aliases).
+        (
+            {
+                "input_tokens": 200,
+                "cache_read_input_tokens": 800,
+                "cache_creation_input_tokens": 500,
+                "output_tokens": 45,
+                "prompt_tokens": 1500,
+                "completion_tokens": 45,
+                "total_tokens": 1545,
+            },
+            (700, 45),
+        ),
+        # Plugin gateway normalized Anthropic usage (prompt_tokens = input + cache_read + cache_write).
+        (
+            {
+                "prompt_tokens": 1500,
+                "completion_tokens": 45,
+                "total_tokens": 1545,
+                "prompt_tokens_details": {"cached_tokens": 800},
+            },
+            (700, 45),
+        ),
+        # NekoPower UsageEvent dict shape.
+        (
+            {"input": 300, "output": 70, "cache_read": 50_000, "cache_write": 150},
+            (450, 70),
+        ),
+        # Clamping / invalid / boolean fields are rejected safely.
+        (
+            {"prompt_tokens": 100, "prompt_tokens_details": {"cached_tokens": 500}, "completion_tokens": -5},
+            (0, 0),
+        ),
+        (
+            {"prompt_tokens": True, "completion_tokens": False},
+            (0, 0),
+        ),
+        (None, (0, 0)),
+        ({}, (0, 0)),
+    ],
+)
+def test_extract_billable_tokens_handles_all_provider_shapes(usage, expected):
+    assert extract_billable_tokens(usage) == expected
+
+
+def test_usage_from_metadata_handles_stepfun_and_openai_responses_cached_tokens():
+    stepfun = usage_from_metadata(
+        {"prompt_tokens": 1000, "cached_tokens": 800, "completion_tokens": 50}
+    )
+    assert (stepfun.input, stepfun.cache_read, stepfun.output) == (200, 800, 50)
+
+    deepseek = usage_from_metadata(
+        {"prompt_tokens": 1000, "prompt_cache_hit_tokens": 700, "completion_tokens": 40}
+    )
+    assert (deepseek.input, deepseek.cache_read, deepseek.output) == (300, 700, 40)
+
+    responses = usage_from_metadata(
+        {"input_tokens": 1000, "input_tokens_details": {"cached_tokens": 850}, "output_tokens": 30}
+    )
+    assert (responses.input, responses.cache_read, responses.output) == (150, 850, 30)
+
+
+def test_unlimited_cache_reads_never_exhaust_input_token_quota(tmp_path, monkeypatch):
+    cm = _make_cm(tmp_path, monkeypatch)
+    # 50M cached read tokens + only 1,000 non-cached input tokens must stay far below 2M cap.
+    info = cm.record_free_daily_tokens(
+        usage={
+            "prompt_tokens": 50_001_000,
+            "prompt_tokens_details": {"cached_tokens": 50_000_000},
+            "completion_tokens": 500,
+        },
+        source="cache_test",
+    )
+    assert info["input_tokens"] == 1_000
+    assert info["output_tokens"] == 500
+    assert info["exceeded"] is False
+
+    # Same for Anthropic with huge cache_read_input_tokens.
+    info2 = cm.record_free_daily_tokens(
+        usage={
+            "input_tokens": 500,
+            "cache_read_input_tokens": 80_000_000,
+            "output_tokens": 200,
+        },
+        source="cache_test_anthropic",
+    )
+    assert info2["input_tokens"] == 1_500
+    assert info2["output_tokens"] == 700
+    assert info2["exceeded"] is False
+
+    ok, req_info = cm.consume_free_daily_quota(source="cache_test")
+    assert ok is True
+    assert req_info["exceeded"] is False
+
+
+# ---------------------------------------------------------------------------
+# 3. Exhaustion gating, notifications, legacy JSON, cross-day reset
+# ---------------------------------------------------------------------------
+
+
+def test_input_and_output_token_limits_block_subsequent_calls_without_consuming_request(tmp_path, monkeypatch):
+    events: list[tuple[int, int, str]] = []
+    ConfigManager.register_quota_exceeded_notifier(
+        lambda used, limit, reason="requests": events.append((used, limit, reason))
+    )
+    cm = _make_cm(tmp_path, monkeypatch)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 10_000)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 5_000)
+
+    # First call consumes 1 request and crosses 10k non-cached input tokens.
+    ok, _ = cm.consume_free_daily_quota(source="t1")
+    assert ok is True
+    rec = cm.record_free_daily_tokens(input_tokens=10_500, output_tokens=100, source="t1")
+    assert rec["exceeded"] is True
+    assert rec["exceeded_reason"] == "input_tokens"
+    assert events == [(10_500, 10_000, "input_tokens")]
+
+    # Second recording while already over limit must NOT spam another notification.
+    ConfigManager._quota_notify_last_monotonic = 0.0
+    cm.record_free_daily_tokens(input_tokens=500, output_tokens=50, source="t1_late")
+    assert len(events) == 1
+
+    # Next pre-call reservation is rejected due to input_tokens and does NOT increment used request count!
+    ok2, info2 = cm.consume_free_daily_quota(source="t2")
+    assert ok2 is False
+    assert info2["used"] == 1
+    assert info2["exceeded"] is True
+    assert info2["exceeded_reason"] == "input_tokens"
+    assert info2["exceeded_used"] == 11_000
+    assert info2["exceeded_limit"] == 10_000
+    assert events[-1] == (11_000, 10_000, "input_tokens")
+
+
+def test_output_token_limit_blocks_and_notifies_with_output_reason(tmp_path, monkeypatch):
+    events: list[tuple[int, int, str]] = []
+    ConfigManager.register_quota_exceeded_notifier(
+        lambda used, limit, reason="requests": events.append((used, limit, reason))
+    )
+    cm = _make_cm(tmp_path, monkeypatch)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 2_000_000)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 4_000)
+
+    ok, _ = cm.consume_free_daily_quota(source="out1")
+    assert ok is True
+    rec = cm.record_free_daily_tokens(input_tokens=200, output_tokens=4_100, source="out1")
+    assert rec["exceeded"] is True
+    assert rec["exceeded_reason"] == "output_tokens"
+    assert events == [(4_100, 4_000, "output_tokens")]
+
+    ConfigManager._quota_notify_last_monotonic = 0.0
+    ok2, info2 = cm.consume_free_daily_quota(source="out2")
+    assert ok2 is False
+    assert info2["used"] == 1
+    assert info2["exceeded_reason"] == "output_tokens"
+    assert info2["exceeded_used"] == 4_100
+    assert info2["exceeded_limit"] == 4_000
+    assert events[-1] == (4_100, 4_000, "output_tokens")
+
+
+def test_legacy_two_arg_notifier_stays_compatible_on_token_exhaustion(tmp_path, monkeypatch):
+    legacy_calls: list[tuple[int, int]] = []
+    ConfigManager.register_quota_exceeded_notifier(lambda used, limit: legacy_calls.append((used, limit)))
+    cm = _make_cm(tmp_path, monkeypatch)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 1_000)
+
+    cm.record_free_daily_tokens(input_tokens=1_200, output_tokens=10, source="legacy_cb")
+    assert legacy_calls == [(1_200, 1_000)]
+
+
+def test_legacy_agent_quota_json_with_date_and_count_is_readable(tmp_path, monkeypatch):
+    cm = _make_cm(tmp_path, monkeypatch)
+    today = date.today().isoformat()
+    (tmp_path / "agent_quota.json").write_text(
+        json.dumps({"date": today, "count": 499}),
+        encoding="utf-8",
+    )
+
+    status = cm.get_agent_quota_status()
+    assert status["used"] == 499
+    assert status["input_tokens"] == 0
+    assert status["output_tokens"] == 0
+    assert status["exceeded"] is False
+
+    ok, info = cm.consume_agent_daily_quota(source="legacy_count")
+    assert ok is True
+    assert info["used"] == 500
+    ok2, info2 = cm.consume_agent_daily_quota(source="legacy_count")
+    assert ok2 is False
+    assert info2["exceeded_reason"] == "requests"
+
+
+def test_cross_day_rollover_resets_requests_and_tokens(tmp_path, monkeypatch):
+    cm = _make_cm(tmp_path, monkeypatch)
+    yesterday = (date.today() - timedelta(days=1)).isoformat()
+    (tmp_path / "agent_quota.json").write_text(
+        json.dumps(
+            {
+                "date": yesterday,
+                "used": 500,
+                "input_tokens": 3_000_000,
+                "output_tokens": 1_500_000,
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    status = cm.get_agent_quota_status()
+    assert (status["used"], status["input_tokens"], status["output_tokens"]) == (0, 0, 0)
+    assert status["exceeded"] is False
+
+    ok, info = cm.consume_agent_daily_quota(source="new_day")
+    assert ok is True
+    assert info["used"] == 1
+    assert info["input_tokens"] == 0
+    assert info["output_tokens"] == 0
+
+
+# ---------------------------------------------------------------------------
+# 4. BYOK isolation & non-agent free-access isolation
+# ---------------------------------------------------------------------------
+
+
+def test_byok_is_never_metered_or_limited_for_tokens(tmp_path, monkeypatch):
+    calls: list[Any] = []
+    ConfigManager.register_quota_exceeded_notifier(lambda *args, **kwargs: calls.append((args, kwargs)))
+    cm = _make_cm(tmp_path, monkeypatch, agent_model="claude-sonnet-5-5")
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 0)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 0)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 0)
+
+    ok, info = cm.consume_agent_daily_quota(source="byok")
+    assert ok is True
+    assert info["limited"] is False
+
+    rec = cm.record_agent_daily_tokens(input_tokens=5_000_000, output_tokens=2_000_000, source="byok")
+    assert rec["limited"] is False
+    assert rec["exceeded"] is False
+    assert not (tmp_path / "agent_quota.json").exists()
+    assert calls == []
+
+
+@pytest.mark.asyncio
+async def test_non_agent_free_access_llm_call_never_touches_agent_quota(tmp_path, monkeypatch):
+    """Main dialogue / memory / recognition calls with free-access must NOT meter agent quota."""
+    from utils.llm_client.openai_client import ChatOpenAI
+
+    cm = _make_cm(tmp_path, monkeypatch, agent_model="free-agent-model")
+    import utils.config_manager as cm_mod
+
+    monkeypatch.setattr(cm_mod, "get_config_manager", lambda *a, **kw: cm)
+
+    class _FakeUsage:
+        def model_dump(self):
+            return {"prompt_tokens": 500_000, "completion_tokens": 200_000, "total_tokens": 700_000}
+
+    class _FakeResp:
+        choices = [SimpleNamespace(message=SimpleNamespace(content="hi"), finish_reason="stop")]
+        usage = _FakeUsage()
+
+    class _FakeCompletions:
+        async def create(self, **_kwargs):
+            return _FakeResp()
+
+    client = ChatOpenAI.__new__(ChatOpenAI)
+    client._closed = False
+    client._aclient = SimpleNamespace(chat=SimpleNamespace(completions=_FakeCompletions()))
+    client._params = lambda messages, **overrides: {"model": "free-model", "messages": messages}
+
+    resp = await client.ainvoke([{"role": "user", "content": "hello"}])
+    assert resp.content == "hi"
+    assert not (tmp_path / "agent_quota.json").exists()
+    status = cm.get_agent_quota_status()
+    assert (status["used"], status["input_tokens"], status["output_tokens"]) == (0, 0, 0)
+
+
+# ---------------------------------------------------------------------------
+# 5. Concurrency & async off-loop execution
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_async_token_recording_offloads_via_to_thread_and_accumulates_concurrently(tmp_path, monkeypatch):
+    cm = _make_cm(tmp_path, monkeypatch)
+    to_thread_calls: list[str] = []
+    real_to_thread = asyncio.to_thread
+
+    async def spy_to_thread(fn, *args, **kwargs):
+        to_thread_calls.append(getattr(fn, "__name__", str(fn)))
+        return await real_to_thread(fn, *args, **kwargs)
+
+    monkeypatch.setattr("utils.config_manager.quota.asyncio.to_thread", spy_to_thread)
+
+    await asyncio.gather(
+        *[
+            cm.arecord_free_daily_tokens(input_tokens=1_000, output_tokens=250, source=f"c{i}")
+            for i in range(20)
+        ]
+    )
+    status = await cm.aget_agent_quota_status()
+    assert status["input_tokens"] == 20_000
+    assert status["output_tokens"] == 5_000
+    assert "record_free_daily_tokens" in to_thread_calls
+    assert "get_agent_quota_status" in to_thread_calls
+
+
+# ---------------------------------------------------------------------------
+# 6. Unified character_runtime notification & 8-language frontend i18n
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_character_runtime_broadcasts_reason_and_defaults_for_agent_quota_exceeded(monkeypatch):
+    from app.main_server import character_runtime as cr
+
+    sent: list[dict[str, Any]] = []
+
+    async def fake_broadcast(payload: dict[str, Any]):
+        sent.append(payload)
+
+    monkeypatch.setattr(cr, "_broadcast_to_all_connected", fake_broadcast)
+    monkeypatch.setattr(cr, "_get_session_manager", lambda _name: None)
+
+    await cr._handle_agent_event(
+        {"event_type": "agent_quota_exceeded", "used": 2_050_000, "limit": 2_000_000, "reason": "input_tokens"}
+    )
+    await cr._handle_agent_event(
+        {"event_type": "agent_quota_exceeded", "used": 1_010_000, "limit": 1_000_000, "reason": "output_tokens"}
+    )
+    await cr._handle_agent_event({"event_type": "agent_quota_exceeded", "used": 500, "limit": 500})
+
+    assert len(sent) == 3
+    payloads = [json.loads(item["message"]) for item in sent]
+    assert payloads[0] == {
+        "code": "AGENT_QUOTA_EXCEEDED",
+        "details": {"used": 2_050_000, "limit": 2_000_000, "reason": "input_tokens"},
+    }
+    assert payloads[1] == {
+        "code": "AGENT_QUOTA_EXCEEDED",
+        "details": {"used": 1_010_000, "limit": 1_000_000, "reason": "output_tokens"},
+    }
+    assert payloads[2] == {
+        "code": "AGENT_QUOTA_EXCEEDED",
+        "details": {"used": 500, "limit": 500, "reason": "requests"},
+    }
+
+
+def test_all_eight_locales_have_aligned_quota_keys_and_translate_status_message():
+    line_counts = set()
+    for lang in ALL_LOCALES:
+        path = LOCALES_DIR / f"{lang}.json"
+        raw = path.read_text(encoding="utf-8")
+        line_counts.add(len(raw.splitlines()))
+        data = json.loads(raw)
+        errors = data["errors"]
+        for key in (
+            "AGENT_QUOTA_EXCEEDED",
+            "AGENT_QUOTA_EXCEEDED_INPUT_TOKENS",
+            "AGENT_QUOTA_EXCEEDED_OUTPUT_TOKENS",
+        ):
+            val = errors[key]
+            assert isinstance(val, str) and val.strip()
+            assert "{{used}}" in val and "{{limit}}" in val
+        assert errors["AGENT_QUOTA_EXCEEDED"] != errors["AGENT_QUOTA_EXCEEDED_INPUT_TOKENS"]
+        assert errors["AGENT_QUOTA_EXCEEDED"] != errors["AGENT_QUOTA_EXCEEDED_OUTPUT_TOKENS"]
+        assert errors["AGENT_QUOTA_EXCEEDED_INPUT_TOKENS"] != errors["AGENT_QUOTA_EXCEEDED_OUTPUT_TOKENS"]
+    assert len(line_counts) == 1, f"Locale line counts diverged: {line_counts}"
+
+    node = shutil.which("node")
+    assert node is not None, "node is required to validate static/i18n-i18next.js"
+    script = r"""
+const fs = require('fs');
+const vm = require('vm');
+const localesDir = process.argv[1];
+const bootstrapPath = process.argv[2];
+const source = fs.readFileSync(bootstrapPath, 'utf8');
+const start = source.indexOf('function looksLikeApiKeyRejected(');
+const end = source.lastIndexOf('})();');
+if (start === -1 || end <= start) {
+  throw new Error('Could not locate translateStatusMessage in static/i18n-i18next.js');
+}
+const snippet = source.slice(start, end) + '\n;translateStatusMessage;';
+
+function runWith(dict) {
+  const ctx = {
+    i18next: {
+      exists(key) {
+        return key.split('.').reduce((acc, k) => (acc && acc[k] !== undefined ? acc[k] : undefined), dict) !== undefined;
+      },
+      t(key, opts) {
+        let val = key.split('.').reduce((acc, k) => (acc && acc[k] !== undefined ? acc[k] : undefined), dict);
+        if (typeof val !== 'string') return key;
+        for (const [k, v] of Object.entries(opts || {})) {
+          val = val.replace(new RegExp('\\{\\{' + k + '\\}\\}', 'g'), String(v));
+        }
+        return val;
+      },
+    },
+  };
+  return vm.runInNewContext(snippet, ctx);
+}
+
+const zh = JSON.parse(fs.readFileSync(localesDir + '/zh-CN.json', 'utf8'));
+const en = JSON.parse(fs.readFileSync(localesDir + '/en.json', 'utf8'));
+const tZh = runWith(zh);
+const tEn = runWith(en);
+const allLangs = ['zh-CN', 'zh-TW', 'en', 'ja', 'ko', 'ru', 'es', 'pt'];
+const perLocale = {};
+for (const lang of allLangs) {
+  const dict = JSON.parse(fs.readFileSync(localesDir + '/' + lang + '.json', 'utf8'));
+  const t = runWith(dict);
+  perLocale[lang] = {
+    req: t(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 500, limit: 500, reason: 'requests' } })),
+    in_tok: t(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 2000500, limit: 2000000, reason: 'input_tokens' } })),
+    out_tok: t(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 1000250, limit: 1000000, reason: 'output_tokens' } })),
+  };
+}
+const out = {
+  zh_req: tZh(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 500, limit: 500, reason: 'requests' } })),
+  zh_in: tZh(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 2000500, limit: 2000000, reason: 'input_tokens' } })),
+  zh_out: tZh(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 1000250, limit: 1000000, reason: 'output_tokens' } })),
+  zh_legacy_no_reason: tZh(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 500, limit: 500 } })),
+  zh_legacy_no_details: tZh(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED' })),
+  en_in: tEn(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 2000500, limit: 2000000, reason: 'input_tokens' } })),
+  en_out: tEn(JSON.stringify({ code: 'AGENT_QUOTA_EXCEEDED', details: { used: 1000250, limit: 1000000, reason: 'output_tokens' } })),
+  perLocale,
+};
+process.stdout.write(JSON.stringify(out));
+"""
+    proc = subprocess.run(
+        [node, "-e", script, str(LOCALES_DIR), str(REPO_ROOT / "static" / "i18n-i18next.js")],
+        capture_output=True,
+        text=True,
+        encoding="utf-8",
+        check=True,
+    )
+    rendered = json.loads(proc.stdout)
+    assert "500/500" in rendered["zh_req"] and "试用次数" in rendered["zh_req"]
+    assert "2,000,500/2,000,000" in rendered["zh_in"] and "输入 Token" in rendered["zh_in"]
+    assert "1,000,250/1,000,000" in rendered["zh_out"] and "输出 Token" in rendered["zh_out"]
+    assert rendered["zh_legacy_no_reason"] == rendered["zh_req"]
+    assert "试用次数" in rendered["zh_legacy_no_details"]
+    assert "2,000,500/2,000,000" in rendered["en_in"] and "input token" in rendered["en_in"]
+    assert "1,000,250/1,000,000" in rendered["en_out"] and "output token" in rendered["en_out"]
+    for lang in ALL_LOCALES:
+        entry = rendered["perLocale"][lang]
+        assert "500/500" in entry["req"]
+        assert "2,000,500/2,000,000" in entry["in_tok"]
+        assert "1,000,250/1,000,000" in entry["out_tok"]
+        assert "{{" not in entry["req"] and "{{" not in entry["in_tok"] and "{{" not in entry["out_tok"]
+        assert len({entry["req"], entry["in_tok"], entry["out_tok"]}) == 3
+
+
+# ---------------------------------------------------------------------------
+# 7. NekoPower built-in runtime, dsh forwarder, and agent_server mount wiring
+# ---------------------------------------------------------------------------
+
+
+@pytest.mark.asyncio
+async def test_nekopower_mount_token_meter_wires_to_config_manager(tmp_path, monkeypatch):
+    from app.agent_server import nekopower_mount
+    import utils.config_manager as cm_mod
+
+    cm = _make_cm(tmp_path, monkeypatch)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 1_000)
+    monkeypatch.setattr(cm_mod, "get_config_manager", lambda *a, **kw: cm)
+
+    assert await nekopower_mount._record_task_agent_tokens("c1", 600, 100) is True
+    assert await nekopower_mount._record_task_agent_tokens("c1", 500, 50) is False
+    status = cm.get_agent_quota_status()
+    assert status["input_tokens"] == 1_100
+    assert status["output_tokens"] == 150
+    assert status["exceeded_reason"] == "input_tokens"
+
+
+@pytest.mark.asyncio
+async def test_nekopower_builtin_free_session_meters_tokens_and_stops_next_turn_before_upstream(tmp_path, monkeypatch):
+    from tests.unit.nekopower.fakes import ScriptedLLM, call, finish as stop, usage
+    from tests.unit.nekopower.host_fakes import (
+        FakeDecisionLLM,
+        fake_model,
+        make_host,
+        scripted_runtime,
+        wait_status,
+    )
+    from utils.llm_client.messages import LLMStreamChunk
+
+    cm = _make_cm(tmp_path / "cfg", monkeypatch)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_limit", 500)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_input_token_limit", 1_000)
+    monkeypatch.setattr(ConfigManager, "_free_agent_daily_output_token_limit", 1_000)
+
+    async def req_meter(_cid: str) -> bool:
+        allowed, _ = await cm.aconsume_free_daily_quota(source="nekopower.task_agent", units=1)
+        return allowed
+
+    async def tok_meter(_cid: str, in_tok: int, out_tok: int) -> bool:
+        info = await cm.arecord_free_daily_tokens(
+            input_tokens=in_tok, output_tokens=out_tok, source="nekopower.task_agent"
+        )
+        return not bool(info.get("exceeded"))
+
+    # Turn 1 reports 1,200 non-cached input tokens (1,200 fresh + 5,000 cached read = 6,200 prompt)
+    # and requests a tool call. Turn 2 must be stopped in _cb_budget BEFORE hitting upstream!
+    turn1 = [
+        call("todo_write", {"todos": []}),
+        LLMStreamChunk(
+            content="",
+            usage_metadata={
+                "prompt_tokens": 6_200,
+                "prompt_tokens_details": {"cached_tokens": 5_000},
+                "completion_tokens": 100,
+                "total_tokens": 6_300,
+            },
+        ),
+        stop("tool_calls"),
+    ]
+    turn2 = [
+        call("report", {"status": "ready", "summary": "should never run"}),
+        usage(prompt=200, completion=20),
+        stop("tool_calls"),
+    ]
+    llm = ScriptedLLM([turn1, turn2])
+    host = make_host(
+        tmp_path / "host",
+        None,
+        task_agent_model=fake_model,
+        decision_llm=FakeDecisionLLM(),
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_meter=req_meter,
+        task_agent_token_meter=tok_meter,
+    )
+    try:
+        receipt = await host.dispatch("run step 1 then step 2", lanlan_name="Lan", lang="en")
+        failed = await wait_status(host, receipt.commission_id, "failed")
+        assert "quota" in (failed.status_reason or "").lower()
+        assert len(llm.requests) == 1
+        status = cm.get_agent_quota_status()
+        assert status["used"] == 1
+        assert status["input_tokens"] == 1_200
+        assert status["output_tokens"] == 100
+        assert status["exceeded_reason"] == "input_tokens"
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_nekopower_byok_session_never_meters_requests_or_tokens(tmp_path, monkeypatch):
+    from tests.unit.nekopower.fakes import ScriptedLLM, call, finish as stop, usage
+    from tests.unit.nekopower.host_fakes import (
+        FakeDecisionLLM,
+        make_host,
+        scripted_runtime,
+        wait_status,
+    )
+
+    req_calls: list[str] = []
+    tok_calls: list[tuple[str, int, int]] = []
+
+    async def req_meter(cid: str) -> bool:
+        req_calls.append(cid)
+        return True
+
+    async def tok_meter(cid: str, in_tok: int, out_tok: int) -> bool:
+        tok_calls.append((cid, in_tok, out_tok))
+        return True
+
+    async def byok_model() -> dict[str, Any]:
+        return {"model": "user-paid-model", "base_url": "https://paid.test/v1", "api_key": "sk-user-owned"}
+
+    llm = ScriptedLLM(
+        [
+            [
+                call("report", {"status": "ready", "summary": "all done"}),
+                usage(prompt=90_000, completion=4_000),
+                stop("tool_calls"),
+            ]
+        ]
+    )
+    host = make_host(
+        tmp_path / "host",
+        None,
+        task_agent_model=byok_model,
+        decision_llm=FakeDecisionLLM(),
+        runtime_factory=scripted_runtime(lambda _spec: llm),
+        task_agent_meter=req_meter,
+        task_agent_token_meter=tok_meter,
+    )
+    try:
+        receipt = await host.dispatch("do a paid task", lanlan_name="Lan", lang="en")
+        done = await wait_status(host, receipt.commission_id, "done")
+        assert done.status == "done"
+        assert req_calls == []
+        assert tok_calls == []
+    finally:
+        await host.shutdown()
+
+
+@pytest.mark.asyncio
+async def test_dsh_forwarder_usage_flows_through_usage_from_metadata_to_token_quota(tmp_path, monkeypatch):
+    """Verify dsh forwarder streaming SSE usage (including StepFun top-level cached_tokens)
+    excludes cache hits and accurately feeds ConfigManager token quota."""
+    cm = _make_cm(tmp_path, monkeypatch)
+    captured: list[tuple[str, dict[str, Any]]] = []
+
+    def on_usage(session_id: str, raw_usage: dict[str, Any]) -> None:
+        captured.append((session_id, raw_usage))
+
+    sse_body = (
+        b'data: {"id":"1","choices":[{"index":0,"delta":{"content":"hi"}}]}\n\n'
+        b'data: {"id":"1","choices":[],"usage":{"prompt_tokens":10000,"cached_tokens":7500,"completion_tokens":400}}\n\n'
+        b"data: [DONE]\n\n"
+    )
+
+    def handler(_request: httpx.Request) -> httpx.Response:
+        return httpx.Response(200, content=sse_body, headers={"content-type": "text/event-stream"})
+
+    forwarder = ModelForwarder(
+        on_usage,
+        report_tool="report",
+        transport=httpx.MockTransport(handler),
+    )
+    forwarder.bind(
+        "proc1",
+        "slot0",
+        "sess1",
+        ModelConfig(model="free-agent-model", base_url="https://free.test/v1", api_key="free-access"),
+    )
+
+    async def receive() -> dict[str, Any]:
+        await asyncio.sleep(10)
+        return {"type": "http.disconnect"}
+
+    async def send(_msg: dict[str, Any]) -> None:
+        return None
+
+    req_body = json.dumps({"model": "slot0", "stream": True, "messages": [{"role": "user", "content": "hi"}]}).encode()
+    try:
+        await forwarder.serve("proc1", req_body, receive, send)
+    finally:
+        await forwarder.aclose()
+
+    assert len(captured) == 1
+    assert captured[0][0] == "sess1"
+    parsed = usage_from_metadata(captured[0][1])
+    assert (parsed.input, parsed.cache_read, parsed.output) == (2_500, 7_500, 400)
+
+    info = await cm.arecord_free_daily_tokens(
+        input_tokens=parsed.input + parsed.cache_write,
+        output_tokens=parsed.output,
+        source="nekopower.dsh",
+    )
+    assert info["input_tokens"] == 2_500
+    assert info["output_tokens"] == 400

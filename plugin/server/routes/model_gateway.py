@@ -131,13 +131,39 @@ def make_free_quota_hook(plugin_id: str, usage_id: str):
             source=f"plugin:{plugin_id}:{usage_id}", units=1,
         )
         if not ok:
-            raise ModelGatewayError(
-                "agent_quota_exceeded",
-                f"Free agent daily quota exceeded ({info.get('used', 0)}/{info.get('limit', 500)})",
-                429,
-            )
+            reason = info.get("exceeded_reason") or "requests"
+            used = info.get("exceeded_used")
+            limit = info.get("exceeded_limit")
+            if used is None:
+                used = info.get("used", 0)
+            if limit is None:
+                limit = info.get("limit", 500)
+            if reason == "input_tokens":
+                message = f"Free agent daily input token quota exceeded ({used}/{limit})"
+            elif reason == "output_tokens":
+                message = f"Free agent daily output token quota exceeded ({used}/{limit})"
+            else:
+                message = f"Free agent daily quota exceeded ({used}/{limit})"
+            raise ModelGatewayError("agent_quota_exceeded", message, 429)
 
     return before_attempt
+
+
+def make_free_token_usage_hook(plugin_id: str, usage_id: str):
+    """Record billable tokens after an attempt that actually sent built-in free credentials."""
+
+    async def after_attempt(_slot_id: str, slot: ModelSlot, usage: dict | None) -> None:
+        if not usage or not is_free_host_key(slot.api_key):
+            return
+        from utils.config_manager import get_config_manager
+
+        cm = get_config_manager()
+        record = getattr(cm, "arecord_free_daily_tokens", None)
+        if not callable(record):
+            return
+        await record(usage=usage, source=f"plugin:{plugin_id}:{usage_id}")
+
+    return after_attempt
 
 
 def _get_executor(request: Request) -> ModelExecutor:
@@ -291,6 +317,7 @@ async def create_chat_completion(request: Request):
                 call,
                 deadline=asyncio.get_running_loop().time() + call.slot.timeout_seconds,
                 before_attempt=make_free_quota_hook(plugin_id, call.usage_id),
+                after_attempt=make_free_token_usage_hook(plugin_id, call.usage_id),
             )
             if body.get("stream") is True:
                 upstream = executor.stream(call, body)
