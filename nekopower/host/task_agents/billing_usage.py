@@ -26,7 +26,7 @@ import dataclasses
 from collections.abc import AsyncIterator
 from typing import Any
 
-from nekopower.host.ledger import Commission, Session
+from nekopower.host.ledger import ACTIVE_STATUSES, Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
 from nekopower.host.permissions import OPEN_SESSION, USAGE_LIMIT
 from .types import (
@@ -875,7 +875,8 @@ class BillingUsageMixin:
         once per request, after the request, so the request that uses the
         last unit still completes.
         """
-        if not event.get("summary"):
+        is_ephemeral = bool(event.get("ephemeral"))
+        if not event.get("summary") and not is_ephemeral:
             # A copy begins its requests as the session it was copied from
             # does: what a provider keeps of the one is the other's too.
             from config.nekopower_settings import TASK_AGENT_FORK_CONTINUE_HOT_SECONDS
@@ -889,8 +890,63 @@ class BillingUsageMixin:
             self._last_request_at[session.session_id] = now
             if session.carries_on_for is not None:
                 self._last_request_at[session.carries_on_for] = now
+            # Bidirectional prompt-cache TTL self-learning (Decision 1 Option A).
+            if self._model_capabilities is not None and session.model is not None and session.model[1]:
+                import math
+
+                from nekopower.host.model_capabilities import model_key
+
+                base_url, model_name = session.model
+                wall_now = self._ledger._clock()
+                raw_started = event.get("request_started_at")
+                req_start = (
+                    min(wall_now, float(raw_started))
+                    if isinstance(raw_started, (int, float))
+                    and not isinstance(raw_started, bool)
+                    and math.isfinite(raw_started)
+                    and float(raw_started) > 0
+                    else wall_now
+                )
+                cur_key = model_key(base_url, model_name)
+                cache_read = int(event.get("cache_read") or 0)
+                cache_write = int(event.get("cache_write") or 0)
+                if event.get("prefix_changed"):
+                    prev = None
+                else:
+                    prev = self._last_cache_request_at.get(session.session_id)
+                    if prev is None and session.carries_on_for is not None:
+                        prev = self._last_cache_request_at.get(session.carries_on_for)
+                gap_seconds: float | None = None
+                if prev is not None and prev[2] == cur_key:
+                    prev_start, prev_end, _prev_key = prev
+                    # Use request start time (not response end time) so slow
+                    # generation never inflates the learned cache TTL lower bound:
+                    # - Hit proves cache survived from prev_end to req_start.
+                    # - Miss proves cache expired within req_start - prev_start.
+                    anchor = prev_end if cache_read > 0 else prev_start
+                    gap_seconds = max(0.0, req_start - anchor)
+                self._last_cache_request_at[session.session_id] = (req_start, wall_now, cur_key)
+                if len(self._last_cache_request_at) > _LAST_REQUESTS_KEPT:
+                    oldest_sid = next(iter(self._last_cache_request_at))
+                    if oldest_sid != session.session_id:
+                        del self._last_cache_request_at[oldest_sid]
+                raw_1h = event.get("cache_write_1h")
+                cache_write_1h = int(raw_1h) if isinstance(raw_1h, int) and not isinstance(raw_1h, bool) else None
+                try:
+                    await self._model_capabilities.observe_cache_usage(
+                        base_url,
+                        model_name,
+                        gap_seconds=gap_seconds,
+                        cache_read=cache_read,
+                        cache_write=cache_write,
+                        cache_write_1h=cache_write_1h,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - TTL observation is best effort
+                    logger.debug("observing prompt-cache TTL usage failed", exc_info=True)
         await self._note_usage(session.session_id, session.commission_id, event)
-        if self._meter is None or not session.free or session.closing or event.get("summary"):
+        if self._meter is None or not session.free or session.closing or event.get("summary") or is_ephemeral:
             return
         if session.prepaid_requests > 0:
             # Counted before it was sent.
@@ -911,6 +967,46 @@ class BillingUsageMixin:
         await self._fail(commission_id, _QUOTA_RUN_REASON, said="quota_run")
         await self._end_what_it_started(commission_id)
         await self._close_session(session)
+
+    async def _stop_exhausted_wind_up(self, session: _Session) -> dict[str, Any] | None:
+        """Stop a gracefully-interrupted child once its post-notice wrap-up budget is exhausted.
+
+        Retains the ``_graceful_wind_up`` entry if the ledger transition or
+        close transiently fails so the next step can retry cleanly.
+        """
+        commission_id = session.commission_id
+        reason = "interrupted by another task agent (graceful wind-up exhausted)"
+        try:
+            moved = await self._ledger.transition(
+                commission_id,
+                "cancelled",
+                reason=reason,
+                only_from=ACTIVE_STATUSES,
+                result_summary=reason,
+            )
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - keep entry so next budget check retries cleanly
+            logger.warning("transitioning exhausted graceful wind-up %s failed; retrying next step", commission_id, exc_info=True)
+            return None
+        if not moved.applied and (moved.commission is None or moved.commission.status != "cancelled"):
+            self._graceful_wind_up.pop(commission_id, None)
+            return None
+        await self._end_what_it_started(commission_id)
+        saved_wind_up = self._graceful_wind_up.get(commission_id)
+        try:
+            await self._close_session(session)
+        except asyncio.CancelledError:
+            if saved_wind_up is not None and commission_id not in self._graceful_wind_up:
+                self._graceful_wind_up[commission_id] = saved_wind_up
+            raise
+        except Exception:  # noqa: BLE001 - retry on next step if close failed
+            if saved_wind_up is not None and commission_id not in self._graceful_wind_up:
+                self._graceful_wind_up[commission_id] = saved_wind_up
+            logger.warning("closing exhausted graceful wind-up session %s failed", commission_id, exc_info=True)
+            return {"stop": True}
+        self._graceful_wind_up.pop(commission_id, None)
+        return {"stop": True}
 
     # -- what a commission may use ----------------------------------------
 
@@ -993,6 +1089,36 @@ class BillingUsageMixin:
         limit = await self._usage_limit()
         commission_id = self._held_by.get(session_id)
         session = self._sessions.get(commission_id or "")
+        if session is not None and commission_id is not None and commission_id in self._graceful_wind_up and not session.closing:
+            # Graceful subagent interrupt (MULTI-06): wait until the steered
+            # wind-up notice has been taken into the conversation (via flushed
+            # TakenEvent), then grant the configured wrap-up requests so the
+            # final ``report`` tool call always runs to completion; only stop
+            # before a *subsequent* turn.
+            await self._caught_up()
+            if self._sessions.get(commission_id) is session and not session.closing and commission_id in self._graceful_wind_up:
+                remaining, recorded_notice_num = self._graceful_wind_up[commission_id]
+                if session.wind_up_notice_num == -1:
+                    # The steered wind-up notice was withdrawn before being taken:
+                    # deliver it inline via the budget callback's native notice
+                    # channel so the model always sees it before wind-up budget runs.
+                    from config.prompts.prompts_nekopower import SUBAGENT_GRACEFUL_WIND_UP_NOTICE
+
+                    session.wind_up_notice_num = session.taken
+                    self._graceful_wind_up[commission_id] = (max(0, remaining - 1), session.taken)
+                    return {"notice": SUBAGENT_GRACEFUL_WIND_UP_NOTICE}
+                notice_num = (
+                    session.wind_up_notice_num
+                    if session.wind_up_notice_num is not None
+                    else recorded_notice_num
+                )
+                if session.taken >= notice_num:
+                    if remaining > 0:
+                        self._graceful_wind_up[commission_id] = (remaining - 1, notice_num)
+                    else:
+                        verdict = await self._stop_exhausted_wind_up(session)
+                        if verdict is not None:
+                            return verdict
         if session is not None and session.carries_on_for is not None and not session.closing:
             # A copy that a commission is carried on in: one that called a
             # tool which changes something is handed back (``_watch_copy``,

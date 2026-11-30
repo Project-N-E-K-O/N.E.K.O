@@ -314,6 +314,32 @@ def _reset_steam_workshop_library_roots():
 
 
 @pytest.fixture(autouse=True)
+def _no_real_geoip_probe(monkeypatch):
+    """Keep free-route config reads from contacting ip-api.com.
+
+    ``get_core_config()`` on a free route calls ``_check_non_mainland``, which
+    starts the background ``geoip-probe`` thread; its ``_ip_probe_once`` makes a
+    real HTTP request. Tests that only need a free-route config would otherwise
+    depend on the network and leave a retrying daemon thread behind. With the
+    probe never started, the region falls back to Steam / the mainland default,
+    exactly as when the probe has no verdict yet.
+    ``test_geoip_region_gate.py`` exercises the probe itself and restores the
+    real method in its own fixture.
+
+    Unlike the reset fixtures above, this one imports the module on purpose:
+    patching only an already-loaded module would miss tests that import it
+    for the first time inside the test body.
+    """
+    from utils.config_manager import core_config
+
+    monkeypatch.setattr(
+        core_config.CoreConfigMixin,
+        "_ensure_ip_probe_started",
+        staticmethod(lambda: None),
+    )
+
+
+@pytest.fixture(autouse=True)
 def _reset_theater_activity():
     """Keep the in-memory theater activity signal from leaking between tests."""
     module = sys.modules.get("utils.theater_activity")

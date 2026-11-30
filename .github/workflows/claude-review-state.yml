@@ -36,19 +36,35 @@ jobs:
       github.event.action == 'synchronize' &&
       contains(github.event.pull_request.labels.*.name, 'claude-converged')
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       - name: Swap claude-converged back to claude-review
         env:
           GH_TOKEN: ${{ github.token }}
           REPO: ${{ github.repository }}
           PR: ${{ github.event.pull_request.number }}
-        run: gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review
+        # Same retry as require-codex's revert: nothing else swaps the label
+        # back if this fails, so the PR would stay converged on an unreviewed head.
+        # Worst case 3 x (30 s + 5 s) = 105 s, within the 5 min job limit.
+        run: |
+          for _ in 1 2 3; do
+            if timeout 30 gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review; then
+              exit 0
+            fi
+            sleep 5
+          done
+          echo "::error::Could not swap claude-converged back to claude-review after 3 attempts."
+          exit 1
 
   require-codex:
     if: >-
       github.event.action == 'labeled' &&
       github.event.label.name == 'claude-converged'
     runs-on: ubuntu-latest
+    # Worst case: 3 fetches x 3 attempts x (45 s + 5 s) = 450 s, plus 3 revert
+    # attempts x (30 s + 5 s) = 105 s, i.e. 555 s, so the fail-closed revert
+    # still runs before the job is killed.
+    timeout-minutes: 10
     steps:
       - name: Revert claude-converged unless Codex reviewed the head
         env:
@@ -58,16 +74,26 @@ jobs:
           CODEX: chatgpt-codex-connector[bot]
         run: |
           set -euo pipefail
+          # The revert is the fail-closed path, so it retries too.
           revert() {
-            gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review
+            for _ in 1 2 3; do
+              if timeout 30 gh pr edit "$PR" --repo "$REPO" --remove-label claude-converged --add-label claude-review; then
+                return 0
+              fi
+              sleep 5
+            done
+            echo "::error::Could not revert claude-converged after 3 attempts."
+            return 1
           }
-          # Retry transient API failures. If GitHub still cannot be read, fail
+          # Retry transient API failures; each attempt is capped at 45 s so a hung
+          # request counts as a failure instead of running into the job timeout
+          # before revert can run. If GitHub still cannot be read, fail
           # closed: revert the label (a PR must never stay converged unverified)
           # and fail the job so the error is visible instead of silent.
           fetch() {
             local out
             for _ in 1 2 3; do
-              if out=$("$@"); then
+              if out=$(timeout 45 "$@"); then
                 printf '%s\n' "$out"
                 return 0
               fi

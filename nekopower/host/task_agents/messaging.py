@@ -430,6 +430,14 @@ class MessagingMixin:
         if not took:
             # It took no note: nobody waits to hear of it.
             return
+        if not said.strip() and as_told is None:
+            # It ended with a report and no words after it, in a worktree: what it reported is
+            # kept while what it changed is landed (``_dones``), and is not on the commission
+            # yet. That is what the turn ended on, and what whoever waits to hear of it is told.
+            landing = self._dones.get(commission_id)
+            if landing is not None:
+                said = self._summary(landing.text)
+
         def told(commission: Commission | None) -> tuple[str, str]:
             # ``as_told``: what was kept of a run that is over, for a text
             # that is said to be taken after it. The commission is not

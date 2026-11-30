@@ -551,6 +551,7 @@ async def _execute_tool_call(
         details=result.details,
         added_tool_names=result.added_tool_names,
         is_error=is_error,
+        ended_turn=bool(result.terminate is True and not is_error),
     )
     yield MessageStartEvent(message=message)
     yield MessageEndEvent(message=message)

@@ -1729,6 +1729,7 @@ class ProactiveMixin:
                         lanlan_name=self.lanlan_name,
                         master_name=self.master_name,
                         passive=False,
+                        spoken=True,
                     )
                     delivered_ids = {
                         cb.get("_callback_delivery_id")

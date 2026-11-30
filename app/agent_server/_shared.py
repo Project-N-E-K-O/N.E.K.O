@@ -36,10 +36,12 @@ from typing import Dict, Any, Optional, ClassVar
 
 from fastapi import FastAPI
 
-from utils.logger_config import setup_logging, ThrottledLogger
+from utils.logger_config import install_httpx_filter, setup_logging, ThrottledLogger
 
 # Configure logging as early as possible so import-time failures are persisted.
 logger, log_config = setup_logging(service_name="Agent", log_level=logging.INFO)
+# Same httpx log filter as Main and the plugin process (idempotent per process).
+install_httpx_filter()
 
 from main_logic.agent_event_bus import AgentServerEventBridge
 

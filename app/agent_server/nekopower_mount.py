@@ -231,6 +231,9 @@ class HudTasks:
             name = (previous.get("params") or {}).get("plugin_name")
             if name and task["type"] == "user_plugin":
                 task["params"]["plugin_name"] = name
+            if "familiar" in previous and task["type"] == "task_agent":
+                # Who works on it, as it was last read: read anew before it is sent.
+                task["familiar"] = previous["familiar"]
         self._tasks[task["id"]] = task
         if task["status"] in _HUD_ENDED:
             self._ended_at.setdefault(task["id"], self._clock())
@@ -309,6 +312,25 @@ async def _send_updates() -> None:
                     kept = hud._tasks.get(task["id"])
                     if kept is not None:
                         kept.setdefault("params", {})["plugin_name"] = name
+            if task.get("type") == "task_agent":
+                # Which familiar works on it and what level that has: counted from the
+                # ledger. Said as None where none does, the page merging what it is sent.
+                found = await _familiar_of(str(task["id"]))
+                if str(task["id"]) in _familiar_unread:
+                    # The reading failed: who was read to work on it before stands, and a card
+                    # that named its familiar goes on naming it. What the view holds now, not
+                    # what this task carried when it was queued: a reading that came in since
+                    # is the later one.
+                    current = hud._tasks.get(task["id"])
+                    if current is not None:
+                        task["familiar"] = current.get("familiar")
+                    else:
+                        task.setdefault("familiar", None)
+                else:
+                    task["familiar"] = found
+                kept = hud._tasks.get(task["id"])
+                if kept is not None:
+                    kept["familiar"] = task["familiar"]
             await _emit_main_event("task_update", task.get("lanlan_name"), task=task)
         except asyncio.CancelledError:
             raise
@@ -316,6 +338,46 @@ async def _send_updates() -> None:
             logger.debug("[Agent] task_update not sent: task_id=%s error=%s", task.get("id"), e)
         finally:
             _updates.task_done()
+
+
+# The tasks whose familiar could not be read (the reading failed, which is not the same as
+# nobody working on it): read again when a page next asks for the tasks, whether or not
+# anything of the task changes meanwhile.
+_familiar_unread: set[str] = set()
+
+
+async def _familiar_of(commission_id: str) -> Optional[Dict[str, Any]]:
+    """Return who works on a commission, for its card; None where nobody is known to, or the reading fails.
+
+    A reading that fails is kept for another try (``_familiar_unread``).
+    """
+    host = peek_host()
+    if host is None:
+        return None
+    try:
+        found = await host.familiar_of(commission_id)
+    except asyncio.CancelledError:
+        raise
+    except Exception:
+        _familiar_unread.add(commission_id)
+        logger.debug("[Agent] reading the familiar of task %s failed", commission_id, exc_info=True)
+        return None
+    _familiar_unread.discard(commission_id)
+    return found
+
+
+async def _read_familiars_again() -> None:
+    """Read who works on each task whose reading failed before; one that fails again waits for the next time."""
+    for task_id in sorted(_familiar_unread):
+        kept = hud._tasks.get(task_id)
+        if kept is None or kept.get("type") != "task_agent":
+            # Gone from view, or no familiar's any more: nothing to show it with.
+            _familiar_unread.discard(task_id)
+            continue
+        found = await _familiar_of(task_id)
+        kept = hud._tasks.get(task_id)
+        if task_id not in _familiar_unread and kept is not None:
+            kept["familiar"] = found
 
 
 def _queue_update(task: Dict[str, Any]) -> None:
@@ -733,6 +795,12 @@ async def ready_host() -> Any:
             for commission in await host.ledger.select(statuses=ACTIVE_STATUSES, oldest_first=True):
                 if hud.get(commission.id) is None:
                     hud.update(commission)
+                task = hud._tasks.get(commission.id) if commission.parent_id is None else None
+                if task is not None and task.get("type") == "task_agent" and task.get("familiar") is None:
+                    # (A page that asks for the tasks before any of them changes shows who works on
+                    # each. A reading that fails is none: it stops nothing here, and the task is
+                    # read anew the next time this runs or the task changes.)
+                    task["familiar"] = await _familiar_of(commission.id)
             host.start()
             # The timer of a deferred result went with the process that set
             # it. Without this a page that only reads the tasks would show
@@ -758,6 +826,9 @@ async def restore_hud() -> None:
     """
     host = peek_host()
     if host is not None and _filled_from is host:
+        if _familiar_unread:
+            # Nothing is built or restored a second time: only what could not be read is read.
+            await _read_familiars_again()
         return
     if not nekopower_on():
         return
@@ -900,6 +971,7 @@ async def shutdown_nekopower_host() -> None:
     _restore_failed_at = None
     hud.clear()
     _asked.clear()
+    _familiar_unread.clear()
 
 
 _lingering: "set[asyncio.Future[Any]]" = set()

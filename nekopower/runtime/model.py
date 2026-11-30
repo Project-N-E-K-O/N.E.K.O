@@ -46,7 +46,7 @@ import logging
 import random
 import re
 from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
-from typing import Any
+from typing import Any, Literal
 
 from nekopower.runtime.loop.messages import (
     AgentMessage,
@@ -152,6 +152,10 @@ class RequestRefusedError(Exception):
     (``OVERFLOW_STATUSES``), and before any output. Whether it was too long
     is for the session to judge, which knows how long it was.
     """
+
+    def __init__(self, message: str, *, error_kind: ErrorKind | None = None) -> None:
+        super().__init__(message)
+        self.error_kind: ErrorKind | None = error_kind
 
 
 class ModelRequestError(Exception):
@@ -563,6 +567,23 @@ def _image_keys(messages: Sequence[AgentMessage]) -> set[str]:
     return keys
 
 
+def _ordered_image_keys(messages: Sequence[AgentMessage]) -> list[str]:
+    """Return distinct image keys ordered by their last occurrence, oldest first."""
+    ordered: list[str] = []
+    seen: set[str] = set()
+    for message in reversed(messages):
+        content = getattr(message, "content", None)
+        if isinstance(content, list):
+            for block in reversed(content):
+                if isinstance(block, ImageContent):
+                    key = _image_key(block)
+                    if key not in seen:
+                        seen.add(key)
+                        ordered.append(key)
+    ordered.reverse()
+    return ordered
+
+
 # ---------------------------------------------------------------------------
 # Loop messages -> OpenAI-format messages
 # ---------------------------------------------------------------------------
@@ -643,6 +664,7 @@ def to_wire_messages(
     supports_images: bool,
     part_max_tokens: int,
     withheld: frozenset[str] = frozenset(),
+    merge_consecutive_users: bool = False,
 ) -> list[dict[str, Any]]:
     """Convert a loop transcript into OpenAI-format message dicts.
 
@@ -650,9 +672,14 @@ def to_wire_messages(
     accepts them inside the tool message, while OpenAI-compatible endpoints
     only take text there, so images follow in a user message placed after the
     tool results of that turn. ``withheld`` names pictures (``_image_key``)
-    the provider refused: a line of text stands in their place.
+    the provider refused: a line of text stands in their place. When
+    ``merge_consecutive_users`` is True, consecutive plain-text user messages
+    (e.g. runtime notices followed by user text) are merged into a single user
+    turn to improve cross-provider compatibility and keep trailing cache
+    breakpoints stable.
     """
-    from nekopower.runtime.prompt import split_system_prompt, strip_system_prompt_boundary
+    from config.prompts import prompts_nekopower as texts
+    from nekopower.runtime.prompt import split_system_prompt, strip_system_prompt_boundary, wrap_system_reminder
 
     wire: list[dict[str, Any]] = []
     if system:
@@ -678,6 +705,21 @@ def to_wire_messages(
             wire.append({"role": "system", "content": strip_system_prompt_boundary(system)})
     deferred_images: list[dict[str, Any]] = []
 
+    def append_user(content: Any) -> None:
+        # Merge adjacent plain-text user/notice turns when enabled without
+        # touching multipart image messages (such as deferred OpenAI tool images).
+        if (
+            merge_consecutive_users
+            and isinstance(content, str)
+            and wire
+            and wire[-1].get("role") == "user"
+            and isinstance(wire[-1].get("content"), str)
+        ):
+            prev = wire[-1]["content"]
+            wire[-1]["content"] = f"{prev}\n\n{content}" if prev and content else (prev or content)
+        else:
+            wire.append({"role": "user", "content": content})
+
     def flush_images() -> None:
         if deferred_images:
             wire.append({"role": "user", "content": list(deferred_images)})
@@ -687,19 +729,19 @@ def to_wire_messages(
         if not isinstance(message, ToolResultMessage):
             flush_images()
         if isinstance(message, UserMessage):
-            wire.append(
-                {
-                    "role": "user",
-                    "content": _user_content(
-                        message.content, supports_images=supports_images, cap=part_max_tokens, withheld=withheld
-                    ),
-                }
+            append_user(
+                _user_content(
+                    message.content, supports_images=supports_images, cap=part_max_tokens, withheld=withheld
+                )
             )
         elif isinstance(message, AssistantMessage):
             text = message.text
             calls = [_tool_call_wire(call) for call in message.tool_calls]
             if not text and not calls:
                 continue
+            if message.stop_reason == "aborted" and text.strip() and not calls:
+                fenced = wrap_system_reminder(text, tag="interrupted-output")
+                text = f"{fenced}\n{texts.INTERRUPTED_OUTPUT_NOTE}"
             entry: dict[str, Any] = {"role": "assistant", "content": text}
             if calls:
                 entry["tool_calls"] = calls
@@ -740,11 +782,9 @@ def to_wire_messages(
         elif isinstance(message, BashExecutionMessage):
             if not message.exclude_from_context:
                 header = f"[Command output: `{message.command}`]" if message.command else "[Command output]"
-                wire.append(
-                    {"role": "user", "content": _bounded(f"{header}\n{message.output}", part_max_tokens)}
-                )
+                append_user(_bounded(f"{header}\n{message.output}", part_max_tokens))
         else:
-            wire.append({"role": "user", "content": _bounded(message_text(message), part_max_tokens)})
+            append_user(_bounded(message_text(message), part_max_tokens))
     flush_images()
     return wire
 
@@ -778,12 +818,28 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
                 return int(value)
         return 0
 
+    def sub_number(container: Any, key: str) -> int | None:
+        if not isinstance(container, dict):
+            return None
+        value = container.get(key)
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return int(value)
+        return None
+
     output = number("completion_tokens", "output_tokens")
+    cache_write_1h: int | None = None
     if "input_tokens" in metadata:
         # Anthropic shape: input excludes the cached portions.
         fresh = number("input_tokens")
         cache_read = number("cache_read_input_tokens")
         cache_write = number("cache_creation_input_tokens")
+        creation = metadata.get("cache_creation")
+        ephemeral_5m = sub_number(creation, "ephemeral_5m_input_tokens")
+        ephemeral_1h = sub_number(creation, "ephemeral_1h_input_tokens")
+        if ephemeral_1h is not None:
+            cache_write_1h = ephemeral_1h
+        if cache_write <= 0 and (ephemeral_5m is not None or ephemeral_1h is not None):
+            cache_write = max(0, (ephemeral_5m or 0) + (ephemeral_1h or 0))
     else:
         details = metadata.get("prompt_tokens_details")
         cache_read = 0
@@ -803,9 +859,90 @@ def usage_from_metadata(metadata: dict[str, Any]) -> Usage:
         output=output,
         cache_read=cache_read,
         cache_write=cache_write,
+        cache_write_1h=cache_write_1h,
         reasoning=reasoning,
         total_tokens=total,
     )
+
+
+ErrorKind = Literal[
+    "rate_limit",
+    "auth",
+    "billing",
+    "invalid_request",
+    "server_error",
+    "max_output_tokens",
+    "empty_completion",
+    "context_overflow",
+    "unknown",
+]
+
+_AUTH_ERROR_RE = re.compile(
+    r"\b(?:invalid[_\s-]?api[_\s-]?key|unauthorized|authentication|forbidden|permission[_\s-]?denied)\b",
+    re.IGNORECASE,
+)
+_BILLING_ERROR_RE = re.compile(
+    r"\b(?:insufficient[_\s-]?(?:quota|balance|credit|funds)|billing|payment[_\s-]?required|credit[_\s-]?balance)\b",
+    re.IGNORECASE,
+)
+_RATE_LIMIT_ERROR_RE = re.compile(
+    r"\b(?:rate[_\s-]?limit|too\s+many\s+requests|requests\s+per\s+(?:minute|second|day)|tpm|rpm)\b",
+    re.IGNORECASE,
+)
+_SERVER_ERROR_RE = re.compile(
+    r"\b(?:overloaded|service[_\s-]?unavailable|bad[_\s-]?gateway|gateway[_\s-]?timeout|"
+    r"internal[_\s-]?server[_\s-]?error|timed?\s*out|connection\s+(?:reset|refused|closed|error)|"
+    r"stream\s+stalled|remoteprotocolerror|apiconnectionerror)\b",
+    re.IGNORECASE,
+)
+
+
+def classify_model_error(exc: BaseException | str, status_code: int | None = None) -> ErrorKind:
+    """Classify a model/transport failure into a structured ``ErrorKind``."""
+    if isinstance(exc, ContextOverflowError):
+        return "context_overflow"
+    code = status_code
+    if code is None and not isinstance(exc, str):
+        raw_code = getattr(exc, "status_code", None)
+        if isinstance(raw_code, int) and not isinstance(raw_code, bool):
+            code = raw_code
+        else:
+            response = getattr(exc, "response", None)
+            resp_code = getattr(response, "status_code", None)
+            if isinstance(resp_code, int) and not isinstance(resp_code, bool):
+                code = resp_code
+    text = str(exc)
+    if (isinstance(exc, BaseException) and is_context_overflow(exc)) or (
+        isinstance(exc, str)
+        and (code is None or code in OVERFLOW_STATUSES)
+        and says_context_overflow(text)
+    ):
+        return "context_overflow"
+    if code in (401, 403):
+        return "auth"
+    if code == 402:
+        return "billing"
+    if code == 429:
+        if _BILLING_ERROR_RE.search(text):
+            return "billing"
+        return "rate_limit"
+    if code in (500, 502, 503, 504, 529):
+        return "server_error"
+    if code in (400, 404, 422):
+        if _BILLING_ERROR_RE.search(text):
+            return "billing"
+        if _AUTH_ERROR_RE.search(text):
+            return "auth"
+        return "invalid_request"
+    if _BILLING_ERROR_RE.search(text):
+        return "billing"
+    if _AUTH_ERROR_RE.search(text):
+        return "auth"
+    if _RATE_LIMIT_ERROR_RE.search(text):
+        return "rate_limit"
+    if isinstance(exc, (_StreamIdleTimeoutError, TimeoutError, ConnectionError)) or _SERVER_ERROR_RE.search(text):
+        return "server_error"
+    return "unknown"
 
 
 class _ThinkTagSplitter:
@@ -1183,10 +1320,16 @@ class _ResponseBuilder:
         events.append(AssistantDoneEvent(reason=reason, message=self.partial))  # type: ignore[arg-type]
         return events
 
-    def fail(self, reason: str, message: str) -> AssistantErrorEvent:
+    def fail(self, reason: str, message: str, *, error_kind: str | None = None) -> AssistantErrorEvent:
+        if reason == "aborted":
+            # Flush any buffered visible text so soft redirects keep partial prose.
+            thinking, visible = self._splitter.flush()
+            self._append("tagged", thinking)
+            self._append("text", visible)
+            self._close_open_block()
         self.partial.stop_reason = reason  # type: ignore[assignment]
         self.partial.error_message = message
-        return AssistantErrorEvent(reason=reason, error=self.partial)  # type: ignore[arg-type]
+        return AssistantErrorEvent(reason=reason, error=self.partial, error_kind=error_kind)  # type: ignore[arg-type]
 
 
 def _merge(old: dict[str, Any] | None, new: dict[str, Any]) -> dict[str, Any]:
@@ -1243,6 +1386,7 @@ class LLMClientProvider:
         self._client_factory = client_factory
         self._client: Any = None
         self._client_lock = asyncio.Lock()
+        self._draining_clients: dict[asyncio.Task[None], Any] = {}
         self._supports_images = bool(config.supports_images)
         self.on_images_refused = on_images_refused
         # Pictures the provider would not take, by ``_image_key``.
@@ -1252,6 +1396,7 @@ class LLMClientProvider:
         # for targeted cutoff and malformed-tool-call nudges.
         self.last_dropped_truncated_tools: tuple[str, ...] = ()
         self.last_dropped_unnamed_tool_calls = False
+        self.last_error_kind: ErrorKind | None = None
 
     @property
     def config(self) -> ModelConfig:
@@ -1304,14 +1449,53 @@ class LLMClientProvider:
             **extra,
         )
 
-    async def aclose(self) -> None:
-        client, self._client = self._client, None
+    async def _close_one_client(self, client: Any) -> None:
         close = getattr(client, "aclose", None)
         if close is not None:
             try:
                 await close()
-            except Exception:  # noqa: BLE001 - closing a client must not fail a shutdown
+            except Exception:  # noqa: BLE001 - closing a client must not fail a shutdown or reset
                 logger.debug("closing the model client failed", exc_info=True)
+
+    async def aclose(self) -> None:
+        client, self._client = self._client, None
+        draining = list(self._draining_clients.items())
+        self._draining_clients.clear()
+        for task, _old in draining:
+            if not task.done():
+                task.cancel()
+        if draining:
+            await asyncio.gather(*(task for task, _ in draining), return_exceptions=True)
+        for _task, old_client in draining:
+            await self._close_one_client(old_client)
+        if client is not None:
+            await self._close_one_client(client)
+
+    async def reset_client(self, *, grace_seconds: float = 10.0) -> None:
+        """Detach the cached HTTP client so the next request opens fresh sockets.
+
+        Defers closing the replaced client by ``grace_seconds`` so concurrent
+        calls sharing this provider (e.g. side-question ``complete()``) are not
+        aborted mid-flight. Pass ``grace_seconds=0`` to close immediately.
+        """
+        async with self._client_lock:
+            client, self._client = self._client, None
+        if client is None:
+            return
+        if grace_seconds <= 0.0:
+            await self._close_one_client(client)
+            return
+
+        async def _drain_and_close() -> None:
+            try:
+                await asyncio.sleep(grace_seconds)
+                await self._close_one_client(client)
+            except asyncio.CancelledError:
+                return
+
+        task = asyncio.create_task(_drain_and_close())
+        self._draining_clients[task] = client
+        task.add_done_callback(lambda t: self._draining_clients.pop(t, None))
 
     def stream_response(
         self,
@@ -1393,6 +1577,7 @@ class LLMClientProvider:
         config = self._config
         self.last_dropped_truncated_tools = ()
         self.last_dropped_unnamed_tool_calls = False
+        self.last_error_kind = None
         builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
         yield AssistantStartEvent(partial=builder.partial)
         iterator: Any = None
@@ -1436,13 +1621,25 @@ class LLMClientProvider:
             loop = asyncio.get_running_loop()
             while True:
                 effective_supports_images = self._supports_images and not strip_images
-                # The pictures this request carries, as far as they are sent at all.
-                carried = (
-                    await asyncio.to_thread(_image_keys, list(messages)) - self._withheld
+                # The pictures this request carries, oldest first, as far as they are sent at all.
+                carried_ordered = (
+                    [
+                        key
+                        for key in await asyncio.to_thread(_ordered_image_keys, list(messages))
+                        if key not in self._withheld
+                    ]
                     if effective_supports_images
-                    else set()
+                    else []
                 )
+                carried = set(carried_ordered)
                 with_images = bool(carried)
+                merge_users = (
+                    not anthropic
+                    and (
+                        getattr(client, "wire_dialect", None) == "openai"
+                        or type(client).__name__ == "ChatOpenAI"
+                    )
+                )
                 wire = await asyncio.to_thread(
                     to_wire_messages,
                     system,
@@ -1451,6 +1648,7 @@ class LLMClientProvider:
                     supports_images=effective_supports_images,
                     part_max_tokens=part_cap,
                     withheld=frozenset(self._withheld),
+                    merge_consecutive_users=merge_users,
                 )
                 if signal is not None and signal.is_cancelled():
                     raise _Aborted
@@ -1499,9 +1697,22 @@ class LLMClientProvider:
                             # them, and without them from here on.
                             logger.warning("the model takes no pictures; sending the request without them: %s", exc)
                             self._images_refused(str(exc), about_model=True)
+                        elif len(carried_ordered) > 1:
+                            # Multi-image refusal (often 413 / per-request image payload cap):
+                            # strip the oldest image(s) first while keeping the latest screenshot,
+                            # and do not count this tiered shedding toward disabling vision permanently.
+                            drop_count = max(1, len(carried_ordered) // 2)
+                            dropped = carried_ordered[:drop_count]
+                            logger.warning(
+                                "provider refused multi-image request (%d images); stripping %d oldest image(s) and retrying: %s",
+                                len(carried_ordered),
+                                drop_count,
+                                exc,
+                            )
+                            self._withheld.update(dropped)
                         else:
-                            # It would not take these. Sent once more without
-                            # them; they are not sent again, later ones are.
+                            # It would not take this single image. Sent once more without
+                            # it; it is not sent again, later ones are.
                             logger.warning("the provider refused the pictures of a request; sending it without them: %s", exc)
                             self._withheld |= carried
                             self._picture_refusals += 1
@@ -1562,6 +1773,11 @@ class LLMClientProvider:
                             delay,
                         )
                         await _close_stream()
+                        if self._client_factory is None and (
+                            isinstance(exc, _StreamIdleTimeoutError) or _is_transient_stream_drop(exc)
+                        ):
+                            await self.reset_client()
+                            client = await self._get_client()
                         builder = _ResponseBuilder(model, config.provider_type or "openai-compatible")
                         await _sleep_cancellable(delay, signal)
                         continue
@@ -1627,12 +1843,15 @@ class LLMClientProvider:
         except asyncio.CancelledError:
             raise
         except Exception as exc:  # noqa: BLE001 - reported to the loop as a failed response
+            kind = classify_model_error(exc)
+            self.last_error_kind = kind
             if not builder.emitted_output and is_context_overflow(exc):
+                self.last_error_kind = "context_overflow"
                 raise ContextOverflowError(str(exc)) from exc
             if not builder.emitted_output and getattr(exc, "status_code", None) in OVERFLOW_STATUSES:
                 # Told as it would be reported, for whoever does report it.
-                raise RequestRefusedError(f"{type(exc).__name__}: {exc}") from exc
-            logger.warning("model request failed: %s", exc)
-            yield builder.fail("error", f"{type(exc).__name__}: {exc}")
+                raise RequestRefusedError(f"{type(exc).__name__}: {exc}", error_kind=kind) from exc
+            logger.warning("model request failed (%s): %s", kind, exc)
+            yield builder.fail("error", f"{type(exc).__name__}: {exc}", error_kind=kind)
         finally:
             await _close_stream()
