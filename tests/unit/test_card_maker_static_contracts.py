@@ -38,6 +38,7 @@ MODEL_MANAGER_PART_NAMES = (
     "page-controller.js",
     "background-model-drag.js",
     "window-lifecycle.js",
+    "pngtuber-downloads.js",
 )
 
 

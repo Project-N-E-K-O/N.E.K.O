@@ -2033,7 +2033,37 @@
         "pngtuberStatePreview": "Предпросмотр состояния",
         "pngtuberImportProjectFile": "Импорт файла проекта",
         "pngtuberImportFolder": "Импорт папки",
-        "pngtuberImportSuccess": "Модель PNGTuber успешно импортирована."
+        "pngtuberImportSuccess": "Модель PNGTuber успешно импортирована.",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}} (встроенная версия)",
+            "saveBlocked": "Скачайте и выберите модель, затем дождитесь завершения загрузки перед сохранением настроек.",
+            "idle": "Не скачано",
+            "downloading": "Скачивание",
+            "verifying": "Проверка",
+            "installing": "Установка",
+            "cancelling": "Отмена",
+            "cancelled": "Отменено",
+            "failed": "Ошибка скачивания; можно повторить",
+            "installed": "Установлено",
+            "unpublished": "Ресурсы ещё не опубликованы",
+            "retryLoad": "Повторить загрузку списка",
+            "cancelDownload": "Отменить скачивание",
+            "retryDownload": "Повторить скачивание",
+            "download": "Скачать модель",
+            "operationFailed": "Не удалось выполнить операцию",
+            "listRefreshFailed": "Модель установлена, но список не загрузился. Повторите загрузку списка.",
+            "statusUnavailable": "Дополнительные модели временно недоступны. Повторная попытка: {{error}}",
+            "reloadInstalled": "Установлено; повторить загрузку списка",
+            "downloadProgress": "Скачивание {{percent}}%",
+            "downloadRequired": "{{size}} МБ · Требуется скачивание",
+            "selectModel": "Выбрать модель",
+            "modelWithStatus": "{{name}} ({{status}})",
+            "builtinProtected": "Встроенная модель установлена; удалить её здесь нельзя",
+            "deleteModel": "Удалить модель",
+            "downloadCancel": "Скачивание; нажмите для отмены",
+            "verifyingInstall": "Проверка и установка модели",
+            "modelLabel": "{{name}} · {{size}} МиБ · {{status}}"
+        }
     },
     "voice": {
         "remote": {

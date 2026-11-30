@@ -2033,7 +2033,37 @@
         "pngtuberStatePreview": "상태 미리보기",
         "pngtuberImportProjectFile": "프로젝트 파일 가져오기",
         "pngtuberImportFolder": "폴더 가져오기",
-        "pngtuberImportSuccess": "PNGTuber 모델을 가져왔습니다."
+        "pngtuberImportSuccess": "PNGTuber 모델을 가져왔습니다.",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}} (내장 버전)",
+            "saveBlocked": "모델을 다운로드하고 선택한 다음, 로딩이 완료되면 설정을 저장하세요.",
+            "idle": "다운로드 안 됨",
+            "downloading": "다운로드 중",
+            "verifying": "검증 중",
+            "installing": "설치 중",
+            "cancelling": "취소 중",
+            "cancelled": "취소됨",
+            "failed": "다운로드 실패 · 재시도 가능",
+            "installed": "설치됨",
+            "unpublished": "리소스가 아직 공개되지 않았습니다",
+            "retryLoad": "불러오기 재시도",
+            "cancelDownload": "다운로드 취소",
+            "retryDownload": "다운로드 재시도",
+            "download": "모델 다운로드",
+            "operationFailed": "작업 실패",
+            "listRefreshFailed": "모델은 설치되었지만 목록을 불러오지 못했습니다. 다시 시도해 주세요.",
+            "statusUnavailable": "선택 모델을 일시적으로 불러올 수 없습니다. 재시도 중: {{error}}",
+            "reloadInstalled": "설치됨 · 불러오기 재시도",
+            "downloadProgress": "다운로드 중 {{percent}}%",
+            "downloadRequired": "{{size}} MB · 다운로드 필요",
+            "selectModel": "모델 선택",
+            "modelWithStatus": "{{name}} ({{status}})",
+            "builtinProtected": "기본 모델이 설치되어 있습니다. 여기서는 삭제할 수 없습니다",
+            "deleteModel": "모델 삭제",
+            "downloadCancel": "다운로드 중 · 클릭하여 취소",
+            "verifyingInstall": "모델 검증 및 설치 중",
+            "modelLabel": "{{name}} · {{size}} MiB · {{status}}"
+        }
     },
     "voice": {
         "remote": {

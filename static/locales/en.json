@@ -2033,7 +2033,37 @@
         "pngtuberStatePreview": "State Preview",
         "pngtuberImportProjectFile": "Import Project File",
         "pngtuberImportFolder": "Import Folder",
-        "pngtuberImportSuccess": "PNGTuber model imported successfully."
+        "pngtuberImportSuccess": "PNGTuber model imported successfully.",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}} (built-in)",
+            "saveBlocked": "Download and select a model, then wait for it to finish loading before saving settings.",
+            "idle": "Not downloaded",
+            "downloading": "Downloading",
+            "verifying": "Verifying",
+            "installing": "Installing",
+            "cancelling": "Cancelling",
+            "cancelled": "Cancelled",
+            "failed": "Download failed; retry available",
+            "installed": "Installed",
+            "unpublished": "Resources not yet published",
+            "retryLoad": "Retry loading",
+            "cancelDownload": "Cancel download",
+            "retryDownload": "Retry download",
+            "download": "Download model",
+            "operationFailed": "Operation failed",
+            "listRefreshFailed": "Model installed, but the list failed to load. Please retry loading.",
+            "statusUnavailable": "Optional models are temporarily unavailable. Retrying: {{error}}",
+            "reloadInstalled": "Installed; retry loading",
+            "downloadProgress": "Downloading {{percent}}%",
+            "downloadRequired": "{{size}} MB · Download required",
+            "selectModel": "Select model",
+            "modelWithStatus": "{{name}} ({{status}})",
+            "builtinProtected": "Built-in model installed; it cannot be deleted here",
+            "deleteModel": "Delete model",
+            "downloadCancel": "Downloading; click to cancel",
+            "verifyingInstall": "Verifying and installing model",
+            "modelLabel": "{{name}} · {{size}} MiB · {{status}}"
+        }
     },
     "voice": {
         "remote": {

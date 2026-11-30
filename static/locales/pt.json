@@ -2033,7 +2033,37 @@
         "pngtuberStatePreview": "Prévia de estado",
         "pngtuberImportProjectFile": "Importar arquivo de projeto",
         "pngtuberImportFolder": "Importar pasta",
-        "pngtuberImportSuccess": "O modelo PNGTuber foi importado com sucesso."
+        "pngtuberImportSuccess": "O modelo PNGTuber foi importado com sucesso.",
+        "pngtuberDownload": {
+            "builtinVariant": "{{name}} (versão integrada)",
+            "saveBlocked": "Baixe e selecione um modelo e aguarde o carregamento terminar antes de salvar as configurações.",
+            "idle": "Não baixado",
+            "downloading": "Baixando",
+            "verifying": "Verificando",
+            "installing": "Instalando",
+            "cancelling": "Cancelando",
+            "cancelled": "Cancelado",
+            "failed": "Falha no download; é possível tentar novamente",
+            "installed": "Instalado",
+            "unpublished": "Recursos ainda não publicados",
+            "retryLoad": "Tentar carregar novamente",
+            "cancelDownload": "Cancelar download",
+            "retryDownload": "Tentar download novamente",
+            "download": "Baixar modelo",
+            "operationFailed": "A operação falhou",
+            "listRefreshFailed": "O modelo está instalado, mas não foi possível carregar a lista. Tente carregar novamente.",
+            "statusUnavailable": "Os modelos opcionais estão temporariamente indisponíveis. Tentando novamente: {{error}}",
+            "reloadInstalled": "Instalado; tentar carregar novamente",
+            "downloadProgress": "Baixando {{percent}}%",
+            "downloadRequired": "{{size}} MB · Download necessário",
+            "selectModel": "Selecionar modelo",
+            "modelWithStatus": "{{name}} ({{status}})",
+            "builtinProtected": "O modelo integrado está instalado; não é possível excluí-lo aqui",
+            "deleteModel": "Excluir modelo",
+            "downloadCancel": "Baixando; clique para cancelar",
+            "verifyingInstall": "Verificando e instalando o modelo",
+            "modelLabel": "{{name}} · {{size}} MiB · {{status}}"
+        }
     },
     "voice": {
         "remote": {
