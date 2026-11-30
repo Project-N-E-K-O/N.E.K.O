@@ -4,8 +4,8 @@
     <!-- Its questions, each with what it offers to pick from; anything else it asks, as lines. -->
     <template v-if="shape === 'questions'">
       <div v-for="(item, index) in questions" :key="item.id" class="question" :data-question="item.id">
-        <p class="text" data-testid="familiar-asked">{{ questions.length > 1 ? `${index + 1}. ${questionText(item.text)}` : questionText(item.text) }}</p>
-        <div v-if="item.options.length" class="options" role="group" :aria-label="questionText(item.text)">
+        <p class="text" data-testid="familiar-asked">{{ questions.length > 1 ? `${index + 1}. ${questionText(item)}` : questionText(item) }}</p>
+        <div v-if="item.options.length" class="options" role="group" :aria-label="questionText(item)">
           <button
             v-for="option in item.options" :key="option.label" type="button" class="option"
             :class="{ on: isPicked(item, option.label) }" :aria-pressed="quick ? undefined : isPicked(item, option.label)"
@@ -131,11 +131,17 @@ const planTextEl = ref<HTMLElement | null>(null)
 function onPlanToggle(event: Event) {
   planOpen.value = Boolean((event.target as HTMLDetailsElement | null)?.open)
 }
-function questionText(raw: string): string {
-  if (planText.value && planSummary.value && raw === `${planSummary.value}\n\n${planText.value.trim()}`) {
-    return planSummary.value
+function questionText(item: AskQuestion): string {
+  const trimmedPlan = planText.value.trim()
+  if (trimmedPlan) {
+    if (planSummary.value && item.text === `${planSummary.value}\n\n${trimmedPlan}`) {
+      return planSummary.value
+    }
+    if (item.text.trim() === trimmedPlan) {
+      return item.header || t('power.ask.planPreview')
+    }
   }
-  return raw
+  return item.text
 }
 
 const lines = computed(() => askLines(props.ask, t, te))
@@ -196,10 +202,13 @@ function selectAllText(box: HTMLElement | null) {
 }
 async function copy() {
   if (!whole.value) return
+  const askId = props.ask.id
   try {
     await navigator.clipboard.writeText(whole.value.text)
+    if (props.ask.id !== askId) return
     copied.value = true
   } catch {
+    if (props.ask.id !== askId) return
     // No clipboard here (a page that is not served safely has none): all of the text is marked
     // instead, so that the keys copy it and it shows that nothing was copied yet.
     copied.value = false
@@ -208,10 +217,13 @@ async function copy() {
 }
 async function copyPlan() {
   if (!planText.value) return
+  const askId = props.ask.id
   try {
     await navigator.clipboard.writeText(planText.value)
+    if (props.ask.id !== askId) return
     copiedPlan.value = true
   } catch {
+    if (props.ask.id !== askId) return
     copiedPlan.value = false
     selectAllText(planTextEl.value)
   }

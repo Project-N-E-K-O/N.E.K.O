@@ -87,7 +87,7 @@
                     ? { label: text(option.label), description: text(option.description) }
                     : { label: text(String(option == null ? '' : option)), description: '' };
             }).filter(function (option) { return option.label; });
-            made.push({ id: String(index), text: text(item.question), options: options, multi: item.multi_select === true });
+            made.push({ id: String(index), header: text(item.header), text: text(item.question), options: options, multi: item.multi_select === true });
         });
         return made;
     }
@@ -399,9 +399,16 @@
         var input = null;
         var hint = null;
         if (shown.shape === 'questions') {
+            var trimmedPlan = shown.planText ? shown.planText.trim() : '';
             shown.questions.forEach(function (item, index) {
-                var qText = (shown.planText && shown.planSummary && item.text === shown.planSummary + '\n\n' + shown.planText.trim())
-                    ? shown.planSummary : item.text;
+                var qText = item.text;
+                if (trimmedPlan) {
+                    if (shown.planSummary && item.text === shown.planSummary + '\n\n' + trimmedPlan) {
+                        qText = shown.planSummary;
+                    } else if (item.text.trim() === trimmedPlan) {
+                        qText = item.header || shown.planPath || word('title');
+                    }
+                }
                 box.appendChild(el('div', { overflowWrap: 'anywhere' }, shown.questions.length > 1 ? (index + 1) + '. ' + qText : qText));
                 if (!item.options.length) return;
                 var row = el('div', ROW);
@@ -693,6 +700,8 @@
         // Shown from here on: what waited for the window of this task is older, and is let go of.
         queued = queued.filter(function (args) { return args[0] !== taskId; });
         rehydrateFromChat();
+        // Rehydration may just have marked this question as already answered/closed.
+        if (isOver(shown.id)) return;
         var card = open.get(taskId);
         if (card && card.questionId === shown.id) {
             // The chat keeps only its latest messages: a card that was pushed out while its

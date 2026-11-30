@@ -368,17 +368,23 @@ async function part() {
 let mounted = true
 let hostLayoutLoading = false
 let layoutSaveChain: Promise<unknown> = Promise.resolve()
-let pendingEditRev = 0
 const hostLayoutLoaded = ref(false)
 const hostLayoutDirty = ref(false)
 // Tracks uncommitted user edits (Spot = moved, null = cleared by tidy), persisted across page leaves
-// until a host PUT carrying them succeeds.
+// until a host PUT carrying those exact entries succeeds.
 const pendingHostEdits = new Map<string, Spot | null>(Object.entries(readPendingHostEdits()))
 
-function persistPendingHostEdits() {
-  const record: Record<string, Spot | null> = {}
-  for (const [id, spot] of pendingHostEdits.entries()) record[id] = spot
-  writePendingHostEdits(record)
+function samePendingEdit(a: Spot | null | undefined, b: Spot | null | undefined): boolean {
+  if (a === undefined || b === undefined) return false
+  if (a === null || b === null) return a === b
+  return a.x === b.x && a.y === b.y
+}
+
+function mergePendingHostEditsToStorage(entries: Array<[string, Spot | null]>) {
+  if (!entries.length) return
+  const stored = readPendingHostEdits()
+  for (const [id, spot] of entries) stored[id] = spot
+  writePendingHostEdits(stored)
 }
 
 function flushHostLayoutSave(options: { silent?: boolean } = {}) {
@@ -393,33 +399,26 @@ function flushHostLayoutSave(options: { silent?: boolean } = {}) {
     for (const [id, spot] of Object.entries(hostPositions.value)) {
       payload[id] = { x: Math.round(spot.x * 10000) / 100, y: Math.round(spot.y * 10000) / 100 }
     }
-    const savedRev = pendingEditRev
     const savedEdits = new Map(pendingHostEdits)
     hostLayoutDirty.value = false
     // Serialize PUT calls so earlier snapshots never overwrite newer drags on disk.
     layoutSaveChain = layoutSaveChain
       .then(() => saveColonyLayout(payload))
       .then(() => {
-        if (mounted) {
-          if (savedRev === pendingEditRev) {
-            pendingHostEdits.clear()
-            writePendingHostEdits({})
+        if (!savedEdits.size) return
+        // Remove only the exact entries confirmed by this PUT, preserving newer local edits and other tabs' edits.
+        const stored = readPendingHostEdits()
+        let storedChanged = false
+        for (const [id, sent] of savedEdits.entries()) {
+          if (mounted && samePendingEdit(pendingHostEdits.get(id), sent)) {
+            pendingHostEdits.delete(id)
           }
-        } else if (savedEdits.size > 0) {
-          const stored = readPendingHostEdits()
-          let changed = false
-          for (const [id, sent] of savedEdits.entries()) {
-            const cur = stored[id]
-            const same = sent === null
-              ? cur === null
-              : Boolean(cur && cur.x === sent.x && cur.y === sent.y)
-            if (same) {
-              delete stored[id]
-              changed = true
-            }
+          if (samePendingEdit(stored[id], sent)) {
+            delete stored[id]
+            storedChanged = true
           }
-          if (changed) writePendingHostEdits(stored)
         }
+        if (storedChanged) writePendingHostEdits(stored)
       })
       .catch((failure) => {
         if (!mounted) return
@@ -492,12 +491,12 @@ function onLayoutChanged(
 ) {
   const next: Record<string, Spot> = { ...hostPositions.value }
   const targetIds = changedIds ?? (cleared ? present : Object.keys(spots))
-  let touched = false
+  const editedEntries: Array<[string, Spot | null]> = []
   if (cleared) {
     for (const id of present) {
       delete next[id]
       pendingHostEdits.set(id, null)
-      touched = true
+      editedEntries.push([id, null])
     }
   }
   for (const id of targetIds) {
@@ -507,16 +506,15 @@ function onLayoutChanged(
       const copy = { x: spot.x, y: spot.y }
       next[id] = copy
       pendingHostEdits.set(id, copy)
-      touched = true
+      editedEntries.push([id, copy])
     } else if (cleared) {
       delete next[id]
       pendingHostEdits.set(id, null)
-      touched = true
+      editedEntries.push([id, null])
     }
   }
-  if (!touched) return
-  pendingEditRev += 1
-  persistPendingHostEdits()
+  if (!editedEntries.length) return
+  mergePendingHostEditsToStorage(editedEntries)
   hostPositions.value = next
   scheduleHostLayoutSave()
 }

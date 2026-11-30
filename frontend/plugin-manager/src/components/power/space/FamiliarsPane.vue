@@ -735,9 +735,12 @@ async function saveCard() {
     }
     if (mine()) opened.name = newName
   }
-  if (Object.keys(lines).length && !(await act('card', () => writeCard(id, lines)))) {
-    if (mine()) cardError.value = error.value
-    return
+  if (Object.keys(lines).length) {
+    if (!(await act('card', () => writeCard(id, lines)))) {
+      if (mine()) cardError.value = error.value
+      return
+    }
+    if (mine()) Object.assign(opened, lines)
   }
   if (kind) {
     // After its card: a kind that is not taken leaves the lines that were, written.
@@ -746,12 +749,7 @@ async function saveCard() {
       atWork = (await changeDuty(id, kind)).at_work
     }
     if (!(await act('card', change))) {
-      if (mine()) {
-        cardError.value = error.value
-        // What was written of its card is the card's by now: not sent again with the next try. Only
-        // the lines that were sent: one typed while this waited is still to be written.
-        Object.assign(opened, lines)
-      }
+      if (mine()) cardError.value = error.value
       return
     }
     note.value = t(atWork ? 'power.space.familiars.presetChangedAtWork' : 'power.space.familiars.presetChanged')
@@ -772,16 +770,24 @@ async function saveCard() {
     }
     const said = note.value
     if (!(await act('card', set, '', words))) {
-      if (mine()) {
-        cardError.value = error.value
-        Object.assign(opened, lines)
-      }
+      if (mine()) cardError.value = error.value
       return
     }
+    if (mine()) opened.model = model
     const how = model ? (atWork ? 'modelChangedAtWork' : 'modelChanged') : 'modelCleared'
     note.value = [said, t(`power.space.familiars.${how}`)].filter(Boolean).join(' ')
   }
-  if (mine()) editing.value = false
+  if (mine()) {
+    // Keep the editor open if the user typed newer changes while this save was in flight.
+    const hasUnsavedDraft =
+      (renameable.value && draft.name.trim() !== opened.name)
+      || draft.title !== opened.title
+      || draft.duty !== opened.duty
+      || draft.summary !== opened.summary
+      || (kindChanges.value && Boolean(draft.preset) && draft.preset !== opened.preset)
+      || (modelSettable.value && slotsRead.value && draft.model !== opened.model)
+    if (!hasUnsavedDraft) editing.value = false
+  }
 }
 
 function treeChanged(tree: string, said: string, prUrl = '') {

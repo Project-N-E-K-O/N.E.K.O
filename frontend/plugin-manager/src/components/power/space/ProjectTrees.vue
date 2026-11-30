@@ -20,6 +20,7 @@
       :tree="item"
       :title="[item.session_name, item.title].filter(Boolean).join(' · ')"
       @changed="changed"
+      @delivering="onDelivering"
     />
   </section>
 </template>
@@ -49,9 +50,12 @@ const error = ref('')
 const last = ref({ tree: '', said: '', prUrl: '' })
 const said = computed(() => (waiting.value.some(item => item.id === last.value.tree) ? '' : last.value.said))
 const saidPrUrl = computed(() => (waiting.value.some(item => item.id === last.value.tree) ? '' : last.value.prUrl))
+const deliveringIds = ref<string[]>([])
 let turn = 0
 
-const waiting = computed(() => trees.value.filter(item => ['held', 'unlanded', 'kept'].includes(item.state)))
+const waiting = computed(() => trees.value.filter(item => (
+  ['held', 'unlanded', 'kept'].includes(item.state) || deliveringIds.value.includes(item.id)
+)))
 // How many a project may have; unknown until read (a service from before it says nothing of it).
 const most = ref(0)
 // Every one on record holds a place, those the user sees to included.
@@ -69,10 +73,19 @@ async function load() {
     const listed = (await listWorktrees(props.project)).worktrees
     if (mine !== turn) return
     trees.value = listed
+    deliveringIds.value = deliveringIds.value.filter(id => listed.some(item => item.id === id))
     error.value = ''
   } catch (failure) {
     if (mine !== turn) return
     error.value = describeConsoleError(failure, t, te)
+  }
+}
+
+function onDelivering(tree: string, active: boolean) {
+  if (active) {
+    if (!deliveringIds.value.includes(tree)) deliveringIds.value = [...deliveringIds.value, tree]
+  } else {
+    deliveringIds.value = deliveringIds.value.filter(id => id !== tree)
   }
 }
 
@@ -83,6 +96,7 @@ function changed(tree: string, what: string, prUrl = '') {
 
 watch(() => props.project, () => {
   trees.value = []
+  deliveringIds.value = []
   last.value = { tree: '', said: '', prUrl: '' }
   void load()
 }, { immediate: true })

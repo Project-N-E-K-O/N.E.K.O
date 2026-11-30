@@ -60,6 +60,7 @@ export function useNekoPowerAskDrafts(messages: ChatMessage[]): void {
 export interface AskQuestion {
   /** Where it stands among the questions ("0", "1", ...): what the answer names it by. */
   id: string;
+  header?: string;
   text: string;
   options: Array<{ label: string; description: string }>;
   multi: boolean;
@@ -101,7 +102,8 @@ export function askView(question: Record<string, unknown>) {
         ? { label: text((option as Record<string, unknown>).label), description: text((option as Record<string, unknown>).description) }
         : { label: text(String(option ?? '')), description: '' }))
       .filter(option => option.label);
-    return [{ id: String(index), text: text(asked.question), options: offered, multi: asked.multi_select === true }];
+    const header = text(asked.header);
+    return [{ id: String(index), ...(header ? { header } : {}), text: text(asked.question), options: offered, multi: asked.multi_select === true }];
   });
   const said = saidHere(question);
   const lineCut = said.cut;
@@ -194,11 +196,17 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
 
   const planBlocked = open && Boolean(view.planText) && !planOpen;
   const held = !interactive || block.state !== 'pending' || settling || planBlocked;
-  const displayQuestionText = (raw: string) => {
-    if (view.planText && view.planSummary && raw === `${view.planSummary}\n\n${view.planText.trim()}`) {
-      return view.planSummary;
+  const displayQuestionText = (item: AskQuestion) => {
+    const trimmedPlan = view.planText.trim();
+    if (trimmedPlan) {
+      if (view.planSummary && item.text === `${view.planSummary}\n\n${trimmedPlan}`) {
+        return view.planSummary;
+      }
+      if (item.text.trim() === trimmedPlan) {
+        return item.header || view.planPath || i18n('agent.ask.title', 'NekoPower · waiting for you');
+      }
     }
-    return raw;
+    return item.text;
   };
   const somePicked = Object.values(picked).some(labels => labels.length);
   const give = (given: Record<string, unknown>) => {
@@ -254,7 +262,7 @@ export default function NekoPowerAskBlock({ block, message, interactive, onActio
 
       {/* Its questions each on a line, with what they offer where they offer something; else one line. */}
       {view.questions.length ? view.questions.map((item, index) => {
-        const shownText = displayQuestionText(item.text);
+        const shownText = displayQuestionText(item);
         return (
           <div key={item.id} className="nekopower-ask-question" data-question={item.id}>
             <p className="nekopower-ask-line">{view.questions.length > 1 ? `${index + 1}. ${shownText}` : shownText}</p>

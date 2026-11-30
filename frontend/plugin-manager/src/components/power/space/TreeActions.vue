@@ -84,7 +84,7 @@ import { describeConsoleError } from '../powerFormat'
  */
 const props = defineProps<{ tree: BoardTree | Worktree; title?: string }>()
 // What came of it is passed on as well: once it is merged or let go, this one is not shown any more.
-const emit = defineEmits<{ changed: [tree: string, said: string, prUrl?: string] }>()
+const emit = defineEmits<{ changed: [tree: string, said: string, prUrl?: string]; delivering: [tree: string, active: boolean] }>()
 const { t, te } = useI18n()
 const busy = ref('')
 const note = ref('')
@@ -118,12 +118,18 @@ const reasonWords = computed(() => {
   return te(key) ? t(key) : props.tree.reason
 })
 
-watch(() => props.tree.id, () => {
+watch(() => props.tree.id, (nextId, prevId) => {
+  if (prevId && prevId !== nextId && (delivering.value || busy.value === 'deliver')) {
+    emit('delivering', prevId, false)
+  }
   note.value = ''
   prUrl.value = ''
   error.value = ''
   discarding.value = false
   delivering.value = false
+})
+watch(() => delivering.value || busy.value === 'deliver', active => {
+  emit('delivering', props.tree.id, active)
 })
 
 /** What came of landing it, in words. */
