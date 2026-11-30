@@ -2102,3 +2102,91 @@ async def test_run_phase2_generation_swaps_degraded_prompt_when_privacy_enables_
     assert degraded_calls == 1
     assert guard_mock.await_args.kwargs["messages"][0].content == "prompt WITHOUT activity"
     assert output.response_text == "Hello without state"
+
+
+@pytest.mark.asyncio
+async def test_run_phase2_generation_rechecks_live_consent_after_privacy_check(
+    monkeypatch,
+) -> None:
+    """Revoking live vision consent while privacy_mode_check awaits closes LLM and aborts."""
+    from utils import preferences
+
+    astream_calls = 0
+    aclose_calls = 0
+
+    class FakeLLM:
+        async def __aenter__(self):
+            return self
+
+        async def __aexit__(self, *_args):
+            return False
+
+        async def aclose(self):
+            nonlocal aclose_calls
+            aclose_calls += 1
+
+        async def astream(self, _msgs):
+            nonlocal astream_calls
+            astream_calls += 1
+            yield SimpleNamespace(content="[CHAT] should not stream")
+
+    mgr = SimpleNamespace(
+        current_speech_id="sid-1",
+        last_user_engagement_time=None,
+        _proactive_vision_enabled=True,
+        _proactive_vision_revocation_epoch=0,
+        state=SimpleNamespace(is_proactive_preempted=lambda *_a, **_kw: False),
+        handle_new_message=AsyncMock(),
+    )
+
+    async def revoke_during_privacy_check() -> bool:
+        mgr._proactive_vision_enabled = False
+        mgr._proactive_vision_revocation_epoch = 1
+        return False
+
+    monkeypatch.setattr(
+        preferences,
+        "aload_global_conversation_settings",
+        AsyncMock(return_value={"proactiveVisionEnabled": True}),
+    )
+    monkeypatch.setattr(
+        generation,
+        "create_chat_llm_async",
+        AsyncMock(return_value=FakeLLM()),
+    )
+    monkeypatch.setattr(generation, "_loc", lambda *_args: "begin")
+
+    output = await generation._run_phase2_generation(
+        mgr=mgr,
+        proactive_sid="sid-1",
+        model_config=generation.ProactiveModelConfig(
+            conversation_model="gpt-test",
+            conversation_base_url=None,
+            conversation_api_key="sk-test",
+            conversation_provider_type=None,
+        ),
+        lanlan_name="Yui",
+        proactive_lang="en",
+        master_name="Master",
+        system_prompt="prompt WITH screen context",
+        degraded_system_prompt="prompt WITHOUT activity",
+        privacy_mode_check=revoke_during_privacy_check,
+        vision_consent_required=True,
+        dynamic_context="",
+        screenshot_b64=None,
+        focus_thinking=False,
+        expects_source_tag=True,
+        active_channels=["vision"],
+        selected_music_link=None,
+        selected_meme_link=None,
+        music_content=None,
+        meme_content=None,
+        is_playing_music=False,
+        music_cooldown=False,
+    )
+
+    assert aclose_calls == 1
+    assert astream_calls == 0
+    assert output.result is not None
+    assert output.result.body["action"] == "pass"
+    assert output.result.body["reason_code"] == contracts.PROACTIVE_REASON_PASS_GENERATION_EMPTY

@@ -11,7 +11,6 @@ from collections.abc import Mapping
 import os
 import re
 import threading
-import traceback
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
@@ -159,6 +158,23 @@ def _args_may_contain_sensitive(args: Any) -> bool:
     return False
 
 
+_DEFAULT_EXC_FORMATTER = logging.Formatter()
+
+
+def _effective_unwrapped_handlers(logger_name: str) -> list[logging.Handler]:
+    """Return active handlers in dispatch order that lack _RedactingLogFormatter."""
+    unwrapped: list[logging.Handler] = []
+    lg: logging.Logger | None = logging.getLogger(logger_name)
+    while lg is not None:
+        for handler in lg.handlers:
+            if not isinstance(getattr(handler, "formatter", None), _RedactingLogFormatter):
+                unwrapped.append(handler)
+        if not lg.propagate:
+            break
+        lg = lg.parent
+    return unwrapped
+
+
 class _RedactingLogFilter(logging.Filter):
     """Redact formatted messages, args, and tracebacks before any handler formats them."""
 
@@ -182,13 +198,16 @@ class _RedactingLogFilter(logging.Filter):
                 if redacted_msg != record.msg:
                     record.msg = redacted_msg
         if record.exc_info and not record.exc_text:
-            try:
-                formatted_exc = "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
-                redacted_exc = _redact_sensitive(formatted_exc)
-                if redacted_exc != formatted_exc:
-                    record.exc_text = redacted_exc
-            except Exception:
-                pass
+            unwrapped = _effective_unwrapped_handlers(record.name)
+            if unwrapped:
+                fmt = unwrapped[0].formatter or _DEFAULT_EXC_FORMATTER
+                try:
+                    formatted_exc = fmt.formatException(record.exc_info)
+                    redacted_exc = _redact_sensitive(formatted_exc)
+                    if redacted_exc != formatted_exc:
+                        record.exc_text = redacted_exc
+                except Exception:
+                    pass
         elif isinstance(record.exc_text, str):
             redacted_exc = _redact_sensitive(record.exc_text)
             if redacted_exc != record.exc_text:

@@ -914,6 +914,11 @@ async def _run_phase2_generation(
                     pending_degraded_system_prompt = None
                     if on_privacy_degraded is not None:
                         on_privacy_degraded()
+                # privacy_mode_check awaits the event loop; re-verify live consent before sending.
+                if (kwargs.get("use_vision") or vision_consent_required) and not live_consent_check():
+                    raise PermissionError("Proactive screenshot use declined by live consent")
+                if round_is_current is not None and not round_is_current():
+                    raise PermissionError("Proactive round retired")
             except BaseException:
                 with suppress(Exception):
                     await llm.aclose()

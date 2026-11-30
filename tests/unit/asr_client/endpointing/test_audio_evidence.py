@@ -692,6 +692,8 @@ async def test_audio_evidence_enforces_root_total_budget_with_protected_sibling_
         threshold=0.5,
     )
     await recorder.close()
+    recorder._writer.join(timeout=5.0)
+    assert not recorder._writer.is_alive()
 
     assert sibling_wav.exists()
     total_over = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
@@ -727,6 +729,8 @@ async def test_audio_evidence_enforces_root_total_budget_with_protected_sibling_
         threshold=0.5,
     )
     await recorder_ok.close()
+    recorder_ok._writer.join(timeout=5.0)
+    assert not recorder_ok._writer.is_alive()
 
     assert small_wav.exists()
     own_dirs_ok = [

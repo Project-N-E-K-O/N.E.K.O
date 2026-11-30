@@ -653,16 +653,47 @@ def test_plugin_logging_redacts_failed_percent_format_and_preserves_host_format_
             raise RuntimeError("plain failure")
         except RuntimeError:
             adapter.error("plain exc", exc_info=True)
-        assert format_exc_calls == 1
+        plain_calls = format_exc_calls
+        assert plain_calls >= 1
         assert "HOST_HIDDEN_TRACEBACK" in captured_text[-1]
 
         try:
-            raise RuntimeError("Authorization: Bearer sk-tb-secret")
+            raise RuntimeError("Authorization: Bearer private-token alice@example.com")
         except RuntimeError:
             adapter.error("secret exc", exc_info=True)
-        assert "sk-tb-secret" not in captured_text[-1]
-        assert "***REDACTED***" in captured_text[-1]
+        assert format_exc_calls > plain_calls
+        assert "HOST_HIDDEN_TRACEBACK" in captured_text[-1]
+        assert "private-token" not in captured_text[-1]
+        assert "alice@example.com" not in captured_text[-1]
     finally:
         host_logger.handlers = old_handlers
         host_logger.setLevel(old_level)
         host_logger.propagate = old_propagate
+
+    default_logger = logging.getLogger("N.E.K.O.Plugin.host_default_exc_contract")
+    old_d_handlers = list(default_logger.handlers)
+    old_d_level = default_logger.level
+    old_d_propagate = default_logger.propagate
+    default_text: list[str] = []
+
+    class DefaultCapture(logging.Handler):
+        def emit(self, record):
+            default_text.append(self.format(record))
+
+    default_handler = DefaultCapture()
+    default_handler.setFormatter(logging.Formatter("%(message)s"))
+    default_logger.handlers = [default_handler]
+    default_logger.setLevel(logging.INFO)
+    default_logger.propagate = False
+    try:
+        default_adapter = plogging.get_logger("host_default_exc_contract")
+        try:
+            raise RuntimeError("Authorization: Bearer sk-tb-secret")
+        except RuntimeError:
+            default_adapter.error("default handler exc", exc_info=True)
+        assert "sk-tb-secret" not in default_text[-1]
+        assert "Authorization=***REDACTED***" in default_text[-1]
+    finally:
+        default_logger.handlers = old_d_handlers
+        default_logger.setLevel(old_d_level)
+        default_logger.propagate = old_d_propagate
