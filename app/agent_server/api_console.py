@@ -1657,13 +1657,17 @@ def build_console_router(
 
     @router.put("/colony/layout")
     async def save_colony_layout(payload: dict[str, Any]) -> dict[str, Any]:
-        """Persist colony map node coordinates."""
-        positions = (payload or {}).get("positions")
+        """Persist colony map node coordinates (full replace, or delta merge when ``merge`` is true)."""
+        body = payload or {}
+        positions = body.get("positions")
         if not isinstance(positions, dict):
             raise _refuse(400, "bad_layout")
+        merge = body.get("merge", False)
+        if not isinstance(merge, bool):
+            raise _refuse(400, "bad_flag", field="merge")
         host = await get_host()
         try:
-            saved = await host.set_colony_layout(positions)
+            saved = await (host.patch_colony_layout(positions) if merge else host.set_colony_layout(positions))
         except OSError:
             raise _refuse(409, "layout_not_saved") from None
         return {"success": True, "positions": saved}

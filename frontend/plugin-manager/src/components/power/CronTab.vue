@@ -268,11 +268,11 @@ async function load() {
 }
 
 let formGeneration = 0
-let editOrigin = { recurring: true, no_expiry: false }
+let editOrigin = { schedule: '', recurring: true, no_expiry: false }
 
 function openCreate() {
   formGeneration += 1
-  editOrigin = { recurring: true, no_expiry: false }
+  editOrigin = { schedule: '', recurring: true, no_expiry: false }
   Object.assign(form, {
     id: '',
     name: '',
@@ -291,7 +291,7 @@ function openCreate() {
 function openEdit(job: CronJob) {
   formGeneration += 1
   const noExpiry = job.recurring && job.expires_at === null
-  editOrigin = { recurring: job.recurring, no_expiry: noExpiry }
+  editOrigin = { schedule: job.schedule, recurring: job.recurring, no_expiry: noExpiry }
   Object.assign(form, {
     id: job.id,
     name: job.name,
@@ -317,16 +317,20 @@ async function save() {
   formError.value = ''
   try {
     if (form.id) {
+      const trimmedSchedule = form.schedule.trim()
+      const scheduleChanged = trimmedSchedule !== editOrigin.schedule
+      const recurringChanged = form.recurring !== editOrigin.recurring
+      // Omit unchanged scheduling fields so editing metadata (name/prompt) never cancels a claimed or queued run.
       const updatePayload: Parameters<typeof updateCronJob>[1] = {
         name: form.name.trim(),
-        schedule: form.schedule.trim(),
         prompt: form.prompt.trim(),
-        recurring: form.recurring,
         project: form.project || null,
         delivery: form.delivery,
         catch_up: form.catch_up,
       }
-      if (form.recurring && (form.recurring !== editOrigin.recurring || form.no_expiry !== editOrigin.no_expiry)) {
+      if (scheduleChanged) updatePayload.schedule = trimmedSchedule
+      if (recurringChanged) updatePayload.recurring = form.recurring
+      if (form.recurring && (recurringChanged || form.no_expiry !== editOrigin.no_expiry)) {
         updatePayload.no_expiry = form.no_expiry
       } else if (!form.recurring && editOrigin.recurring) {
         updatePayload.expires_at = null

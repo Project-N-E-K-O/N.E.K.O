@@ -404,14 +404,16 @@ describe('NekoPower console gaps UI', () => {
       expect(fig2).toBeTruthy()
       fig2.dispatchEvent(new KeyboardEvent('keydown', { key: 'ArrowRight', bubbles: true }))
       await flush()
-      // Server returns another member's saved spot alongside s1; pre-load edit on s1 must win while keeping s2.
+      // Server returns another member's saved spot alongside s1; delta merge sends only edited s1 so s2 is never overwritten.
       resolveLayout({ positions: { s1: { x: 10, y: 10 }, s2: { x: 80, y: 70 } } })
       await flush()
       await vi.advanceTimersByTimeAsync(450)
       await flush()
       expect(api.saveColonyLayout).toHaveBeenCalledTimes(1)
-      const firstPayload = api.saveColonyLayout.mock.calls[0][0]
-      expect(firstPayload.s2).toEqual({ x: 80, y: 70 })
+      const [firstPayload, firstOpts] = api.saveColonyLayout.mock.calls[0]
+      expect(firstOpts).toEqual({ merge: true })
+      expect(firstPayload.s2).toBeUndefined()
+      expect(firstPayload.s1).toBeTruthy()
       expect(firstPayload.s1).not.toEqual({ x: 10, y: 10 })
 
       // Triggering online retries the dirty layout save.
@@ -638,15 +640,17 @@ describe('NekoPower console gaps UI', () => {
       mounted = null
       host = null
 
-      // Mount 2: GET succeeds with stale server positions; persisted edit on s1 wins while s2 is preserved.
+      // Mount 2: GET succeeds with stale server positions; persisted delta edit on s1 is merged without touching s2.
       api.getColonyLayout.mockResolvedValueOnce({ positions: { s1: { x: 10, y: 10 }, s2: { x: 80, y: 70 } } })
       mountColony()
       await flush()
       await vi.advanceTimersByTimeAsync(450)
       await flush()
       expect(api.saveColonyLayout).toHaveBeenCalledTimes(1)
-      const payload = api.saveColonyLayout.mock.calls[0][0]
-      expect(payload.s2).toEqual({ x: 80, y: 70 })
+      const [payload, opts] = api.saveColonyLayout.mock.calls[0]
+      expect(opts).toEqual({ merge: true })
+      expect(payload.s2).toBeUndefined()
+      expect(payload.s1).toBeTruthy()
       expect(payload.s1).not.toEqual({ x: 10, y: 10 })
     } finally {
       vi.useRealTimers()
@@ -741,5 +745,36 @@ describe('NekoPower console gaps UI', () => {
     await flush()
     expect((root2.querySelector('[data-choice="once"]') as HTMLButtonElement).disabled).toBe(true)
     expect((root2.querySelector('[data-choice="deny"]') as HTMLButtonElement).disabled).toBe(false)
+  })
+
+  it('CronTab omits unchanged schedule and recurring fields when editing only job metadata', async () => {
+    const oneShot = {
+      id: 'cron-once', name: 'One-shot Reminder', schedule: '2026-12-01T09:00:00Z', recurring: false,
+      prompt: 'Ping user', project: 'Demo', session_id: null, lanlan_name: 'Lan',
+      delivery: 'passive', jitter_seconds: 0, enabled: true, created_at: 1, updated_at: 1,
+      expires_at: null, next_run_at: 1_800_000_000, last_run_at: null, last_commission_id: null,
+      last_status: '', missed_count: 0, catch_up: true,
+    }
+    api.listCronJobs.mockResolvedValue({ jobs: [oneShot] })
+    api.updateCronJob.mockResolvedValue({ job: { ...oneShot, name: 'Renamed Reminder' } })
+
+    const root = mountComp(CronTab)
+    await flush()
+    ;(root.querySelector('[data-cron-edit="cron-once"]') as HTMLButtonElement).click()
+    await flush()
+    const nameInput = document.body.querySelector('[data-testid="cron-form-name"] input, input[data-testid="cron-form-name"]') as HTMLInputElement
+    expect(nameInput).toBeTruthy()
+    nameInput.value = 'Renamed Reminder'
+    nameInput.dispatchEvent(new Event('input', { bubbles: true }))
+    await flush()
+    ;(document.body.querySelector('[data-testid="cron-form-save"]') as HTMLButtonElement).click()
+    await flush()
+
+    expect(api.updateCronJob).toHaveBeenCalledTimes(1)
+    const [jobId, patch] = api.updateCronJob.mock.calls[0]
+    expect(jobId).toBe('cron-once')
+    expect(patch.name).toBe('Renamed Reminder')
+    expect('schedule' in patch).toBe(false)
+    expect('recurring' in patch).toBe(false)
   })
 })

@@ -387,6 +387,16 @@ function mergePendingHostEditsToStorage(entries: Array<[string, Spot | null]>) {
   writePendingHostEdits(stored)
 }
 
+function parseHostPositions(raw: Record<string, ColonyLayoutPosition> | undefined | null): Record<string, Spot> {
+  const parsed: Record<string, Spot> = {}
+  for (const [id, pos] of Object.entries(raw ?? {})) {
+    if (pos && typeof pos.x === 'number' && typeof pos.y === 'number' && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
+      parsed[id] = { x: Math.min(1, Math.max(0, pos.x / 100)), y: Math.min(1, Math.max(0, pos.y / 100)) }
+    }
+  }
+  return parsed
+}
+
 function flushHostLayoutSave(options: { silent?: boolean } = {}) {
   if (layoutSaveTimer) {
     clearTimeout(layoutSaveTimer)
@@ -395,17 +405,24 @@ function flushHostLayoutSave(options: { silent?: boolean } = {}) {
   if (!hostLayoutLoaded.value) return
   try {
     if (typeof saveColonyLayout !== 'function') return
-    const payload: Record<string, ColonyLayoutPosition> = {}
-    for (const [id, spot] of Object.entries(hostPositions.value)) {
-      payload[id] = { x: Math.round(spot.x * 10000) / 100, y: Math.round(spot.y * 10000) / 100 }
-    }
     const savedEdits = new Map(pendingHostEdits)
+    if (!savedEdits.size) {
+      hostLayoutDirty.value = false
+      return
+    }
+    // Send only changed IDs (with null deletion markers) using server-side merge so concurrent tabs
+    // never overwrite each other's already-confirmed coordinates.
+    const payload: Record<string, ColonyLayoutPosition | null> = {}
+    for (const [id, spot] of savedEdits.entries()) {
+      payload[id] = spot === null
+        ? null
+        : { x: Math.round(spot.x * 10000) / 100, y: Math.round(spot.y * 10000) / 100 }
+    }
     hostLayoutDirty.value = false
-    // Serialize PUT calls so earlier snapshots never overwrite newer drags on disk.
+    // Serialize PUT calls so earlier deltas never overtake newer drags on disk.
     layoutSaveChain = layoutSaveChain
-      .then(() => saveColonyLayout(payload))
-      .then(() => {
-        if (!savedEdits.size) return
+      .then(() => saveColonyLayout(payload, { merge: true }))
+      .then((res) => {
         // Remove only the exact entries confirmed by this PUT, preserving newer local edits and other tabs' edits.
         const stored = readPendingHostEdits()
         let storedChanged = false
@@ -419,6 +436,14 @@ function flushHostLayoutSave(options: { silent?: boolean } = {}) {
           }
         }
         if (storedChanged) writePendingHostEdits(stored)
+        if (mounted && res?.positions && typeof res.positions === 'object') {
+          const merged = parseHostPositions(res.positions)
+          for (const [id, spot] of pendingHostEdits.entries()) {
+            if (spot === null) delete merged[id]
+            else merged[id] = spot
+          }
+          hostPositions.value = merged
+        }
       })
       .catch((failure) => {
         if (!mounted) return
@@ -459,13 +484,7 @@ async function loadHostLayout() {
     if (typeof getColonyLayout !== 'function') return
     const res = await getColonyLayout()
     if (!mounted) return
-    const raw = res?.positions ?? {}
-    const parsed: Record<string, Spot> = {}
-    for (const [id, pos] of Object.entries(raw)) {
-      if (pos && typeof pos.x === 'number' && typeof pos.y === 'number' && Number.isFinite(pos.x) && Number.isFinite(pos.y)) {
-        parsed[id] = { x: Math.min(1, Math.max(0, pos.x / 100)), y: Math.min(1, Math.max(0, pos.y / 100)) }
-      }
-    }
+    const parsed = parseHostPositions(res?.positions)
     const hadPending = pendingHostEdits.size > 0
     for (const [id, spot] of pendingHostEdits.entries()) {
       if (spot === null) delete parsed[id]

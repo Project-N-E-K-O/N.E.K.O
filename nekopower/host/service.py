@@ -1784,6 +1784,10 @@ class NekoPowerHost:
         """Persist colony map positions."""
         return await self.colony_layout.put(positions)
 
+    async def patch_colony_layout(self, updates: dict[str, Any]) -> dict[str, dict[str, float]]:
+        """Atomically merge delta colony map edits (coordinates or None deletions)."""
+        return await self.colony_layout.patch(updates)
+
     async def merge(self, session_id: str, into_session_id: str) -> dict[str, Any]:
         """Merge one member of a project into another, as the user asks: the one that stays takes over all the other was.
 

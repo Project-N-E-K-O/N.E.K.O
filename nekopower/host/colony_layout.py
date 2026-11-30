@@ -111,3 +111,33 @@ class ColonyLayoutStore:
             await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
             await atomic_write_json_async(target, {"version": _FILE_VERSION, "positions": cleaned})
         return cleaned
+
+    async def patch(self, updates: dict[str, Any]) -> dict[str, dict[str, float]]:
+        """Atomically merge delta position updates and explicit ``None`` deletions into the stored map."""
+        from utils.file_utils import atomic_write_json_async
+
+        if not isinstance(updates, dict):
+            return await self.get()
+        deletions: set[str] = set()
+        upserts_raw: dict[str, Any] = {}
+        for key, val in updates.items():
+            if not isinstance(key, str) or not key.strip() or len(key) > _MAX_KEY_LEN:
+                continue
+            clean_key = key.strip()
+            if val is None:
+                deletions.add(clean_key)
+            else:
+                upserts_raw[clean_key] = val
+        cleaned_upserts = sanitize_positions(upserts_raw)
+        async with self._lock:
+            target = self._path()
+            current = await asyncio.to_thread(self._read_sync, target)
+            for key in deletions:
+                current.pop(key, None)
+            for key, pos in cleaned_upserts.items():
+                if key not in current and len(current) >= _MAX_ENTRIES:
+                    continue
+                current[key] = pos
+            await asyncio.to_thread(target.parent.mkdir, parents=True, exist_ok=True)
+            await atomic_write_json_async(target, {"version": _FILE_VERSION, "positions": current})
+        return current

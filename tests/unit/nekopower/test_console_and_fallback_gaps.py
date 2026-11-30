@@ -948,3 +948,42 @@ async def test_cron_mode_transition_resets_expiry_via_tool_and_console_api(tmp_p
             host.task_agents._held_by.pop(sid, None)
     finally:
         await host.shutdown()
+
+
+async def test_colony_layout_merge_patch_preserves_concurrent_tabs_and_deletions(tmp_path: Path) -> None:
+    host = make_host(tmp_path / "colony_merge", None, decision_llm=FakeDecisionLLM())
+    try:
+        client = _console_client(host)
+        headers = {TOKEN_HEADER: TOKEN}
+
+        # Tab A moves 'a'.
+        r1 = client.put(
+            "/console/colony/layout",
+            json={"positions": {"a": {"x": 20.5, "y": 30.0}}, "merge": True},
+            headers=headers,
+        )
+        assert r1.status_code == 200
+        assert r1.json()["positions"] == {"a": {"x": 20.5, "y": 30.0}}
+
+        # Tab B (loaded before Tab A's edit) moves 'b' via merge=True; 'a' must remain intact.
+        r2 = client.put(
+            "/console/colony/layout",
+            json={"positions": {"b": {"x": 75.0, "y": 60.25}}, "merge": True},
+            headers=headers,
+        )
+        assert r2.status_code == 200
+        assert r2.json()["positions"] == {
+            "a": {"x": 20.5, "y": 30.0},
+            "b": {"x": 75.0, "y": 60.25},
+        }
+
+        # Explicit null deletion removes only 'a' while preserving 'b'.
+        r3 = client.put(
+            "/console/colony/layout",
+            json={"positions": {"a": None}, "merge": True},
+            headers=headers,
+        )
+        assert r3.status_code == 200
+        assert r3.json()["positions"] == {"b": {"x": 75.0, "y": 60.25}}
+    finally:
+        await host.shutdown()

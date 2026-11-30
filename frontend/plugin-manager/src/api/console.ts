@@ -960,8 +960,13 @@ export interface ColonyLayoutPosition {
 
 export const getColonyLayout = () =>
   get<{ positions: Record<string, ColonyLayoutPosition> }>('/console/colony/layout')
-export const saveColonyLayout = (positions: Record<string, ColonyLayoutPosition>) =>
-  send<{ positions: Record<string, ColonyLayoutPosition> }>('put', '/console/colony/layout', { positions })
+export const saveColonyLayout = (
+  positions: Record<string, ColonyLayoutPosition | null>,
+  options?: { merge?: boolean },
+) => send<{ positions: Record<string, ColonyLayoutPosition> }>('put', '/console/colony/layout', {
+  positions,
+  ...(options?.merge ? { merge: true } : {}),
+})
 
 // -- the MCP tools ---------------------------------------------------------------------
 
