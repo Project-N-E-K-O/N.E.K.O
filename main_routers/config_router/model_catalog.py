@@ -132,6 +132,21 @@ def _resolve_provider_target(req: ModelListRequest, core_cfg: dict, api_config: 
             api_key = _get_save_provider_api_key(core_cfg, api_config, provider_key)
             if not api_key:
                 return _failure("core_key_required", "语音模型供应商已改变，请重新填写 API Key")
+    elif (req.model_type or "").strip() == "asr":
+        if is_core_config_secret_placeholder(submitted_key):
+            from utils.config_manager.core_config import asr_slot_vendor_key
+
+            registry_entry = (api_config.get("api_key_registry") or {}).get(provider_key)
+            key_book_field = (
+                str(registry_entry.get("config_field") or "")
+                if isinstance(registry_entry, dict)
+                else ""
+            )
+            api_key = asr_slot_vendor_key(core_cfg, provider_key.lower(), key_book_field)
+        else:
+            # Only the mask means "the saved key"; a blank field means cleared in the form,
+            # matching the ASR connectivity test and the running slot.
+            api_key = ""
     else:
         api_key = _get_save_provider_api_key(core_cfg, api_config, provider_key)
 
@@ -278,7 +293,7 @@ async def _fetch_models(url: str, api_key: str, provider_type: str) -> dict[str,
 
     models = _normalize_model_entries(raw_models, strip_gemini_prefix=_is_gemini_openai_url(url))
     if not models:
-        return _failure("empty", "上游没有返回任何模型")
+        return {**_failure("empty", "上游没有返回任何模型"), "resolved_url": url}
     return {"success": True, "models": models, "resolved_url": url}
 
 
@@ -405,8 +420,21 @@ async def list_models(req: ModelListRequest) -> dict:
             result = _with_openrouter_decision_models(result, target["urls"][0], await decision_task)
         elif (req.model_type or "").strip() == "decision":
             result = _tag_decision_models(result, result.get("resolved_url") or target["urls"][0])
-        elif (req.model_type or "").strip() == "asr" and result.get("success"):
-            result = _tag_asr_models(result, (req.provider_key or "").strip() or "custom")
+        elif (req.model_type or "").strip() == "asr":
+            vendor = (req.provider_key or "").strip() or "custom"
+            if result.get("success"):
+                result = _tag_asr_models(result, vendor)
+            elif result.get("error_code") == "empty" and (req.provider_key or "").strip():
+                seeded = _tag_asr_models(
+                    {
+                        "success": True,
+                        "models": [],
+                        "resolved_url": result.get("resolved_url") or target["urls"][0],
+                    },
+                    vendor,
+                )
+                if seeded.get("models"):
+                    result = seeded
     finally:
         if decision_task is not None and not decision_task.done():
             decision_task.cancel()
