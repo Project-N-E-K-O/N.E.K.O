@@ -3024,8 +3024,9 @@ async def test_model_request_captures_summary_usage_emitted_during_initial_budge
 
 @pytest.mark.asyncio
 async def test_summary_quota_only_does_not_borrow_main_prepaid_requests(tmp_path):
-    """Summary quota_only checks must enforce shared free quota even when prepaid_requests == 1,
-    while main-turn checks continue honoring the session's prepaid initial request."""
+    """Summary quota_only checks must enforce shared free quota even when prepaid_requests == 1:
+    when prepaid_requests > 0, return deny_summary without closing the session; when prepaid_requests == 0,
+    stop the session; main-turn checks continue honoring prepaid_requests == 1."""
     from nekopower.host.task_agents.types import _Session
     from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
 
@@ -3067,20 +3068,148 @@ async def test_summary_quota_only_does_not_borrow_main_prepaid_requests(tmp_path
         assert verdict_main is None
         assert stopped == []
 
-        # 2) Summary quota_only must NOT borrow prepaid_requests == 1; stops immediately.
-        verdict_sum = await host.task_agents._cb_budget("sess-prepaid-sum", {"quota_only": True, "summary": True})
-        assert verdict_sum == {"stop": True}
+        # 2) Optional summary quota_only must NOT borrow prepaid_requests == 1, yet preserves the prepaid main session.
+        verdict_sum_prepaid = await host.task_agents._cb_budget(
+            "sess-prepaid-sum", {"quota_only": True, "summary": True}
+        )
+        assert verdict_sum_prepaid == {"deny_summary": True}
+        assert stopped == []
+        assert sess.prepaid_requests == 1
+
+        # 3) Mandatory summary (summary_required=True) stops/fails with quota_run even when prepaid_requests == 1.
+        verdict_sum_required = await host.task_agents._cb_budget(
+            "sess-prepaid-sum", {"quota_only": True, "summary": True, "summary_required": True}
+        )
+        assert verdict_sum_required == {"stop": True}
         assert stopped == ["fail:comm-prepaid-sum", "end:comm-prepaid-sum", "close:sess-prepaid-sum"]
         assert sess.prepaid_requests == 1
+
+        # 4) Unpaid session (prepaid_requests == 0): optional summary quota_only also stops and closes the session.
+        stopped.clear()
+        sess.prepaid_requests = 0
+        verdict_sum_unpaid = await host.task_agents._cb_budget(
+            "sess-prepaid-sum", {"quota_only": True, "summary": True}
+        )
+        assert verdict_sum_unpaid == {"stop": True}
+        assert stopped == ["fail:comm-prepaid-sum", "end:comm-prepaid-sum", "close:sess-prepaid-sum"]
     finally:
         await host.shutdown()
 
 
 @pytest.mark.asyncio
+async def test_prepaid_main_request_skips_optional_summary_when_quota_denied_but_aborts_hard_overflow(tmp_path):
+    """When host returns deny_summary (prepaid 500th main request), runtime skips optional soft summary
+    and background precompute so the prepaid main request proceeds, but aborts on hard window overflow
+    or full session stop."""
+    from unittest.mock import patch
+    from nekopower.runtime.loop.messages import UserMessage
+    from nekopower.runtime.model import LLMClientProvider
+    from nekopower.runtime.protocol import ModelConfig
+    from nekopower.runtime.session import TaskAgentSession
+    from tests.unit.nekopower.fakes import Recorder, ScriptedLLM, finish as stop, make_spec, say, usage
+
+    summary_verdict: dict[str, Any] = {"deny_summary": True}
+    budget_calls: list[dict[str, Any]] = []
+
+    class _PrepaidBridge:
+        capabilities = frozenset({"budget"})
+
+        async def call(self, _session_id: str, op: str, payload: dict[str, Any]) -> Any:
+            assert op == "budget"
+            budget_calls.append(dict(payload))
+            if payload.get("summary"):
+                return dict(summary_verdict)
+            return None
+
+    free_cfg = ModelConfig(
+        model="free-agent-model",
+        base_url="http://free.test/v1",
+        api_key="free-access",
+        context_window=64_000,
+        max_output_tokens=4_096,
+    )
+    rt_dir = tmp_path / "rt_prepaid_skip"
+    rt_dir.mkdir(parents=True, exist_ok=True)
+    spec = make_spec(rt_dir, model=free_cfg)
+    llm = ScriptedLLM(
+        [
+            # Only the prepaid main request should consume from llm; denied summaries must never hit upstream.
+            [say("Prepaid main turn succeeded."), usage(prompt=56_000, completion=30), stop()],
+        ]
+    )
+
+    async def factory() -> ScriptedLLM:
+        return llm
+
+    provider = LLMClientProvider(spec.model, client_factory=factory)
+    recorder = Recorder()
+    session = await TaskAgentSession.open(spec, _PrepaidBridge(), recorder, model=provider)
+    try:
+        current_size = {"tokens": 56_000}
+
+        async def fake_size() -> int:
+            return current_size["tokens"]
+
+        async def fake_fit(*_a: Any, **_kw: Any) -> None:
+            await session._summarize([UserMessage(content="soft compaction chunk")], max_tokens=256)
+
+        session._size = fake_size  # type: ignore[method-assign]
+        session._fit = fake_fit  # type: ignore[method-assign]
+
+        # 1) Soft compaction (56_000 <= 64_000 - 4_096 = 59_904): summary skipped, prepaid main request proceeds.
+        session.prompt("Prepaid 500th turn")
+        ended1 = await recorder.wait_ended()
+        assert ended1["reason"] == "completed"
+        assert len(llm.requests) == 1
+        assert budget_calls == [{}, {"quota_only": True, "summary": True}]
+
+        # 2) Background precompute sidecar also skips cleanly on deny_summary without raising.
+        budget_calls.clear()
+
+        async def fake_precompute(_self: Any, *_a: Any, **_kw: Any) -> Any:
+            await session._summarize([UserMessage(content="precompute chunk")], max_tokens=256)
+            return None
+
+        with patch.object(type(session.context), "precompute", fake_precompute):
+            await session._run_precompute_sidecar()
+        assert budget_calls == [{"quota_only": True, "summary": True}]
+        assert len(llm.requests) == 1
+
+        # 3) Hard window overflow (62_000 > 59_904): deny_summary cannot fit without compacting ->
+        #    notifies host with summary_required=True so host fails commission with quota_run before aborting.
+        budget_calls.clear()
+        current_size["tokens"] = 62_000
+        mark = len(recorder.events)
+        session.prompt("Hard overflow turn")
+        ended2 = await recorder.wait_ended(start=mark)
+        assert ended2["reason"] == "aborted"
+        assert len(llm.requests) == 1
+        assert budget_calls == [
+            {},
+            {"quota_only": True, "summary": True},
+            {"quota_only": True, "summary": True, "summary_required": True},
+        ]
+
+        # 4) Unpaid full stop ({"stop": True}): aborts immediately even when size fits hard window (no second RPC).
+        budget_calls.clear()
+        current_size["tokens"] = 10_000
+        summary_verdict.clear()
+        summary_verdict["stop"] = True
+        mark = len(recorder.events)
+        session.prompt("Unpaid stop turn")
+        ended3 = await recorder.wait_ended(start=mark)
+        assert ended3["reason"] == "aborted"
+        assert len(llm.requests) == 1
+        assert budget_calls == [{}, {"quota_only": True, "summary": True}]
+    finally:
+        await session.close()
+
+
+@pytest.mark.asyncio
 async def test_ask_ephemeral_guards_caught_up_close_midnight_recovery_and_meter_oserror(tmp_path):
     """ask_ephemeral must recheck host shutdown/session ownership after _caught_up() before metering,
-    honor _quota_asked_again_at recovery across midnight, and never synthesize quota-clear or prepaid
-    markers when _meter raises OSError."""
+    honor _quota_asked_again_at recovery across midnight, never synthesize quota-clear or prepaid markers
+    when _meter raises OSError, and never let unpaid ephemeral borrow main prepaid_requests."""
     from datetime import datetime
     from nekopower.host.service import HostShuttingDown
     from nekopower.host.task_agents.types import RUNTIME_BUILTIN, _Session, _until_tomorrow
@@ -3111,13 +3240,28 @@ async def test_ask_ephemeral_guards_caught_up_close_midnight_recovery_and_meter_
             self._manager = manager
             self.dispatched: list[tuple[str, str, str]] = []
             self.prepaid_snapshot: list[bool] = []
+            self.model_calls: list[str] = []
 
         async def ask_ephemeral(self, sid: str, ask_id: str, question: str) -> None:
             self.dispatched.append((sid, ask_id, question))
             self.prepaid_snapshot.append(ask_id in self._manager._prepaid_ephemeral_asks)
+            verdict = await self._manager._cb_budget(
+                sid, {"quota_only": True, "ephemeral": True, "ask_id": ask_id}
+            )
             fut = self._manager._ephemeral_waiters.get(ask_id)
             if fut is not None and not fut.done():
-                fut.set_result({"answer": "ok", "needs_disk": False, "cancelled": False, "error": None})
+                if isinstance(verdict, dict) and verdict.get("stop"):
+                    fut.set_result(
+                        {
+                            "answer": "",
+                            "needs_disk": False,
+                            "cancelled": False,
+                            "error": "stopped: free agent daily quota exceeded",
+                        }
+                    )
+                else:
+                    self.model_calls.append(ask_id)
+                    fut.set_result({"answer": "ok", "needs_disk": False, "cancelled": False, "error": None})
 
         async def cancel_ephemeral(self, _sid: str, _ask_id: str) -> None:
             return None
@@ -3132,10 +3276,19 @@ async def test_ask_ephemeral_guards_caught_up_close_midnight_recovery_and_meter_
     host.ledger._clock = lambda: clock_state["now"]
     fake_rt = _FakeRuntime(host.task_agents)
     host.task_agents._runtime_of = lambda _s: fake_rt  # type: ignore[method-assign]
+    stopped_actions: list[str] = []
+
+    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        stopped_actions.append(f"fail:{cid}")
+
+    async def spy_close(sess: Any) -> None:
+        stopped_actions.append(f"close:{sess.session_id}")
 
     async def fake_usage_limit() -> int:
         return 0
 
+    host.task_agents._fail = spy_fail
+    host.task_agents._close_session = spy_close
     host.task_agents._usage_limit = fake_usage_limit
     orig_caught_up = host.task_agents._caught_up
     try:
@@ -3195,7 +3348,8 @@ async def test_ask_ephemeral_guards_caught_up_close_midnight_recovery_and_meter_
         assert quota_check_calls == []
         assert meter_calls == []
 
-        # Past Day-2 reset -> re-probes _quota_check, recovers, calls _meter, marks prepaid, succeeds.
+        # Past Day-2 reset -> re-probes _quota_check, recovers, calls _meter, marks prepaid,
+        # _cb_budget consumes prepaid marker before calling model, and succeeds.
         clock_state["now"] = day2_morning
         quota_ok["value"] = True
         meter_mode["mode"] = "allow"
@@ -3204,17 +3358,18 @@ async def test_ask_ephemeral_guards_caught_up_close_midnight_recovery_and_meter_
         assert quota_check_calls == ["comm-eph-mid"]
         assert meter_calls == ["comm-eph-mid"]
         assert host.task_agents._quota_out is False
-        assert fake_rt.prepaid_snapshot[-1] is True
-        # Cleaned up in finally after completion.
+        assert fake_rt.prepaid_snapshot == [True]
+        assert len(fake_rt.model_calls) == 1
         assert host.task_agents._prepaid_ephemeral_asks == set()
 
-        # 3) PRRT_kwDOPD8VW869w71q: _meter OSError fails open WITHOUT prepaid marker or synthetic _note_quota(True).
+        # 3a) PRRT_kwDOPD8VW869w71q: _meter OSError with no _quota_check fails open WITHOUT prepaid marker
+        #     or synthetic _note_quota(True) clearing _quota_out.
         meter_calls.clear()
         quota_check_calls.clear()
         fake_rt.dispatched.clear()
         fake_rt.prepaid_snapshot.clear()
+        fake_rt.model_calls.clear()
         meter_mode["mode"] = "oserror"
-        # Simulate expired yesterday lockout with no _quota_check so OSError path proves _quota_out is NOT cleared.
         saved_qc = host.task_agents._quota_check
         host.task_agents._quota_check = None
         host.task_agents._quota_out = True
@@ -3223,20 +3378,34 @@ async def test_ask_ephemeral_guards_caught_up_close_midnight_recovery_and_meter_
         assert res_err["answer"] == "ok"
         assert meter_calls == ["comm-eph-mid"]
         assert fake_rt.prepaid_snapshot == [False]
+        assert len(fake_rt.model_calls) == 1
         assert host.task_agents._quota_out is True
 
-        # With _quota_check restored and returning False, _cb_budget must NOT bypass quota via prepaid marker.
+        # 3b) PRRT_kwDOPD8VW869xbSX + PRRT_kwDOPD8VW869xbSn: main session STILL has prepaid_requests == 1
+        #     and ephemeral _meter raises OSError while _quota_check is exhausted -> _cb_budget runs BEFORE
+        #     the model call, does NOT borrow main prepaid_requests, blocks ONLY the side-question (model not
+        #     called), and leaves the main session alive with prepaid_requests == 1.
         host.task_agents._quota_check = saved_qc
         quota_ok["value"] = False
         host.task_agents._quota_out = False
         host.task_agents._quota_asked_again_at = 0.0
-        dispatched_ask_id = fake_rt.dispatched[-1][1]
-        verdict = await host.task_agents._cb_budget(
-            "sess-eph-mid",
-            {"quota_only": True, "ephemeral": True, "ask_id": dispatched_ask_id},
-        )
-        assert verdict == {"stop": True}
+        sess_mid.prepaid_requests = 1
+        meter_calls.clear()
+        quota_check_calls.clear()
+        fake_rt.dispatched.clear()
+        fake_rt.prepaid_snapshot.clear()
+        fake_rt.model_calls.clear()
+        stopped_actions.clear()
+
+        res_blocked = await host.task_agents.ask_ephemeral("comm-eph-mid", "unpaid with main prepaid?")
+        assert res_blocked["error"] == "stopped: free agent daily quota exceeded"
+        assert meter_calls == ["comm-eph-mid"]
+        assert fake_rt.prepaid_snapshot == [False]
+        assert fake_rt.model_calls == []
         assert quota_check_calls == ["comm-eph-mid"]
+        assert stopped_actions == []
+        assert sess_mid.closing is False
+        assert sess_mid.prepaid_requests == 1
     finally:
         host.task_agents._closed = False
         host.task_agents._caught_up = orig_caught_up  # type: ignore[method-assign]

@@ -1252,6 +1252,7 @@ class BillingUsageMixin:
         ephemeral_check = bool(payload.get("ephemeral")) if isinstance(payload, dict) else False
         ephemeral_ask_id = str(payload.get("ask_id") or "") if isinstance(payload, dict) else ""
         summary_check = bool(payload.get("summary")) if isinstance(payload, dict) else False
+        summary_required = bool(payload.get("summary_required")) if isinstance(payload, dict) else False
         # Nothing of the run is under way here: where what another task agent
         # changed is being merged into the directory this one writes in, it
         # waits until that is through (``tree_work.py``).
@@ -1290,7 +1291,9 @@ class BillingUsageMixin:
                 await self._caught_up()
                 caught_up = True
                 if self._sessions.get(commission_id) is session and not session.closing:
-                    if uses_free_primary and session.free and (summary_check or session.prepaid_requests == 0):
+                    if uses_free_primary and session.free and (
+                        summary_check or ephemeral_check or session.prepaid_requests == 0
+                    ):
                         prepaid_asks = getattr(self, "_prepaid_ephemeral_asks", None)
                         already_paid_ephemeral = (
                             ephemeral_check
@@ -1305,10 +1308,12 @@ class BillingUsageMixin:
                                 self._sessions.get(commission_id) is session
                                 and not session.closing
                                 and session.free
-                                and (summary_check or session.prepaid_requests == 0)
+                                and (summary_check or ephemeral_check or session.prepaid_requests == 0)
                             ):
                                 if ephemeral_check:
                                     return {"stop": True}
+                                if summary_check and not summary_required and session.prepaid_requests > 0:
+                                    return {"deny_summary": True}
                                 return await self._stop_session_for_shared_free_quota(session, commission_id)
                     elif uses_free_fallback and not session.free and bool(getattr(session, "fallback_free", False)):
                         if await self._check_shared_free_quota_blocked(commission_id):
