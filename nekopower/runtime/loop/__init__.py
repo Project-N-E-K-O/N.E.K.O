@@ -32,11 +32,11 @@ Changes from upstream:
   partial side effects), and calls orphaned by crash/persistence loss (outcome
   unknown); duplicate-result repair still recognizes legacy interruption text.
 * Per-turn tool call cap (``loop.py``, ``harness.py``): at most
-  ``max_tool_calls_per_turn`` (defaulting to
-  ``config.nekopower_settings.TASK_AGENT_MAX_TOOL_CALLS_PER_TURN``) tool calls
-  are executed from a single assistant reply; overflow calls are skipped without
-  executing and receive protocol-valid error tool results and matching loop
-  events so the model can continue in smaller batches on the next turn.
+  ``max_tool_calls_per_turn`` (defaulting to ``DEFAULT_MAX_TOOL_CALLS_PER_TURN``)
+  tool calls are executed from a single assistant reply; overflow calls are
+  skipped without executing and receive protocol-valid error tool results and
+  matching loop events so the model can continue in smaller batches on the next
+  turn.
 
 Everything else keeps upstream behavior: ``prompt`` / ``steer`` /
 ``follow_up`` / ``cancel``, the tool hooks, ``finish_turn`` and the repair of
@@ -65,7 +65,7 @@ from nekopower.runtime.loop.harness import (
     QueuedMessages,
     SimpleCancellationToken,
 )
-from nekopower.runtime.loop.loop import run_agent_loop
+from nekopower.runtime.loop.loop import DEFAULT_MAX_TOOL_CALLS_PER_TURN, run_agent_loop
 from nekopower.runtime.loop.messages import (
     AgentMessage,
     AssistantMessage,

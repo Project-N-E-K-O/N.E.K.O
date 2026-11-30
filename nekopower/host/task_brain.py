@@ -874,18 +874,24 @@ class TaskBrain:
             target = targets[0]
             is_permission = (target.question() or {}).get("kind") == "permission"
             also_new = ""
+            also_new_rejected = triage.also_new_deferred
             if triage.also_new:
-                from nekopower.host.task_agents.types import is_also_new_grounded
+                from nekopower.host.task_agents.types import extract_permission_note, is_also_new_grounded
 
                 anchor_text = request.user_text if request.user_text.strip() else text
                 if is_also_new_grounded(triage.also_new, anchor_text):
                     also_new = triage.also_new
+                elif (
+                    bool(extract_permission_note(anchor_text, denied=False))
+                    and bool(extract_permission_note(anchor_text, denied=True))
+                ):
+                    also_new_rejected = True
             if is_permission and triage.choice is None:
                 return Receipt(
                     kind="unclear_answer",
                     commissions=[target],
                     model_calls=calls,
-                    also_new_not_dispatched=triage.also_new_deferred or bool(also_new),
+                    also_new_not_dispatched=also_new_rejected or bool(also_new),
                 )
             # Not when NekoPower was switched off, or everything stopped, while
             # the answer was read (two requests to a model): what it allows
@@ -928,10 +934,10 @@ class TaskBrain:
                     kind="ambiguous",
                     commissions=[target],
                     model_calls=calls,
-                    also_new_not_dispatched=bool(also_new),
+                    also_new_not_dispatched=also_new_rejected or bool(also_new),
                 )
             also_receipt: Receipt | None = None
-            also_new_failed = False
+            also_new_failed = also_new_rejected
             if also_new:
                 try:
                     also_receipt = await self._dispatch_new_directly(
@@ -1959,14 +1965,8 @@ class TaskBrain:
         *,
         lanlan_name: str,
         now: float,
-        recent_limit: int | None = None,
     ) -> tuple[list[Commission], list[Commission]]:
-        """Return ``(active, recent)`` top-level commissions within the query visibility window.
-
-        ``recent_limit`` bounds the SQLite fetch for list mode; ID lookup leaves
-        it ``None`` so IDs within the visibility window are resolved before any
-        list row cap is applied.
-        """
+        """Return ``(active, recent)`` top-level commissions within the query visibility window."""
         from config.nekopower_settings import QUERY_RECENT_SECONDS
 
         active = await self._ledger.select(lanlan_name=lanlan_name, statuses=ACTIVE_STATUSES)
@@ -1974,7 +1974,6 @@ class TaskBrain:
             lanlan_name=lanlan_name,
             statuses=ENDED_STATUSES - {"blocked"},
             updated_since=now - QUERY_RECENT_SECONDS,
-            limit=recent_limit,
         )
         # Task agents started by task agents are their parents' business.
         active = [item for item in active if item.parent_id is None]

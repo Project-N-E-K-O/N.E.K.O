@@ -63,6 +63,12 @@ AfterToolCall = Callable[
 # run together, at most this many at a time.
 MAX_PARALLEL_TOOL_CALLS: Final = 10
 
+# Local change: default per-turn cap on executed tool calls when callers omit
+# ``max_tool_calls_per_turn`` (kept inside ``nekopower.runtime.loop`` so the
+# loop package stays self-contained; outer callers pass
+# ``TASK_AGENT_MAX_TOOL_CALLS_PER_TURN``).
+DEFAULT_MAX_TOOL_CALLS_PER_TURN: Final = 100
+
 
 async def run_agent_loop(
     *,
@@ -670,12 +676,10 @@ async def _run_tool(
     yield outcome
 
 
-def _resolve_max_tool_calls_per_turn(limit: int | None) -> int | None:
-    """Resolve the per-turn tool call cap from the argument or default setting."""
+def _resolve_max_tool_calls_per_turn(limit: int | None) -> int:
+    """Resolve the per-turn tool call cap from the argument or loop default."""
     if limit is None:
-        from config.nekopower_settings import TASK_AGENT_MAX_TOOL_CALLS_PER_TURN
-
-        limit = TASK_AGENT_MAX_TOOL_CALLS_PER_TURN
+        limit = DEFAULT_MAX_TOOL_CALLS_PER_TURN
     return max(1, int(limit))
 
 

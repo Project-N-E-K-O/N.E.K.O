@@ -518,3 +518,10 @@ async def test_overflow_tool_calls_mark_interrupted_when_cancelled_in_executed_b
     assert [m.tool_call_id for m in results] == ["k0", "k1", "k2", "k3"]
     assert results[2].is_error and results[2].text == INTERRUPTED_TOOL_SKIPPED
     assert results[3].is_error and results[3].text == INTERRUPTED_TOOL_SKIPPED
+
+
+def test_loop_default_max_tool_calls_matches_nekopower_setting() -> None:
+    from config.nekopower_settings import TASK_AGENT_MAX_TOOL_CALLS_PER_TURN
+    from nekopower.runtime.loop import DEFAULT_MAX_TOOL_CALLS_PER_TURN
+
+    assert DEFAULT_MAX_TOOL_CALLS_PER_TURN == TASK_AGENT_MAX_TOOL_CALLS_PER_TURN == 100

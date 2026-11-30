@@ -925,6 +925,38 @@ PERMISSION_NEGATION_OR_LIMIT_PREFIXES = {
     'pt': ("mas só", "mas não", "somente", "apenas", "nunca", "sem", "não", "nao", "só", "mas"),
 }
 
+# Explicit 8-language "don't forget / remember to" reminder starters that may
+# introduce a separate ``also_new`` task even though they begin with a negation
+# word (e.g. "yes; also don't forget to check the weather"). Used as the narrow
+# whitelist exception to ``PERMISSION_NEGATION_OR_LIMIT_PREFIXES`` (only with an
+# explicit additive bridge) so negative constraints like "yes, also don't delete
+# the backups" stay rejected.
+PERMISSION_REMINDER_ALLOW_PREFIXES = {
+    'zh': ("千万别忘了", "千万别忘记", "别忘了", "别忘记", "不要忘了", "不要忘记", "别忘", "不要忘"),
+    'zh-TW': ("千萬別忘了", "千萬別忘記", "別忘了", "別忘記", "不要忘了", "不要忘記", "別忘", "不要忘"),
+    'en': ("don't forget", "do not forget", "dont forget", "never forget"),
+    'ja': ("忘れないで", "忘れずに", "忘れないように"),
+    'ko': ("잊지 말고", "잊지 마", "잊지마"),
+    'ru': ("не забудьте", "не забудь", "не забывай"),
+    'es': ("no te olvides", "no olvides", "no olvide"),
+    'pt': ("não se esqueça", "nao se esqueca", "não esqueça", "nao esqueca", "não esquece"),
+}
+
+# Common trailing polite words and sentence-final modal particles across all 8
+# languages that may immediately follow an ``also_new`` span before a clause
+# separator or end of sentence (e.g. "check the weather please", "查一下天气吧").
+# Consumed at the right boundary during grounding validation and span splicing.
+PERMISSION_ALSO_NEW_TRAILING_FILLERS = {
+    'zh': ("谢谢你", "谢谢", "拜托", "好吗", "好不好", "一下", "吧", "呢", "哦", "呀", "啊", "啦", "哈", "嘛"),
+    'zh-TW': ("謝謝你", "謝謝", "拜託", "好嗎", "好不好", "一下", "吧", "呢", "哦", "呀", "啊", "啦", "哈", "嘛"),
+    'en': ("thank you very much", "thank you", "thanks", "please", "plz", "thx"),
+    'ja': ("お願いします", "おねがいします", "ください", "ありがとう", "ね", "よ", "な", "かな"),
+    'ko': ("부탁해요", "부탁합니다", "부탁해", "고마워요", "감사합니다", "주세요", "줘요", "줘", "요"),
+    'ru': ("пожалуйста", "спасибо"),
+    'es': ("muchas gracias", "por favor", "gracias"),
+    'pt': ("muito obrigado", "muito obrigada", "por favor", "obrigado", "obrigada"),
+}
+
 # Trailing sentence-final modal particles (CJK) that do not turn a pure
 # approval word into a substantive instruction (e.g. "可以呀", "好的呢").
 PERMISSION_TRAILING_PARTICLES = "啊呀吧呢哦啦嘛哈呐哟哒嗎嘛吧呢呀啊哦啦呦吶"

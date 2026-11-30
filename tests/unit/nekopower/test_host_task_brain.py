@@ -3084,6 +3084,13 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     assert extract_permission_note("yes, foo") == "foo"
     assert extract_permission_note("yes: foo") == "foo"
     assert extract_permission_note("yes. foo") == "foo"
+    # Standalone ASCII dash separators after approvals are skipped without harming -1 / -rf / --verbose / ok-file.
+    assert extract_permission_note("ok -- but only tmp") == "but only tmp"
+    assert extract_permission_note("ok - but only tmp") == "but only tmp"
+    assert extract_permission_note("yes -1") == "-1"
+    assert extract_permission_note("yes -rf tmp") == "-rf tmp"
+    assert extract_permission_note("yes --verbose") == "--verbose"
+    assert extract_permission_note("ok-file") == "ok-file"
     # Trailing punctuation is preserved when no trailing permission clause was stripped.
     assert extract_permission_note("yes, set the label to draft,") == "set the label to draft,"
     assert extract_permission_note("yes, set the label to draft, ok") == "set the label to draft"
@@ -3178,7 +3185,24 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     assert is_also_new_grounded("check tomorrow's weather", "Use CSV\ncheck tomorrow's weather") is True
     assert is_also_new_grounded("check the weather", "Use CSV\r\ncheck the weather") is True
     assert extract_permission_note("yes\nuse /tmp/a,b\nkeep logs") == "use /tmp/a,b\nkeep logs"
-    # Explicit additive bridges still allow separate tasks even when phrased negatively.
+    # Additive bridges must NOT bypass negation/limit guards (except explicit 8-lang reminder whitelist),
+    # and curly apostrophes (don’t) are normalized in the matching view while preserving raw text.
+    assert is_also_new_grounded("don't delete the backups", "yes, also don't delete the backups") is False
+    assert is_also_new_grounded("also don't delete the backups", "yes, also don't delete the backups") is False
+    assert (
+        extract_permission_note("yes, also don't delete the backups", also_new="don't delete the backups")
+        == "also don't delete the backups"
+    )
+    assert is_also_new_grounded("不要删备份", "好的，另外不要删备份") is False
+    assert is_also_new_grounded("另外不要删备份", "好的，另外不要删备份") is False
+    assert extract_permission_note("好的，另外不要删备份", also_new="不要删备份") == "另外不要删备份"
+    assert is_also_new_grounded("don’t delete backups", "only the tmp dir, don’t delete backups") is False
+    assert is_also_new_grounded("don't delete backups", "only the tmp dir, don’t delete backups") is False
+    assert (
+        extract_permission_note("only the tmp dir, don’t delete backups", also_new="don't delete backups")
+        == "only the tmp dir, don’t delete backups"
+    )
+    # Explicit reminder whitelist with additive bridge stays grounded across languages.
     assert (
         is_also_new_grounded(
             "also don't forget to check the weather", "yes; also don't forget to check the weather"
@@ -3191,6 +3215,25 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         )
         is True
     )
+    assert (
+        is_also_new_grounded(
+            "don't forget to check the weather", "yes, also don't forget to check the weather"
+        )
+        is True
+    )
+    assert is_also_new_grounded("别忘了查一下天气", "好的，顺便别忘了查一下天气") is True
+    assert is_also_new_grounded("別忘了查一下天氣", "好的，順便別忘了查一下天氣") is True
+    assert is_also_new_grounded("don't forget to keep backups", "yes, don't forget to keep backups") is False
+    # Trailing polite/modal fillers at right boundary are tolerated and consumed when splicing.
+    assert is_also_new_grounded("check the weather", "yes, and also check the weather please") is True
+    assert extract_permission_note("yes, and also check the weather please", also_new="check the weather") == ""
+    assert is_also_new_grounded("查一下天气", "好的，顺便帮我查一下天气吧") is True
+    assert extract_permission_note("好的，顺便帮我查一下天气吧", also_new="查一下天气") == ""
+    assert (
+        extract_permission_note("好的，只删 tmp 目录，顺便帮我查一下天气吧", also_new="查一下天气")
+        == "只删 tmp 目录"
+    )
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather please do not delete backups") is False
     assert extract_permission_note("yes, do not delete backups") == "do not delete backups"
     assert extract_permission_note("yes, do not delete backups", also_new="delete backups") == "do not delete backups"
 
@@ -3888,8 +3931,48 @@ async def test_first_round_passes_user_text_and_drops_ungrounded_also_new_preser
     assert resolved2 == "once"
     assert receipt2.kind == "answered"
     assert receipt2.also_receipt is None
-    assert receipt2.also_new_not_dispatched is False
+    # Substantive anchor_text with rejected also_new surfaces a notice instead of silently dropping.
+    assert receipt2.also_new_not_dispatched is True
     assert told == [(commission.id, "only delete tmp files")]
+    assert len(await host.ledger.select(lanlan_name="Lan")) == 1
+
+    # Case 3: End-to-end "yes, and buy bread" (bare approval + non-additive "and") ->
+    # keeps security boundary (buy bread NOT dispatched as also_new), answers the permission,
+    # and surfaces also_new_not_dispatched=True so the side request is never silently dropped.
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import LexicalDecisionModel
+
+    told.clear()
+    decisions = FakeDecisionLLM()
+    decisions.under_way = [{"does": "answer", "items": [1], "named": False, "also_new": "buy bread"}]
+    decisions.choices = [{"answers": 1, "choice": "once"}]
+    host.brain._decision = LexicalDecisionModel(decisions)
+
+    asking3 = asyncio.ensure_future(mgr.ask_permission(commission.id, ask))
+    waiting_row3 = await wait_status(host, commission.id, "waiting_user")
+
+    async def req_and_buy(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="yes, and buy bread",
+            user_text="yes, and buy bread",
+            active=[waiting_row3],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    monkeypatch.setattr(host.brain, "_request", req_and_buy)
+    receipt3 = await host.brain._first_round(
+        "yes, and buy bread", "yes, and buy bread", "Lan", None, "en", "dispatch"
+    )
+    resolved3 = await asyncio.wait_for(asking3, 5)
+    await host.brain.settle()
+
+    assert resolved3 == "once"
+    assert receipt3.kind == "answered"
+    assert receipt3.also_receipt is None
+    assert receipt3.also_new_not_dispatched is True
+    for lang, words in RECEIPT_TEXTS.items():
+        assert words["also_new_not_dispatched"] in receipt3.text(lang), lang
     assert len(await host.ledger.select(lanlan_name="Lan")) == 1
 
 

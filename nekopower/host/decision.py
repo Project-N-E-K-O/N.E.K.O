@@ -1363,14 +1363,21 @@ class LexicalDecisionModel:
 
         raw_also_new = reading.get("also_new")
         also_new = ""
+        ungrounded_also_new = False
         if isinstance(raw_also_new, str):
             cleaned_also = " ".join(raw_also_new.split())
             if cleaned_also:
-                from nekopower.host.task_agents.types import is_also_new_grounded
+                from nekopower.host.task_agents.types import extract_permission_note, is_also_new_grounded
 
-                anchor_text = request.user_text.strip() or request.dispatch_text.strip()
+                anchor_text = request.user_text if request.user_text.strip() else request.dispatch_text
                 if is_also_new_grounded(cleaned_also, anchor_text):
                     also_new = truncate_to_tokens(cleaned_also, DISPATCH_TEXT_MAX_TOKENS)
+                elif (
+                    bool(extract_permission_note(anchor_text, denied=False))
+                    and bool(extract_permission_note(anchor_text, denied=True))
+                ):
+                    ungrounded_also_new = True
+        also_new_pending = bool(also_new) or ungrounded_also_new
 
         # One commission on two rows (it ended while the lists were read) is
         # one: what goes on with it takes the row of it that ended, anything
@@ -1388,11 +1395,11 @@ class LexicalDecisionModel:
         if does == "unsure" and len(picked) == 1:
             # Unsure, of one (on one row or on the two of one that ended): that
             # one, the user is asked of.
-            return which([picked[0][1].id], also_new_deferred=bool(also_new))
+            return which([picked[0][1].id], also_new_deferred=also_new_pending)
         if (does == "unsure" or does in ("answer", "add")) and len(picked) > 1:
             # It means one of these and cannot say which (an answer or an
             # addition is to one): which, the user is asked.
-            return which([item.id for _place, item in picked], also_new_deferred=bool(also_new))
+            return which([item.id for _place, item in picked], also_new_deferred=also_new_pending)
         if does in ("unsure", "stop") and reading.get("items") in (None, []):
             # Some of the work is meant, and none is named ("stop it" read with
             # no items). (Numbers it gave that are none of the items are no
@@ -1410,7 +1417,7 @@ class LexicalDecisionModel:
             candidates = [*everything, *(item_id for item_id in waiting if item_id not in everything)]
             if candidates:
                 # Which, the user is asked (of the one there is, as of one it named).
-                return which(candidates, also_new_deferred=bool(also_new))
+                return which(candidates, also_new_deferred=also_new_pending)
         # Whether the sentence itself says which item it means (names its
         # work, project, familiar, command, file or an option it picks).
         said_which = reading.get("named") is True
@@ -1471,7 +1478,7 @@ class LexicalDecisionModel:
                     # user is asked, and none of them is answered on a guess.
                     # (Where the answers are shared, naming the question again
                     # would be asked about again: the buttons say which.)
-                    return which(waiting, words_cannot=shared, also_new_deferred=bool(also_new))
+                    return which(waiting, words_cannot=shared, also_new_deferred=also_new_pending)
                 if (target.question() or {}).get("kind") == "permission":
                     if len(approvals) > 1:
                         # Several requests for approval wait: which this allows
@@ -1481,7 +1488,7 @@ class LexicalDecisionModel:
                         # decided by a reading words a task agent wrote could
                         # steer.) Asked again, the words would say no more:
                         # she is told the buttons on each question do.
-                        return which(approvals, also_new_deferred=bool(also_new))
+                        return which(approvals, also_new_deferred=also_new_pending)
                     # What it chose is read apart, from the user's words alone.
                     # Never carry ``also_new`` when the permission answer itself
                     # was unclear (``choice is None``).
@@ -1491,9 +1498,9 @@ class LexicalDecisionModel:
                         choice,
                         calls=2,
                         also_new=also_new if choice is not None else "",
-                        also_new_deferred=bool(also_new) and choice is None,
+                        also_new_deferred=(bool(also_new) and choice is None) or ungrounded_also_new,
                     )
-                return answered(target, None, also_new=also_new)
+                return answered(target, None, also_new=also_new, also_new_deferred=ungrounded_also_new)
         if does == "stop" and picked:
             stopped = [item.id for place, item in picked if place == _UNDER_WAY]
             hidden = [item for item in request.active if item.id not in under_way]

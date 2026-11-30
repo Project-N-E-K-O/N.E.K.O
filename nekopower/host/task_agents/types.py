@@ -1102,16 +1102,20 @@ _PERMISSION_EDGE_PUNCT = " \t\r\n.,;:!?，。；：！？、~～…·—–"
 _ALSO_NEW_CONNECTING_PUNCT = " \t\r\n,;，、；。！？!?"
 
 
+_MATCH_QUOTE_TRANSLATION = str.maketrans({"’": "'", "‘": "'", "“": '"', "”": '"'})
+
+
 def _normalize_line_endings(text: str) -> str:
     """Convert CRLF/CR line endings to LF while preserving all other whitespace verbatim."""
     return str(text or "").replace("\r\n", "\n").replace("\r", "\n")
 
 
 def _normalize_for_match_with_map(raw: str) -> tuple[str, list[int], list[int]]:
-    """Collapse horizontal whitespace and blank lines for matching while mapping offsets back to ``raw``.
+    """Collapse horizontal whitespace/blank lines and normalize curly quotes for matching.
 
     Returns ``(normalized, raw_starts, raw_ends)`` where every index ``i`` in
-    ``normalized`` corresponds to ``raw[raw_starts[i]:raw_ends[i]]``.
+    ``normalized`` corresponds to ``raw[raw_starts[i]:raw_ends[i]]`` without
+    mutating ``raw`` itself.
     """
     out_chars: list[str] = []
     starts: list[int] = []
@@ -1137,7 +1141,7 @@ def _normalize_for_match_with_map(raw: str) -> tuple[str, list[int], list[int]]:
             starts.append(ws_start)
             ends.append(idx)
             continue
-        out_chars.append(ch)
+        out_chars.append(ch.translate(_MATCH_QUOTE_TRANSLATION))
         starts.append(idx)
         ends.append(idx + 1)
         idx += 1
@@ -1636,9 +1640,21 @@ def _advance_past_approval_sep(text: str, pos: int) -> int:
         pos += 1
     if pos < length and text[pos] == "." and (pos + 1 == length or text[pos + 1].isspace()):
         pos += 1
-    # Then skip whitespace and connecting clause separators (never stripping leading '.', ':', '~', '-').
-    while pos < length and text[pos] in _ALSO_NEW_CONNECTING_PUNCT:
-        pos += 1
+    # Then skip whitespace, connecting separators, and standalone dash separators
+    # (em/en dash, ``--`` followed by whitespace/end, or single ``-`` followed by
+    # whitespace), never consuming negative numbers (``-1``) or CLI flags (``-rf``, ``--verbose``).
+    while pos < length:
+        if text[pos] in _ALSO_NEW_CONNECTING_PUNCT:
+            pos += 1
+            continue
+        dash_len = _leading_separator_dash_len(text[pos:])
+        if dash_len > 0:
+            pos += dash_len
+            continue
+        if text[pos] == "-" and pos + 1 < length and text[pos + 1].isspace():
+            pos += 1
+            continue
+        break
     return pos
 
 
@@ -1790,6 +1806,109 @@ def _strip_non_additive_and_approval_prefixes(text: str) -> str:
     return current
 
 
+def _is_reminder_allow_prefix(clause: str) -> bool:
+    """Return whether ``clause`` begins with an explicit reminder starter (e.g. ``don't forget``)."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_REMINDER_ALLOW_PREFIXES
+
+    cleaned = clause.strip(_PERMISSION_EDGE_PUNCT)
+    if not cleaned:
+        return False
+    prefixes = sorted(
+        {phrase.casefold() for values in PERMISSION_REMINDER_ALLOW_PREFIXES.values() for phrase in values},
+        key=lambda item: (-len(item), item),
+    )
+    lowered, starts, ends = _casefold_with_map(cleaned)
+    for prefix in prefixes:
+        if not lowered.startswith(prefix):
+            continue
+        raw_span = _folded_span_to_raw(0, len(prefix), starts, ends)
+        if raw_span is None:
+            continue
+        rest = cleaned[raw_span[1] :]
+        if not rest:
+            return False
+        if _is_cjk_text(prefix) or not _is_word_char(rest[0]):
+            return True
+    return False
+
+
+def _permission_trailing_fillers() -> tuple[str, ...]:
+    """Return casefolded trailing polite/modal fillers sorted longest-first."""
+    from config.prompts.prompts_nekopower_brain import PERMISSION_ALSO_NEW_TRAILING_FILLERS
+
+    return tuple(
+        sorted(
+            {phrase.casefold() for values in PERMISSION_ALSO_NEW_TRAILING_FILLERS.values() for phrase in values},
+            key=lambda item: (-len(item), item),
+        )
+    )
+
+
+def _is_valid_also_new_right_boundary(after: str) -> bool:
+    """Return whether ``after`` (horizontally lstripped) begins a valid right boundary for ``also_new``."""
+    if not after:
+        return True
+    if after[0] == ",":
+        return len(after) == 1 or after[1].isspace()
+    return (
+        _PERMISSION_CLAUSE_SEP_RE.match(after) is not None
+        or _leading_separator_dash_len(after) > 0
+        or _starts_with_embedded_bridge(after)
+    )
+
+
+def _consume_trailing_also_new_fillers(text_after: str) -> int:
+    """Return char count of trailing polite/modal fillers in ``text_after`` before a valid right boundary.
+
+    Returns 0 when no trailing filler chain ends cleanly at a valid clause
+    boundary so genuine following phrases (e.g. ``"please do not delete backups"``)
+    are never partially consumed.
+    """
+    fillers = _permission_trailing_fillers()
+    pos = 0
+    length = len(text_after)
+    consumed_any = False
+
+    while pos < length:
+        scan = pos
+        while scan < length and text_after[scan] in " \t":
+            scan += 1
+        if scan < length and text_after[scan] in ",，":
+            if text_after[scan] == "," and scan + 1 < length and not text_after[scan + 1].isspace():
+                break
+            scan += 1
+            while scan < length and text_after[scan] in " \t":
+                scan += 1
+        if scan >= length:
+            break
+        candidate = text_after[scan:]
+        lowered, starts, ends = _casefold_with_map(candidate)
+        matched = False
+        for filler in fillers:
+            if not lowered.startswith(filler):
+                continue
+            raw_span = _folded_span_to_raw(0, len(filler), starts, ends)
+            if raw_span is None:
+                continue
+            after_filler = scan + raw_span[1]
+            if not _is_cjk_text(filler):
+                if scan == 0 and pos == 0:
+                    continue
+                if after_filler < length and _is_word_char(text_after[after_filler]):
+                    continue
+            pos = after_filler
+            consumed_any = True
+            matched = True
+            break
+        if not matched:
+            break
+
+    if not consumed_any:
+        return 0
+    remainder = text_after[pos:].lstrip(" \t")
+    return pos if _is_valid_also_new_right_boundary(remainder) else 0
+
+
 def _is_bare_permission_context(text: str) -> bool:
     """Return whether ``text`` consists solely of bare approval, scope, or denial words."""
     trimmed = _trim_splice_right(text)
@@ -1817,21 +1936,14 @@ def _validate_also_new_span(
     if depths[start] != 0 or depths[end] != 0:
         return None
 
-    # Right boundary: end of sentence, clause separator (including newline), standalone dash,
-    # or next embedded bridge. Rejects attached flags (``--dry-run``) and unspaced in-arg
-    # ASCII commas (``,email``).
-    after = text[end:].lstrip(" \t")
-    if after:
-        if after[0] == ",":
-            right_ok = len(after) == 1 or after[1].isspace()
-        else:
-            right_ok = (
-                _PERMISSION_CLAUSE_SEP_RE.match(after) is not None
-                or _leading_separator_dash_len(after) > 0
-                or _starts_with_embedded_bridge(after)
-            )
-        if not right_ok:
-            return None
+    # Right boundary: optional trailing polite/modal fillers followed by end of sentence,
+    # clause separator (including newline), standalone dash, or next embedded bridge.
+    # Rejects attached flags (``--dry-run``) and unspaced in-arg ASCII commas (``,email``).
+    raw_after = text[end:]
+    filler_len = _consume_trailing_also_new_fillers(raw_after)
+    after = raw_after[filler_len:].lstrip(" \t")
+    if not _is_valid_also_new_right_boundary(after):
+        return None
 
     # Left boundary: start of sentence, clause separator (including newline), leading bare approval,
     # or an explicit transition bridge (with embedded additive bridge allowed inline).
@@ -1898,12 +2010,18 @@ def _validate_also_new_span(
         if not _strip_approval_words(part) or not _strip_denial_words(part):
             return None
 
-    # Reject negated or restrictive clauses ("do not delete backups", "only delete tmp",
-    # "yes only delete tmp", "please do not delete backups") unless introduced by an
-    # explicit additive bridge ("also don't forget ...").
-    if not has_additive_bridge:
-        stripped_body = _strip_non_additive_and_approval_prefixes(clause_body)
-        if not stripped_body or _has_negation_or_limit_prefix(stripped_body):
+    # Always reject negated or restrictive clauses ("do not delete backups", "only delete tmp",
+    # "yes, also don't delete the backups", "only the tmp dir, don't delete backups") even when
+    # preceded by an additive bridge; only explicit reminder starters ("don't forget ...") with
+    # an additive bridge are whitelisted.
+    check_body = clause_body
+    if span_has_bridge:
+        check_body, _ = _strip_bridge_prefix(check_body)
+    check_body = _strip_non_additive_and_approval_prefixes(check_body)
+    if not check_body:
+        return None
+    if _has_negation_or_limit_prefix(check_body):
+        if not (has_additive_bridge and _is_reminder_allow_prefix(check_body)):
             return None
 
     return stripped_any_bridge, has_additive_bridge
@@ -1961,7 +2079,8 @@ def _splice_out_span_raw(
     else:
         before, _ = _strip_trailing_bridge(_trim_splice_right(raw_prefix))
         before = _trim_splice_right(before)
-    after = _trim_splice_left(norm[end:])
+    filler_len = _consume_trailing_also_new_fillers(norm[end:])
+    after = _trim_splice_left(norm[end + filler_len :])
     before_raw = _slice_raw_from_norm(raw, starts, ends, 0, len(before)) if before else ""
     after_raw = _slice_raw_from_norm(raw, starts, ends, len(norm) - len(after), len(norm)) if after else ""
     if before_raw and after_raw:
@@ -2044,9 +2163,11 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         unbridged, _had_bridge, had_additive = _strip_bridge_prefix_detailed(norm_clause)
         if not unbridged:
             continue
-        if not had_additive:
-            check_body = _strip_non_additive_and_approval_prefixes(norm_clause)
-            if not check_body or _has_negation_or_limit_prefix(check_body):
+        check_body = _strip_non_additive_and_approval_prefixes(unbridged)
+        if not check_body:
+            continue
+        if _has_negation_or_limit_prefix(check_body):
+            if not (had_additive and _is_reminder_allow_prefix(check_body)):
                 continue
         visible = _strip_enclosed_text(unbridged)
         analyzed.append((s, e, similarity(visible, also_clean), had_additive))
