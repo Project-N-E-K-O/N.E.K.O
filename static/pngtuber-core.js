@@ -1797,6 +1797,9 @@
                 });
                 // A state-event listener may have accepted a newer direct request synchronously.
                 if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
+                this._reviewedIdleSince = null;
+                this._reviewedPreserveIdleSince = null;
+                this._reviewedIdleCycle = 0;
                 if (idleIndices.includes(index) && !restoresEmotion && this.isSpeaking && !this.hasPendingReviewedAction()
                     && !this.layeredSlotStack().includes(this._trackedPlayback?.reviewedSlot)) {
                     const home = this.layeredSlotHomeIndex;
@@ -1805,9 +1808,6 @@
                     this._reviewedSlotHomePolicy = null;
                     if (this._reviewedRequest !== token || this.layeredMetadata !== metadata) return;
                 }
-                this._reviewedIdleSince = null;
-                this._reviewedPreserveIdleSince = null;
-                this._reviewedIdleCycle = 0;
                 // A fallback loop cannot wait for a one-shot completion to hand off newer work.
                 if (this._reviewedQueued && (idleIndices.includes(index)
                     || (data.playback === 'loop' && this._reviewedReturnDeadline == null))) this.finishReviewedAction();
@@ -5492,6 +5492,7 @@
             if (!pending) return false;
             if (pending.metadata === this.layeredMetadata && (this._renderingPaused || this._reviewedHidden || this.isSpeaking)) return false;
             // An accepted independent action owns the handoff until commit or terminal failure.
+            // Transient entries also retain priority; flushing on commit would replace an owned loop slot.
             const request = this.hasReviewedActions() ? this.reviewedPendingRequest() : null;
             if (request?.options?.reviewedSupersededEmotion === pending && !request.options.emotion
                 && request.options.source !== 'slot-home') return false;
@@ -5622,7 +5623,7 @@
                         const home = this.layeredSlotHomeIndex;
                         const speech = this.syncLayeredSpeechSlot();
                         this.layeredSlotHomeIndex = home;
-                        this._reviewedSlotHomePolicy = null;
+                        // Speech captured the restored home deadline and hold policy.
                         if (speech) return true;
                     }
                 }

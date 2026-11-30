@@ -1,8 +1,10 @@
 import base64
 import hashlib
 import json
+import os
 import zipfile
 from pathlib import Path
+from types import SimpleNamespace
 
 import pytest
 
@@ -19,6 +21,13 @@ def test_directory_replacement_has_bounded_permission_retries(tmp_path, monkeypa
     source.mkdir()
     target = tmp_path / "target"
     attempts = []
+    sleeps = []
+    clock = [0.0]
+
+    def sleep(delay):
+        sleeps.append(delay)
+        assert len(sleeps) < 100, "retry loop did not respect its deadline"
+        clock[0] += delay
 
     def denied(path, destination):
         attempts.append(path)
@@ -28,10 +37,53 @@ def test_directory_replacement_has_bounded_permission_retries(tmp_path, monkeypa
         raise error
 
     monkeypatch.setattr(Path, "rename", denied)
+    monkeypatch.setattr(packages, "time", SimpleNamespace(monotonic=lambda: clock[0], sleep=sleep))
     with pytest.raises(PermissionError, match="permanent"):
-        packages._rename_installed_directory(source, target, timeout=0.02 if winerror is None else 0)
-    assert attempts == [source]
+        packages._rename_installed_directory(source, target, timeout=0.05)
+    if winerror is None:
+        assert attempts == [source] and sleeps == []
+    else:
+        assert len(attempts) > 1
+        assert len(attempts) == len(sleeps) + 1
+        assert all(0 < delay <= 0.05 for delay in sleeps)
+        assert clock[0] == pytest.approx(0.05)
     assert source.is_dir() and not target.exists()
+
+
+@pytest.mark.skipif(os.name != "nt", reason="Windows directory sharing semantics")
+def test_directory_replacement_retries_real_windows_reader_handle(tmp_path, monkeypatch):
+    from services.pngtuber import packages
+
+    source, target = tmp_path / "source", tmp_path / "target"
+    source.mkdir()
+    (source / "marker").write_text("verified", encoding="utf-8")
+    reader = (source / "marker").open("rb")
+    denied_codes, sleeps = [], []
+    rename = Path.rename
+
+    def observed_rename(path, destination):
+        try:
+            return rename(path, destination)
+        except PermissionError as error:
+            if path == source:
+                denied_codes.append(getattr(error, "winerror", None))
+            raise
+
+    def release_reader(delay):
+        sleeps.append(delay)
+        reader.close()
+
+    monkeypatch.setattr(Path, "rename", observed_rename)
+    # Release at the retry boundary, independent of CI thread scheduling speed.
+    monkeypatch.setattr(packages, "time", SimpleNamespace(monotonic=lambda: 0.0, sleep=release_reader))
+    try:
+        packages._rename_installed_directory(source, target)
+    finally:
+        reader.close()
+    assert len(denied_codes) == len(sleeps) == 1
+    assert denied_codes[0] in {5, 32, 33}
+    assert not source.exists()
+    assert (target / "marker").read_text(encoding="utf-8") == "verified"
 
 
 def _write_valid_pack(packs_root: Path, folder: str = "yui-test") -> dict:

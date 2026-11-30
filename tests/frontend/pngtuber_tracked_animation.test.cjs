@@ -3522,6 +3522,49 @@ function closureFixture(t) {
  m.recordDragHintPointerEdgeRelease=m.snapModelIntoScreen=m.saveOrStageCurrentConfig=async()=>{};m.image=null;
  m.layeredMetadata.state_catalog[4].name='talking';m.layeredMetadata.reviewed_actions.groups.drag=[5];return {...f,m};
 }
+for(const shared of [true,false])for(const playback of ['once','loop'])for(const duration of [0,1000,3000])for(const late of [false,true])test(`review nineteen: API home survives click and speech (shared=${shared}, ${playback}, duration=${duration}, late=${late})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';
+ m.layeredMetadata.tracked_animations[2].playback=shared?playback:'loop';m.layeredMetadata.tracked_animations[4].playback='loop';
+ const click=shared?2:3;m.layeredMetadata.state_catalog[click].name='click';m.layeredMetadata.tracked_animations[click].playback=playback;
+ m.setSpeaking(true);await flushReviewed();m.playLayeredAnimation(3,{returnToDefaultAfterMs:duration});await flushReviewed();
+ const deadline=m._reviewedReturnDeadline;assert.equal(m.layeredStateIndex,2);assert.equal(m._reviewedHoldLast,duration===0);
+ f.advance(200);m.handleClick(avatarClickEvent());await flushReviewed();const body=m._trackedPlayback,start=m.layeredAnimationStart;
+ const end=start+body.data.duration_ms+1;assert.equal(body.reviewedSlot.kind,'click');f.advance(end);body.lastIndex=body.data.frames.length-1;m.reviewedPlaybackTick(end);await flushReviewed();
+ const expiredAtRelease=duration>0&&deadline<=end;
+ if(shared){assert.equal(m.layeredStateIndex,4);if(!expiredAtRelease){assert.equal(m._reviewedSlotHomePolicy?.deadline,deadline);assert.equal(m._reviewedSlotHomePolicy?.holdLast,duration===0);}else assert.equal(m.layeredSlotHomeIndex,0);}
+ if(late)f.advance(3500);m.setSpeaking(false);f.advance(late?3700:2500);await flushReviewed();
+ assert.equal(m.layeredStateIndex,duration&&(late||expiredAtRelease)?0:2);assert.equal(m._reviewedReturnDeadline,duration&&!late&&!expiredAtRelease?deadline:null);
+ if(!duration)assert.equal(m._reviewedHoldLast,true);
+ if(duration&&!late&&!expiredAtRelease){f.advance(deadline+1);m.reviewedPlaybackTick(deadline+1);await flushReviewed();assert.equal(m.layeredStateIndex,0);}
+});
+test('review nineteen: idle counters reset before speech decoding takes ownership',async t=>{
+ const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback='loop';
+ m.playLayeredAnimation(3,{returnToDefaultAfterMs:0});await flushReviewed();
+ m.isSpeaking=true;m._reviewedIdleSince=12;m._reviewedPreserveIdleSince=34;m._reviewedIdleCycle=5;
+ const prepare=m.prepareReviewedEntry;let finish;
+ m.prepareReviewedEntry=index=>index===4?new Promise(resolve=>finish=resolve):prepare.call(m,index);
+ m.requestReviewedState(0,{force:true,returnToIdle:true});await flushReviewed();assert.equal(m._reviewedPreparingRequest.index,4);
+ assert.equal(m._reviewedIdleSince,null);assert.equal(m._reviewedPreserveIdleSince,null);assert.equal(m._reviewedIdleCycle,0);
+ finish([{image:{}}]);await flushReviewed();assert.equal(m.layeredStateIndex,4);
+});
+for(const kind of ['click','drag'])for(const phase of ['preparing','queued','retry'])test(`review nineteen: deferred emotion respects transient ownership (${kind}, ${phase})`,async t=>{
+ const f=closureFixture(t),m=f.m;m.config.state_priority='talking';m.layeredMetadata.reviewed_actions.groups.happy=[2];
+ const index=kind==='click'?3:5;m.layeredMetadata.state_catalog[index].name=kind;
+ m.layeredMetadata.tracked_animations[4].playback=phase==='queued'?'once':'loop';m.layeredMetadata.tracked_animations[index].playback='loop';
+ m.setSpeaking(true);await flushReviewed();m.setEmotion('happy',{durationMs:0});const pending=m.pendingEmotion,prepare=m.prepareReviewedEntry;
+ let finish,reject;m.prepareReviewedEntry=i=>i===index?new Promise((a,b)=>{finish=a;reject=b;}):prepare.call(m,i);
+ f.advance(200);m.setLayeredTransientSlot(kind);
+ if(phase==='retry'){reject(Error('transient entry unavailable'));await flushReviewed();}
+ m.setSpeaking(false);f.advance(400);await flushReviewed();assert.equal(m.pendingEmotion,pending);
+ if(phase==='queued'){f.advance(2200);m._trackedPlayback.lastIndex=m._trackedPlayback.data.frames.length-1;m.reviewedPlaybackTick(2200);}
+ if(phase==='retry'&&m._reviewedRetry){const at=m._reviewedRetry.at;f.advance(at);m.reviewedPlaybackTick(at);}
+ finish([{image:{}}]);await flushReviewed();const body=m._trackedPlayback,start=m.layeredAnimationStart;
+ assert.equal(m.layeredStateIndex,index);assert.equal(body.reviewedSlot.kind,kind);assert.equal(m.pendingEmotion,pending);
+ m.reviewedPlaybackTick(start+100);await flushReviewed();assert.equal(m._trackedPlayback,body);assert.equal(m.layeredAnimationStart,start);
+ f.advance(start+body.data.duration_ms+1);if(kind==='click')m.reviewedPlaybackTick(start+body.data.duration_ms+1);else m.clearLayeredTransientSlot(kind);
+ await flushReviewed();m.reviewedPlaybackTick(start+body.data.duration_ms+2);await flushReviewed();
+ assert.equal(m.layeredStateIndex,2);assert.equal(m.currentEmotion,'happy');assert.equal(m.pendingEmotion,null);
+});
 for(const playback of ['once','loop'])test(`synchronous speech review: state-event speech owns the committed ${playback} until voice ends`,async t=>{
  const f=closureFixture(t),m=f.m;m.layeredMetadata.tracked_animations[4].playback=playback;
  f.window.dispatchEvent=event=>{if(event.type==='pngtuber-layered-state-changed'&&event.detail.stateIndex===4&&!m.isSpeaking)m.setSpeaking(true);};

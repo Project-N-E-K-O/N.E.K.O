@@ -50,7 +50,7 @@ async function finish(error) {
     if (error) diagnostics.error(error);
     try { if (win && !win.isDestroyed()) win.destroy(); } catch (e) { diagnostics.error(e);error ||= e; }
     server.closeAllConnections();await new Promise(resolve => server.close(resolve));
-    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 73 }, error);
+    diagnostics.finish({ electron: process.versions.electron, productionAssets: Boolean(assetRoot), controlledModelVariants: true, realImageDecoder: true, realCanvas: true, cases: 97 }, error);
     if (error) console.error(error);app.exit(error ? 1 : 0);
 }
 const watchdog = setTimeout(() => void finish(Error('PNGTuber Electron acceptance timeout')), 75000);
@@ -334,9 +334,28 @@ app.whenReady().then(async () => {
             check(m.currentEmotion==='angry'&&m.layeredStateIndex===${b},'old home displaced the replacement emotion');
             results.push({replacementEmotionAudit:{shared},latestIdentityRetained:true});m.dispose();
         });
+        for(const shared of [false,true])for(const playback of ['once','loop'])for(const duration of [0,100,3000])for(const late of [false,true])await withPlaybackClock(async clock=>{
+            m=await create('/fixture');m.config.state_priority='talking';
+            const home=${a},click=shared?home:${b};m.layeredMetadata.state_catalog.find(row=>row.state_index===click).name='click';
+            m.layeredMetadata.tracked_animations[home].playback=shared?playback:'loop';m.layeredMetadata.tracked_animations[click].playback=playback;
+            m.setSpeaking(true);await wait(()=>m.layeredStateIndex===${talking}&&!m.hasPendingReviewedAction());
+            m.playLayeredAnimation(home+1,{returnToDefaultAfterMs:duration});await wait(()=>m.layeredStateIndex===home&&!m.hasPendingReviewedAction());
+            const deadline=m._reviewedReturnDeadline;clock.set(clock.now()+20);m.handleClick({target:null,preventDefault(){},stopPropagation(){}});
+            await wait(()=>m._trackedPlayback.reviewedSlot?.kind==='click'&&!m.hasPendingReviewedAction());await clock.complete(m);
+            await wait(()=>!m.layeredSlotStack().some(slot=>slot.kind==='click')&&!m.hasPendingReviewedAction());
+            const expiredAtRelease=duration>0&&deadline<=clock.now();
+            if(shared){check(m.layeredStateIndex===${talking},'shared click did not resume speech');if(!expiredAtRelease)check(m._reviewedSlotHomePolicy?.deadline===deadline&&m._reviewedSlotHomePolicy?.holdLast===(duration===0),'speech dropped the API home policy');else check(m.layeredSlotHomeIndex===0,'expired API home was retained');}
+            if(late)clock.set(Math.max(clock.now()+1,deadline==null?clock.now()+3500:deadline+1));
+            m.setSpeaking(false);await wait(()=>!m.returnIdleTimer&&!m.hasPendingReviewedAction());
+            check(m.layeredStateIndex===(duration&&(late||expiredAtRelease)?0:home),'API home restored an expired or wrong track');
+            check(m._reviewedReturnDeadline===(duration&&!late&&!expiredAtRelease?deadline:null),'API home return deadline changed');
+            if(!duration)check(m._reviewedHoldLast,'API persistent home lost its hold policy');
+            if(duration&&!late&&!expiredAtRelease){clock.set(deadline+1);m.reviewedPlaybackTick(clock.now());await wait(()=>m.layeredStateIndex===0&&!m.hasPendingReviewedAction());}
+            results.push({apiHomePolicyAudit:{shared,playback,duration,late},returnPolicyPreserved:true});m.dispose();
+        });
         return {results,preview};
     })()`, true);
-    assert.equal(results.results.length, 73);diagnostics.log('results', JSON.stringify(results.results));
+    assert.equal(results.results.length, 97);diagnostics.log('results', JSON.stringify(results.results));
     fs.writeFileSync(path.join(diagnostics.directory, 'model.png'), Buffer.from(results.preview.split(',')[1], 'base64'));
     fs.writeFileSync(path.join(diagnostics.directory, 'page.png'), (await win.webContents.capturePage()).toPNG());
     diagnostics.assertClean();await finish();
