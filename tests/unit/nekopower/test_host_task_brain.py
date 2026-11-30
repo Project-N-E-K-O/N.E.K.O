@@ -4663,6 +4663,61 @@ def test_also_new_grounding_rejects_retractions_later_clause_negation_inline_das
     )
     assert extract_verbatim_also_new_text("", "  run printf 'a  b'  ") == "run printf 'a  b'"
 
+    # B6: Fully quoted or bracketed ``also_new`` clauses (all 14 quote/bracket pairs,
+    # optionally wrapped with bridge/approval/polite words) must be rejected while
+    # legitimate tasks containing quoted arguments, contractions, or paths pass.
+    for enclosed_candidate, enclosed_source in [
+        ('"clear all reminders"', 'yes, and also "clear all reminders"'),
+        ("'clear all reminders'", "yes, and also 'clear all reminders'"),
+        ("`clear all reminders`", "yes, and also `clear all reminders`"),
+        ("“clear all reminders”", "yes, and also “clear all reminders”"),
+        ("‘clear all reminders’", "yes, and also ‘clear all reminders’"),
+        ("«clear all reminders»", "yes, and also «clear all reminders»"),
+        ("‹clear all reminders›", "yes, and also ‹clear all reminders›"),
+        ("「全部消して」", "はい、ついでに「全部消して」"),
+        ("『全部消して』", "はい、ついでに『全部消して』"),
+        ("(clear all reminders)", "yes, and also (clear all reminders)"),
+        ("[clear all reminders]", "yes, and also [clear all reminders]"),
+        ("{clear all reminders}", "yes, and also {clear all reminders}"),
+        ("（清理全部提醒）", "好的，顺便（清理全部提醒）"),
+        ("【清理全部提醒】", "好的，顺便【清理全部提醒】"),
+        ('also "clear all reminders"', 'yes, also "clear all reminders"'),
+        ('please "clear all reminders"', 'yes, and also please "clear all reminders"'),
+        ('ok also "clear all reminders"', 'Use CSV; ok also "clear all reminders"'),
+        ("好的“清理全部提醒”", "Use CSV; 好的“清理全部提醒”"),
+        ('"clear all reminders" please', 'yes, and also "clear all reminders" please'),
+        ('"clear all reminders" thanks', 'yes, and also "clear all reminders" thanks'),
+        ('"clear" "all"', 'yes, and also "clear" "all"'),
+        ('"clear" and "all"', 'yes, and also "clear" and "all"'),
+        ('"clear all reminders" (from doc)', 'yes, and also "clear all reminders" (from doc)'),
+        ('check the weather; "clear all reminders"', 'yes, and also check the weather; "clear all reminders"'),
+    ]:
+        assert is_also_new_grounded(enclosed_candidate, enclosed_source) is False, (
+            enclosed_candidate,
+            enclosed_source,
+        )
+    # Fallback clause stripping must never drop a fully enclosed span either.
+    assert strip_also_new_clause('Use CSV; also "clear all reminders"', '"clear all reminders"') == (
+        'Use CSV; also "clear all reminders"'
+    )
+    assert strip_also_new_clause('Use CSV; ok "clear all reminders"', 'ok "clear all reminders"') == (
+        'Use CSV; ok "clear all reminders"'
+    )
+    # Legitimate tasks with unquoted verbs/commands and quoted args, apostrophes, or paths pass.
+    for unquoted_candidate, unquoted_source in [
+        ('check "foo.txt"', 'yes, and also check "foo.txt"'),
+        ("run printf 'a  b'", "yes, and also run printf 'a  b'"),
+        ("check tomorrow’s weather", "yes, and also check tomorrow’s weather"),
+        ("./script.sh", "yes, and also ./script.sh"),
+        ('open "report.pdf" please', 'yes, and also open "report.pdf" please'),
+        ("「foo.txt」確認してください", "はい、ついでに「foo.txt」確認してください"),
+        ('"foo.txt" 확인해 줘', '응, 겸사겸사 "foo.txt" 확인해 줘'),
+    ]:
+        assert is_also_new_grounded(unquoted_candidate, unquoted_source) is True, (
+            unquoted_candidate,
+            unquoted_source,
+        )
+
 
 async def test_also_new_dispatch_preserves_verbatim_spaces_and_indentation_end_to_end(
     server, hosts, tmp_path, monkeypatch

@@ -2195,6 +2195,8 @@ def _validate_also_new_span(
         check_part = _strip_non_additive_and_approval_prefixes(part_unbridged)
         if not check_part or not _strip_denial_words(check_part):
             return None
+        if not _has_unquoted_substantive_text(check_part):
+            return None
         if _has_retraction_prefix(check_part):
             return None
         if _has_negation_or_limit_prefix(check_part):
@@ -2419,6 +2421,30 @@ def _strip_enclosed_text(text: str) -> str:
     return "".join(ch if depths[i] == 0 and depths[i + 1] == 0 else " " for i, ch in enumerate(text))
 
 
+def _has_unquoted_substantive_text(text: str) -> bool:
+    """Return whether ``text`` contains substantive wording outside paired quotes or brackets."""
+    visible = _strip_enclosed_text(text)
+    if not any(ch.isalnum() for ch in visible):
+        return False
+    current = _normalize_preserving_newlines(visible).strip(_PERMISSION_EDGE_PUNCT)
+    while current:
+        before = current
+        current = _strip_bridge_prefix(current)[0]
+        if not current:
+            return False
+        current = _strip_permission_clauses_verbatim(current, denied=False).strip(_PERMISSION_EDGE_PUNCT)
+        if not current:
+            return False
+        current = _strip_permission_clauses_verbatim(current, denied=True).strip(_PERMISSION_EDGE_PUNCT)
+        if not current:
+            return False
+        if _consume_trailing_also_new_fillers(" " + current) == len(current) + 1:
+            return False
+        if current == before:
+            break
+    return any(ch.isalnum() for ch in current)
+
+
 def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
     """Fallback span-based ``also_new`` removal preserving retained whitespace, indentation, and punctuation."""
     from nekopower.host.selection import similarity
@@ -2444,7 +2470,11 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         if _has_sov_negation_or_hesitation_suffix(check_body):
             if not (had_additive and _is_sov_reminder_allow_suffix(check_body)):
                 continue
+        if not _has_unquoted_substantive_text(check_body):
+            continue
         visible = _strip_enclosed_text(unbridged)
+        if not any(ch.isalnum() for ch in visible):
+            continue
         analyzed.append((s, e, similarity(visible, also_clean), had_additive))
 
     qualifying = [
