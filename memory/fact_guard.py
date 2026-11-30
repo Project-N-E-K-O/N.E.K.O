@@ -251,7 +251,7 @@ _ENGLISH_PREFIX = (
     r"^(?:(?:let's|let\s+us)\s+)?"
     r"(?:(?:(?:the|a)\s+)?(?:[A-Za-z][A-Za-z0-9_'-]{0,24}|i|he|she|they)\s*"
     r"(?:said|says|mentioned|asked|thought)\s*[：:,]?\s*[“\"']?\s*)?"
-    r"(?:(?:i|you|he|she|they|we|let\s+me)\s+)?"
+    r"(?:(?:(?:i|you|he|she|they|we)(?:'m|'re|'s|\s+am|\s+are|\s+is|\s+was|\s+were)?|let\s+me)\s+)?"
 )
 _ENGLISH_RE = re.compile(
     _ENGLISH_PREFIX + r"(?:"
@@ -274,7 +274,7 @@ _ENGLISH_RE = re.compile(
     r"|pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were|am)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     r"(?=$|[.,;:!?])"
-    r"|act(?:s)?\s+(?:as|like)\s+(?:a|an|the)?\s*"
+    r"|act(?:s|ing)?\s+(?:as|like)\s+(?:a|an|the)?\s*"
     rf"{_ENGLISH_ROLE_NOUN}"
     r"(?=$|[.,;:!?]|\s+(?:and|to|then)\s+(?![^.,;:!?]*\b(?:is|was|are|were|am|seems|seemed|feels|felt|looks|looked|sounds\s+(?=[^.,;:!?])|sounded|appears|appeared|becomes|became|gets|got|remains|remained|stays|stayed|turns|turned|makes|made|can|could|will|would|should|may|might|must|helps|helped|means|meant)\b)[^.,;:!?]{1,60}(?=$|[.,;:!?]))"
     r"|pretend(?:s|ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
