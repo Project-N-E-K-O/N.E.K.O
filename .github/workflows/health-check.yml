@@ -10,6 +10,7 @@ jobs:
   health-check:
     if: github.repository == 'Project-N-E-K-O/N.E.K.O' && github.ref == 'refs/heads/main'
     runs-on: ubuntu-latest
+    timeout-minutes: 5
     steps:
       # ── 检查 www.lanlan.app (US) ──
       - name: Check www.lanlan.app

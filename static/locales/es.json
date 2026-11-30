@@ -4846,7 +4846,16 @@
             "typeComputerUse": "Uso de la computadora",
             "typeBrowserUse": "Control del navegador",
             "typeTaskAgent": "Familiar",
-            "typeTask": "Encargo"
+            "typeTask": "Encargo",
+            "levelUp": "Sube de nivel",
+            "roles": {
+                "boss": "Gato jefe",
+                "worker": "Gato ayudante",
+                "scout": "Gato explorador",
+                "inspector": "Gato capataz",
+                "planner": "Gato estratega",
+                "general": "Gato currante"
+            }
         }
     },
     "vrm": {

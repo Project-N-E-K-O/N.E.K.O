@@ -431,6 +431,12 @@ class Grant:
     # how they are used and their tools' definitions. A new token starts
     # without any, as the session it is for may no longer hold them.
     loaded_groups: set[str] = field(default_factory=set)
+    # Lazy groups previously loaded before a compaction, and non-builtin
+    # capability tool names discovered via capability_search or invoked via
+    # capability_call, so post-compaction recovery can restore them without
+    # wasting a TOOL_GROUP_NOT_LOADED or rediscovery round (COMPACT-08).
+    prior_loaded_groups: set[str] = field(default_factory=set)
+    discovered_capabilities: list[str] = field(default_factory=list)
     # The model reply during which each of them was handed over, as the
     # client names its replies (``GATEWAY_REPLY_META_KEY``); nothing for a
     # group handed to a client that names none.
@@ -503,6 +509,8 @@ def _note_compactions(grant: Grant, compactions: int | None) -> None:
     if compactions is None or compactions < grant.folded_at:
         return
     if grant.compactions is not None and compactions != grant.compactions:
+        if grant.loaded_groups:
+            grant.prior_loaded_groups.update(grant.loaded_groups)
         grant.loaded_groups.clear()
         grant.handed_in.clear()
     grant.compactions = compactions
@@ -1079,6 +1087,8 @@ class CapabilityGateway:
         # through the returned declarations, including on simultaneous lists.
         if compactions is not None and compactions > grant.folded_at:
             grant.folded_at = compactions
+            if grant.loaded_groups:
+                grant.prior_loaded_groups.update(grant.loaded_groups)
             grant.loaded_groups.clear()
             grant.handed_in.clear()
             grant.compactions = compactions
@@ -1143,6 +1153,108 @@ class CapabilityGateway:
             listed.append(definition)
             used += cost
         return listed
+
+    @staticmethod
+    def _remember_discovered(grant: Grant, tool_name: str) -> None:
+        from config.nekopower_settings import COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS
+
+        if not tool_name:
+            return
+        if tool_name in grant.discovered_capabilities:
+            grant.discovered_capabilities.remove(tool_name)
+        grant.discovered_capabilities.append(tool_name)
+        if len(grant.discovered_capabilities) > COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS:
+            del grant.discovered_capabilities[:-COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS]
+
+    async def compaction_recovery_context(
+        self,
+        commission_id: str,
+        *,
+        compactions: int | None = None,
+        commit: bool = True,
+        pending_out: list[str] | None = None,
+    ) -> str | None:
+        """Build a compact post-compaction block restoring prior lazy groups and discovered capabilities.
+
+        When ``commit`` is True (default), immediately re-marks recovered lazy
+        built-in groups in ``grant.loaded_groups`` so the first tool call after
+        compaction does not waste a round on ``TOOL_GROUP_NOT_LOADED``. Callers
+        with an acknowledgement round-trip can pass ``commit=False`` and a
+        ``pending_out`` list, then call ``commit_compaction_recovery`` once the
+        runtime acknowledges applying the refreshed context. When ``compactions``
+        is supplied, advances the grant epoch first so sessions without device
+        tools still fold and recover previously loaded lazy groups.
+        """
+        from config.nekopower_settings import (
+            COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS,
+            COMPACTION_DISCOVERED_TOOLS_MAX_TOKENS,
+        )
+        from utils.tokenize import count_tokens
+
+        grant = next((g for g in self._grants.values() if g.commission_id == commission_id), None)
+        if grant is None or grant.reads_only:
+            return None
+        if compactions is not None:
+            _note_compactions(grant, compactions)
+        groups = sorted(grant.prior_loaded_groups - grant.mounted_groups)
+        discovered = list(grant.discovered_capabilities[-COMPACTION_DISCOVERED_TOOLS_MAX_ITEMS:])
+        if not groups and not discovered:
+            return None
+        callable_now = self._offered(grant, await self._registry.callable_by_task_agents())
+        by_name = {item.tool_name: item for item in callable_now}
+        sections: list[str] = []
+        used = 0
+        budget = COMPACTION_DISCOVERED_TOOLS_MAX_TOKENS
+        recovered_groups: list[str] = []
+        for group in groups:
+            group_tools = [item for item in callable_now if item.group == group]
+            if not group_tools:
+                continue
+            block = _group_text(group, group_tools)
+            cost = count_tokens(block) + 4
+            if used + cost > budget:
+                continue
+            sections.append(block)
+            used += cost
+            recovered_groups.append(group)
+        if recovered_groups:
+            if commit:
+                grant.loaded_groups.update(recovered_groups)
+                grant.prior_loaded_groups.difference_update(recovered_groups)
+            elif pending_out is not None:
+                pending_out.extend(recovered_groups)
+
+        cap_blocks: list[str] = []
+        for tool_name in discovered:
+            cap = by_name.get(tool_name)
+            if cap is None or cap.group:
+                continue
+            entry = json.dumps(_definition(cap), ensure_ascii=False)
+            cost = count_tokens(entry) + 4
+            if used + cost > budget:
+                continue
+            cap_blocks.append(entry)
+            used += cost
+        if cap_blocks:
+            sections.append(
+                "Previously discovered plugin/MCP capabilities (invoke via capability_call):\n"
+                + "\n".join(cap_blocks)
+            )
+        if not sections:
+            return None
+        return "\n\n".join(sections)
+
+    def commit_compaction_recovery(self, commission_id: str, groups: list[str] | tuple[str, ...]) -> None:
+        """Commit staged recovered lazy groups after the runtime confirms applying the recovery block."""
+        if not groups:
+            return
+        grant = next((g for g in self._grants.values() if g.commission_id == commission_id), None)
+        if grant is None or grant.reads_only:
+            return
+        valid = [g for g in groups if g in grant.prior_loaded_groups and g not in grant.mounted_groups]
+        if valid:
+            grant.loaded_groups.update(valid)
+            grant.prior_loaded_groups.difference_update(valid)
 
     @staticmethod
     def _offered(grant: Grant, capabilities: list[Capability]) -> list[Capability]:
@@ -1221,6 +1333,8 @@ class CapabilityGateway:
             return _text("this commission is no longer under way", error=True)
         group = capability.group
         if not group or capability.tool_name in grant.declared_devices or _in_hand(grant, group, reply):
+            if not group:
+                self._remember_discovered(grant, capability.tool_name)
             return await self._call_capability(commission, capability, arguments)
         # A tool of a group the task agent did not have in hand when it
         # wrote this call: how the group is used has not been read, and but
@@ -1430,6 +1544,9 @@ class CapabilityGateway:
                             break
         if not matches:
             return f"No capability matches {query!r}." + note
+        for item in matches:
+            if not isinstance(item, str):
+                self._remember_discovered(grant, item.tool_name)
         blocks = [
             TOOL_GROUP_POINTER.format(
                 name=_group_name(item), summary=BUILTIN_GROUP_SUMMARIES[item], search_tool=SEARCH_TOOL

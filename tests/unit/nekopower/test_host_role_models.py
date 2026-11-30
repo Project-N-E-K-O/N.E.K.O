@@ -42,6 +42,7 @@ from tests.unit.nekopower.host_fakes import (
     wait_status,
     wait_until,
 )
+from tests.unit.nekopower.test_host_task_agents import Parent
 from utils.file_utils import atomic_write_json
 
 AGENT_SLOT = "slot_" + "a" * 32
@@ -165,16 +166,15 @@ def _report(summary: str = "done") -> list[Any]:
 
 
 class _Team:
-    """A lead that starts one task agent (with ``start``), waits for it and reports."""
+    """A lead that starts one task agent (with ``start``), ends its turn until that one handed back, and reports."""
 
     def __init__(self, start: dict[str, Any] | None = None) -> None:
-        self.lead = ScriptedLLM(
+        self.lead = Parent(
             [
                 [
                     call("subagent", {"description": "look", "prompt": "Look at the tests.", **(start or {})}),
                     finish("tool_calls"),
                 ],
-                [call("wait_agent", {"timeout_ms": 600_000}, "c2"), finish("tool_calls")],
                 _report("looked at"),
             ]
         )

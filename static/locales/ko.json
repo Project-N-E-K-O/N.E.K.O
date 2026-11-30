@@ -4846,7 +4846,16 @@
             "typeComputerUse": "컴퓨터 제어",
             "typeBrowserUse": "브라우저 제어",
             "typeTaskAgent": "사역마",
-            "typeTask": "의뢰"
+            "typeTask": "의뢰",
+            "levelUp": "레벨 업",
+            "roles": {
+                "boss": "대장 고양이",
+                "worker": "막내 고양이",
+                "scout": "정찰 고양이",
+                "inspector": "감독 고양이",
+                "planner": "책사 고양이",
+                "general": "일꾼 고양이"
+            }
         }
     },
     "vrm": {

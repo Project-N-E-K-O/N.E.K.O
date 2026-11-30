@@ -11,7 +11,7 @@ from config.prompts import prompts_nekopower as texts
 from nekopower.runtime.guards import RepeatToolGuard, canonical_arguments
 from nekopower.runtime.protocol import GoalSpec, RuntimeLimits
 from nekopower.runtime.tools.base import ToolError
-from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, open_session, say
+from tests.unit.nekopower.fakes import ScriptedLLM, call, finish, make_spec, more, open_session, say
 
 
 def _texts_of(request: list[dict]) -> list[str]:
@@ -105,7 +105,7 @@ async def test_an_unfinished_goal_starts_another_round_until_it_is_completed(tmp
     def complete_goal() -> list:
         goal = holder["session"].goals.current
         return [
-            call("update_goal", {"goal_id": goal.id, "revision": goal.revision, "action": "complete"}),
+            more("update_goal", {"goal_id": goal.id, "revision": goal.revision, "action": "complete"}),
             finish("tool_calls"),
         ]
 
@@ -236,7 +236,7 @@ async def test_blocked_is_refused_before_the_third_consecutive_round(tmp_path: P
     def try_blocked() -> list:
         goal = holder["session"].goals.current
         return [
-            call(
+            more(
                 "update_goal",
                 {"goal_id": goal.id, "revision": goal.revision, "action": "blocked", "blocked_reason": "no network"},
             ),
@@ -277,7 +277,7 @@ async def test_blocked_is_refused_before_the_third_consecutive_round(tmp_path: P
 
 
 async def test_creating_a_goal_needs_text_from_the_user_in_that_run(tmp_path: Path) -> None:
-    create = [call("create_goal", {"objective": "Migrate the database", "max_goal_rounds": 3}), finish("tool_calls")]
+    create = [more("create_goal", {"objective": "Migrate the database", "max_goal_rounds": 3}), finish("tool_calls")]
     llm = ScriptedLLM(
         [
             create,  # in a run the user started: allowed
@@ -300,7 +300,7 @@ async def test_creating_a_goal_needs_text_from_the_user_in_that_run(tmp_path: Pa
         await session.close()
 
     # A run started by a runtime notice carries no such authority.
-    llm = ScriptedLLM([[call("create_goal", {"objective": "Sneak in a goal"}), finish("tool_calls")], [say("ok"), finish()]])
+    llm = ScriptedLLM([[more("create_goal", {"objective": "Sneak in a goal"}), finish("tool_calls")], [say("ok"), finish()]])
     session, events = await open_session(make_spec(tmp_path, "s2"), llm)
     try:
         session.deliver_notice("job", "background job job-9 (bash: x) finished [status: completed]. No new output.")
@@ -312,8 +312,8 @@ async def test_creating_a_goal_needs_text_from_the_user_in_that_run(tmp_path: Pa
     finally:
         await session.close()
 
-    # Neither does a task agent that another task agent started.
-    llm = ScriptedLLM([[call("create_goal", {"objective": "Child goal"}), finish("tool_calls")], [say("ok"), finish()]])
+    # Neither does a task agent that another task agent started: it has none of the goal tools.
+    llm = ScriptedLLM([[more("create_goal", {"objective": "Child goal"}), finish("tool_calls")], [say("ok"), finish()]])
     session, events = await open_session(make_spec(tmp_path, "s3", top_level=False), llm)
     try:
         session.prompt("Do this part.")
@@ -336,7 +336,7 @@ async def test_abort_disarms_the_goal_and_resume_rearms_it(tmp_path: Path) -> No
     def resume_goal() -> list:
         goal = holder["session"].goals.current
         return [
-            call("update_goal", {"goal_id": goal.id, "revision": goal.revision, "action": "resume"}),
+            more("update_goal", {"goal_id": goal.id, "revision": goal.revision, "action": "resume"}),
             finish("tool_calls"),
         ]
 

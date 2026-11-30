@@ -170,6 +170,19 @@ def build_console_router(
         if not expected or not secrets.compare_digest(given.encode(), expected.encode()):
             raise _refuse(403, "forbidden")
 
+    def parse_finite_float(raw: Any, field: str) -> float | None:
+        if raw is None:
+            return None
+        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
+            raise _refuse(400, "bad_number", field=field)
+        try:
+            num = float(raw)
+        except (TypeError, ValueError, OverflowError):
+            raise _refuse(400, "bad_number", field=field) from None
+        if not math.isfinite(num):
+            raise _refuse(400, "bad_number", field=field)
+        return num
+
     router = APIRouter(prefix="/console", dependencies=[Depends(authorized)])
     # The download that was started from here, and why the last one failed
     # when the installation itself does not say (dsh was in use).
@@ -1110,6 +1123,45 @@ def build_console_router(
             raise _refuse(409, "not_taken")
         return {"success": True}
 
+    @router.post("/commissions/{commission_id}/redirect")
+    async def redirect_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Soft-interrupt a working task agent and redirect it in the same hot session (LOOP-16)."""
+        body = payload or {}
+        text = text_of(body, "text", required=True)
+        if not text.strip():
+            raise _refuse(400, "bad_text", field="text")
+        spare = body.get("spare_background_jobs")
+        if spare is not None and not isinstance(spare, bool):
+            raise _refuse(400, "bad_option", field="spare_background_jobs")
+        host = await get_host()
+        if not await host.redirect(
+            commission_id, text, spare_background_jobs=True if spare is None else spare
+        ):
+            raise _refuse(409, "not_taken")
+        return {"success": True}
+
+    @router.post("/commissions/{commission_id}/ask_ephemeral")
+    async def ask_ephemeral_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
+        """Run a zero-tool, non-persisted one-shot side-question on an active session (LOOP-19/20)."""
+        body = payload or {}
+        question = text_of(body, "question", required=True)
+        if not question.strip():
+            raise _refuse(400, "bad_text", field="question")
+        parsed_timeout = parse_finite_float(body.get("timeout"), "timeout")
+        timeout = 30.0 if parsed_timeout is None else max(1.0, min(60.0, parsed_timeout))
+        host = await get_host()
+        try:
+            answer = await host.ask_ephemeral(commission_id, question, timeout=timeout)
+        except LookupError:
+            raise _refuse(409, "not_active") from None
+        except ValueError:
+            raise _refuse(400, "bad_text", field="question") from None
+        except RuntimeError as exc:
+            if type(exc).__name__ == "HostShuttingDown":
+                raise _refuse(503, "agent_unreachable") from None
+            raise _refuse(409, "unsupported", message=str(exc)) from None
+        return {"success": True, **answer}
+
     @router.post("/commissions/{commission_id}/answer")
     async def answer_commission(commission_id: str, payload: dict[str, Any]) -> dict[str, Any]:
         """Give the user's answer to a task agent that waits for one: ``choice`` for a question with options, else ``text``.
@@ -1617,6 +1669,15 @@ def build_console_router(
             raise _refuse(404, "no_familiar")
         return {"success": True, **usage}
 
+    @router.get("/sessions/{session_id}/context")
+    async def get_session_context(session_id: str) -> dict[str, Any]:
+        """Return a 6-part context token diagnostic breakdown for ``session_id`` (LOOP-26)."""
+        host = await get_host()
+        breakdown = await host.session_context(session_id)
+        if breakdown is None:
+            raise _refuse(404, "no_session")
+        return {"success": True, "context": breakdown}
+
     # -- the commissions ----------------------------------------------------
 
     @router.get("/commissions")
@@ -1791,19 +1852,6 @@ def build_console_router(
         return {"success": True}
 
     # -- built-in periodic cron jobs --------------------------------------
-
-    def parse_finite_float(raw: Any, field: str) -> float | None:
-        if raw is None:
-            return None
-        if isinstance(raw, bool) or not isinstance(raw, (int, float)):
-            raise _refuse(400, "bad_number", field=field)
-        try:
-            num = float(raw)
-        except (TypeError, ValueError, OverflowError):
-            raise _refuse(400, "bad_number", field=field) from None
-        if not math.isfinite(num):
-            raise _refuse(400, "bad_number", field=field)
-        return num
 
     @router.get("/cron/jobs")
     async def list_cron_jobs(lanlan_name: str | None = None, enabled_only: bool = False) -> dict[str, Any]:

@@ -21,7 +21,7 @@
                    "members": [card, ...]}],
      "loose": [card, ...]}           # sessions that belong to no project
 
-    card = {"id", "agent_id", "shelved", "name", "kind", "lanlan_name", "runtime", "workdir",
+    card = {"id", "agent_id", "shelved", "level", "name", "kind", "lanlan_name", "runtime", "workdir",
             "preset", "preset_was", "avatar", "label", "description",
             "title", "title_by", "duty", "duty_by", "summary", "summary_by",
             "doing", "state", "leader", "parent", "team", "model", "model_fallback", "model_set",
@@ -92,6 +92,7 @@ from collections.abc import Awaitable, Callable
 from pathlib import PurePath
 from typing import Any
 
+from nekopower.host.growth import standing
 from nekopower.host.ledger import PROJECT_KINDS, BoardRows, Commission, Ledger, Session, Tree
 from nekopower.host.paths import DEFAULT_PROJECT, SpacePaths
 from nekopower.host.space import PROJECT_ARCHIVED, Project, TaskAgentSpace
@@ -196,6 +197,16 @@ def _step(call: dict[str, Any]) -> str:
     """Return a tool call in a few words: the tool, and what it was called on when its arguments say."""
     name = str(call.get("tool_name") or "")
     args = _arguments(call)
+    if name == "more_tools":
+        # A tool reached through ``more_tools`` is shown as the tool it is, with what it
+        # was called on; a group that is read, as that.
+        reached = args.get("tool")
+        if isinstance(reached, str) and reached.strip():
+            name = reached.strip()
+            given = args.get("arguments")
+            args = given if isinstance(given, dict) else {}
+        elif isinstance(args.get("group"), str) and args["group"].strip():
+            return f"{name}: {args['group'].strip()}"
     for key in _OBJECT_KEYS:
         value = args.get(key)
         if isinstance(value, str) and value.strip():
@@ -257,13 +268,15 @@ def card_of(
     tree: Tree | None = None,
     team: str | None = None,
     shelved: str = "",
+    level: dict[str, int] | None = None,
 ) -> dict[str, Any]:
     """Return the card of one session.
 
     ``tree`` is the git worktree to show with it (``tree_of``); ``team``
     what its team is told by, for a leader that started one and for the
     task agents of it; ``shelved`` how its task agent stands as one that
-    takes work (``ledger.SHELVED``).
+    takes work (``ledger.SHELVED``); ``level`` how far its task agent has
+    come (``growth.standing``), None for a session that is no task agent's.
     """
     found = template.template if template is not None else None
     state = state_of(session, commission)
@@ -280,6 +293,7 @@ def card_of(
         # recalls it (``idle``, ``dismissed``; empty for one that takes work).
         "agent_id": session.agent_id,
         "shelved": shelved,
+        "level": level,
         "name": session.name,
         "kind": session.kind,
         "lanlan_name": session.lanlan_name,
@@ -571,6 +585,7 @@ class Board:
                 tree=tree_of(trees.get(session.id, []), commission),
                 team=teams.get(session.id) or (teams.get(session.parent_id or "") if session.kind == "child" else None),
                 shelved=shelved(session),
+                level=standing(rows.done[session.agent_id]) if session.agent_id in rows.done else None,
             )
 
         # Every lead with what is shown under it, in the order they were read.

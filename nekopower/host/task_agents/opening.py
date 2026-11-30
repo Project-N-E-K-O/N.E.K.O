@@ -27,7 +27,7 @@ from typing import Any
 
 from nekopower.host.ledger import Commission, Session
 from nekopower.host.paths import DEFAULT_PROJECT
-from .types import logger, _REPLY_LANGUAGES, _SessionAction
+from .types import logger, _REPLY_LANGUAGES, _SessionAction, _VOICE_ASR_TOLERANCE_NOTE
 
 
 class OpeningMixin:
@@ -148,9 +148,18 @@ class OpeningMixin:
         if commission.id not in self._excerpts:
             self._excerpts[commission.id] = self._said_before(commission, upto=commission.created_at)
 
+    def note_voice_dispatch(self, commission_id: str) -> None:
+        """Mark ``commission_id`` as originating from voice/ASR input."""
+        tracked = getattr(self, "_voice_dispatched", None)
+        if tracked is not None:
+            tracked.add(commission_id)
+
     def drop_excerpt(self, commission_id: str) -> None:
         """Drop what ``note_filed`` kept for a commission that no task agent takes."""
         self._excerpts.pop(commission_id, None)
+        tracked = getattr(self, "_voice_dispatched", None)
+        if tracked is not None:
+            tracked.discard(commission_id)
 
     def _keep_excerpt(self, commission: Commission, *, upto: float | None = None) -> None:
         """Keep what she and the user said just before a commission, until its session is opened.
@@ -398,6 +407,113 @@ class OpeningMixin:
         nonce = secrets.token_hex(8)
         return words.frame(words.AGENT_PAST_NOTICE.format(nonce=nonce), body, nonce)
 
+    async def _related_said(self, commission: Commission, session: Session) -> str:
+        """Return what a task agent is told of sessions that may bear on a commission taken as new work; "" for none.
+
+        The orchestrator holds a commission against what other task
+        agents did and keeps the best matches on record with where it
+        went (``orchestrated``). Where it went to a session of its own
+        or to a new member all the same (the small model took it for
+        new work, a new one was asked for, or the one it matched takes
+        no more work), the task agent that gets it knows nothing of
+        those sessions, and whether it goes looking for earlier work
+        is left to its model. So the host says which they are: the
+        best few that share enough words with it
+        (``ORCHESTRATOR_MIN_HITS``), a project by the member last in
+        use. A line each, between two marker lines: names and titles
+        are what models and the user wrote. What cannot be read is left
+        out: the commission starts without it.
+        """
+        import secrets
+
+        from config import nekopower_settings as settings
+        from config.prompts import prompts_nekopower_sessions as words
+        from nekopower.host import orchestrator as orch
+        from utils.tokenize import truncate_to_tokens
+
+        if commission.parent_id is not None or commission.source in ("ask", "session"):
+            return ""
+        try:
+            decided = None
+            for event in await self._ledger.events(commission.id):
+                if event.type == "orchestrated":
+                    decided = dict(event.payload)
+            if decided is None:
+                return ""
+            placed = decided.get("placed") if isinstance(decided.get("placed"), dict) else {}
+            if (placed.get("action") or decided.get("action")) not in (orch.SUMMON_STRAY, orch.SUMMON_IN_PROJECT):
+                # It goes on in a session that did the work, or to a leader that knows the project.
+                return ""
+
+            def one_line(text: Any) -> str:
+                return truncate_to_tokens(" ".join(str(text or "").split()), settings.AGENT_PAST_TITLE_MAX_TOKENS)
+
+            lines: list[str] = []
+            seen = {session.id}
+            for item in decided.get("candidates") or []:
+                if len(lines) >= settings.RELATED_SESSIONS_SHOWN:
+                    break
+                if not isinstance(item, (list, tuple)) or len(item) < 3 or int(item[2]) < settings.ORCHESTRATOR_MIN_HITS:
+                    continue
+                key = str(item[0])
+                found = None
+                if key.startswith(orch.AGENT_KEY):
+                    found = await self._ledger.get_session(key[len(orch.AGENT_KEY) :])
+                elif key.startswith(orch.PROJECT_KEY):
+                    name = key[len(orch.PROJECT_KEY) :]
+                    members = await self._ledger.members(commission.lanlan_name, name)
+                    found = next((member for member in members if member.id not in seen), None)
+                    if found is None:
+                        found = await self._ledger.lead_session(commission.lanlan_name, name)
+                if found is None or found.id in seen:
+                    continue
+                seen.add(found.id)
+                last = await self._ledger.past_of(found.id, limit=1, skip=commission.id)
+                if last:
+                    lines.append(
+                        words.RELATED_SESSION_LINE.format(name=one_line(found.name), id=found.id, title=one_line(last[0].title))
+                    )
+                else:
+                    lines.append(words.RELATED_SESSION_LINE_BARE.format(name=one_line(found.name), id=found.id))
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - it starts without it
+            logger.warning("reading which sessions may bear on commission %s failed", commission.id, exc_info=True)
+            return ""
+        if not lines:
+            return ""
+        nonce = secrets.token_hex(8)
+        body = truncate_to_tokens("\n".join(lines), settings.RELATED_SESSIONS_MAX_TOKENS)
+        return words.frame(words.RELATED_SESSIONS_NOTICE.format(nonce=nonce), body, nonce)
+
+    @staticmethod
+    def _changes_nothing_said(commission: Commission, session: Session, template: Any) -> str:
+        """Return what a member of a project that changes no files is told with a commission of its own; "" for any other.
+
+        A planner or a scout that is a member gets commissions as any
+        member does, and one of them may need something changed. It can
+        hand such a commission to a member that changes files (``hand``
+        of ``more_tools``), and left to itself it reports its plan as
+        the work done. So it is told, with the commission: not a task
+        agent another one started (it hands its result back), not a
+        leader (its role says how it hands work out), and not a session
+        of no project, which has nobody to hand to.
+        """
+        from config.prompts import prompts_nekopower_brain as texts
+        from nekopower.host.templates import model_name
+
+        if (
+            commission.parent_id is not None
+            or commission.source == "ask"
+            or session.kind != "line"
+            or not session.project
+            or session.project == DEFAULT_PROJECT
+            or template is None
+            or template.changes_files
+        ):
+            return ""
+        return texts.MEMBER_CHANGES_NOTHING.format(preset=model_name(template.name))
+
     async def _opening(
         self,
         commission: Commission,
@@ -410,6 +526,8 @@ class OpeningMixin:
         copies: str = "",
         space_updates: str = "",
         space_prefetch: str = "",
+        related: str = "",
+        role_note: str = "",
     ) -> str:
         """Return the message that opens a commission in its session.
 
@@ -434,7 +552,10 @@ class OpeningMixin:
         keeps for agents (``_repository_documents``), empty for none: said
         with every commission, since what was said in the session before
         is summed up in time and the message that opens the commission
-        under way is what is kept.
+        under way is what is kept. ``related`` names the sessions that
+        may bear on a commission taken as new work (``_related_said``),
+        and ``role_note`` is what a member that changes no files is told
+        with it (``_changes_nothing_said``); both empty for most.
 
         What a task agent hands to one it starts is not cut: it is all that
         one is told of its part, and the task agent that wrote it is told
@@ -508,6 +629,10 @@ class OpeningMixin:
             opening += "\n\n" + excerpt
         if past:
             opening += "\n\n" + past
+        if related:
+            opening += "\n\n" + related
+        if role_note:
+            opening += "\n\n" + role_note
         if space_updates:
             opening += "\n\n" + space_updates
         if space_prefetch:
@@ -517,6 +642,8 @@ class OpeningMixin:
             opening += "\n\n" + picked
         if documents:
             opening += "\n\n" + documents
+        if commission.id in (getattr(self, "_voice_dispatched", None) or ()):
+            opening += "\n\n" + _VOICE_ASR_TOLERANCE_NOTE
         language = _REPLY_LANGUAGES.get(commission.lang or "", None)
         if language:
             # Said here, with every commission, and nowhere else: a session's

@@ -69,6 +69,7 @@ from nekopower.host.task_agents import (
     UsageMeter,
     default_runtime_factory,
 )
+from nekopower.host import growth
 from nekopower.host.gateway import CapabilityGateway
 from nekopower.host.leases import ActivityListener, BuiltinLeases
 from nekopower.host.ledger import (
@@ -530,6 +531,37 @@ class NekoPowerHost:
     async def tell(self, commission_id: str, text: str) -> bool:
         self._first_use()
         return await self.brain.tell(commission_id, text)
+
+    async def redirect(
+        self,
+        commission_id: str,
+        text: str,
+        *,
+        spare_background_jobs: bool = True,
+    ) -> bool:
+        """Soft-interrupt a working task agent and redirect it in the same hot session."""
+        self._first_use()
+        return await self.task_agents.redirect(
+            commission_id, text, spare_background_jobs=spare_background_jobs
+        )
+
+    async def ask_ephemeral(
+        self,
+        commission_id: str,
+        question: str,
+        *,
+        timeout: float = 30.0,
+    ) -> dict[str, Any]:
+        """Run a zero-tool, non-persisted one-shot side-question on a live task agent."""
+        if self._shut_down:
+            raise HostShuttingDown("the host is shutting down")
+        self._first_use()
+        return await self.task_agents.ask_ephemeral(commission_id, question, timeout=timeout)
+
+    async def session_context(self, session_id: str) -> dict[str, Any] | None:
+        """Return a 6-part token diagnostic breakdown for ``session_id``."""
+        self._first_use()
+        return await self.task_agents.context_breakdown(session_id)
 
     async def answer(
         self,
@@ -1991,10 +2023,15 @@ class NekoPowerHost:
                     "shelved": row.shelved,
                     "since": row.since,
                     "done": row.done,
+                    "level": growth.standing(row.counted),
                     "last_active_at": session.last_active_at,
                 }
             )
         return {"familiars": familiars, "total": total}
+
+    async def familiar_of(self, commission_id: str) -> dict[str, Any] | None:
+        """Return who works on a commission and what level it has (``Ledger.familiar_of``); None where no task agent does."""
+        return await self.ledger.familiar_of(commission_id)
 
     async def resume(
         self, session_id: str, *, limit: int | None = None, before: int | None = None
@@ -2135,6 +2172,7 @@ class NekoPowerHost:
             "next": found["next"],
             "more": found["more"],
             "events": found["events"],
+            "growth": found["growth"],
         }
 
     async def worktrees(self, project: str | None = None, lanlan_name: str | None = None) -> list[dict[str, Any]]:
@@ -2649,6 +2687,22 @@ class NekoPowerHost:
     def closed(self) -> bool:
         """True once ``shutdown`` has finished every step."""
         return self._shutdown_task is not None and self._shutdown_task.done()
+
+    async def notify_system_resume(self, *, buffer_seconds: float | None = None) -> dict[str, Any]:
+        """Handle an OS wake/resume notification: arm settle buffers and refresh the external HTTP pool."""
+        from utils.http.external_client import areset_external_http_client
+
+        wakes_buf = self.wakes.notify_system_resume(buffer_seconds=buffer_seconds)
+        cron_buf = self.cron.notify_system_resume(buffer_seconds=buffer_seconds)
+        try:
+            await areset_external_http_client()
+        except Exception:  # noqa: BLE001 - best-effort pool reset
+            logger.debug("resetting external HTTP pool on system resume failed", exc_info=True)
+        return {
+            "ok": True,
+            "wakes_buffer_seconds": wakes_buf,
+            "cron_buffer_seconds": cron_buf,
+        }
 
     async def shutdown(self) -> None:
         """Stop task agents, the gateway and background work, and close the ledger.

@@ -48,6 +48,7 @@ jobs:
   version:
     if: github.repository == 'Project-N-E-K-O/N.E.K.O'
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.calc.outputs.VERSION }}
     steps:

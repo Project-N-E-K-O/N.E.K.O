@@ -7,7 +7,7 @@
     <ul v-if="shelved.length" class="rows">
       <li v-for="item in shelved" :key="item.session_id" :data-shelved="item.session_id" :class="{ chosen: item.session_id === selectedId }">
         <button type="button" class="who" data-testid="library-open" @click="emit('select', item.session_id)">
-          <strong>{{ item.name }}</strong>
+          <strong>{{ item.name }} <LevelBadge v-if="item.level" :level="item.level" /></strong>
           <span class="muted">{{ kindOf(item) }}<template v-if="item.duty"> · {{ item.duty }}</template></span>
         </button>
         <span class="tag" :class="item.shelved" data-testid="library-why">{{ t(`power.space.library.why.${item.shelved === 'dismissed' ? 'dismissed' : 'idle'}`) }}</span>
@@ -48,6 +48,7 @@ import { computed, ref, watch } from 'vue'
 import { useI18n } from 'vue-i18n'
 import { consoleErrorCode, getLibrary, listProjects, recallFamiliar } from '@/api/console'
 import type { ShelvedFamiliar } from '@/api/console'
+import LevelBadge from '../LevelBadge.vue'
 import { describeConsoleError } from '../powerFormat'
 
 /**

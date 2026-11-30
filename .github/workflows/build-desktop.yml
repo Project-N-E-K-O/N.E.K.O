@@ -93,6 +93,7 @@ jobs:
   version:
     if: github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build
     runs-on: ubuntu-latest
+    timeout-minutes: 10
     outputs:
       version: ${{ steps.calc.outputs.VERSION }}
     steps:
@@ -1377,6 +1378,9 @@ jobs:
     if: (github.repository == 'Project-N-E-K-O/N.E.K.O' || inputs.allow_fork_build) && github.event_name != 'push' && always() && !cancelled() && needs.build-python.result == 'success' && needs.build-electron.result != 'failure'
     needs: [version, build-python, build-electron]
     runs-on: ubuntu-latest
+    # Downloading and repacking every platform's artifacts takes 26-39 min on
+    # the nightly runs; keep about 3x headroom.
+    timeout-minutes: 120
     permissions:
       contents: write
     steps:

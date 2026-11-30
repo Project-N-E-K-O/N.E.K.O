@@ -22,6 +22,7 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import threading
 from collections.abc import Awaitable, Callable, Iterable
 from dataclasses import dataclass, field
@@ -39,6 +40,10 @@ if TYPE_CHECKING:
 logger = logging.getLogger("nekopower.host.task_agents")
 
 LEAD_NAME = "lead"
+_VOICE_ASR_TOLERANCE_NOTE = (
+    "[Voice-transcribed request: minor homophones or missing punctuation may come from "
+    "speech recognition; infer intended local paths or commands carefully.]"
+)
 WEB_SEARCH_PLUGIN_ID = "web_search"
 WEB_SEARCH_ENTRY_ID = "search"
 _WEB_SEARCH_PARALLEL = 3
@@ -83,11 +88,16 @@ _ASK_NOT_ASKED_REASON = "not asked after all"
 # Not those that ended otherwise: their sessions are theirs to keep.
 _STOPPABLE_CHILD_STATUSES = ACTIVE_STATUSES | {"cancelled"}
 # Tools a task agent that another task agent started is not offered: it
-# starts none itself, writes to its own team only (and asks other sessions
-# nothing), and hands its result back when its part is done instead of
-# waiting to be woken. The same holds for a copy of a session that answers a
-# question (``_cb_session_ask``), which is started under the one that asked.
-_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "more_tools")
+# starts none itself, writes to no other session (and asks none anything),
+# hands its result back when its part is done instead of waiting to be
+# woken, and proposes no change to who works on a project (``staff``, a
+# group of ``more_tools``). The same holds for a copy of a session that
+# answers a question (``_cb_session_ask``), which is started under the one
+# that asked. What it keeps of ``more_tools`` is what finds and reads other
+# sessions. (Without ``subagent`` it has none of what looks after task
+# agents, and it says nothing to the one that started it before it hands
+# back: one result, at the end.)
+_CHILD_DISABLED_TOOLS = ("subagent", "message_session", "schedule_wake", "ask_session", "staff")
 # How many copies of copies are followed back to the session they began with,
 # to open a copy by that one's preset.
 _COPY_CHAIN_MAX = 8
@@ -127,7 +137,7 @@ _STILL_WORKING = frozenset({"queued", "working", "waiting_user"})
 # The tools a session changes files with: one opened without all of them changes none
 # (``Template.changes_files`` says the same of a preset). What goes through the gateway
 # (``capability_call``) is not among them: see ``_note_writer``.
-_CHANGING_TOOLS = frozenset({"write", "edit", "bash", "pwsh"})
+_CHANGING_TOOLS = frozenset({"write", "edit", "bash", "pwsh", "monitor"})
 _REPORT_TO_STATUS = {"ready": "done", "blocked": "blocked", "failed": "failed"}
 # The pool the screenshots of every built-in tool are counted in (``TaskAgentSpec.image_pools``).
 SCREENSHOT_POOL = "builtin_screenshots"
@@ -313,6 +323,7 @@ class _Session:
     # Output permissions of commands still represented in this session’s job registry.
     job_sources: dict[str, tuple[Callable[[], bool], Callable[[], Awaitable[bool]]]] = field(default_factory=dict)
     # Text increments and tool output waiting to be written as one event row.
+    taken: int = 0
     text: list[str] = field(default_factory=list)
     text_size: int = 0
     updates: dict[str, list[str]] = field(default_factory=dict)
@@ -362,9 +373,6 @@ class _Session:
     # Model requests already counted against the quota before they were
     # sent; that many usage reports are not counted again.
     prepaid_requests: int = 0
-    # Last message text + timestamp sent by a child task agent directly to lead
-    # via ``send_message``, used to avoid duplicating the full body on completion.
-    last_message_to_lead: tuple[str, float] | None = None
     # Set when the session is closed before its work was given: what was
     # passed on for that work is kept when the session is released.
     keep_notes: bool = False
@@ -378,6 +386,7 @@ class _Session:
     # taken fewer is followed by a run that takes the rest; until that one
     # ends, the earlier one's end is held here and decides nothing.
     sent: int = 0
+    wind_up_notice_num: int | None = None
     held_end: dict[str, Any] | None = None
     # Every text is sent under a number of its own that is never given
     # again (``serial`` counts them), which the runtime says with a
@@ -488,6 +497,15 @@ class _Session:
     # briefly stagger sibling members of the same preset so they hit a warm
     # prompt cache instead of cold-writing N identical prefixes in parallel.
     first_output: asyncio.Event = field(default_factory=asyncio.Event)
+    # Set when an idle waiting_user runtime is unloaded to free its slot; the
+    # ledger stays in waiting_user and cold-resumes when the user answers.
+    unloaded_for_wait: bool = False
+    # Question id captured while an idle waiting_user unload is in flight, plus
+    # any answer received during the handoff before ``closed`` releases the slot.
+    unloaded_question_id: str = ""
+    unloaded_answer: tuple[str, str | None, dict[str, list[str]] | None, bool] | None = None
+    # Number of waking background jobs/monitors last reported by the runtime.
+    waking_jobs: int = 0
 
 
 # How many ends of runs a session keeps at the most (``_Session.ends``):
@@ -637,6 +655,13 @@ def _withdraw(session: _Session, serial: Any) -> list[int]:
     for key, value in session.numbered.items():
         if value > number:
             session.numbered[key] = value - 1
+    if session.wind_up_notice_num is not None:
+        if session.wind_up_notice_num == number:
+            # Sentinel: the steered wind-up notice itself was refused/withdrawn
+            # and must be re-delivered before consuming wind-up budget.
+            session.wind_up_notice_num = -1
+        elif session.wind_up_notice_num > number:
+            session.wind_up_notice_num -= 1
     session.sent -= 1
     return wakes
 
@@ -659,7 +684,7 @@ def _refusal(session: _Session, event: dict[str, Any]) -> list[int]:
     heard of, and is not the one that was refused. A refusal of anything
     but a text, or with none sent, takes nothing out.
     """
-    if event.get("command") in ("prompt", "steer", "follow_up") and session.sent > 0:
+    if event.get("command") in ("prompt", "steer", "follow_up", "redirect") and session.sent > 0:
         return _withdraw(session, event.get("serial"))
     return []
 
@@ -704,6 +729,15 @@ class _Found(str):
     of the user's and is not read for what the user wants of the devices.
     It is no answer from another session (``_Unsaid``): it goes the way any
     text of the commission goes.
+    """
+
+
+class _NonHumanNote(str):
+    """A text sent to a session that did not come from a human user (child result, peer message, or system notice).
+
+    Preserves ``human=False`` provenance across queues, ``_resume``,
+    ``_said_while_handed``, and carried-over starts so automated inputs are
+    never misattributed as human speech after cold restarts.
     """
 
 
@@ -989,6 +1023,25 @@ def answer_words(answer: dict[str, Any]) -> str:
     return "; ".join([*labels, *([said] if said else [])])
 
 
+def _label_in_reply(label: str, lowered_reply: str) -> bool:
+    """Match an option ``label`` against ``lowered_reply`` with ASCII word boundaries.
+
+    Prevents short ASCII tokens such as ``"no"`` or ``"1"`` from false-matching
+    inside longer words or numbers (e.g. ``"node"`` or ``"10"``), while keeping
+    natural substring matching for CJK labels that do not use whitespace boundaries.
+    """
+    needle = label.strip().lower()
+    if not needle:
+        return False
+    left_ascii = needle[0].isascii() and (needle[0].isalnum() or needle[0] == "_")
+    right_ascii = needle[-1].isascii() and (needle[-1].isalnum() or needle[-1] == "_")
+    if not left_ascii and not right_ascii:
+        return needle in lowered_reply
+    prefix = r"(?<![a-z0-9_])" if left_ascii else ""
+    suffix = r"(?![a-z0-9_])" if right_ascii else ""
+    return re.search(f"{prefix}{re.escape(needle)}{suffix}", lowered_reply) is not None
+
+
 def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict[str, Any]:
     """Turn the user's reply into the answer shape ``ask_user_question`` expects.
 
@@ -1026,7 +1079,7 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
             wanted = {str(each).strip() for each in mine} if isinstance(mine, list) else set()
             chosen = [label for label in labels if label.strip() in wanted]
         else:
-            chosen = [label for label in labels if label.lower() in lowered]
+            chosen = [label for label in labels if _label_in_reply(label, lowered)]
         if not question.get("multi_select"):
             chosen = chosen[:1]
         answers.append({"id": str(question.get("id", index)), "selected": chosen, "custom": text})
