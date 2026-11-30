@@ -449,7 +449,7 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         window._isVRMLoading = true;
         let startupName = window.lanlan_config?.lanlan_name || '';
         const initialAttempt = window.appState?._switchAttemptCounter || 0;
-        let startupManager, loadToken, selectedRenderer, mountedPathRefresh;
+        let startupManager, loadToken, selectedRenderer, mountedPathRefresh, retiredPinnedLoad;
         let loadStarted = false;
         let hasVrmBootTarget = false;
         const rendererType = () => {
@@ -461,6 +461,10 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
             if ((startupName && startupName !== window.lanlan_config?.lanlan_name)
                 || (startupManager && window.vrmManager !== startupManager)
                 || (selectedRenderer !== undefined && selectedRenderer !== rendererType())) return false;
+            if (retiredPinnedLoad && !loadStarted) {
+                return window.appCharacter?.committedPageModelAttempt?.() === null
+                    && window.appCharacter?.isRetiredColdVrmLoad?.(retiredPinnedLoad.manager, retiredPinnedLoad.token);
+            }
             if (mountedPathRefresh) {
                 // A failed switch advances the receipt watermark, not the committed owner.
                 const { attempt, manager, model, token } = mountedPathRefresh;
@@ -514,8 +518,9 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
         const mounted = mountedManager?.currentModel;
         const revision = window.lanlan_config?.switch_revision;
         const url = configuredVRMAssetPath();
-        const pinnedSnapshotRefresh = revision === 0
-            && window.isAcceptedPinnedPageVrmSnapshot?.(resolvedStartupName, window.vrmModel)
+        const acceptedPinnedSnapshot = revision === 0
+            && window.isAcceptedPinnedPageModelSnapshot?.('vrm', resolvedStartupName, window.vrmModel);
+        const pinnedSnapshotRefresh = acceptedPinnedSnapshot
             && window.appCharacter?.hasCommittedPageModel?.(resolvedStartupName, revision,
                 { pinnedPreview: true, allowPositivePreviewOwner: true });
         if (hasVrmBootTarget && mounted?.url && url
@@ -531,10 +536,15 @@ async function initVRMModelWithPathRetries(pathRetries, previousOwner = null) {
             }
         }
         if (!startupName && resolvedStartupName && hasVrmBootTarget) {
-            // A timed-out switch can still own a pending promise, not the mounted model.
-            const canBindStartup = mounted?.vrm
+            // Bind a cold pinned preview only to a proven retired load, not any busy manager.
+            const token = mountedManager?._activeLoadToken;
+            if (acceptedPinnedSnapshot && window.appCharacter?.committedPageModelAttempt?.() === null
+                && window.appCharacter?.isRetiredColdVrmLoad?.(mountedManager, token)) {
+                retiredPinnedLoad = { manager: mountedManager, token };
+            }
+            const canBindStartup = retiredPinnedLoad || (mounted?.vrm
                 ? window.appCharacter?.needsRolledBackPageModelRecovery?.(resolvedStartupName)
-                : !mountedManager?._isLoadingModel;
+                : !mountedManager?._isLoadingModel);
             if (canBindStartup) startupName = resolvedStartupName;
         }
         if (window.__nekoPageModelConfigPending || !await ownsStartupAfterSwitchSettlement()) return;

@@ -40,10 +40,11 @@ function pageNeedsModelSnapshotSettlement() {
 window.lanlan_config = lanlan_config;
 let cubism4Model = "";
 let vrmModel = "";
-let pinnedPageVrmSnapshot = null;
+let pinnedPageModelSnapshot = null;
 
-window.isAcceptedPinnedPageVrmSnapshot = (name, path) => name === explicitPageCharacterName()
-    && pinnedPageVrmSnapshot?.name === name && pinnedPageVrmSnapshot.path === path;
+window.isAcceptedPinnedPageModelSnapshot = (renderer, name, path) => name === explicitPageCharacterName()
+    && pinnedPageModelSnapshot?.renderer === renderer
+    && pinnedPageModelSnapshot.name === name && pinnedPageModelSnapshot.path === path;
 
 // VRM 路径配置缓存（从后端获取）
 let VRM_PATHS_CACHE = {
@@ -439,7 +440,7 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
             lanlan_config.switch_revision = switchRevision;
             rememberPageSwitchRevision(switchRevision);
             const modelPath = data.model_path || "";
-            pinnedPageVrmSnapshot = null;
+            pinnedPageModelSnapshot = null;
             // 使用API返回的model_type，并转换为小写以防后端/旧数据大小写不一致
             const modelType = (data.model_type || 'live2d').toLowerCase();
             // 将 model_type 写回 lanlan_config，减少各处"猜模式"的分支
@@ -520,9 +521,10 @@ async function loadPageConfig({ bounded = false, modelBoot = null, coldStart = f
                         vrmModel = modelPath;
                         window.vrmModel = vrmModel;
                         window.mmdModel = '';
-                        if (explicitPreview && data.lanlan_name === name) {
-                            pinnedPageVrmSnapshot = { name, path: modelPath };
-                        }
+                    }
+                    if (explicitPreview && data.lanlan_name === name) {
+                        const renderer = live3dSubType === 'mmd' ? 'mmd' : 'vrm';
+                        pinnedPageModelSnapshot = { renderer, name, path: modelPath };
                     }
                     cubism4Model = "";
                     window.cubism4Model = "";

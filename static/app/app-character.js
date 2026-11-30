@@ -300,6 +300,7 @@
     // original mounted object: a timed-out attempt may have already mounted a different mesh.
     let rolledBackRenderer = null;
     const abandonedColdRenderers = new WeakSet();
+    const retiredColdVrmLoads = new WeakMap();
     let rolledBackPngtuberName = null;
     let committedRenderer = null;
     function getMountedRenderer(type) {
@@ -579,6 +580,7 @@
         const renderer = configuredRenderer(currentConfig);
         const localModelPage = ownsLocalRenderer();
         let coldTarget = null;
+        let coldVrmLoad = null;
         let pngtuberHiddenByAttempt = false;
         let previousRenderer = rolledBackRenderer?.name === currentConfig?.lanlan_name ? rolledBackRenderer : null;
         // The backend's old and new names can match even if our last attempt rolled back.
@@ -600,6 +602,11 @@
         };
         const restorePreviousLanlanConfig = () => {
             rolledBackRenderer = previousRenderer;
+            // A cold switch may time out before VRM has a mounted object to mark.
+            if (coldVrmLoad && window.vrmManager === coldVrmLoad.manager
+                && coldVrmLoad.manager._isLoadingModel && coldVrmLoad.manager._activeLoadToken === coldVrmLoad.token) {
+                retiredColdVrmLoads.set(coldVrmLoad.manager, coldVrmLoad.token);
+            }
             if (coldTarget) {
                 const occupant = getMountedRenderer(coldTarget.type);
                 if (!occupant || coldTarget.before.has(occupant)) rolledBackRenderer = null;
@@ -1554,7 +1561,11 @@
                 }
                 // 加载 VRM 模型（vrm-core.js 内部已实现备用路径机制，会自动尝试 /user_vrm/ 和 /static/vrm/）
                 console.log('[猫娘切换] 开始加载VRM模型:', modelUrl);
-                await window.vrmManager.loadModel(modelUrl);
+                const manager = window.vrmManager;
+                const cold = coldTarget?.type === 'vrm' && !manager.currentModel?.vrm;
+                const loading = manager.loadModel(modelUrl);
+                if (cold) coldVrmLoad = { manager, token: manager._activeLoadToken };
+                await loading;
                 throwIfStale();
                 console.log('[猫娘切换] VRM模型加载完成');
                 resetAvatarLockForCharacterSwitch('vrm');
@@ -2512,6 +2523,8 @@
     mod.confirmRestoredRenderer = confirmRestoredRenderer;
     mod.needsRolledBackPageModelRecovery = name => !!name && name === window.lanlan_config?.lanlan_name
         && ownsLocalRenderer() && rolledBackRendererNeedsRecovery(name) === true;
+    mod.isRetiredColdVrmLoad = (manager, token) => token != null && window.vrmManager === manager
+        && manager?._activeLoadToken === token && retiredColdVrmLoads.get(manager) === token;
     mod.hasCommittedPageModel = hasCommittedPageModel;
     mod.committedPageModelAttempt = () => committedRenderer?.attemptId ?? null;
     mod.hasOtherCommittedPageModel = hasOtherCommittedPageModel;

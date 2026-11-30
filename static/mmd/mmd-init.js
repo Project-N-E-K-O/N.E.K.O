@@ -526,9 +526,14 @@ async function autoInitMMDOnMainPage() {
     if (mounted?.mesh && mounted.url === resolvedMmdPath(startupMmdPath) && !rendererNeedsRecovery()) return;
     const revision = window.lanlan_config?.switch_revision;
     const bootOwnerAttempt = window.appCharacter?.committedPageModelAttempt?.();
+    const pinnedSnapshotRefresh = revision === 0
+        && window.isAcceptedPinnedPageModelSnapshot?.('mmd', catgirlName, window.mmdModel)
+        && window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision,
+            { pinnedPreview: true, allowPositivePreviewOwner: true });
     const refreshAttempt = mounted?.mesh && mounted.url !== resolvedMmdPath(startupMmdPath)
         && (window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision)
-            || window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision, { olderThan: true }))
+            || window.appCharacter?.hasCommittedPageModel?.(catgirlName, revision, { olderThan: true })
+            || pinnedSnapshotRefresh)
         ? bootOwnerAttempt : null;
     const mountedToken = mountedManager?._activeLoadToken;
     // A failed switch can leave the same accepted refresh and the same old mesh alive.

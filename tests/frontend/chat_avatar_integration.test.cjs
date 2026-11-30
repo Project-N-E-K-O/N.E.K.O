@@ -4655,13 +4655,14 @@ for (const scenario of ['changed asset', 'same asset', 'newer committed role', '
     });
 }
 
-for (const [kind, mountedRevision] of [['vrm', 83], ['mmd', 83], ['mmd', 82]]) {
-    const testName = mountedRevision === 83 ? 'accepted ' + kind + ' path refresh'
-        : 'accepted older-revision ' + kind + ' refresh';
+for (const [kind, mountedRevision, named] of [['vrm', 83], ['mmd', 83], ['mmd', 82], ['mmd', 83, '/A'], ['mmd', 83, '/?lanlan_name=A']]) {
+    const testName = named ? 'accepted pinned MMD revision-zero path refresh (' + named + ')'
+        : mountedRevision === 83 ? 'accepted ' + kind + ' path refresh' : 'accepted older-revision ' + kind + ' refresh';
     for (const newerCommits of [false, true]) {
         test(testName + ' follows committed ownership after a late switch (newer=' + newerCommits + ')',
             {timeout: 7000}, async () => {
-            const h = setupReviewWindow('/'), w = h.window;
+            const [pathname, query] = (named || '/').split('?');
+            const h = setupReviewWindow(pathname, query ? '?' + query : ''), w = h.window;
             const pageEntered = deferred(), pageRelease = deferred(), initEntered = deferred(), initRelease = deferred();
             const ext = kind === 'vrm' ? '.vrm' : '.pmx';
             const old = '/static/' + kind + '/fixture-A-old' + ext;
@@ -4676,7 +4677,8 @@ for (const [kind, mountedRevision] of [['vrm', 83], ['mmd', 83], ['mmd', 82]]) {
                 if (String(url).startsWith('/api/config/page_config')) {
                     pageEntered.resolve();
                     await pageRelease.promise;
-                    return {ok: true, json: async () => model('A', desired, 83)};
+                    assert.equal(new URL(String(url), w.location.href).searchParams.get('lanlan_name'), named ? 'A' : null);
+                    return {ok: true, json: async () => model('A', desired, named ? 0 : 83)};
                 }
                 if (url === '/api/characters') {
                     if (switchStarted && !newerCommits) {
@@ -4693,7 +4695,7 @@ for (const [kind, mountedRevision] of [['vrm', 83], ['mmd', 83], ['mmd', 82]]) {
                 }
                 return {ok: true, json: async () => ({success: false})};
             });
-            w.location = {pathname: '/', search: '', href: 'https://example.test/'};
+            w.location = {pathname, search: query ? '?' + query : '', href: 'https://example.test' + (named || '/')};
             w.__NEKO_MULTI_WINDOW__ = false;
             Object.assign(w.lanlan_config, {lanlan_name: '', model_type: '', live3d_sub_type: ''});
             await pageEntered.promise;
@@ -4716,6 +4718,7 @@ for (const [kind, mountedRevision] of [['vrm', 83], ['mmd', 83], ['mmd', 82]]) {
             assert.equal(await files.ready, true);
             await initEntered.promise;
             assert.equal(w[kind + 'Model'], desired, 'the HTTP snapshot path was actually accepted');
+            assert.equal(w.lanlan_config.switch_revision, named ? 0 : 83);
             assert.deepEqual(files.loads, [old], 'the new path is waiting before loading');
             switchStarted = true;
             const switchResult = await w.handleCatgirlSwitch('B', 'A', {switchRevision: 84});
@@ -5917,11 +5920,11 @@ for (const terminal of ['rollback', 'commit', 'ordinary failure', 'bfcache', 'pa
     });
 }
 
-for (const sharedAsset of [false, true]) {
-    test('pinned cold VRM recovers from a model left mounted by watchdog (shared=' + sharedAsset + ')',
+for (const [beforeMount, sharedAsset] of [[false, false], [false, true], [true, false], [true, true]]) {
+    test('pinned cold VRM recovers after watchdog (beforeMount=' + beforeMount + ', shared=' + sharedAsset + ')',
         {timeout: 5000}, async () => {
             const h = setupReviewWindow('/A'), w = h.window;
-            const requested = deferred(), response = deferred(), mountedB = deferred(), holdB = deferred();
+            const requested = deferred(), response = deferred(), blockedB = deferred(), holdB = deferred();
             const a = '/static/vrm/A.vrm', b = sharedAsset ? a : '/static/vrm/B.vrm';
             w.__NEKO_MULTI_WINDOW__ = false;
             h.context.fetch = async url => {
@@ -5940,26 +5943,34 @@ for (const sharedAsset of [false, true]) {
             const loads = reviewFbAttachVrm(h);
             const manager = w.vrmManager;
             const load = manager._loadModelInternal.bind(manager);
+            let first = true;
+            const requestedPaths = [];
             manager._loadModelInternal = async (...args) => {
-                const model = await load(...args);
-                if (loads.length === 1) {
-                    mountedB.resolve(model);
+                requestedPaths.push(args[0]);
+                if (!first) return load(...args);
+                first = false;
+                if (beforeMount) {
+                    blockedB.resolve(null);
                     await holdB.promise;
+                    return load(...args);
                 }
+                const model = await load(...args);
+                blockedB.resolve(model);
+                await holdB.promise;
                 return model;
             };
             const ready = w.startPageConfigLoad(), boot = w.initVRMModel();
             await requested.promise;
             const switching = w.handleCatgirlSwitch('B', '', {switchRevision:83});
             try {
-                const discarded = await mountedB.promise;
+                const discarded = await blockedB.promise;
                 const retiredToken = manager._activeLoadToken;
-                assert.equal(manager.currentModel, discarded, 'real switch installed a model, not just a config');
+                assert.equal(manager.currentModel, discarded, beforeMount ? 'B has not mounted anything yet' : 'B mounted before its manager promise finished');
                 assert.equal(w.appState.isSwitchingCatgirl, true);
                 await advanceModelBootTimer(h, 45000);
                 assert.equal(w.appState.isSwitchingCatgirl, false);
                 assert.equal(w.lanlan_config.lanlan_name, '');
-                assert.equal(manager.currentModel, discarded, 'timeout leaves an uncommitted mesh, not a healthy owner');
+                assert.equal(manager.currentModel, discarded, 'timeout must not suddenly complete the pending renderer');
                 assert.equal(manager._isLoadingModel, true, 'the retired manager call is still pending when the page config arrives');
                 response.resolve();
                 assert.equal(await ready, true);
@@ -5970,7 +5981,8 @@ for (const sharedAsset of [false, true]) {
                 assert.notEqual(manager.currentModel, discarded, 'same URL still needs the correct owner');
                 assert.ok(manager._activeLoadToken > retiredToken, 'A fences the retired manager invocation');
                 assert.equal(manager._isLoadingModel, true, 'A can render while B still has a pending promise');
-                assert.deepEqual(loads, [b, a]);
+                assert.deepEqual(requestedPaths, [b, a]);
+                assert.deepEqual(loads, beforeMount ? [a] : [b, a]);
             } finally {
                 response.resolve();
                 holdB.resolve();
@@ -5978,6 +5990,7 @@ for (const sharedAsset of [false, true]) {
             }
             assert.equal(manager.currentModel?.url, a, 'a late retired B cannot retake the preview');
             assert.equal(manager._isLoadingModel, false, 'both manager calls drain after B returns');
+            assert.deepEqual(loads, beforeMount ? [a] : [b, a], 'a retired pre-mount B may not enter the scene');
         });
 }
 
