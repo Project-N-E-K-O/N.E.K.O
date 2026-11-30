@@ -3397,7 +3397,9 @@ async function loadCurrentApiKey() {
                     && screenshotSettings
                     && typeof screenshotSettings.enabled === 'boolean'
                     && screenshotSaveCheckbox) {
-                    screenshotSaveCheckbox.checked = screenshotSettings.enabled;
+                    if (!screenshotSettingsDirty) {
+                        screenshotSaveCheckbox.checked = screenshotSettings.enabled;
+                    }
                     screenshotSettingsLoaded = true;
                 }
             } catch (screenshotSettingsError) {
