@@ -484,9 +484,62 @@ def test_plugin_logging_redacts_credentials_across_formats_and_extra(isolated_lo
         assert "ok=2" in text
         assert "***REDACTED***" in text
 
-    # Numeric metric keys must not be redacted by _redact_extra_mapping.
-    sanitized = plogging._redact_extra_mapping({"api_key": "sk-x", "token_count": 42})
-    assert sanitized == {"api_key": "***REDACTED***", "token_count": 42}
+    # Numeric metric keys must not be redacted by _redact_extra_mapping, while camelCase keys must.
+    sanitized = plogging._redact_extra_mapping({
+        "api_key": "sk-x",
+        "apiKey": "sk-camel",
+        "accessToken": "tok-camel",
+        "refreshToken": "ref-camel",
+        "clientSecret": "sec-camel",
+        "token_count": 42,
+        "tokenCount": 99,
+    })
+    assert sanitized == {
+        "api_key": "***REDACTED***",
+        "apiKey": "***REDACTED***",
+        "accessToken": "***REDACTED***",
+        "refreshToken": "***REDACTED***",
+        "clientSecret": "***REDACTED***",
+        "token_count": 42,
+        "tokenCount": 99,
+    }
+
+
+def test_plugin_logging_redacts_camel_extra_and_unwrapped_host_handlers(isolated_log_dir):
+    import io
+
+    stream = io.StringIO()
+    host_handler = logging.StreamHandler(stream)
+    host_formatter = logging.Formatter("%(accessToken)s | %(tokenCount)s | %(message)s")
+    host_handler.setFormatter(host_formatter)
+
+    service_logger = logging.getLogger("N.E.K.O.Plugin")
+    old_handlers = list(service_logger.handlers)
+    old_level = service_logger.level
+    service_logger.addHandler(host_handler)
+    service_logger.setLevel(logging.INFO)
+    try:
+        adapter = plogging.get_logger("host-handler-contract").bind(
+            accessToken="tok-camel-secret",
+            tokenCount=7,
+        )
+        adapter.info("connected password=%s", "pw-host-secret")
+        try:
+            raise RuntimeError("boom Authorization: Bearer sk-host-trace-secret")
+        except RuntimeError:
+            adapter.exception("host exception")
+
+        assert host_handler.formatter is host_formatter
+        assert not isolated_log_dir.exists()
+        output = stream.getvalue()
+        assert "tok-camel-secret" not in output
+        assert "pw-host-secret" not in output
+        assert "sk-host-trace-secret" not in output
+        assert "***REDACTED*** | 7 | connected password=***REDACTED***" in output
+        assert "Authorization=***REDACTED***" in output
+    finally:
+        service_logger.handlers = old_handlers
+        service_logger.setLevel(old_level)
 
 
 def test_degraded_plugin_logging_redacts_credentials(isolated_log_dir, capsys):

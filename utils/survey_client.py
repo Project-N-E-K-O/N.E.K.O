@@ -33,39 +33,18 @@ import hashlib
 import hmac
 import json
 import logging
-import ssl
 import time
-import urllib.parse
 import urllib.request
 
 logger = logging.getLogger(__name__)
 
-_LOOPBACK_HOSTS = frozenset({"localhost", "127.0.0.1", "::1"})
-
-
-def _validate_survey_url(url: str) -> str:
-    """Validate that the survey endpoint uses HTTPS (or HTTP on loopback only)."""
-    cleaned = (url or "").strip().rstrip("/")
-    if not cleaned:
-        return ""
-    try:
-        parsed = urllib.parse.urlsplit(cleaned)
-    except ValueError:
-        logger.warning("Survey client: invalid server URL, disabling remote reporting")
-        return ""
-    scheme = parsed.scheme.lower()
-    hostname = (parsed.hostname or "").lower()
-    if scheme == "https" and parsed.netloc:
-        return cleaned
-    if scheme == "http" and parsed.netloc and hostname in _LOOPBACK_HOSTS:
-        return cleaned
-    logger.warning("Survey client: insecure or invalid server URL scheme, disabling remote reporting")
-    return ""
-
-
 # ★ Set before release: survey collection-server URL. Empty means no reporting.
 # Uses a different port from telemetry (survey_server defaults to 8100).
-_SURVEY_SERVER_URL = _validate_survey_url("")
+_SURVEY_SERVER_URL = "http://118.31.122.91:8100"
+
+if _SURVEY_SERVER_URL and not _SURVEY_SERVER_URL.startswith(("http://", "https://")):
+    logger.warning("Survey client: invalid server URL scheme, disabling remote reporting")
+    _SURVEY_SERVER_URL = ""
 
 # ★ Set before release: HMAC signing key, matching DEFAULT_HMAC_SECRET in survey_server/security.py.
 # Intentionally use a **different** key from telemetry: the reporting channels do not vouch for each other.
@@ -93,7 +72,7 @@ def is_reporting_enabled() -> bool:
     both the survey popup and its reporting skipped (the DNT gate governs both the
     ``GET /api/survey`` serving and this upload).
     """
-    if not _validate_survey_url(_SURVEY_SERVER_URL):
+    if not _SURVEY_SERVER_URL:
         return False
     try:
         from utils.token_tracker import _DO_NOT_TRACK
@@ -140,8 +119,7 @@ def report_survey(
     ``action`` is 'submit' or 'skip'. ``answers`` maps question_id -> value
     (string or list of strings); ignored / forced empty when action == 'skip'.
     """
-    server_url = _validate_survey_url(_SURVEY_SERVER_URL)
-    if not server_url or not is_reporting_enabled():
+    if not is_reporting_enabled():
         return False
 
     if action not in ("submit", "skip"):
@@ -211,15 +189,12 @@ def report_survey(
             headers["Content-Encoding"] = "gzip"
 
         req = urllib.request.Request(
-            f"{server_url}/api/v1/survey",
+            f"{_SURVEY_SERVER_URL}/api/v1/survey",
             data=body,
             headers=headers,
             method="POST",
         )
-        urlopen_kwargs: dict = {"timeout": _SURVEY_TIMEOUT}
-        if urllib.parse.urlsplit(server_url).scheme.lower() == "https":
-            urlopen_kwargs["context"] = ssl.create_default_context()
-        with urllib.request.urlopen(req, **urlopen_kwargs) as resp:
+        with urllib.request.urlopen(req, timeout=_SURVEY_TIMEOUT) as resp:
             if resp.status == 200:
                 logger.debug("Survey client: reported successfully (action=%s)", action)
                 return True

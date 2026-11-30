@@ -11,6 +11,7 @@ from collections.abc import Mapping
 import os
 import re
 import threading
+import traceback
 from enum import Enum
 from pathlib import Path
 from typing import Any, Optional
@@ -111,6 +112,12 @@ _SENSITIVE_EXTRA_KEY_RE = re.compile(
     r"(?:^|_)(?:password|passwd|pwd|token|api_key|apikey|secret|authorization|auth)$",
     re.I,
 )
+_CAMEL_BOUNDARY_RE = re.compile(r"([a-z0-9])([A-Z])")
+
+
+def _is_sensitive_extra_key(key: str) -> bool:
+    normalized = _CAMEL_BOUNDARY_RE.sub(r"\1_\2", key)
+    return bool(_SENSITIVE_EXTRA_KEY_RE.search(normalized))
 
 
 def _redact_sensitive(message: str) -> str:
@@ -122,7 +129,7 @@ def _redact_sensitive(message: str) -> str:
 def _redact_extra_mapping(extra: dict[str, Any]) -> dict[str, Any]:
     redacted: dict[str, Any] = {}
     for key, value in extra.items():
-        if isinstance(key, str) and _SENSITIVE_EXTRA_KEY_RE.search(key):
+        if isinstance(key, str) and _is_sensitive_extra_key(key):
             if value is not None and value != "":
                 redacted[key] = "***REDACTED***"
             else:
@@ -132,6 +139,34 @@ def _redact_extra_mapping(extra: dict[str, Any]) -> dict[str, Any]:
         else:
             redacted[key] = value
     return redacted
+
+
+class _RedactingLogFilter(logging.Filter):
+    """Redact formatted messages, args, and tracebacks before any handler formats them."""
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        if isinstance(record.msg, str):
+            if record.args:
+                try:
+                    record.msg = _redact_sensitive(record.getMessage())
+                    record.args = ()
+                except Exception:
+                    record.msg = _redact_sensitive(record.msg)
+            else:
+                record.msg = _redact_sensitive(record.msg)
+        if record.exc_info and not record.exc_text:
+            try:
+                record.exc_text = _redact_sensitive(
+                    "".join(traceback.format_exception(*record.exc_info)).rstrip("\n")
+                )
+            except Exception:
+                pass
+        elif isinstance(record.exc_text, str):
+            record.exc_text = _redact_sensitive(record.exc_text)
+        return True
+
+
+_REDACTING_FILTER = _RedactingLogFilter()
 
 
 class _RedactingLogFormatter(logging.Formatter):
@@ -277,6 +312,8 @@ def setup_plugin_logging(service_name: str = "PluginServer", *, own_root: bool |
             root = logging.getLogger()
             if getattr(root, "_neko_sdk_bridge", None) in root.handlers:
                 ensure_legacy_root_collection(base_logger)
+        if _REDACTING_FILTER not in base_logger.filters:
+            base_logger.addFilter(_REDACTING_FILTER)
         _runtime_pid, _runtime_service = os.getpid(), service_name
         _runtime_result = (EnhancedLogger(base_logger), config)
         _runtime_owns_root = own_root
@@ -404,6 +441,8 @@ class PluginLoggerAdapter:
         if not resolved_logger.isEnabledFor(level):
             self._opt_exc_info = None
             return
+        if _REDACTING_FILTER not in resolved_logger.filters:
+            resolved_logger.addFilter(_REDACTING_FILTER)
         # Leave standard percent records intact for filters and handler error
         # handling. Only legacy brace calls need adapter-side interpolation.
         if args and isinstance(msg, str) and "{" in msg and "}" in msg:

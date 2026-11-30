@@ -1424,6 +1424,14 @@ class TelemetryStorage:
     # -- Maintenance --
 
     def prune_old_events(self, max_days: int = 180) -> int:
+        """Delete expired raw events already processed by edge backfill.
+
+        Deletion is bounded by ``edge_build_cursor.last_event_id`` (advanced every
+        5 minutes by ``_periodic_canonical_rebuild`` or on demand via
+        ``POST /api/v1/admin/canonical/rebuild``) so identity edges are never
+        dropped before backfill finishes. ``seen_batches`` markers are kept for
+        at least ``DAILY_STATS_PAST_DAYS + DAILY_STATS_FUTURE_DAYS``.
+        """
         today = date.today()
         cutoff = (today - timedelta(days=max_days)).isoformat()
         # Keep seen_batches markers at least through the daily_stats acceptance window

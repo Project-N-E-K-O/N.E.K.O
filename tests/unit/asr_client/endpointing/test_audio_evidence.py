@@ -4,7 +4,6 @@ import asyncio
 import hashlib
 import json
 import os
-import shutil
 import stat
 import time
 import wave
@@ -216,12 +215,13 @@ async def test_audio_evidence_enforces_private_posix_permissions(tmp_path: Path)
 
 async def test_audio_evidence_prunes_expired_runs_by_max_age(tmp_path: Path) -> None:
     target = tmp_path / "data" / "smart_turn" / "audio-evidence"
-    old_run = target / "expired-run"
+    old_run = target / ("1" * 32)
     old_run.mkdir(parents=True)
     (old_run / "turn-0001.wav").write_bytes(b"old-audio")
     (old_run / "index.jsonl").write_text("{}\n", encoding="utf-8")
     old_ts = time.time() - 3600
-    os.utime(old_run, (old_ts, old_ts))
+    for item in (old_run, *old_run.iterdir()):
+        os.utime(item, (old_ts, old_ts))
 
     recorder = create_smart_turn_audio_evidence_recorder(
         environ={
@@ -240,8 +240,8 @@ async def test_audio_evidence_prunes_expired_runs_by_max_age(tmp_path: Path) -> 
     )
     await recorder.close()
 
-    # Wait specifically for the new non-expired run dir to finish writing AND expired-run to be removed;
-    # do not match the pre-seeded "{}\n" inside expired-run.
+    # Wait specifically for the new non-expired run dir to finish writing AND old_run to be removed;
+    # do not match the pre-seeded "{}\n" inside old_run.
     deadline = time.monotonic() + 10.0
     new_runs: list[Path] = []
     while True:
@@ -252,7 +252,7 @@ async def test_audio_evidence_prunes_expired_runs_by_max_age(tmp_path: Path) -> 
         new_runs = [
             d
             for d in entries
-            if d.name != "expired-run" and _complete_record_count(d / "index.jsonl") >= 1
+            if d != old_run and _complete_record_count(d / "index.jsonl") >= 1
         ]
         if not old_run.exists() and len(new_runs) == 1:
             break
@@ -265,19 +265,20 @@ async def test_audio_evidence_prunes_expired_runs_by_max_age(tmp_path: Path) -> 
 
     assert not old_run.exists()
     assert len(new_runs) == 1
-    assert new_runs[0].name != "expired-run"
+    assert new_runs[0] != old_run
 
 
 async def test_audio_evidence_prunes_oldest_runs_and_turns_within_byte_budget(
     tmp_path: Path,
 ) -> None:
     target = tmp_path / "data" / "smart_turn" / "audio-evidence"
-    older_run = target / "older-run"
+    older_run = target / ("2" * 32)
     older_run.mkdir(parents=True)
     (older_run / "turn-0001.wav").write_bytes(b"x" * 600)
     (older_run / "index.jsonl").write_text('{"event":"turn_audio"}\n', encoding="utf-8")
     old_ts = time.time() - 10
-    os.utime(older_run, (old_ts, old_ts))
+    for item in (older_run, *older_run.iterdir()):
+        os.utime(item, (old_ts, old_ts))
 
     recorder = create_smart_turn_audio_evidence_recorder(
         environ={
@@ -344,12 +345,13 @@ async def test_audio_evidence_continuously_prunes_aged_runs_and_current_run_turn
     tmp_path: Path,
 ) -> None:
     target = tmp_path / "data" / "smart_turn" / "audio-evidence"
-    other_run = target / "other-run"
+    other_run = target / ("3" * 32)
     other_run.mkdir(parents=True)
     (other_run / "turn-0001.wav").write_bytes(b"other-audio")
     (other_run / "index.jsonl").write_text('{"file":"turn-0001.wav"}\n', encoding="utf-8")
     fresh_ts = time.time() - 10
-    os.utime(other_run, (fresh_ts, fresh_ts))
+    for item in (other_run, *other_run.iterdir()):
+        os.utime(item, (fresh_ts, fresh_ts))
 
     recorder = create_smart_turn_audio_evidence_recorder(
         environ={
@@ -386,7 +388,8 @@ async def test_audio_evidence_continuously_prunes_aged_runs_and_current_run_turn
 
     # Age both the other run directory and turn-0001.wav inside the current run beyond max_age_seconds.
     expired_ts = time.time() - 120
-    os.utime(other_run, (expired_ts, expired_ts))
+    for item in (other_run, *other_run.iterdir()):
+        os.utime(item, (expired_ts, expired_ts))
     turn1_wav = current_dir / "turn-0001.wav"
     os.utime(turn1_wav, (expired_ts, expired_ts))
 
@@ -423,7 +426,7 @@ async def test_audio_evidence_continuously_prunes_aged_runs_and_current_run_turn
         await asyncio.sleep(0.01)
 
 
-def test_audio_evidence_budget_continues_when_oldest_run_rmtree_fails(
+def test_audio_evidence_budget_continues_when_oldest_run_unlink_fails(
     tmp_path: Path, monkeypatch
 ) -> None:
     from main_logic.asr_client.endpointing.smart_turn_audio_evidence import (
@@ -431,9 +434,9 @@ def test_audio_evidence_budget_continues_when_oldest_run_rmtree_fails(
     )
 
     target = tmp_path / "data" / "smart_turn" / "audio-evidence"
-    locked_oldest = target / "locked-oldest"
-    removable_second = target / "removable-second"
-    current_run = target / "current-run"
+    locked_oldest = target / ("a" * 32)
+    removable_second = target / ("b" * 32)
+    current_run = target / ("c" * 32)
     for d in (locked_oldest, removable_second, current_run):
         d.mkdir(parents=True)
 
@@ -443,17 +446,19 @@ def test_audio_evidence_budget_continues_when_oldest_run_rmtree_fails(
     current_wav.write_bytes(b"c" * 500)
 
     now = time.time()
-    os.utime(locked_oldest, (now - 300, now - 300))
-    os.utime(removable_second, (now - 200, now - 200))
+    for item in (locked_oldest, *locked_oldest.iterdir()):
+        os.utime(item, (now - 300, now - 300))
+    for item in (removable_second, *removable_second.iterdir()):
+        os.utime(item, (now - 200, now - 200))
 
-    real_rmtree = shutil.rmtree
+    real_unlink = Path.unlink
 
-    def _failing_rmtree(path, *args, **kwargs):
-        if Path(path) == locked_oldest:
-            return None  # Simulate ignore_errors=True failing to delete locked_oldest.
-        return real_rmtree(path, *args, **kwargs)
+    def _failing_unlink(self: Path, *args, **kwargs):
+        if self.parent == locked_oldest:
+            raise PermissionError("file in use")
+        return real_unlink(self, *args, **kwargs)
 
-    monkeypatch.setattr(shutil, "rmtree", _failing_rmtree)
+    monkeypatch.setattr(Path, "unlink", _failing_unlink)
 
     # Total = 2500, budget = 1600: failing to remove locked_oldest (1000B) must NOT deduct 1000B,
     # so removable_second (1000B) must still be pruned to bring total down to 1500B <= 1600B.
@@ -467,3 +472,190 @@ def test_audio_evidence_budget_continues_when_oldest_run_rmtree_fails(
     assert locked_oldest.exists()
     assert not removable_second.exists()
     assert current_wav.exists()
+
+
+async def test_audio_evidence_preserves_non_run_dirs_and_foreign_files(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "data" / "smart_turn"
+    foreign_dir = target / "models"
+    foreign_dir.mkdir(parents=True)
+    foreign_model = foreign_dir / "weights.bin"
+    foreign_model.write_bytes(b"m" * 2000)
+    root_note = target / "notes.txt"
+    root_note.write_text("keep-root-note", encoding="utf-8")
+
+    # Even inside an expired 32-hex run dir, non-evidence foreign files must stay intact.
+    expired_run = target / ("d" * 32)
+    expired_run.mkdir(parents=True)
+    (expired_run / "turn-0001.wav").write_bytes(b"old-audio")
+    (expired_run / "index.jsonl").write_text("{}\n", encoding="utf-8")
+    foreign_in_run = expired_run / "keep.txt"
+    foreign_in_run.write_text("keep-inside-run", encoding="utf-8")
+
+    old_ts = time.time() - 3600
+    for item in (foreign_dir, foreign_model, expired_run, *expired_run.iterdir()):
+        os.utime(item, (old_ts, old_ts))
+
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_AGE_SECONDS_ENV: "60",
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "900",
+        },
+        repo_root=tmp_path,
+    )
+    recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+    recorder.complete(
+        identity=(1, 0, 1),
+        reason="candidate_pause",
+        probability=0.9,
+        threshold=0.5,
+    )
+    await recorder.close()
+
+    deadline = time.monotonic() + 10.0
+    while True:
+        new_runs = [
+            d
+            for d in target.iterdir()
+            if d.is_dir() and d not in (foreign_dir, expired_run) and _complete_record_count(d / "index.jsonl") >= 1
+        ]
+        if new_runs and not (expired_run / "turn-0001.wav").exists() and not (expired_run / "index.jsonl").exists():
+            break
+        if time.monotonic() >= deadline:
+            raise AssertionError("Timed out waiting for foreign-file preservation check")
+        await asyncio.sleep(0.01)
+
+    assert foreign_model.read_bytes() == b"m" * 2000
+    assert root_note.read_text(encoding="utf-8") == "keep-root-note"
+    assert foreign_in_run.read_text(encoding="utf-8") == "keep-inside-run"
+
+
+async def test_audio_evidence_budget_skips_active_sibling_recorder_dir(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    older_closed = target / ("e" * 32)
+    older_closed.mkdir(parents=True)
+    (older_closed / "turn-0001.wav").write_bytes(b"o" * 600)
+    (older_closed / "index.jsonl").write_text('{"file":"turn-0001.wav"}\n', encoding="utf-8")
+    old_ts = time.time() - 120
+    for item in (older_closed, *older_closed.iterdir()):
+        os.utime(item, (old_ts, old_ts))
+
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "1300",
+        },
+        repo_root=tmp_path,
+    )
+
+    # Create a sibling active run directory AFTER recorder startup so its mtime >= _started_wall_time.
+    active_sibling = target / ("f" * 32)
+    active_sibling.mkdir(parents=True)
+    sibling_wav = active_sibling / "turn-0001.wav"
+    sibling_wav.write_bytes(b"s" * 500)
+    future_ts = time.time() + 5
+    for item in (active_sibling, sibling_wav):
+        os.utime(item, (future_ts, future_ts))
+
+    recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+    recorder.complete(
+        identity=(1, 0, 1),
+        reason="candidate_pause",
+        probability=0.9,
+        threshold=0.5,
+    )
+    await recorder.close()
+
+    deadline = time.monotonic() + 10.0
+    while True:
+        own_runs = [
+            d
+            for d in target.iterdir()
+            if d.is_dir() and d not in (older_closed, active_sibling) and _complete_record_count(d / "index.jsonl") >= 1
+        ]
+        if own_runs and not older_closed.exists():
+            break
+        if time.monotonic() >= deadline:
+            raise AssertionError("Timed out waiting for sibling-safe budget eviction")
+        await asyncio.sleep(0.01)
+
+    assert not older_closed.exists()
+    assert sibling_wav.exists()
+
+
+async def test_audio_evidence_skips_single_turn_exceeding_total_budget(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_BYTES_ENV: "900",
+        },
+        repo_root=tmp_path,
+    )
+    # Fits under 900 bytes (~364B WAV + ~390B index).
+    recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+    recorder.complete(
+        identity=(1, 0, 1),
+        reason="candidate_pause",
+        probability=0.9,
+        threshold=0.5,
+    )
+    # 1 second of PCM16 (32,000 bytes) far exceeds the 900-byte total budget and must be skipped.
+    recorder.accepted_audio(identity=(1, 0, 2), pcm16=b"\x02\x00" * 16_000)
+    recorder.complete(
+        identity=(1, 0, 2),
+        reason="candidate_pause",
+        probability=0.9,
+        threshold=0.5,
+    )
+    await recorder.close()
+
+    run_dirs = _wait_for_written_run_dir(target, expected_records=1)
+    assert len(run_dirs) == 1
+    assert (run_dirs[0] / "turn-0001.wav").exists()
+    assert not (run_dirs[0] / "turn-0002.wav").exists()
+    total = sum(p.stat().st_size for p in target.rglob("*") if p.is_file())
+    assert total <= 900
+
+
+async def test_audio_evidence_max_age_zero_falls_back_to_default(
+    tmp_path: Path,
+) -> None:
+    target = tmp_path / "data" / "smart_turn" / "audio-evidence"
+    recent_run = target / ("0" * 32)
+    recent_run.mkdir(parents=True)
+    (recent_run / "turn-0001.wav").write_bytes(b"recent-audio")
+    (recent_run / "index.jsonl").write_text('{"file":"turn-0001.wav"}\n', encoding="utf-8")
+    recent_ts = time.time() - 3600
+    for item in (recent_run, *recent_run.iterdir()):
+        os.utime(item, (recent_ts, recent_ts))
+
+    recorder = create_smart_turn_audio_evidence_recorder(
+        environ={
+            SMART_TURN_AUDIO_EVIDENCE_ENABLED_ENV: "1",
+            SMART_TURN_AUDIO_EVIDENCE_DIR_ENV: str(target),
+            SMART_TURN_AUDIO_EVIDENCE_MAX_AGE_SECONDS_ENV: "0",
+        },
+        repo_root=tmp_path,
+    )
+    recorder.accepted_audio(identity=(1, 0, 1), pcm16=b"\x01\x00" * 160)
+    recorder.complete(
+        identity=(1, 0, 1),
+        reason="candidate_pause",
+        probability=0.9,
+        threshold=0.5,
+    )
+    await recorder.close()
+
+    run_dirs = _wait_for_written_run_dir(target, expected_records=1)
+    assert recent_run in run_dirs
+    assert len(run_dirs) == 2

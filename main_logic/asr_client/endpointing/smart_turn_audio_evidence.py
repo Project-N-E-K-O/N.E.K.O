@@ -8,8 +8,8 @@ import json
 import math
 import os
 import queue
+import re
 import secrets
-import shutil
 import threading
 import time
 import wave
@@ -33,6 +33,8 @@ _SCHEMA = "neko.smart_turn.audio_evidence.v1"
 _ENABLED_VALUES = frozenset({"1", "true", "yes", "on"})
 _SAMPLE_RATE_HZ = 16_000
 _SAMPLE_WIDTH_BYTES = 2
+_WAV_HEADER_BYTES = 44
+_RUN_ID_RE = re.compile(r"^[0-9a-f]{32}$")
 _MAX_CAPTURE_SECONDS = 30
 _MAX_CAPTURE_BYTES = _SAMPLE_RATE_HZ * _SAMPLE_WIDTH_BYTES * _MAX_CAPTURE_SECONDS
 _DEFAULT_MAX_AGE_SECONDS = 7 * 24 * 3600
@@ -122,6 +124,7 @@ class _WavSmartTurnAudioEvidenceRecorder:
         self._run_id = secrets.token_hex(16)
         self._run_dir = target_root / self._run_id
         self._started_ns = time.monotonic_ns()
+        self._started_wall_time = time.time()
         self._sequence = 0
         self._state_lock = threading.Lock()
         self._closed = False
@@ -273,8 +276,19 @@ class _WavSmartTurnAudioEvidenceRecorder:
                             max_age_seconds=self._max_age_seconds,
                         ):
                             _close_index_stream()
-                            surviving = {p.name for p in self._run_dir.glob("turn-*.wav")}
+                            surviving = {
+                                p.name
+                                for p in self._run_dir.glob("turn-*.wav")
+                                if not p.is_symlink()
+                            }
                             _compact_index_file(self._run_dir, keep_wav_names=surviving)
+                    turn_bytes = (
+                        _WAV_HEADER_BYTES
+                        + len(command.pcm16)
+                        + len((command.index_line + "\n").encode("utf-8"))
+                    )
+                    if turn_bytes > self._max_total_bytes:
+                        continue
                     _ensure_private_dir(self._target_root)
                     _ensure_private_dir(self._run_dir)
                     _write_pcm16_wav(command.wav_path, command.pcm16)
@@ -290,6 +304,7 @@ class _WavSmartTurnAudioEvidenceRecorder:
                         current_run_dir=self._run_dir,
                         current_wav_path=command.wav_path,
                         max_total_bytes=self._max_total_bytes,
+                        started_wall_time=self._started_wall_time,
                         on_before_index_rewrite=_close_index_stream,
                     )
                 except Exception:
@@ -338,7 +353,7 @@ def create_smart_turn_audio_evidence_recorder(
             return _DISABLED_RECORDER
         return _WavSmartTurnAudioEvidenceRecorder(
             target_root,
-            max_age_seconds=_parse_non_negative_int(
+            max_age_seconds=_parse_positive_int(
                 environment.get(SMART_TURN_AUDIO_EVIDENCE_MAX_AGE_SECONDS_ENV),
                 _DEFAULT_MAX_AGE_SECONDS,
             ),
@@ -349,16 +364,6 @@ def create_smart_turn_audio_evidence_recorder(
         )
     except Exception:
         return _DISABLED_RECORDER
-
-
-def _parse_non_negative_int(value: str | None, default: int) -> int:
-    if value is None:
-        return default
-    try:
-        parsed = int(value.strip())
-    except (ValueError, TypeError):
-        return default
-    return parsed if parsed >= 0 else default
 
 
 def _parse_positive_int(value: str | None, default: int) -> int:
@@ -421,18 +426,76 @@ def _file_size_bytes(path: Path) -> int:
         return 0
 
 
-def _dir_size_bytes(path: Path) -> int:
+def _is_managed_run_dir(entry: Path) -> bool:
+    try:
+        return bool(_RUN_ID_RE.fullmatch(entry.name)) and not entry.is_symlink() and entry.is_dir()
+    except OSError:
+        return False
+
+
+def _iter_managed_run_files(run_dir: Path) -> list[Path]:
+    files: list[Path] = []
+    try:
+        for wav_file in run_dir.glob("turn-*.wav"):
+            if not wav_file.is_symlink() and wav_file.is_file():
+                files.append(wav_file)
+        index_path = run_dir / "index.jsonl"
+        if not index_path.is_symlink() and index_path.is_file():
+            files.append(index_path)
+    except OSError:
+        return files
+    return files
+
+
+def _run_evidence_size_bytes(run_dir: Path) -> int:
+    return sum(_file_size_bytes(p) for p in _iter_managed_run_files(run_dir))
+
+
+def _evidence_total_bytes(target_root: Path) -> int:
     total = 0
     try:
-        for entry in path.rglob("*"):
-            try:
-                if entry.is_file():
-                    total += entry.stat().st_size
-            except OSError:
-                continue
+        children = list(target_root.iterdir())
     except OSError:
-        return total
+        return 0
+    for entry in children:
+        if _is_managed_run_dir(entry):
+            total += _run_evidence_size_bytes(entry)
     return total
+
+
+def _run_dir_latest_mtime(run_dir: Path) -> float:
+    latest = run_dir.stat().st_mtime
+    for candidate in _iter_managed_run_files(run_dir):
+        try:
+            mtime = candidate.stat().st_mtime
+        except OSError:
+            continue
+        if mtime > latest:
+            latest = mtime
+    return latest
+
+
+def _remove_evidence_run_dir(run_dir: Path) -> None:
+    if not _is_managed_run_dir(run_dir):
+        return
+    for candidate in _iter_managed_run_files(run_dir):
+        try:
+            candidate.unlink()
+        except OSError:
+            continue
+    try:
+        for tmp_file in run_dir.glob(".index.jsonl.*.tmp"):
+            if not tmp_file.is_symlink() and tmp_file.is_file():
+                try:
+                    tmp_file.unlink()
+                except OSError:
+                    continue
+    except OSError:
+        pass
+    try:
+        run_dir.rmdir()
+    except OSError:
+        return
 
 
 def _write_private_text_atomic(path: Path, text: str) -> None:
@@ -521,7 +584,7 @@ def _prune_expired_current_run_wavs(
     except OSError:
         return False
     for wav_file in wav_files:
-        if exclude_wav is not None and wav_file == exclude_wav:
+        if wav_file.is_symlink() or (exclude_wav is not None and wav_file == exclude_wav):
             continue
         try:
             mtime = wav_file.stat().st_mtime
@@ -548,25 +611,25 @@ def _prune_expired_runs(
     except OSError:
         return
     for entry in children:
-        if entry == exclude or not entry.is_dir():
+        if entry == exclude or not _is_managed_run_dir(entry):
             continue
         try:
-            mtime = entry.stat().st_mtime
+            latest_mtime = _run_dir_latest_mtime(entry)
         except OSError:
             continue
-        if (now - mtime) > max_age_seconds:
-            shutil.rmtree(entry, ignore_errors=True)
+        if (now - latest_mtime) > max_age_seconds:
+            _remove_evidence_run_dir(entry)
             continue
         if _prune_expired_current_run_wavs(
             entry,
             exclude_wav=None,
             max_age_seconds=max_age_seconds,
         ):
-            surviving = {p.name for p in entry.glob("turn-*.wav")}
+            surviving = {p.name for p in entry.glob("turn-*.wav") if not p.is_symlink()}
             if surviving:
                 _compact_index_file(entry, keep_wav_names=surviving)
             else:
-                shutil.rmtree(entry, ignore_errors=True)
+                _remove_evidence_run_dir(entry)
 
 
 def _enforce_total_bytes_budget(
@@ -575,9 +638,10 @@ def _enforce_total_bytes_budget(
     current_run_dir: Path,
     current_wav_path: Path,
     max_total_bytes: int,
+    started_wall_time: float | None = None,
     on_before_index_rewrite: Callable[[], None] | None = None,
 ) -> None:
-    total_bytes = _dir_size_bytes(target_root)
+    total_bytes = _evidence_total_bytes(target_root)
     if total_bytes <= max_total_bytes:
         return
 
@@ -585,7 +649,7 @@ def _enforce_total_bytes_budget(
         other_runs = [
             entry
             for entry in target_root.iterdir()
-            if entry.is_dir() and entry != current_run_dir
+            if entry != current_run_dir and _is_managed_run_dir(entry)
         ]
     except OSError:
         other_runs = []
@@ -593,17 +657,20 @@ def _enforce_total_bytes_budget(
     run_entries: list[tuple[float, str, Path]] = []
     for run_dir in other_runs:
         try:
-            run_entries.append((run_dir.stat().st_mtime, run_dir.name, run_dir))
+            latest_mtime = _run_dir_latest_mtime(run_dir)
         except OSError:
             continue
+        if started_wall_time is not None and latest_mtime >= started_wall_time:
+            continue
+        run_entries.append((latest_mtime, run_dir.name, run_dir))
     run_entries.sort()
 
     for _, _, run_dir in run_entries:
         if total_bytes <= max_total_bytes:
             return
-        before_bytes = _dir_size_bytes(run_dir)
-        shutil.rmtree(run_dir, ignore_errors=True)
-        after_bytes = _dir_size_bytes(run_dir) if run_dir.exists() else 0
+        before_bytes = _run_evidence_size_bytes(run_dir)
+        _remove_evidence_run_dir(run_dir)
+        after_bytes = _run_evidence_size_bytes(run_dir) if run_dir.exists() else 0
         freed_bytes = max(0, before_bytes - after_bytes)
         total_bytes = max(0, total_bytes - freed_bytes)
 
@@ -614,7 +681,7 @@ def _enforce_total_bytes_budget(
     try:
         wav_entries: list[tuple[float, str, Path, int]] = []
         for wav_file in current_run_dir.glob("turn-*.wav"):
-            if wav_file == current_wav_path:
+            if wav_file.is_symlink() or wav_file == current_wav_path:
                 continue
             try:
                 stat = wav_file.stat()
@@ -638,15 +705,32 @@ def _enforce_total_bytes_budget(
         if on_before_index_rewrite is not None:
             on_before_index_rewrite()
         index_path = current_run_dir / "index.jsonl"
-        non_index_bytes = max(0, _dir_size_bytes(target_root) - _file_size_bytes(index_path))
+        non_index_bytes = max(0, _evidence_total_bytes(target_root) - _file_size_bytes(index_path))
         max_index_bytes = max(0, max_total_bytes - non_index_bytes)
-        surviving = {p.name for p in current_run_dir.glob("turn-*.wav")}
+        surviving = {p.name for p in current_run_dir.glob("turn-*.wav") if not p.is_symlink()}
         _compact_index_file(
             current_run_dir,
             keep_wav_names=surviving,
             current_wav_name=current_wav_path.name,
             max_index_bytes=max_index_bytes,
         )
+        if (
+            current_wav_path.exists()
+            and _run_evidence_size_bytes(current_run_dir) > max_total_bytes
+        ):
+            if on_before_index_rewrite is not None:
+                on_before_index_rewrite()
+            try:
+                current_wav_path.unlink()
+            except OSError:
+                pass
+            surviving = {p.name for p in current_run_dir.glob("turn-*.wav") if not p.is_symlink()}
+            _compact_index_file(
+                current_run_dir,
+                keep_wav_names=surviving,
+                current_wav_name=None,
+                max_index_bytes=max_total_bytes,
+            )
 
 
 def _allowed_value(value: str, allowed: frozenset[str]) -> str:
