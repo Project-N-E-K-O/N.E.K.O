@@ -386,7 +386,7 @@ const messages: AuthoringMessages = {
   inDevelopmentReloaded: 'Cambiado; el plugin se recargó.',
   inDevelopmentReloadFailed: 'Cambiado, pero no se pudo recargar el plugin y ahora está detenido.',
   bindingInvalid: 'Vínculo no válido',
-  bindingInvalidHint: 'La carpeta del proyecto no está dentro de la carpeta del proyecto del familiar «{project}», así que el vínculo no es válido. El taller no lo cambia ni lo quita por su cuenta.',
+  bindingInvalidHint: 'La carpeta del proyecto no es la carpeta del proyecto del familiar «{project}» ni está directamente dentro de ella, así que el vínculo no es válido. El taller no lo cambia ni lo quita por su cuenta.',
   invalidFamiliarProject: 'El nombre o la carpeta del proyecto del familiar no se puede usar.',
 }
 

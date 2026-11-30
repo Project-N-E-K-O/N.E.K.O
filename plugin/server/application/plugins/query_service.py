@@ -699,6 +699,7 @@ def _build_plugin_summary_sync(locale: str | None = None) -> list[dict[str, obje
                 plugin_id=plugin_id,
                 plugin_meta_obj=plugin_meta_obj,
                 exc=exc,
+                development_ids=development_ids,
             )
     return result
 
@@ -753,6 +754,7 @@ def _append_plugin_fallback(
     plugin_id: str,
     plugin_meta_obj: object,
     exc: Exception,
+    development_ids: frozenset[str] | None = frozenset(),
 ) -> None:
     fallback_name = plugin_id
     fallback_description = ""
@@ -775,6 +777,9 @@ def _append_plugin_fallback(
         "name": fallback_name,
         "description": fallback_description,
         "entries": [],
+        # Same rule as a full card, so a project in development stays marked.
+        "in_development": isinstance(plugin_meta_obj, Mapping)
+        and meta_in_development(dict(plugin_meta_obj), development_ids),
     }
     if isinstance(plugin_meta_obj, Mapping) and isinstance(plugin_meta_obj.get("source"), str):
         card["source"] = plugin_meta_obj["source"]
@@ -855,6 +860,7 @@ def _build_plugin_list_sync(
                 plugin_id=plugin_id,
                 plugin_meta_obj=plugin_meta_obj,
                 exc=exc,
+                development_ids=development_ids,
             )
         except IO_RUNTIME_ERRORS as exc:
             _append_plugin_fallback(
@@ -862,6 +868,7 @@ def _build_plugin_list_sync(
                 plugin_id=plugin_id,
                 plugin_meta_obj=plugin_meta_obj,
                 exc=exc,
+                development_ids=development_ids,
             )
 
     return result

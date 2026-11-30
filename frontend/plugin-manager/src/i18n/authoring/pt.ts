@@ -387,7 +387,7 @@ const messages: AuthoringMessages = {
   inDevelopmentReloaded: 'Alterado; o plugin foi recarregado.',
   inDevelopmentReloadFailed: 'Alterado, mas não foi possível recarregar o plugin e ele agora está parado.',
   bindingInvalid: 'Vínculo inválido',
-  bindingInvalidHint: 'A pasta do projeto não está dentro da pasta do projeto do familiar "{project}", então o vínculo é inválido. A oficina não o altera nem o remove por conta própria.',
+  bindingInvalidHint: 'A pasta do projeto não é a pasta do projeto do familiar "{project}" nem está diretamente dentro dela, então o vínculo é inválido. A oficina não o altera nem o remove por conta própria.',
   invalidFamiliarProject: 'O nome ou a pasta do projeto do familiar não pode ser usado.',
 }
 

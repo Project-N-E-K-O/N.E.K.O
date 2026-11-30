@@ -390,7 +390,7 @@ const messages = {
   inDevelopmentReloaded: 'Switched; the plugin was reloaded.',
   inDevelopmentReloadFailed: 'Switched, but the plugin could not be reloaded and is now stopped.',
   bindingInvalid: 'Binding invalid',
-  bindingInvalidHint: 'The project folder is not in the folder of the familiar project "{project}", so the binding is invalid. The workbench does not change or remove it on its own.',
+  bindingInvalidHint: 'The project folder is neither the folder of the familiar project "{project}" nor directly inside it, so the binding is invalid. The workbench does not change or remove it on its own.',
   invalidFamiliarProject: 'The familiar project name or folder cannot be used.',
 }
 

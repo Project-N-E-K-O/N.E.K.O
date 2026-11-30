@@ -63,7 +63,6 @@ ProjectStatus = Literal["ok", "missing", "invalid"]
 FamiliarBinding = Literal["valid", "invalid"]
 # A familiar project: its name and its directory, always set together.
 Familiar = tuple[str, Path]
-_FAMILIAR_PROJECT_MAX_LENGTH = 128
 # What keeps a readable project from working. Not loaded: its plugin ID belongs
 # to another plugin, the directory fails the project-source rules, the runtime
 # refuses its manifest, the plugin system is not running (an embedded server
@@ -162,35 +161,13 @@ def _familiar_error(message: str) -> ServerDomainError:
 def validate_familiar(name: str | None, workdir: str | None) -> Familiar | None:
     """Check a familiar project given as a name and its directory; both or neither.
 
-    The name is the familiar space's own: only empty names, overlong ones and
-    control characters are refused. The directory must be absolute, below a
-    root, free of control characters and must not climb with ``..``; it need
-    not exist (a project may be set up later).
+    The rules are the store's (``check_familiar``), so what is written can be
+    read back; a refusal is a 400 ``INVALID_FAMILIAR_PROJECT``.
     """
-    if name is None and workdir is None:
-        return None
-    if name is None or workdir is None:
-        raise _familiar_error("familiar_project and familiar_workdir are set together")
-    if (
-        not isinstance(name, str)
-        or not name.strip()
-        or len(name) > _FAMILIAR_PROJECT_MAX_LENGTH
-        or any(ord(char) < 0x20 for char in name)
-    ):
-        raise _familiar_error(f"Familiar project name {name!r} is not usable")
-    directory = (
-        Path(workdir)
-        if isinstance(workdir, str) and workdir and not any(ord(char) < 0x20 for char in workdir)
-        else None
-    )
-    if (
-        directory is None
-        or not directory.is_absolute()
-        or ".." in directory.parts
-        or directory == directory.parent
-    ):
-        raise _familiar_error(f"Familiar project directory {workdir!r} must be an absolute path")
-    return name, directory
+    try:
+        return store.check_familiar(name, workdir)
+    except ValueError as exc:
+        raise _familiar_error(str(exc)) from exc
 
 
 def _initial_development(familiar: Familiar | None, in_development: bool | None) -> bool:
@@ -775,9 +752,17 @@ async def _set_development_locked(project_id: str, in_development: bool) -> Auth
                 # A reload refused before stopping (a source that does not
                 # compile, the usual state of a plugin being written) keeps the
                 # old instance and the tools it registered with the main
-                # dialogue. Stop it instead: the state is saved either way, and
-                # the stopped plugin tells the caller the reload did not happen.
-                await _stop_after_failed_reload(lifecycle, plugin_id)
+                # dialogue. Stop it instead: the stopped plugin tells the caller
+                # the reload did not happen, and it starts with the saved state.
+                try:
+                    await _stop_after_failed_reload(lifecycle, plugin_id)
+                except ServerDomainError:
+                    # Still running as before: put the record back so it says
+                    # what runs, and a retry changes the state and reloads again.
+                    await asyncio.to_thread(
+                        store.update_record, project_id, in_development=before.in_development
+                    )
+                    raise
     return await asyncio.to_thread(_view, after)
 
 

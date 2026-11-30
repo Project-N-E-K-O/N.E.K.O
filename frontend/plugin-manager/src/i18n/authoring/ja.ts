@@ -388,7 +388,7 @@ const messages: AuthoringMessages = {
   inDevelopmentReloaded: '切り替えて、プラグインを再読み込みしました。',
   inDevelopmentReloadFailed: '切り替えましたが、プラグインを再読み込みできず、停止しています。',
   bindingInvalid: '紐付け無効',
-  bindingInvalidHint: 'プロジェクトフォルダーが使い魔プロジェクト「{project}」のフォルダー内にないため、紐付けは無効です。ワークベンチが自動で変更・削除することはありません。',
+  bindingInvalidHint: 'プロジェクトフォルダーが使い魔プロジェクト「{project}」のフォルダーでも、その直下でもないため、紐付けは無効です。ワークベンチが自動で変更・削除することはありません。',
   invalidFamiliarProject: '使い魔プロジェクトの名前またはフォルダーが使えません。',
 }
 

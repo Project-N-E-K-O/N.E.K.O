@@ -31,6 +31,7 @@ STORE_VERSION = 1
 _REQUIRED_FIELDS = frozenset({"project_id", "source_dir", "added_at"})
 _OPTIONAL_FIELDS = frozenset({"familiar_project", "familiar_workdir", "in_development"})
 _lock = threading.RLock()
+FAMILIAR_PROJECT_MAX_LENGTH = 128
 
 
 @dataclass(frozen=True)
@@ -41,6 +42,45 @@ class ProjectRecord:
     familiar_project: str | None = None
     familiar_workdir: Path | None = None
     in_development: bool = False
+
+
+def _has_control_characters(value: str) -> bool:
+    return any(ord(char) < 0x20 for char in value)
+
+
+def check_familiar(name: object, workdir: object) -> tuple[str, Path] | None:
+    """Check a familiar project as a name and its directory, both or neither.
+
+    Shared by the writers and ``_parse``, so a record read back holds only
+    what could be written. The name is the familiar space's own: only empty
+    or blank names, overlong ones and control characters are refused. The
+    directory must be absolute, below a root, free of control characters and
+    must not climb with ``..``; it need not exist. Raises ``ValueError``.
+    """
+    if name is None and workdir is None:
+        return None
+    if name is None or workdir is None:
+        raise ValueError("familiar_project and familiar_workdir are set together")
+    if (
+        not isinstance(name, str)
+        or not name.strip()
+        or len(name) > FAMILIAR_PROJECT_MAX_LENGTH
+        or _has_control_characters(name)
+    ):
+        raise ValueError(f"familiar project name {name!r} is not usable")
+    if not isinstance(workdir, (str, Path)):
+        raise ValueError(f"familiar project directory {workdir!r} is not a path")
+    text = str(workdir)
+    directory = Path(workdir)
+    if (
+        not text
+        or _has_control_characters(text)
+        or not directory.is_absolute()
+        or ".." in directory.parts
+        or directory == directory.parent
+    ):
+        raise ValueError(f"familiar project directory {text!r} must be an absolute path below a root")
+    return name, directory
 
 
 def store_path() -> Path:
@@ -66,23 +106,11 @@ def _parse(data: object) -> list[ProjectRecord]:
             raise ValueError("invalid project record")
         if not all(isinstance(item[key], str) and item[key] for key in _REQUIRED_FIELDS):
             raise ValueError("project fields must be non-empty strings")
-        familiar_project = item.get("familiar_project")
-        if familiar_project is not None and not (
-            isinstance(familiar_project, str) and familiar_project
-        ):
-            raise ValueError("familiar_project must be a non-empty string or null")
         raw_workdir = item.get("familiar_workdir")
-        if raw_workdir is not None and not (
-            isinstance(raw_workdir, str)
-            and raw_workdir
-            and not any(ord(char) < 0x20 for char in raw_workdir)
-        ):
-            raise ValueError("familiar_workdir must be a non-empty path or null")
-        familiar_workdir = Path(raw_workdir) if raw_workdir is not None else None
-        if familiar_workdir is not None and not familiar_workdir.is_absolute():
-            raise ValueError("familiar_workdir must be absolute")
-        if (familiar_project is None) != (familiar_workdir is None):
-            raise ValueError("familiar_project and familiar_workdir go together")
+        if raw_workdir is not None and not isinstance(raw_workdir, str):
+            raise ValueError("familiar_workdir must be a string or null")
+        familiar = check_familiar(item.get("familiar_project"), raw_workdir)
+        familiar_project, familiar_workdir = familiar if familiar is not None else (None, None)
         in_development = item.get("in_development", False)
         if not isinstance(in_development, bool):
             raise ValueError("in_development must be a boolean")

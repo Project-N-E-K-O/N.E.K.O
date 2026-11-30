@@ -184,6 +184,10 @@ def test_update_of_an_unknown_project_is_not_found():
         {"familiar_project": "weather"},
         {"familiar_workdir": "/w"},
         {"familiar_project": "weather", "familiar_workdir": "relative/w"},
+        {"familiar_project": "weather", "familiar_workdir": "/"},
+        {"familiar_project": "weather", "familiar_workdir": "/home/u/../x"},
+        {"familiar_project": "   ", "familiar_workdir": "/w"},
+        {"familiar_project": "weather", "familiar_workdir": 3},
         {"familiar_project": "weather", "familiar_workdir": "/abs/a\u0000b"},
         {"unknown": True},
     ],
@@ -580,7 +584,16 @@ async def test_a_plugin_that_does_not_stop_after_a_failed_reload_is_reported(tmp
 
     assert response.status_code == 409
     assert response.json()["detail"]["code"] == "PROJECT_STOP_FAILED"
-    assert store.list_records()[0].in_development is True
+    # Still running as before, so the record says so again ...
+    assert store.list_records()[0].in_development is False
+
+    # ... and a retry is a real change that tries the reload again.
+    async with make_client() as http:
+        retried = await http.put(
+            f"/plugin-projects/{record.project_id}/in-development", json={"in_development": True}
+        )
+    assert retried.status_code == 409
+    assert fake.calls == [("demo_tool", True), ("demo_tool", True)]
 
 
 @pytest.mark.asyncio
@@ -656,6 +669,19 @@ def test_the_plugin_list_says_which_plugins_are_in_development(tmp_path, monkeyp
     for builder in (query_service._build_plugin_list_sync, query_service._build_plugin_summary_sync):
         listed = {item["id"]: item.get("in_development") for item in builder()}
         assert listed == {"dev_tool": True, "done_tool": False, "installed": False}
+
+
+def test_a_fallback_card_keeps_the_development_state(tmp_path, monkeypatch):
+    _register_running(tmp_path, "dev_tool", in_development=True)
+    _register_running(tmp_path, "done_tool", in_development=False)
+
+    def broken(**_kwargs):
+        raise ServerDomainError(code="BROKEN", message="boom", status_code=500)
+
+    monkeypatch.setattr(query_service, "_prepare_plugin_projection", broken)
+    # The full list is what the familiar side reads (``PluginCatalog``).
+    listed = {item["id"]: item["in_development"] for item in query_service._build_plugin_list_sync()}
+    assert listed == {"dev_tool": True, "done_tool": False}
 
 
 def test_hot_reload_skips_plugins_in_development_and_resumes_after(tmp_path, monkeypatch):
