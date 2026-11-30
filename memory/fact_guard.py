@@ -72,10 +72,14 @@ _CJK_ROLE_PREFERENCE = (
     rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
 )
 _CJK_ROLE_CHAIN = rf"(?:{_CJK_ROLE_CONNECTOR}{_CJK_ROLE_NOUN})*"
+# A role target ends at a boundary, continues with an action, or takes a
+# non-work noun after 的 (哥哥的剑).  A work preference after 的 is the
+# ordinary-assertion exception and is handled by _CJK_ROLE_PREFERENCE.
 _CJK_ROLE_TAIL = (
     rf"(?:"
     rf"(?=$|[^\u4e00-\u9fff]|[，。；;！？!?])"
     rf"|(?!{_CJK_ROLE_CONNECTOR})(?!{_CJK_ROLE_PREFERENCE})"
+    rf"|的(?!{_CJK_ROLE_PREFERENCE})(?!{_CJK_ROLE_NOUN})"
     rf")"
 )
 _CJK_BARE_ROLE = (
@@ -157,6 +161,7 @@ _ENGLISH_RE = re.compile(
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
     r"|pretend\s+that\b"
+    r"|pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were)\s+(?:a|an|the)?\s*(?:cat|dog|wolf|fox|rabbit|knight|princess|prince|robot|monster|vampire|wizard|elf)(?=$|[.,;:!?])"
     r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:a|an|the)\b|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
