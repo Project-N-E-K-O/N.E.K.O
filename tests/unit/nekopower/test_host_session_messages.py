@@ -959,6 +959,43 @@ async def test_a_commission_filed_for_a_note_that_took_it_and_cannot_start_later
     assert [item.id for item in await _filed_for_notes(host)] == [filed.id]
 
 
+async def test_a_stop_of_everything_drops_the_note_and_the_pause_so_a_new_note_is_filed_for_at_once(
+    hosts, tmp_path, monkeypatch
+):
+    # (The pause after a start that failed is an hour here: only a stop of everything ends it within this test.)
+    monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
+    host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [True])
+    asked = await _dispatch(host, "deploy the site")
+    await wait_until(lambda: _filed_for_notes(host), what="a commission being filed for the note")
+    [first] = await _filed_for_notes(host)
+    await wait_status(host, first.id, "failed")
+    await wait_status(host, asked.commission_id, "done")
+    await _let_go(host)
+    await wait_until(lambda: _pending_ids(host, built.session_id), what="the note waiting again")
+
+    # As the user is told to: everything is stopped. The note goes, and so does the pause.
+    async with host.stopping_everything():
+        pass
+    assert await _pending_ids(host, built.session_id) == []
+    assert built.session_id not in host.task_agents._starts_failed
+
+    # What is written to that session afterwards is new: filed for at once, not after what was left of the hour.
+    sender = await host.ledger.get(asked.commission_id)
+    anew = MessageLimits(target_interval=0.0, per_hour=20, queue_max=50, dedup_seconds=0.0)
+    _message, refusal, _wait = await _note(host.ledger, sender, built.session_id, "The build is stale again.", limits=anew)
+    assert not refusal
+    host.wakes.kick()
+
+    async def filed_again() -> bool:
+        return len(await _filed_for_notes(host)) == 2
+
+    await wait_until(filed_again, what="a commission being filed for the new note")
+    second = next(item for item in await _filed_for_notes(host) if item.id != first.id)
+    await wait_status(host, second.id, "failed")
+    # And a start that fails now is the first in a row again.
+    assert host.task_agents._starts_failed[built.session_id][0] == 1
+
+
 async def test_a_start_that_fails_while_a_note_is_about_to_be_filed_for_holds_it_back(hosts, tmp_path, monkeypatch):
     monkeypatch.setattr("config.nekopower_settings.OUTBOX_RETRY_BASE_SECONDS", 3600.0)
     host, built = await _a_session_no_start_goes_through_in(hosts, tmp_path, [False])

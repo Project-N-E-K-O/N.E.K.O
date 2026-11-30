@@ -4957,7 +4957,8 @@ class TaskAgentManager(
         next is filed after a pause that doubles with every start that
         fails in a row (from ``OUTBOX_RETRY_BASE_SECONDS`` up to
         ``WAKE_FAILED_RETRY_MAX_SECONDS``, as for a handing over that
-        failed), until the session takes a text (``_on_taken``).
+        failed), until the session takes a text (``_on_taken``) or the
+        user stops everything (``forget_failed_starts``).
         """
         from config.nekopower_settings import OUTBOX_RETRY_BASE_SECONDS, WAKE_FAILED_RETRY_MAX_SECONDS
 
@@ -4968,6 +4969,17 @@ class TaskAgentManager(
             "a start in session %s failed (%d in a row); a commission is filed for what waits for it in %.0f s at the earliest",
             session_id, failures, pause,
         )
+
+    def forget_failed_starts(self) -> None:
+        """Forget the starts that failed in sessions: what next waits for one has a commission filed for it without a pause.
+
+        For a stop of everything (``NekoPowerHost.stopping_everything``).
+        The user is told that it drops a note that is tried again and
+        again; whatever is written to that session after it is new, and
+        is neither kept waiting out a pause that had grown to an hour
+        nor counted on from the failures before the stop.
+        """
+        self._starts_failed.clear()
 
     def _wait_after_failed_starts(self, session_id: str) -> float:
         """Return how long a commission is not yet filed for a session's notes after starts that failed in it; 0 when it may be."""
