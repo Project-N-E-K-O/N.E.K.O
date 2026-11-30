@@ -667,3 +667,117 @@ async def test_download_rapidocr_models_refuses_server_model_type(
             ocr_version=ocr_version,
             plugin_id="galgame_plugin",
         )
+
+
+def test_inspect_rapidocr_ppocrv4_ch_server_missing_when_only_bundled_mobile_present(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    pkg_dir = tmp_path / "rapidocr_onnxruntime"
+    pkg_dir.mkdir(parents=True, exist_ok=True)
+    (pkg_dir / "__init__.py").write_text("", encoding="utf-8")
+    models_dir = pkg_dir / "models"
+    _touch(models_dir / "ch_PP-OCRv4_det_infer.onnx")
+    _touch(models_dir / "ch_PP-OCRv4_rec_infer.onnx")
+    _touch(models_dir / "ch_ppocr_mobile_v2.0_cls_infer.onnx")
+
+    monkeypatch.setattr(
+        rapidocr_support.importlib.util,
+        "find_spec",
+        lambda _name: SimpleNamespace(origin=str(pkg_dir / "__init__.py")),
+    )
+
+    status = rapidocr_support.inspect_rapidocr_installation(
+        install_target_dir_raw=str(tmp_path / "RapidOCR"),
+        lang_type="ch",
+        model_type="server",
+        ocr_version="PP-OCRv4",
+        plugin_id="galgame_plugin",
+        platform_fn=lambda: True,
+    )
+    assert status["detail"] == "missing_model_files"
+    assert status["installed"] is False
+    assert status["can_download_models"] is False
+    missing_kinds = {item["kind"] for item in status["missing_model_files"]}
+    assert missing_kinds == {"det", "rec"}
+
+
+def test_resolve_rapidocr_server_ignores_cached_mobile_models(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.plugins._shared.rapidocr import _model_registry
+
+    install_target = tmp_path / "RapidOCR"
+    cache_dir = install_target / "models"
+    _touch(cache_dir / "ch_PP-OCRv5_det_mobile.onnx")
+    _touch(cache_dir / "ch_PP-OCRv5_rec_mobile.onnx")
+    cls_path = _touch(cache_dir / "ch_PP-LCNet_x0_25_textline_ori_cls_mobile.onnx")
+
+    monkeypatch.setattr(
+        rapidocr_support.importlib.util,
+        "find_spec",
+        lambda _name: SimpleNamespace(origin=str(tmp_path / "rapidocr_onnxruntime" / "__init__.py")),
+    )
+
+    resolved_missing = _model_registry._resolve_rapidocr_model_paths(
+        model_cache_dir=cache_dir,
+        package_models_dir=None,
+        lang_type="ch",
+        ocr_version="PP-OCRv5",
+        model_type="server",
+    )
+    assert resolved_missing == (None, str(cls_path), None)
+
+    missing_status = rapidocr_support.inspect_rapidocr_installation(
+        install_target_dir_raw=str(install_target),
+        lang_type="ch",
+        model_type="server",
+        ocr_version="PP-OCRv5",
+        plugin_id="galgame_plugin",
+        platform_fn=lambda: True,
+    )
+    assert missing_status["detail"] == "missing_model_files"
+    assert {item["kind"] for item in missing_status["missing_model_files"]} == {"det", "rec"}
+
+    server_det = _touch(cache_dir / "ch_PP-OCRv5_det_server.onnx")
+    server_rec = _touch(cache_dir / "ch_PP-OCRv5_rec_server.onnx")
+    resolved_server = _model_registry._resolve_rapidocr_model_paths(
+        model_cache_dir=cache_dir,
+        package_models_dir=None,
+        lang_type="ch",
+        ocr_version="PP-OCRv5",
+        model_type="server",
+    )
+    assert resolved_server == (str(server_det), str(cls_path), str(server_rec))
+
+    installed_status = rapidocr_support.inspect_rapidocr_installation(
+        install_target_dir_raw=str(install_target),
+        lang_type="ch",
+        model_type="server",
+        ocr_version="PP-OCRv5",
+        plugin_id="galgame_plugin",
+        platform_fn=lambda: True,
+    )
+    assert installed_status["detail"] == "installed"
+    assert installed_status["missing_model_files"] == []
+
+
+def test_build_runtime_kwargs_ppocrv4_ch_server_fails_closed_when_only_mobile_present(
+    tmp_path: Path,
+) -> None:
+    package_models_dir = tmp_path / "package" / "models"
+    _touch(package_models_dir / "ch_PP-OCRv4_det_infer.onnx")
+    _touch(package_models_dir / "ch_PP-OCRv4_rec_infer.onnx")
+    _touch(package_models_dir / "ch_ppocr_mobile_v2.0_cls_infer.onnx")
+
+    with pytest.raises(RuntimeError, match="PP-OCRv4/ch/server"):
+        rapidocr_support._build_runtime_constructor_kwargs(
+            _RapidOcrWithKwargs,
+            engine_type="onnxruntime",
+            lang_type="ch",
+            model_type="server",
+            ocr_version="PP-OCRv4",
+            model_cache_dir=tmp_path / "RapidOCR" / "models",
+            package_models_dir=package_models_dir,
+        )

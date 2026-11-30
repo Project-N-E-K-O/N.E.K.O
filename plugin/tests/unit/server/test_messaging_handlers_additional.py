@@ -424,6 +424,55 @@ async def test_bus_delete_enforces_ownership_without_tombstone_poisoning(
 
 
 @pytest.mark.plugin_unit
+@pytest.mark.asyncio
+async def test_bus_delete_handles_topic_store_envelopes_ownership(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from collections import deque
+    from plugin.core.state import GlobalState
+    from plugin.server.application.bus import mutation_service as mutation_module
+
+    isolated_state = GlobalState()
+    isolated_state._message_store = deque([
+        {
+            "payload": {"message_id": "m-env-victim", "plugin_id": "victim"},
+            "index": {"id": "m-env-victim", "plugin_id": "victim"},
+        },
+        {
+            "payload": {"message_id": "m-env-own", "plugin_id": "attacker"},
+            "index": {"id": "m-env-own", "plugin_id": "attacker"},
+        },
+        {
+            "index": {"id": "m-idx-own", "plugin_id": "attacker"},
+        },
+    ])
+    monkeypatch.setattr(mutation_module, "state", isolated_state)
+
+    send = _Recorder()
+    await _invoke(
+        bus_delete_module.handle_message_del,
+        {"from_plugin": "attacker", "request_id": "r-env-1", "message_id": "m-env-victim"},
+        send,
+    )
+    assert send.calls[-1][2] is None
+    assert send.calls[-1][3]["code"] == "PERMISSION_DENIED"
+    assert "m-env-victim" not in isolated_state._deleted_message_ids
+    assert len(isolated_state._message_store) == 3
+
+    for req_id, msg_id in (("r-env-2", "m-env-own"), ("r-env-3", "m-idx-own")):
+        await _invoke(
+            bus_delete_module.handle_message_del,
+            {"from_plugin": "attacker", "request_id": req_id, "message_id": msg_id},
+            send,
+        )
+        assert send.calls[-1][3] is None
+        assert send.calls[-1][2] == {"deleted": True, "message_id": msg_id}
+
+    remaining_ids = [GlobalState._extract_message_id(r) for r in isolated_state.list_message_records()]
+    assert remaining_ids == ["m-env-victim"]
+
+
+@pytest.mark.plugin_unit
 @pytest.mark.parametrize("bus_name", ["messages", "events", "lifecycle", "runs", "export"])
 def test_bus_unsubscribe_enforces_from_plugin_across_all_buses(
     monkeypatch: pytest.MonkeyPatch,

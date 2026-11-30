@@ -1210,9 +1210,32 @@ class GlobalState:
             except Exception:
                 self._messages_cache_sync_lock = lock  # type: ignore[attr-defined]
 
+    @staticmethod
+    def _resolve_message_plane_rpc_auth_token() -> str:
+        from plugin.message_plane.rpc_auth import mint_rpc_token
+
+        lifecycle_mod = sys.modules.get("plugin.server.lifecycle")
+        if lifecycle_mod is not None:
+            service = getattr(lifecycle_mod, "_service", None)
+            runner = getattr(service, "_message_plane_runner", None) if service is not None else None
+            if runner is not None:
+                if hasattr(runner, "_rpc_auth_secret"):
+                    runner_secret = str(getattr(runner, "_rpc_auth_secret", "") or "").strip()
+                    if not runner_secret:
+                        raise RuntimeError("UNAUTHORIZED: unauthorized")
+                    return mint_rpc_token("control_plane", secret=runner_secret)
+                rpc_srv = getattr(runner, "_rpc", None)
+                if rpc_srv is not None and hasattr(rpc_srv, "_auth_secret"):
+                    rpc_secret = str(getattr(rpc_srv, "_auth_secret", "") or "").strip()
+                    if not rpc_secret:
+                        raise RuntimeError("UNAUTHORIZED: unauthorized")
+                    return mint_rpc_token("control_plane", secret=rpc_secret)
+        return mint_rpc_token("control_plane")
+
     def _message_plane_rpc_get_recent_messages(self, *, limit: int, timeout: float) -> List[Dict[str, Any]]:
         if zmq is None or ormsgpack is None:
             raise RuntimeError("message_plane RPC requires pyzmq and ormsgpack")
+        auth_token = self._resolve_message_plane_rpc_auth_token()
         ctx = zmq.Context.instance()
         sock = ctx.socket(zmq.DEALER)
         try:
@@ -1238,6 +1261,7 @@ class GlobalState:
                 "op": "bus.get_recent",
                 "req_id": req_id,
                 "from_plugin": "control_plane",
+                "_auth": auth_token,
                 "args": {"store": "messages", "topic": "all", "limit": int(limit), "light": False},
             }
             raw = ormsgpack.packb(req)

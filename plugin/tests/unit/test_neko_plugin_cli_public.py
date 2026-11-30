@@ -840,6 +840,59 @@ def test_public_unpack_rejects_archive_bombs_before_reading_payload(
         )
 
 
+def test_extract_member_enforces_max_archive_member_bytes_and_stream_overflow(
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.neko_plugin_cli.public.unpack import PackageUnpacker
+
+    unpacker = PackageUnpacker()
+    member_name = "payload/plugins/demo_plugin/payload.bin"
+    monkeypatch.setattr(archive_utils, "MAX_ARCHIVE_MEMBER_BYTES", 1024)
+
+    oversized_pkg = tmp_path / "oversized-member.neko-plugin"
+    with zipfile.ZipFile(oversized_pkg, "w") as archive:
+        archive.writestr(member_name, b"a" * 2048)
+
+    oversized_target = tmp_path / "out_oversized" / "payload.bin"
+    with zipfile.ZipFile(oversized_pkg, "r") as archive:
+        with pytest.raises(ValueError, match="1024-byte read limit"):
+            unpacker.extract_member(archive, member_name, oversized_target)
+    assert not oversized_target.exists()
+
+    crafted_pkg = tmp_path / "crafted-stream.neko-plugin"
+    with zipfile.ZipFile(crafted_pkg, "w") as archive:
+        archive.writestr(member_name, b"b" * 64)
+
+    class _OverflowStream:
+        def __init__(self, payload: bytes) -> None:
+            self._payload = payload
+            self._offset = 0
+
+        def __enter__(self) -> "_OverflowStream":
+            return self
+
+        def __exit__(self, *_args: object) -> None:
+            return None
+
+        def read(self, size: int = -1) -> bytes:
+            if self._offset >= len(self._payload):
+                return b""
+            if size is None or size < 0:
+                chunk = self._payload[self._offset :]
+            else:
+                chunk = self._payload[self._offset : self._offset + size]
+            self._offset += len(chunk)
+            return chunk
+
+    crafted_target = tmp_path / "out_crafted" / "payload.bin"
+    with zipfile.ZipFile(crafted_pkg, "r") as archive:
+        monkeypatch.setattr(archive, "open", lambda *_a, **_kw: _OverflowStream(b"z" * 2048))
+        with pytest.raises(ValueError, match="1024-byte read limit"):
+            unpacker.extract_member(archive, member_name, crafted_target)
+    assert not crafted_target.exists()
+
+
 def test_inspection_streams_members_without_zipfile_read(
     tmp_path: Path,
     monkeypatch: pytest.MonkeyPatch,

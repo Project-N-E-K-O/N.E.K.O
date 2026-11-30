@@ -1331,3 +1331,28 @@ def test_host_transport_close_tolerates_uninitialized_new_instance() -> None:
     host.close()
     assert host._closed is True
     host.close()
+
+
+@pytest.mark.plugin_unit
+def test_child_transport_close_tolerates_uninitialized_new_instance() -> None:
+    child = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    child.close()
+    assert child._closed is True
+    child.close()
+
+    partial = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    partial._closed = False
+    partial.close()
+    assert partial._closed is True
+
+    closed_socks: list[int] = []
+
+    class _FakeImgSock:
+        def close(self, linger: int = 0) -> None:
+            closed_socks.append(linger)
+
+    with_sock = zmq_transport.ChildTransport.__new__(zmq_transport.ChildTransport)
+    with_sock._img_sock = _FakeImgSock()
+    with_sock.close()
+    assert with_sock._closed is True
+    assert closed_socks == [0]

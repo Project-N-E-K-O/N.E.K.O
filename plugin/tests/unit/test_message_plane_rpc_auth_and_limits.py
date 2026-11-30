@@ -370,3 +370,101 @@ def test_topic_store_delete_records_prunes_conversation_index() -> None:
     assert removed == 1
     assert store.conversation_message("m1") is None
     assert store.conversation_message("m2")["text"] == "two"
+
+
+@pytest.mark.asyncio
+async def test_global_state_snapshot_messages_authenticates_against_live_rpc_server(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from plugin.core.state import GlobalState
+    from plugin.server.application.messages import query_service as query_service_module
+
+    ep = f"tcp://127.0.0.1:{_free_tcp_port()}"
+    monkeypatch.setenv("NEKO_MESSAGE_PLANE_ZMQ_RPC_ENDPOINT", ep)
+    registry = build_default_store_registry(maxlen=32, frames_maxlen=4)
+    msg_store = registry.get("messages")
+    assert msg_store is not None
+    msg_store.publish("all", {"message_id": "m1", "plugin_id": "demo", "content": "one"})
+    msg_store.publish("all", {"message_id": "m2", "plugin_id": "demo", "content": "two"})
+
+    server = MessagePlaneRpcServer(endpoint=ep, stores=registry, max_workers=2)
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        gs = GlobalState()
+        gs._message_store.clear()
+        gs.delete_message("m1")
+
+        snap = gs.snapshot_messages_from_message_plane(
+            limit=10, timeout=2.0, ttl_seconds=0.0, force=True
+        )
+        assert len(snap) == 1
+        assert gs._extract_message_id(snap[0]) == "m2"
+        assert gs.sync_message_plane_messages() == 1
+
+        gs._message_store.clear()
+        gs._messages_cache_last_sync_ts = 0.0
+        monkeypatch.setattr(query_service_module, "state", gs)
+        payload = await query_service_module.MessageQueryService().get_plugin_messages(
+            plugin_id=None, max_count=10, priority_min=None
+        )
+        assert payload["count"] == 1
+        assert len(payload["messages"]) == 1
+    finally:
+        server.stop()
+        thread.join(timeout=2.0)
+        server.close()
+
+
+def test_global_state_snapshot_uses_lifecycle_runner_secret_and_fails_closed_when_scrubbed(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    from types import SimpleNamespace
+
+    import plugin.server.lifecycle as lifecycle_mod
+    from plugin.core.state import GlobalState
+
+    ep = f"tcp://127.0.0.1:{_free_tcp_port()}"
+    monkeypatch.setenv("NEKO_MESSAGE_PLANE_ZMQ_RPC_ENDPOINT", ep)
+    registry = build_default_store_registry(maxlen=32, frames_maxlen=4)
+    msg_store = registry.get("messages")
+    assert msg_store is not None
+    msg_store.publish("all", {"message_id": "m-live", "plugin_id": "demo", "content": "live"})
+
+    server = MessagePlaneRpcServer(
+        endpoint=ep,
+        stores=registry,
+        auth_secret="runner-custom-secret",
+        max_workers=2,
+    )
+    thread = threading.Thread(target=server.serve_forever, daemon=True)
+    thread.start()
+    try:
+        monkeypatch.setattr(lifecycle_mod._service, "_message_plane_runner", None, raising=False)
+        with pytest.raises(RuntimeError, match="UNAUTHORIZED"):
+            GlobalState().snapshot_messages_from_message_plane(
+                limit=10, timeout=1.0, ttl_seconds=0.0, force=True
+            )
+
+        runner = SimpleNamespace(
+            _rpc_auth_secret="runner-custom-secret",
+            _rpc=SimpleNamespace(_auth_secret="runner-custom-secret"),
+        )
+        monkeypatch.setattr(lifecycle_mod._service, "_message_plane_runner", runner, raising=False)
+
+        snap = GlobalState().snapshot_messages_from_message_plane(
+            limit=10, timeout=2.0, ttl_seconds=0.0, force=True
+        )
+        assert len(snap) == 1
+        assert GlobalState._extract_message_id(snap[0]) == "m-live"
+
+        rpc_auth._scrub_inherited_rpc_credentials()
+        assert runner._rpc_auth_secret == ""
+        with pytest.raises(RuntimeError, match="UNAUTHORIZED"):
+            GlobalState().snapshot_messages_from_message_plane(
+                limit=10, timeout=1.0, ttl_seconds=0.0, force=True
+            )
+    finally:
+        server.stop()
+        thread.join(timeout=2.0)
+        server.close()

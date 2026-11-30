@@ -1004,7 +1004,7 @@ class ChildTransport:
         if not self._img_lock.acquire(timeout=timeout):
             raise TimeoutError(f"image transport send timed out after {timeout}s")
         try:
-            if self._closed or self._img_sock is None:
+            if getattr(self, "_closed", False) or self._img_sock is None:
                 raise RuntimeError("image transport is closed")
             remaining = timeout - (time.monotonic() - started_at)
             if remaining <= 0 or not self._img_sock.poll(
@@ -1024,7 +1024,7 @@ class ChildTransport:
             # closes it. libzmq sockets are not thread safe: closing one from
             # another thread while a send or poll is in progress is undefined
             # behaviour, not merely impolite (CodeRabbit).
-            if self._closed:
+            if getattr(self, "_closed", False):
                 self._close_img_sock_locked()
             self._img_lock.release()
 
@@ -1067,7 +1067,7 @@ class ChildTransport:
         finally:
             # During shutdown this thread is the final socket user and must close it, following
             # the same rule as _send_image_sync's finally.
-            if self._closed:
+            if getattr(self, "_closed", False):
                 self._close_uplink_sock_locked(sock)
             lock.release()
 
@@ -1086,7 +1086,7 @@ class ChildTransport:
         try:
             sock.send(data, zmq.NOBLOCK)
         finally:
-            if self._closed:
+            if getattr(self, "_closed", False):
                 self._close_uplink_sock_locked(sock)
             lock.release()
 
@@ -1147,9 +1147,10 @@ class ChildTransport:
 
     def _close_img_sock_locked(self) -> None:
         """Close the media socket. Callers decide whether they hold _img_lock."""
-        if self._img_sock is not None:
+        img_sock = getattr(self, "_img_sock", None)
+        if img_sock is not None:
             try:
-                self._img_sock.close(linger=0)
+                img_sock.close(linger=0)
             except Exception:
                 pass
 
@@ -1161,7 +1162,7 @@ class ChildTransport:
         if batcher_init_lock is None:
             batcher_init_lock = threading.Lock()
         with batcher_init_lock:
-            if self._closed:
+            if getattr(self, "_closed", False):
                 return
             self._closed = True
             batcher = getattr(self, "_message_batcher", None)
@@ -1228,11 +1229,23 @@ class ChildTransport:
         # libzmq sockets are not thread safe, so closing one while a send is in
         # progress is undefined behaviour -- a crash instead of a hang
         # (CodeRabbit).
-        if self._img_lock.acquire(timeout=_IMG_LOCK_SHUTDOWN_WAIT_S):
+        img_lock = getattr(self, "_img_lock", None)
+        if img_lock is None:
+            self._close_img_sock_locked()
+        else:
+            acquired = False
             try:
-                self._close_img_sock_locked()
-            finally:
-                self._img_lock.release()
+                acquired = img_lock.acquire(timeout=_IMG_LOCK_SHUTDOWN_WAIT_S)
+            except Exception:
+                acquired = False
+            if acquired:
+                try:
+                    self._close_img_sock_locked()
+                finally:
+                    try:
+                        img_lock.release()
+                    except Exception:
+                        pass
 
         # Both contexts terminate here, including the one that may still own
         # an open media socket.
@@ -1253,7 +1266,10 @@ class ChildTransport:
         # inside it, so a sender that finished first read a stale False and
         # nobody terminated the context -- and the designated hand-off thread
         # is a daemon the process never joins.
-        for ctx in (self._async_ctx, self._sync_ctx):
+        for ctx_attr in ("_async_ctx", "_sync_ctx"):
+            ctx = getattr(self, ctx_attr, None)
+            if ctx is None:
+                continue
             try:
                 ctx.term()
             except Exception:

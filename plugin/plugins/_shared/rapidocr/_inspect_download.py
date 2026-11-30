@@ -18,6 +18,7 @@ from ._model_registry import (
     DEFAULT_RAPIDOCR_OCR_VERSION,
     RAPIDOCR_PACKAGE_NAME,
     _RAPIDOCR_MODELSCOPE_BASE,
+    _normalize_model_type,
     missing_rapidocr_model_files,
     rapidocr_selected_model_name,
     required_rapidocr_model_files,
@@ -162,7 +163,7 @@ def inspect_rapidocr_installation(
             runtime_error = str(exc)
 
     installed = detail == "installed"
-    model_kind = (str(model_type or DEFAULT_RAPIDOCR_MODEL_TYPE).strip() or DEFAULT_RAPIDOCR_MODEL_TYPE).lower()
+    model_kind = _normalize_model_type(model_type)
     missing_files = missing_rapidocr_model_files(
         install_target_dir_raw=install_target_dir_raw,
         ocr_version=ocr_version,
@@ -301,7 +302,7 @@ async def download_rapidocr_models(
         except Exception:  # noqa: BLE001
             logger.warning("failed to run rapidocr_models completion callback", exc_info=True)
 
-    model_kind = (str(model_type or DEFAULT_RAPIDOCR_MODEL_TYPE).strip() or DEFAULT_RAPIDOCR_MODEL_TYPE).lower()
+    model_kind = _normalize_model_type(model_type)
     if model_kind == "server":
         raise ValueError(
             "Unverified RapidOCR server model download is not supported: "

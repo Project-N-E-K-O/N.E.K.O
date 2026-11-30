@@ -2,10 +2,10 @@ from __future__ import annotations
 
 from pathlib import Path
 import re
-import shutil
 import stat
 import zipfile
 
+from ..core import archive_utils as _core_archive_utils
 from .models import UnpackedPlugin, UnpackResult
 from .archive_utils import (
     collect_plugin_folders,
@@ -232,11 +232,26 @@ class PackageUnpacker:
         if info.is_dir():
             target_path.mkdir(parents=True, exist_ok=True)
             return
+        max_bytes = _core_archive_utils.MAX_ARCHIVE_MEMBER_BYTES
+        if info.file_size > max_bytes:
+            raise ValueError(
+                f"archive member {member_name!r} exceeds the "
+                f"{max_bytes}-byte read limit"
+            )
         target_path.parent.mkdir(parents=True, exist_ok=True)
         if target_path.is_symlink():
             raise ValueError(f"refusing to write through symlink target: {target_path}")
-        with archive.open(info) as src, target_path.open("wb") as dst:
-            shutil.copyfileobj(src, dst, length=1024 * 1024)
+        try:
+            with target_path.open("wb") as dst:
+                for chunk in _core_archive_utils._iter_archive_member_chunks(
+                    archive,
+                    member_name,
+                    max_bytes=max_bytes,
+                ):
+                    dst.write(chunk)
+        except Exception:
+            target_path.unlink(missing_ok=True)
+            raise
 
     def resolve_target_dir(
         self,

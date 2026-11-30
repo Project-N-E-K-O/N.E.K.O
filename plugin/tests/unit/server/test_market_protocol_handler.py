@@ -417,3 +417,84 @@ def test_confirm_install_fails_closed_on_malformed_url_and_log_redacts_userinfo(
     assert "secret" not in redacted
     assert "user" not in redacted
     assert "tok-secret-val" not in redacted
+
+
+def test_protocol_install_rejects_empty_hostname_authority_urls(monkeypatch) -> None:
+    async def forbidden(**kwargs):
+        raise AssertionError("empty-hostname URI reached _call_local_install")
+
+    monkeypatch.setattr(market_protocol_handler, "_call_local_install", forbidden)
+    monkeypatch.setattr(market_protocol_handler, "_show_notification", lambda *_args: None)
+    monkeypatch.setattr(
+        market_protocol_handler,
+        "_confirm_install",
+        lambda **_kw: (_ for _ in ()).throw(AssertionError("empty-hostname URI reached confirmation")),
+    )
+
+    from urllib.parse import quote
+
+    for bad_url in (
+        "https://user@/pkg.neko-plugin",
+        "https://user:secret@/pkg.neko-plugin",
+        "https://:8080/pkg.neko-plugin",
+    ):
+        uri = (
+            f"neko://install?url={quote(bad_url, safe='')}"
+            f"&sha256={'a' * 64}&id=demo&version=1.0.0"
+        )
+        assert market_protocol_handler.handle_uri(uri) == 1
+
+
+def test_confirm_install_fails_closed_on_empty_netloc_or_missing_hostname_without_raw_url_leak(
+    monkeypatch,
+) -> None:
+    import platform
+    import subprocess
+
+    monkeypatch.setattr(platform, "system", lambda: "Darwin")
+    monkeypatch.setattr(
+        subprocess,
+        "run",
+        lambda *_a, **_kw: (_ for _ in ()).throw(AssertionError("dialog must not run on invalid URL")),
+    )
+
+    from types import SimpleNamespace
+
+    captured_warnings: list[tuple[str, tuple[object, ...]]] = []
+    monkeypatch.setattr(
+        market_protocol_handler,
+        "logger",
+        SimpleNamespace(warning=lambda msg, *args: captured_warnings.append((msg, args))),
+    )
+
+    assert (
+        market_protocol_handler._confirm_install(
+            plugin_id="demo",
+            version="1.0.0",
+            package_url="file:///tmp/evil.neko-plugin?token=leak123",
+        )
+        is False
+    )
+    assert (
+        market_protocol_handler._confirm_install(
+            plugin_id="demo",
+            version="1.0.0",
+            package_url="https://user:leak456@/pkg.neko-plugin",
+        )
+        is False
+    )
+    logged_text = " ".join(str(arg) for _, args in captured_warnings for arg in args)
+    assert "leak123" not in logged_text
+    assert "leak456" not in logged_text
+
+
+def test_safe_uri_for_log_redacts_case_insensitive_sensitive_keys_and_nested_url() -> None:
+    from urllib.parse import urlparse
+
+    redacted = market_protocol_handler._safe_uri_for_log(
+        urlparse(
+            "neko://install?URL=https://u:pw@ex.test/p?TOKEN=t1&Signature=s1&Code=c1"
+        )
+    )
+    for leaked in ("pw", "u@", "t1", "s1", "c1"):
+        assert leaked not in redacted

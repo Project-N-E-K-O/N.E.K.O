@@ -155,6 +155,7 @@ def _build_runtime_constructor_kwargs(
         requires_downloaded_models = rapidocr_selection_requires_downloaded_models(
             ocr_version=ocr_version,
             lang_type=lang_type,
+            model_type=model_type,
         )
         if requires_downloaded_models and (not det_path or not rec_path):
             selected_model = rapidocr_selected_model_name(

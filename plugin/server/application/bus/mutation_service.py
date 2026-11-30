@@ -1,11 +1,26 @@
 from __future__ import annotations
 
-from plugin.core.state import state
+from plugin.core.state import GlobalState, state
 from plugin.logging_config import get_logger
 from plugin.server.domain import IO_RUNTIME_ERRORS
 from plugin.server.domain.errors import ServerDomainError
 
 logger = get_logger("server.application.bus.mutation")
+
+
+def _extract_record_owner(rec: dict[str, object]) -> str | None:
+    if "plugin_id" in rec:
+        owner = rec.get("plugin_id")
+        return owner if isinstance(owner, str) and owner else None
+    payload = rec.get("payload")
+    if isinstance(payload, dict) and "plugin_id" in payload:
+        owner = payload.get("plugin_id")
+        return owner if isinstance(owner, str) and owner else None
+    index = rec.get("index")
+    if isinstance(index, dict):
+        owner = index.get("plugin_id")
+        return owner if isinstance(owner, str) and owner else None
+    return None
 
 
 def _verify_record_ownership(
@@ -23,7 +38,7 @@ def _verify_record_ownership(
         if not isinstance(rec, dict) or not matches_fn(rec):
             continue
         matched_any = True
-        owner = rec.get("plugin_id")
+        owner = _extract_record_owner(rec)
         if not isinstance(owner, str) or owner != from_plugin:
             raise ServerDomainError(
                 code="PERMISSION_DENIED",
@@ -47,7 +62,7 @@ class BusMutationService:
             if from_plugin is not None:
                 if not _verify_record_ownership(
                     state.list_message_records(),
-                    matches_fn=lambda rec: rec.get("message_id") == message_id,
+                    matches_fn=lambda rec: GlobalState._extract_message_id(rec) == message_id,
                     from_plugin=from_plugin,
                     kind="message",
                     field_name="message_id",
@@ -83,7 +98,7 @@ class BusMutationService:
             if from_plugin is not None:
                 if not _verify_record_ownership(
                     state.list_event_records(),
-                    matches_fn=lambda rec: (rec.get("event_id") or rec.get("trace_id")) == event_id,
+                    matches_fn=lambda rec: GlobalState._extract_bus_record_id(rec, "event_id") == event_id,
                     from_plugin=from_plugin,
                     kind="event",
                     field_name="event_id",
@@ -119,7 +134,7 @@ class BusMutationService:
             if from_plugin is not None:
                 if not _verify_record_ownership(
                     state.list_lifecycle_records(),
-                    matches_fn=lambda rec: (rec.get("lifecycle_id") or rec.get("trace_id")) == lifecycle_id,
+                    matches_fn=lambda rec: GlobalState._extract_bus_record_id(rec, "lifecycle_id") == lifecycle_id,
                     from_plugin=from_plugin,
                     kind="lifecycle record",
                     field_name="lifecycle_id",

@@ -134,13 +134,33 @@ def _redact_netloc(netloc: str) -> str:
 
 def _safe_uri_for_log(parsed, *, _redact_nested: bool = True) -> str:
     """Return a URI representation with OAuth-like secrets and userinfo redacted."""
-    sensitive_keys = {"code", "state", "token", "bridge_token", "one_time_code"}
+    sensitive_keys = {
+        "code",
+        "state",
+        "token",
+        "bridge_token",
+        "one_time_code",
+        "access_token",
+        "refresh_token",
+        "id_token",
+        "auth",
+        "secret",
+        "password",
+        "api_key",
+        "sig",
+        "signature",
+        "x-amz-signature",
+        "x-amz-security-token",
+        "x-amz-credential",
+        "x-oss-signature",
+    }
     query = parse_qs(parsed.query, keep_blank_values=True)
     redacted: dict[str, list[str]] = {}
     for key, value in query.items():
-        if key in sensitive_keys:
+        key_lower = key.lower()
+        if key_lower in sensitive_keys:
             redacted[key] = ["<redacted>"]
-        elif _redact_nested and key == "url":
+        elif _redact_nested and key_lower == "url":
             safe_vals: list[str] = []
             for item in value:
                 try:
@@ -177,10 +197,20 @@ def _confirm_install(*, plugin_id: str, version: str, package_url: str) -> bool:
     try:
         parsed_url = urlparse(package_url)
         _ = parsed_url.port
-        host = _redact_netloc(parsed_url.netloc) or package_url
     except ValueError as exc:
         logger.warning("Install confirmation failed closed on malformed URL: {}", exc)
         return False
+    if (
+        parsed_url.scheme.lower() not in {"http", "https"}
+        or not parsed_url.netloc
+        or not parsed_url.hostname
+    ):
+        logger.warning(
+            "Install confirmation failed closed on invalid URL scheme/host: {}",
+            _safe_uri_for_log(parsed_url),
+        )
+        return False
+    host = _redact_netloc(parsed_url.netloc)
     prompt = (
         f"外部链接请求安装插件：\n\n"
         f"插件 ID: {plugin_id}\n"
@@ -282,7 +312,11 @@ def _handle_install(params: dict) -> int:
         logger.error("install rejected malformed url: {}", exc)
         _show_notification("插件安装链接地址无效", "N.E.K.O")
         return 1
-    if parsed_url.scheme.lower() not in {"http", "https"} or not parsed_url.netloc:
+    if (
+        parsed_url.scheme.lower() not in {"http", "https"}
+        or not parsed_url.netloc
+        or not parsed_url.hostname
+    ):
         logger.error("install rejected invalid url scheme/host: {}", _safe_uri_for_log(parsed_url))
         _show_notification("插件安装链接地址无效", "N.E.K.O")
         return 1
