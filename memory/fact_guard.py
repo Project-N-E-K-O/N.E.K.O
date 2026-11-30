@@ -42,7 +42,7 @@ _CJK_WORK_TYPES = (
     r"(?:电影|電影|歌曲|书|書|小说|小說|作品|剧|劇|动漫|動漫|游戏|遊戲|动画|動畫|歌)"
 )
 _CJK_WORK_QUANTIFIER = (
-    r"(?:(?:[一二三四五六七八九十百千万0-9]+|[这那])(?:[首部本张个支篇])?)?"
+    r"(?:(?:[一二三四五六七八九十百千万0-9两兩]+|[这這那])(?:[首部本张張个個支篇])?)?"
 )
 _CJK_PREFERENCE_TAIL = (
     rf"(?:是|为)(?:[^，。；;：:,\s]{{1,12}})?(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
@@ -64,7 +64,12 @@ _CJK_IMAGINE_SUBJECT = (
 _CJK_ROLE_NOUN = (
     r"(?:哥哥|姐姐|弟弟|妹妹|爸爸|妈妈|媽媽|父亲|父親|母亲|母親|主人|朋友|"
     r"老师|老師|学生|學生|猫|貓|狗|狼|狐狸|兔子|骑士|騎士|公主|王子|"
-    r"机器人|機器人|怪物|吸血鬼|魔法师|魔法師|精灵|精靈)"
+    r"机器人|機器人|怪物|吸血鬼|魔法师|魔法師|精灵|精靈|医生|醫生|护士|護士|"
+    r"警察|律师|律師|工程师|工程師|科学家|科學家|演员|演員|歌手|明星|偶像|"
+    r"海盗|海盜|国王|國王|女王|皇帝|将军|將軍|士兵|猎人|獵人|刺客|"
+    r"巫师|巫師|法师|法師|龙|龍|怪兽|怪獸|外星人|天使|恶魔|惡魔|"
+    r"幽灵|幽靈|僵尸|殭屍|妖怪|小丑|神仙|宠物|寵物|同学|同學|同事|"
+    r"室友|邻居|鄰居|孩子|宝宝|寶寶|男孩|女孩|男人|女人|老板|老闆)"
 )
 _CJK_ROLE_CONNECTOR = r"(?:的|和|与|與|、|,|，|或|或者|跟|及)"
 _CJK_ROLE_PREFERENCE = (
@@ -82,8 +87,8 @@ _CJK_ROLE_TAIL = (
     rf"|的(?!{_CJK_ROLE_PREFERENCE})(?!{_CJK_ROLE_NOUN})"
     rf")"
 )
-_CJK_BARE_ROLE = (
-    rf"是(?:一[只个名位条头]|"
+_CJK_ROLE_TARGET = (
+    rf"(?:一[只个名位条头]|"
     rf"[我你他她它](?:"
     rf"(?:家)?(?:的)?{_CJK_ROLE_NOUN}{_CJK_ROLE_CHAIN}{_CJK_ROLE_TAIL}"
     rf"|(?:{_CJK_ROLE_CONNECTOR}{_CJK_ROLE_NOUN})+{_CJK_ROLE_TAIL}"
@@ -91,6 +96,7 @@ _CJK_BARE_ROLE = (
     rf")"
     rf"|{_CJK_ROLE_NOUN}{_CJK_ROLE_CHAIN}{_CJK_ROLE_TAIL})"
 )
+_CJK_BARE_ROLE = rf"是{_CJK_ROLE_TARGET}"
 _CJK_HYPOTHESIS_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
@@ -108,13 +114,18 @@ _CJK_HYPOTHESIS_RE = re.compile(
     r")"
 )
 
+_CJK_ROLEPLAY_VERB_RE = re.compile(
+    rf"{_CJK_PREFIX}(?:假装|假裝|假扮|装作|裝作|扮演|扮成|装扮|裝扮)"
+    rf"(?:是|成|为|為|做|当|當)?{_CJK_ROLE_TARGET}"
+)
+
 # Plain conditionals are kept for third-person habits and care instructions.
 # Reject only the quoted first/second-person form, plus 若有一天-style
 # counterfactuals.
 _CJK_CONDITIONAL_RE = re.compile(
     rf"{_CJK_PREFIX}"
     r"(?:"
-    r"(?:如果|要是|倘若)\s*(?:我|你|您|俺|咱|我们|你们|咱们)"
+    r"(?:如果|要是|倘若)(?:有一天|某天|哪天|将来|未來|未来|以后|以後|之前|明天|今天|昨天|后天|後天|下次|这次|這次|那天|现在|現在)?[，,]?\s*(?:我|你|您|俺|咱|我们|我們|你们|你們|咱们|咱們)"
     r"|(?:如果|要是|倘若)(?=[^，。；;！？\n]{1,40}?(?:是|为)(?:用户|主人|我|你|您|俺|咱)(?:最)?(?:喜欢|爱看|爱听|爱玩)的"
     rf"{_CJK_WORK_QUANTIFIER}{_CJK_WORK_TYPES}(?:之一)?(?:，|,))"
     r"|若(?=是|要|我|你|您|有一天)"
@@ -157,12 +168,12 @@ _ENGLISH_RE = re.compile(
     r"|hypothetical(?:ly)?\s*[：:]\s*"
     r"|hypothetical\s+(?:situations?|scenarios?|cases?|statements?)\s*[：:]\s*"
     r"|hypothetical(?!\s+(?:situations?|scenarios?|cases?|questions?|statements?|worlds?))(?:ly)?|what\s+if"
-    r"|in\s+character|role[\s-]*play\s+as"
+    r"|in\s+character|role[\s-]*play(?:ing)?\s+as"
     r"|jokingly|as\s+a\s+joke"
     r"|if\s+(?:i|you|we)\b"
     r"|pretend\s+that\b"
     r"|pretending\s+that\s+(?:i|you|he|she|they|we)\s+(?:is|was|are|were)\s+(?:a|an|the)?\s*(?:cat|dog|wolf|fox|rabbit|knight|princess|prince|robot|monster|vampire|wizard|elf)(?=$|[.,;:!?])"
-    r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:a|an|the)\b|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
+    r"|pretend(?:ing)?\s+(?:to\s+be\s+(?:(?:a|an|the)\s+)?[A-Za-z][A-Za-z0-9_'-]*|i|you|we|he|she|they)(?!.*\b(?:is|was|are|were|can|seems|feels|makes|made|helps|means)\b)"
     r")(?=$|[^A-Za-z0-9_])",
     re.IGNORECASE,
 )
@@ -206,6 +217,7 @@ def is_hypothetical_statement(text: str) -> bool:
         return False
     return bool(
         _CJK_HYPOTHESIS_RE.match(candidate)
+        or _CJK_ROLEPLAY_VERB_RE.match(candidate)
         or _CJK_CONDITIONAL_RE.match(candidate)
         or _CJK_ROLEPLAY_RE.match(candidate)
         or _ENGLISH_RE.match(candidate)
