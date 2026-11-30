@@ -677,6 +677,7 @@ def test_prepare_non_git_fallback_excludes_sensitive_runtime_files(tmp_path: Pat
         assert not (staged_demo / secret_rel).exists()
 
 
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
 def test_prepare_untracked_collision_does_not_nofollow_tracked_modules(tmp_path: Path) -> None:
     project_root = tmp_path / "repo"
     plugins_root = project_root / "plugin" / "plugins"
@@ -687,13 +688,11 @@ def test_prepare_untracked_collision_does_not_nofollow_tracked_modules(tmp_path:
     _write(plugins_root / "demo" / "cache.py", "CACHE = 1\n")
     _write(plugins_root / "demo" / "pkg" / "sub.py", "SUB = 1\n")
 
-    # Untracked paths colliding with tracked module names or parent packages
+    # Non-Python runtime directories colliding in name with tracked modules
     # must not be staged, and must NOT add --nofollow-import-to directives that
     # suppress tracked modules or their parent packages.
-    _write(plugins_root / "demo" / "cache" / "tmp.py", "TMP = 1\n")
-    _write(plugins_root / "demo" / "pkg" / "__init__.py", "INIT = 1\n")
-    _write(plugins_root / "demo" / "pkg.py", "SHADOW = 1\n")
-    _write(plugins_root / "demo" / "__init__.py", "PKG_INIT = 1\n")
+    _write(plugins_root / "demo" / "cache" / "data.json", '{"ok": true}\n')
+    _write(plugins_root / "demo" / "pkg" / "sub" / "state.json", '{"state": 1}\n')
     # Non-colliding untracked module must still be excluded from Nuitka.
     _write(plugins_root / "demo" / "scratch" / "secret.py", "TOKEN = 'secret'\n")
 
@@ -727,19 +726,65 @@ def test_prepare_untracked_collision_does_not_nofollow_tracked_modules(tmp_path:
     assert (staged_demo / "cache.py").is_file()
     assert (staged_demo / "pkg" / "sub.py").is_file()
     assert not (staged_demo / "cache").exists()
-    assert not (staged_demo / "pkg" / "__init__.py").exists()
-    assert not (staged_demo / "pkg.py").exists()
-    assert not (staged_demo / "__init__.py").exists()
+    assert not (staged_demo / "pkg" / "sub").exists()
     assert not (staged_demo / "scratch").exists()
 
     launcher_text = result.generated_launcher.read_text(encoding="utf-8")
+    directive_lines = set(launcher_text.splitlines())
     assert "plugin.plugins.demo.scratch" in result.excluded_modules
-    assert "# nuitka-project: --nofollow-import-to=plugin.plugins.demo.scratch" in launcher_text
+    assert "# nuitka-project: --nofollow-import-to=plugin.plugins.demo.scratch" in directive_lines
     for protected in (
         "plugin.plugins.demo",
         "plugin.plugins.demo.cache",
         "plugin.plugins.demo.pkg",
+        "plugin.plugins.demo.pkg.sub",
     ):
         assert protected not in result.excluded_modules
-        assert f"--nofollow-import-to={protected}\n" not in launcher_text
-        assert f"--nofollow-import-to={protected}" not in launcher_text.splitlines()
+        assert f"# nuitka-project: --nofollow-import-to={protected}" not in directive_lines
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+@pytest.mark.parametrize(
+    "colliding_rel",
+    ["__init__.py", "pkg/__init__.py", "pkg.py", "cache/tmp.py"],
+)
+def test_prepare_rejects_untracked_python_colliding_with_tracked_module(
+    tmp_path: Path, colliding_rel: str
+) -> None:
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py")
+    _write(plugins_root / "demo" / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(plugins_root / "demo" / "runtime.py", "VALUE = 1\n")
+    _write(plugins_root / "demo" / "cache.py", "CACHE = 1\n")
+    _write(plugins_root / "demo" / "pkg" / "sub.py", "SUB = 1\n")
+    _write(plugins_root / "demo" / colliding_rel, "SECRET = 'leak'\n")
+
+    subprocess.run(["git", "init"], cwd=project_root, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "launcher.py",
+            "plugin/plugins/__init__.py",
+            "plugin/plugins/demo/plugin.toml",
+            "plugin/plugins/demo/runtime.py",
+            "plugin/plugins/demo/cache.py",
+            "plugin/plugins/demo/pkg/sub.py",
+        ],
+        cwd=project_root,
+        check=True,
+        capture_output=True,
+    )
+
+    with pytest.raises(ValueError, match="untracked Python source collides") as excinfo:
+        prepare_plugins(
+            project_root=project_root,
+            plugins_root=Path("plugin") / "plugins",
+            stage_dir=Path("build") / "stage",
+            source_launcher=Path("launcher.py"),
+            generated_launcher=Path("build") / "launcher_gen.py",
+        )
+
+    assert f"demo/{colliding_rel}" in str(excinfo.value)

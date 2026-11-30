@@ -174,6 +174,25 @@ def _skip_reason(entry: Path, *, tracked_names: set[str] | None) -> str | None:
     return None
 
 
+def _find_untracked_python_sources(source_dir: Path, relative_dir: Path) -> list[str]:
+    """Return relative POSIX paths of Python files or symlinked dirs under an untracked dir."""
+    root = source_dir / relative_dir
+    if root.is_symlink():
+        return [relative_dir.as_posix() + "/"]
+    found: list[str] = []
+    for current, dir_names, file_names in os.walk(root, followlinks=False):
+        current_path = Path(current)
+        for dir_name in sorted(dir_names):
+            child = current_path / dir_name
+            if child.is_symlink():
+                found.append(child.relative_to(source_dir).as_posix() + "/")
+        for file_name in sorted(file_names):
+            child = current_path / file_name
+            if child.suffix.lower() in {".py", ".pyw"}:
+                found.append(child.relative_to(source_dir).as_posix())
+    return found
+
+
 def _copy_plugin_tree(
     source_dir: Path,
     destination_dir: Path,
@@ -184,7 +203,7 @@ def _copy_plugin_tree(
     staged_files: list[str] = []
     excluded_paths: list[str] = []
     excluded_modules: set[str] = set()
-    untracked_excluded_modules: set[str] = set()
+    untracked_module_entries: list[tuple[str, Path, bool]] = []
     plugin_dir_name = source_dir.name
 
     tracked_dirs: set[str] | None = None
@@ -214,7 +233,7 @@ def _copy_plugin_tree(
                 excluded_paths.append(rel_posix + "/")
                 module = _module_name(plugin_dir_name, relative, is_dir=True)
                 if module is not None:
-                    untracked_excluded_modules.add(module)
+                    untracked_module_entries.append((module, relative, True))
                 continue
             kept_dirs.append(dir_name)
             (destination_dir / relative).mkdir(parents=True, exist_ok=True)
@@ -235,7 +254,7 @@ def _copy_plugin_tree(
                     excluded_paths.append(rel_posix)
                     module = _module_name(plugin_dir_name, relative, is_dir=False)
                     if module is not None:
-                        untracked_excluded_modules.add(module)
+                        untracked_module_entries.append((module, relative, False))
                     continue
             elif _is_sensitive_non_git_file(relative):
                 excluded_paths.append(rel_posix)
@@ -256,7 +275,23 @@ def _copy_plugin_tree(
         parts = module.split(".")
         for depth in range(1, len(parts) + 1):
             staged_protected_modules.add(".".join(parts[:depth]))
-    excluded_modules.update(untracked_excluded_modules - staged_protected_modules)
+
+    colliding_untracked_py: list[str] = []
+    for module, relative, is_dir in untracked_module_entries:
+        if module not in staged_protected_modules:
+            excluded_modules.add(module)
+            continue
+        if not is_dir:
+            colliding_untracked_py.append(f"{plugin_dir_name}/{relative.as_posix()}")
+        else:
+            for py_rel in _find_untracked_python_sources(source_dir, relative):
+                colliding_untracked_py.append(f"{plugin_dir_name}/{py_rel}")
+    if colliding_untracked_py:
+        joined = ", ".join(sorted(set(colliding_untracked_py)))
+        raise ValueError(
+            "untracked Python source collides with tracked plugin module/package "
+            f"(remove or track before Nuitka build): {joined}"
+        )
 
     return staged_files, excluded_paths, excluded_modules
 
