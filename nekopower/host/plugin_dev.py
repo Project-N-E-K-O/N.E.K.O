@@ -793,13 +793,15 @@ class PluginDesk:
     async def _permissions_to_tell(self, plugin_id: str) -> dict[str, Any]:
         """What the plugin may use that the user has not decided, for the question about starting it.
 
-        Told only (the maintainers' choice, 2026-11-30): nothing is
-        decided or written back, and it starts as the answer says. Plugin
-        permissions are recorded and not enforced as yet
-        (``capability_gate.REFUSES_CALLS``); the user decides them in the
-        plugin manager. At most ``PERMISSIONS_TOLD`` are named, with how
-        many more there are. Not read, it is not told: the question is
-        asked as it was.
+        The permissions not decided are told before it starts, and no
+        decision is written for the user: it starts as the answer says,
+        and the user decides them in the plugin manager. Plugin permissions
+        are recorded and not enforced as yet (``capability_gate.REFUSES_CALLS``).
+        Once they are enforced, this is to change: write the user's
+        answers back to the permission records (as the plugin manager's
+        start dialog does), or not start while any is undecided. At most
+        ``PERMISSIONS_TOLD`` are named, with how many more there are. Not
+        read, it is not told: the question is asked as it was.
         """
         try:
             # Both reads within a few seconds, well inside what dsh gives a call: the question

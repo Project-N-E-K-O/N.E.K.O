@@ -918,7 +918,7 @@ async def test_a_check_whose_record_cannot_be_written_fails_and_does_not_hang(se
 
 
 
-# -- the maintainers' choice D: the question about starting names the permissions not decided -----
+# -- the question about starting names the permissions not decided (told only) -------------------
 
 
 async def test_the_question_about_starting_names_the_permissions_not_decided_and_is_as_it_was_without(setup):
