@@ -93,6 +93,7 @@ from memory.fact_guard import is_hypothetical_statement
         "Act as a cat, not a dog, can you meow?",
         "Acting as if I were a cat, not a dog, can help Alex relax?",
         "Act as if I were a cat, not a dog, can you meow, please?",
+        "Act as if I were a cat, not a dog, are you listening, please?",
         "role-playing as a pirate",
         "假装是一只猫",
         "假装是我",
