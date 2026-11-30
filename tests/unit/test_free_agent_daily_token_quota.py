@@ -3698,3 +3698,142 @@ async def test_pending_monitor_notices_deferred_when_optional_summary_denied_and
         assert "build passed" in str(delivered_monitors_2[0].content)
     finally:
         await session.close()
+
+
+@pytest.mark.asyncio
+async def test_model_switch_precompact_service_dispatch_prioritizes_service_free_over_held_commission_session(tmp_path):
+    """During model-switch pre-compaction, _held_by and _sessions already point at the commission's
+    NEW model while _service/_service_free/_service_prepaid describe the PREVIOUS model's active
+    service session. Both _cb_budget and _handle_event must dispatch via _service/_service_free first:
+    (1) old free -> new BYOK: first summary's usage is metered as free on the pump and exhausts quota,
+        blocking the second summary with {"stop": True} without failing/closing the BYOK commission;
+    (2) old free -> new free with _service_prepaid=1 and session.prepaid_requests=0: the prepaid 500th
+        first summary succeeds instead of being falsely rejected, and the second summary returns {"stop": True};
+    (3) old BYOK -> new free with exhausted quota: the BYOK pre-compaction summary is not blocked."""
+    from nekopower.host.task_agents.types import _Session
+    from tests.unit.nekopower.host_fakes import FakeDecisionLLM, make_host
+
+    quota_state = {"input": 0, "output": 0, "limit_input": 2_000_000, "limit_output": 1_000_000, "exhausted": False}
+    token_meter_calls: list[tuple[str, int, int]] = []
+    quota_check_calls: list[str] = []
+
+    async def fake_token_meter(usage_key: str, input_tokens: int, output_tokens: int) -> bool:
+        token_meter_calls.append((usage_key, input_tokens, output_tokens))
+        quota_state["input"] += input_tokens
+        quota_state["output"] += output_tokens
+        if (
+            quota_state["input"] >= quota_state["limit_input"]
+            or quota_state["output"] >= quota_state["limit_output"]
+        ):
+            quota_state["exhausted"] = True
+        return not quota_state["exhausted"]
+
+    async def fake_quota_check(usage_key: str) -> bool:
+        quota_check_calls.append(usage_key)
+        return not quota_state["exhausted"]
+
+    host = make_host(
+        tmp_path / "host",
+        None,
+        decision_llm=FakeDecisionLLM(),
+        task_agent_token_meter=fake_token_meter,
+        task_agent_quota_check=fake_quota_check,
+    )
+    mgr = host.task_agents
+    if mgr._pump is None:
+        mgr._pump = asyncio.ensure_future(mgr._pump_events())
+    stopped_actions: list[str] = []
+
+    async def spy_fail(cid: str, *_a: Any, **_kw: Any) -> None:
+        stopped_actions.append(f"fail:{cid}")
+
+    async def spy_close(sess: Any) -> None:
+        stopped_actions.append(f"close:{sess.session_id}")
+
+    mgr._fail = spy_fail
+    mgr._close_session = spy_close
+    try:
+        # Scenario 1: Old model FREE -> New model BYOK (commission already in _held_by & _sessions).
+        sid1 = "sess-switch-free-to-byok"
+        cid1 = "comm-switch-free-to-byok"
+        new_byok_sess = _Session(commission_id=cid1, session_id=sid1, free=False, prepaid_requests=0)
+        mgr._sessions[cid1] = new_byok_sess
+        mgr._held_by[sid1] = cid1
+        events1: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        mgr._service[sid1] = events1
+        mgr._service_free[sid1] = (True, False, cid1)
+        mgr._service_prepaid[sid1] = 1
+
+        # 1st pre-compact summary consumes _service_prepaid and proceeds.
+        v1 = await mgr._cb_budget(sid1, {"quota_only": True, "summary": True})
+        assert v1 is None
+        assert mgr._service_prepaid[sid1] == 0
+
+        # Usage event arrives on pump: must use _service_free (True), NOT new_byok_sess.free (False).
+        await mgr._events.put(
+            {
+                "type": "usage",
+                "session_id": sid1,
+                "summary": True,
+                "input": 2_000_000,
+                "output": 400,
+                "cache_read": 0,
+                "cache_write": 0,
+            }
+        )
+        # 2nd pre-compact summary sees settled usage on pump and stops pre-compaction, leaving BYOK session intact.
+        v2 = await mgr._cb_budget(sid1, {"quota_only": True, "summary": True})
+        assert v2 == {"stop": True}
+        assert token_meter_calls == [(cid1, 2_000_000, 400)]
+        assert events1.empty()
+        assert stopped_actions == []
+        assert new_byok_sess.closing is False
+        mgr._service.pop(sid1, None)
+        mgr._service_free.pop(sid1, None)
+        mgr._service_prepaid.pop(sid1, None)
+
+        # Scenario 2: Old model FREE -> New model FREE, quota just hit 500th request in _charge():
+        # _service_prepaid == 1 while commission _Session.prepaid_requests == 0 and quota is now exhausted.
+        quota_state["exhausted"] = True
+        quota_check_calls.clear()
+        sid2 = "sess-switch-free-to-free"
+        cid2 = "comm-switch-free-to-free"
+        new_free_sess = _Session(commission_id=cid2, session_id=sid2, free=True, prepaid_requests=0)
+        mgr._sessions[cid2] = new_free_sess
+        mgr._held_by[sid2] = cid2
+        events2: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        mgr._service[sid2] = events2
+        mgr._service_free[sid2] = (True, False, cid2)
+        mgr._service_prepaid[sid2] = 1
+
+        # 1st prepaid summary MUST be allowed (consuming _service_prepaid, NOT rejected by session.prepaid_requests==0).
+        v3 = await mgr._cb_budget(sid2, {"quota_only": True, "summary": True})
+        assert v3 is None
+        assert mgr._service_prepaid[sid2] == 0
+        assert quota_check_calls == []
+        assert stopped_actions == []
+
+        # 2nd summary now hits shared quota and stops with {"stop": True} (still not failing the outer session).
+        v4 = await mgr._cb_budget(sid2, {"quota_only": True, "summary": True})
+        assert v4 == {"stop": True}
+        assert stopped_actions == []
+        assert new_free_sess.closing is False
+        mgr._service.pop(sid2, None)
+        mgr._service_free.pop(sid2, None)
+        mgr._service_prepaid.pop(sid2, None)
+
+        # Scenario 3: Old model BYOK -> New model FREE with exhausted quota: BYOK pre-compaction is NOT blocked.
+        sid3 = "sess-switch-byok-to-free"
+        cid3 = "comm-switch-byok-to-free"
+        new_free_sess3 = _Session(commission_id=cid3, session_id=sid3, free=True, prepaid_requests=0)
+        mgr._sessions[cid3] = new_free_sess3
+        mgr._held_by[sid3] = cid3
+        mgr._service[sid3] = asyncio.Queue()
+        mgr._service_free[sid3] = (False, False, cid3)
+        v5 = await mgr._cb_budget(sid3, {"quota_only": True, "summary": True})
+        assert v5 is None
+        assert stopped_actions == []
+        mgr._service.pop(sid3, None)
+        mgr._service_free.pop(sid3, None)
+    finally:
+        await host.shutdown()

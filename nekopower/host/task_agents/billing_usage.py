@@ -1280,6 +1280,54 @@ class BillingUsageMixin:
             or quota_check is not None
             or bool(getattr(self, "_quota_out", False))
         )
+        service_map = getattr(self, "_service", None)
+        service_queue = service_map.get(session_id) if isinstance(service_map, dict) else None
+        service_free_map = getattr(self, "_service_free", None)
+        service_meta = (
+            service_free_map.get(session_id)
+            if (service_queue is not None and isinstance(service_free_map, dict))
+            else None
+        )
+        if service_queue is not None:
+            # Active service sessions (idle compaction or model-switch pre-compaction)
+            # must be checked against ``_service_free`` / ``_service_prepaid`` first even
+            # when ``_held_by`` and ``_sessions`` already point at the commission's new
+            # model during ``_maybe_precompact_for_model_switch``.
+            if service_meta is not None and has_free_quota_tracking:
+                svc_free, svc_fb_free, svc_usage_key = service_meta
+                if svc_free or svc_fb_free:
+                    await self._caught_up()
+                    caught_up = True
+                    if (
+                        isinstance(service_map, dict)
+                        and service_map.get(session_id) is service_queue
+                        and isinstance(service_free_map, dict)
+                        and service_free_map.get(session_id) == service_meta
+                    ):
+                        if svc_free:
+                            service_prepaid = getattr(self, "_service_prepaid", None)
+                            prepaid_left = (
+                                int(service_prepaid.get(session_id, 0))
+                                if isinstance(service_prepaid, dict)
+                                else 0
+                            )
+                            if prepaid_left > 0 and isinstance(service_prepaid, dict):
+                                service_prepaid[session_id] = prepaid_left - 1
+                            elif await self._check_shared_free_quota_blocked(svc_usage_key):
+                                return {"stop": True}
+                        elif svc_fb_free:
+                            if await self._check_shared_free_quota_blocked(svc_usage_key):
+                                deny_fallback = True
+                        if (
+                            not isinstance(service_map, dict)
+                            or service_map.get(session_id) is not service_queue
+                            or not isinstance(service_free_map, dict)
+                            or service_free_map.get(session_id) != service_meta
+                        ):
+                            return {"stop": True}
+                    else:
+                        return {"stop": True}
+            return _with_fallback_policy(None)
         if commission_id is not None and session is not None and not session.closing and has_free_quota_tracking:
             uses_free_primary = bool(session.free)
             uses_free_fallback = not uses_free_primary and bool(getattr(session, "fallback_free", False))
@@ -1318,31 +1366,6 @@ class BillingUsageMixin:
                     elif uses_free_fallback and not session.free and bool(getattr(session, "fallback_free", False)):
                         if await self._check_shared_free_quota_blocked(commission_id):
                             deny_fallback = True
-        else:
-            service_free_map = getattr(self, "_service_free", None)
-            service_meta = service_free_map.get(session_id) if isinstance(service_free_map, dict) else None
-            if commission_id is None and service_meta is not None and has_free_quota_tracking:
-                svc_free, svc_fb_free, svc_usage_key = service_meta
-                if svc_free or svc_fb_free:
-                    await self._caught_up()
-                    caught_up = True
-                    if isinstance(service_free_map, dict) and service_free_map.get(session_id) == service_meta:
-                        if svc_free:
-                            service_prepaid = getattr(self, "_service_prepaid", None)
-                            prepaid_left = (
-                                int(service_prepaid.get(session_id, 0))
-                                if isinstance(service_prepaid, dict)
-                                else 0
-                            )
-                            if prepaid_left > 0 and isinstance(service_prepaid, dict):
-                                service_prepaid[session_id] = prepaid_left - 1
-                            elif await self._check_shared_free_quota_blocked(svc_usage_key):
-                                return {"stop": True}
-                        elif svc_fb_free:
-                            if await self._check_shared_free_quota_blocked(svc_usage_key):
-                                deny_fallback = True
-                    else:
-                        return {"stop": True}
         if quota_only:
             if commission_id is not None and (
                 session is None or self._sessions.get(commission_id) is not session or session.closing
