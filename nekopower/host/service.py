@@ -614,6 +614,10 @@ class NekoPowerHost:
             except Exception as exc:  # noqa: BLE001 - made up for before anything is handed over
                 logger.warning("dropping the notes written during the stop failed, to be made up for: %s", exc)
             finally:
+                # Before anything is handed over again: the pauses after starts that failed
+                # go with the notes that were being tried again. What is written after the
+                # stop is new, and is filed for at once.
+                self.task_agents.forget_failed_starts()
                 self.cron.release()
                 self.wakes.release()
 
