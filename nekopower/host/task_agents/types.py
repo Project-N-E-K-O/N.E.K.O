@@ -376,6 +376,10 @@ class _Session:
     # Set when the session is closed before its work was given: what was
     # passed on for that work is kept when the session is released.
     keep_notes: bool = False
+    # How often everything had been stopped when this place was taken
+    # (``TaskAgentManager.forget_failed_starts``): a start of it that fails
+    # after another stop is not noted as one that failed in its session.
+    stops_seen: int = 0
     # What this start is to send that came from the user: what an earlier
     # failed start kept, the sentence it was given, what was passed on
     # while it was set up. Sending is not taking: it stays until an event
@@ -1084,6 +1088,22 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
             chosen = chosen[:1]
         answers.append({"id": str(question.get("id", index)), "selected": chosen, "custom": text})
     return {"answers": answers}
+
+
+# What ends a line besides the ASCII control characters, to ``str.splitlines`` and to a reader: DEL, NEL,
+# the line separator and the paragraph separator.
+_LINE_ENDS = frozenset((0x7F, 0x85, 0x2028, 0x2029))
+
+
+def _said_in_one_line(path: str) -> bool:
+    """Whether a path can be said to a task agent in the host's own words: nothing in it ends a line.
+
+    A directory's name is whatever made it, and may hold a line break
+    (a control character where the file system takes one, a Unicode
+    line separator anywhere): said outside a frame, what follows the
+    break would read as a line of the host's own.
+    """
+    return not any(ord(char) < 32 or ord(char) in _LINE_ENDS for char in path)
 
 
 class _UsageCut:

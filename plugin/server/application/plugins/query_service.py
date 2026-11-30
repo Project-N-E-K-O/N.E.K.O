@@ -697,7 +697,7 @@ def _build_plugin_summary_sync(locale: str | None = None) -> list[dict[str, obje
                 len(dependencies_obj) if isinstance(dependencies_obj, list) else 0
             )
             result.append(plugin_info)
-        except (ServerDomainError, IO_RUNTIME_ERRORS) as exc:
+        except (ServerDomainError, *IO_RUNTIME_ERRORS) as exc:
             _append_plugin_fallback(
                 result=result,
                 plugin_id=plugin_id,

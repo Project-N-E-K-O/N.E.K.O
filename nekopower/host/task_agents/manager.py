@@ -304,6 +304,13 @@ class TaskAgentManager(
         # already: counted before they were woken, so that one whose quota
         # is used up is left to rest instead of failing on the way up.
         self._prepaid_starts: set[str] = set()
+        # Sessions a start failed in, with how many did in a row and when (the
+        # loop's time) a commission is next filed for the notes that wait for
+        # it (``_start_failed``). Forgotten once the session takes a text.
+        self._starts_failed: dict[str, tuple[int, float]] = {}
+        # How often they were forgotten (a stop of everything): a start that was under way
+        # when they last were is none that failed after it.
+        self._starts_forgotten = 0
         # Wake requests to be made pending again that the ledger could not be
         # written for yet, and the task that tries again.
         self._unreturned: set[int] = set()
@@ -1182,6 +1189,9 @@ class TaskAgentManager(
         it over to say what became of it.
         """
         self._candidates[commission.id] = tuple(str(item) for item in candidate_plugin_ids)
+        # How often everything was stopped before it is given a session, which waits for a
+        # good deal: should that fail after a stop, it is no start that failed after it.
+        stops_seen = self._starts_forgotten
         stops = self._idle_stops
         if commission.route != "task_agent":
             await self._ledger.update(commission.id, route="task_agent")
@@ -1235,7 +1245,10 @@ class TaskAgentManager(
                 logger.warning("giving commission %s a session failed: %s", commission.id, exc)
                 self._candidates.pop(commission.id, None)
                 self._excerpts.pop(commission.id, None)
-                await self._fail(commission.id, f"the task agent could not be started: {exc}", said="start", detail=str(exc))
+                await self._fail(
+                    commission.id, f"the task agent could not be started: {exc}", said="start", detail=str(exc),
+                    stops_seen=stops_seen,
+                )
                 if on_launch_result is not None:
                     try:
                         await asyncio.shield(on_launch_result(False, False))
@@ -1371,7 +1384,7 @@ class TaskAgentManager(
             return False
         if self._closed or commission_id in self._sessions or len(self._sessions) >= self.limit:
             return False
-        self._sessions[commission_id] = _Session(commission_id, session_id=session_id)
+        self._sessions[commission_id] = _Session(commission_id, session_id=session_id, stops_seen=self._starts_forgotten)
         self._held_by[session_id] = commission_id
         # It is no longer idle. (One that is being summed up right now is
         # cut short where the commission is started, ``_start``.)
@@ -2660,6 +2673,11 @@ class TaskAgentManager(
                 self._queue.remove(commission_id)
                 self._resume.pop(commission_id, None)
                 self._deferred_queued.discard(commission_id)
+            # Noted as a start that failed in its session before what it was to bring is put
+            # back to wait (``_keep_unsent``), with nothing awaited in between: a commission
+            # filed for that at once would find no pause to wait out. (Not where its work went
+            # through and what came after it was refused: see ``said`` below.)
+            noted = self._start_failed(session.session_id, session.stops_seen) if not session.sent else None
             # Kept before the session is let go: the user's next words may
             # take the commission up again while the failure is written.
             self._keep_unsent(session)
@@ -2672,7 +2690,8 @@ class TaskAgentManager(
             # refused (what was passed on meanwhile): then it was at work.
             said = "run" if session.sent else "start"
             await self._fail(
-                commission_id, f"the task agent could not be started: {exc}", said=said, detail=str(exc), free=session.free
+                commission_id, f"the task agent could not be started: {exc}", said=said, detail=str(exc), free=session.free,
+                start_noted=noted,
             )
             # A git worktree this start took as its commission's is let go of (one that was
             # stuck before ends as it was, which nothing else acts on): the user decides on it.
@@ -4089,9 +4108,20 @@ class TaskAgentManager(
                 found = "".join(session.findings).strip()
                 await self._hand_back_or_later(session, said=f"{found}\n{text}".strip() if found else text)
             return
+        raw_artifacts = event.get("artifacts")
+        report_artifacts = (
+            [str(item).strip() for item in raw_artifacts if isinstance(item, str) and item.strip()]
+            if isinstance(raw_artifacts, list)
+            else []
+        )
+        sent_before = session.sent
         await self._takes_its_question_back(session, status)
         if target == "done" and await self._lands_first(
-            session, text=text, reason=f"the task agent reported {status}", delivery=event.get("delivery")
+            session,
+            text=text,
+            reason=f"the task agent reported {status}",
+            delivery=event.get("delivery"),
+            artifacts=report_artifacts,
         ):
             # Worked on in a git worktree: what it changed is landed in its
             # project's directory first, and the commission is done then.
@@ -4103,6 +4133,8 @@ class TaskAgentManager(
             text=text,
             suggested_delivery=event.get("delivery"),
             result_summary=self._summary(text),
+            report_artifacts=report_artifacts,
+            unless=(lambda: session.sent != sent_before) if target == "done" else None,
         )
 
     async def _takes_its_question_back(self, session: _Session, status: str) -> None:
@@ -4869,7 +4901,10 @@ class TaskAgentManager(
             session.closing = False
             raise
 
-    async def _fail(self, commission_id: str, reason: str, *, said: str, detail: str = "", free: bool = False) -> None:
+    async def _fail(
+        self, commission_id: str, reason: str, *, said: str, detail: str = "", free: bool = False,
+        start_noted: bool | None = None, stops_seen: int | None = None,
+    ) -> None:
         """End a commission as failed for a reason of the host's own.
 
         ``reason`` is what goes on record, in English. ``said`` says what
@@ -4889,7 +4924,10 @@ class TaskAgentManager(
         in English, as the host tells a model what happened
         (``TASK_AGENT_FAILED_NOTICE``), with ``detail``, the error as it
         came, when there is one; the HUD shows it in her dialogue's language
-        (``TASK_AGENT_FAILED_TEXTS``). Running out of quota is nothing she
+        (``TASK_AGENT_FAILED_TEXTS``). Where a commission filed for another
+        session's note could not start and never took the note, both say
+        besides that the note is tried again by itself and how that is
+        stopped (``TASK_AGENT_FAILED_NOTE_AGAIN``). Running out of quota is nothing she
         can do anything about there and then: she is not woken for it and
         nothing is shown (``quiet``), and the frontend has its own notice of
         the quota. A task agent that started the commission is told the
@@ -4899,16 +4937,45 @@ class TaskAgentManager(
         from nekopower.host.task_brain import _texts
         from nekopower.runtime.model import model_failure_kind
 
+        # (Before the ledger is read: everything may be stopped while that is awaited, and a
+        # start that failed before the stop is not noted after it. From whoever calls where
+        # it waited for something before this, with no place taken to tell by: ``submit``.)
+        if stops_seen is None:
+            stops_seen = self._starts_forgotten
+        commission = await self._ledger.get(commission_id)
+        again = False
+        if said == "start" and commission is not None and commission.session_id:
+            if start_noted is None:
+                # (Not noted by whoever calls: ``_start`` notes it before it awaits anything.)
+                live = self._sessions.get(commission_id)
+                start_noted = self._start_failed(
+                    commission.session_id, live.stops_seen if live is not None else stops_seen
+                )
+            # Filed for a note, and its session never took the message that brings the note:
+            # the note waits again and has another commission filed for it after a pause
+            # (``_start_failed``). She and the user are told so, and how to have it stopped.
+            # (Not after a stop of everything, which dropped the note.)
+            if start_noted and commission.source == "session":
+                try:
+                    again = await self._ledger.opened_in(commission.id, commission.session_id) is None
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - only what is said of it: the failure is written all the same
+                    # Not known whether the note waits again: nothing is said of another try.
+                    logger.warning("reading whether a commission filed for a note took it failed", exc_info=True)
         if said in ("start", "run") and detail and not free:
             said = model_failure_kind(detail) or said
         told, shown = reason, None
-        commission = await self._ledger.get(commission_id)
         if commission is not None and commission.parent_id is None:
             error = texts.TASK_AGENT_FAILED_ERROR.format(detail=detail) if detail else ""
-            told = texts.TASK_AGENT_FAILED_NOTICE.format(why=texts.TASK_AGENT_FAILED_WHY[said]) + error
+            told = (
+                texts.TASK_AGENT_FAILED_NOTICE.format(why=texts.TASK_AGENT_FAILED_WHY[said])
+                + (texts.TASK_AGENT_FAILED_NOTE_AGAIN if again else "")
+                + error
+            )
             if said not in _QUIET_FAILURES:
                 words = _texts(texts.TASK_AGENT_FAILED_TEXTS, commission.lang or "en")
-                shown = words[said] + (words["error"].format(detail=detail) if detail else "")
+                shown = words[said] + (words["again"] if again else "") + (words["error"].format(detail=detail) if detail else "")
         await self._end(
             commission_id,
             "failed",
@@ -4918,6 +4985,183 @@ class TaskAgentManager(
             quiet=said in _QUIET_FAILURES,
             result_summary=self._summary(told),
         )
+
+    def _start_failed(self, session_id: str, stops_seen: int | None = None) -> bool:
+        """Note that a start in a session failed: a commission is not filed at once for the notes that wait for it.
+
+        Returns whether it was noted. ``stops_seen`` is how often
+        everything had been stopped when the place of that start was
+        taken (``_Session.stops_seen``): where it was stopped again
+        since, the start is one of before the stop, which dropped the
+        notes and the pauses (``forget_failed_starts``), and is not
+        noted. None where that is not known.
+
+        What a wake request brought to a commission that could not start
+        is pending again, for whatever its session is at next
+        (``_keep_unsent``), and with nothing under way there a commission
+        is filed for it (``_file_for_notes``). Whatever kept the first
+        from starting keeps that one from it too, as a rule: filed at
+        once, each would fail and have the next filed, with a request
+        counted against the quota and a report to her every time. So the
+        next is filed after a pause that doubles with every start that
+        fails in a row (from ``OUTBOX_RETRY_BASE_SECONDS`` up to
+        ``WAKE_FAILED_RETRY_MAX_SECONDS``, as for a handing over that
+        failed), until the session takes a text (``_on_taken``) or the
+        user stops everything (``forget_failed_starts``).
+        """
+        from config.nekopower_settings import OUTBOX_RETRY_BASE_SECONDS, WAKE_FAILED_RETRY_MAX_SECONDS
+
+        if stops_seen is not None and stops_seen != self._starts_forgotten:
+            return False
+        failures = self._starts_failed.get(session_id, (0, 0.0))[0] + 1
+        pause = min(OUTBOX_RETRY_BASE_SECONDS * (2 ** min(failures - 1, 30)), WAKE_FAILED_RETRY_MAX_SECONDS)
+        self._starts_failed[session_id] = (failures, asyncio.get_running_loop().time() + pause)
+        logger.warning(
+            "a start in session %s failed (%d in a row); a commission is filed for what waits for it in %.0f s at the earliest",
+            session_id, failures, pause,
+        )
+        return True
+
+    def forget_failed_starts(self) -> None:
+        """Forget the starts that failed in sessions: what next waits for one has a commission filed for it without a pause.
+
+        For a stop of everything (``NekoPowerHost.stopping_everything``).
+        The user is told that it drops a note that is tried again and
+        again; whatever is written to that session after it is new, and
+        is neither kept waiting out a pause that had grown to an hour
+        nor counted on from the failures before the stop. A start that
+        was under way when everything was stopped, and fails after it,
+        is not noted either (``_start_failed``).
+        """
+        self._starts_forgotten += 1
+        self._starts_failed.clear()
+
+    def _wait_after_failed_starts(self, session_id: str) -> float:
+        """Return how long a commission is not yet filed for a session's notes after starts that failed in it; 0 when it may be."""
+        failed = self._starts_failed.get(session_id)
+        if failed is None:
+            return 0.0
+        return max(failed[1] - asyncio.get_running_loop().time(), 0.0)
+
+    async def _collect_report_media_artifacts(
+        self,
+        commission: Commission,
+        *,
+        text: str,
+        explicit_paths: Sequence[str] = (),
+        extra_allowed_roots: Sequence[str] = (),
+        ephemeral_roots: Sequence[str] = (),
+    ) -> tuple[list[dict[str, Any]], str]:
+        """Collect validated local image artifacts for a finished commission report."""
+        explicit = [str(item).strip() for item in explicit_paths if isinstance(item, str) and item.strip()]
+        if not explicit and "![" not in (text or ""):
+            return [], ""
+        from pathlib import Path
+
+        from nekopower.host.media_artifacts import acollect_media_artifacts
+
+        async def _best_effort_ledger_read(label: str, reader: Callable[[], Awaitable[Any]]) -> Any:
+            for attempt in range(2):
+                try:
+                    return await reader()
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - best-effort root lookup; fall back to commission paths
+                    if attempt == 0:
+                        await asyncio.sleep(0.05)
+                        continue
+                    logger.warning(
+                        "reading %s for commission %s media artifacts failed; continuing with fallback roots",
+                        label,
+                        commission.id,
+                        exc_info=True,
+                    )
+            return None
+
+        try:
+            roots: list[Path] = []
+            ephemeral: list[Path] = [Path(item) for item in ephemeral_roots if isinstance(item, str) and item.strip()]
+            durable_outputs: Path | None = None
+            has_session_dir = False
+            has_workdir = False
+            if commission.session_dir:
+                durable_outputs = Path(commission.session_dir) / "outputs"
+                roots.append(durable_outputs)
+                has_session_dir = True
+            if commission.workdir:
+                roots.append(Path(commission.workdir))
+                has_workdir = True
+            if commission.session_id:
+                kept_session = await _best_effort_ledger_read(
+                    "session", lambda: self._ledger.get_session(commission.session_id)
+                )
+                if kept_session is not None:
+                    if kept_session.session_dir:
+                        sess_outputs = Path(kept_session.session_dir) / "outputs"
+                        if durable_outputs is None:
+                            durable_outputs = sess_outputs
+                        roots.append(sess_outputs)
+                        has_session_dir = True
+                    if kept_session.workdir:
+                        roots.append(Path(kept_session.workdir))
+                        has_workdir = True
+
+            for item in extra_allowed_roots:
+                if isinstance(item, str) and item.strip():
+                    roots.append(Path(item))
+
+            tree_of = getattr(self, "_tree_of", None)
+            if isinstance(tree_of, dict):
+                tree_id = tree_of.get(commission.id)
+                if tree_id:
+                    row = await _best_effort_ledger_read("tree", lambda: self._ledger.get_tree(tree_id))
+                    if row is not None:
+                        # Authorize only the project's workdir inside the worktree (never the whole
+                        # repository root ``row.path``, which may hold unrelated sibling directories).
+                        # Keep both paths in ``ephemeral`` so authorized worktree artifacts are staged.
+                        if row.workdir:
+                            roots.append(Path(row.workdir))
+                            ephemeral.append(Path(row.workdir))
+                        if row.path:
+                            ephemeral.append(Path(row.path))
+
+            if not has_session_dir or not has_workdir:
+                def _host_fallback_roots() -> tuple[Path | None, list[Path]]:
+                    extra: list[Path] = []
+                    fallback_outputs: Path | None = None
+                    with contextlib.suppress(ValueError):
+                        # Invalid commission/project path tokens: skip derived fallback roots.
+                        if not has_session_dir:
+                            fallback_outputs = self._paths.session_dir(commission.id, commission.project) / "outputs"
+                            extra.append(fallback_outputs)
+                        if not has_workdir:
+                            extra.append(self._paths.work_dir(commission.id, commission.project))
+                    return fallback_outputs, extra
+
+                fallback_outputs, fallback_extra = await asyncio.to_thread(_host_fallback_roots)
+                if durable_outputs is None:
+                    durable_outputs = fallback_outputs
+                roots.extend(fallback_extra)
+
+            stage_dir = (durable_outputs / ".report_media") if durable_outputs is not None else None
+            collected = await acollect_media_artifacts(
+                explicit_paths=explicit,
+                text=text,
+                allowed_roots=roots,
+                ephemeral_roots=ephemeral,
+                stage_dir=stage_dir,
+                stage_root=durable_outputs,
+            )
+            return collected.to_payload_list(), collected.output_hint
+        except asyncio.CancelledError:
+            raise
+        except Exception:  # noqa: BLE001 - media collection must never abort terminal status + text report
+            logger.warning(
+                "collecting report media artifacts for commission %s failed; continuing without media",
+                commission.id,
+                exc_info=True,
+            )
+            return [], ""
 
     async def _end(
         self,
@@ -4929,6 +5173,9 @@ class TaskAgentManager(
         shown: str | None = None,
         quiet: bool = False,
         suggested_delivery: Any = None,
+        report_artifacts: Sequence[str] = (),
+        report_allowed_roots: Sequence[str] = (),
+        ephemeral_roots: Sequence[str] = (),
         unless: Callable[[], bool] | None = None,
         hold: bool = False,
         **values: Any,
@@ -4978,6 +5225,29 @@ class TaskAgentManager(
             )
             if quiet and delivery != "silent":
                 delivery = "passive"
+            media_artifacts: list[dict[str, Any]] = []
+            output_hint = ""
+            if not quiet and delivery != "silent":
+                from config.nekopower_settings import TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS
+
+                try:
+                    async with asyncio.timeout(TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS):
+                        media_artifacts, output_hint = await self._collect_report_media_artifacts(
+                            commission,
+                            text=text,
+                            explicit_paths=report_artifacts,
+                            extra_allowed_roots=report_allowed_roots,
+                            ephemeral_roots=ephemeral_roots,
+                        )
+                except TimeoutError:
+                    logger.warning(
+                        "collecting report media artifacts for commission %s timed out after %.1fs; continuing without media",
+                        commission_id,
+                        TASK_AGENT_MEDIA_ARTIFACT_COLLECT_TIMEOUT_SECONDS,
+                    )
+                    media_artifacts, output_hint = [], ""
+                if unless is not None and unless():
+                    return False
             report = self._reporter.task_result_report(
                 commission,
                 channel=CHANNEL_TASK_AGENT,
@@ -4991,6 +5261,8 @@ class TaskAgentManager(
                 source_name=commission.title,
                 delivery_mode=delivery,
                 visibility=[] if quiet else None,
+                media_artifacts=media_artifacts or None,
+                output_hint=output_hint,
             )
         # Capture external taint before transition notifies _on_commission_change
         # (which clears the child's own commission-level taint entry on done/cancelled).

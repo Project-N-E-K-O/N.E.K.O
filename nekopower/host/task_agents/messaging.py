@@ -306,6 +306,8 @@ class MessagingMixin:
             return
         # Taken, so it is not refused any more.
         _not_refused(session, number)
+        # And its session starts again: what waits for it is filed for without a pause.
+        self._starts_failed.pop(session.session_id, None)
         if session.started_as is not None and number >= session.started_as_with:
             # The text that tells it of a change of its preset is in its conversation: it knows
             # itself as that preset from here on, whatever becomes of the run that took it.
@@ -847,6 +849,11 @@ class MessagingMixin:
         if stopped():
             # A stop of everything is dropping these this moment.
             return Handover("held", WAKE_HELD_RETRY_SECONDS)
+        wait = self._wait_after_failed_starts(target.id)
+        if wait > 0.0:
+            # A start in it failed a moment ago, and what it was to bring waits again: not filed
+            # anew at once (``_start_failed``). Before a request is counted for it.
+            return Handover("held", wait)
         counted_for = self._session_mark(target.id)
         held = await self._may_start(target.id, mark=counted_for, session=target)
         if held is not None:
@@ -886,6 +893,12 @@ class MessagingMixin:
             # Switched off while this waited: nothing is filed now. (The
             # request counted for the session stays counted, for then.)
             return Handover("held", WAKE_HELD_RETRY_SECONDS)
+        wait = self._wait_after_failed_starts(target.id)
+        if wait > 0.0:
+            # A start in it failed while this waited (a commission of the user's, say): nothing
+            # is filed now. (The request counted for the session stays counted, for then. One
+            # that fails while the write below is under way is not seen here.)
+            return Handover("held", wait)
         # Filed and given its notes together, or not at all: a commission
         # without its notes would wait for nobody, and the notes would have
         # another one filed for them.
@@ -1159,7 +1172,28 @@ class MessagingMixin:
                     lines.append(f"Review: {review.content.strip()}")
                 blocks.append("\n".join(lines))
             body = truncate_to_tokens("\n\n".join(blocks), settings.SESSION_RESULTS_MAX_TOKENS)
-            return {"text": await framed(words.RECORD_WHAT_RESULTS, body or "(no commission was worked on in it)")}
+            text = await framed(words.RECORD_WHAT_RESULTS, body or "(no commission was worked on in it)")
+
+            def worked_in() -> str:
+                # Where its files are, where there is such a directory: none of one whose
+                # directory is gone.
+                workdir = self._workdir_of(target, self._session_dir_of(target))
+                return str(workdir) if workdir.is_dir() else ""
+
+            where = ""
+            if blocks:
+                # (Not of a session nothing was worked on in: there is nothing of its to open.)
+                try:
+                    where = await asyncio.to_thread(worked_in)
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - the results are told all the same, without where its files are
+                    logger.warning("finding where session %s worked failed; its results are told without it", target.id, exc_info=True)
+            if where and _task_agents_facade._said_in_one_line(where):
+                # In the host's own words, after the frame: what came of a commission names
+                # its files without saying where they lie.
+                text += "\n" + words.RECORD_RESULTS_WHERE.format(workdir=where)
+            return {"text": text}
 
         def place() -> Any:
             # Where what was said is, and whether the built-in runtime keeps it there.

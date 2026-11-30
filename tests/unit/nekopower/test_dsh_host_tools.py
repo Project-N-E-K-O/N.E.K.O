@@ -84,12 +84,22 @@ async def test_the_tools_are_the_built_in_runtimes_by_name_and_definition(tmp_pa
         NOTE_LESSON_FORGET_PARAMETER,
         NOTE_LESSON_SUPERSEDES_PARAMETER,
     )
-    from config.prompts.prompts_nekopower_tools import REPORT_DUTY_PARAMETER
+    from config.prompts.prompts_nekopower_tools import (
+        REPORT_ARTIFACTS_PARAMETER,
+        REPORT_DUTY_PARAMETER,
+    )
 
     schemas = tool_schemas()
-    # As in the built-in runtime: a session of its own says what it takes with its report.
+    # As in the built-in runtime: a session of its own attaches inline artifacts and says what it takes with its report.
     plain = schemas["report"]["parameters"]
-    with_duty = {**plain, "properties": {**plain["properties"], "duty": REPORT_DUTY_PARAMETER}}
+    with_duty = {
+        **plain,
+        "properties": {
+            **plain["properties"],
+            "artifacts": REPORT_ARTIFACTS_PARAMETER,
+            "duty": REPORT_DUTY_PARAMETER,
+        },
+    }
     plain_note = schemas["note_lesson"]["parameters"]
     with_note_corrections = {
         **plain_note,

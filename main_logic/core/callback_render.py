@@ -298,6 +298,9 @@ def _render_callback_inner_item(
     if include_detail:
         label = _loc(RESULT_PARSER_PHRASES["detail_result"], lang)
         line += f"\n{label}{detail}"
+    output_hint = (cb.get("output_hint") or "").strip()
+    if output_hint:
+        line += f"\n{output_hint}"
     return line
 
 
@@ -472,6 +475,9 @@ def _format_voice_swap_item(
     emoji = _STATUS_EMOJI.get(status, "•")
 
     if text:
+        output_hint = (entry.get("output_hint") or "").strip()
+        if output_hint:
+            return f"- {emoji} {text} ({output_hint})"
         return f"- {emoji} {text}"
 
     # No body text — synthesize from header info so the failure status
@@ -610,6 +616,7 @@ def _select_callbacks_within_token_budget(callbacks, total_budget):
                 + count_tokens(cb.get("detail") or "")
                 + count_tokens(cb.get("error_message") or "")
                 + count_tokens(cb.get("source_name") or "")
+                + count_tokens(cb.get("output_hint") or "")
                 + _ITEM_OVERHEAD_TOKENS
             )
         else:
