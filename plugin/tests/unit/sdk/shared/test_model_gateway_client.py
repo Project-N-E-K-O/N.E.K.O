@@ -304,7 +304,7 @@ def test_client_cannot_be_reused_in_another_loop() -> None:
 def undetected(monkeypatch):
     from plugin.sdk.shared.core import models as sdk_models
 
-    monkeypatch.setattr(sdk_models, "_platform", sdk_models._UNDETECTED)
+    monkeypatch.setattr(sdk_models, "_detected_platform", sdk_models._UNDETECTED)
     return sdk_models
 
 
@@ -358,12 +358,14 @@ def test_platform_detection_fallback_warms_caches_and_never_fails(undetected, mo
     client = asyncio.run(get())
     assert client._platform is None
     assert warmed == ["platform"]
-    assert undetected._platform is None  # not retried for the next client
+    assert undetected._detected_platform is None  # not retried for the next client
     asyncio.run(get())
     assert warmed == ["platform"]
 
 
-def test_a_client_without_the_platform_attribute_is_left_alone(undetected, monkeypatch) -> None:
+def test_a_client_without_the_platform_attribute_still_warms_the_caches(undetected, monkeypatch) -> None:
+    # A later openai release without ``_platform``: the detection still runs
+    # from SDK code (warming the caches), only nothing is assigned.
     from openai import _base_client
 
     calls: list[int] = []
@@ -374,4 +376,6 @@ def test_a_client_without_the_platform_attribute_is_left_alone(undetected, monke
 
     client = Client()
     asyncio.run(undetected._prime_platform(client))
-    assert not hasattr(client, "_platform") and calls == []
+    asyncio.run(undetected._prime_platform(Client()))
+    assert not hasattr(client, "_platform")
+    assert calls == [1]  # once per process

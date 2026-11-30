@@ -24,17 +24,18 @@ if TYPE_CHECKING:
 # the plugin's own, though the plugin never asked for them. So the SDK runs
 # the detection itself, once per process, and hands the result to each client.
 _UNDETECTED = object()
-_platform: object = _UNDETECTED
+_detected_platform: object = _UNDETECTED  # per process, read by _prime_platform
 
 
 def _detect_platform() -> object | None:
     """Run the OpenAI SDK's platform detection (blocking; in a worker thread).
 
     ``openai._base_client.get_platform`` and ``AsyncAPIClient._platform`` are
-    private (checked against openai 2.x). If a later release renames them,
-    still warm the caches of what the detection reads (``platform`` and
-    ``distro`` keep their results), so the SDK's own detection does no new
-    I/O; the client then simply detects again, harmlessly.
+    private (checked against openai 2.x). If a later release renames the
+    detector, still warm the caches of what the detection reads
+    (``platform`` and ``distro`` keep their results), so the client's own
+    detection does no new I/O. If it renames the attribute, ``_prime_platform``
+    still runs this, for the warm caches alone.
     """
     try:
         from openai import _base_client
@@ -58,15 +59,20 @@ def _detect_platform() -> object | None:
 
 
 async def _prime_platform(client: AsyncOpenAI) -> None:
-    """Give ``client`` the platform detected by SDK code, if it needs one."""
-    global _platform
-    if getattr(client, "_platform", _UNDETECTED) is not None:
-        return  # already known, or an SDK version without this attribute
-    detected = _platform
+    """Run the platform detection from SDK code and give ``client`` the result.
+
+    The detection runs even when the client has no ``_platform`` attribute
+    (a later openai release): it still warms the caches the client's own
+    detection reads. Only the assignment depends on the attribute.
+    """
+    global _detected_platform
+    if getattr(client, "_platform", None) is not None:
+        return  # already known: the client will not detect again
+    detected = _detected_platform
     if detected is _UNDETECTED:
         detected = await asyncio.to_thread(_detect_platform)
-        _platform = detected
-    if detected is not None and client._platform is None:
+        _detected_platform = detected
+    if detected is not None and getattr(client, "_platform", _UNDETECTED) is None:
         client._platform = detected
 
 

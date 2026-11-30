@@ -1119,7 +1119,7 @@ elif mode == "threads":
         await asyncio.to_thread(open, os.path.join(outside, "a.tothread"), "w")
         await asyncio.get_running_loop().run_in_executor(None, open, os.path.join(outside, "r.executor"), "w")
     asyncio.run(plugin_main())
-elif mode in ("models", "models_fallback"):
+elif mode in ("models", "models_fallback", "models_no_attribute"):
     # A plugin calling its model through ctx.models (the gateway mocked), then
     # making uses of its own, which must still be recorded.
     import asyncio
@@ -1141,7 +1141,14 @@ elif mode in ("models", "models_fallback"):
     async def plugin_main():
         models = sdk_models.PluginModels(SimpleNamespace(
             _model_gateway_base_url="http://127.0.0.1:9/v1", _model_gateway_token="token"))
-        if mode == "models_fallback":
+        if mode == "models_no_attribute":
+            # An openai release whose client has no ``_platform``: the SDK
+            # sees no attribute to fill and must still warm the caches.
+            prime = sdk_models._prime_platform
+            sdk_models._prime_platform = lambda client: prime(SimpleNamespace())
+            client = await models.get_client()
+            result["platform"] = client._platform
+        elif mode == "models_fallback":
             # An openai release where the private detector is gone: the SDK
             # can only warm the caches, and the client detects on its own.
             detect = _base_client.get_platform
@@ -1245,7 +1252,7 @@ def test_real_hook_attributes_threads_the_plugin_starts(tmp_path):
                      "tothread": ["plugin_thread"], "executor": ["plugin_thread"]}
 
 
-@pytest.mark.parametrize("mode", ["models", "models_fallback"])
+@pytest.mark.parametrize("mode", ["models", "models_fallback", "models_no_attribute"])
 def test_real_hook_does_not_count_the_model_client_s_platform_detection(tmp_path, mode):
     # The OpenAI SDK detects the platform on a client's first request (on
     # Linux: runs uname, reads os-release; on Windows: platform.uname()).
