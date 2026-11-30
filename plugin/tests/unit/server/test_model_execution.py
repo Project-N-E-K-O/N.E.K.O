@@ -802,3 +802,46 @@ async def test_after_attempt_internal_cancelled_error_preserves_model_response_a
     assert any(args == ["CancelledError"] for _msg, *args in execution_log.warnings)
     assert len(recorder.requests) == 1
     assert recorder.requests[0]["status"] == "success"
+
+
+async def test_native_cancel_racing_after_attempt_completion_still_propagates_cancelled_error():
+    """Cancelling _run right after releasing after_attempt must still propagate CancelledError and enqueue the record."""
+    entered = asyncio.Event()
+    release = asyncio.Event()
+    recorded_tokens: list[tuple[str, dict]] = []
+
+    async def blocking_after_attempt(slot_id, _slot, usage):
+        recorded_tokens.append((slot_id, dict(usage)))
+        entered.set()
+        await release.wait()
+
+    async def ok_complete(_slot, _body, observation):
+        observation.upstream_started = True
+        observation.observe(
+            {"prompt_tokens": 900, "completion_tokens": 100, "total_tokens": 1000},
+            reported=True,
+        )
+        return {"choices": [{"message": {"content": "ok"}}]}
+
+    recorder = Recorder()
+    executor = ModelExecutor(Gateway(complete=ok_complete), recorder)
+    model_call = ResolvedModelCall(
+        "alpha", "analysis", "slot_" + "a" * 32, slot(), after_attempt=blocking_after_attempt,
+    )
+    run_task = executor._start(model_call, body())
+    await asyncio.wait_for(entered.wait(), timeout=2.0)
+
+    # Release accounting_task first, then immediately cancel run_task in the same event-loop turn:
+    # accounting_task completes before run_task wakes up with CancelledError from asyncio.shield.
+    release.set()
+    run_task.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(run_task, timeout=2.0)
+
+    await executor.aclose()
+    assert recorded_tokens == [
+        ("slot_" + "a" * 32, {"prompt_tokens": 900, "completion_tokens": 100, "total_tokens": 1000}),
+    ]
+    assert len(recorder.requests) == 1
+    assert recorder.requests[0]["status"] == "success"
+    assert recorder.requests[0]["attempts"][0]["usage"]["prompt_tokens"] == 900

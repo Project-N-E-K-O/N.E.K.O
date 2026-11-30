@@ -367,14 +367,17 @@ class ModelExecutor:
                 # model timeout nor native ``task.cancel()`` can drop token
                 # metering or skip enqueuing the usage record.
                 accounting_task = asyncio.create_task(_run_after_attempts())
+                current_task = asyncio.current_task()
                 cancelled_during_accounting = False
                 try:
                     while not accounting_task.done():
                         try:
                             await asyncio.shield(accounting_task)
                         except asyncio.CancelledError:
-                            if not accounting_task.done():
+                            if current_task is None or current_task.cancelling() > 0:
                                 cancelled_during_accounting = True
+                            elif accounting_task.cancelled():
+                                break
                     with suppress(asyncio.CancelledError):
                         accounting_task.result()
                 finally:
