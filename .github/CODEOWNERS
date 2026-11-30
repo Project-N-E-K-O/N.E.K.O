@@ -15,3 +15,6 @@
 /app/         @wehos
 /main_logic/  @wehos
 /memory/      @wehos
+/.github/     @wehos
+/scripts/     @wehos
+/docker/      @wehos

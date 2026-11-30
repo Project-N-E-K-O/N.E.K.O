@@ -35,6 +35,7 @@ import asyncio
 import base64
 import json
 import logging
+import re
 import sys
 import time
 from pathlib import Path
@@ -46,6 +47,68 @@ sys.path.insert(0, str(REPO_ROOT))
 from utils.config_manager import get_config_manager
 
 TTS_URL = "wss://dashscope.aliyuncs.com/api-ws/v1/realtime?model=qwen3-tts-flash-realtime"
+_BEARER_PATTERN = re.compile(r"(Bearer\s+)(\S+)", re.IGNORECASE)
+
+
+class _BearerRedactionFilter(logging.Filter):
+    """Redact Bearer credentials and exact API tokens from log records."""
+
+    def __init__(self, token: str = "") -> None:
+        super().__init__()
+        self.token = token
+
+    def _redact_text(self, text: str) -> str:
+        redacted = _BEARER_PATTERN.sub(r"\1<redacted>", text)
+        if self.token:
+            redacted = redacted.replace(self.token, "<redacted>")
+        return redacted
+
+    def filter(self, record: logging.LogRecord) -> bool:
+        try:
+            rendered = record.getMessage()
+        except Exception:
+            rendered = str(record.msg)
+        redacted = self._redact_text(rendered)
+        if redacted != rendered:
+            record.msg = redacted
+            record.args = ()
+        if isinstance(record.exc_text, str):
+            record.exc_text = self._redact_text(record.exc_text)
+        return True
+
+
+def _install_credential_redaction(token: str) -> None:
+    """Clamp websockets loggers to >= INFO and attach Bearer redaction filters."""
+    for logger_name in ("websockets", "websockets.client", "websockets.protocol"):
+        ws_logger = logging.getLogger(logger_name)
+        if ws_logger.level == logging.NOTSET or ws_logger.level < logging.INFO:
+            ws_logger.setLevel(logging.INFO)
+
+    targets: list[logging.Filterer] = [
+        logging.getLogger(),
+        logging.getLogger("probe"),
+        logging.getLogger("websockets"),
+        logging.getLogger("websockets.client"),
+        *logging.getLogger().handlers,
+    ]
+    for target in targets:
+        existing = [f for f in target.filters if isinstance(f, _BearerRedactionFilter)]
+        if existing:
+            for filt in existing:
+                filt.token = token
+        else:
+            target.addFilter(_BearerRedactionFilter(token))
+
+
+def _configure_logging(verbose: bool) -> logging.Logger:
+    logging.basicConfig(
+        level=logging.INFO,
+        format="%(asctime)s %(levelname)s %(message)s",
+    )
+    log = logging.getLogger("probe")
+    log.setLevel(logging.DEBUG if verbose else logging.INFO)
+    _install_credential_redaction("")
+    return log
 
 
 async def run(args: argparse.Namespace, log: logging.Logger) -> int:
@@ -55,6 +118,7 @@ async def run(args: argparse.Namespace, log: logging.Logger) -> int:
     if not token:
         log.error("ASSIST_API_KEY_QWEN not set in config")
         return 2
+    _install_credential_redaction(token)
 
     session_block = {
         "mode": "server_commit",
@@ -156,11 +220,7 @@ def main() -> int:
     p.add_argument("-v", "--verbose", action="store_true")
     args = p.parse_args()
 
-    logging.basicConfig(
-        level=logging.DEBUG if args.verbose else logging.INFO,
-        format="%(asctime)s %(levelname)s %(message)s",
-    )
-    log = logging.getLogger("probe")
+    log = _configure_logging(args.verbose)
     return asyncio.run(run(args, log))
 
 

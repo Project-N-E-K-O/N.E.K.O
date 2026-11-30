@@ -85,3 +85,16 @@ def test_reusable_release_workflow_publishes_package_digest_evidence() -> None:
     gh_release = _step(attest, "Create GitHub Release")
     assert gh_release["uses"].startswith("softprops/action-gh-release@")
     assert gh_release["with"]["fail_on_unmatched_files"] is True
+
+    # R1111-02 & R1111-03: plugin dependency sync/tests are isolated into plugin-tests
+    # and neko-ref is restricted to main or semver release tags.
+    assert "--skip-tests" in _step(release, "Market release check")["run"]
+    assert all(step.get("name") != "Sync plugin dependencies" for step in release["steps"])
+    plugin_tests = jobs["plugin-tests"]
+    assert plugin_tests["permissions"] == {"contents": "read"}
+    assert "Sync plugin dependencies" in [s.get("name") for s in plugin_tests["steps"]]
+    assert "Run plugin tests" in [s.get("name") for s in plugin_tests["steps"]]
+    assert jobs["evidence"]["needs"] == ["release", "plugin-tests"]
+    assert "refs/heads/main" in validate
+    assert "neko-checkout-ref=" in validate
+    assert _step(release, "Checkout N.E.K.O")["with"]["ref"] == "${{ steps.validate.outputs.neko-checkout-ref }}"

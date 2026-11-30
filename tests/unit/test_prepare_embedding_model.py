@@ -45,6 +45,14 @@ def prep(monkeypatch):
 class _FakeResp(io.BytesIO):
     status = 200
 
+    def __init__(self, data: bytes, *, headers: dict[str, str] | None = None, url: str = "") -> None:
+        super().__init__(data)
+        self.headers = headers or {}
+        self._url = url
+
+    def geturl(self) -> str:
+        return self._url
+
     def __enter__(self):
         return self
 
@@ -57,7 +65,7 @@ def _http_error(url, code):
 
 
 def _install_urlopen(monkeypatch, prep, behavior, *, record=None):
-    """Patch the module's urlopen with a callable mapping url -> bytes | Exception."""
+    """Patch the module's urlopen with a callable mapping url -> bytes | _FakeResp | Exception."""
 
     def fake_urlopen(request, timeout=120):
         url = request.full_url if hasattr(request, "full_url") else request
@@ -66,7 +74,9 @@ def _install_urlopen(monkeypatch, prep, behavior, *, record=None):
         result = behavior(url)
         if isinstance(result, Exception):
             raise result
-        return _FakeResp(result)
+        if isinstance(result, _FakeResp):
+            return result
+        return _FakeResp(result, url=url)
 
     monkeypatch.setattr(prep.urllib.request, "urlopen", fake_urlopen)
 
@@ -222,3 +232,185 @@ def test_main_keeps_offline_when_marker_matches(prep, monkeypatch, tmp_path):
 
     assert _run_main(prep, tmp_path) == 0
     assert (profile / "tokenizer.json").read_bytes() == b"GOOD"
+
+
+# --- B34-003: integrity, HTTPS, Content-Type, Content-Length, manifest -----
+
+def test_pinned_repo_has_verified_specs(prep):
+    pinned_key = (
+        "jinaai/jina-embeddings-v5-text-nano-retrieval",
+        "ac5d898c8d382b17167c33e5c8af644a3519b47d",
+    )
+    specs = prep.PINNED_ASSET_SPECS[pinned_key]
+    assert set(specs) == {
+        "tokenizer.json",
+        "onnx/model.onnx",
+        "onnx/model.onnx_data",
+        "onnx/model_quantized.onnx",
+        "onnx/model_quantized.onnx_data",
+    }
+    assert specs["onnx/model.onnx"][0] == 90982
+    assert specs["onnx/model_quantized.onnx"][0] == 131365
+
+
+def test_rejects_non_https_url_and_redirect(prep, monkeypatch, tmp_path):
+    dest = tmp_path / "model.onnx"
+    with pytest.raises(prep.UnverifiedSourceError, match="non-HTTPS"):
+        prep._download(
+            "model.onnx", dest, repo="r/m", revision="abc",
+            endpoints=["http://huggingface.co", "https://hf-mirror.com"], force=False,
+        )
+    assert not dest.exists()
+
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: _FakeResp(b"payload", url="http://insecure-redirect.example/model.onnx"),
+    )
+    with pytest.raises(prep.UnverifiedSourceError, match="non-HTTPS"):
+        prep._download_one("https://huggingface.co/r/m/resolve/abc/model.onnx", dest)
+    assert not dest.exists()
+
+
+def test_rejects_html_content_type_and_html_body(prep, monkeypatch, tmp_path):
+    dest = tmp_path / "tokenizer.json"
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: _FakeResp(b'{"ok": true}', headers={"Content-Type": "text/html; charset=utf-8"}, url=url),
+    )
+    with pytest.raises(RuntimeError, match="HTML"):
+        prep._download_one("https://huggingface.co/r/m/resolve/abc/tokenizer.json", dest)
+    assert not dest.exists()
+
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: _FakeResp(b"<!DOCTYPE html><html><body>502</body></html>", url=url),
+    )
+    with pytest.raises(RuntimeError, match="HTML"):
+        prep._download_one("https://huggingface.co/r/m/resolve/abc/tokenizer.json", dest)
+    assert not dest.exists()
+
+
+def test_rejects_content_length_truncation(prep, monkeypatch, tmp_path):
+    dest = tmp_path / "model.onnx"
+    _install_urlopen(
+        monkeypatch,
+        prep,
+        lambda url: _FakeResp(b"short", headers={"Content-Length": "100"}, url=url),
+    )
+    with pytest.raises(RuntimeError, match="Content-Length mismatch"):
+        prep._download_one("https://huggingface.co/r/m/resolve/abc/model.onnx", dest)
+    assert not dest.exists()
+
+
+def test_checksum_mismatch_is_fatal_without_mirror_fallback(prep, monkeypatch, tmp_path):
+    import hashlib
+
+    good = b"good-weights"
+    bad = b"tampered-wei"
+    good_spec = (len(good), hashlib.sha256(good).hexdigest())
+    seen: list[str] = []
+
+    def behavior(url):
+        if "huggingface.co" in url:
+            return bad
+        return good
+
+    _install_urlopen(monkeypatch, prep, behavior, record=seen)
+    dest = tmp_path / "weights.onnx"
+    with pytest.raises(prep.ChecksumVerificationError, match="SHA-256 mismatch"):
+        prep._download(
+            "weights.onnx",
+            dest,
+            repo="r/m",
+            revision="abc",
+            endpoints=["https://huggingface.co", "https://hf-mirror.com"],
+            force=False,
+            expected_spec=good_spec,
+        )
+    assert len(seen) == 1, "checksum mismatch must fail hard without trying next mirror"
+    assert not dest.exists()
+
+
+def test_corrupted_cached_file_is_redownloaded_and_verified(prep, monkeypatch, tmp_path):
+    import hashlib
+
+    valid_tok = b'{"version": "1.0"}'
+    valid_q = b"quantized-bytes"
+    valid_qd = b"quantized-data-bytes"
+    payloads = {
+        "tokenizer.json": valid_tok,
+        "onnx/model_quantized.onnx": valid_q,
+        "onnx/model_quantized.onnx_data": valid_qd,
+    }
+    manifest_path = tmp_path / "manifest.json"
+    manifest_path.write_text(
+        json.dumps(
+            {
+                "repo": "jinaai/custom",
+                "revision": _REV,
+                "files": {
+                    rel: {
+                        "size": len(data),
+                        "sha256": hashlib.sha256(data).hexdigest(),
+                    }
+                    for rel, data in payloads.items()
+                },
+            }
+        ),
+        encoding="utf-8",
+    )
+
+    profile = tmp_path / "out" / "p"
+    (profile / "onnx").mkdir(parents=True)
+    for rel, data in payloads.items():
+        (profile / rel).write_bytes(data)
+    # Corrupt one cached file; marker matches repo/revision.
+    (profile / "onnx/model_quantized.onnx").write_bytes(b"corrupted-bytes")
+    (profile / ".prepared.json").write_text(
+        json.dumps({"repo": "jinaai/custom", "revision": _REV}),
+        encoding="utf-8",
+    )
+
+    seen: list[str] = []
+
+    def behavior(url):
+        for rel, data in payloads.items():
+            if url.endswith("/" + rel):
+                return data
+        raise AssertionError(f"unexpected url: {url}")
+
+    _install_urlopen(monkeypatch, prep, behavior, record=seen)
+    rc = prep.main(
+        [
+            "--repo",
+            "jinaai/custom",
+            "--revision",
+            _REV,
+            "--profile-id",
+            "p",
+            "--output-root",
+            str(tmp_path / "out"),
+            "--variant",
+            "int8",
+            "--manifest",
+            str(manifest_path),
+        ]
+    )
+    assert rc == 0
+    assert len(seen) == 1 and seen[0].endswith("/onnx/model_quantized.onnx")
+    assert (profile / "onnx/model_quantized.onnx").read_bytes() == valid_q
+    assert json.loads((profile / ".prepared.json").read_text()) == {
+        "repo": "jinaai/custom",
+        "revision": _REV,
+    }
+
+
+def test_rejects_malformed_json_tokenizer_on_custom_repo(prep, monkeypatch, tmp_path):
+    dest = tmp_path / "tokenizer.json"
+    _install_urlopen(monkeypatch, prep, lambda url: b'{"truncated": ')
+    with pytest.raises(RuntimeError, match="invalid JSON"):
+        prep._download_one("https://huggingface.co/r/m/resolve/abc/tokenizer.json", dest)
+    assert not dest.exists()

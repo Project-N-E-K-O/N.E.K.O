@@ -47,6 +47,7 @@ jobs:
       NEKO_REF: ${{ inputs.neko-ref }}
     steps:
       - name: Validate workflow inputs
+        id: validate
         shell: bash
         run: |
           if [[ ! "$PLUGIN_ID" =~ ^[a-z][a-z0-9_]*$ ]]; then
@@ -61,24 +62,57 @@ jobs:
             echo "Market release requires a tag ref, got ${GITHUB_REF_TYPE}: ${GITHUB_REF_NAME}" >&2
             exit 1
           fi
+          NUM='(0|[1-9][0-9]*)'
+          PRE_ID='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          BUILD_ID='[0-9A-Za-z-]+'
+          SEMVER_TAG_RE="^v${NUM}\.${NUM}\.${NUM}(-${PRE_ID}(\.${PRE_ID})*)?(\+${BUILD_ID}(\.${BUILD_ID})*)?$"
+          if [[ "$NEKO_REF" == "main" || "$NEKO_REF" == "refs/heads/main" ]]; then
+            CANONICAL_NEKO_REF="refs/heads/main"
+          elif [[ "$NEKO_REF" =~ $SEMVER_TAG_RE ]]; then
+            CANONICAL_NEKO_REF="refs/tags/${NEKO_REF}"
+          elif [[ "$NEKO_REF" == refs/tags/* && "${NEKO_REF#refs/tags/}" =~ $SEMVER_TAG_RE ]]; then
+            CANONICAL_NEKO_REF="$NEKO_REF"
+          else
+            echo "Invalid neko-ref: must be main, refs/heads/main, or a semver v* release tag (got: $NEKO_REF)" >&2
+            exit 1
+          fi
+          echo "neko-checkout-ref=${CANONICAL_NEKO_REF}" >> "$GITHUB_OUTPUT"
 
       - name: Checkout plugin repository
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           path: plugin-repo
           persist-credentials: false
 
       - name: Checkout N.E.K.O
         id: neko
-        uses: actions/checkout@v4
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
         with:
           repository: ${{ env.NEKO_REPOSITORY }}
-          ref: ${{ env.NEKO_REF }}
+          ref: ${{ steps.validate.outputs.neko-checkout-ref }}
           path: neko
           persist-credentials: false
 
+      - name: Verify N.E.K.O checkout ref
+        shell: bash
+        env:
+          CANONICAL_NEKO_REF: ${{ steps.validate.outputs.neko-checkout-ref }}
+          NEKO_COMMIT: ${{ steps.neko.outputs.commit }}
+        run: |
+          set -euo pipefail
+          actual_head="$(git -C neko rev-parse HEAD)"
+          if [[ ! "$actual_head" =~ ^[0-9a-f]{40}$ ]] || [[ "$actual_head" != "$NEKO_COMMIT" ]]; then
+            echo "N.E.K.O checkout HEAD mismatch: $actual_head vs $NEKO_COMMIT" >&2
+            exit 1
+          fi
+          fetch_head="$(git -C neko rev-parse FETCH_HEAD)"
+          if [[ "$actual_head" != "$fetch_head" ]]; then
+            echo "N.E.K.O checkout HEAD ($actual_head) does not match FETCH_HEAD ($fetch_head) for $CANONICAL_NEKO_REF" >&2
+            exit 1
+          fi
+
       - name: Install uv
-        uses: astral-sh/setup-uv@v5
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
 
       - name: Mount plugin into N.E.K.O tree
         id: mount
@@ -172,16 +206,12 @@ jobs:
           --no-respect-gitignore --target-version py311 --line-length 120
           --select E4,E7,E9,F,I --exclude vendor "plugin-repo/${MARKET_PLUGIN_DIRECTORY}"
 
-      - name: Sync plugin dependencies
-        working-directory: neko
-        run: uv run --with pip python -m plugin.neko_plugin_cli.cli sync "${PLUGIN_ID}" --clean
-
       - name: Market release check
         working-directory: neko
         run: |
           set -o pipefail
           mkdir -p plugin/neko_plugin_cli/target
-          uv run python -m plugin.neko_plugin_cli.cli check -r "${PLUGIN_ID}" | tee "plugin/neko_plugin_cli/target/${PLUGIN_ID}.market-release-check.txt"
+          uv run python -m plugin.neko_plugin_cli.cli check -r "${PLUGIN_ID}" --skip-tests | tee "plugin/neko_plugin_cli/target/${PLUGIN_ID}.market-release-check.txt"
 
       - name: Name release package
         working-directory: neko
@@ -211,9 +241,175 @@ jobs:
             neko/plugin/neko_plugin_cli/target/${{ steps.mount.outputs.package-name }}
             neko/plugin/neko_plugin_cli/target/${{ inputs.plugin-id }}.market-release-check.txt
 
+  plugin-tests:
+    permissions:
+      contents: read
+    runs-on: ubuntu-latest
+    timeout-minutes: 30
+    env:
+      PLUGIN_ID: ${{ inputs.plugin-id }}
+      PLUGIN_DIRECTORY: ${{ inputs.plugin-directory }}
+      PACKAGE_NAME: ${{ inputs.package-name }}
+      MARKET_MODE: release
+      NEKO_REPOSITORY: ${{ inputs.neko-repository }}
+      NEKO_REF: ${{ inputs.neko-ref }}
+    steps:
+      - name: Validate workflow inputs
+        id: validate
+        shell: bash
+        run: |
+          if [[ ! "$PLUGIN_ID" =~ ^[a-z][a-z0-9_]*$ ]]; then
+            echo "Invalid plugin id: $PLUGIN_ID" >&2
+            exit 1
+          fi
+          if [[ "$NEKO_REPOSITORY" != "Project-N-E-K-O/N.E.K.O" ]]; then
+            echo "Market releases require the official N.E.K.O builder" >&2
+            exit 1
+          fi
+          if [[ "${GITHUB_REF_TYPE}" != "tag" ]]; then
+            echo "Market release requires a tag ref, got ${GITHUB_REF_TYPE}: ${GITHUB_REF_NAME}" >&2
+            exit 1
+          fi
+          NUM='(0|[1-9][0-9]*)'
+          PRE_ID='(0|[1-9][0-9]*|[0-9]*[A-Za-z-][0-9A-Za-z-]*)'
+          BUILD_ID='[0-9A-Za-z-]+'
+          SEMVER_TAG_RE="^v${NUM}\.${NUM}\.${NUM}(-${PRE_ID}(\.${PRE_ID})*)?(\+${BUILD_ID}(\.${BUILD_ID})*)?$"
+          if [[ "$NEKO_REF" == "main" || "$NEKO_REF" == "refs/heads/main" ]]; then
+            CANONICAL_NEKO_REF="refs/heads/main"
+          elif [[ "$NEKO_REF" =~ $SEMVER_TAG_RE ]]; then
+            CANONICAL_NEKO_REF="refs/tags/${NEKO_REF}"
+          elif [[ "$NEKO_REF" == refs/tags/* && "${NEKO_REF#refs/tags/}" =~ $SEMVER_TAG_RE ]]; then
+            CANONICAL_NEKO_REF="$NEKO_REF"
+          else
+            echo "Invalid neko-ref: must be main, refs/heads/main, or a semver v* release tag (got: $NEKO_REF)" >&2
+            exit 1
+          fi
+          echo "neko-checkout-ref=${CANONICAL_NEKO_REF}" >> "$GITHUB_OUTPUT"
+
+      - name: Checkout plugin repository
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          path: plugin-repo
+          persist-credentials: false
+
+      - name: Checkout N.E.K.O
+        id: neko
+        uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+        with:
+          repository: ${{ env.NEKO_REPOSITORY }}
+          ref: ${{ steps.validate.outputs.neko-checkout-ref }}
+          path: neko
+          persist-credentials: false
+
+      - name: Verify N.E.K.O checkout ref
+        shell: bash
+        env:
+          CANONICAL_NEKO_REF: ${{ steps.validate.outputs.neko-checkout-ref }}
+          NEKO_COMMIT: ${{ steps.neko.outputs.commit }}
+        run: |
+          set -euo pipefail
+          actual_head="$(git -C neko rev-parse HEAD)"
+          if [[ ! "$actual_head" =~ ^[0-9a-f]{40}$ ]] || [[ "$actual_head" != "$NEKO_COMMIT" ]]; then
+            echo "N.E.K.O checkout HEAD mismatch: $actual_head vs $NEKO_COMMIT" >&2
+            exit 1
+          fi
+          fetch_head="$(git -C neko rev-parse FETCH_HEAD)"
+          if [[ "$actual_head" != "$fetch_head" ]]; then
+            echo "N.E.K.O checkout HEAD ($actual_head) does not match FETCH_HEAD ($fetch_head) for $CANONICAL_NEKO_REF" >&2
+            exit 1
+          fi
+
+      - name: Install uv
+        uses: astral-sh/setup-uv@d4b2f3b6ecc6e67c4457f6d3e41ec42d3d0fcb86 # v5
+
+      - name: Mount plugin into N.E.K.O tree
+        run: |
+          uv run --no-project python - <<'PY'
+          import os
+          from pathlib import Path
+          import re
+          import shutil
+          import tomllib
+
+          plugin_id = os.environ["PLUGIN_ID"]
+          if re.fullmatch(r"[a-z][a-z0-9_]*", plugin_id) is None:
+              raise SystemExit("Invalid plugin-id")
+          def normalize_plugin_directory(value):
+              path = "" if value is None else value
+              if (not isinstance(path, str) or len(path) > 500 or path.startswith("/")
+                      or any(c in path for c in "\\:%?#")
+                      or any(ord(c) < 32 or ord(c) == 127 for c in path)):
+                  raise ValueError("Invalid plugin-directory: use a repository-relative directory")
+              while path.startswith("./"):
+                  path = path[2:]
+              path = path.rstrip("/")
+              if path in {"", "."}:
+                  return ""
+              if any(p in ("", ".", "..") or p != p.strip() or p.endswith(".") for p in path.split("/")):
+                  raise ValueError("Invalid plugin-directory: ambiguous names and traversal are forbidden")
+              return path
+
+          directory = normalize_plugin_directory(os.environ["PLUGIN_DIRECTORY"])
+          repository = Path("plugin-repo").resolve(strict=True)
+          source = (repository / directory).resolve(strict=True)
+          if not source.is_relative_to(repository) or not source.is_dir():
+              raise SystemExit("plugin-directory must stay inside the checked-out repository")
+          if any(p.is_symlink() for p in [repository / directory, *(repository / directory).parents]
+                 if p.is_relative_to(repository)) or any(p.is_symlink() for p in source.rglob("*")):
+              raise SystemExit("Plugin source must not contain symbolic links")
+          manifest = tomllib.loads((source / "plugin.toml").read_text(encoding="utf-8"))
+          plugin = manifest.get("plugin", {})
+          if plugin.get("id") != plugin_id:
+              raise SystemExit("plugin-id must match the selected directory's plugin.toml [plugin].id")
+          tag = os.environ.get("GITHUB_REF_NAME", "")
+          tag_version = tag[1:] if tag.startswith(("v", "V")) else tag
+          if os.environ.get("GITHUB_REF_TYPE") == "tag" and tag_version != plugin.get("version"):
+              raise SystemExit("Release tag must match the selected plugin.toml [plugin].version")
+          plugins = (Path("neko").resolve(strict=True) / "plugin/plugins").resolve()
+          plugins.mkdir(parents=True, exist_ok=True)
+          destination = plugins / plugin_id
+          if destination.is_symlink() or not destination.resolve().is_relative_to(plugins):
+              raise SystemExit("Unsafe plugin destination")
+          if destination.exists():
+              shutil.rmtree(destination)
+          shutil.copytree(source, destination)
+          def inherit_tooling(shared, mounted):
+              if shared.is_dir():
+                  if mounted.exists() and not mounted.is_dir():
+                      raise SystemExit("Shared tooling directory conflicts with a plugin file")
+                  mounted.mkdir(exist_ok=True)
+                  for child in shared.iterdir():
+                      inherit_tooling(child, mounted / child.name)
+              elif not mounted.exists():
+                  shutil.copy2(shared, mounted)
+
+          for name in (".github", ".vscode", ".gitignore"):
+              shared = repository / name
+              if source != repository and (shared.exists() or shared.is_symlink()):
+                  if shared.is_symlink() or (shared.is_dir() and any(p.is_symlink() for p in shared.rglob("*"))):
+                      raise SystemExit("Shared tooling must not contain symbolic links")
+                  inherit_tooling(shared, destination / name)
+          with Path(os.environ["GITHUB_ENV"]).open("a", encoding="utf-8") as output:
+              output.write(f"MARKET_PLUGIN_DIRECTORY={directory}\n")
+          PY
+
+      - name: Ruff check
+        run: >-
+          uvx ruff==0.12.4 check --ignore-noqa --isolated
+          --no-respect-gitignore --target-version py311 --line-length 120
+          --select E4,E7,E9,F,I --exclude vendor "plugin-repo/${MARKET_PLUGIN_DIRECTORY}"
+
+      - name: Sync plugin dependencies
+        working-directory: neko
+        run: uv run --with pip python -m plugin.neko_plugin_cli.cli sync "${PLUGIN_ID}" --clean
+
+      - name: Run plugin tests
+        working-directory: neko
+        run: uv run python -m plugin.neko_plugin_cli.cli check -r "${PLUGIN_ID}"
+
   evidence:
     timeout-minutes: 30
-    needs: release
+    needs: [release, plugin-tests]
     runs-on: ubuntu-latest
     permissions:
       contents: read

@@ -260,3 +260,36 @@ def test_protocol_handler_malformed_dotenv_allows_open_but_fails_closed_for_inst
     assert market_protocol_handler.main([install_uri]) == 1
     assert http_client_calls == 0
     assert any(".env" in msg for msg in notices)
+
+
+def test_protocol_handler_rejects_extra_args_and_unsafe_uris(monkeypatch) -> None:
+    called: list[str] = []
+    monkeypatch.setattr(market_protocol_handler, "_handle_open", lambda params: called.append(str(params)) or 0)
+
+    assert market_protocol_handler.main(["neko://open?plugin=demo", "--extra"]) == 1
+    assert market_protocol_handler.handle_uri('neko://open?plugin="demo') == 1
+    assert market_protocol_handler.handle_uri("neko://open?plugin=demo\nnext") == 1
+    assert market_protocol_handler.handle_uri("neko://open?plugin=demo\rnext") == 1
+    assert market_protocol_handler.handle_uri("neko://open?plugin=demo\x00next") == 1
+    assert market_protocol_handler.handle_uri("neko://open?plugin=demo extra") == 1
+    assert called == []
+
+
+def test_protocol_handler_direct_script_exec_works_from_arbitrary_cwd_without_pythonpath(tmp_path) -> None:
+    import subprocess
+    import sys
+    from pathlib import Path
+
+    handler_script = Path(market_protocol_handler.__file__).resolve()
+    env = os.environ.copy()
+    env.pop("PYTHONPATH", None)
+
+    completed = subprocess.run(
+        [sys.executable, str(handler_script), "neko://open?plugin=demo"],
+        cwd=tmp_path,
+        env=env,
+        capture_output=True,
+        text=True,
+        check=False,
+    )
+    assert completed.returncode == 0, completed.stderr + completed.stdout

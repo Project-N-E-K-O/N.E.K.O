@@ -212,7 +212,14 @@ def test_release_evidence_rejects_unexpected_build_output(tmp_path, files, error
 def test_selected_directory_is_validated_before_lint_and_dependency_execution(mode):
     steps = [step["name"] for step in workflow(mode)["steps"]]
     assert steps.index("Mount plugin into N.E.K.O tree") < steps.index("Ruff check")
-    assert steps.index("Ruff check") < steps.index("Sync plugin dependencies")
+    if mode == "verify":
+        assert steps.index("Ruff check") < steps.index("Sync plugin dependencies")
+    else:
+        assert "Sync plugin dependencies" not in steps
+        assert steps.index("Ruff check") < steps.index("Market release check")
+        test_steps = [step["name"] for step in workflow(mode, "plugin-tests")["steps"]]
+        assert test_steps.index("Mount plugin into N.E.K.O tree") < test_steps.index("Ruff check")
+        assert test_steps.index("Ruff check") < test_steps.index("Sync plugin dependencies")
 
 
 @pytest.mark.parametrize("mode", ["verify", "release"])

@@ -571,3 +571,99 @@ def test_dist_check_warns_when_pypi_cannot_answer(monkeypatch: pytest.MonkeyPatc
     )
     monkeypatch.setattr(urllib.request, "urlopen", urlopen)
     assert _check_plugin_tool_python() == []
+
+
+@pytest.mark.skipif(shutil.which("git") is None, reason="git is required")
+def test_prepare_excludes_untracked_secrets_inside_tracked_plugin_dir(tmp_path: Path) -> None:
+    project_root = tmp_path / "repo"
+    plugins_root = project_root / "plugin" / "plugins"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugins_root / "__init__.py")
+    _write(plugins_root / "demo" / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(
+        plugins_root / "demo" / "pyproject.toml",
+        '[project]\nname = "demo"\nversion = "0.1.0"\ndependencies = []\n\n'
+        '[tool.neko.build]\nexclude_dirs = ["tests"]\n',
+    )
+    _write(plugins_root / "demo" / "runtime.py", "VALUE = 1\n")
+    _write(plugins_root / "demo" / "tests" / "test_demo.py", "def test_ok(): pass\n")
+
+    # Untracked/gitignored secrets inside a tracked plugin directory must NOT be copied.
+    _write(plugins_root / "demo" / ".env", "API_KEY=secret\n")
+    _write(plugins_root / "demo" / "config" / "secrets.local.json", '{"token":"secret"}\n')
+    _write(plugins_root / "demo" / "untracked" / "token.txt", "secret-token\n")
+    _write(plugins_root / "demo" / "plugin.toml.lock", "lock\n")
+    _write(project_root / ".gitignore", "*.local.json\n.env\n")
+
+    subprocess.run(["git", "init"], cwd=project_root, check=True, capture_output=True)
+    subprocess.run(
+        [
+            "git",
+            "add",
+            "launcher.py",
+            ".gitignore",
+            "plugin/plugins/__init__.py",
+            "plugin/plugins/demo/plugin.toml",
+            "plugin/plugins/demo/pyproject.toml",
+            "plugin/plugins/demo/runtime.py",
+            "plugin/plugins/demo/tests/test_demo.py",
+        ],
+        cwd=project_root,
+        check=True,
+        capture_output=True,
+    )
+
+    result = prepare_plugins(
+        project_root=project_root,
+        plugins_root=Path("plugin") / "plugins",
+        stage_dir=Path("build") / "stage",
+        source_launcher=Path("launcher.py"),
+        generated_launcher=Path("build") / "launcher_gen.py",
+    )
+
+    staged_demo = result.stage_dir / "demo"
+    assert (staged_demo / "runtime.py").is_file()
+    assert not (staged_demo / ".env").exists()
+    assert not (staged_demo / "config").exists()
+    assert not (staged_demo / "untracked").exists()
+    assert not (staged_demo / "plugin.toml.lock").exists()
+    assert not (staged_demo / "tests").exists()
+    assert "plugin.plugins.demo.tests" in result.excluded_modules
+
+
+def test_prepare_non_git_fallback_excludes_sensitive_runtime_files(tmp_path: Path) -> None:
+    project_root = tmp_path / "repo"
+    plugin_dir = project_root / "plugin" / "plugins" / "demo"
+    _write(project_root / "launcher.py", "print('launcher')\n")
+    _write(plugin_dir / "plugin.toml", '[plugin]\nid = "demo"\n')
+    _write(plugin_dir / "runtime.py", "VALUE = 1\n")
+    _write(plugin_dir / ".env", "SECRET=1\n")
+    _write(plugin_dir / ".env.prod", "SECRET=2\n")
+    _write(plugin_dir / "inbox.json", "[]\n")
+    _write(plugin_dir / "nested" / "dev.local.json", "{}\n")
+    _write(plugin_dir / "plugin.toml.lock", "lock\n")
+    _write(plugin_dir / "user_profile_cache.json", "{}\n")
+    _write(plugin_dir / "certs" / "private.key", "key\n")
+    _write(plugin_dir / "certs" / "cert.pem", "pem\n")
+
+    result = prepare_plugins(
+        project_root=project_root,
+        plugins_root=Path("plugin/plugins"),
+        stage_dir=Path("build/nuitka-plugins"),
+        source_launcher=Path("launcher.py"),
+        generated_launcher=Path("build_nuitka_launcher.py"),
+    )
+
+    staged_demo = result.stage_dir / "demo"
+    assert (staged_demo / "runtime.py").is_file()
+    for secret_rel in (
+        ".env",
+        ".env.prod",
+        "inbox.json",
+        "nested/dev.local.json",
+        "plugin.toml.lock",
+        "user_profile_cache.json",
+        "certs/private.key",
+        "certs/cert.pem",
+    ):
+        assert not (staged_demo / secret_rel).exists()

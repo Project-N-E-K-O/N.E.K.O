@@ -41,13 +41,13 @@ jobs:
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
-      - uses: actions/checkout@v5
+      - uses: actions/checkout@fbc6f3992d24b796d5a048ff273f7fcc4a7b6c09 # v5
         with:
           # Release events check out the tag's commit by default; the pins
           # that matter are the ones on the default branch.
           ref: ${{ github.event_name == 'release' && github.event.repository.default_branch || '' }}
           persist-credentials: false
-      - uses: astral-sh/setup-uv@v4
+      - uses: astral-sh/setup-uv@38f3f104447c67c051c4a08e39b64a148898af3a # v4
       - name: Check wheel URL
         env:
           CHECK_MODE: ${{ (github.event_name == 'release' || inputs.mode == 'full') && 'full' || 'head' }}

@@ -15,13 +15,15 @@ def workflow():
 
 def test_only_the_isolated_signing_job_can_request_an_identity():
     jobs = workflow()['jobs']
-    build, evidence, sign = jobs['release'], jobs['evidence'], jobs['attest']
+    build, plugin_tests, evidence, sign = jobs['release'], jobs['plugin-tests'], jobs['evidence'], jobs['attest']
     assert build['permissions'] == {'contents': 'read'}
+    assert plugin_tests['permissions'] == {'contents': 'read'}
     assert evidence['permissions'] == {'contents': 'read'}
     assert sign['permissions'] == {'contents': 'write', 'id-token': 'write', 'attestations': 'write'}
-    assert evidence['needs'] == 'release'
+    assert evidence['needs'] == ['release', 'plugin-tests']
     assert sign['needs'] == 'evidence'
     assert all('run' not in step for step in sign['steps'])
+    assert not any('upload-artifact' in step.get('uses', '') for step in plugin_tests['steps'])
     for job in (evidence, sign):
         assert not any('checkout' in step.get('uses', '') for step in job['steps'])
         assert all(PINNED.fullmatch(step['uses']) for step in job['steps'] if 'uses' in step)
@@ -30,22 +32,42 @@ def test_only_the_isolated_signing_job_can_request_an_identity():
 def test_evidence_is_written_outside_the_job_that_runs_plugin_code():
     jobs = workflow()['jobs']
     build_steps = [step['name'] for step in jobs['release']['steps']]
+    test_steps = [step['name'] for step in jobs['plugin-tests']['steps']]
     assert 'Write Market evidence' not in build_steps
+    assert 'Sync plugin dependencies' not in build_steps
     assert 'market-evidence.json' not in jobs['release']['steps'][-1]['with']['path']
+    release_check = next(s for s in jobs['release']['steps'] if s.get('name') == 'Market release check')
+    assert '--skip-tests' in release_check['run']
     # Values handed to the evidence job are fixed before plugin code runs.
     outputs = jobs['release']['outputs']
     assert outputs['neko-commit'] == '${{ steps.neko.outputs.commit }}'
     assert outputs['plugin-directory'] == '${{ steps.mount.outputs.plugin-directory }}'
     assert outputs['package-name'] == '${{ steps.mount.outputs.package-name }}'
-    first_plugin_code = build_steps.index('Sync plugin dependencies')
-    assert build_steps.index('Checkout N.E.K.O') < first_plugin_code
-    assert build_steps.index('Mount plugin into N.E.K.O tree') < first_plugin_code
+    first_plugin_code = test_steps.index('Sync plugin dependencies')
+    assert test_steps.index('Checkout N.E.K.O') < first_plugin_code
+    assert test_steps.index('Mount plugin into N.E.K.O tree') < first_plugin_code
+    assert 'Run plugin tests' in test_steps
     env = jobs['evidence']['env']
     assert env['NEKO_COMMIT'] == '${{ needs.release.outputs.neko-commit }}'
     assert env['MARKET_PACKAGE_NAME'] == '${{ needs.release.outputs.package-name }}'
     steps = jobs['evidence']['steps']
     assert steps[0]['with']['artifact-ids'] == '${{ needs.release.outputs.artifact-id }}'
     assert [step['name'] for step in steps].index('Write Market evidence') == 1
+
+
+def test_release_workflow_restricts_neko_ref_to_main_or_semver_release_tags():
+    jobs = workflow()['jobs']
+    for job_name in ('release', 'plugin-tests'):
+        steps = jobs[job_name]['steps']
+        validate = next(s for s in steps if s.get('name') == 'Validate workflow inputs')
+        checkout_neko = next(s for s in steps if s.get('name') == 'Checkout N.E.K.O')
+        verify_neko = next(s for s in steps if s.get('name') == 'Verify N.E.K.O checkout ref')
+        assert 'refs/heads/main' in validate['run']
+        assert 'refs/tags/' in validate['run']
+        assert 'neko-checkout-ref=' in validate['run']
+        assert checkout_neko['with']['ref'] == '${{ steps.validate.outputs.neko-checkout-ref }}'
+        assert 'git -C neko rev-parse HEAD' in verify_neko['run']
+        assert 'FETCH_HEAD' in verify_neko['run']
 
 
 def test_signer_consumes_the_exact_immutable_evidence_artifact():
@@ -92,10 +114,11 @@ def test_retries_replace_only_the_published_evidence_artifact():
 
 
 def test_checkouts_in_the_plugin_code_job_leave_no_credentials():
-    steps = workflow()['jobs']['release']['steps']
-    checkouts = [step for step in steps if step.get('uses', '').startswith('actions/checkout@')]
-    assert len(checkouts) == 2
-    assert all(step['with']['persist-credentials'] is False for step in checkouts)
+    for job_name in ('release', 'plugin-tests'):
+        steps = workflow()['jobs'][job_name]['steps']
+        checkouts = [step for step in steps if step.get('uses', '').startswith('actions/checkout@')]
+        assert len(checkouts) == 2
+        assert all(step['with']['persist-credentials'] is False for step in checkouts)
 
 
 def resolve(template, context):
