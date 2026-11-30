@@ -1150,3 +1150,83 @@ def test_fallback_browser_status_pending_close_only_when_disconnected() -> None:
     disconnected = session.status()
     assert disconnected["connected"] is False
     assert disconnected["pending_close"] is True
+
+
+async def test_cron_tool_rejects_over_limit_prompt_before_approval_on_create_and_update(
+    tmp_path: Path,
+) -> None:
+    from types import SimpleNamespace
+
+    from config.nekopower_settings import CRON_PROMPT_MAX_TOKENS
+
+    host = make_host(tmp_path / "cron_prompt_cap", None, decision_llm=FakeDecisionLLM())
+    caller = SimpleNamespace(
+        id="comm-cron-cap",
+        session_id="sess-cron-cap",
+        parent_id=None,
+        lanlan_name="Lan",
+        project=None,
+    )
+    try:
+        async def fake_caller(_session_id: str) -> Any:
+            return caller
+
+        host.task_agents._caller = fake_caller  # type: ignore[method-assign]
+        host.task_agents._sessions[caller.id] = object()  # type: ignore[assignment]
+
+        asked = 0
+
+        async def fake_ask_each_time(_session_id: str, _category: str, *, detail: dict[str, Any]) -> Any:
+            nonlocal asked
+            asked += 1
+            return SimpleNamespace(allow=True, reason="")
+
+        host.task_agents._permissions.ask_each_time = fake_ask_each_time  # type: ignore[method-assign]
+
+        over_limit_prompt = " ".join(f"word{i}" for i in range(CRON_PROMPT_MAX_TOKENS + 150)) + " DO NOT EXECUTE"
+
+        # Create rejects over-limit prompt before ever prompting the user for approval.
+        with pytest.raises(RuntimeError, match="token limit"):
+            await host.task_agents._cb_session_cron(
+                caller.session_id,
+                {
+                    "action": "create",
+                    "name": "Over limit create",
+                    "schedule": "0 9 * * *",
+                    "prompt": over_limit_prompt,
+                },
+            )
+        assert asked == 0
+
+        # In-limit create succeeds and persists exact approved prompt.
+        ok_prompt = "Check repo status and report errors only"
+        await host.task_agents._cb_session_cron(
+            caller.session_id,
+            {
+                "action": "create",
+                "name": "Valid job",
+                "schedule": "0 9 * * *",
+                "prompt": ok_prompt,
+            },
+        )
+        assert asked == 1
+        jobs = await host.cron.list_jobs()
+        assert len(jobs) == 1
+        assert jobs[0].prompt == ok_prompt
+
+        # Update also rejects over-limit prompt before prompting the user.
+        with pytest.raises(RuntimeError, match="token limit"):
+            await host.task_agents._cb_session_cron(
+                caller.session_id,
+                {
+                    "action": "update",
+                    "job_id": jobs[0].id,
+                    "prompt": over_limit_prompt,
+                },
+            )
+        assert asked == 1
+        refreshed = await host.cron.get_job(jobs[0].id)
+        assert refreshed is not None and refreshed.prompt == ok_prompt
+    finally:
+        host.task_agents._sessions.pop(caller.id, None)
+        await host.shutdown()

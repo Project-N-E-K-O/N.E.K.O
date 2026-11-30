@@ -1390,11 +1390,16 @@ class MessagingMixin:
         ahead: bool = False,
     ) -> dict[str, Any]:
         """List, create, update, or delete persisted scheduled cron jobs on behalf of a task agent."""
-        from config.nekopower_settings import CRON_MAX_JOBS, GATEWAY_CLEARED_CALL_SECONDS
+        from config.nekopower_settings import (
+            CRON_MAX_JOBS,
+            CRON_PROMPT_MAX_TOKENS,
+            GATEWAY_CLEARED_CALL_SECONDS,
+        )
         from nekopower.host.cron import CronExpressionError, DELIVERIES, validate_schedule
         from nekopower.host.paths import DEFAULT_PROJECT
         from nekopower.host.permissions import CRON_SCHEDULE, DENIED_BY_USER
         from nekopower.runtime.tools.host_tools import normalize_cron_tool_args
+        from utils.tokenize import atruncate_to_tokens
 
         caller = await self._caller(session_id)
         if action is not None:
@@ -1441,6 +1446,10 @@ class MessagingMixin:
                 raise RuntimeError("recurring must be a boolean")
             if not name or not schedule or not prompt:
                 raise RuntimeError("create requires non-empty name, schedule, and prompt")
+            if await atruncate_to_tokens(prompt, CRON_PROMPT_MAX_TOKENS) != prompt:
+                raise RuntimeError(
+                    f"prompt exceeds the {CRON_PROMPT_MAX_TOKENS}-token limit; shorten it before scheduling"
+                )
             delivery = str(payload.get("delivery") or "passive").strip()
             if delivery not in DELIVERIES:
                 raise RuntimeError(f"delivery must be one of: {', '.join(DELIVERIES)}")
@@ -1481,12 +1490,20 @@ class MessagingMixin:
                         raise RuntimeError("recurring must be a boolean")
                     next_recurring = payload["recurring"]
                     changes["recurring"] = next_recurring
-                for field in ("name", "prompt"):
-                    if field in payload:
-                        val = str(payload[field] or "").strip()
-                        if not val:
-                            raise RuntimeError(f"{field} must be non-empty")
-                        changes[field] = val
+                if "name" in payload:
+                    clean_name = " ".join(str(payload["name"] or "").split())[:120]
+                    if not clean_name:
+                        raise RuntimeError("name must be non-empty")
+                    changes["name"] = clean_name
+                if "prompt" in payload:
+                    clean_prompt = str(payload["prompt"] or "").strip()
+                    if not clean_prompt:
+                        raise RuntimeError("prompt must be non-empty")
+                    if await atruncate_to_tokens(clean_prompt, CRON_PROMPT_MAX_TOKENS) != clean_prompt:
+                        raise RuntimeError(
+                            f"prompt exceeds the {CRON_PROMPT_MAX_TOKENS}-token limit; shorten it before scheduling"
+                        )
+                    changes["prompt"] = clean_prompt
                 if "schedule" in payload:
                     sched = str(payload["schedule"] or "").strip()
                     try:
