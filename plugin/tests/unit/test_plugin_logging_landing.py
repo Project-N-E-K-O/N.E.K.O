@@ -484,23 +484,27 @@ def test_plugin_logging_redacts_credentials_across_formats_and_extra(isolated_lo
         assert "ok=2" in text
         assert "***REDACTED***" in text
 
-    # Numeric metric keys must not be redacted by _redact_extra_mapping, while camelCase keys must.
+    # Numeric metric keys must not be redacted by _redact_extra_mapping, while camelCase and hyphenated keys must.
     sanitized = plogging._redact_extra_mapping({
         "api_key": "sk-x",
+        "x-api-key": "sk-header",
         "apiKey": "sk-camel",
         "accessToken": "tok-camel",
         "refreshToken": "ref-camel",
         "clientSecret": "sec-camel",
         "token_count": 42,
+        "token-count": 17,
         "tokenCount": 99,
     })
     assert sanitized == {
         "api_key": "***REDACTED***",
+        "x-api-key": "***REDACTED***",
         "apiKey": "***REDACTED***",
         "accessToken": "***REDACTED***",
         "refreshToken": "***REDACTED***",
         "clientSecret": "***REDACTED***",
         "token_count": 42,
+        "token-count": 17,
         "tokenCount": 99,
     }
 
@@ -785,6 +789,109 @@ def test_plugin_logging_dual_handler_critical_hiding_and_error_redaction(
         assert critical_handler.formatter is critical_formatter
         assert error_handler.formatter is error_formatter
     finally:
+        host_logger.handlers = old_handlers
+        host_logger.setLevel(old_level)
+        host_logger.propagate = old_propagate
+
+
+def test_plugin_logging_preserves_errno_hiding_socket_pickle_and_truncated_arg_handle_error(
+    isolated_log_dir, monkeypatch
+):
+    import io
+    import logging.handlers
+    import pickle
+    import sys
+
+    host_logger = logging.getLogger("N.E.K.O.Plugin.round6_exc_socket_contract")
+    old_handlers = list(host_logger.handlers)
+    old_level = host_logger.level
+    old_propagate = host_logger.propagate
+    errno_text: list[str] = []
+    sent_pickles: list[bytes] = []
+
+    class ErrnoHostFormatter(logging.Formatter):
+        def formatException(self, ei):
+            exc = ei[1]
+            if isinstance(exc, PermissionError) and exc.errno == 13:
+                return "HOST_ERRNO13_HIDDEN"
+            return super().formatException(ei)
+
+    class ErrnoCaptureHandler(logging.Handler):
+        def emit(self, record):
+            errno_text.append(self.format(record))
+
+    class CapturingSocketHandler(logging.handlers.SocketHandler):
+        def send(self, s):
+            sent_pickles.append(s)
+
+    errno_handler = ErrnoCaptureHandler()
+    errno_handler.setFormatter(ErrnoHostFormatter("%(message)s"))
+    socket_handler = CapturingSocketHandler("127.0.0.1", 0)
+    socket_handler.setFormatter(logging.Formatter("%(message)s"))
+
+    host_logger.handlers = [errno_handler]
+    host_logger.setLevel(logging.INFO)
+    host_logger.propagate = False
+    try:
+        adapter = plogging.get_logger("round6_exc_socket_contract")
+
+        try:
+            raise PermissionError(13, "Authorization: Bearer perm-secret")
+        except PermissionError:
+            adapter.error("permission failure", exc_info=True)
+        assert "HOST_ERRNO13_HIDDEN" in errno_text[-1]
+        assert "perm-secret" not in errno_text[-1]
+
+        sibling_seen: list[str] = []
+
+        class SiblingCapture(logging.Handler):
+            def emit(self, record):
+                sibling_seen.append(self.format(record))
+
+        sibling_handler = SiblingCapture()
+        sibling_handler.setFormatter(ErrnoHostFormatter("%(message)s"))
+        host_logger.handlers = [socket_handler, sibling_handler]
+
+        try:
+            raise RuntimeError("plain socket err")
+        except RuntimeError:
+            adapter.error("plain socket", exc_info=True)
+        plain_dict = pickle.loads(sent_pickles[-1][4:])
+        assert plain_dict["exc_text"]
+        assert "RuntimeError: plain socket err" in plain_dict["exc_text"]
+
+        try:
+            raise PermissionError(13, "Authorization: Bearer sock-secret")
+        except PermissionError:
+            adapter.error("secret socket", exc_info=True)
+        secret_dict = pickle.loads(sent_pickles[-1][4:])
+        assert secret_dict["exc_text"]
+        assert "Authorization=***REDACTED***" in secret_dict["exc_text"]
+        assert "sock-secret" not in secret_dict["exc_text"]
+        # SocketHandler's exc_text must remain isolated from subsequent handlers.
+        assert "HOST_ERRNO13_HIDDEN" in sibling_seen[-1]
+        assert "sock-secret" not in sibling_seen[-1]
+
+        err_sink = io.StringIO()
+        monkeypatch.setattr(sys, "stderr", err_sink)
+        monkeypatch.setattr(logging, "raiseExceptions", True)
+
+        class BrokenStream:
+            def write(self, _s):
+                raise OSError("broken pipe")
+
+            def flush(self):
+                pass
+
+        broken_handler = logging.StreamHandler(BrokenStream())
+        host_logger.handlers = [broken_handler]
+        trunc_payload = "token=" + "trunc-secret"
+        adapter.info("%.3s", trunc_payload)
+        stderr_out = err_sink.getvalue()
+        assert "Arguments: ()" in stderr_out
+        assert "trunc-secret" not in stderr_out
+    finally:
+        socket_handler.close()
         host_logger.handlers = old_handlers
         host_logger.setLevel(old_level)
         host_logger.propagate = old_propagate
