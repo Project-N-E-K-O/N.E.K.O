@@ -775,7 +775,9 @@ def setup_logging(app_name=None, service_name=None, log_level=None, silent=False
 # Unified rate-limiting log filter.
 # =============================================================================
 
-_HTTP_REQUEST_URL_RE = re.compile(r'https?://[^\s"\'<>]+', re.IGNORECASE)
+# A single quote is a legal URL path character, so it must not end the match:
+# stopping there would leave the query (and any token in it) unredacted.
+_HTTP_REQUEST_URL_RE = re.compile(r'https?://[^\s"<>]+', re.IGNORECASE)
 
 
 def _redact_httpx_url(raw_url: object) -> str:

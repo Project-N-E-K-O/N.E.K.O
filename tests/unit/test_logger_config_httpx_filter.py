@@ -174,12 +174,18 @@ class _MemoryLogHandler(logging.Handler):
 @pytest.mark.unit
 def test_install_httpx_filter_redacts_real_httpx_credentials_and_preserves_query_suppression(
     monkeypatch,
+    request,
 ):
     httpx_logger = logging.getLogger("httpx")
     monkeypatch.setattr(httpx_logger, "filters", [])
     monkeypatch.setattr(httpx_logger, "handlers", [])
     monkeypatch.setattr(httpx_logger, "propagate", False)
-    monkeypatch.setattr(httpx_logger, "level", logging.INFO)
+    # setLevel, not a plain attribute write: only setLevel clears the logging
+    # module's isEnabledFor cache, which an earlier test may have filled at a
+    # level that hides INFO.
+    original_level = httpx_logger.level
+    httpx_logger.setLevel(logging.INFO)
+    request.addfinalizer(lambda: httpx_logger.setLevel(original_level))
     monkeypatch.setattr(httpx_logger, "_neko_httpx_filter_installed", False, raising=False)
 
     install_httpx_filter()
@@ -297,3 +303,22 @@ def test_httpx_filter_redacts_warning_and_rate_limited_and_preformatted_records(
     assert "pw" not in preformatted.getMessage()
     assert "SEC3" not in preformatted.getMessage()
     assert "http://***@host/v1?token=***" in preformatted.getMessage()
+
+
+@pytest.mark.unit
+def test_httpx_filter_redacts_preformatted_record_with_single_quote_in_path():
+    flt = create_httpx_filter()
+    preformatted = logging.LogRecord(
+        name="httpx",
+        level=logging.INFO,
+        pathname=__file__,
+        lineno=1,
+        msg="HTTP Request: GET https://host/o'hare?token=SEC4 \"HTTP/1.1 200 OK\"",
+        args=None,
+        exc_info=None,
+    )
+    assert flt.filter(preformatted) is True
+    rendered = preformatted.getMessage()
+    assert "SEC4" not in rendered
+    assert "https://host/o'hare?token=***" in rendered
+    assert rendered.endswith('"HTTP/1.1 200 OK"')
