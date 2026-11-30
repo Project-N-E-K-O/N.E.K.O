@@ -217,7 +217,8 @@ async def test_a_plugin_is_made_in_the_project_s_folder_bound_to_it_with_develop
     }
     assert not any(call[0] in ("bind", "dev") for call in setup.bench.calls)
     # The guides of the scaffold are the ones it is told to read.
-    assert "AGENTS.md" in said and ".agents/skills/neko-plugin/SKILL.md" in said
+    # Said as paths of the system it runs on (backslashes on Windows).
+    assert "AGENTS.md" in said and str(Path(".agents", "skills", "neko-plugin", "SKILL.md")) in said
 
 
 async def test_no_plugin_is_made_in_the_host_s_own_folder(setup, tmp_path, monkeypatch):
