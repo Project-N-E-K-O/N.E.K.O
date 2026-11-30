@@ -5602,7 +5602,7 @@ class ThemeStudioService(NekoPluginBase):
             label = clipped_name or _msg("library.restore.fallbackName")
             try:
                 local = self._rewrite_archive_refs(
-                    theme, images, label=f"主题库备份 · {label}"
+                    theme, images, label=label
                 )
                 clean_vars, clean_dark, _errors = _validate_palette(
                     local.get("vars"), local.get("dark_vars")

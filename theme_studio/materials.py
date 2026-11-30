@@ -22,8 +22,11 @@ overview / components / performance / presets / advanced).
 from __future__ import annotations
 
 import copy
+import functools
+import json
 import re
 from dataclasses import dataclass
+from pathlib import Path
 from typing import Any
 
 from collections.abc import Iterable
@@ -260,6 +263,40 @@ def preset_label(preset_id: str) -> str:
     return PRESET_LABELS.get(preset_id, preset_id)
 
 
+@functools.lru_cache(maxsize=1)
+def _locale_reserved_preset_names() -> frozenset[str]:
+    """Read built-in preset display labels from ``static/locales/*.json``.
+
+    Frontend locale bundles are the single source of truth for localized UI
+    names; reading them here lets the backend reject collisions against built-in
+    preset names in *all* shipped languages without maintaining a duplicate
+    multilingual table in Python.
+    """
+    locales_dir = Path(__file__).resolve().parent.parent / "static" / "locales"
+    if not locales_dir.is_dir():
+        return frozenset()
+    found: set[str] = set()
+    for path in sorted(locales_dir.glob("*.json")):
+        try:
+            data = json.loads(path.read_text(encoding="utf-8"))
+        except Exception:  # noqa: BLE001 - unreadable optional locale file must not break saving
+            continue
+        presets = (
+            data.get("themeStudio", {})
+            .get("materials", {})
+            .get("preset", {})
+            if isinstance(data, dict)
+            else {}
+        )
+        if not isinstance(presets, dict):
+            continue
+        for preset_id in PRESET_LABELS:
+            label = presets.get(preset_id)
+            if isinstance(label, str) and label.strip():
+                found.add(label.strip().casefold())
+    return frozenset(found)
+
+
 def is_reserved_preset_name(
     name: Any,
     *,
@@ -268,19 +305,24 @@ def is_reserved_preset_name(
     """Whether ``name`` collides with a built-in preset id or reserved display label.
 
     normalize_materials drops custom presets named like a built-in id, and a
-    custom preset named like a built-in label would be indistinguishable from
-    it in the panel, so such names must be refused before saving. The panel may
-    pass localized built-in display labels via ``extra_reserved``.
+    custom preset named like a built-in label in any shipped locale would be
+    indistinguishable from it after switching UI languages, so such names must
+    be refused before saving. The panel may also pass localized labels via
+    ``extra_reserved``.
     """
     folded = str(name or "").strip().casefold()
     if not folded:
         return False
-    reserved = set(PRESET_IDS) | set(PRESET_LABELS.values())
+    reserved = (
+        {item.strip().casefold() for item in PRESET_IDS}
+        | {item.strip().casefold() for item in PRESET_LABELS.values()}
+        | _locale_reserved_preset_names()
+    )
     if extra_reserved is not None:
         for item in extra_reserved:
             if isinstance(item, str) and item.strip():
-                reserved.add(item)
-    return folded in {item.strip().casefold() for item in reserved}
+                reserved.add(item.strip().casefold())
+    return folded in reserved
 
 
 _HEX_RE = re.compile(r"^#(?:[0-9a-fA-F]{3}|[0-9a-fA-F]{4}|[0-9a-fA-F]{6}|[0-9a-fA-F]{8})$")

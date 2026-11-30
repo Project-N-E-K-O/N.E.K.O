@@ -1816,3 +1816,69 @@ async def test_every_commission_says_in_which_language_to_answer(hosts, tmp_path
     (system,) = [str(message["content"]) for message in request if message.get("role") == "system"]
     assert runtime_texts.USER_LANGUAGE_GUIDANCE in system
     assert "English" not in system and "Japanese" not in system
+
+
+def test_task_result_report_truncates_oversized_ui_notice_prefix_and_detail() -> None:
+    from types import SimpleNamespace
+
+    from config import TASK_ERROR_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+    from nekopower.host.reports import Reporter
+    from utils.tokenize import count_tokens
+
+    commission = SimpleNamespace(
+        id="c-trunc",
+        lanlan_name="Lan",
+        title="long report",
+        parent_id=None,
+    )
+    huge_prefix = " ".join(f"word{i}" for i in range(1200))
+    huge_detail = " ".join(f"err{i}" for i in range(1200))
+    row = Reporter(None).task_result_report(  # type: ignore[arg-type]
+        commission,
+        channel="task_agent",
+        success=False,
+        summary=huge_prefix,
+        status="failed",
+        shown=huge_detail,
+        ui_notice={
+            "prefix_text": huge_prefix,
+            "joiner": "\n\n",
+            "parts": [
+                {
+                    "key": "agent.hudNotice.taskFailed.error",
+                    "params": {"detail": huge_detail},
+                    "fallback": f" Error: {huge_detail}",
+                }
+            ],
+        },
+    )
+    assert row is not None
+    _kind, payload = row
+    notice = payload["ui_notice"]
+    assert count_tokens(notice["prefix_text"]) <= TASK_SUMMARY_MAX_TOKENS
+    part = notice["parts"][0]
+    assert part["key"] == "agent.hudNotice.taskFailed.error"
+    assert count_tokens(part["params"]["detail"]) <= TASK_ERROR_MAX_TOKENS
+    assert count_tokens(part["fallback"]) <= TASK_SUMMARY_MAX_TOKENS
+
+
+def test_apply_role_placeholders_expands_ui_notice_leaves() -> None:
+    from app.main_server.character_runtime import _apply_role_placeholders_to_ui_notice
+
+    raw = {
+        "prefix_text": "Done for {MASTER_NAME} by {LANLAN_NAME}.",
+        "joiner": "\n\n",
+        "parts": [
+            {
+                "key": "agent.hudNotice.treeLanded.pendingKept",
+                "params": {"detail": "Waiting on {MASTER_NAME}"},
+                "fallback": "Waiting on {MASTER_NAME}; kept.",
+            }
+        ],
+    }
+    expanded = _apply_role_placeholders_to_ui_notice(raw, lanlan_name="Lan", master_name="Alice")
+    assert expanded["prefix_text"] == "Done for Alice by Lan."
+    part = expanded["parts"][0]
+    assert part["key"] == "agent.hudNotice.treeLanded.pendingKept"
+    assert part["params"]["detail"] == "Waiting on Alice"
+    assert part["fallback"] == "Waiting on Alice; kept."

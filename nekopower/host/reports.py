@@ -392,6 +392,54 @@ def with_level_up(kind: str, payload: dict[str, Any], reached: dict[str, Any]) -
     return told
 
 
+def _truncate_ui_notice(
+    notice: dict[str, Any],
+    *,
+    summary_budget: int,
+    detail_budget: int,
+) -> dict[str, Any]:
+    """Bound every free-text field in a structured HUD ``ui_notice`` payload.
+
+    Mirrors ``text`` / ``error_message`` truncation in ``task_result_report`` so
+    a long task reply (``prefix_text``) or runtime traceback (``params.detail``)
+    cannot bypass HUD token budgets once the frontend renders ``ui_notice``.
+    """
+    from utils.tokenize import truncate_to_tokens
+
+    def _bound_param(name: str, value: Any) -> Any:
+        if isinstance(value, str):
+            limit = detail_budget if name == "detail" else summary_budget
+            return truncate_to_tokens(value, limit)
+        if isinstance(value, dict) and isinstance(value.get("parts"), list):
+            return _bound_part(value)
+        return value
+
+    def _bound_part(part: Any) -> Any:
+        if isinstance(part, str):
+            return truncate_to_tokens(part, summary_budget)
+        if not isinstance(part, dict):
+            return part
+        out = dict(part)
+        if isinstance(out.get("parts"), list):
+            out["parts"] = [_bound_part(item) for item in out["parts"]]
+        if isinstance(out.get("params"), dict):
+            out["params"] = {k: _bound_param(k, v) for k, v in out["params"].items()}
+        if isinstance(out.get("fallback"), str):
+            out["fallback"] = truncate_to_tokens(out["fallback"], summary_budget)
+        return out
+
+    bounded = dict(notice)
+    if isinstance(bounded.get("prefix_text"), str) and bounded["prefix_text"]:
+        bounded["prefix_text"] = truncate_to_tokens(bounded["prefix_text"], summary_budget)
+    if isinstance(bounded.get("parts"), list):
+        bounded["parts"] = [_bound_part(item) for item in bounded["parts"]]
+    if isinstance(bounded.get("params"), dict):
+        bounded["params"] = {k: _bound_param(k, v) for k, v in bounded["params"].items()}
+    if isinstance(bounded.get("fallback"), str):
+        bounded["fallback"] = truncate_to_tokens(bounded["fallback"], summary_budget)
+    return bounded
+
+
 class Reporter:
     """Stores reports in the outbox and nudges the sender."""
 
@@ -464,7 +512,11 @@ class Reporter:
             "title": commission.title,
         }
         if isinstance(ui_notice, dict) and ui_notice:
-            payload["ui_notice"] = ui_notice
+            payload["ui_notice"] = _truncate_ui_notice(
+                ui_notice,
+                summary_budget=TASK_SUMMARY_MAX_TOKENS,
+                detail_budget=TASK_ERROR_MAX_TOKENS,
+            )
         if visibility is not None:
             payload["visibility"] = list(visibility)
         if media_artifacts:
@@ -643,7 +695,13 @@ class Reporter:
             "visibility": ["hud"],
         }
         if isinstance(ui_notice, dict) and ui_notice:
-            payload["ui_notice"] = ui_notice
+            from config import TASK_ERROR_MAX_TOKENS, TASK_SUMMARY_MAX_TOKENS
+
+            payload["ui_notice"] = _truncate_ui_notice(
+                ui_notice,
+                summary_budget=TASK_SUMMARY_MAX_TOKENS,
+                detail_budget=TASK_ERROR_MAX_TOKENS,
+            )
         return await self._add(commission, KIND_RECEIPT, payload)
 
     async def turn_notice(

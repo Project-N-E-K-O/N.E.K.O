@@ -8597,7 +8597,9 @@ function refreshGeneratedTexts() {
   // value is what state.edited holds) would be lost, so wait until neither is
   // the case. Everything else lives in `state` and survives the rebuild.
   var groups = $('groups');
-  var typing = groups && document.activeElement && groups.contains(document.activeElement);
+  var materialsRoot = $('materials-root');
+  var typing = (groups && document.activeElement && groups.contains(document.activeElement))
+    || (materialsRoot && document.activeElement && materialsRoot.contains(document.activeElement));
   if (typing || invalidRowCount()) {
     setTimeout(refreshGeneratedTexts, 1000);
     return;

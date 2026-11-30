@@ -871,7 +871,7 @@ def test_apply_counts_a_cleared_variable_as_written(studio):
 
 
 @pytest.mark.unit
-@pytest.mark.parametrize("name", ["frosted", "Frosted Glass", "CUSTOM"])
+@pytest.mark.parametrize("name", ["frosted", "Frosted Glass", "CUSTOM", "磨砂玻璃", "すりガラス", "Матовое стекло"])
 def test_material_preset_refuses_built_in_names(studio, name):
     from theme_studio import materials as ts_materials
 
@@ -880,6 +880,20 @@ def test_material_preset_refuses_built_in_names(studio, name):
     )
     assert not result.ok
     assert str(result.error) == msg("theme.preset.nameReserved", name=name)
+
+
+@pytest.mark.unit
+def test_localized_text_survives_deepcopy_and_pickle():
+    import copy
+    import pickle
+
+    original = msg("core.unknownEntry", entry_id="nope")
+    copied = copy.deepcopy(original)
+    unpickled = pickle.loads(pickle.dumps(original))
+    for clone in (copied, unpickled):
+        assert str(clone) == str(original)
+        assert clone.code == "core.unknownEntry"
+        assert clone.params == {"entry_id": "nope"}
 
 
 @pytest.mark.unit

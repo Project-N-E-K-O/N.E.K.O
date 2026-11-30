@@ -4989,11 +4989,11 @@ class TaskAgentManager(
                 + error
             )
             if said not in _QUIET_FAILURES:
-                from config import TASK_SUMMARY_MAX_TOKENS
+                from config import TASK_ERROR_MAX_TOKENS
                 from utils.tokenize import truncate_to_tokens
 
                 words = texts.TASK_AGENT_FAILED_FALLBACK_EN
-                hud_detail = truncate_to_tokens(detail, TASK_SUMMARY_MAX_TOKENS) if detail else ""
+                hud_detail = truncate_to_tokens(detail, TASK_ERROR_MAX_TOKENS) if detail else ""
                 shown = (
                     words[said]
                     + (words["again"] if again else "")

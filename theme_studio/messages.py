@@ -222,6 +222,18 @@ class LocalizedText(str):
         obj.params = dict(params) if params else {}
         return obj
 
+    def __getnewargs_ex__(self) -> tuple[tuple[str], dict[str, Any]]:
+        return ((str(self),), {"code": self.code, "params": dict(self.params)})
+
+    def __deepcopy__(self, memo: dict[int, Any]) -> LocalizedText:
+        import copy
+
+        return type(self)(
+            str(self),
+            code=self.code,
+            params=copy.deepcopy(self.params, memo),
+        )
+
 
 def _serialize_value(value: Any) -> Any:
     if isinstance(value, LocalizedText):
