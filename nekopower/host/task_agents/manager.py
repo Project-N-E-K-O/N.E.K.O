@@ -391,6 +391,8 @@ class TaskAgentManager(
         self._last_cache_request_at: dict[str, tuple[float, float, str]] = {}
         # Pending ask_ephemeral side-question futures keyed by ask_id.
         self._ephemeral_waiters: dict[str, asyncio.Future[dict[str, Any]]] = {}
+        # Free-primary ephemeral ask_ids already metered by ask_ephemeral().
+        self._prepaid_ephemeral_asks: set[str] = set()
         # Idle timers unloading long-unanswered waiting_user runtime sessions.
         self._wait_unload_timers: dict[str, asyncio.TimerHandle] = {}
         # Subagents currently winding up under interrupt_agent(graceful=True):
@@ -6458,7 +6460,14 @@ class TaskAgentManager(
             raise HostShuttingDown("the host is shutting down")
         if self._sessions.get(commission_id) is not session or session.closing:
             raise LookupError("commission has no active session")
+        prepaid_ephemeral = False
         if session.free and self._meter is not None:
+            if (
+                getattr(self, "_token_meter", None) is not None
+                or getattr(self, "_quota_check", None) is not None
+                or bool(getattr(self, "_quota_out", False))
+            ):
+                await self._caught_up()
             if self._quota_out:
                 raise RuntimeError("daily free quota exhausted")
             try:
@@ -6471,6 +6480,7 @@ class TaskAgentManager(
             self._note_quota(bool(allowed))
             if not allowed:
                 raise RuntimeError("daily free quota exhausted")
+            prepaid_ephemeral = True
         if self._closed:
             from nekopower.host.service import HostShuttingDown
 
@@ -6480,6 +6490,8 @@ class TaskAgentManager(
         ask_id = uuid.uuid4().hex
         fut: asyncio.Future[dict[str, Any]] = asyncio.get_running_loop().create_future()
         self._ephemeral_waiters[ask_id] = fut
+        if prepaid_ephemeral:
+            self._prepaid_ephemeral_asks.add(ask_id)
         try:
             await runtime.ask_ephemeral(session.session_id, ask_id, question)
             event = await asyncio.wait_for(fut, timeout=max(0.5, float(timeout)))
@@ -6514,6 +6526,7 @@ class TaskAgentManager(
                 pass
             raise
         finally:
+            self._prepaid_ephemeral_asks.discard(ask_id)
             self._ephemeral_waiters.pop(ask_id, None)
 
     async def context_breakdown(self, session_id: str) -> dict[str, Any] | None:

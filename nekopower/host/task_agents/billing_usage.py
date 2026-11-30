@@ -645,7 +645,10 @@ class BillingUsageMixin:
         ``asked_again``: it was asked though it was known to be used up
         (the time to ask again had come), so a refusal sets that time anew.
         ``now``: optional clock reading captured before an async quota check so a
-        pre-midnight check that returns after midnight does not lock out the new day.
+        pre-midnight check that returns after midnight does not lock out the new day;
+        when provided, every denial monotonically advances ``_quota_asked_again_at``
+        so a new-day refusal refreshes an expired lockout while untimestamped
+        ``asked_again=False`` calls keep their existing backoff window intact.
         """
         quota_out = bool(getattr(self, "_quota_out", False))
         if allowed:
@@ -657,7 +660,7 @@ class BillingUsageMixin:
                     kick()
         elif not allowed:
             self._quota_deny_epoch = int(getattr(self, "_quota_deny_epoch", 0)) + 1
-            if asked_again or not quota_out:
+            if asked_again or not quota_out or now is not None:
                 self._quota_out = True
                 # The quota is for a day: asked again after the next midnight,
                 # and not on every occasion until then. Never let a stale
@@ -1246,6 +1249,8 @@ class BillingUsageMixin:
         from nekopower.host.reports import tokens_text
 
         quota_only = bool(payload.get("quota_only")) if isinstance(payload, dict) else False
+        ephemeral_check = bool(payload.get("ephemeral")) if isinstance(payload, dict) else False
+        ephemeral_ask_id = str(payload.get("ask_id") or "") if isinstance(payload, dict) else ""
         # Nothing of the run is under way here: where what another task agent
         # changed is being merged into the directory this one writes in, it
         # waits until that is through (``tree_work.py``).
@@ -1285,13 +1290,24 @@ class BillingUsageMixin:
                 caught_up = True
                 if self._sessions.get(commission_id) is session and not session.closing:
                     if uses_free_primary and session.free and session.prepaid_requests == 0:
-                        if await self._check_shared_free_quota_blocked(commission_id):
+                        prepaid_asks = getattr(self, "_prepaid_ephemeral_asks", None)
+                        already_paid_ephemeral = (
+                            ephemeral_check
+                            and bool(ephemeral_ask_id)
+                            and isinstance(prepaid_asks, set)
+                            and ephemeral_ask_id in prepaid_asks
+                        )
+                        if already_paid_ephemeral:
+                            prepaid_asks.discard(ephemeral_ask_id)
+                        elif await self._check_shared_free_quota_blocked(commission_id):
                             if (
                                 self._sessions.get(commission_id) is session
                                 and not session.closing
                                 and session.free
                                 and session.prepaid_requests == 0
                             ):
+                                if ephemeral_check:
+                                    return {"stop": True}
                                 return await self._stop_session_for_shared_free_quota(session, commission_id)
                     elif uses_free_fallback and not session.free and bool(getattr(session, "fallback_free", False)):
                         if await self._check_shared_free_quota_blocked(commission_id):
@@ -1477,12 +1493,6 @@ class BillingUsageMixin:
         if self._sessions.get(commission_id) is not session or session.closing:
             # Stopped while the user was asked.
             return {"stop": True}
-        stop_verdict = await _recheck_free_quota_after_wait()
-        if stop_verdict is not None:
-            return stop_verdict
-        # The request this is asked before is the first of those it has left.
-        session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - 1)
-        self._winding_up[commission_id] = session.wind_up_left
         try:
             await self._ledger.append_event(
                 commission_id, "usage_refused", {"used": standing.used, "requests_left": TASK_AGENT_USAGE_WIND_UP_REQUESTS}
@@ -1492,6 +1502,12 @@ class BillingUsageMixin:
             # left, and be stopped without ever having been told to hand
             # over what it has.
             logger.warning("noting that more usage was refused failed", exc_info=True)
+        stop_verdict = await _recheck_free_quota_after_wait()
+        if stop_verdict is not None:
+            return stop_verdict
+        # The request this is asked before is the first of those it has left.
+        session.wind_up_left = max(0, TASK_AGENT_USAGE_WIND_UP_REQUESTS - 1)
+        self._winding_up[commission_id] = session.wind_up_left
         return _with_fallback_policy(
             {"notice": TASK_AGENT_USAGE_WIND_UP.format(requests=TASK_AGENT_USAGE_WIND_UP_REQUESTS)}
         )

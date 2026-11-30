@@ -984,14 +984,17 @@ async def test_slow_primary_after_attempt_releases_semaphore_for_unrelated_byok_
     byok_call = ResolvedModelCall("beta", "chat", "slot_" + "c" * 32, slot("byok"))
 
     free_task = asyncio.create_task(executor.complete(free_call, body()))
-    await asyncio.wait_for(accounting_entered.wait(), timeout=2.0)
+    try:
+        await asyncio.wait_for(accounting_entered.wait(), timeout=2.0)
 
-    # While free_call is blocked in failed-primary accounting, the single concurrency slot must be free.
-    byok_result = await asyncio.wait_for(executor.complete(byok_call, body()), timeout=1.0)
-    assert byok_result == {"choices": [{"message": {"content": "byok immediate"}}]}
+        # While free_call is blocked in failed-primary accounting, the single concurrency slot must be free.
+        byok_result = await asyncio.wait_for(executor.complete(byok_call, body()), timeout=1.0)
+        assert byok_result == {"choices": [{"message": {"content": "byok immediate"}}]}
 
-    release_accounting.set()
-    free_result = await asyncio.wait_for(free_task, timeout=2.0)
-    await executor.aclose()
-
-    assert free_result == {"choices": [{"message": {"content": "backup done"}}]}
+        release_accounting.set()
+        free_result = await asyncio.wait_for(free_task, timeout=2.0)
+        assert free_result == {"choices": [{"message": {"content": "backup done"}}]}
+    finally:
+        release_accounting.set()
+        await executor.aclose()
+        await asyncio.gather(free_task, return_exceptions=True)
