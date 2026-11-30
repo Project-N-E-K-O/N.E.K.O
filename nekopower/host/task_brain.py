@@ -877,7 +877,7 @@ class TaskBrain:
             if triage.also_new:
                 from nekopower.host.task_agents.types import is_also_new_grounded
 
-                anchor_text = request.user_text.strip() or text
+                anchor_text = request.user_text if request.user_text.strip() else text
                 if is_also_new_grounded(triage.also_new, anchor_text):
                     also_new = triage.also_new
             if is_permission and triage.choice is None:
@@ -902,20 +902,15 @@ class TaskBrain:
                 "question_id": (target.question() or {}).get("id"),
             }
             if is_permission and request.user_text.strip():
-                answer_kwargs["user_text"] = request.user_text.strip()
+                answer_kwargs["user_text"] = request.user_text
             if also_new:
                 if is_permission:
                     answer_kwargs["also_new"] = also_new
                 else:
                     from nekopower.host.task_agents.types import strip_also_new_clause_with_match
 
-                    stripped, matched = strip_also_new_clause_with_match(text, also_new)
-                    if (not matched or not stripped) and request.user_text.strip():
-                        user_stripped, user_matched = strip_also_new_clause_with_match(
-                            request.user_text.strip(), also_new
-                        )
-                        if user_matched:
-                            stripped, matched = user_stripped, True
+                    answer_source = request.user_text if request.user_text.strip() else text
+                    stripped, matched = strip_also_new_clause_with_match(answer_source, also_new)
                     if not matched or not stripped:
                         # Never deliver an unmatched dispatch paraphrase or the ``also_new``
                         # task text as the answer to the waiting question when no actual
@@ -936,25 +931,38 @@ class TaskBrain:
                     also_new_not_dispatched=bool(also_new),
                 )
             also_receipt: Receipt | None = None
+            also_new_failed = False
             if also_new:
-                also_receipt = await self._dispatch_new_directly(
-                    also_new,
-                    lanlan_name=lanlan_name,
-                    conversation_id=conversation_id,
-                    lang=lang,
-                    source=source,
-                    generation=generation,
-                    source_message_ref=source_message_ref,
-                    input_mode=input_mode,
-                    base_request=request,
-                )
-                calls += also_receipt.model_calls
+                try:
+                    also_receipt = await self._dispatch_new_directly(
+                        also_new,
+                        lanlan_name=lanlan_name,
+                        conversation_id=conversation_id,
+                        lang=lang,
+                        source=source,
+                        generation=generation,
+                        source_message_ref=source_message_ref,
+                        input_mode=input_mode,
+                        base_request=request,
+                    )
+                except asyncio.CancelledError:
+                    raise
+                except Exception:  # noqa: BLE001 - answer already delivered; never lose the answered receipt
+                    logger.warning(
+                        "dispatching also_new task after answering commission %s failed",
+                        target.id,
+                        exc_info=True,
+                    )
+                    also_new_failed = True
+                else:
+                    calls += also_receipt.model_calls
             return Receipt(
                 kind="answered",
                 commissions=[target],
                 model_calls=calls,
                 narrowed=triage.narrowed,
                 also_receipt=also_receipt,
+                also_new_not_dispatched=also_new_failed,
             )
         if triage.kind == "tell" and targets:
             # Not when NekoPower was switched off, or everything stopped, while

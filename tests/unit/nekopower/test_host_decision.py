@@ -2419,6 +2419,11 @@ async def test_non_permission_answer_carries_also_new():
             "run the export",
         ),
         (
+            "Use CSV; also export columns name,email",
+            "Use CSV; also export columns name,email",
+            "export columns name",
+        ),
+        (
             "Use CSV; also check the weather; yes",
             "Use CSV; also check the weather; yes",
             "check the weather; yes",

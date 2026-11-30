@@ -324,7 +324,8 @@ class CallbacksMixin:
             # (``resolved == "deny"``), any substantive reason or alternative
             # direction (after stripping bare denial phrases) is also forwarded
             # via ``tell()`` so the task agent knows how to adjust its plan.
-            note_source = str(answer.get("user_text") or "").strip() or str(answer.get("text") or "")
+            raw_user_text = str(answer.get("user_text") or "")
+            note_source = raw_user_text if raw_user_text.strip() else str(answer.get("text") or "")
             note = extract_permission_note(
                 note_source,
                 also_new=str(answer.get("also_new") or ""),

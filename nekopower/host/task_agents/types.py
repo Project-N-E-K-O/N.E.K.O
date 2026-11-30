@@ -1090,7 +1090,6 @@ def build_answers(questions: list[Any], text: str, selected: Any = None) -> dict
     return {"answers": answers}
 
 
-_HORIZONTAL_WS_RE = re.compile(r"[ \t\f\v]+")
 _PERMISSION_CLAUSE_SEP_RE = re.compile(r"[，,、;；。！？!?\n]+|\.(?=\s|$)")
 # Edge punctuation stripped when normalizing approval/denial clauses. Excludes
 # quotes, brackets, and ASCII hyphen ``-`` so filenames like ``'check the weather'``,
@@ -1103,11 +1102,76 @@ _PERMISSION_EDGE_PUNCT = " \t\r\n.,;:!?，。；：！？、~～…·—–"
 _ALSO_NEW_CONNECTING_PUNCT = " \t\r\n,;，、；。！？!?"
 
 
+def _normalize_line_endings(text: str) -> str:
+    """Convert CRLF/CR line endings to LF while preserving all other whitespace verbatim."""
+    return str(text or "").replace("\r\n", "\n").replace("\r", "\n")
+
+
+def _normalize_for_match_with_map(raw: str) -> tuple[str, list[int], list[int]]:
+    """Collapse horizontal whitespace and blank lines for matching while mapping offsets back to ``raw``.
+
+    Returns ``(normalized, raw_starts, raw_ends)`` where every index ``i`` in
+    ``normalized`` corresponds to ``raw[raw_starts[i]:raw_ends[i]]``.
+    """
+    out_chars: list[str] = []
+    starts: list[int] = []
+    ends: list[int] = []
+    idx = 0
+    length = len(raw)
+
+    while idx < length and raw[idx].isspace():
+        idx += 1
+
+    while idx < length:
+        ch = raw[idx]
+        if ch.isspace():
+            ws_start = idx
+            saw_newline = False
+            while idx < length and raw[idx].isspace():
+                if raw[idx] == "\n":
+                    saw_newline = True
+                idx += 1
+            if idx >= length:
+                break
+            out_chars.append("\n" if saw_newline else " ")
+            starts.append(ws_start)
+            ends.append(idx)
+            continue
+        out_chars.append(ch)
+        starts.append(idx)
+        ends.append(idx + 1)
+        idx += 1
+
+    return "".join(out_chars), starts, ends
+
+
+def _slice_raw_from_norm(
+    raw: str,
+    starts: list[int],
+    ends: list[int],
+    n_start: int,
+    n_end: int,
+) -> str:
+    """Map a normalized slice ``[n_start, n_end)`` back to the exact verbatim slice of ``raw``.
+
+    Preserves leading horizontal indentation on the first line of a multiline block
+    so indented snippets (e.g. YAML or code after a newline) keep relative indentation.
+    """
+    if n_start >= n_end or n_start < 0 or n_end > len(starts):
+        return ""
+    r_start = starts[n_start]
+    r_end = ends[n_end - 1]
+    if "\n" in raw[r_start:r_end]:
+        line_start = raw.rfind("\n", 0, r_start) + 1
+        if raw[line_start:r_start] and all(ch in " \t" for ch in raw[line_start:r_start]):
+            r_start = line_start
+    return raw[r_start:r_end]
+
+
 def _normalize_preserving_newlines(text: str) -> str:
     """Collapse horizontal whitespace while preserving line breaks as clause boundaries."""
-    raw = str(text or "").replace("\r\n", "\n").replace("\r", "\n")
-    lines = [_HORIZONTAL_WS_RE.sub(" ", line).strip() for line in raw.split("\n")]
-    return "\n".join(line for line in lines if line)
+    norm, _starts, _ends = _normalize_for_match_with_map(_normalize_line_endings(text))
+    return norm
 
 
 def _leading_separator_dash_len(text: str) -> int:
@@ -1638,9 +1702,11 @@ def _strip_approval_prefix_offset(clause: str) -> int | None:
                 return None
             rest = clause[after_pos:]
             if not _is_word_char(rest[0]):
-                pos = _advance_past_approval_sep(clause, after_pos)
-                changed = True
-                break
+                next_pos = _advance_past_approval_sep(clause, after_pos)
+                if next_pos > after_pos:
+                    pos = next_pos
+                    changed = True
+                    break
             if _is_cjk_text(phrase) and len(phrase) >= 2:
                 particle_pos = after_pos
                 while particle_pos < length and clause[particle_pos] in PERMISSION_TRAILING_PARTICLES:
@@ -1752,14 +1818,20 @@ def _validate_also_new_span(
         return None
 
     # Right boundary: end of sentence, clause separator (including newline), standalone dash,
-    # or next embedded bridge. Rejects attached flags such as ``--dry-run``.
+    # or next embedded bridge. Rejects attached flags (``--dry-run``) and unspaced in-arg
+    # ASCII commas (``,email``).
     after = text[end:].lstrip(" \t")
-    if after and not (
-        _PERMISSION_CLAUSE_SEP_RE.match(after) is not None
-        or _leading_separator_dash_len(after) > 0
-        or _starts_with_embedded_bridge(after)
-    ):
-        return None
+    if after:
+        if after[0] == ",":
+            right_ok = len(after) == 1 or after[1].isspace()
+        else:
+            right_ok = (
+                _PERMISSION_CLAUSE_SEP_RE.match(after) is not None
+                or _leading_separator_dash_len(after) > 0
+                or _starts_with_embedded_bridge(after)
+            )
+        if not right_ok:
+            return None
 
     # Left boundary: start of sentence, clause separator (including newline), leading bare approval,
     # or an explicit transition bridge (with embedded additive bridge allowed inline).
@@ -1871,9 +1943,16 @@ def _find_grounded_also_new_span(text: str, also_clean: str) -> tuple[int, int] 
     return None
 
 
-def _splice_out_span(raw: str, start: int, end: int) -> str:
-    """Remove ``raw[start:end]`` and its adjacent transition/connecting punctuation verbatim."""
-    raw_prefix = raw[:start]
+def _splice_out_span_raw(
+    raw: str,
+    norm: str,
+    starts: list[int],
+    ends: list[int],
+    start: int,
+    end: int,
+) -> str:
+    """Remove ``norm[start:end]`` and its adjacent bridge/punctuation while slicing retained text from ``raw``."""
+    raw_prefix = norm[:start]
     if _ends_with_clause_sep(raw_prefix):
         before = _trim_splice_right(raw_prefix)
         cleaned, raw_before, stripped_any, _add, _emb = _strip_trailing_bridge_detailed(before)
@@ -1882,23 +1961,26 @@ def _splice_out_span(raw: str, start: int, end: int) -> str:
     else:
         before, _ = _strip_trailing_bridge(_trim_splice_right(raw_prefix))
         before = _trim_splice_right(before)
-    after = _trim_splice_left(raw[end:])
-    if before and after:
-        return f"{before}; {after}"
-    return before or after
+    after = _trim_splice_left(norm[end:])
+    before_raw = _slice_raw_from_norm(raw, starts, ends, 0, len(before)) if before else ""
+    after_raw = _slice_raw_from_norm(raw, starts, ends, len(norm) - len(after), len(norm)) if after else ""
+    if before_raw and after_raw:
+        return f"{before_raw}; {after_raw}"
+    return before_raw or after_raw
 
 
 def _strip_exact_also_new_text(raw: str, also_clean: str) -> tuple[str, bool]:
     """Strip an exact standalone ``also_new`` span and its adjacent bridge verbatim.
 
-    Preserves internal punctuation and structured data (such as ``-1`` or JSON)
-    in the retained portions by trimming only connecting punctuation at the
-    splice boundary.
+    Matches against a whitespace-normalized view and maps retained bounds back
+    to ``raw`` so internal spaces, multiline indentation, punctuation, and
+    structured data (such as ``-1`` or JSON) stay verbatim.
     """
-    span = _find_grounded_also_new_span(raw, also_clean)
+    norm, starts, ends = _normalize_for_match_with_map(raw)
+    span = _find_grounded_also_new_span(norm, also_clean)
     if span is None:
         return "", False
-    return _splice_out_span(raw, span[0], span[1]), True
+    return _splice_out_span_raw(raw, norm, starts, ends, span[0], span[1]), True
 
 
 def _split_embedded_bridge_in_span(text: str, start: int, end: int) -> list[tuple[int, int]]:
@@ -1945,21 +2027,25 @@ def _strip_enclosed_text(text: str) -> str:
 
 
 def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
-    """Fallback span-based ``also_new`` removal preserving retained punctuation and JSON verbatim."""
+    """Fallback span-based ``also_new`` removal preserving retained whitespace, indentation, and punctuation."""
     from nekopower.host.selection import similarity
 
+    norm, starts, ends = _normalize_for_match_with_map(raw)
+    if not norm:
+        return "", False
+
     spans: list[tuple[int, int]] = []
-    for s, e in _top_level_clause_spans(raw):
-        spans.extend(_split_embedded_bridge_in_span(raw, s, e))
+    for s, e in _top_level_clause_spans(norm):
+        spans.extend(_split_embedded_bridge_in_span(norm, s, e))
 
     analyzed: list[tuple[int, int, float, bool]] = []
     for s, e in spans:
-        raw_clause = raw[s:e]
-        unbridged, _had_bridge, had_additive = _strip_bridge_prefix_detailed(raw_clause)
+        norm_clause = norm[s:e]
+        unbridged, _had_bridge, had_additive = _strip_bridge_prefix_detailed(norm_clause)
         if not unbridged:
             continue
         if not had_additive:
-            check_body = _strip_non_additive_and_approval_prefixes(raw_clause)
+            check_body = _strip_non_additive_and_approval_prefixes(norm_clause)
             if not check_body or _has_negation_or_limit_prefix(check_body):
                 continue
         visible = _strip_enclosed_text(unbridged)
@@ -1971,14 +2057,14 @@ def _drop_also_new_span_fallback(raw: str, also_clean: str) -> tuple[str, bool]:
         if _meets_also_new_threshold(score, had_bridge=had_additive)
     ]
     if not qualifying:
-        return raw, False
+        return _slice_raw_from_norm(raw, starts, ends, 0, len(norm)), False
 
     best_index = max(
         qualifying,
         key=lambda i: (round(analyzed[i][2], 6), analyzed[i][3], i),
     )
     del_s, del_e, _score, _bridged = analyzed[best_index]
-    return _splice_out_span(raw, del_s, del_e), True
+    return _splice_out_span_raw(raw, norm, starts, ends, del_s, del_e), True
 
 
 def _meets_also_new_threshold(score: float, *, had_bridge: bool) -> bool:
@@ -1987,8 +2073,11 @@ def _meets_also_new_threshold(score: float, *, had_bridge: bool) -> bool:
 
 
 def _strip_permission_clauses_verbatim(raw: str, *, denied: bool) -> str:
-    """Strip leading/trailing bare approval or denial clauses while preserving remaining text verbatim."""
-    spans = _top_level_clause_spans(raw)
+    """Strip leading/trailing bare approval or denial clauses while slicing remaining text verbatim from ``raw``."""
+    norm, starts, ends = _normalize_for_match_with_map(raw)
+    if not norm:
+        return ""
+    spans = _top_level_clause_spans(norm)
     if not spans:
         return ""
     is_pure = (
@@ -2000,7 +2089,7 @@ def _strip_permission_clauses_verbatim(raw: str, *, denied: bool) -> str:
     first_idx = 0
     while first_idx < len(spans):
         s, e = spans[first_idx]
-        if is_pure(raw[s:e]):
+        if is_pure(norm[s:e]):
             first_idx += 1
         else:
             break
@@ -2011,38 +2100,41 @@ def _strip_permission_clauses_verbatim(raw: str, *, denied: bool) -> str:
     while last_idx > first_idx:
         prev_e = spans[last_idx - 1][1]
         s, e = spans[last_idx]
-        if _is_proper_clause_separator(raw[prev_e:s]) and is_pure(raw[s:e]):
+        if _is_proper_clause_separator(norm[prev_e:s]) and is_pure(norm[s:e]):
             last_idx -= 1
         else:
             break
 
     first_s, first_e = spans[first_idx]
-    last_e = spans[last_idx][1]
+    last_e = spans[last_idx][1] if last_idx < len(spans) - 1 else len(norm)
     if not denied:
-        prefix_offset = _strip_approval_prefix_offset(raw[first_s:first_e])
+        prefix_offset = _strip_approval_prefix_offset(norm[first_s:first_e])
         if prefix_offset is None:
             return ""
         first_s += prefix_offset
-    return raw[first_s:last_e].strip()
+    return _slice_raw_from_norm(raw, starts, ends, first_s, last_e)
 
 
 def strip_also_new_clause_with_match(text: str, also_new: str) -> tuple[str, bool]:
     """Remove an already-dispatched ``also_new`` task clause and report whether it matched."""
-    raw = _normalize_preserving_newlines(text)
+    raw = _normalize_line_endings(text)
+    norm, starts, ends = _normalize_for_match_with_map(raw)
     also_clean = _normalize_preserving_newlines(also_new).strip(_PERMISSION_EDGE_PUNCT)
-    if not raw or not also_clean:
-        return raw, False
+    if not norm:
+        return "", False
+    if not also_clean:
+        return _slice_raw_from_norm(raw, starts, ends, 0, len(norm)), False
     retained, matched = _strip_exact_also_new_text(raw, also_clean)
     if matched:
         return retained, True
     retained, dropped = _drop_also_new_span_fallback(raw, also_clean)
     if dropped:
         return retained, True
-    return raw, False
+    return _slice_raw_from_norm(raw, starts, ends, 0, len(norm)), False
 
 
 def strip_also_new_clause(text: str, also_new: str) -> str:
-    """Remove an already-dispatched ``also_new`` task clause while preserving answer punctuation verbatim."""
+    """Remove an already-dispatched ``also_new`` task clause while preserving answer whitespace and punctuation."""
     retained, _matched = strip_also_new_clause_with_match(text, also_new)
     return retained
 
@@ -2053,10 +2145,11 @@ def extract_permission_note(text: str, *, also_new: str = "", denied: bool = Fal
     Returns ``""`` for empty button clicks, pure approval or denial phrases
     (across all 8 supported languages plus punctuation/modal particles), or
     content that has already been split out into ``also_new``, while preserving
-    original commas, paths, commands, and punctuation in the retained note.
+    original spaces, multiline indentation, commas, paths, commands, and
+    punctuation in the retained note.
     """
-    raw = _normalize_preserving_newlines(text)
-    if not raw:
+    raw = _normalize_line_endings(text)
+    if not raw.strip():
         return ""
     also_clean = _normalize_preserving_newlines(also_new).strip(_PERMISSION_EDGE_PUNCT)
     if also_clean:

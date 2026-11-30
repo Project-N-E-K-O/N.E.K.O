@@ -3037,6 +3037,56 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         )
         == "use printf a,b instead"
     )
+    # Significant internal whitespace and multiline indentation must stay verbatim.
+    assert extract_permission_note("no, use printf 'a  b' instead", denied=True) == "use printf 'a  b' instead"
+    assert (
+        extract_permission_note(
+            "yes, use printf 'a  b' instead, and also check the weather", also_new="check the weather"
+        )
+        == "use printf 'a  b' instead"
+    )
+    assert (
+        extract_permission_note(
+            "yes, use printf 'a  b' instead, and   also  check   the  weather", also_new="check the weather"
+        )
+        == "use printf 'a  b' instead"
+    )
+    assert (
+        extract_permission_note(
+            "yes, use printf 'a  b' instead, and also look up the weather", also_new="check the weather"
+        )
+        == "use printf 'a  b' instead"
+    )
+    assert (
+        extract_permission_note("no, use:\n  foo: 1\n    bar: 2", denied=True)
+        == "use:\n  foo: 1\n    bar: 2"
+    )
+    assert (
+        extract_permission_note("no,\n  foo: 1\n    bar: 2", denied=True)
+        == "  foo: 1\n    bar: 2"
+    )
+    assert (
+        extract_permission_note("no,\n\tfoo: 1\n\t\tbar: 2", denied=True)
+        == "\tfoo: 1\n\t\tbar: 2"
+    )
+    assert (
+        extract_permission_note(
+            "yes, use:\n  foo: 1\n    bar: 2\n\nalso check the weather", also_new="check the weather"
+        )
+        == "use:\n  foo: 1\n    bar: 2"
+    )
+    assert extract_permission_note("yes,  keep  '  a  '") == "keep  '  a  '"
+    # Approval prefixes must NOT strip into filenames/paths ("yes.csv", "ok/bar") while normal separators still strip.
+    assert extract_permission_note("yes.csv") == "yes.csv"
+    assert extract_permission_note("ok/bar") == "ok/bar"
+    assert extract_permission_note("yes, yes.csv") == "yes.csv"
+    assert extract_permission_note("yes, ok/bar") == "ok/bar"
+    assert extract_permission_note("yes, foo") == "foo"
+    assert extract_permission_note("yes: foo") == "foo"
+    assert extract_permission_note("yes. foo") == "foo"
+    # Trailing punctuation is preserved when no trailing permission clause was stripped.
+    assert extract_permission_note("yes, set the label to draft,") == "set the label to draft,"
+    assert extract_permission_note("yes, set the label to draft, ok") == "set the label to draft"
 
     from nekopower.host.task_agents import is_also_new_grounded
 
@@ -3111,10 +3161,14 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
         )
         == "keep the label «draft, check the weather, sample»"
     )
-    # Attached CLI flags (--dry-run) must NOT act as a right clause boundary.
+    # Attached CLI flags (--dry-run) and unspaced in-arg ASCII commas (,email) must NOT act as right boundaries.
     assert is_also_new_grounded("run the export", "Use CSV; also run the export --dry-run") is False
     assert is_also_new_grounded("run the export --dry-run", "Use CSV; also run the export --dry-run") is True
     assert is_also_new_grounded("run the export", "Use CSV -- run the export --dry-run") is False
+    assert is_also_new_grounded("export columns name", "Use CSV; also export columns name,email") is False
+    assert is_also_new_grounded("export columns name,email", "Use CSV; also export columns name,email") is True
+    assert is_also_new_grounded("check the weather", "Use CSV; also check the weather, yes") is True
+    assert is_also_new_grounded("check the weather", "check the weather;Use CSV") is True
     # Any top-level clause inside also_new that is a bare approval or denial rejects the span.
     assert is_also_new_grounded("check the weather; yes", "Use CSV; also check the weather; yes") is False
     assert is_also_new_grounded("check the weather, no", "Use CSV; also check the weather, no") is False
@@ -3285,6 +3339,20 @@ def test_extract_permission_note_strips_pure_approvals_and_also_new_across_langu
     assert strip_also_new_clause("Check the weather -- -1", "check the weather") == "-1"
     assert strip_also_new_clause("Check the weather -- --verbose", "check the weather") == "--verbose"
     assert strip_also_new_clause("-1 — and also check the weather", "check the weather") == "-1"
+    # Significant whitespace and multiline indentation survive strip_also_new_clause verbatim.
+    assert strip_also_new_clause("printf 'a  b'; also check the weather", "check the weather") == "printf 'a  b'"
+    assert (
+        strip_also_new_clause("use:\n  foo: 1\n    bar: 2\ncheck the weather", "check the weather")
+        == "use:\n  foo: 1\n    bar: 2"
+    )
+    assert (
+        strip_also_new_clause("  foo: 1\n    bar: 2\ncheck the weather", "check the weather")
+        == "  foo: 1\n    bar: 2"
+    )
+    assert (
+        strip_also_new_clause("printf 'a  b'; also look up the weather", "check the weather")
+        == "printf 'a  b'"
+    )
     from nekopower.host.task_agents import strip_also_new_clause_with_match
 
     assert strip_also_new_clause_with_match("Will it rain?", "check tomorrow's weather in Tokyo") == (
@@ -3354,6 +3422,23 @@ async def test_ask_permission_forwards_substantive_note_via_tell_and_skips_noise
         # Substantive guidance on deny -> forwarded via tell() so task agent can change plan.
         ("不行，别用 rm，改用只读方式", "", "deny", "", "deny", [(commission.id, "别用 rm，改用只读方式")]),
         ("no, use printf a,b instead", "", "deny", "", "deny", [(commission.id, "use printf a,b instead")]),
+        ("no, use printf 'a  b' instead", "", "deny", "", "deny", [(commission.id, "use printf 'a  b' instead")]),
+        (
+            "no, use:\n  foo: 1\n    bar: 2",
+            "",
+            "deny",
+            "",
+            "deny",
+            [(commission.id, "use:\n  foo: 1\n    bar: 2")],
+        ),
+        (
+            "paraphrased denial",
+            "no,\n  foo: 1\n    bar: 2",
+            "deny",
+            "",
+            "deny",
+            [(commission.id, "  foo: 1\n    bar: 2")],
+        ),
         (
             "yes, use /tmp/a,b as the output filename",
             "",
@@ -4101,3 +4186,106 @@ async def test_non_permission_answer_recovers_from_user_text_and_never_delivers_
     assert receipt4.also_receipt is None
     assert receipt4.also_new_not_dispatched is True
     assert len(await host.ledger.select(lanlan_name="Lan")) == before_count4
+
+    # Case 5: dispatch text contains also_new plus extra model-reworded tail ("Check the weather,
+    # specifically for Tokyo"), while raw user_text is "Use CSV; also check the weather" ->
+    # prefer raw user_text (the grounding anchor) so "Use CSV" is delivered, NEVER "specifically for Tokyo".
+    answered.clear()
+    decisions.fine = [pick_plugin("weather", "today", {"city": "Tokyo"})]
+
+    async def req_reworded_tail(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="Check the weather, specifically for Tokyo",
+            user_text="Use CSV; also check the weather",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def triage_short_weather(_req: DecisionRequest) -> Triage:
+        return Triage(kind="answer", targets=["c1"], choice=None, also_new="check the weather")
+
+    monkeypatch.setattr(host.brain, "_request", req_reworded_tail)
+    monkeypatch.setattr(host.brain._decision, "triage", triage_short_weather)
+
+    receipt5 = await host.brain._first_round(
+        "Check the weather, specifically for Tokyo",
+        "Use CSV; also check the weather",
+        "Lan",
+        None,
+        "en",
+        "dispatch",
+    )
+    await host.brain.settle()
+
+    assert receipt5.kind == "answered"
+    assert answered == [("c1", "Use CSV", {"choice": None, "question_id": "q1"})]
+    assert receipt5.also_receipt is not None and receipt5.also_receipt.kind == "accepted"
+
+
+async def test_also_new_dispatch_exception_preserves_answered_receipt_with_notice(
+    server, hosts, tmp_path, monkeypatch
+):
+    import json as _json
+
+    from config.prompts.prompts_nekopower_brain import RECEIPT_TEXTS
+    from nekopower.host.decision import DecisionRequest, Triage
+    from tests.unit.nekopower.test_host_decision import commission
+
+    q = {
+        "kind": "permission",
+        "category": "run_command",
+        "detail": {"command": "rm -rf tmp"},
+        "options": ["once", "deny"],
+        "id": "q1",
+    }
+    waiting = commission("c1", "clean tmp", route="task_agent", status="waiting_user", pending_question=_json.dumps(q))
+    host = _host(hosts, tmp_path, server, FakeDecisionLLM())
+
+    answered: list[tuple[str, str, dict[str, Any]]] = []
+
+    async def spy_answer(cid: str, text: str, **kwargs: Any) -> bool:
+        answered.append((cid, text, kwargs))
+        return True
+
+    async def req_with_also(*_args: Any, **_kwargs: Any) -> DecisionRequest:
+        return DecisionRequest(
+            dispatch_text="好的，顺便查一下上海天气",
+            user_text="好的，顺便查一下上海天气",
+            active=[waiting],
+            plugins=await host.registry.plugins(),
+            task_agent_available=True,
+        )
+
+    async def triage_ok(_req: DecisionRequest) -> Triage:
+        return Triage(kind="answer", targets=["c1"], choice="once", also_new="查一下上海天气")
+
+    async def boom_dispatch(*_args: Any, **_kwargs: Any):
+        raise RuntimeError("ledger unavailable")
+
+    monkeypatch.setattr(host.brain, "_request", req_with_also)
+    monkeypatch.setattr(host.brain._decision, "triage", triage_ok)
+    monkeypatch.setattr(host.brain, "answer", spy_answer)
+    monkeypatch.setattr(host.brain, "_dispatch_new_directly", boom_dispatch)
+
+    receipt = await host.brain._first_round(
+        "好的，顺便查一下上海天气", "好的，顺便查一下上海天气", "Lan", None, "zh", "dispatch"
+    )
+    assert len(answered) == 1
+    assert receipt.kind == "answered"
+    assert receipt.also_receipt is None
+    assert receipt.also_new_not_dispatched is True
+    for lang, words in RECEIPT_TEXTS.items():
+        rendered = receipt.text(lang)
+        assert "clean tmp" in rendered, lang
+        assert words["also_new_not_dispatched"] in rendered, lang
+
+    # asyncio.CancelledError must NOT be swallowed.
+    async def cancel_dispatch(*_args: Any, **_kwargs: Any):
+        raise asyncio.CancelledError()
+
+    monkeypatch.setattr(host.brain, "_dispatch_new_directly", cancel_dispatch)
+    with pytest.raises(asyncio.CancelledError):
+        await host.brain._first_round(
+            "好的，顺便查一下上海天气", "好的，顺便查一下上海天气", "Lan", None, "zh", "dispatch"
+        )
