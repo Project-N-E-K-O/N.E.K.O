@@ -89,6 +89,11 @@ class FamiliarProjectRequest(BaseModel):
     def _not_empty(self) -> "FamiliarProjectRequest":
         if not self.model_fields_set:
             raise ValueError("familiar_project and familiar_workdir are required")
+        # Clearing takes both nulls: a lone null must not clear the other field.
+        if self.familiar_project is None and self.familiar_workdir is None and len(
+            self.model_fields_set
+        ) < 2:
+            raise ValueError("clearing needs familiar_project and familiar_workdir both null")
         return self
 
 

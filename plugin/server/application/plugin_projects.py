@@ -759,7 +759,7 @@ async def _set_development_locked(project_id: str, in_development: bool) -> Auth
                 # the reload did not happen, and it starts with the saved state.
                 try:
                     await _stop_after_failed_reload(lifecycle, plugin_id)
-                except ServerDomainError:
+                except Exception:  # noqa: BLE001 - any stop failure: the old instance may still run
                     # Still running as before: put the record back so it says
                     # what runs, and a retry changes the state and reloads again.
                     await asyncio.to_thread(

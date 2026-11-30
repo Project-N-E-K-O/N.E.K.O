@@ -517,12 +517,14 @@ class PluginHotReloadService:
             # the except below unreachable. Use one debounce window, matching deferral.
             with bounded_operation_wait(PLUGIN_HOT_RELOAD_DEBOUNCE):
                 result = await self._lifecycle_service.reload_plugin(
-                    plugin_id, only_if_running=True
+                    plugin_id, only_if_running=True, skip_in_development=True
                 )
             if result.get("skipped"):
                 self._pending.pop(plugin_id, None)
                 self._emit_event(
-                    "plugin_hot_reload_skipped", plugin_id, reason="not_running"
+                    "plugin_hot_reload_skipped",
+                    plugin_id,
+                    reason=str(result.get("reason") or "not_running"),
                 )
                 return
             logger.info("hot-reload completed: plugin_id={}", plugin_id)

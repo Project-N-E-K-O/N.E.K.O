@@ -459,6 +459,11 @@ async def test_familiar_project_can_be_set_and_cleared_without_touching_the_stat
         moved = await http.put(
             url, json={"familiar_project": "news", "familiar_workdir": str(tmp_path / "news")}
         )
+        lone_nulls = [
+            await http.put(url, json={"familiar_project": None}),
+            await http.put(url, json={"familiar_workdir": None}),
+        ]
+        still_bound = store.list_records()[0].familiar_project
         cleared = await http.put(url, json={"familiar_project": None, "familiar_workdir": None})
         missing = await http.put(url, json={})
 
@@ -470,6 +475,9 @@ async def test_familiar_project_can_be_set_and_cleared_without_touching_the_stat
     assert cleared.json()["in_development"] is True
     assert store.list_records()[0].source_dir == source
     assert missing.status_code == 422
+    # A lone null clears nothing: both nulls are needed.
+    assert [answer.status_code for answer in lone_nulls] == [422, 422]
+    assert still_bound == "news"
 
 
 class _FakeLifecycle:
@@ -478,7 +486,9 @@ class _FakeLifecycle:
         self._result = result or {"success": True}
         self._error = error
 
-    async def reload_plugin(self, plugin_id: str, *, only_if_running: bool = False):
+    async def reload_plugin(
+        self, plugin_id: str, *, only_if_running: bool = False, skip_in_development: bool = False
+    ):
         self.calls.append((plugin_id, only_if_running))
         if self._error is not None:
             raise self._error
@@ -644,6 +654,59 @@ async def test_a_plugin_that_does_not_stop_after_a_failed_reload_is_reported(tmp
         )
     assert retried.status_code == 409
     assert fake.calls == [("demo_tool", True), ("demo_tool", True)]
+
+
+@pytest.mark.asyncio
+async def test_a_stop_failing_outside_domain_errors_also_puts_the_record_back(tmp_path, monkeypatch):
+    fake = _FakeLifecycle(error=ServerDomainError(code="X", message="boom", status_code=400))
+
+    async def broken_stop(plugin_id, **_kwargs):
+        raise IndexError("host table")
+
+    fake.stop_plugin = broken_stop
+    monkeypatch.setattr(lifecycle_service, "PluginLifecycleService", lambda: fake)
+    monkeypatch.setattr(lifecycle_service, "plugin_is_running_sync", lambda _pid: True)
+    record = store.add_record(scaffold(tmp_path, "demo_tool"))
+    _loaded(record, "demo_tool")
+
+    with pytest.raises(IndexError):
+        await service.set_project_development(record.project_id, True)
+    assert store.list_records()[0].in_development is False
+
+
+@pytest.mark.asyncio
+async def test_a_queued_automatic_reload_rechecks_the_development_state(tmp_path, monkeypatch):
+    record = _register_running(tmp_path, "dev_tool", in_development=False)
+    calls: list[tuple[str, str]] = []
+
+    async def stop(self, plugin_id, **_kwargs):
+        calls.append(("stop", plugin_id))
+        return {"success": True}
+
+    async def start(self, plugin_id, **_kwargs):
+        calls.append(("start", plugin_id))
+        return {"success": True}
+
+    async def no_preflight(_plugin_id):
+        return None
+
+    monkeypatch.setattr(lifecycle_service.PluginLifecycleService, "stop_plugin", stop)
+    monkeypatch.setattr(lifecycle_service.PluginLifecycleService, "start_plugin", start)
+    monkeypatch.setattr(lifecycle_service, "_preflight_project_source", no_preflight)
+    monkeypatch.setattr(lifecycle_service, "_plugin_is_running_sync", lambda _pid: True)
+    lifecycle = lifecycle_service.PluginLifecycleService()
+    # Switched on after the watcher collected the plugin.
+    store.update_record(record.project_id, in_development=True)
+
+    result = await lifecycle.reload_plugin(
+        "dev_tool", only_if_running=True, skip_in_development=True
+    )
+    assert (result["skipped"], result["reason"]) == (True, "in_development")
+    assert calls == []
+
+    # The switch's own reload is not affected.
+    await lifecycle.reload_plugin("dev_tool", only_if_running=True)
+    assert calls == [("stop", "dev_tool"), ("start", "dev_tool")]
 
 
 @pytest.mark.asyncio

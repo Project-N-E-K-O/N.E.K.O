@@ -21,9 +21,11 @@ class _FakeLifecycleService:
         self._use_real_lock = use_real_lock
 
     async def reload_plugin(
-        self, plugin_id: str, *, only_if_running: bool = False
+        self, plugin_id: str, *, only_if_running: bool = False, skip_in_development: bool = False
     ) -> dict[str, object]:
-        self.reload_kwargs.append({"only_if_running": only_if_running})
+        self.reload_kwargs.append(
+            {"only_if_running": only_if_running, "skip_in_development": skip_in_development}
+        )
         if self._use_real_lock:
             # Simulate real reload_plugin, decorated with @serialized_plugin_operation and acquiring
             # the operation lock internally. Without this, the watcher's bounded_operation_wait budget
@@ -116,7 +118,7 @@ async def test_change_triggers_reload_after_debounce(
         )
         assert await _wait_for(lambda: lifecycle.reload_calls == ["demo"])
         # The watcher must pass only_if_running=True, required by the locked recheck.
-        assert lifecycle.reload_kwargs == [{"only_if_running": True}]
+        assert lifecycle.reload_kwargs == [{"only_if_running": True, "skip_in_development": True}]
     finally:
         await _stop(service)
     assert not service.is_running
@@ -396,7 +398,7 @@ async def test_stop_timeout_keeps_task_reference(
             self.started = asyncio.Event()
 
         async def reload_plugin(
-            self, plugin_id: str, *, only_if_running: bool = False
+            self, plugin_id: str, *, only_if_running: bool = False, skip_in_development: bool = False
         ) -> dict[str, object]:
             # Simulate an in-flight reload shielded from cancellation by the operation lock: cancel
             # cannot stop it; it swallows cancellation and keeps waiting until release is set.
@@ -441,7 +443,7 @@ async def test_failed_event_carries_reason(
 ) -> None:
     class _FailingLifecycle:
         async def reload_plugin(
-            self, plugin_id: str, *, only_if_running: bool = False
+            self, plugin_id: str, *, only_if_running: bool = False, skip_in_development: bool = False
         ) -> dict[str, object]:
             raise ServerDomainError(
                 code="PLUGIN_START_FAILED", message="boom", status_code=500
@@ -756,7 +758,7 @@ async def test_reload_target_exposes_the_inflight_plugin_to_the_drain(tmp_path: 
     seen = []
 
     class _ObservingLifecycle:
-        async def reload_plugin(self, plugin_id, *, only_if_running=False):
+        async def reload_plugin(self, plugin_id, *, only_if_running=False, skip_in_development=False):
             seen.append(service._inflight_target.plugin_id)
             return {"success": True, "plugin_id": plugin_id}
 
